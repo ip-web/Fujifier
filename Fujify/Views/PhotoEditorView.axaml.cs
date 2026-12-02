@@ -1,0 +1,1948 @@
+/*
+ * This file is part of Fujify.
+ *
+ * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System;
+using System.ComponentModel;
+using System.Globalization;
+using System.Linq;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Platform.Storage;
+using Avalonia.VisualTree;
+using Fujify.ViewModels;
+
+namespace Fujify.Views
+{
+    public partial class PhotoEditorView : UserControl
+    {
+        private PhotoEditorViewModel? _boundVm;
+        private Canvas? _viewportHost;
+        private Canvas? _imageStageCanvas;
+        private Panel? _imageClipHost;
+        private Image? _previewImage;
+        private Fujify.Controls.GpuPreviewCanvas? _gpuPreviewCanvas;
+        private Fujify.Controls.NativeGpuViewportControl? _nativeGpuViewport;
+        private ScrollViewer? _filmstripScrollViewer;
+        private Canvas? _cropOverlayCanvas;
+        private Avalonia.Controls.Shapes.Rectangle? _cropMaskTop;
+        private Avalonia.Controls.Shapes.Rectangle? _cropMaskBottom;
+        private Avalonia.Controls.Shapes.Rectangle? _cropMaskLeft;
+        private Avalonia.Controls.Shapes.Rectangle? _cropMaskRight;
+        private Border? _cropFrameBorder;
+        private Avalonia.Controls.Shapes.Line? _cropRuleV1;
+        private Avalonia.Controls.Shapes.Line? _cropRuleV2;
+        private Avalonia.Controls.Shapes.Line? _cropRuleH1;
+        private Avalonia.Controls.Shapes.Line? _cropRuleH2;
+        private Avalonia.Controls.Shapes.Line? _cropDiag1;
+        private Avalonia.Controls.Shapes.Line? _cropDiag2;
+        private Avalonia.Controls.Shapes.Line? _cropStraightenLine;
+        private readonly Avalonia.Controls.Shapes.Line?[] _guidedLines = new Avalonia.Controls.Shapes.Line?[4];
+        private Border? _splitWipeHost;
+        private Border? _splitBeforeClip;
+        private Border? _splitDividerLine;
+        private Image? _splitBeforeImage;
+        private bool _isDraggingSplitWipe;
+        private bool _isDrawingStraightenLine;
+        private bool _isDrawingGuidedLine;
+        private Point _drawLineStartImg;
+        private Border? _cropHandleTL, _cropHandleTR, _cropHandleBL, _cropHandleBR;
+        private Border? _cropHandleT, _cropHandleB, _cropHandleL, _cropHandleR;
+
+        private TopLevel? _hookedTopLevel;
+        private bool _isPointerDown;
+        private bool _isPanning;
+        private Point _panStartPoint;
+        private double _panStartX;
+        private double _panStartY;
+
+        private double _panX;
+        private double _panY;
+        private double _appliedScale = 1.0;
+        private int _lastRefWidth;
+        private int _lastRefHeight;
+
+        private Fujify.Controls.TouchSliderScrollGuard? _sliderScrollGuard;
+        private readonly System.Collections.Generic.List<(Control Control, double Opacity, bool IsHitTestVisible)> _soloHiddenVisuals = new();
+        private Border? _soloInspectorBorder;
+        private IBrush? _soloSavedInspectorBg;
+        private IBrush? _soloSavedInspectorBorderBrush;
+        private Border? _soloHostRowBacker;
+        private IBrush? _soloSavedHostRowBg;
+
+        private enum CropDragHandle
+        {
+            None,
+            Move,
+            Rotate,
+            TopLeft,
+            Top,
+            TopRight,
+            Right,
+            BottomRight,
+            Bottom,
+            BottomLeft,
+            Left
+        }
+
+        private CropDragHandle _activeCropHandle = CropDragHandle.None;
+        private Point _cropDragStartImg;
+        private float _cropStartL, _cropStartT, _cropStartW, _cropStartH;
+        private float _rotateStartAngleDeg;
+        private double _rotatePrevPointerAngleRad;
+        private double _rotateAccumDeltaDeg;
+        private bool _rotateAngleChanged;
+        private static Cursor? _cachedRotateCursor;
+
+        public PhotoEditorView()
+        {
+            InitializeComponent();
+            var toneCurve = this.FindControl<ToneCurveControl>("EditorToneCurve");
+            if (toneCurve != null)
+            {
+                toneCurve.CurveChanged += pts => _boundVm?.UpdateActiveCurvePoints(pts);
+            }
+            var mobileToneCurve = this.FindControl<ToneCurveControl>("MobileToneCurve");
+            if (mobileToneCurve != null)
+            {
+                mobileToneCurve.CurveChanged += pts => _boundVm?.UpdateActiveCurvePoints(pts);
+            }
+            _sliderScrollGuard = Fujify.Controls.TouchSliderScrollGuard.Attach(
+                this,
+                onBeginSlide: () =>
+                {
+                    _boundVm?.BeginInteractiveEdit();
+                    EnterSliderSoloMode(_sliderScrollGuard?.ActiveSlider);
+                },
+                onEndSlide: () =>
+                {
+                    ExitSliderSoloMode();
+                    _boundVm?.EndInteractiveEdit();
+                });
+            AddHandler(PointerPressedEvent, InspectorSlider_PointerPressed, RoutingStrategies.Tunnel);
+            AddHandler(PointerReleasedEvent, InspectorSlider_PointerReleased, RoutingStrategies.Tunnel);
+            AddHandler(PointerCaptureLostEvent, InspectorSlider_PointerCaptureLost, RoutingStrategies.Tunnel);
+            _filmstripScrollViewer = this.FindControl<ScrollViewer>("FilmstripScrollViewer");
+            _filmstripScrollViewer?.AddHandler(PointerWheelChangedEvent, Filmstrip_PointerWheelChanged, RoutingStrategies.Tunnel);
+            AddHandler(DragDrop.DragOverEvent, OnDragOver);
+            AddHandler(DragDrop.DropEvent, OnDrop);
+            SizeChanged += OnViewSizeChanged;
+            DataContextChanged += OnDataContextChanged;
+
+            _viewportHost = this.FindControl<Canvas>("ViewportHost");
+            _imageStageCanvas = this.FindControl<Canvas>("ImageStageCanvas");
+            _imageClipHost = this.FindControl<Canvas>("ImageClipHost");
+            _previewImage = this.FindControl<Image>("PreviewImage");
+            _gpuPreviewCanvas = this.FindControl<Fujify.Controls.GpuPreviewCanvas>("GpuPreviewCanvas");
+            if (_gpuPreviewCanvas != null)
+            {
+                _gpuPreviewCanvas.HardwareGpuAvailabilityChanged += OnHardwareGpuAvailabilityChanged;
+            }
+            _nativeGpuViewport = this.FindControl<Fujify.Controls.NativeGpuViewportControl>("NativeGpuViewport");
+            if (_nativeGpuViewport != null)
+            {
+                _nativeGpuViewport.NativeGpuAvailabilityChanged += OnNativeGpuAvailabilityChanged;
+            }
+            _cropOverlayCanvas = this.FindControl<Canvas>("CropOverlayCanvas");
+            _cropMaskTop = this.FindControl<Avalonia.Controls.Shapes.Rectangle>("CropMaskTop");
+            _cropMaskBottom = this.FindControl<Avalonia.Controls.Shapes.Rectangle>("CropMaskBottom");
+            _cropMaskLeft = this.FindControl<Avalonia.Controls.Shapes.Rectangle>("CropMaskLeft");
+            _cropMaskRight = this.FindControl<Avalonia.Controls.Shapes.Rectangle>("CropMaskRight");
+            _cropFrameBorder = this.FindControl<Border>("CropFrameBorder");
+            _cropRuleV1 = this.FindControl<Avalonia.Controls.Shapes.Line>("CropRuleV1");
+            _cropRuleV2 = this.FindControl<Avalonia.Controls.Shapes.Line>("CropRuleV2");
+            _cropRuleH1 = this.FindControl<Avalonia.Controls.Shapes.Line>("CropRuleH1");
+            _cropRuleH2 = this.FindControl<Avalonia.Controls.Shapes.Line>("CropRuleH2");
+            _cropDiag1 = this.FindControl<Avalonia.Controls.Shapes.Line>("CropDiag1");
+            _cropDiag2 = this.FindControl<Avalonia.Controls.Shapes.Line>("CropDiag2");
+            _cropStraightenLine = this.FindControl<Avalonia.Controls.Shapes.Line>("CropStraightenLine");
+            _guidedLines[0] = this.FindControl<Avalonia.Controls.Shapes.Line>("GuidedLine0");
+            _guidedLines[1] = this.FindControl<Avalonia.Controls.Shapes.Line>("GuidedLine1");
+            _guidedLines[2] = this.FindControl<Avalonia.Controls.Shapes.Line>("GuidedLine2");
+            _guidedLines[3] = this.FindControl<Avalonia.Controls.Shapes.Line>("GuidedLine3");
+            _splitWipeHost = this.FindControl<Border>("SplitWipeHost");
+            _splitBeforeClip = this.FindControl<Border>("SplitBeforeClip");
+            _splitDividerLine = this.FindControl<Border>("SplitDividerLine");
+            _splitBeforeImage = this.FindControl<Image>("SplitBeforeImage");
+            _cropHandleTL = this.FindControl<Border>("CropHandleTL");
+            _cropHandleTR = this.FindControl<Border>("CropHandleTR");
+            _cropHandleBL = this.FindControl<Border>("CropHandleBL");
+            _cropHandleBR = this.FindControl<Border>("CropHandleBR");
+            _cropHandleT = this.FindControl<Border>("CropHandleT");
+            _cropHandleB = this.FindControl<Border>("CropHandleB");
+            _cropHandleL = this.FindControl<Border>("CropHandleL");
+            _cropHandleR = this.FindControl<Border>("CropHandleR");
+            if (_viewportHost != null)
+            {
+                _viewportHost.SizeChanged += (_, _) =>
+                {
+                    SyncViewportTransform(anchorToCenterOnZoomChange: false);
+                    UpdateSplitWipeOverlay();
+                };
+                _viewportHost.AddHandler(PointerWheelChangedEvent, Viewport_PointerWheelChanged, RoutingStrategies.Tunnel);
+            }
+            InitializeMaskOverlayControls();
+
+            AttachedToVisualTree += OnAttachedToVisualTree;
+            DetachedFromVisualTree += OnDetachedFromVisualTree;
+            PropertyChanged += OnControlPropertyChanged;
+        }
+
+        private Func<Fujify.Services.PhotoEditor.GpuRenderFrame, Fujify.Services.PhotoEditor.GpuRenderFrame?, bool>? _localNativeGpuSink;
+
+        private void SyncNativeGpuFrameSink()
+        {
+            if (_boundVm == null) return;
+            if (IsEffectivelyVisible && _nativeGpuViewport != null)
+            {
+                _localNativeGpuSink ??= (fullFrame, roiFrame) => _nativeGpuViewport.TryRenderLiveFrame(fullFrame, roiFrame);
+                _boundVm.NativeGpuFrameSink = _localNativeGpuSink;
+            }
+            else if (_localNativeGpuSink != null && ReferenceEquals(_boundVm.NativeGpuFrameSink, _localNativeGpuSink))
+            {
+                _boundVm.NativeGpuFrameSink = null;
+            }
+        }
+
+        private void OnControlPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+        {
+            if (e.Property == IsVisibleProperty || e.Property == Visual.BoundsProperty)
+            {
+                SyncNativeGpuFrameSink();
+                if (IsEffectivelyVisible && Bounds.Width > 1)
+                {
+                    ApplyResponsiveLayout(Bounds.Width);
+                    SyncViewportTransform(anchorToCenterOnZoomChange: false);
+                }
+            }
+        }
+
+        internal static double ResolveSliderDefaultValue(object? tag, double asShotKelvin, double asShotTint)
+        {
+            if (tag is string s)
+            {
+                if (string.Equals(s, "AsShotK", StringComparison.Ordinal)) return asShotKelvin;
+                if (string.Equals(s, "AsShotTint", StringComparison.Ordinal)) return asShotTint;
+                if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
+                {
+                    return parsed;
+                }
+            }
+            return 0.0;
+        }
+
+        private void InspectorSlider_PointerPressed(object? sender, PointerPressedEventArgs e)
+        {
+            if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            {
+                return;
+            }
+
+            var srcVisual = e.Source as Visual;
+            if (srcVisual?.FindAncestorOfType<ColorWheelControl>(includeSelf: true) != null ||
+                srcVisual?.FindAncestorOfType<ToneCurveControl>(includeSelf: true) != null)
+            {
+                _boundVm?.BeginInteractiveEdit();
+                return;
+            }
+
+            if (srcVisual?.FindAncestorOfType<Slider>(includeSelf: true) is not { } slider ||
+                !slider.Classes.Contains("editor-slider"))
+            {
+                return;
+            }
+
+            if (e.ClickCount != 2)
+            {
+                _boundVm?.BeginInteractiveEdit();
+                if (e.Pointer.Type != PointerType.Touch)
+                {
+                    EnterSliderSoloMode(slider);
+                }
+                return;
+            }
+
+            double asShotK = _boundVm?.SelectedPhoto?.AsShotKelvin ?? 5500.0;
+            double asShotTint = _boundVm?.SelectedPhoto?.AsShotTint ?? 0.0;
+            double defaultValue = ResolveSliderDefaultValue(slider.Tag, asShotK, asShotTint);
+
+            slider.Value = Math.Clamp(defaultValue, slider.Minimum, slider.Maximum);
+            e.Pointer.Capture(null);
+            e.Handled = true;
+        }
+
+        private void InspectorSlider_PointerReleased(object? sender, PointerReleasedEventArgs e)
+        {
+            ExitSliderSoloMode();
+            _boundVm?.EndInteractiveEdit();
+        }
+
+        private void InspectorSlider_PointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+        {
+            ExitSliderSoloMode();
+            _boundVm?.EndInteractiveEdit();
+        }
+
+        private void EnterSliderSoloMode(Slider? slider)
+        {
+            if (_boundVm == null || !_boundVm.IsMobileLayout || slider == null) return;
+            var inspector = this.FindControl<Border>("InspectorColumn");
+            if (inspector == null || !inspector.IsVisualAncestorOf(slider)) return;
+
+            ExitSliderSoloMode();
+
+            void HideControl(Control? c)
+            {
+                if (c == null) return;
+                _soloHiddenVisuals.Add((c, c.Opacity, c.IsHitTestVisible));
+                c.Opacity = 0;
+                c.IsHitTestVisible = false;
+            }
+
+            // Hide blurred sheet surface, drawer header, bottom toolbar, and filmstrip so full image stays visible
+            _soloInspectorBorder = inspector;
+            _soloSavedInspectorBg = inspector.Background;
+            _soloSavedInspectorBorderBrush = inspector.BorderBrush;
+            inspector.Background = Brushes.Transparent;
+            inspector.BorderBrush = Brushes.Transparent;
+
+            HideControl(this.FindControl<Control>("InspectorGlassBackdrop"));
+            HideControl(this.FindControl<Control>("InspectorHeaderBorder"));
+            HideControl(this.FindControl<Control>("FilmstripBorder"));
+            HideControl(this.FindControl<Control>("MobileBottomToolBar"));
+
+            // Find immediate label/value row paired right above this slider inside its StackPanel
+            Control? pairedHeader = null;
+            if (slider.Parent is Panel immediatePanel)
+            {
+                int idx = immediatePanel.Children.IndexOf(slider);
+                if (idx > 0 && immediatePanel.Children[idx - 1] is Control prevCtrl && prevCtrl is not Slider)
+                {
+                    pairedHeader = prevCtrl;
+                }
+            }
+
+            // Walk upward from slider to InspectorColumn, hiding all sibling controls except ancestor chain + pairedHeader
+            Control? current = slider;
+            while (current != null && !ReferenceEquals(current, inspector))
+            {
+                if (current.Parent is Panel parentPanel)
+                {
+                    foreach (var sibling in parentPanel.Children)
+                    {
+                        if (ReferenceEquals(sibling, current) || ReferenceEquals(sibling, pairedHeader))
+                        {
+                            continue;
+                        }
+                        HideControl(sibling);
+                    }
+                }
+                current = current.Parent as Control;
+            }
+        }
+
+        private void ExitSliderSoloMode()
+        {
+            if (_soloInspectorBorder != null)
+            {
+                _soloInspectorBorder.Background = _soloSavedInspectorBg;
+                _soloInspectorBorder.BorderBrush = _soloSavedInspectorBorderBrush;
+                _soloInspectorBorder = null;
+                _soloSavedInspectorBg = null;
+                _soloSavedInspectorBorderBrush = null;
+            }
+
+            if (_soloHostRowBacker != null)
+            {
+                _soloHostRowBacker.Background = _soloSavedHostRowBg;
+                _soloHostRowBacker = null;
+                _soloSavedHostRowBg = null;
+            }
+
+            for (int i = _soloHiddenVisuals.Count - 1; i >= 0; i--)
+            {
+                var (ctrl, op, hit) = _soloHiddenVisuals[i];
+                ctrl.Opacity = op;
+                ctrl.IsHitTestVisible = hit;
+            }
+            _soloHiddenVisuals.Clear();
+        }
+
+        private void Filmstrip_PointerWheelChanged(object? sender, PointerWheelEventArgs e)
+        {
+            if (_filmstripScrollViewer == null) return;
+            double maxX = Math.Max(0.0, _filmstripScrollViewer.Extent.Width - _filmstripScrollViewer.Viewport.Width);
+            if (maxX <= 0.5) return;
+
+            double delta = Math.Abs(e.Delta.X) > Math.Abs(e.Delta.Y) ? e.Delta.X : e.Delta.Y;
+            if (Math.Abs(delta) < 1e-4) return;
+
+            double nextX = Math.Clamp(_filmstripScrollViewer.Offset.X - delta * 72.0, 0.0, maxX);
+            _filmstripScrollViewer.Offset = new Vector(nextX, _filmstripScrollViewer.Offset.Y);
+            e.Handled = true;
+        }
+
+        private void FilmstripItem_PointerPressed(object? sender, PointerPressedEventArgs e)
+        {
+            if (_boundVm == null) return;
+            if (e.Source is Visual src && src.FindAncestorOfType<Button>(includeSelf: true) != null) return;
+            if (sender is not Control ctrlControl || ctrlControl.DataContext is not EditorPhotoItem item) return;
+
+            var props = e.GetCurrentPoint(this).Properties;
+            if (props.IsRightButtonPressed)
+            {
+                // Preserve multi-selection if right-clicking inside it; otherwise switch single selection before ContextMenu opens
+                if (!item.IsSelected)
+                {
+                    _boundVm.SelectPhotoFromFilmstrip(item, ctrlPressed: false, shiftPressed: false);
+                }
+                return;
+            }
+            if (!props.IsLeftButtonPressed) return;
+
+            bool ctrl = (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Meta)) != 0;
+            bool shift = (e.KeyModifiers & KeyModifiers.Shift) != 0;
+            _boundVm.SelectPhotoFromFilmstrip(item, ctrl, shift);
+            e.Handled = true;
+        }
+
+        private void OnAttachedToVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
+        {
+            var top = TopLevel.GetTopLevel(this);
+            if (top != null && !ReferenceEquals(_hookedTopLevel, top))
+            {
+                if (_hookedTopLevel != null)
+                {
+                    _hookedTopLevel.RemoveHandler(KeyDownEvent, TopLevel_KeyDown);
+                    _hookedTopLevel.RemoveHandler(KeyUpEvent, TopLevel_KeyUp);
+                    if (_hookedTopLevel is Window oldWin)
+                    {
+                        oldWin.Deactivated -= TopLevel_Deactivated;
+                    }
+                }
+                _hookedTopLevel = top;
+                _hookedTopLevel.AddHandler(KeyDownEvent, TopLevel_KeyDown, RoutingStrategies.Tunnel);
+                _hookedTopLevel.AddHandler(KeyUpEvent, TopLevel_KeyUp, RoutingStrategies.Tunnel);
+                if (top is Window win)
+                {
+                    win.Deactivated += TopLevel_Deactivated;
+                }
+            }
+        }
+
+        private void OnDetachedFromVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
+        {
+            if (_hookedTopLevel != null)
+            {
+                _hookedTopLevel.RemoveHandler(KeyDownEvent, TopLevel_KeyDown);
+                _hookedTopLevel.RemoveHandler(KeyUpEvent, TopLevel_KeyUp);
+                if (_hookedTopLevel is Window win)
+                {
+                    win.Deactivated -= TopLevel_Deactivated;
+                }
+                _hookedTopLevel = null;
+            }
+            _isAltEraseHeld = false;
+        }
+
+        private void TopLevel_Deactivated(object? sender, EventArgs e)
+        {
+            if (_isAltEraseHeld)
+            {
+                _isAltEraseHeld = false;
+                UpdateBrushCursorVisual();
+            }
+        }
+
+        private void TopLevel_KeyUp(object? sender, KeyEventArgs e)
+        {
+            bool altNow = (e.KeyModifiers & KeyModifiers.Alt) != 0 && e.Key is not (Key.LeftAlt or Key.RightAlt);
+            if (_isAltEraseHeld != altNow)
+            {
+                _isAltEraseHeld = altNow;
+                UpdateBrushCursorVisual();
+            }
+        }
+
+        private void TopLevel_KeyDown(object? sender, KeyEventArgs e)
+        {
+            bool altNow = (e.KeyModifiers & KeyModifiers.Alt) != 0 || e.Key is Key.LeftAlt or Key.RightAlt;
+            if (_isAltEraseHeld != altNow)
+            {
+                _isAltEraseHeld = altNow;
+                UpdateBrushCursorVisual();
+            }
+
+            if (!IsEffectivelyVisible || !IsHitTestVisible || Opacity < 0.5 || _boundVm == null || !_boundVm.HasSelectedPhoto) return;
+
+            bool ctrlOrCmd = (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Meta)) != 0;
+            if (!ctrlOrCmd)
+            {
+                if (_boundVm.IsMaskMode && e.Source is not TextBox)
+                {
+                    if (e.Key == Key.O)
+                    {
+                        _boundVm.ShowMaskOverlay = !_boundVm.ShowMaskOverlay;
+                        e.Handled = true;
+                    }
+                    else if (e.Key == Key.OemOpenBrackets && _boundVm.ActiveMaskTool == Fujify.Services.PhotoEditor.MaskComponentType.Brush)
+                    {
+                        _boundVm.BrushSize -= 6f;
+                        e.Handled = true;
+                    }
+                    else if (e.Key == Key.OemCloseBrackets && _boundVm.ActiveMaskTool == Fujify.Services.PhotoEditor.MaskComponentType.Brush)
+                    {
+                        _boundVm.BrushSize += 6f;
+                        e.Handled = true;
+                    }
+                }
+                return;
+            }
+
+            bool shift = (e.KeyModifiers & KeyModifiers.Shift) != 0;
+            if (e.Key == Key.Z && !shift)
+            {
+                if (_boundVm.UndoCommand.CanExecute(null))
+                {
+                    _boundVm.UndoCommand.Execute(null);
+                    e.Handled = true;
+                }
+            }
+            else if ((e.Key == Key.Y && !shift) || (e.Key == Key.Z && shift))
+            {
+                if (_boundVm.RedoCommand.CanExecute(null))
+                {
+                    _boundVm.RedoCommand.Execute(null);
+                    e.Handled = true;
+                }
+            }
+        }
+
+        private void OnHardwareGpuAvailabilityChanged(bool available)
+        {
+            _boundVm?.SetHardwareGpuAvailable(available);
+        }
+
+        private void OnNativeGpuAvailabilityChanged(bool available)
+        {
+            _boundVm?.SetNativeGpuAvailable(available);
+        }
+
+        private void OnDataContextChanged(object? sender, EventArgs e)
+        {
+            if (_boundVm != null)
+            {
+                _boundVm.PropertyChanged -= OnViewModelPropertyChanged;
+                _boundVm.MaskOverlayInvalidated -= UpdateMaskOverlay;
+                if (_localNativeGpuSink != null && ReferenceEquals(_boundVm.NativeGpuFrameSink, _localNativeGpuSink))
+                {
+                    _boundVm.NativeGpuFrameSink = null;
+                }
+            }
+            _boundVm = DataContext as PhotoEditorViewModel;
+            if (_boundVm != null)
+            {
+                _boundVm.PropertyChanged += OnViewModelPropertyChanged;
+                _boundVm.MaskOverlayInvalidated += UpdateMaskOverlay;
+                _gpuPreviewCanvas?.AttachPipeline(_boundVm.GpuPipeline);
+                SyncNativeGpuFrameSink();
+            }
+            _lastRefWidth = 0;
+            _lastRefHeight = 0;
+            _lastLayoutCompact = null;
+            if (_previewImage != null)
+            {
+                _previewImage.RenderTransform = null;
+            }
+            ApplyResponsiveLayout(Bounds.Width);
+            SyncViewportTransform(anchorToCenterOnZoomChange: false);
+            UpdateMaskOverlay();
+        }
+
+        private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName is nameof(PhotoEditorViewModel.SelectedPhoto))
+            {
+                if (_previewImage != null)
+                {
+                    _previewImage.RenderTransform = null;
+                }
+                UpdateCropOverlay();
+                UpdateMaskOverlay();
+            }
+            else if (e.PropertyName is nameof(PhotoEditorViewModel.PreviewBitmap))
+            {
+                if (IsEffectivelyVisible)
+                {
+                    SyncViewportTransform(anchorToCenterOnZoomChange: false);
+                }
+                UpdateCropPreviewRotationTransform();
+                _previewImage?.InvalidateVisual();
+                if (_maskLiveStrokePreview != null && _activeMaskDrag != MaskDragMode.BrushStroke)
+                {
+                    _maskLiveStrokePreview.IsVisible = false;
+                }
+            }
+            else if (e.PropertyName is nameof(PhotoEditorViewModel.StraightenAngleDeg))
+            {
+                UpdateCropPreviewRotationTransform();
+            }
+            else if (e.PropertyName is nameof(PhotoEditorViewModel.ReferencePixelWidth)
+                or nameof(PhotoEditorViewModel.ReferencePixelHeight))
+            {
+                SyncViewportTransform(anchorToCenterOnZoomChange: false);
+                UpdateCropOverlay();
+                UpdateMaskOverlay();
+            }
+            else if (e.PropertyName is nameof(PhotoEditorViewModel.ZoomLevel)
+                or nameof(PhotoEditorViewModel.IsFitZoom))
+            {
+                SyncViewportTransform(anchorToCenterOnZoomChange: true);
+                UpdateCropOverlay();
+                UpdateMaskOverlay();
+            }
+            else if (e.PropertyName is nameof(PhotoEditorViewModel.IsCropMode))
+            {
+                if (_boundVm?.IsCropMode == true)
+                {
+                    var sv = this.FindControl<ScrollViewer>("InspectorScrollViewer");
+                    if (sv != null) sv.Offset = new Vector(0, 0);
+                }
+                SyncViewportTransform(anchorToCenterOnZoomChange: false);
+                UpdateCropOverlay();
+                UpdateMaskOverlay();
+            }
+            else if (e.PropertyName is nameof(PhotoEditorViewModel.IsMaskMode))
+            {
+                if (_boundVm?.IsMaskMode == true)
+                {
+                    var sv = this.FindControl<ScrollViewer>("InspectorScrollViewer");
+                    if (sv != null) sv.Offset = new Vector(0, 0);
+                }
+                UpdateMaskOverlay();
+            }
+            else if (e.PropertyName is nameof(PhotoEditorViewModel.SplitWipePosition)
+                or nameof(PhotoEditorViewModel.BeforeAfterMode)
+                or nameof(PhotoEditorViewModel.BeforePreviewBitmap))
+            {
+                UpdateSplitWipeOverlay();
+            }
+            else if (e.PropertyName is nameof(PhotoEditorViewModel.IsGpuOverlayActive)
+                or nameof(PhotoEditorViewModel.ReferencePixelWidth)
+                or nameof(PhotoEditorViewModel.ReferencePixelHeight))
+            {
+                if (_gpuPreviewCanvas != null && _boundVm != null && _boundVm.ReferencePixelWidth > 0 && _boundVm.ReferencePixelHeight > 0)
+                {
+                    if (_gpuPreviewCanvas.Width != _boundVm.ReferencePixelWidth)
+                        _gpuPreviewCanvas.Width = _boundVm.ReferencePixelWidth;
+                    if (_gpuPreviewCanvas.Height != _boundVm.ReferencePixelHeight)
+                        _gpuPreviewCanvas.Height = _boundVm.ReferencePixelHeight;
+                }
+            }
+            else if (e.PropertyName is nameof(PhotoEditorViewModel.CropHeight)
+                or nameof(PhotoEditorViewModel.CropOverlay)
+                or nameof(PhotoEditorViewModel.PerspectiveGuidesCount)
+                or nameof(PhotoEditorViewModel.UprightMode)
+                or nameof(PhotoEditorViewModel.IsStraightenLineToolActive)
+                or nameof(PhotoEditorViewModel.FlipHorizontal)
+                or nameof(PhotoEditorViewModel.FlipVertical)
+                || string.IsNullOrEmpty(e.PropertyName))
+            {
+                UpdateCropOverlay();
+                UpdateMaskOverlay();
+                UpdateSplitWipeOverlay();
+            }
+        }
+
+        private double ComputeFitScale(double vpW, double vpH, int refW, int refH)
+        {
+            if (refW <= 0 || refH <= 0) return 1.0;
+            double pad = _boundVm?.IsCropMode == true ? 56.0 : 20.0;
+            return Math.Clamp(Math.Min((vpW - pad) / refW, (vpH - pad) / refH), 0.05, 6.0);
+        }
+
+        private void SyncViewportTransform(bool anchorToCenterOnZoomChange)
+        {
+            if (_boundVm == null || _viewportHost == null || _previewImage == null || _imageStageCanvas == null) return;
+            if (!IsEffectivelyVisible || _viewportHost.Bounds.Width <= 1 || _viewportHost.Bounds.Height <= 1) return;
+
+            int refW = _boundVm.ReferencePixelWidth;
+            int refH = _boundVm.ReferencePixelHeight;
+            if (refW <= 0 || refH <= 0)
+            {
+                var bmp = _boundVm.PreviewBitmap;
+                if (bmp == null) return;
+                refW = bmp.PixelSize.Width;
+                refH = bmp.PixelSize.Height;
+                if (refW <= 0 || refH <= 0) return;
+            }
+
+            double vpW = Math.Max(100.0, _viewportHost.Bounds.Width);
+            double vpH = Math.Max(100.0, _viewportHost.Bounds.Height);
+            double dpiScale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
+            if (!double.IsFinite(dpiScale) || dpiScale <= 0.1) dpiScale = 1.0;
+            _boundVm.SetViewportPhysicalSize(
+                Math.Max(100, (int)Math.Ceiling(vpW * dpiScale)),
+                Math.Max(100, (int)Math.Ceiling(vpH * dpiScale)));
+            double fitScale = ComputeFitScale(vpW, vpH, refW, refH);
+            _boundVm.SetMeasuredFitScale(fitScale);
+
+            // Set fixed layout container size ONCE per reference sensor dimensions
+            if (_lastRefWidth != refW || _lastRefHeight != refH)
+            {
+                if (_lastRefWidth > 0 && _lastRefWidth != refW && !_boundVm.IsFitZoom)
+                {
+                    double ratio = (double)_lastRefWidth / refW;
+                    _appliedScale *= ratio;
+                    _boundVm.ScaleZoomWithoutJump(ratio);
+                }
+                _lastRefWidth = refW;
+                _lastRefHeight = refH;
+                _imageStageCanvas.Width = refW;
+                _imageStageCanvas.Height = refH;
+                if (_imageClipHost != null)
+                {
+                    _imageClipHost.Width = refW;
+                    _imageClipHost.Height = refH;
+                }
+                _previewImage.Width = refW;
+                _previewImage.Height = refH;
+                if (_gpuPreviewCanvas != null)
+                {
+                    _gpuPreviewCanvas.Width = refW;
+                    _gpuPreviewCanvas.Height = refH;
+                }
+            }
+
+            if (_boundVm.IsFitZoom)
+            {
+                _appliedScale = fitScale;
+                _panX = (vpW - refW * fitScale) * 0.5;
+                _panY = (vpH - refH * fitScale) * 0.5;
+                ApplyMatrix(fitScale, _panX, _panY);
+                NotifyViewportRoi(vpW, vpH, refW, refH, fitScale);
+                return;
+            }
+
+            double targetScale = _boundVm.ZoomLevel;
+            if (anchorToCenterOnZoomChange && Math.Abs(targetScale - _appliedScale) > 1e-6 && _appliedScale > 0)
+            {
+                double centerX = vpW * 0.5;
+                double centerY = vpH * 0.5;
+                double imgX = (centerX - _panX) / _appliedScale;
+                double imgY = (centerY - _panY) / _appliedScale;
+                _panX = centerX - imgX * targetScale;
+                _panY = centerY - imgY * targetScale;
+            }
+
+            _appliedScale = targetScale;
+            ClampPan(vpW, vpH, refW, refH, targetScale);
+            ApplyMatrix(targetScale, _panX, _panY);
+            NotifyViewportRoi(vpW, vpH, refW, refH, targetScale);
+        }
+
+        private void NotifyViewportRoi(double vpW, double vpH, int refW, int refH, double scale)
+        {
+            if (_boundVm == null || refW <= 0 || refH <= 0 || scale <= 0) return;
+
+            int x0 = Math.Clamp((int)Math.Floor((0.0 - _panX) / scale), 0, Math.Max(0, refW - 1));
+            int y0 = Math.Clamp((int)Math.Floor((0.0 - _panY) / scale), 0, Math.Max(0, refH - 1));
+            int x1 = Math.Clamp((int)Math.Ceiling((vpW - _panX) / scale), x0 + 1, refW);
+            int y1 = Math.Clamp((int)Math.Ceiling((vpH - _panY) / scale), y0 + 1, refH);
+
+            _boundVm.SetViewportRoi(x0, y0, x1 - x0, y1 - y0);
+        }
+
+        private void ClampPan(double vpW, double vpH, int refW, int refH, double scale)
+        {
+            double scaledW = refW * scale;
+            double scaledH = refH * scale;
+
+            if (scaledW <= vpW)
+            {
+                _panX = (vpW - scaledW) * 0.5;
+            }
+            else
+            {
+                _panX = Math.Clamp(_panX, vpW - scaledW, 0.0);
+            }
+
+            if (scaledH <= vpH)
+            {
+                _panY = (vpH - scaledH) * 0.5;
+            }
+            else
+            {
+                _panY = Math.Clamp(_panY, vpH - scaledH, 0.0);
+            }
+        }
+
+        private void ApplyMatrix(double scale, double panX, double panY)
+        {
+            if (_imageStageCanvas == null) return;
+            _imageStageCanvas.RenderTransformOrigin = RelativePoint.TopLeft;
+            _imageStageCanvas.RenderTransform = new MatrixTransform(new Matrix(scale, 0.0, 0.0, scale, panX, panY));
+            if (_nativeGpuViewport != null && _viewportHost != null && _lastRefWidth > 0 && _lastRefHeight > 0)
+            {
+                _nativeGpuViewport.SetViewportTransform(
+                    panX,
+                    panY,
+                    _lastRefWidth * scale,
+                    _lastRefHeight * scale,
+                    Math.Max(100.0, _viewportHost.Bounds.Width),
+                    Math.Max(100.0, _viewportHost.Bounds.Height));
+            }
+            UpdateCropOverlay();
+            UpdateMaskOverlay();
+            UpdateSplitWipeOverlay();
+        }
+
+        private void UpdateCropPreviewRotationTransform()
+        {
+            if (_previewImage == null) return;
+            if (_boundVm == null || !_boundVm.IsCropMode || _boundVm.ReferencePixelWidth <= 0 || _boundVm.ReferencePixelHeight <= 0 ||
+                MathF.Abs(_boundVm.StraightenAngleDeg) <= 0.05f)
+            {
+                _previewImage.RenderTransform = null;
+                return;
+            }
+
+            double angle = _boundVm.StraightenAngleDeg;
+            double zoom = ComputeStraightenZoomFactor(_boundVm.ReferencePixelWidth, _boundVm.ReferencePixelHeight, angle);
+            _previewImage.RenderTransformOrigin = RelativePoint.Center;
+            var tg = new TransformGroup();
+            tg.Children.Add(new ScaleTransform(zoom, zoom));
+            tg.Children.Add(new RotateTransform(angle));
+            _previewImage.RenderTransform = tg;
+        }
+
+        private void UpdateCropOverlay()
+        {
+            var overlay = _cropOverlayCanvas;
+            if (overlay == null) return;
+            if (_boundVm == null || !_boundVm.IsCropMode || _boundVm.ReferencePixelWidth <= 0 || _boundVm.ReferencePixelHeight <= 0)
+            {
+                overlay.IsVisible = false;
+                if (_imageClipHost != null) _imageClipHost.ClipToBounds = true;
+                UpdateCropPreviewRotationTransform();
+                return;
+            }
+            overlay.IsVisible = true;
+            // Allow rotated image corners extending out of [0..refW, 0..refH] to stay visible & darkened like Lightroom
+            if (_imageClipHost != null) _imageClipHost.ClipToBounds = false;
+            UpdateCropPreviewRotationTransform();
+
+            int refW = _boundVm.ReferencePixelWidth;
+            int refH = _boundVm.ReferencePixelHeight;
+            overlay.Width = refW;
+            overlay.Height = refH;
+
+            double x = Math.Clamp(_boundVm.CropLeft, 0f, 0.95f) * refW;
+            double y = Math.Clamp(_boundVm.CropTop, 0f, 0.95f) * refH;
+            double w = Math.Clamp(_boundVm.CropWidth, 0.05f, 1f - _boundVm.CropLeft) * refW;
+            double h = Math.Clamp(_boundVm.CropHeight, 0.05f, 1f - _boundVm.CropTop) * refH;
+            double r = x + w;
+            double b = y + h;
+
+            double pad = Math.Max(refW, refH) * 2.0;
+            SetCanvasBox(_cropMaskTop, -pad, -pad, refW + pad * 2.0, y + pad);
+            SetCanvasBox(_cropMaskBottom, -pad, b, refW + pad * 2.0, Math.Max(0, refH - b) + pad);
+            SetCanvasBox(_cropMaskLeft, -pad, y, x + pad, h);
+            SetCanvasBox(_cropMaskRight, r, y, Math.Max(0, refW - r) + pad, h);
+
+            double scaleInv = 1.0 / Math.Max(0.05, _appliedScale);
+            if (_cropFrameBorder != null)
+            {
+                _cropFrameBorder.BorderThickness = new Thickness(Math.Max(1.0, 1.5 * scaleInv));
+                SetCanvasBox(_cropFrameBorder, x, y, w, h);
+            }
+
+            UpdateCropGridLines(x, y, w, h, r, b, scaleInv);
+            UpdateGuidedOverlayLines(refW, refH, scaleInv);
+
+            double hs = Math.Clamp(10.0 * scaleInv, 4.0, Math.Min(w, h) * 0.35);
+            double half = hs * 0.5;
+            double bt = Math.Max(0.8, 1.0 * scaleInv);
+            PlaceHandle(_cropHandleTL, x - half, y - half, hs, bt);
+            PlaceHandle(_cropHandleTR, r - half, y - half, hs, bt);
+            PlaceHandle(_cropHandleBL, x - half, b - half, hs, bt);
+            PlaceHandle(_cropHandleBR, r - half, b - half, hs, bt);
+            PlaceHandle(_cropHandleT, x + w * 0.5 - half, y - half, hs, bt);
+            PlaceHandle(_cropHandleB, x + w * 0.5 - half, b - half, hs, bt);
+            PlaceHandle(_cropHandleL, x - half, y + h * 0.5 - half, hs, bt);
+            PlaceHandle(_cropHandleR, r - half, y + h * 0.5 - half, hs, bt);
+        }
+
+        private static void PlaceHandle(Border? ctrl, double left, double top, double size, double borderThickness)
+        {
+            if (ctrl == null) return;
+            ctrl.BorderThickness = new Thickness(borderThickness);
+            SetCanvasBox(ctrl, left, top, size, size);
+        }
+
+        private static void SetCanvasBox(Control? ctrl, double left, double top, double width, double height)
+        {
+            if (ctrl == null) return;
+            Canvas.SetLeft(ctrl, left);
+            Canvas.SetTop(ctrl, top);
+            ctrl.Width = Math.Max(0, width);
+            ctrl.Height = Math.Max(0, height);
+        }
+
+        private static void SetRuleLine(Avalonia.Controls.Shapes.Line? line, double x1, double y1, double x2, double y2, double scaleInv)
+        {
+            if (line == null) return;
+            line.IsVisible = true;
+            line.StartPoint = new Point(x1, y1);
+            line.EndPoint = new Point(x2, y2);
+            line.StrokeThickness = Math.Max(0.6, scaleInv);
+        }
+
+        private static void HideRuleLine(Avalonia.Controls.Shapes.Line? line)
+        {
+            if (line != null) line.IsVisible = false;
+        }
+
+        private void UpdateCropGridLines(double x, double y, double w, double h, double r, double b, double scaleInv)
+        {
+            var mode = _boundVm?.CropOverlay ?? CropOverlayType.Thirds;
+            switch (mode)
+            {
+                case CropOverlayType.Grid:
+                    SetRuleLine(_cropRuleV1, x + w * 0.25, y, x + w * 0.25, b, scaleInv);
+                    SetRuleLine(_cropRuleV2, x + w * 0.75, y, x + w * 0.75, b, scaleInv);
+                    SetRuleLine(_cropRuleH1, x, y + h * 0.25, r, y + h * 0.25, scaleInv);
+                    SetRuleLine(_cropRuleH2, x, y + h * 0.75, r, y + h * 0.75, scaleInv);
+                    SetRuleLine(_cropDiag1, x + w * 0.5, y, x + w * 0.5, b, scaleInv);
+                    SetRuleLine(_cropDiag2, x, y + h * 0.5, r, y + h * 0.5, scaleInv);
+                    break;
+                case CropOverlayType.GoldenRatio:
+                {
+                    const double phi1 = 0.381966;
+                    const double phi2 = 0.618034;
+                    SetRuleLine(_cropRuleV1, x + w * phi1, y, x + w * phi1, b, scaleInv);
+                    SetRuleLine(_cropRuleV2, x + w * phi2, y, x + w * phi2, b, scaleInv);
+                    SetRuleLine(_cropRuleH1, x, y + h * phi1, r, y + h * phi1, scaleInv);
+                    SetRuleLine(_cropRuleH2, x, y + h * phi2, r, y + h * phi2, scaleInv);
+                    HideRuleLine(_cropDiag1);
+                    HideRuleLine(_cropDiag2);
+                    break;
+                }
+                case CropOverlayType.Diagonal:
+                    HideRuleLine(_cropRuleV1);
+                    HideRuleLine(_cropRuleV2);
+                    HideRuleLine(_cropRuleH1);
+                    HideRuleLine(_cropRuleH2);
+                    SetRuleLine(_cropDiag1, x, y, r, b, scaleInv);
+                    SetRuleLine(_cropDiag2, r, y, x, b, scaleInv);
+                    break;
+                case CropOverlayType.GoldenSpiral:
+                {
+                    double x1 = x + w * 0.618034;
+                    double y1 = y + h * 0.618034;
+                    double x2 = x1 + (r - x1) * 0.381966;
+                    double y2 = y1 + (b - y1) * 0.618034;
+                    SetRuleLine(_cropRuleV1, x1, y, x1, b, scaleInv);
+                    SetRuleLine(_cropRuleH1, x1, y1, r, y1, scaleInv);
+                    SetRuleLine(_cropRuleV2, x2, y1, x2, b, scaleInv);
+                    SetRuleLine(_cropRuleH2, x1, y2, x2, y2, scaleInv);
+                    SetRuleLine(_cropDiag1, x, b, x1, y, scaleInv);
+                    SetRuleLine(_cropDiag2, x1, y, r, y1, scaleInv);
+                    break;
+                }
+                default:
+                    SetRuleLine(_cropRuleV1, x + w / 3.0, y, x + w / 3.0, b, scaleInv);
+                    SetRuleLine(_cropRuleV2, x + 2.0 * w / 3.0, y, x + 2.0 * w / 3.0, b, scaleInv);
+                    SetRuleLine(_cropRuleH1, x, y + h / 3.0, r, y + h / 3.0, scaleInv);
+                    SetRuleLine(_cropRuleH2, x, y + 2.0 * h / 3.0, r, y + 2.0 * h / 3.0, scaleInv);
+                    HideRuleLine(_cropDiag1);
+                    HideRuleLine(_cropDiag2);
+                    break;
+            }
+        }
+
+        private void UpdateGuidedOverlayLines(int refW, int refH, double scaleInv)
+        {
+            var guides = _boundVm?.SelectedPhoto?.EditParameters?.PerspectiveGuides;
+            bool showGuided = _boundVm != null && _boundVm.IsCropMode && _boundVm.UprightMode == Fujify.Services.PhotoEditor.UprightMode.Guided && guides != null;
+            for (int i = 0; i < _guidedLines.Length; i++)
+            {
+                var line = _guidedLines[i];
+                if (line == null) continue;
+                if (showGuided && i < guides!.Count)
+                {
+                    var g = guides[i];
+                    line.IsVisible = true;
+                    line.StartPoint = new Point(g.X1 * refW, g.Y1 * refH);
+                    line.EndPoint = new Point(g.X2 * refW, g.Y2 * refH);
+                    line.StrokeThickness = Math.Max(1.5, 2.2 * scaleInv);
+                }
+                else
+                {
+                    line.IsVisible = false;
+                }
+            }
+
+            if (_cropStraightenLine != null && !_isDrawingStraightenLine && !_isDrawingGuidedLine)
+            {
+                _cropStraightenLine.IsVisible = false;
+            }
+        }
+
+        private void UpdateSplitWipeOverlay()
+        {
+            if (_boundVm == null || _viewportHost == null || _splitBeforeClip == null || _splitDividerLine == null) return;
+            if (!_boundVm.IsBeforeAfterSplitWipe) return;
+
+            double vpW = Math.Max(1.0, _viewportHost.Bounds.Width);
+            double vpH = Math.Max(1.0, _viewportHost.Bounds.Height);
+            double splitX = Math.Clamp(_boundVm.SplitWipePosition, 0.02, 0.98) * vpW;
+            _splitBeforeClip.Width = splitX;
+            _splitBeforeClip.Height = vpH;
+            _splitDividerLine.Margin = new Thickness(splitX - 1.0, 0, 0, 0);
+
+            if (_splitBeforeImage != null && _boundVm.ReferencePixelWidth > 0 && _boundVm.ReferencePixelHeight > 0)
+            {
+                _splitBeforeImage.Width = _boundVm.ReferencePixelWidth;
+                _splitBeforeImage.Height = _boundVm.ReferencePixelHeight;
+                _splitBeforeImage.RenderTransformOrigin = RelativePoint.TopLeft;
+                _splitBeforeImage.RenderTransform = _imageStageCanvas?.RenderTransform;
+            }
+        }
+
+        private CropDragHandle HitTestCropHandle(Point imgPt, int refW, int refH)
+        {
+            if (_boundVm == null || refW <= 0 || refH <= 0) return CropDragHandle.None;
+            double x = _boundVm.CropLeft * refW;
+            double y = _boundVm.CropTop * refH;
+            double r = (_boundVm.CropLeft + _boundVm.CropWidth) * refW;
+            double b = (_boundVm.CropTop + _boundVm.CropHeight) * refH;
+            double mx = (x + r) * 0.5;
+            double my = (y + b) * 0.5;
+            double scale = Math.Max(0.05, _appliedScale);
+            double tol = 11.0 / scale;
+
+            if (Math.Abs(imgPt.X - x) <= tol && Math.Abs(imgPt.Y - y) <= tol) return CropDragHandle.TopLeft;
+            if (Math.Abs(imgPt.X - r) <= tol && Math.Abs(imgPt.Y - y) <= tol) return CropDragHandle.TopRight;
+            if (Math.Abs(imgPt.X - x) <= tol && Math.Abs(imgPt.Y - b) <= tol) return CropDragHandle.BottomLeft;
+            if (Math.Abs(imgPt.X - r) <= tol && Math.Abs(imgPt.Y - b) <= tol) return CropDragHandle.BottomRight;
+            if (Math.Abs(imgPt.X - mx) <= tol && Math.Abs(imgPt.Y - y) <= tol) return CropDragHandle.Top;
+            if (Math.Abs(imgPt.X - mx) <= tol && Math.Abs(imgPt.Y - b) <= tol) return CropDragHandle.Bottom;
+            if (Math.Abs(imgPt.X - x) <= tol && Math.Abs(imgPt.Y - my) <= tol) return CropDragHandle.Left;
+            if (Math.Abs(imgPt.X - r) <= tol && Math.Abs(imgPt.Y - my) <= tol) return CropDragHandle.Right;
+
+            if (imgPt.X >= x && imgPt.X <= r && imgPt.Y >= y && imgPt.Y <= b) return CropDragHandle.Move;
+            if (IsExteriorCornerRotateHit(imgPt, x, y, r, b, scale)) return CropDragHandle.Rotate;
+            return CropDragHandle.None;
+        }
+
+        private static double Hypot(double dx, double dy) => Math.Sqrt(dx * dx + dy * dy);
+
+        internal static bool IsExteriorCornerRotateHit(Point imgPt, double x, double y, double r, double b, double scale)
+        {
+            if (imgPt.X >= x && imgPt.X <= r && imgPt.Y >= y && imgPt.Y <= b) return false;
+            double tol = 11.0 / Math.Max(0.05, scale);
+            double rotTol = 54.0 / Math.Max(0.05, scale);
+            // Outside any corner box, within radial corner rotation zone
+            if ((Math.Abs(imgPt.X - x) <= tol && Math.Abs(imgPt.Y - y) <= tol) ||
+                (Math.Abs(imgPt.X - r) <= tol && Math.Abs(imgPt.Y - y) <= tol) ||
+                (Math.Abs(imgPt.X - x) <= tol && Math.Abs(imgPt.Y - b) <= tol) ||
+                (Math.Abs(imgPt.X - r) <= tol && Math.Abs(imgPt.Y - b) <= tol))
+            {
+                return false;
+            }
+
+            return Hypot(imgPt.X - x, imgPt.Y - y) <= rotTol
+                || Hypot(imgPt.X - r, imgPt.Y - y) <= rotTol
+                || Hypot(imgPt.X - x, imgPt.Y - b) <= rotTol
+                || Hypot(imgPt.X - r, imgPt.Y - b) <= rotTol;
+        }
+
+        internal static double NormalizeAngleDeltaRad(double deltaRad)
+        {
+            while (deltaRad > Math.PI) deltaRad -= 2.0 * Math.PI;
+            while (deltaRad < -Math.PI) deltaRad += 2.0 * Math.PI;
+            return deltaRad;
+        }
+
+        internal static double ComputeStraightenZoomFactor(int refW, int refH, double angleDeg)
+        {
+            double rad = Math.Clamp(angleDeg, -45.0, 45.0) * Math.PI / 180.0;
+            double absCos = Math.Abs(Math.Cos(rad));
+            double absSin = Math.Abs(Math.Sin(rad));
+            double aspect = refW > 0 && refH > 0 ? Math.Max((double)refH / refW, (double)refW / refH) : 1.0;
+            return absCos + aspect * absSin;
+        }
+
+        private static Cursor GetCursorForCropHandle(CropDragHandle handle) => handle switch
+        {
+            CropDragHandle.TopLeft => new Cursor(StandardCursorType.TopLeftCorner),
+            CropDragHandle.TopRight => new Cursor(StandardCursorType.TopRightCorner),
+            CropDragHandle.BottomLeft => new Cursor(StandardCursorType.BottomLeftCorner),
+            CropDragHandle.BottomRight => new Cursor(StandardCursorType.BottomRightCorner),
+            CropDragHandle.Top or CropDragHandle.Bottom => new Cursor(StandardCursorType.SizeNorthSouth),
+            CropDragHandle.Left or CropDragHandle.Right => new Cursor(StandardCursorType.SizeWestEast),
+            CropDragHandle.Move => new Cursor(StandardCursorType.SizeAll),
+            CropDragHandle.Rotate => GetRotateCursor(),
+            _ => Cursor.Default
+        };
+
+        private static Cursor GetRotateCursor()
+        {
+            if (_cachedRotateCursor != null) return _cachedRotateCursor;
+            try
+            {
+                const int size = 24;
+                var bmp = new Avalonia.Media.Imaging.WriteableBitmap(
+                    new PixelSize(size, size),
+                    new Vector(96, 96),
+                    Avalonia.Platform.PixelFormat.Bgra8888,
+                    Avalonia.Platform.AlphaFormat.Premul);
+
+                using (var fb = bmp.Lock())
+                {
+                    byte[] pixels = new byte[size * size * 4];
+                    static void BlendPixel(byte[] buf, int w, int px, int py, byte r, byte g, byte b, byte a)
+                    {
+                        if (px < 0 || py < 0 || px >= w || py >= w) return;
+                        int idx = (py * w + px) * 4;
+                        double srcA = a / 255.0;
+                        double invA = 1.0 - srcA;
+                        buf[idx] = (byte)Math.Clamp(b * srcA + buf[idx] * invA, 0, 255);
+                        buf[idx + 1] = (byte)Math.Clamp(g * srcA + buf[idx + 1] * invA, 0, 255);
+                        buf[idx + 2] = (byte)Math.Clamp(r * srcA + buf[idx + 2] * invA, 0, 255);
+                        buf[idx + 3] = (byte)Math.Clamp(a + buf[idx + 3] * invA, 0, 255);
+                    }
+
+                    const double cx = 11.5;
+                    const double cy = 11.5;
+                    const double radius = 6.5;
+
+                    static double DistToSegment(double px, double py, double x1, double y1, double x2, double y2)
+                    {
+                        double dx = x2 - x1;
+                        double dy = y2 - y1;
+                        double lenSq = dx * dx + dy * dy;
+                        double t = lenSq > 1e-6 ? Math.Clamp(((px - x1) * dx + (py - y1) * dy) / lenSq, 0.0, 1.0) : 0.0;
+                        return Hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+                    }
+
+                    // Double-headed curved rotation arc (~220 deg) with dark outline + crisp white core
+                    double a0 = -2.35;
+                    double a1 = 1.15;
+                    double p1x = cx + radius * Math.Cos(a0);
+                    double p1y = cy + radius * Math.Sin(a0);
+                    double p2x = cx + radius * Math.Cos(a1);
+                    double p2y = cy + radius * Math.Sin(a1);
+
+                    for (int py = 0; py < size; py++)
+                    {
+                        for (int px = 0; px < size; px++)
+                        {
+                            double dx = px - cx;
+                            double dy = py - cy;
+                            double ang = Math.Atan2(dy, dx);
+                            double dArc = ang >= a0 && ang <= a1
+                                ? Math.Abs(Hypot(dx, dy) - radius)
+                                : Math.Min(Hypot(px - p1x, py - p1y), Hypot(px - p2x, py - p2y));
+
+                            // Arrowhead at p1 (counter-clockwise end) & p2 (clockwise end)
+                            double dH1 = Math.Min(
+                                DistToSegment(px, py, p1x, p1y, p1x + 3.6, p1y + 0.6),
+                                DistToSegment(px, py, p1x, p1y, p1x + 0.4, p1y + 3.7));
+                            double dH2 = Math.Min(
+                                DistToSegment(px, py, p2x, p2y, p2x - 3.6, p2y - 0.5),
+                                DistToSegment(px, py, p2x, p2y, p2x + 0.8, p2y - 3.6));
+
+                            double d = Math.Min(dArc, Math.Min(dH1, dH2));
+                            if (d <= 2.1)
+                            {
+                                byte outlineA = (byte)Math.Clamp((2.1 - d) / 0.8 * 230.0, 0, 230);
+                                BlendPixel(pixels, size, px, py, 16, 18, 26, outlineA);
+                            }
+                            if (d <= 1.15)
+                            {
+                                byte fillA = (byte)Math.Clamp((1.15 - d) / 0.6 * 255.0, 0, 255);
+                                BlendPixel(pixels, size, px, py, 255, 255, 255, fillA);
+                            }
+                        }
+                    }
+
+                    System.Runtime.InteropServices.Marshal.Copy(pixels, 0, fb.Address, pixels.Length);
+                }
+
+                _cachedRotateCursor = new Cursor(bmp, new PixelPoint(12, 12));
+                return _cachedRotateCursor;
+            }
+            catch
+            {
+                return new Cursor(StandardCursorType.Hand);
+            }
+        }
+
+        private void ZoomAtPoint(double newScale, Point focalPoint)
+        {
+            if (_boundVm == null || _viewportHost == null || _imageStageCanvas == null) return;
+            int refW = _boundVm.ReferencePixelWidth;
+            int refH = _boundVm.ReferencePixelHeight;
+            if (refW <= 0 || refH <= 0) return;
+
+            double vpW = Math.Max(100.0, _viewportHost.Bounds.Width);
+            double vpH = Math.Max(100.0, _viewportHost.Bounds.Height);
+            double oldScale = _appliedScale > 0 ? _appliedScale : _boundVm.EffectiveZoomScale;
+            double clampedScale = Math.Clamp(newScale, 0.05, 6.0);
+
+            double imgX = (focalPoint.X - _panX) / oldScale;
+            double imgY = (focalPoint.Y - _panY) / oldScale;
+
+            _panX = focalPoint.X - imgX * clampedScale;
+            _panY = focalPoint.Y - imgY * clampedScale;
+            _appliedScale = clampedScale;
+            ClampPan(vpW, vpH, refW, refH, clampedScale);
+
+            // Apply MatrixTransform immediately in the exact same UI pass, then sync VM zoom state before ROI check
+            ApplyMatrix(clampedScale, _panX, _panY);
+            _boundVm.SetCustomZoom(clampedScale);
+            NotifyViewportRoi(vpW, vpH, refW, refH, clampedScale);
+        }
+
+        private void OnViewSizeChanged(object? sender, SizeChangedEventArgs e)
+        {
+            ApplyResponsiveLayout(e.NewSize.Width);
+            SyncViewportTransform(anchorToCenterOnZoomChange: false);
+        }
+
+        private bool? _lastLayoutCompact;
+
+        private void ApplyResponsiveLayout(double width)
+        {
+            var root = this.FindControl<Grid>("RootLayoutGrid");
+            var canvas = this.FindControl<Border>("CanvasPanel");
+            var rightHost = this.FindControl<Grid>("RightSidebarHost");
+            var inspector = this.FindControl<Border>("InspectorColumn");
+            var filmstrip = this.FindControl<Border>("FilmstripBorder");
+            if (root == null || canvas == null || rightHost == null || inspector == null) return;
+            if (!IsEffectivelyVisible || width <= 1) return;
+
+            bool compact = width < 780;
+            if (_boundVm != null)
+            {
+                _boundVm.IsMobileLayout = compact;
+            }
+
+            if (compact)
+            {
+                if (_lastLayoutCompact != true)
+                {
+                    root.ColumnDefinitions = new ColumnDefinitions("*");
+                    root.RowDefinitions = new RowDefinitions("*,Auto,Auto");
+                    _lastLayoutCompact = true;
+                }
+                root.Margin = new Thickness(0);
+                Grid.SetRow(canvas, 0);
+                Grid.SetColumn(canvas, 0);
+                canvas.Margin = new Thickness(0);
+                canvas.CornerRadius = new CornerRadius(0);
+                canvas.BorderThickness = new Thickness(0);
+                canvas.Background = Avalonia.Media.Brushes.Transparent;
+
+                // Float Filmstrip cleanly OVER the bottom of the preview canvas with glass blur (zero preview shrink)
+                if (filmstrip != null)
+                {
+                    Grid.SetRow(filmstrip, 1);
+                    filmstrip.ZIndex = 220;
+                    filmstrip.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Bottom;
+                    filmstrip.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch;
+                    filmstrip.Margin = new Thickness(10, 0, 10, 42);
+                    filmstrip.CornerRadius = new CornerRadius(20);
+                    filmstrip.BorderThickness = new Thickness(1);
+                    filmstrip.Background = Avalonia.Media.Brushes.Transparent;
+                }
+
+                // Float Submenu Drawer OVER the bottom of the preview canvas (Row 0) with blur backdrop (zero preview shrink)
+                Grid.SetRow(rightHost, 0);
+                Grid.SetColumn(rightHost, 0);
+                rightHost.ZIndex = 260;
+                rightHost.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Bottom;
+                rightHost.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch;
+                inspector.Width = double.NaN;
+                inspector.MinWidth = 0;
+                inspector.MaxWidth = double.PositiveInfinity;
+                inspector.MaxHeight = 250;
+                inspector.Margin = new Thickness(0);
+                inspector.CornerRadius = new CornerRadius(24, 24, 0, 0);
+                inspector.BorderThickness = new Thickness(1, 1, 1, 0);
+                inspector.Background = Avalonia.Media.Brushes.Transparent;
+                inspector.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch;
+            }
+            else
+            {
+                double maxAllowed = Math.Clamp(width - 360.0, PhotoEditorViewModel.MinInspectorWidth, PhotoEditorViewModel.MaxInspectorWidth);
+                double desiredWidth = Math.Clamp(_boundVm?.InspectorWidth ?? PhotoEditorViewModel.DefaultInspectorWidth, PhotoEditorViewModel.MinInspectorWidth, maxAllowed);
+
+                if (_lastLayoutCompact != false || root.ColumnDefinitions.Count != 3)
+                {
+                    var colViewport = new ColumnDefinition(1, GridUnitType.Star) { MinWidth = 300 };
+                    var colSplitter = new ColumnDefinition(12, GridUnitType.Pixel);
+                    var colInspector = new ColumnDefinition(desiredWidth, GridUnitType.Pixel)
+                    {
+                        MinWidth = PhotoEditorViewModel.MinInspectorWidth,
+                        MaxWidth = maxAllowed
+                    };
+                    root.ColumnDefinitions = new ColumnDefinitions { colViewport, colSplitter, colInspector };
+                    root.RowDefinitions = new RowDefinitions("*,Auto,Auto");
+                    _lastLayoutCompact = false;
+                }
+                else
+                {
+                    var colInspector = root.ColumnDefinitions[2];
+                    colInspector.MinWidth = PhotoEditorViewModel.MinInspectorWidth;
+                    colInspector.MaxWidth = maxAllowed;
+                    if (colInspector.Width.IsAbsolute && colInspector.Width.Value > maxAllowed)
+                    {
+                        colInspector.Width = new GridLength(maxAllowed, GridUnitType.Pixel);
+                    }
+                }
+
+                root.Margin = new Thickness(12, 18, 24, 24);
+                Grid.SetRow(canvas, 0);
+                Grid.SetColumn(canvas, 0);
+                canvas.Margin = new Thickness(0);
+                canvas.ClearValue(Border.CornerRadiusProperty);
+                canvas.ClearValue(Border.BorderThicknessProperty);
+                canvas.ClearValue(Border.BackgroundProperty);
+
+                if (filmstrip != null)
+                {
+                    Grid.SetRow(filmstrip, 2);
+                    filmstrip.ZIndex = 0;
+                    filmstrip.ClearValue(VerticalAlignmentProperty);
+                    filmstrip.ClearValue(MarginProperty);
+                    filmstrip.CornerRadius = new CornerRadius(0, 0, 22, 22);
+                    filmstrip.BorderThickness = new Thickness(0, 1, 0, 0);
+                    filmstrip.ClearValue(Border.BackgroundProperty);
+                }
+
+                Grid.SetRow(rightHost, 0);
+                Grid.SetColumn(rightHost, 2);
+                rightHost.ZIndex = 0;
+                rightHost.ClearValue(VerticalAlignmentProperty);
+                rightHost.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch;
+                inspector.ClearValue(WidthProperty);
+                inspector.ClearValue(MinWidthProperty);
+                inspector.ClearValue(MaxWidthProperty);
+                inspector.ClearValue(MaxHeightProperty);
+                inspector.ClearValue(MarginProperty);
+                inspector.ClearValue(Border.CornerRadiusProperty);
+                inspector.ClearValue(Border.BorderThicknessProperty);
+                inspector.ClearValue(Border.BackgroundProperty);
+                inspector.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch;
+            }
+        }
+
+        public void ApplyMobileSafeArea(double leftInset, double rightInset, double floatingNavClearance, double topInset = 0)
+        {
+            var topBarContent = this.FindControl<Grid>("EditorTopBarContent");
+            if (topBarContent != null)
+            {
+                topBarContent.Margin = new Thickness(10 + leftInset, 4 + topInset, 10 + rightInset, 7);
+            }
+            var toolBar = this.FindControl<Border>("MobileBottomToolBar");
+            if (toolBar != null)
+            {
+                toolBar.Padding = new Thickness(10 + leftInset, 8, 10 + rightInset, floatingNavClearance);
+            }
+        }
+
+        private void MobileOverflowBackdrop_PointerPressed(object? sender, PointerPressedEventArgs e)
+        {
+            if (_boundVm != null && _boundVm.IsMobileOverflowOpen)
+            {
+                _boundVm.IsMobileOverflowOpen = false;
+                e.Handled = true;
+            }
+        }
+
+        private void MobileOverflowCard_PointerPressed(object? sender, PointerPressedEventArgs e)
+        {
+            // Keep clicks inside the frosted overflow popover from closing it via the backdrop.
+            e.Handled = true;
+        }
+
+        private void InspectorSplitter_DragCompleted(object? sender, VectorEventArgs e)
+        {
+            var root = this.FindControl<Grid>("RootLayoutGrid");
+            if (root == null || root.ColumnDefinitions.Count != 3 || _boundVm == null) return;
+            double actual = root.ColumnDefinitions[2].ActualWidth;
+            if (actual <= 1 && root.ColumnDefinitions[2].Width.IsAbsolute)
+            {
+                actual = root.ColumnDefinitions[2].Width.Value;
+            }
+            if (actual > 1)
+            {
+                _boundVm.InspectorWidth = actual;
+            }
+            SyncViewportTransform(anchorToCenterOnZoomChange: false);
+        }
+
+        private void Viewport_PointerWheelChanged(object? sender, PointerWheelEventArgs e)
+        {
+            if (_boundVm == null || !_boundVm.HasSelectedPhoto || _viewportHost == null) return;
+
+            int refW = _boundVm.ReferencePixelWidth;
+            int refH = _boundVm.ReferencePixelHeight;
+            if (refW <= 0 || refH <= 0) return;
+
+            double vpW = Math.Max(100.0, _viewportHost.Bounds.Width);
+            double vpH = Math.Max(100.0, _viewportHost.Bounds.Height);
+            bool ctrl = (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Meta)) != 0;
+            bool alt = (e.KeyModifiers & KeyModifiers.Alt) != 0;
+            const double scrollStep = 64.0;
+
+            if (ctrl && !alt)
+            {
+                double dy = Math.Abs(e.Delta.Y) > 1e-4 ? e.Delta.Y : e.Delta.X;
+                _panY += dy * scrollStep;
+                ClampPan(vpW, vpH, refW, refH, _appliedScale);
+                ApplyMatrix(_appliedScale, _panX, _panY);
+                NotifyViewportRoi(vpW, vpH, refW, refH, _appliedScale);
+                e.Handled = true;
+                return;
+            }
+
+            if (alt && !ctrl)
+            {
+                double dx = Math.Abs(e.Delta.X) > Math.Abs(e.Delta.Y) ? e.Delta.X : e.Delta.Y;
+                _panX += dx * scrollStep;
+                ClampPan(vpW, vpH, refW, refH, _appliedScale);
+                ApplyMatrix(_appliedScale, _panX, _panY);
+                NotifyViewportRoi(vpW, vpH, refW, refH, _appliedScale);
+                e.Handled = true;
+                return;
+            }
+
+            // Plain scroll wheel -> zoom only (anchored under pointer in one atomic transform)
+            double delta = Math.Abs(e.Delta.Y) > 1e-4 ? e.Delta.Y : e.Delta.X;
+            if (Math.Abs(delta) > 1e-4)
+            {
+                double newScale = _appliedScale * Math.Pow(1.15, delta);
+                ZoomAtPoint(newScale, e.GetPosition(_viewportHost));
+            }
+
+            e.Handled = true;
+        }
+
+        private void Viewport_PointerPressed(object? sender, PointerPressedEventArgs e)
+        {
+            if (_viewportHost == null || _boundVm == null || !_boundVm.HasSelectedPhoto) return;
+            var props = e.GetCurrentPoint(_viewportHost).Properties;
+            if (!props.IsLeftButtonPressed) return;
+
+            Point vpPos = e.GetPosition(_viewportHost);
+
+            if (_boundVm.IsBeforeAfterSplitWipe && _viewportHost.Bounds.Width > 10.0)
+            {
+                double splitX = Math.Clamp(_boundVm.SplitWipePosition, 0.02, 0.98) * _viewportHost.Bounds.Width;
+                if (Math.Abs(vpPos.X - splitX) <= 14.0)
+                {
+                    _isDraggingSplitWipe = true;
+                    e.Pointer.Capture(_viewportHost);
+                    _viewportHost.Cursor = new Cursor(StandardCursorType.SizeWestEast);
+                    e.Handled = true;
+                    return;
+                }
+            }
+
+            if (_boundVm.IsPickingPointColor && _appliedScale > 0 && _boundVm.ReferencePixelWidth > 0 && _boundVm.ReferencePixelHeight > 0)
+            {
+                double imgX = (vpPos.X - _panX) / _appliedScale;
+                double imgY = (vpPos.Y - _panY) / _appliedScale;
+                float nx = (float)Math.Clamp(imgX / _boundVm.ReferencePixelWidth, 0.0, 1.0);
+                float ny = (float)Math.Clamp(imgY / _boundVm.ReferencePixelHeight, 0.0, 1.0);
+                if (_boundVm.TryPickPointColorAtNormalizedCanvas(nx, ny))
+                {
+                    e.Handled = true;
+                    return;
+                }
+            }
+
+            if (TryHandleMaskPointerPressed(e, vpPos)) return;
+
+            if (_boundVm.IsCropMode && _appliedScale > 0)
+            {
+                int refW = _boundVm.ReferencePixelWidth;
+                int refH = _boundVm.ReferencePixelHeight;
+                Point imgPt = new((vpPos.X - _panX) / _appliedScale, (vpPos.Y - _panY) / _appliedScale);
+                if (_boundVm.IsStraightenLineToolActive && refW > 0 && refH > 0)
+                {
+                    _isDrawingStraightenLine = true;
+                    _drawLineStartImg = imgPt;
+                    if (_cropStraightenLine != null)
+                    {
+                        _cropStraightenLine.StartPoint = imgPt;
+                        _cropStraightenLine.EndPoint = imgPt;
+                        _cropStraightenLine.Stroke = Avalonia.Media.Brushes.Cyan;
+                        _cropStraightenLine.StrokeThickness = Math.Max(1.5, 2.0 / Math.Max(0.05, _appliedScale));
+                        _cropStraightenLine.IsVisible = true;
+                    }
+                    e.Pointer.Capture(_viewportHost);
+                    _viewportHost.Cursor = new Cursor(StandardCursorType.Cross);
+                    e.Handled = true;
+                    return;
+                }
+
+                var hit = HitTestCropHandle(imgPt, refW, refH);
+                if (_boundVm.UprightMode == Fujify.Services.PhotoEditor.UprightMode.Guided &&
+                    !e.KeyModifiers.HasFlag(KeyModifiers.Alt) &&
+                    _boundVm.PerspectiveGuidesCount < 4 &&
+                    (hit == CropDragHandle.None || hit == CropDragHandle.Move) &&
+                    refW > 0 && refH > 0)
+                {
+                    _isDrawingGuidedLine = true;
+                    _drawLineStartImg = imgPt;
+                    if (_cropStraightenLine != null)
+                    {
+                        _cropStraightenLine.StartPoint = imgPt;
+                        _cropStraightenLine.EndPoint = imgPt;
+                        _cropStraightenLine.Stroke = Avalonia.Media.Brushes.Gold;
+                        _cropStraightenLine.StrokeThickness = Math.Max(1.5, 2.0 / Math.Max(0.05, _appliedScale));
+                        _cropStraightenLine.IsVisible = true;
+                    }
+                    e.Pointer.Capture(_viewportHost);
+                    _viewportHost.Cursor = new Cursor(StandardCursorType.Cross);
+                    e.Handled = true;
+                    return;
+                }
+
+                if (hit != CropDragHandle.None)
+                {
+                    _activeCropHandle = hit;
+                    _cropDragStartImg = imgPt;
+                    _cropStartL = _boundVm.CropLeft;
+                    _cropStartT = _boundVm.CropTop;
+                    _cropStartW = _boundVm.CropWidth;
+                    _cropStartH = _boundVm.CropHeight;
+                    if (hit == CropDragHandle.Rotate)
+                    {
+                        double cx = refW * 0.5;
+                        double cy = refH * 0.5;
+                        _rotateStartAngleDeg = _boundVm.StraightenAngleDeg;
+                        _rotatePrevPointerAngleRad = Math.Atan2(imgPt.Y - cy, imgPt.X - cx);
+                        _rotateAccumDeltaDeg = 0.0;
+                        _rotateAngleChanged = false;
+                        _boundVm.BeginRotateInteraction();
+                    }
+                    else
+                    {
+                        _boundVm.BeginCropInteraction();
+                    }
+                    e.Pointer.Capture(_viewportHost);
+                    _viewportHost.Cursor = GetCursorForCropHandle(hit);
+                    e.Handled = true;
+                    return;
+                }
+            }
+
+            _isPointerDown = true;
+            _isPanning = false;
+            _panStartPoint = vpPos;
+            _panStartX = _panX;
+            _panStartY = _panY;
+        }
+
+        private void Viewport_PointerMoved(object? sender, PointerEventArgs e)
+        {
+            if (_viewportHost == null || _boundVm == null) return;
+
+            if (_isDraggingSplitWipe && _viewportHost.Bounds.Width > 10.0)
+            {
+                Point vpPos = e.GetPosition(_viewportHost);
+                _boundVm.SplitWipePosition = (float)Math.Clamp(vpPos.X / _viewportHost.Bounds.Width, 0.02, 0.98);
+                UpdateSplitWipeOverlay();
+                e.Handled = true;
+                return;
+            }
+
+            if ((_isDrawingStraightenLine || _isDrawingGuidedLine) && _appliedScale > 0)
+            {
+                Point vpPos = e.GetPosition(_viewportHost);
+                Point imgPt = new((vpPos.X - _panX) / _appliedScale, (vpPos.Y - _panY) / _appliedScale);
+                if (_cropStraightenLine != null)
+                {
+                    _cropStraightenLine.StartPoint = _drawLineStartImg;
+                    _cropStraightenLine.EndPoint = imgPt;
+                }
+                e.Handled = true;
+                return;
+            }
+
+            if (TryHandleMaskPointerMoved(e, e.GetPosition(_viewportHost)))
+            {
+                return;
+            }
+
+            if (_activeCropHandle != CropDragHandle.None && _appliedScale > 0)
+            {
+                int refW = _boundVm.ReferencePixelWidth;
+                int refH = _boundVm.ReferencePixelHeight;
+                if (refW <= 0 || refH <= 0) return;
+
+                Point vpPos = e.GetPosition(_viewportHost);
+
+                if (_activeCropHandle == CropDragHandle.Rotate)
+                {
+                    double rawImgX = (vpPos.X - _panX) / _appliedScale;
+                    double rawImgY = (vpPos.Y - _panY) / _appliedScale;
+                    double cx = refW * 0.5;
+                    double cy = refH * 0.5;
+                    if (Hypot(rawImgX - cx, rawImgY - cy) > 8.0)
+                    {
+                        double currRad = Math.Atan2(rawImgY - cy, rawImgX - cx);
+                        double dRad = NormalizeAngleDeltaRad(currRad - _rotatePrevPointerAngleRad);
+                        _rotatePrevPointerAngleRad = currRad;
+
+                        double dDeg = dRad * (180.0 / Math.PI);
+                        double clampedTotal = Math.Clamp(_rotateStartAngleDeg + _rotateAccumDeltaDeg + dDeg, -45.0, 45.0);
+                        _rotateAccumDeltaDeg = clampedTotal - _rotateStartAngleDeg;
+                        if (Math.Abs(_rotateAccumDeltaDeg) > 0.01)
+                        {
+                            _rotateAngleChanged = true;
+                        }
+
+                        _boundVm.SetStraightenAngleLive((float)clampedTotal);
+                        UpdateCropPreviewRotationTransform();
+                    }
+
+                    e.Handled = true;
+                    return;
+                }
+
+                double imgX = Math.Clamp((vpPos.X - _panX) / _appliedScale, 0.0, refW);
+                double imgY = Math.Clamp((vpPos.Y - _panY) / _appliedScale, 0.0, refH);
+
+                if (_activeCropHandle == CropDragHandle.Move)
+                {
+                    float dxNorm = (float)((imgX - _cropDragStartImg.X) / refW);
+                    float dyNorm = (float)((imgY - _cropDragStartImg.Y) / refH);
+                    float ml = Math.Clamp(_cropStartL + dxNorm, 0f, 1f - _cropStartW);
+                    float mt = Math.Clamp(_cropStartT + dyNorm, 0f, 1f - _cropStartH);
+                    _boundVm.SetCropRect(ml, mt, _cropStartW, _cropStartH);
+                    e.Handled = true;
+                    return;
+                }
+
+                // Compute in exact image pixels relative to the fixed opposite anchor
+                double l0 = _cropStartL * refW;
+                double t0 = _cropStartT * refH;
+                double r0 = (_cropStartL + _cropStartW) * refW;
+                double b0 = (_cropStartT + _cropStartH) * refH;
+                double minPx = Math.Max(16.0, 0.05 * Math.Min(refW, refH));
+
+                float? targetAspect = _boundVm.GetActiveTargetAspectRatio();
+                bool touchL = _activeCropHandle is CropDragHandle.TopLeft or CropDragHandle.Left or CropDragHandle.BottomLeft;
+                bool touchR = _activeCropHandle is CropDragHandle.TopRight or CropDragHandle.Right or CropDragHandle.BottomRight;
+                bool touchT = _activeCropHandle is CropDragHandle.TopLeft or CropDragHandle.Top or CropDragHandle.TopRight;
+                bool touchB = _activeCropHandle is CropDragHandle.BottomLeft or CropDragHandle.Bottom or CropDragHandle.BottomRight;
+
+                double nl = l0, nt = t0, nr = r0, nb = b0;
+
+                if (targetAspect == null || targetAspect.Value <= 0f)
+                {
+                    // Free aspect ratio: move dragged edges directly with strict anchor opposite edges
+                    if (touchL) nl = Math.Clamp(imgX, 0.0, r0 - minPx);
+                    if (touchR) nr = Math.Clamp(imgX, l0 + minPx, refW);
+                    if (touchT) nt = Math.Clamp(imgY, 0.0, b0 - minPx);
+                    if (touchB) nb = Math.Clamp(imgY, t0 + minPx, refH);
+                }
+                else
+                {
+                    double aspect = targetAspect.Value;
+                    bool isCorner = (touchL || touchR) && (touchT || touchB);
+
+                    if (isCorner)
+                    {
+                        // Fixed opposite corner anchor (ax, ay)
+                        double ax = touchL ? r0 : l0;
+                        double ay = touchT ? b0 : t0;
+                        double maxW = touchL ? ax : (refW - ax);
+                        double maxH = touchT ? ay : (refH - ay);
+                        double maxLockedW = Math.Min(maxW, maxH * aspect);
+                        double minLockedW = Math.Min(maxLockedW, Math.Max(minPx, minPx * aspect));
+
+                        double rawW = Math.Max(0.0, touchL ? (ax - imgX) : (imgX - ax));
+                        double rawH = Math.Max(0.0, touchT ? (ay - imgY) : (imgY - ay));
+                        double dxDrag = Math.Abs(imgX - _cropDragStartImg.X);
+                        double dyDrag = Math.Abs(imgY - _cropDragStartImg.Y);
+                        double desiredW = dxDrag >= dyDrag * aspect ? rawW : rawH * aspect;
+
+                        double pw = Math.Clamp(desiredW, minLockedW, maxLockedW);
+                        double ph = pw / aspect;
+
+                        nl = touchL ? ax - pw : ax;
+                        nr = touchL ? ax : ax + pw;
+                        nt = touchT ? ay - ph : ay;
+                        nb = touchT ? ay : ay + ph;
+                    }
+                    else if (touchL || touchR)
+                    {
+                        // Horizontal edge drag with vertical center anchored
+                        double ax = touchL ? r0 : l0;
+                        double cy = (t0 + b0) * 0.5;
+                        double maxHalfH = Math.Min(cy, refH - cy);
+                        double maxWFromH = (2.0 * maxHalfH) * aspect;
+                        double maxWFromX = touchL ? ax : (refW - ax);
+                        double maxLockedW = Math.Min(maxWFromX, maxWFromH);
+                        double minLockedW = Math.Min(maxLockedW, Math.Max(minPx, minPx * aspect));
+
+                        double rawW = Math.Max(0.0, touchL ? (ax - imgX) : (imgX - ax));
+                        double pw = Math.Clamp(rawW, minLockedW, maxLockedW);
+                        double ph = pw / aspect;
+
+                        nl = touchL ? ax - pw : ax;
+                        nr = touchL ? ax : ax + pw;
+                        nt = cy - ph * 0.5;
+                        nb = cy + ph * 0.5;
+                    }
+                    else
+                    {
+                        // Vertical edge drag with horizontal center anchored
+                        double ay = touchT ? b0 : t0;
+                        double cx = (l0 + r0) * 0.5;
+                        double maxHalfW = Math.Min(cx, refW - cx);
+                        double maxHFromW = (2.0 * maxHalfW) / aspect;
+                        double maxHFromY = touchT ? ay : (refH - ay);
+                        double maxLockedH = Math.Min(maxHFromY, maxHFromW);
+                        double minLockedH = Math.Min(maxLockedH, Math.Max(minPx, minPx / aspect));
+
+                        double rawH = Math.Max(0.0, touchT ? (ay - imgY) : (imgY - ay));
+                        double ph = Math.Clamp(rawH, minLockedH, maxLockedH);
+                        double pw = ph * aspect;
+
+                        nt = touchT ? ay - ph : ay;
+                        nb = touchT ? ay : ay + ph;
+                        nl = cx - pw * 0.5;
+                        nr = cx + pw * 0.5;
+                    }
+                }
+
+                _boundVm.SetCropRect(
+                    (float)(nl / refW),
+                    (float)(nt / refH),
+                    (float)((nr - nl) / refW),
+                    (float)((nb - nt) / refH));
+                e.Handled = true;
+                return;
+            }
+
+            if (!_isPointerDown && _boundVm.IsBeforeAfterSplitWipe && _viewportHost.Bounds.Width > 10.0)
+            {
+                Point vpPos = e.GetPosition(_viewportHost);
+                double splitX = Math.Clamp(_boundVm.SplitWipePosition, 0.02, 0.98) * _viewportHost.Bounds.Width;
+                if (Math.Abs(vpPos.X - splitX) <= 14.0)
+                {
+                    _viewportHost.Cursor = new Cursor(StandardCursorType.SizeWestEast);
+                }
+                else if (!_boundVm.IsCropMode)
+                {
+                    _viewportHost.Cursor = Cursor.Default;
+                }
+            }
+
+            if (!_isPointerDown && _boundVm.IsCropMode && _appliedScale > 0)
+            {
+                Point vpPos = e.GetPosition(_viewportHost);
+                if (_boundVm.IsStraightenLineToolActive)
+                {
+                    _viewportHost.Cursor = new Cursor(StandardCursorType.Cross);
+                }
+                else
+                {
+                    Point imgPt = new((vpPos.X - _panX) / _appliedScale, (vpPos.Y - _panY) / _appliedScale);
+                    var hit = HitTestCropHandle(imgPt, _boundVm.ReferencePixelWidth, _boundVm.ReferencePixelHeight);
+                    _viewportHost.Cursor = (_boundVm.UprightMode == Fujify.Services.PhotoEditor.UprightMode.Guided && (hit == CropDragHandle.None || hit == CropDragHandle.Move))
+                        ? new Cursor(StandardCursorType.Cross)
+                        : GetCursorForCropHandle(hit);
+                }
+            }
+
+            if (!_isPointerDown) return;
+
+            Point current = e.GetPosition(_viewportHost);
+            double dx = current.X - _panStartPoint.X;
+            double dy = current.Y - _panStartPoint.Y;
+
+            if (!_isPanning)
+            {
+                if (Math.Abs(dx) < 3.0 && Math.Abs(dy) < 3.0) return;
+                _isPanning = true;
+                e.Pointer.Capture(_viewportHost);
+                _viewportHost.Cursor = new Cursor(StandardCursorType.SizeAll);
+            }
+
+            int refWPan = _boundVm.ReferencePixelWidth;
+            int refHPan = _boundVm.ReferencePixelHeight;
+            double vpW = Math.Max(100.0, _viewportHost.Bounds.Width);
+            double vpH = Math.Max(100.0, _viewportHost.Bounds.Height);
+
+            _panX = _panStartX + dx;
+            _panY = _panStartY + dy;
+            ClampPan(vpW, vpH, refWPan, refHPan, _appliedScale);
+            ApplyMatrix(_appliedScale, _panX, _panY);
+            NotifyViewportRoi(vpW, vpH, refWPan, refHPan, _appliedScale);
+            e.Handled = true;
+        }
+
+        private void Viewport_PointerReleased(object? sender, PointerReleasedEventArgs e)
+        {
+            EndPan(e.Pointer);
+        }
+
+        private void Viewport_PointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+        {
+            EndPan(null);
+        }
+
+        private void EndPan(IPointer? pointer)
+        {
+            if (_isDraggingSplitWipe)
+            {
+                _isDraggingSplitWipe = false;
+                pointer?.Capture(null);
+                if (_viewportHost != null) _viewportHost.Cursor = Cursor.Default;
+                return;
+            }
+            if (_isDrawingStraightenLine || _isDrawingGuidedLine)
+            {
+                bool wasStraighten = _isDrawingStraightenLine;
+                _isDrawingStraightenLine = false;
+                _isDrawingGuidedLine = false;
+                if (_cropStraightenLine != null && _boundVm != null && _boundVm.ReferencePixelWidth > 0 && _boundVm.ReferencePixelHeight > 0)
+                {
+                    double refW = _boundVm.ReferencePixelWidth;
+                    double refH = _boundVm.ReferencePixelHeight;
+                    float x1 = (float)(_cropStraightenLine.StartPoint.X / refW);
+                    float y1 = (float)(_cropStraightenLine.StartPoint.Y / refH);
+                    float x2 = (float)(_cropStraightenLine.EndPoint.X / refW);
+                    float y2 = (float)(_cropStraightenLine.EndPoint.Y / refH);
+                    _cropStraightenLine.IsVisible = false;
+                    if (wasStraighten)
+                    {
+                        _boundVm.ApplyStraightenLineNormalized(x1, y1, x2, y2);
+                    }
+                    else
+                    {
+                        _boundVm.AddPerspectiveGuideNormalized(x1, y1, x2, y2);
+                        UpdateCropOverlay();
+                    }
+                }
+                else if (_cropStraightenLine != null)
+                {
+                    _cropStraightenLine.IsVisible = false;
+                }
+                pointer?.Capture(null);
+                if (_viewportHost != null) _viewportHost.Cursor = Cursor.Default;
+                return;
+            }
+
+            if (TryEndMaskDrag(pointer))
+            {
+                _isPointerDown = false;
+                _isPanning = false;
+                return;
+            }
+            var finishedHandle = _activeCropHandle;
+            bool wasCropDrag = finishedHandle != CropDragHandle.None;
+            bool wasActive = _isPanning || wasCropDrag;
+            _isPointerDown = false;
+            _isPanning = false;
+            _activeCropHandle = CropDragHandle.None;
+            if (_viewportHost != null)
+            {
+                _viewportHost.Cursor = Cursor.Default;
+            }
+            if (wasActive && pointer != null)
+            {
+                pointer.Capture(null);
+            }
+            if (finishedHandle == CropDragHandle.Rotate)
+            {
+                _boundVm?.CommitRotateInteraction(_rotateAngleChanged);
+                UpdateCropPreviewRotationTransform();
+                _rotateAngleChanged = false;
+            }
+            else if (wasCropDrag)
+            {
+                _boundVm?.CommitCropInteraction();
+            }
+        }
+
+        private void Viewport_DoubleTapped(object? sender, TappedEventArgs e)
+        {
+            if (_boundVm == null || !_boundVm.HasSelectedPhoto || _viewportHost == null) return;
+            if (_boundVm.IsCropMode)
+            {
+                _boundVm.IsCropMode = false;
+                e.Handled = true;
+                return;
+            }
+            if (_boundVm.IsFitZoom)
+            {
+                ZoomAtPoint(1.0, e.GetPosition(_viewportHost));
+            }
+            else
+            {
+                _boundVm.ZoomFitCommand.Execute(null);
+            }
+            e.Handled = true;
+        }
+
+        private void OnDragOver(object? sender, DragEventArgs e)
+        {
+            if (e.DataTransfer.Contains(DataFormat.File))
+            {
+                e.DragEffects = DragDropEffects.Copy;
+                e.Handled = true;
+            }
+        }
+
+        private void OnDrop(object? sender, DragEventArgs e)
+        {
+            if (DataContext is not PhotoEditorViewModel vm) return;
+            if (!e.DataTransfer.Contains(DataFormat.File)) return;
+
+            var items = e.DataTransfer.TryGetFiles();
+            if (items == null) return;
+
+            var paths = items
+                .Select(i => i.TryGetLocalPath())
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .Cast<string>()
+                .ToList();
+
+            if (paths.Count > 0)
+            {
+                vm.OpenPaths(paths, selectFirst: true);
+                e.Handled = true;
+            }
+        }
+    }
+}

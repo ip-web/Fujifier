@@ -34,6 +34,8 @@ using Fujify.Views;
 
 namespace Fujify.Services
 {
+    public sealed record PlatformDirectoryEntry(string FullPath, string Name, bool IsDirectory, long SizeBytes);
+
     public class DialogService : IDialogService
     {
         private readonly ISettingsService _settingsService;
@@ -43,6 +45,9 @@ namespace Fujify.Services
         public static Func<string>? PlatformDefaultOutputDirectoryResolver { get; set; }
         public static Func<Uri, string?>? PlatformFolderResolver { get; set; }
         public static Action? PlatformEnsurePermissionsCallback { get; set; }
+        public static Func<string, bool>? PlatformDirectoryExistsResolver { get; set; }
+        public static Func<string, IReadOnlyList<PlatformDirectoryEntry>?>? PlatformDirectoryEnumerator { get; set; }
+        public static Func<string, string?>? PlatformFileMaterializer { get; set; }
 
         public static string ResolveAndroidStoragePath(Uri uri)
         {
@@ -56,6 +61,14 @@ namespace Fujify.Services
 
             string unescaped = Uri.UnescapeDataString(pathOrUri).Trim();
 
+            // 0. Raw POSIX document IDs (e.g. raw:/storage/emulated/0/Download/...)
+            int rawIdx = unescaped.IndexOf("raw:", StringComparison.OrdinalIgnoreCase);
+            if (rawIdx >= 0)
+            {
+                string rawPath = unescaped.Substring(rawIdx + "raw:".Length).Trim().Replace('\\', '/');
+                if (rawPath.StartsWith('/')) return rawPath;
+            }
+
             // 1. Primary external storage check (e.g. primary:Folder or /tree/primary:Folder)
             int primaryIdx = unescaped.IndexOf("primary:", StringComparison.OrdinalIgnoreCase);
             if (primaryIdx >= 0)
@@ -63,6 +76,15 @@ namespace Fujify.Services
                 string relativePath = unescaped.Substring(primaryIdx + "primary:".Length).TrimStart('/', '\\').Replace('\\', '/');
                 string baseDir = "/storage/emulated/0";
                 return string.IsNullOrEmpty(relativePath) ? baseDir : $"{baseDir}/{relativePath}";
+            }
+
+            // 1b. Android Documents "home:" volume (e.g. home:MyFolder -> /storage/emulated/0/Documents/MyFolder)
+            int homeIdx = unescaped.IndexOf("home:", StringComparison.OrdinalIgnoreCase);
+            if (homeIdx >= 0)
+            {
+                string rel = unescaped.Substring(homeIdx + "home:".Length).TrimStart('/', '\\').Replace('\\', '/');
+                string docsBase = "/storage/emulated/0/Documents";
+                return string.IsNullOrEmpty(rel) ? docsBase : $"{docsBase}/{rel}";
             }
 
             // 2. Secondary volume / SD card (e.g. /tree/1234-5678:Folder)
@@ -81,9 +103,27 @@ namespace Fujify.Services
                     {
                         return string.IsNullOrEmpty(rel) ? "/storage/emulated/0" : $"/storage/emulated/0/{rel}";
                     }
+                    if (volume.Equals("home", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return string.IsNullOrEmpty(rel) ? "/storage/emulated/0/Documents" : $"/storage/emulated/0/Documents/{rel}";
+                    }
+                    if (volume.Equals("raw", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return rel.StartsWith('/') ? rel : $"/{rel}";
+                    }
                     string baseVol = $"/storage/{volume}";
                     return string.IsNullOrEmpty(rel) ? baseVol : $"{baseVol}/{rel}";
                 }
+            }
+
+            // 2b. Bare docId "<volume>:<rel>" (passed directly from DocumentsContract.GetTreeDocumentId; exclude Windows drive letters like C:\)
+            int bareColon = unescaped.IndexOf(':');
+            if (bareColon > 1 && !unescaped.Contains("://", StringComparison.Ordinal))
+            {
+                string volume = unescaped.Substring(0, bareColon);
+                string rel = unescaped.Substring(bareColon + 1).TrimStart('/', '\\').Replace('\\', '/');
+                string baseVol = $"/storage/{volume}";
+                return string.IsNullOrEmpty(rel) ? baseVol : $"{baseVol}/{rel}";
             }
 
             // 3. Raw /tree/ path without colon
@@ -660,11 +700,6 @@ namespace Fujify.Services
 
             if (folders.Count == 0) return null;
             var folder = folders[0];
-            string? localPath = folder.TryGetLocalPath();
-            if (!string.IsNullOrEmpty(localPath) && Directory.Exists(localPath))
-            {
-                return localPath;
-            }
 
             if (PlatformFolderResolver != null)
             {
@@ -677,6 +712,12 @@ namespace Fujify.Services
                     }
                 }
                 catch { }
+            }
+
+            string? localPath = folder.TryGetLocalPath();
+            if (!string.IsNullOrEmpty(localPath) && Directory.Exists(localPath))
+            {
+                return localPath;
             }
 
             string resolvedAndroid = ResolveAndroidStoragePath(folder.Path);
@@ -752,6 +793,173 @@ namespace Fujify.Services
             {
                 dialog.Show();
             }
+        }
+
+        public async Task<string?> ShowSaveImageDialogAsync(
+            Window? owner,
+            string title,
+            string suggestedFileName,
+            string? initialDirectory,
+            string extension)
+        {
+            if (Application.Current == null) return null;
+            if (!Dispatcher.UIThread.CheckAccess())
+            {
+                return await Dispatcher.UIThread.InvokeAsync(() =>
+                    ShowSaveImageDialogAsync(owner, title, suggestedFileName, initialDirectory, extension));
+            }
+
+            var storage = GetStorageProvider(owner);
+            if (storage == null) return null;
+
+            IStorageFolder? startFolder = null;
+            if (!string.IsNullOrWhiteSpace(initialDirectory) && Directory.Exists(initialDirectory))
+            {
+                try { startFolder = await storage.TryGetFolderFromPathAsync(initialDirectory); } catch { }
+            }
+
+            var fileTypes = extension.Equals("png", StringComparison.OrdinalIgnoreCase)
+                ? new[] { new FilePickerFileType("PNG Image") { Patterns = new[] { "*.png" } } }
+                : new[] { new FilePickerFileType("JPEG Image") { Patterns = new[] { "*.jpg", "*.jpeg" } } };
+
+            var result = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = title,
+                SuggestedFileName = suggestedFileName,
+                DefaultExtension = extension,
+                SuggestedStartLocation = startFolder,
+                FileTypeChoices = fileTypes,
+                ShowOverwritePrompt = true
+            });
+
+            if (result == null) return null;
+            return result.TryGetLocalPath() ?? result.Path.LocalPath;
+        }
+
+        public async Task<string?> ShowOpenArchiveDialogAsync(Window? owner, string title)
+        {
+            if (Application.Current == null) return null;
+            if (!Dispatcher.UIThread.CheckAccess())
+            {
+                return await Dispatcher.UIThread.InvokeAsync(() => ShowOpenArchiveDialogAsync(owner, title));
+            }
+
+            var storage = GetStorageProvider(owner);
+            if (storage == null) return null;
+
+            var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = title,
+                AllowMultiple = false,
+                FileTypeFilter = new[]
+                {
+                    new FilePickerFileType("ZIP Archive") { Patterns = new[] { "*.zip" } },
+                    FilePickerFileTypes.All
+                }
+            });
+
+            if (files == null || files.Count == 0) return null;
+            var file = files[0];
+            string? local = file.TryGetLocalPath();
+            if (!string.IsNullOrEmpty(local) && File.Exists(local)) return local;
+
+            // Stream to staging if mobile/SAF
+            string stagingDir = GetStagingDirectory();
+            string dest = Path.Combine(stagingDir, file.Name ?? "lut_archive.zip");
+            await using var src = await file.OpenReadAsync();
+            await using var dst = File.Create(dest);
+            await src.CopyToAsync(dst);
+            return dest;
+        }
+
+        public async Task<IReadOnlyList<string>> ShowOpenCustomLutFilesDialogAsync(Window? owner, string title)
+        {
+            if (Application.Current == null) return Array.Empty<string>();
+            if (!Dispatcher.UIThread.CheckAccess())
+            {
+                return await Dispatcher.UIThread.InvokeAsync(() => ShowOpenCustomLutFilesDialogAsync(owner, title));
+            }
+
+            var storage = GetStorageProvider(owner);
+            if (storage == null) return Array.Empty<string>();
+
+            var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = title,
+                AllowMultiple = true,
+                FileTypeFilter = new[]
+                {
+                    new FilePickerFileType("3D LUT (.cube)") { Patterns = new[] { "*.cube", "*.CUBE" } },
+                    FilePickerFileTypes.All
+                }
+            });
+
+            if (files == null || files.Count == 0) return Array.Empty<string>();
+
+            var result = new List<string>(files.Count);
+            string stagingDir = GetStagingDirectory();
+            foreach (var file in files)
+            {
+                string? local = file.TryGetLocalPath();
+                if (!string.IsNullOrEmpty(local) && File.Exists(local))
+                {
+                    result.Add(local);
+                    continue;
+                }
+
+                string dest = Path.Combine(stagingDir, file.Name ?? $"custom_{Guid.NewGuid():N}.cube");
+                await using var src = await file.OpenReadAsync();
+                await using var dst = File.Create(dest);
+                await src.CopyToAsync(dst);
+                result.Add(dest);
+            }
+
+            return result;
+        }
+
+        public async Task<IReadOnlyList<string>> ShowOpenPresetFilesDialogAsync(Window? owner, string title)
+        {
+            if (Application.Current == null) return Array.Empty<string>();
+            if (!Dispatcher.UIThread.CheckAccess())
+            {
+                return await Dispatcher.UIThread.InvokeAsync(() => ShowOpenPresetFilesDialogAsync(owner, title));
+            }
+
+            var storage = GetStorageProvider(owner);
+            if (storage == null) return Array.Empty<string>();
+
+            var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = title,
+                AllowMultiple = true,
+                FileTypeFilter = new[]
+                {
+                    new FilePickerFileType("Presets (.xmp, .lrtemplate, .zip)") { Patterns = new[] { "*.xmp", "*.XMP", "*.lrtemplate", "*.zip", "*.ZIP" } },
+                    FilePickerFileTypes.All
+                }
+            });
+
+            if (files == null || files.Count == 0) return Array.Empty<string>();
+
+            var result = new List<string>(files.Count);
+            string stagingDir = GetStagingDirectory();
+            foreach (var file in files)
+            {
+                string? local = file.TryGetLocalPath();
+                if (!string.IsNullOrEmpty(local) && File.Exists(local))
+                {
+                    result.Add(local);
+                    continue;
+                }
+
+                string dest = Path.Combine(stagingDir, file.Name ?? $"preset_{Guid.NewGuid():N}.xmp");
+                await using var src = await file.OpenReadAsync();
+                await using var dst = File.Create(dest);
+                await src.CopyToAsync(dst);
+                result.Add(dest);
+            }
+
+            return result;
         }
     }
 }

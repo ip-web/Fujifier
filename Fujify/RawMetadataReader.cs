@@ -1287,5 +1287,127 @@ namespace Fujify
 
             return null;
         }
+
+        /// <summary>
+        /// Reads Fujifilm MakerNote tag 0x1403 (DevelopmentDynamicRange: 100, 200, or 400) from a RAF file.
+        /// Returns 100 if unavailable or not a RAF file.
+        /// </summary>
+        public static int TryGetFujiDevelopmentDynamicRange(string filePath)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(filePath) || !filePath.EndsWith(".raf", StringComparison.OrdinalIgnoreCase) || !File.Exists(filePath))
+                    return 100;
+
+                using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 8192);
+                if (fs.Length < 92) return 100;
+
+                byte[] header = new byte[16];
+                if (fs.Read(header, 0, 16) < 16) return 100;
+                if (header[0] != 0x46 || header[1] != 0x55 || header[2] != 0x4A || header[3] != 0x49 ||
+                    header[4] != 0x46 || header[5] != 0x49 || header[6] != 0x4C || header[7] != 0x4D)
+                    return 100;
+
+                fs.Seek(84, SeekOrigin.Begin);
+                byte[] posLen = new byte[8];
+                if (fs.Read(posLen, 0, 8) < 8) return 100;
+
+                uint jpos = (uint)((posLen[0] << 24) | (posLen[1] << 16) | (posLen[2] << 8) | posLen[3]);
+                uint jlen = (uint)((posLen[4] << 24) | (posLen[5] << 16) | (posLen[6] << 8) | posLen[7]);
+                if (jpos == 0 || jlen < 32 || jpos + jlen > fs.Length) return 100;
+
+                fs.Seek(jpos + 2, SeekOrigin.Begin);
+                byte[] markerBuf = new byte[4];
+                long jpegEnd = jpos + jlen;
+                while (fs.Position < jpegEnd - 4)
+                {
+                    if (fs.Read(markerBuf, 0, 4) < 4) break;
+                    if (markerBuf[0] != 0xFF) break;
+                    byte marker = markerBuf[1];
+                    int segLen = (markerBuf[2] << 8) | markerBuf[3];
+                    if (segLen < 2 || fs.Position + segLen - 2 > jpegEnd) break;
+
+                    if (marker == 0xE1 && segLen >= 16)
+                    {
+                        byte[] exifHdr = new byte[6];
+                        if (fs.Read(exifHdr, 0, 6) == 6 &&
+                            exifHdr[0] == 'E' && exifHdr[1] == 'x' && exifHdr[2] == 'i' && exifHdr[3] == 'f' &&
+                            exifHdr[4] == 0 && exifHdr[5] == 0)
+                        {
+                            long tiffBase = fs.Position;
+                            byte[] tiffHdr = new byte[8];
+                            if (fs.Read(tiffHdr, 0, 8) < 8) return 100;
+                            bool le = tiffHdr[0] == 0x49 && tiffHdr[1] == 0x49;
+                            uint ifd0 = ReadUInt32(tiffHdr, 4, le);
+                            uint exifIfd = FindSubIfdTagOffset(fs, tiffBase, ifd0, le, 0x8769);
+                            if (exifIfd == 0) return 100;
+
+                            uint mnOffset = FindSubIfdTagOffset(fs, tiffBase, exifIfd, le, 0x927C);
+                            if (mnOffset == 0 || tiffBase + mnOffset + 14 > jpegEnd) return 100;
+
+                            long mnBase = tiffBase + mnOffset;
+                            fs.Seek(mnBase, SeekOrigin.Begin);
+                            byte[] mnHdr = new byte[12];
+                            if (fs.Read(mnHdr, 0, 12) < 12) return 100;
+                            if (mnHdr[0] == 'F' && mnHdr[1] == 'U' && mnHdr[2] == 'J' && mnHdr[3] == 'I')
+                            {
+                                uint mnIfdRel = (uint)(mnHdr[8] | (mnHdr[9] << 8) | (mnHdr[10] << 16) | (mnHdr[11] << 24));
+                                if (mnBase + mnIfdRel + 2 > jpegEnd) return 100;
+                                fs.Seek(mnBase + mnIfdRel, SeekOrigin.Begin);
+                                byte[] cntBuf = new byte[2];
+                                if (fs.Read(cntBuf, 0, 2) < 2) return 100;
+                                ushort count = ReadUInt16(cntBuf, 0, true);
+                                if (count == 0 || count > 500 || mnBase + mnIfdRel + 2 + count * 12 > jpegEnd) return 100;
+                                byte[] entries = new byte[count * 12];
+                                if (fs.Read(entries, 0, entries.Length) < entries.Length) return 100;
+                                for (int i = 0; i < count; i++)
+                                {
+                                    int o = i * 12;
+                                    ushort tag = ReadUInt16(entries, o, true);
+                                    if (tag == 0x1403)
+                                    {
+                                        ushort val = ReadUInt16(entries, o + 8, true);
+                                        if (val is 100 or 200 or 400) return val;
+                                    }
+                                }
+                            }
+                            return 100;
+                        }
+                        fs.Seek(segLen - 8, SeekOrigin.Current);
+                    }
+                    else if (marker == 0xDA || marker == 0xD9)
+                    {
+                        break;
+                    }
+                    else
+                    {
+                        fs.Seek(segLen - 2, SeekOrigin.Current);
+                    }
+                }
+            }
+            catch { }
+            return 100;
+        }
+
+        private static uint FindSubIfdTagOffset(Stream stream, long tiffBase, uint ifdOffset, bool isLittleEndian, ushort targetTag)
+        {
+            if (tiffBase + ifdOffset + 2 > stream.Length) return 0;
+            stream.Seek(tiffBase + ifdOffset, SeekOrigin.Begin);
+            byte[] cntBuf = new byte[2];
+            if (stream.Read(cntBuf, 0, 2) < 2) return 0;
+            ushort count = ReadUInt16(cntBuf, 0, isLittleEndian);
+            if (count == 0 || count > 1000 || tiffBase + ifdOffset + 2 + count * 12 > stream.Length) return 0;
+            byte[] entries = new byte[count * 12];
+            if (stream.Read(entries, 0, entries.Length) < entries.Length) return 0;
+            for (int i = 0; i < count; i++)
+            {
+                int o = i * 12;
+                if (ReadUInt16(entries, o, isLittleEndian) == targetTag)
+                {
+                    return ReadUInt32(entries, o + 8, isLittleEndian);
+                }
+            }
+            return 0;
+        }
     }
 }

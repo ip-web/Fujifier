@@ -51,6 +51,11 @@ namespace Fujify.Views
         private EventHandler? _windowActivatedHandler;
         private EventHandler? _windowDeactivatedHandler;
         private EventHandler<AvaloniaPropertyChangedEventArgs>? _windowPropertyChangedHandler;
+        private Border? _hookedPhoneTopBar;
+        private double _mobileLeftInset;
+        private double _mobileTopInset;
+        private double _mobileRightInset;
+        private double _mobileFloatingNavClearance = 86;
 
         public MainView()
         {
@@ -137,6 +142,7 @@ namespace Fujify.Views
                 Fujify.Services.LicenseService.AnyLicenseChanged += _licenseChangedHandler;
             }
 
+            ApplySafeArea(_lastInsets);
             UpdateSlidePanels(animated: false);
             SetupTouchScroll("MobileSidebarScrollViewer");
             SetupTouchScroll("PreferencesScrollViewer");
@@ -322,17 +328,16 @@ namespace Fujify.Views
             // On mobile platforms, if insets manager was unavailable and reported 0
             if ((System.OperatingSystem.IsAndroid() || System.OperatingSystem.IsIOS()) && topInset == 0 && bottomInset == 0)
             {
-                topInset = 47;
+                topInset = 32;
                 bottomInset = 24;
             }
 
             // On mobile platforms, reserve space for ad banner when ads should be shown
             bool showBanner = Fujify.Services.AdService.Instance?.ShouldShowAds ?? true;
 
-            // On Android version, add extra padding on top (camera punch hole / status bar) and bottom (navigation / ad banner)
+            // On Android version, reserve bottom space for navigation / ad banner without adding extra gap below the status bar
             if (System.OperatingSystem.IsAndroid())
             {
-                topInset += 12;
                 if (showBanner)
                 {
                     bottomInset += 54;
@@ -351,13 +356,28 @@ namespace Fujify.Views
             var header = this.FindControl<Border>("HeaderBar");
             if (header != null)
             {
-                header.Padding = new Avalonia.Thickness(16 + leftInset, 4 + topInset, 16 + rightInset, 6);
+                header.Padding = new Avalonia.Thickness(16 + leftInset, 2 + topInset, 16 + rightInset, 6);
             }
 
             var phoneTop = this.FindControl<Border>("PhoneTopBar");
-            if (phoneTop != null)
+            if (phoneTop != null && !ReferenceEquals(_hookedPhoneTopBar, phoneTop))
             {
-                phoneTop.Padding = new Avalonia.Thickness(16 + leftInset, 8 + topInset, 16 + rightInset, 6);
+                if (_hookedPhoneTopBar != null)
+                {
+                    _hookedPhoneTopBar.SizeChanged -= PhoneTopBar_SizeChanged;
+                }
+                _hookedPhoneTopBar = phoneTop;
+                _hookedPhoneTopBar.SizeChanged += PhoneTopBar_SizeChanged;
+            }
+
+            var phoneTopContent = this.FindControl<StackPanel>("PhoneTopBarContent");
+            if (phoneTopContent != null)
+            {
+                phoneTopContent.Margin = new Avalonia.Thickness(16 + leftInset, 4 + topInset, 16 + rightInset, 10);
+            }
+            else if (phoneTop != null)
+            {
+                phoneTop.Padding = new Avalonia.Thickness(16 + leftInset, 2 + topInset, 16 + rightInset, 6);
             }
 
             var mobileSheet = this.FindControl<Border>("MobileSidebarSheet");
@@ -375,10 +395,33 @@ namespace Fujify.Views
             }
 
             var phoneBottom = this.FindControl<Border>("PhoneBottomBar");
+            double navPillBottom = 12 + bottomInset;
+            double floatingNavClearance = navPillBottom + 72; // 60px pill + 12px gap
+
+            _mobileLeftInset = leftInset;
+            _mobileTopInset = topInset;
+            _mobileRightInset = rightInset;
+            _mobileFloatingNavClearance = floatingNavClearance;
+
+            var floatingNav = this.FindControl<Border>("PhoneFloatingNavBorder");
+            if (floatingNav != null)
+            {
+                floatingNav.Margin = new Avalonia.Thickness(18 + leftInset, 0, 18 + rightInset, navPillBottom);
+            }
+
             if (phoneBottom != null)
             {
-                phoneBottom.Padding = new Avalonia.Thickness(16 + leftInset, 6, 16 + rightInset, 6 + bottomInset);
+                phoneBottom.Margin = new Avalonia.Thickness(16 + leftInset, 0, 16 + rightInset, floatingNavClearance);
+                phoneBottom.Padding = new Avalonia.Thickness(0);
             }
+
+            UpdateMobileTopClearance();
+
+            var mobileEditorView = this.FindControl<PhotoEditorView>("MobilePhotoEditorView");
+            mobileEditorView?.ApplyMobileSafeArea(leftInset, rightInset, floatingNavClearance, topInset);
+
+            var mobileCameraView = this.FindControl<PhotoCameraView>("MobileCameraView");
+            mobileCameraView?.ApplyMobileSafeArea(leftInset, topInset, rightInset, bottomInset);
 
             var tabletBottom = this.FindControl<Border>("TabletBottomBar");
             if (tabletBottom != null)
@@ -439,6 +482,36 @@ namespace Fujify.Views
             {
                 modal.Margin = new Avalonia.Thickness(16 + leftInset, 16 + topInset, 16 + rightInset, 16 + bottomInset);
             }
+        }
+
+        private void PhoneTopBar_SizeChanged(object? sender, SizeChangedEventArgs e)
+        {
+            UpdateMobileTopClearance();
+            Avalonia.Threading.Dispatcher.UIThread.Post(UpdateMobileTopClearance, Avalonia.Threading.DispatcherPriority.Loaded);
+        }
+
+        private void UpdateMobileTopClearance()
+        {
+            var phoneTop = this.FindControl<Border>("PhoneTopBar");
+            double topBarH = phoneTop != null && phoneTop.Bounds.Height > 1
+                ? phoneTop.Bounds.Height
+                : (_mobileTopInset + 108);
+            double contentTopOffset = topBarH + 8;
+
+            var queuePresenter = this.GetVisualDescendants()
+                .OfType<Avalonia.Controls.Presenters.ItemsPresenter>()
+                .FirstOrDefault(p => p.Name == "PhoneQueueItemsPresenter");
+            if (queuePresenter != null)
+            {
+                queuePresenter.Margin = new Avalonia.Thickness(
+                    16 + _mobileLeftInset,
+                    contentTopOffset,
+                    16 + _mobileRightInset,
+                    _mobileFloatingNavClearance + 78);
+            }
+
+            var mobileLibraryView = this.FindControl<LibrarySidebarControl>("MobileLibraryView");
+            mobileLibraryView?.ApplyMobileSafeArea(_mobileLeftInset, _mobileRightInset, _mobileFloatingNavClearance, contentTopOffset);
         }
 
         private void BringControlIntoView(Control control)

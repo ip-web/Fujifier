@@ -1,0 +1,593 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:sys="clr-namespace:System;assembly=System.Runtime"
+             xmlns:vm="clr-namespace:Fujify.ViewModels;assembly=Fujifier"
+             xmlns:controls="clr-namespace:Fujify.Controls;assembly=Fujifier"
+             xmlns:loc="using:Fujify.Localization"
+             x:Class="Fujify.Views.PhotoCameraView"
+             x:DataType="vm:PhotoCameraViewModel"
+             Background="#050609">
+
+    <UserControl.Styles>
+        <Style Selector="Button.cam-pill">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="999"/>
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="Padding" Value="10,0"/>
+            <Setter Property="Foreground" Value="#FFD2D2DF"/>
+            <Setter Property="FontSize" Value="10.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="Button.cam-pill.active">
+            <Setter Property="Background" Value="#FFC4B5FD"/>
+            <Setter Property="BorderBrush" Value="#FFDCD1FF"/>
+            <Setter Property="Foreground" Value="#FF0D0B14"/>
+        </Style>
+        <Style Selector="Border.film-chip">
+            <Setter Property="Background" Value="#B412121A"/>
+            <Setter Property="BorderBrush" Value="#22FFFFFF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="14"/>
+            <Setter Property="Padding" Value="11,7"/>
+        </Style>
+        <Style Selector="Border.film-chip.selected">
+            <Setter Property="Background" Value="#2BC4B5FD"/>
+            <Setter Property="BorderBrush" Value="#FFC4B5FD"/>
+        </Style>
+    </UserControl.Styles>
+
+    <Grid RowDefinitions="*">
+        <!-- 1. LIVE REAL-TIME FILM-SIMULATED VIEWFINDER (GPU SurfaceTexture on Android, fallback bitmap on Desktop) -->
+        <Grid x:Name="ViewfinderRootGrid" Background="#000000" ClipToBounds="True">
+            <Panel x:Name="GpuViewfinderSlot"
+                   IsVisible="{Binding UseGpuViewfinder}"
+                   HorizontalAlignment="Stretch"
+                   VerticalAlignment="Stretch"
+                   IsHitTestVisible="False"/>
+
+            <Grid HorizontalAlignment="Center" VerticalAlignment="Center" IsVisible="{Binding !UseGpuViewfinder}">
+                <Image Source="{Binding ViewfinderBitmap}" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="MediumQuality"/>
+            </Grid>
+
+            <!-- Touch Surface for Pinch-to-Zoom on the Live Viewfinder -->
+            <Panel x:Name="ViewfinderTouchLayer"
+                   Background="Transparent"
+                   HorizontalAlignment="Stretch"
+                   VerticalAlignment="Stretch"/>
+
+            <!-- Composition Framing Grids Constrained Strictly to Active Camera Preview Rect -->
+            <Grid x:Name="PreviewOverlayBox"
+                  IsHitTestVisible="False"
+                  HorizontalAlignment="Center"
+                  VerticalAlignment="Center"
+                  ClipToBounds="True">
+                <Grid IsVisible="{Binding ShowGridThirds}" IsHitTestVisible="False" ColumnDefinitions="*,*,*" RowDefinitions="*,*,*">
+                    <Border Grid.Column="0" Grid.RowSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,1,0"/>
+                    <Border Grid.Column="1" Grid.RowSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,1,0"/>
+                    <Border Grid.Row="0" Grid.ColumnSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,0,1"/>
+                    <Border Grid.Row="1" Grid.ColumnSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,0,1"/>
+                </Grid>
+                <Grid IsVisible="{Binding ShowGridGolden}" IsHitTestVisible="False" ColumnDefinitions="0.382*,0.236*,0.382*" RowDefinitions="0.382*,0.236*,0.382*">
+                    <Border Grid.Column="0" Grid.RowSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,1,0"/>
+                    <Border Grid.Column="1" Grid.RowSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,1,0"/>
+                    <Border Grid.Row="0" Grid.ColumnSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,0,1"/>
+                    <Border Grid.Row="1" Grid.ColumnSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,0,1"/>
+                </Grid>
+                <Grid IsVisible="{Binding ShowGridCrosshair}" IsHitTestVisible="False">
+                    <Border Width="28" Height="1.5" Background="#88FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <Border Width="1.5" Height="28" Background="#88FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <Ellipse Width="64" Height="64" Stroke="#33FFFFFF" StrokeThickness="1" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Grid>
+                <Viewbox IsVisible="{Binding ShowGridDiagonal}" IsHitTestVisible="False" Stretch="Fill">
+                    <Canvas Width="100" Height="100">
+                        <Line StartPoint="0,0" EndPoint="100,100" Stroke="#33FFFFFF" StrokeThickness="0.35"/>
+                        <Line StartPoint="100,0" EndPoint="0,100" Stroke="#33FFFFFF" StrokeThickness="0.35"/>
+                    </Canvas>
+                </Viewbox>
+            </Grid>
+
+            <!-- Digital Level / Horizon Indicator -->
+            <Grid IsVisible="{Binding ShowLevel}" IsHitTestVisible="False" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Border Width="22" Height="1.5" Background="#55FFFFFF" VerticalAlignment="Center"/>
+                    <Grid Width="96" Height="20" RenderTransformOrigin="50%,50%">
+                        <Grid.RenderTransform>
+                            <RotateTransform Angle="{Binding LevelAngleDegrees}"/>
+                        </Grid.RenderTransform>
+                        <Border Height="2" Width="92" Background="#BBFFFFFF" CornerRadius="1" VerticalAlignment="Center" IsVisible="{Binding !IsLevelAligned}"/>
+                        <Border Height="2.5" Width="96" Background="#FF2CE59B" CornerRadius="1.5" VerticalAlignment="Center" IsVisible="{Binding IsLevelAligned}"/>
+                    </Grid>
+                    <Border Width="22" Height="1.5" Background="#55FFFFFF" VerticalAlignment="Center"/>
+                </StackPanel>
+                <Border Background="#880E1018" CornerRadius="6" Padding="5,1" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,34,0,0">
+                    <TextBlock Text="{Binding LevelText}" FontSize="9" FontWeight="Bold" Foreground="#FFE8E8F0"/>
+                </Border>
+            </Grid>
+
+            <!-- Starting Camera Indicator -->
+            <Border IsVisible="{Binding IsStarting}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Background="#CC12131C" CornerRadius="14" Padding="18,12" BorderBrush="#33FFFFFF" BorderThickness="1">
+                <StackPanel Spacing="6" HorizontalAlignment="Center">
+                    <ProgressBar IsIndeterminate="True" Width="120" Height="3"/>
+                    <TextBlock Text="{Binding StatusMessage}" FontSize="11" Foreground="#FFF0F0F5" HorizontalAlignment="Center"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Tactile Shutter Flash Overlay -->
+            <Border Background="#CCFFFFFF" IsVisible="{Binding ShutterFlashActive}" IsHitTestVisible="False"/>
+        </Grid>
+
+        <!-- 2. HUD CHROME OVERLAY (Top Bar + Side/Bottom Expert & Recipe Panels + Shutter Deck) -->
+        <Grid x:Name="CameraHudOverlayGrid" RowDefinitions="Auto,*,Auto" Margin="12,8,12,14">
+
+            <!-- A. TOP BAR: Back/Close Pill, Film/Format/Focus Pill, Glass Utility Rail -->
+            <Grid Grid.Row="0" RowDefinitions="Auto,Auto" VerticalAlignment="Top">
+                <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+                    <Button Grid.Column="0" Command="{Binding CloseCameraCommand}"
+                            Background="#B812121A" BorderBrush="#2AFFFFFF" BorderThickness="1"
+                            Width="36" Height="36" CornerRadius="18" Padding="0"
+                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                            ToolTip.Tip="Back">
+                        <PathIcon Data="M 15 18 l -6 -6 l 6 -6" Width="14" Height="14" Foreground="#FFF4F4F8"/>
+                    </Button>
+
+                    <!-- Center Status Pill + Recording / Queue Badges -->
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Border Background="Transparent" BorderBrush="#26FFFFFF" BorderThickness="1"
+                                CornerRadius="999" Padding="0" ClipToBounds="True">
+                            <Panel>
+                                <controls:GlassBlurBackdrop CornerRadius="999" BlurRadius="18" Saturation="1.35"
+                                                            TintBrush="#940E0E14" TopRimBrush="#2AFFFFFF"/>
+                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="12,5">
+                                    <Border Background="#2AC4B5FD" CornerRadius="6" Padding="6,1.5">
+                                        <TextBlock Text="{Binding ActiveFilmShortTag}" FontSize="10" FontWeight="Bold" Foreground="#FFC4B5FD"/>
+                                    </Border>
+                                    <TextBlock Text="{Binding FormatBadgeText}" FontSize="10" FontWeight="SemiBold" Foreground="#FFF4F4F8" VerticalAlignment="Center"/>
+                                    <TextBlock Text="{Binding FocusDisplayText}" FontSize="10" FontWeight="Bold" Foreground="#FF34D399" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Panel>
+                        </Border>
+                        <Border IsVisible="{Binding IsRecordingVideo}" Background="#DCDC2626" CornerRadius="12" Padding="8,3" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding RecordingDurationText, StringFormat='REC {0}'}" FontSize="9.5" FontWeight="Bold" Foreground="#FFFFFFFF"/>
+                        </Border>
+                        <Border IsVisible="{Binding HasPendingCaptureJobs}" Background="#CC161622" BorderBrush="#33FFFFFF" BorderThickness="1" CornerRadius="12" Padding="7,3" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding QueueStatusBadge}" FontSize="9" FontWeight="Bold" Foreground="#FFC4B5FD"/>
+                        </Border>
+                    </StackPanel>
+
+                    <Panel Grid.Column="2" Width="36"/>
+                </Grid>
+
+                <!-- Streamlined Obsidian Glass Utility Pill Rail -->
+                <Border Grid.Row="1" HorizontalAlignment="Center" Margin="0,8,0,0"
+                        Background="Transparent" BorderBrush="#24FFFFFF" BorderThickness="1"
+                        CornerRadius="999" Padding="0" ClipToBounds="True">
+                    <Panel>
+                        <controls:GlassBlurBackdrop CornerRadius="999" BlurRadius="18" Saturation="1.35"
+                                                    TintBrush="#940E0E14" TopRimBrush="#2AFFFFFF"/>
+                        <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" Margin="5,3">
+                        <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+                            <Button Classes="cam-pill" Classes.active="{Binding IsVideoMode}"
+                                    Command="{Binding ToggleVideoModeCommand}"
+                                    Content="VID" Padding="9,0"/>
+                            <Button Classes="cam-pill" Classes.active="{Binding CaptureRawDng}"
+                                    Command="{Binding ToggleRawCaptureCommand}"
+                                    IsVisible="{Binding SupportsRawCapture}"
+                                    Content="RAW" Padding="8,0"/>
+                            <Button Classes="cam-pill" Classes.active="{Binding IsBurstStackEnabled}"
+                                    Command="{Binding CycleRawBurstModeCommand}"
+                                    IsVisible="{Binding SupportsRawCapture}"
+                                    Content="{Binding RawBurstBadgeText}" Padding="8,0"/>
+                            <Button Classes="cam-pill" Classes.active="{Binding CaptureUltraHdr}"
+                                    Command="{Binding ToggleUltraHdrCommand}"
+                                    Content="UHDR" Padding="8,0"/>
+                            <Button Classes="cam-pill" Classes.active="{Binding FlashEnabled}"
+                                    Command="{Binding ToggleFlashCommand}"
+                                    IsVisible="{Binding SupportsFlash}"
+                                    Content="⚡" Padding="9,0"/>
+                            <Button Classes="cam-pill" Classes.active="{Binding ShowGrid}"
+                                    Command="{Binding CycleGridModeCommand}"
+                                    Content="{Binding GridBadgeText}" Padding="8,0"/>
+                            <Button Classes="cam-pill" Classes.active="{Binding ShowLevel}"
+                                    Command="{Binding ToggleLevelCommand}"
+                                    Content="LVL" Padding="8,0"/>
+                            <Button Classes="cam-pill" Classes.active="{Binding IsExpertMode}"
+                                    Command="{Binding ToggleExpertModeCommand}"
+                                    Content="PRO" Padding="9,0"/>
+                            <Button Classes="cam-pill" Classes.active="{Binding IsRecipePanelOpen}"
+                                    Command="{Binding ToggleRecipePanelCommand}"
+                                    Content="{loc:Loc CamRecipeBtn}" Padding="9,0"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                    </Panel>
+                </Border>
+            </Grid>
+
+            <!-- B. CENTER-BOTTOM STACK: Lens Switcher + Optional Expert Mode & Recipe Drawer -->
+            <StackPanel Grid.Row="1" VerticalAlignment="Bottom" Spacing="8" Margin="0,0,0,8">
+
+                <!-- 1. RECIPE & SAVED PRESETS DRAWER -->
+                <Border IsVisible="{Binding IsRecipePanelOpen}"
+                        Background="Transparent" BorderBrush="#26FFFFFF" BorderThickness="1"
+                        CornerRadius="22" Padding="0" MaxHeight="270" ClipToBounds="True"
+                        BoxShadow="0 16 36 0 #80000000">
+                    <Panel>
+                        <controls:GlassBlurBackdrop CornerRadius="22" BlurRadius="24" Saturation="1.4"
+                                                    TintBrush="#BF101018" TopRimBrush="#2EFFFFFF"/>
+                        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" Padding="14,12">
+                        <StackPanel Spacing="9">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc CamRecipeHeader}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}" VerticalAlignment="Center"/>
+                                <Button Grid.Column="1" Command="{Binding ResetRecipeCommand}" Classes="hyperlink" Content="{loc:Loc EditorReset}" FontSize="10"/>
+                            </Grid>
+
+                            <!-- Saved Recipes Quick Apply Row -->
+                            <StackPanel IsVisible="{Binding HasSavedRecipes}" Spacing="4">
+                                <TextBlock Text="{loc:Loc EditorSavedRecipes}" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                                    <ItemsControl ItemsSource="{Binding SavedRecipes}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <StackPanel Orientation="Horizontal" Spacing="6"/>
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="vm:SavedFilmRecipeItem">
+                                                <Button Command="{Binding $parent[UserControl].((vm:PhotoCameraViewModel)DataContext).ApplySavedRecipeCommand}"
+                                                        CommandParameter="{Binding}"
+                                                        Background="Transparent" BorderThickness="0" Padding="0">
+                                                    <Border Classes="film-chip" Classes.selected="{Binding IsActive}" Padding="8,4" CornerRadius="8">
+                                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                                            <TextBlock Text="{Binding FilmTag}" FontSize="8.5" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                                            <TextBlock Text="{Binding Name}" FontSize="10" FontWeight="SemiBold" Foreground="#FFF2F2F8"/>
+                                                        </StackPanel>
+                                                    </Border>
+                                                </Button>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </StackPanel>
+
+                            <!-- Direct Fujifilm Recipe Controls -->
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorLutStrength}" FontSize="10.5" Foreground="#FFE8E8F0"/>
+                                <TextBlock Grid.Column="1" Text="{Binding LutStrength, StringFormat='{}{0:F0}%'}" FontSize="10.5" Foreground="{DynamicResource AppAccentLightBrush}"/>
+                            </Grid>
+                            <Slider Minimum="0" Maximum="100" Value="{Binding LutStrength}"/>
+
+                            <!-- Dynamic Range 100 / 200 / 400 -->
+                            <Grid ColumnDefinitions="Auto,*">
+                                <TextBlock Grid.Column="0" Text="{loc:Loc EditorDynamicRange}" FontSize="10.5" Foreground="#FFE8E8F0" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <UniformGrid Grid.Column="1" Columns="3">
+                                    <Button Classes="cam-pill" Classes.active="{Binding IsDr100}" Command="{Binding SetDynamicRangeCommand}" CommandParameter="100" Content="DR100" Margin="2,0" Height="26" FontSize="9.5"/>
+                                    <Button Classes="cam-pill" Classes.active="{Binding IsDr200}" Command="{Binding SetDynamicRangeCommand}" CommandParameter="200" Content="DR200" Margin="2,0" Height="26" FontSize="9.5"/>
+                                    <Button Classes="cam-pill" Classes.active="{Binding IsDr400}" Command="{Binding SetDynamicRangeCommand}" CommandParameter="400" Content="DR400" Margin="2,0" Height="26" FontSize="9.5"/>
+                                </UniformGrid>
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto" Margin="0,2,0,0">
+                                <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,6,4">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorWbShiftRed}" FontSize="10" Foreground="#FFE8E8F0"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding WbShiftRed, StringFormat='{}{0:+0;-0;0}'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                    </Grid>
+                                    <Slider Minimum="-9" Maximum="9" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding WbShiftRed}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Row="0" Grid.Column="1" Margin="6,0,0,4">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorWbShiftBlue}" FontSize="10" Foreground="#FFE8E8F0"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding WbShiftBlue, StringFormat='{}{0:+0;-0;0}'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                    </Grid>
+                                    <Slider Minimum="-9" Maximum="9" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding WbShiftBlue}"/>
+                                </StackPanel>
+
+                                <StackPanel Grid.Row="1" Grid.Column="0" Margin="0,0,6,4">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorHighlightTone}" FontSize="10" Foreground="#FFE8E8F0"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Highlights, StringFormat='{}{0:+0;-0;0}'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                    </Grid>
+                                    <Slider Minimum="-100" Maximum="100" Value="{Binding Highlights}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Row="1" Grid.Column="1" Margin="6,0,0,4">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorShadowTone}" FontSize="10" Foreground="#FFE8E8F0"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Shadows, StringFormat='{}{0:+0;-0;0}'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                    </Grid>
+                                    <Slider Minimum="-100" Maximum="100" Value="{Binding Shadows}"/>
+                                </StackPanel>
+
+                                <StackPanel Grid.Row="2" Grid.Column="0" Margin="0,0,6,0">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorContrast}" FontSize="10" Foreground="#FFE8E8F0"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Contrast, StringFormat='{}{0:+0;-0;0}'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                    </Grid>
+                                    <Slider Minimum="-100" Maximum="100" Value="{Binding Contrast}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Row="2" Grid.Column="1" Margin="6,0,0,0">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorSaturation}" FontSize="10" Foreground="#FFE8E8F0"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Saturation, StringFormat='{}{0:+0;-0;0}'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                    </Grid>
+                                    <Slider Minimum="-100" Maximum="100" Value="{Binding Saturation}"/>
+                                </StackPanel>
+
+                                <StackPanel Grid.Row="3" Grid.Column="0" Margin="0,4,6,0">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="HDF Bloom" FontSize="10" Foreground="#FFE8E8F0"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding HighlightDiffusion, StringFormat='{}{0:F0}%'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                    </Grid>
+                                    <Slider Minimum="0" Maximum="100" Value="{Binding HighlightDiffusion}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Row="3" Grid.Column="1" Margin="6,4,0,0">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="Red Halation" FontSize="10" Foreground="#FFE8E8F0"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Halation, StringFormat='{}{0:F0}%'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                    </Grid>
+                                    <Slider Minimum="0" Maximum="100" Value="{Binding Halation}"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- Bleach Bypass & Fade -->
+                            <Grid ColumnDefinitions="*,*">
+                                <StackPanel Grid.Column="0" Margin="0,0,6,0">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="Bleach Bypass" FontSize="10" Foreground="#FFE8E8F0"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding BleachBypass, StringFormat='{}{0:F0}%'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                    </Grid>
+                                    <Slider Minimum="0" Maximum="100" Value="{Binding BleachBypass}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Margin="6,0,0,0">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="Matte Fade" FontSize="10" Foreground="#FFE8E8F0"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Fade, StringFormat='{}{0:F0}%'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                    </Grid>
+                                    <Slider Minimum="0" Maximum="100" Value="{Binding Fade}"/>
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- Grain + ACROS Filter -->
+                            <Grid ColumnDefinitions="Auto,*">
+                                <TextBlock Grid.Column="0" Text="{loc:Loc EditorGrain}" FontSize="10.5" Foreground="#FFE8E8F0" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <UniformGrid Grid.Column="1" Columns="3">
+                                    <Button Classes="cam-pill" Classes.active="{Binding IsGrainOff}" Command="{Binding SetGrainCommand}" CommandParameter="Off" Content="Off" Margin="2,0" Height="26" FontSize="9.5"/>
+                                    <Button Classes="cam-pill" Classes.active="{Binding IsGrainWeak}" Command="{Binding SetGrainCommand}" CommandParameter="Weak" Content="Weak" Margin="2,0" Height="26" FontSize="9.5"/>
+                                    <Button Classes="cam-pill" Classes.active="{Binding IsGrainStrong}" Command="{Binding SetGrainCommand}" CommandParameter="Strong" Content="Strong" Margin="2,0" Height="26" FontSize="9.5"/>
+                                </UniformGrid>
+                            </Grid>
+
+                            <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding IsAcrosSelected}">
+                                <TextBlock Grid.Column="0" Text="{loc:Loc EditorAcrosFilter}" FontSize="10.5" Foreground="#FFE8E8F0" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <UniformGrid Grid.Column="1" Columns="4">
+                                    <Button Classes="cam-pill" Classes.active="{Binding IsMonoNone}" Command="{Binding SetMonoFilterCommand}" CommandParameter="None" Content="STD" Margin="2,0" Height="25" FontSize="9"/>
+                                    <Button Classes="cam-pill" Classes.active="{Binding IsMonoYellow}" Command="{Binding SetMonoFilterCommand}" CommandParameter="Yellow" Content="Ye" Margin="2,0" Height="25" FontSize="9"/>
+                                    <Button Classes="cam-pill" Classes.active="{Binding IsMonoRed}" Command="{Binding SetMonoFilterCommand}" CommandParameter="Red" Content="R" Margin="2,0" Height="25" FontSize="9"/>
+                                    <Button Classes="cam-pill" Classes.active="{Binding IsMonoGreen}" Command="{Binding SetMonoFilterCommand}" CommandParameter="Green" Content="G" Margin="2,0" Height="25" FontSize="9"/>
+                                </UniformGrid>
+                            </Grid>
+                        </StackPanel>
+                    </ScrollViewer>
+                    </Panel>
+                </Border>
+
+                <!-- 2. EXPERT MANUAL EXPOSURE & FOCUS RULER DECK (ISO, Shutter Speed, Aperture, EV Comp, WB, MF/Hyperfocal) -->
+                <Border IsVisible="{Binding IsExpertMode}"
+                        Background="Transparent" BorderBrush="#26FFFFFF" BorderThickness="1"
+                        CornerRadius="22" Padding="0" ClipToBounds="True"
+                        BoxShadow="0 16 36 0 #80000000">
+                    <Panel>
+                    <controls:GlassBlurBackdrop CornerRadius="22" BlurRadius="24" Saturation="1.4"
+                                                TintBrush="#BF101018" TopRimBrush="#2EFFFFFF"/>
+                    <StackPanel Spacing="7" Margin="14,10">
+                        <!-- Live Readout Badges + Auto/Manual AE + AF/MF/HYP + Auto WB -->
+                        <Grid ColumnDefinitions="Auto,*,Auto">
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                <Button Classes="cam-pill" Classes.active="{Binding IsAutoExposure}" Command="{Binding ToggleAutoExposureCommand}"
+                                        Height="25" Padding="8,0" FontSize="9.5" Content="AUTO AE"/>
+                                <Button Classes="cam-pill" Classes.active="{Binding IsManualExposure}" Command="{Binding ToggleAutoExposureCommand}"
+                                        Height="25" Padding="8,0" FontSize="9.5" Content="MAN AE"/>
+                                <Button Classes="cam-pill" Classes.active="{Binding IsManualFocus}" Command="{Binding ToggleAutoFocusCommand}"
+                                        IsVisible="{Binding SupportsManualFocus}"
+                                        Height="25" Padding="8,0" FontSize="9.5" Content="{Binding FocusDisplayText}"/>
+                                <Button Classes="cam-pill" Classes.active="{Binding IsHyperfocalActive}" Command="{Binding SetHyperfocalFocusCommand}"
+                                        IsVisible="{Binding SupportsManualFocus}"
+                                        Height="25" Padding="8,0" FontSize="9.5" Content="HYP"/>
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding ShutterDisplayText}" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                <TextBlock Text="{Binding IsoDisplayText}" FontSize="10.5" FontWeight="Bold" Foreground="#FFF2F2F8"/>
+                                <TextBlock Text="{Binding ApertureDisplayText}" FontSize="10.5" FontWeight="Bold" Foreground="#FFB8C0D0"/>
+                            </StackPanel>
+
+                            <Button Grid.Column="2" Classes="cam-pill" Classes.active="{Binding !IsAutoWhiteBalance}"
+                                    Command="{Binding ToggleAutoWhiteBalanceCommand}" Height="25" Padding="9,0" FontSize="9.5"
+                                    Content="{Binding TemperatureKelvin, StringFormat='{}{0:F0}K'}"/>
+                        </Grid>
+
+                        <!-- Shutter Speed & ISO Ruler Wheels (Manual AE) -->
+                        <StackPanel IsVisible="{Binding IsManualExposure}" Spacing="5">
+                            <controls:CameraParameterRuler Label="{loc:Loc CamShutterSpeed}"
+                                                           Minimum="0"
+                                                           Maximum="{Binding MaxShutterStopIndex}"
+                                                           Value="{Binding ShutterStopIndex, Mode=TwoWay}"
+                                                           Step="1"
+                                                           MajorTickInterval="3"
+                                                           ValueText="{Binding ShutterDisplayText}"
+                                                           IsVisible="{Binding SupportsManualShutter}"/>
+
+                            <controls:CameraParameterRuler Label="ISO"
+                                                           Minimum="{Binding MinIso}"
+                                                           Maximum="{Binding MaxIso}"
+                                                           Value="{Binding Iso, Mode=TwoWay}"
+                                                           Step="50"
+                                                           MajorTickInterval="4"
+                                                           ValueText="{Binding IsoDisplayText}"
+                                                           IsVisible="{Binding SupportsManualIso}"/>
+                        </StackPanel>
+
+                        <!-- Manual Focus Distance Ruler (Diopters) -->
+                        <controls:CameraParameterRuler Label="FOCUS (DIOPTERS)"
+                                                       Minimum="0"
+                                                       Maximum="{Binding MaxFocusDiopters}"
+                                                       Value="{Binding FocusDistanceDiopters, Mode=TwoWay}"
+                                                       Step="0.1"
+                                                       MajorTickInterval="5"
+                                                       ValueText="{Binding FocusDisplayText}"
+                                                       IsVisible="{Binding IsManualFocus}"/>
+
+                        <!-- Variable Aperture Pills (when supported by hardware) -->
+                        <StackPanel IsVisible="{Binding SupportsVariableAperture}" Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="{loc:Loc CamAperture}" FontSize="10" Foreground="#FFE0E0EA" VerticalAlignment="Center"/>
+                            <ItemsControl ItemsSource="{Binding AvailableApertures}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel Orientation="Horizontal" Spacing="5"/>
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="sys:Single">
+                                        <Button Classes="cam-pill"
+                                                Command="{Binding $parent[UserControl].((vm:PhotoCameraViewModel)DataContext).SelectApertureCommand}"
+                                                CommandParameter="{Binding}"
+                                                Height="24" Padding="8,0" FontSize="9.5"
+                                                Content="{Binding StringFormat='f/{0:0.#}'}"/>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+
+                        <!-- Exposure Compensation EV Bias Ruler Wheel (Auto AE) -->
+                        <controls:CameraParameterRuler Label="{loc:Loc CamEvComp}"
+                                                       Minimum="{Binding MinEvBias}"
+                                                       Maximum="{Binding MaxEvBias}"
+                                                       Value="{Binding ExposureCompensationEv, Mode=TwoWay}"
+                                                       Step="0.25"
+                                                       MajorTickInterval="4"
+                                                       ValueText="{Binding EvDisplayText}"
+                                                       IsVisible="{Binding IsAutoExposure}"/>
+
+                        <!-- Kelvin WB Ruler Wheel (Manual WB) -->
+                        <controls:CameraParameterRuler Label="{loc:Loc EditorTemperature}"
+                                                       Minimum="2500"
+                                                       Maximum="9500"
+                                                       DefaultValue="5500"
+                                                       Value="{Binding TemperatureKelvin, Mode=TwoWay}"
+                                                       Step="100"
+                                                       MajorTickInterval="5"
+                                                       ValueText="{Binding TemperatureKelvin, StringFormat='{}{0:F0} K'}"
+                                                       IsVisible="{Binding !IsAutoWhiteBalance}"/>
+                    </StackPanel>
+                    </Panel>
+                </Border>
+
+                <!-- Live Pinch Zoom Readout Badge + 3. MULTI-LENS SWITCHER ROW -->
+                <Border IsVisible="{Binding IsZoomBadgeVisible}"
+                        HorizontalAlignment="Center"
+                        Background="#CC101119"
+                        BorderBrush="#38FFFFFF"
+                        BorderThickness="1"
+                        CornerRadius="12"
+                        Padding="10,3">
+                    <TextBlock Text="{Binding ZoomBadgeText}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}"/>
+                </Border>
+                <ItemsControl ItemsSource="{Binding Lenses}" IsVisible="{Binding HasMultipleLenses}" HorizontalAlignment="Center">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal" Spacing="6"/>
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:CameraLensOptionViewModel">
+                            <Button Command="{Binding $parent[UserControl].((vm:PhotoCameraViewModel)DataContext).SelectLensCommand}"
+                                    CommandParameter="{Binding}"
+                                    Background="Transparent" BorderThickness="0" Padding="0">
+                                <Border Classes="film-chip" Classes.selected="{Binding IsSelected}" CornerRadius="14" Padding="10,4">
+                                    <TextBlock Text="{Binding Label}" FontSize="10" FontWeight="SemiBold" Foreground="#FFFFFFFF"/>
+                                </Border>
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+
+            <!-- C. BOTTOM SHUTTER DECK: Film Simulation Carousel + Thumbnail / Shutter / Flip -->
+            <StackPanel Grid.Row="2" Spacing="10">
+                <!-- Film Simulation Dial Strip -->
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                    <ItemsControl ItemsSource="{Binding FilmOptions}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <StackPanel Orientation="Horizontal" Spacing="6"/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:EditorFilmOption">
+                                <Panel>
+                                    <!-- Section divider between Official Fuji and Custom LUTs -->
+                                    <Border IsVisible="{Binding IsSectionHeader}" Width="1" Height="28" Background="#55FFFFFF" Margin="4,0" VerticalAlignment="Center"/>
+                                    <Button IsVisible="{Binding IsSelectable}"
+                                            Command="{Binding $parent[UserControl].((vm:PhotoCameraViewModel)DataContext).SelectFilmCommand}"
+                                            CommandParameter="{Binding}"
+                                            Background="Transparent" BorderThickness="0" Padding="0">
+                                        <Border Classes="film-chip" Classes.selected="{Binding IsSelected}" Padding="10,6" CornerRadius="10">
+                                            <StackPanel Spacing="1" HorizontalAlignment="Center">
+                                                <TextBlock Text="{Binding ShortTag}" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}" HorizontalAlignment="Center" IsVisible="{Binding !IsCustomLut}"/>
+                                                <TextBlock Text="{Binding ShortTag}" FontSize="9.5" FontWeight="Bold" Foreground="#FF26D0CE" HorizontalAlignment="Center" IsVisible="{Binding IsCustomLut}"/>
+                                                <TextBlock Text="{Binding DisplayName}" FontSize="10" FontWeight="SemiBold" Foreground="#FFF2F2F8" HorizontalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </Button>
+                                </Panel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+
+                <!-- Shutter Row -->
+                <Grid ColumnDefinitions="*,Auto,*" VerticalAlignment="Center" Margin="10,2,10,4">
+                    <!-- Left: Last Captured Photo -> Open in Editor -->
+                    <Button Grid.Column="0" Command="{Binding OpenLastPhotoCommand}"
+                            IsVisible="{Binding HasLastCapturedPhoto}"
+                            Background="#CC141620" BorderBrush="#66FFFFFF" BorderThickness="1.5"
+                            Width="46" Height="46" CornerRadius="10" Padding="0" ClipToBounds="True"
+                            HorizontalAlignment="Left" VerticalAlignment="Center"
+                            ToolTip.Tip="Open captured photo in Editor">
+                        <Image Source="{Binding LastCapturedThumbnail}" Stretch="UniformToFill"/>
+                    </Button>
+
+                    <!-- Center: Dual-Ring Photo Shutter / Video Rec Button -->
+                    <Button Grid.Column="1" Command="{Binding PrimaryShutterCommand}"
+                            Background="Transparent" BorderThickness="0" Padding="0"
+                            Width="72" Height="72" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Grid>
+                            <Ellipse Width="70" Height="70" Stroke="#FFFFFFFF" StrokeThickness="3.5" Fill="Transparent"/>
+                            <Ellipse Width="56" Height="56" Fill="#FFF7F7FA" IsVisible="{Binding IsPhotoMode}"/>
+                            <Ellipse Width="56" Height="56" Fill="#FFEF4444" IsVisible="{Binding IsVideoMode}"/>
+                            <Border Width="24" Height="24" CornerRadius="5" Background="#FFFFFFFF" IsVisible="{Binding IsRecordingVideo}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsCapturing}" Width="34" Height="3" VerticalAlignment="Center"/>
+                        </Grid>
+                    </Button>
+
+                    <!-- Right: Flip Front / Back Camera -->
+                    <Button Grid.Column="2" Command="{Binding FlipCameraCommand}"
+                            IsVisible="{Binding HasCanFlipCamera}"
+                            Background="#B812121A" BorderBrush="#2AFFFFFF" BorderThickness="1"
+                            Width="46" Height="46" CornerRadius="23" Padding="0"
+                            HorizontalAlignment="Right" VerticalAlignment="Center"
+                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+                        <PathIcon Data="M 12 6 V 3 L 8 7 l 4 4 V 8 c 2.76 0 5 2.24 5 5 c 0 .88 -.23 1.71 -.64 2.43 l 1.46 1.46 C 18.56 15.72 19 14.41 19 13 c 0 -3.87 -3.13 -7 -7 -7 z m 0 12 c -2.76 0 -5 -2.24 -5 -5 c 0 -.88 .23 -1.71 .64 -2.43 L 6.18 9.11 C 5.44 10.28 5 11.59 5 13 c 0 3.87 3.13 7 7 7 v 3 l 4 -4 l -4 -4 v 3 z"
+                                  Width="20" Height="20" Foreground="#FFFFFFFF"/>
+                    </Button>
+                </Grid>
+
+                <TextBlock Text="{Binding StatusMessage}" FontSize="10" Foreground="#CCFFFFFF"
+                           HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="340"/>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</UserControl>

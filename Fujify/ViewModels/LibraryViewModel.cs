@@ -1,0 +1,937 @@
+/*
+ * This file is part of Fujify.
+ *
+ * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Input;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
+using CommunityToolkit.Mvvm.Input;
+using Fujify.Common;
+using Fujify.Services;
+using Fujify.Services.PhotoEditor;
+
+namespace Fujify.ViewModels
+{
+    public sealed class LibraryFolderNode : ViewModelBase
+    {
+        public string FolderPath { get; }
+        public string DisplayName { get; }
+        public bool IsRoot { get; }
+        public bool IsAllCatalog { get; }
+        public bool IsMissing { get; }
+        public ObservableCollection<LibraryFolderNode> Children { get; } = new();
+
+        private int _photoCount;
+        public int PhotoCount
+        {
+            get => _photoCount;
+            set
+            {
+                if (SetProperty(ref _photoCount, value))
+                {
+                    OnPropertyChanged(nameof(CountLabel));
+                }
+            }
+        }
+
+        public string CountLabel => PhotoCount.ToString();
+
+        private bool _isExpanded = true;
+        public bool IsExpanded
+        {
+            get => _isExpanded;
+            set => SetProperty(ref _isExpanded, value);
+        }
+
+        private bool _isSelected;
+        public bool IsSelected
+        {
+            get => _isSelected;
+            set => SetProperty(ref _isSelected, value);
+        }
+
+        public LibraryFolderNode(string folderPath, string displayName, bool isRoot, bool isAllCatalog = false, bool isMissing = false)
+        {
+            FolderPath = folderPath;
+            DisplayName = displayName;
+            IsRoot = isRoot;
+            IsAllCatalog = isAllCatalog;
+            IsMissing = isMissing;
+        }
+    }
+
+    public sealed class LibraryPhotoItem : ViewModelBase, IDisposable
+    {
+        public string FilePath { get; }
+        public string FileName { get; }
+        public string ExtensionBadge { get; }
+        public string FolderName { get; }
+        public long FileSizeBytes { get; }
+        public string SizeLabel { get; }
+        public bool HasCatalogEdits { get; set; }
+
+        private Bitmap? _thumbnail;
+        public Bitmap? Thumbnail
+        {
+            get => _thumbnail;
+            set => SetProperty(ref _thumbnail, value);
+        }
+
+        private bool _isSelected;
+        public bool IsSelected
+        {
+            get => _isSelected;
+            set => SetProperty(ref _isSelected, value);
+        }
+
+        public LibraryPhotoItem(string filePath, long fileSizeBytes, bool hasCatalogEdits)
+        {
+            FilePath = filePath;
+            FileName = Path.GetFileName(filePath);
+            string ext = Path.GetExtension(filePath).TrimStart('.').ToUpperInvariant();
+            ExtensionBadge = string.IsNullOrEmpty(ext) ? "RAW" : ext;
+            FolderName = Path.GetFileName(Path.GetDirectoryName(filePath) ?? string.Empty);
+            FileSizeBytes = fileSizeBytes;
+            SizeLabel = fileSizeBytes >= 1024 * 1024
+                ? $"{fileSizeBytes / (1024.0 * 1024.0):F1} MB"
+                : $"{Math.Max(1, fileSizeBytes / 1024)} KB";
+            HasCatalogEdits = hasCatalogEdits;
+        }
+
+        public void Dispose()
+        {
+            var bmp = _thumbnail;
+            _thumbnail = null;
+            if (bmp != null && !ReferenceEquals(bmp, ThumbnailService.CachedPlaceholder))
+            {
+                bmp.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Lightroom-style persistent folder catalog allowing users to register photo folders,
+    /// browse contained RAWs, and send selections or folders to Convert or Photo Editor.
+    /// </summary>
+    public sealed class LibraryViewModel : ViewModelBase
+    {
+        private readonly IDialogService _dialogService;
+        private readonly IThumbnailService _thumbnailService;
+        private readonly ISettingsService _settingsService;
+        private readonly PhotoCatalogService _catalogService;
+        private readonly Func<Window?> _ownerResolver;
+        private readonly HashSet<string> _supportedExtensions;
+        private readonly Action<IReadOnlyList<string>> _openInConvert;
+        private readonly Action<IReadOnlyList<string>> _openInEditor;
+        private readonly Action? _closeLibrary;
+
+        private readonly List<LibraryPhotoItem> _allFolderPhotos = new();
+        private LibraryPhotoItem? _selectionAnchor;
+        private CancellationTokenSource? _loadPhotosCts;
+        private CancellationTokenSource? _scanTreeCts;
+
+        public ObservableCollection<LibraryFolderNode> FolderRoots { get; } = new();
+        public ObservableCollection<LibraryPhotoItem> FilteredPhotos { get; } = new();
+
+        public LibraryViewModel(
+            IDialogService dialogService,
+            IThumbnailService thumbnailService,
+            ISettingsService settingsService,
+            PhotoCatalogService catalogService,
+            IReadOnlyCollection<string> supportedExtensions,
+            Func<Window?> ownerResolver,
+            Action<IReadOnlyList<string>> openInConvert,
+            Action<IReadOnlyList<string>> openInEditor,
+            Action? closeLibrary = null)
+        {
+            _dialogService = dialogService;
+            _thumbnailService = thumbnailService;
+            _settingsService = settingsService;
+            _catalogService = catalogService;
+            _supportedExtensions = new HashSet<string>(supportedExtensions, StringComparer.OrdinalIgnoreCase);
+            _ownerResolver = ownerResolver;
+            _openInConvert = openInConvert;
+            _openInEditor = openInEditor;
+            _closeLibrary = closeLibrary;
+
+            _includeSubfolders = _settingsService.Settings.LibraryIncludeSubfolders;
+
+            AddFolderCommand = new AsyncRelayCommand(ExecuteAddFolderAsync);
+            RemoveFolderCommand = new RelayCommand<LibraryFolderNode>(RemoveFolder, n => n != null && n.IsRoot && !n.IsAllCatalog);
+            RefreshLibraryCommand = new RelayCommand(RefreshCatalogFolders);
+            CloseLibraryCommand = new RelayCommand(() => _closeLibrary?.Invoke());
+            SelectAllPhotosCommand = new RelayCommand(SelectAllPhotos, () => FilteredPhotos.Count > 0);
+            ClearSelectionCommand = new RelayCommand(ClearPhotoSelection, () => SelectedPhotosCount > 0);
+            OpenSelectedInConvertCommand = new RelayCommand(() => OpenTargetsInConvert(null), () => FilteredPhotos.Count > 0);
+            OpenSelectedInEditorCommand = new RelayCommand(() => OpenTargetsInEditor(null), () => FilteredPhotos.Count > 0);
+            OpenItemInConvertCommand = new RelayCommand<LibraryPhotoItem>(item => OpenTargetsInConvert(item), item => (item ?? SelectedPhoto) != null || FilteredPhotos.Count > 0);
+            OpenItemInEditorCommand = new RelayCommand<LibraryPhotoItem>(item => OpenTargetsInEditor(item), item => (item ?? SelectedPhoto) != null || FilteredPhotos.Count > 0);
+            OpenFolderInConvertCommand = new RelayCommand<LibraryFolderNode>(ExecuteOpenFolderInConvert, n => n != null);
+            OpenFolderInEditorCommand = new RelayCommand<LibraryFolderNode>(ExecuteOpenFolderInEditor, n => n != null);
+            RevealItemInExplorerCommand = new RelayCommand<LibraryPhotoItem>(
+                item => { if (item != null) CrossPlatformLauncher.RevealFileInFolder(item.FilePath); },
+                item => item != null);
+            RevealFolderInExplorerCommand = new RelayCommand<LibraryFolderNode>(
+                node =>
+                {
+                    if (node != null && !node.IsAllCatalog && Directory.Exists(node.FolderPath))
+                    {
+                        CrossPlatformLauncher.OpenFolder(node.FolderPath);
+                    }
+                },
+                node => node != null && !node.IsAllCatalog);
+            ToggleIncludeSubfoldersCommand = new RelayCommand(() => IncludeSubfolders = !IncludeSubfolders);
+            ToggleMobileFoldersCommand = new RelayCommand(() => IsMobileFoldersOpen = !IsMobileFoldersOpen);
+
+            RebuildFolderTree(selectPath: null);
+        }
+
+        public ICommand AddFolderCommand { get; }
+        public ICommand RemoveFolderCommand { get; }
+        public ICommand RefreshLibraryCommand { get; }
+        public ICommand CloseLibraryCommand { get; }
+        public ICommand SelectAllPhotosCommand { get; }
+        public ICommand ClearSelectionCommand { get; }
+        public ICommand OpenSelectedInConvertCommand { get; }
+        public ICommand OpenSelectedInEditorCommand { get; }
+        public ICommand OpenItemInConvertCommand { get; }
+        public ICommand OpenItemInEditorCommand { get; }
+        public ICommand OpenFolderInConvertCommand { get; }
+        public ICommand OpenFolderInEditorCommand { get; }
+        public ICommand RevealItemInExplorerCommand { get; }
+        public ICommand RevealFolderInExplorerCommand { get; }
+        public ICommand ToggleIncludeSubfoldersCommand { get; }
+        public ICommand ToggleMobileFoldersCommand { get; }
+
+        private bool _isPhoneMode;
+        public bool IsPhoneMode
+        {
+            get => _isPhoneMode;
+            set
+            {
+                if (SetProperty(ref _isPhoneMode, value))
+                {
+                    OnPropertyChanged(nameof(IsDesktopSidebarMode));
+                }
+            }
+        }
+        public bool IsDesktopSidebarMode => !_isPhoneMode;
+
+        private bool _isMobileFoldersOpen;
+        public bool IsMobileFoldersOpen
+        {
+            get => _isMobileFoldersOpen;
+            set => SetProperty(ref _isMobileFoldersOpen, value);
+        }
+
+        public string SelectedFolderLabel => SelectedFolder?.DisplayName ?? "All Photos";
+
+        public bool HasCatalogFolders => (_settingsService.Settings.LibraryFolders?.Count ?? 0) > 0;
+        public bool HasPhotos => FilteredPhotos.Count > 0;
+        public int SelectedPhotosCount => FilteredPhotos.Count(p => p.IsSelected);
+        public bool HasSelection => SelectedPhotosCount > 0;
+        public int ActionTargetCount => HasSelection ? SelectedPhotosCount : FilteredPhotos.Count;
+        public string PhotoCountLabel => FilteredPhotos.Count == 1 ? "1 photo" : $"{FilteredPhotos.Count} photos";
+        public string SelectionBadgeLabel => HasSelection ? $"{SelectedPhotosCount} selected" : string.Empty;
+        public string OpenInConvertLabel => ActionTargetCount > 0 ? $"Convert ({ActionTargetCount})" : "Convert";
+        public string OpenInEditorLabel => ActionTargetCount > 0 ? $"Editor ({ActionTargetCount})" : "Editor";
+
+        private LibraryPhotoItem? SelectedPhoto => FilteredPhotos.FirstOrDefault(p => p.IsSelected);
+
+        private LibraryFolderNode? _selectedFolder;
+        public LibraryFolderNode? SelectedFolder
+        {
+            get => _selectedFolder;
+            set
+            {
+                var prev = _selectedFolder;
+                if (SetProperty(ref _selectedFolder, value))
+                {
+                    if (prev != null) prev.IsSelected = false;
+                    if (value != null) value.IsSelected = true;
+                    OnPropertyChanged(nameof(SelectedFolderLabel));
+                    LoadPhotosForSelectedFolder();
+                }
+            }
+        }
+
+        private string _searchText = string.Empty;
+        public string SearchText
+        {
+            get => _searchText;
+            set
+            {
+                if (SetProperty(ref _searchText, value ?? string.Empty))
+                {
+                    ApplyFilter();
+                }
+            }
+        }
+
+        private bool _includeSubfolders = true;
+        public bool IncludeSubfolders
+        {
+            get => _includeSubfolders;
+            set
+            {
+                if (SetProperty(ref _includeSubfolders, value))
+                {
+                    _settingsService.Settings.LibraryIncludeSubfolders = value;
+                    _settingsService.Save();
+                    LoadPhotosForSelectedFolder();
+                }
+            }
+        }
+
+        private bool _isScanning;
+        public bool IsScanning
+        {
+            get => _isScanning;
+            private set => SetProperty(ref _isScanning, value);
+        }
+
+        private string _statusText = "Add a folder to browse RAW photos in your catalog.";
+        public string StatusText
+        {
+            get => _statusText;
+            private set => SetProperty(ref _statusText, value);
+        }
+
+        private async Task ExecuteAddFolderAsync()
+        {
+            string? folder = await _dialogService.ShowFolderBrowserDialogAsync(
+                _ownerResolver(),
+                "Add Folder to Library Catalog");
+            if (!string.IsNullOrWhiteSpace(folder))
+            {
+                AddFolderPath(folder);
+            }
+        }
+
+        private static bool CheckDirectoryExists(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            try
+            {
+                if (Directory.Exists(path)) return true;
+            }
+            catch { }
+            return DialogService.PlatformDirectoryExistsResolver?.Invoke(path) == true;
+        }
+
+        public bool AddFolderPath(string folderPath)
+        {
+            if (!CheckDirectoryExists(folderPath)) return false;
+
+            bool isPosixReal = false;
+            try { isPosixReal = Directory.Exists(folderPath); } catch { }
+            string fullPath = (isPosixReal ? Path.GetFullPath(folderPath) : folderPath)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var list = _settingsService.Settings.LibraryFolders ??= new List<string>();
+            if (!list.Any(existing => string.Equals(
+                    existing.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                    fullPath,
+                    StringComparison.OrdinalIgnoreCase)))
+            {
+                list.Add(fullPath);
+                _settingsService.Save();
+            }
+
+            RebuildFolderTree(selectPath: fullPath);
+            OnPropertyChanged(nameof(HasCatalogFolders));
+            return true;
+        }
+
+        public void RemoveFolder(LibraryFolderNode? node)
+        {
+            if (node == null || !node.IsRoot || node.IsAllCatalog) return;
+
+            var list = _settingsService.Settings.LibraryFolders;
+            if (list == null) return;
+
+            string target = node.FolderPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            int removed = list.RemoveAll(f => string.Equals(
+                f.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                target,
+                StringComparison.OrdinalIgnoreCase));
+            if (removed > 0)
+            {
+                _settingsService.Save();
+                RebuildFolderTree(selectPath: null);
+                OnPropertyChanged(nameof(HasCatalogFolders));
+            }
+        }
+
+        public void RefreshCatalogFolders()
+        {
+            string? keepPath = SelectedFolder?.FolderPath;
+            bool wasAll = SelectedFolder?.IsAllCatalog == true;
+            RebuildFolderTree(selectPath: wasAll ? "__ALL__" : keepPath);
+        }
+
+        private void RebuildFolderTree(string? selectPath)
+        {
+            _scanTreeCts?.Cancel();
+            var cts = new CancellationTokenSource();
+            _scanTreeCts = cts;
+
+            FolderRoots.Clear();
+            var configured = (_settingsService.Settings.LibraryFolders ?? new List<string>())
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (configured.Count == 0)
+            {
+                SelectedFolder = null;
+                ClearPhotoList();
+                StatusText = "Add a folder to browse RAW photos in your catalog.";
+                OnPropertyChanged(nameof(HasCatalogFolders));
+                return;
+            }
+
+            var allNode = new LibraryFolderNode("__ALL__", "All Catalog Photos", isRoot: false, isAllCatalog: true);
+            FolderRoots.Add(allNode);
+
+            var rootNodes = new List<LibraryFolderNode>();
+            foreach (string path in configured)
+            {
+                bool exists = CheckDirectoryExists(path);
+                string name = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                if (string.IsNullOrEmpty(name)) name = path;
+                var node = new LibraryFolderNode(path, name, isRoot: true, isAllCatalog: false, isMissing: !exists);
+                FolderRoots.Add(node);
+                rootNodes.Add(node);
+            }
+
+            LibraryFolderNode? toSelect = allNode;
+            if (!string.IsNullOrWhiteSpace(selectPath) && selectPath != "__ALL__")
+            {
+                toSelect = rootNodes.FirstOrDefault(r => string.Equals(r.FolderPath, selectPath, StringComparison.OrdinalIgnoreCase)) ?? allNode;
+            }
+            SelectedFolder = toSelect;
+
+            // Populate subfolder tree & folder counts asynchronously so UI stays snappy on large drives
+            var ct = cts.Token;
+            _ = Task.Run(() =>
+            {
+                int grandTotal = 0;
+                var perRootResults = new List<(LibraryFolderNode Root, int Total, List<LibraryFolderNode> Children)>();
+
+                foreach (var root in rootNodes)
+                {
+                    if (ct.IsCancellationRequested) return;
+                    if (root.IsMissing || !CheckDirectoryExists(root.FolderPath))
+                    {
+                        perRootResults.Add((root, 0, new List<LibraryFolderNode>()));
+                        continue;
+                    }
+
+                    int total = 0;
+                    var children = BuildSubfolderNodes(root.FolderPath, depth: 0, maxDepth: 4, ref total, ct);
+                    grandTotal += total;
+                    perRootResults.Add((root, total, children));
+                }
+
+                if (ct.IsCancellationRequested) return;
+                RunOnUi(() =>
+                {
+                    if (ct.IsCancellationRequested) return;
+                    allNode.PhotoCount = grandTotal;
+                    foreach (var (root, total, children) in perRootResults)
+                    {
+                        root.PhotoCount = total;
+                        root.Children.Clear();
+                        foreach (var child in children)
+                        {
+                            root.Children.Add(child);
+                        }
+                    }
+                });
+            }, ct);
+        }
+
+        private List<LibraryFolderNode> BuildSubfolderNodes(string dirPath, int depth, int maxDepth, ref int totalRawCount, CancellationToken ct)
+        {
+            int directCount = 0;
+            var children = new List<LibraryFolderNode>();
+
+            var safEntries = DialogService.PlatformDirectoryEnumerator?.Invoke(dirPath);
+            if (safEntries != null)
+            {
+                var subDirs = new List<PlatformDirectoryEntry>();
+                foreach (var entry in safEntries)
+                {
+                    if (ct.IsCancellationRequested) break;
+                    if (entry.IsDirectory)
+                    {
+                        subDirs.Add(entry);
+                    }
+                    else if (_supportedExtensions.Contains(Path.GetExtension(entry.Name)))
+                    {
+                        directCount++;
+                    }
+                }
+
+                totalRawCount += directCount;
+                if (depth >= maxDepth) return children;
+
+                foreach (var sub in subDirs.OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (ct.IsCancellationRequested) break;
+                    int subTotal = 0;
+                    var subChildren = BuildSubfolderNodes(sub.FullPath, depth + 1, maxDepth, ref subTotal, ct);
+                    if (subTotal > 0 || subChildren.Count > 0)
+                    {
+                        totalRawCount += subTotal;
+                        var childNode = new LibraryFolderNode(sub.FullPath, sub.Name, isRoot: false)
+                        {
+                            PhotoCount = subTotal,
+                            IsExpanded = false
+                        };
+                        foreach (var c in subChildren)
+                        {
+                            childNode.Children.Add(c);
+                        }
+                        children.Add(childNode);
+                    }
+                }
+                return children;
+            }
+
+            try
+            {
+                foreach (var file in Directory.EnumerateFiles(dirPath))
+                {
+                    if (ct.IsCancellationRequested) break;
+                    if (_supportedExtensions.Contains(Path.GetExtension(file)))
+                    {
+                        directCount++;
+                    }
+                }
+            }
+            catch { }
+
+            totalRawCount += directCount;
+            if (depth >= maxDepth) return children;
+
+            try
+            {
+                foreach (var subDir in Directory.EnumerateDirectories(dirPath).OrderBy(d => d, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (ct.IsCancellationRequested) break;
+                    try
+                    {
+                        var attrs = File.GetAttributes(subDir);
+                        if ((attrs & (FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint)) != 0)
+                            continue;
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    int subTotal = 0;
+                    var subChildren = BuildSubfolderNodes(subDir, depth + 1, maxDepth, ref subTotal, ct);
+                    if (subTotal > 0 || subChildren.Count > 0)
+                    {
+                        totalRawCount += subTotal;
+                        var childNode = new LibraryFolderNode(subDir, Path.GetFileName(subDir), isRoot: false)
+                        {
+                            PhotoCount = subTotal,
+                            IsExpanded = false
+                        };
+                        foreach (var c in subChildren)
+                        {
+                            childNode.Children.Add(c);
+                        }
+                        children.Add(childNode);
+                    }
+                }
+            }
+            catch { }
+
+            return children;
+        }
+
+        private void ClearPhotoList()
+        {
+            _loadPhotosCts?.Cancel();
+            foreach (var item in _allFolderPhotos)
+            {
+                item.Dispose();
+            }
+            _allFolderPhotos.Clear();
+            FilteredPhotos.Clear();
+            _selectionAnchor = null;
+            NotifyPhotoListChanged();
+        }
+
+        private void LoadPhotosForSelectedFolder()
+        {
+            var folder = SelectedFolder;
+            if (folder == null)
+            {
+                ClearPhotoList();
+                return;
+            }
+
+            ClearPhotoList();
+            var cts = new CancellationTokenSource();
+            _loadPhotosCts = cts;
+            var ct = cts.Token;
+
+            IsScanning = true;
+            StatusText = $"Scanning {folder.DisplayName}...";
+
+            var rootsToScan = folder.IsAllCatalog
+                ? (_settingsService.Settings.LibraryFolders ?? new List<string>()).Where(CheckDirectoryExists).ToList()
+                : (CheckDirectoryExists(folder.FolderPath) ? new List<string> { folder.FolderPath } : new List<string>());
+            bool recursive = folder.IsAllCatalog || IncludeSubfolders;
+
+            _ = Task.Run(async () =>
+            {
+                var found = EnumerateRawFilesWithSizes(rootsToScan, recursive, ct);
+                if (ct.IsCancellationRequested) return;
+
+                var items = new List<LibraryPhotoItem>(found.Count);
+                foreach (var (path, safSize) in found)
+                {
+                    if (ct.IsCancellationRequested) return;
+                    long size = safSize;
+                    if (size <= 0)
+                    {
+                        try { size = new FileInfo(path).Length; } catch { }
+                    }
+                    bool edited = _catalogService.TryGetParameters(path, out _);
+                    items.Add(new LibraryPhotoItem(path, size, edited));
+                }
+
+                if (ct.IsCancellationRequested) return;
+                RunOnUi(() =>
+                {
+                    if (ct.IsCancellationRequested) return;
+                    _allFolderPhotos.AddRange(items);
+                    ApplyFilter();
+                    IsScanning = false;
+                    StatusText = items.Count == 0
+                        ? $"No supported RAW files in {folder.DisplayName}."
+                        : $"{items.Count} RAW file(s) in {folder.DisplayName}";
+                });
+
+                // Load thumbnails lazily in bounded concurrency
+                using var thumbGate = new SemaphoreSlim(3, 3);
+                var thumbTasks = items.Select(async item =>
+                {
+                    await thumbGate.WaitAsync(ct).ConfigureAwait(false);
+                    try
+                    {
+                        if (ct.IsCancellationRequested) return;
+                        string readablePath = DialogService.PlatformFileMaterializer?.Invoke(item.FilePath) ?? item.FilePath;
+                        var thumb = _thumbnailService.GenerateThumbnail(readablePath);
+                        if (thumb != null && !ct.IsCancellationRequested)
+                        {
+                            RunOnUi(() =>
+                            {
+                                if (!ct.IsCancellationRequested)
+                                {
+                                    item.Thumbnail = thumb;
+                                }
+                            });
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        thumbGate.Release();
+                    }
+                });
+                try
+                {
+                    await Task.WhenAll(thumbTasks).ConfigureAwait(false);
+                }
+                catch { }
+            }, ct);
+        }
+
+        private List<(string Path, long SizeBytes)> EnumerateRawFilesWithSizes(IEnumerable<string> directories, bool recursive, CancellationToken ct)
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var results = new List<(string Path, long SizeBytes)>();
+            var option = recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
+
+            foreach (string dir in directories)
+            {
+                if (ct.IsCancellationRequested) break;
+                if (!CheckDirectoryExists(dir)) continue;
+
+                if (DialogService.PlatformDirectoryEnumerator != null)
+                {
+                    var stack = new Stack<string>();
+                    stack.Push(dir);
+                    bool usedSaf = false;
+                    while (stack.Count > 0 && !ct.IsCancellationRequested)
+                    {
+                        string cur = stack.Pop();
+                        var safEntries = DialogService.PlatformDirectoryEnumerator(cur);
+                        if (safEntries == null) continue;
+                        usedSaf = true;
+                        foreach (var entry in safEntries)
+                        {
+                            if (ct.IsCancellationRequested) break;
+                            if (entry.IsDirectory)
+                            {
+                                if (recursive) stack.Push(entry.FullPath);
+                            }
+                            else if (_supportedExtensions.Contains(Path.GetExtension(entry.Name)) && seen.Add(entry.FullPath))
+                            {
+                                results.Add((entry.FullPath, entry.SizeBytes));
+                            }
+                        }
+                    }
+                    if (usedSaf) continue;
+                }
+
+                try
+                {
+                    foreach (string file in Directory.EnumerateFiles(dir, "*.*", option))
+                    {
+                        if (ct.IsCancellationRequested) break;
+                        if (_supportedExtensions.Contains(Path.GetExtension(file)) && seen.Add(file))
+                        {
+                            long size = 0;
+                            try { size = new FileInfo(file).Length; } catch { }
+                            results.Add((file, size));
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            results.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Path, b.Path));
+            return results;
+        }
+
+        private List<string> EnumerateRawFiles(IEnumerable<string> directories, bool recursive, CancellationToken ct)
+        {
+            return EnumerateRawFilesWithSizes(directories, recursive, ct).Select(x => x.Path).ToList();
+        }
+
+        private void ApplyFilter()
+        {
+            string query = _searchText.Trim();
+            FilteredPhotos.Clear();
+            foreach (var item in _allFolderPhotos)
+            {
+                if (string.IsNullOrEmpty(query) ||
+                    item.FileName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    item.FolderName.Contains(query, StringComparison.OrdinalIgnoreCase))
+                {
+                    FilteredPhotos.Add(item);
+                }
+            }
+            NotifyPhotoListChanged();
+        }
+
+        public void SelectPhoto(LibraryPhotoItem? item, bool ctrlPressed, bool shiftPressed)
+        {
+            if (item == null || !FilteredPhotos.Contains(item)) return;
+
+            if (!ctrlPressed && !shiftPressed)
+            {
+                foreach (var p in FilteredPhotos)
+                {
+                    p.IsSelected = ReferenceEquals(p, item);
+                }
+                _selectionAnchor = item;
+                NotifyPhotoListChanged();
+                return;
+            }
+
+            if (shiftPressed)
+            {
+                var anchor = (_selectionAnchor != null && FilteredPhotos.Contains(_selectionAnchor))
+                    ? _selectionAnchor
+                    : (SelectedPhoto ?? item);
+                _selectionAnchor ??= anchor;
+                int a = FilteredPhotos.IndexOf(anchor);
+                int b = FilteredPhotos.IndexOf(item);
+                if (a >= 0 && b >= 0)
+                {
+                    int lo = Math.Min(a, b);
+                    int hi = Math.Max(a, b);
+                    for (int i = 0; i < FilteredPhotos.Count; i++)
+                    {
+                        if (!ctrlPressed)
+                        {
+                            FilteredPhotos[i].IsSelected = i >= lo && i <= hi;
+                        }
+                        else if (i >= lo && i <= hi)
+                        {
+                            FilteredPhotos[i].IsSelected = true;
+                        }
+                    }
+                }
+                NotifyPhotoListChanged();
+                return;
+            }
+
+            item.IsSelected = !item.IsSelected;
+            if (item.IsSelected)
+            {
+                _selectionAnchor = item;
+            }
+            NotifyPhotoListChanged();
+        }
+
+        public void SelectAllPhotos()
+        {
+            foreach (var p in FilteredPhotos)
+            {
+                p.IsSelected = true;
+            }
+            _selectionAnchor ??= FilteredPhotos.FirstOrDefault();
+            NotifyPhotoListChanged();
+        }
+
+        public void ClearPhotoSelection()
+        {
+            foreach (var p in FilteredPhotos)
+            {
+                p.IsSelected = false;
+            }
+            _selectionAnchor = null;
+            NotifyPhotoListChanged();
+        }
+
+        private List<string> ResolveTargetPaths(LibraryPhotoItem? explicitItem)
+        {
+            if (explicitItem != null && !explicitItem.IsSelected)
+            {
+                return new List<string> { explicitItem.FilePath };
+            }
+            var selected = FilteredPhotos.Where(p => p.IsSelected).Select(p => p.FilePath).ToList();
+            if (selected.Count > 0)
+            {
+                return selected;
+            }
+            return FilteredPhotos.Select(p => p.FilePath).ToList();
+        }
+
+        private void MaterializeAndDispatch(List<string> paths, Action<IReadOnlyList<string>> targetAction)
+        {
+            if (paths.Count == 0) return;
+            var materializer = DialogService.PlatformFileMaterializer;
+            if (materializer == null)
+            {
+                targetAction(paths);
+                return;
+            }
+
+            _ = Task.Run(() =>
+            {
+                var resolved = new List<string>(paths.Count);
+                foreach (var p in paths)
+                {
+                    try
+                    {
+                        string local = materializer(p) ?? p;
+                        if (!string.IsNullOrWhiteSpace(local)) resolved.Add(local);
+                    }
+                    catch { }
+                }
+                if (resolved.Count > 0)
+                {
+                    RunOnUi(() => targetAction(resolved));
+                }
+            });
+        }
+
+        public void OpenTargetsInConvert(LibraryPhotoItem? explicitItem = null)
+        {
+            var paths = ResolveTargetPaths(explicitItem);
+            MaterializeAndDispatch(paths, _openInConvert);
+        }
+
+        public void OpenTargetsInEditor(LibraryPhotoItem? explicitItem = null)
+        {
+            var paths = ResolveTargetPaths(explicitItem);
+            MaterializeAndDispatch(paths, _openInEditor);
+        }
+
+        private void ExecuteOpenFolderInConvert(LibraryFolderNode? node)
+        {
+            var paths = CollectFolderPaths(node);
+            MaterializeAndDispatch(paths, _openInConvert);
+        }
+
+        private void ExecuteOpenFolderInEditor(LibraryFolderNode? node)
+        {
+            var paths = CollectFolderPaths(node);
+            MaterializeAndDispatch(paths, _openInEditor);
+        }
+
+        private List<string> CollectFolderPaths(LibraryFolderNode? node)
+        {
+            if (node == null) return new List<string>();
+            var roots = node.IsAllCatalog
+                ? (_settingsService.Settings.LibraryFolders ?? new List<string>())
+                : new List<string> { node.FolderPath };
+            return EnumerateRawFiles(roots, node.IsAllCatalog || IncludeSubfolders, CancellationToken.None);
+        }
+
+        private void NotifyPhotoListChanged()
+        {
+            OnPropertyChanged(nameof(HasPhotos));
+            OnPropertyChanged(nameof(SelectedPhotosCount));
+            OnPropertyChanged(nameof(HasSelection));
+            OnPropertyChanged(nameof(ActionTargetCount));
+            OnPropertyChanged(nameof(PhotoCountLabel));
+            OnPropertyChanged(nameof(SelectionBadgeLabel));
+            OnPropertyChanged(nameof(OpenInConvertLabel));
+            OnPropertyChanged(nameof(OpenInEditorLabel));
+            (SelectAllPhotosCommand as RelayCommand)?.NotifyCanExecuteChanged();
+            (ClearSelectionCommand as RelayCommand)?.NotifyCanExecuteChanged();
+            (OpenSelectedInConvertCommand as RelayCommand)?.NotifyCanExecuteChanged();
+            (OpenSelectedInEditorCommand as RelayCommand)?.NotifyCanExecuteChanged();
+            (OpenItemInConvertCommand as RelayCommand<LibraryPhotoItem>)?.NotifyCanExecuteChanged();
+            (OpenItemInEditorCommand as RelayCommand<LibraryPhotoItem>)?.NotifyCanExecuteChanged();
+        }
+
+        private static void RunOnUi(Action action)
+        {
+            if (Application.Current != null && !Dispatcher.UIThread.CheckAccess())
+            {
+                Dispatcher.UIThread.Post(action);
+            }
+            else
+            {
+                action();
+            }
+        }
+    }
+}

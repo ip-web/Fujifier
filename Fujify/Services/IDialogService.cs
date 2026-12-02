@@ -34,5 +34,13 @@ namespace Fujify.Services
         Task<string?> ShowFolderBrowserDialogAsync(Window? owner, string title);
         Task ShowPreferencesDialogAsync(Window? owner);
         Task ShowAboutDialogAsync(Window? owner);
+        Task<string?> ShowSaveImageDialogAsync(Window? owner, string title, string suggestedFileName, string? initialDirectory, string extension)
+            => Task.FromResult<string?>(null);
+        Task<string?> ShowOpenArchiveDialogAsync(Window? owner, string title)
+            => Task.FromResult<string?>(null);
+        Task<IReadOnlyList<string>> ShowOpenCustomLutFilesDialogAsync(Window? owner, string title)
+            => Task.FromResult<IReadOnlyList<string>>(System.Array.Empty<string>());
+        Task<IReadOnlyList<string>> ShowOpenPresetFilesDialogAsync(Window? owner, string title)
+            => Task.FromResult<IReadOnlyList<string>>(System.Array.Empty<string>());
     }
 }

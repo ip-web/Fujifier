@@ -18,7 +18,7 @@ public partial class App : Application
         AvaloniaXamlLoader.Load(this);
     }
 
-    public static readonly Avalonia.Media.Color FallbackAccentPurple = Avalonia.Media.Color.Parse("#C2ACEB");
+    public static readonly Avalonia.Media.Color FallbackAccentPurple = Avalonia.Media.Color.Parse("#C4B5FD");
 
     public static Avalonia.Media.Color GetEffectiveAccentColor()
     {
@@ -40,6 +40,12 @@ public partial class App : Application
             scb.Color = color;
         }
         Current.Resources[key] = new Avalonia.Media.SolidColorBrush(color);
+    }
+
+    private static void SetBrush(string key, Avalonia.Media.IBrush brush)
+    {
+        if (Current == null) return;
+        Current.Resources[key] = brush;
     }
 
     public static bool SupportsMica => System.OperatingSystem.IsWindows() && System.Environment.OSVersion.Version.Build >= 22000;
@@ -68,55 +74,94 @@ public partial class App : Application
         bool useMica = SupportsMica;
 
         // When Mica / Acrylic is enabled on Windows 11, translucent background allows the desktop backdrop to tint through.
-        // On Linux / non-Mica platforms, use 100% fully-opaque solid colors to avoid unwanted desktop window translucency.
+        // On mobile/non-Mica platforms, adapt Obsidian Glass obsidian/alabaster tokens across Automatic, Dark, AMOLED, and Light.
         var bgColor = useMica
             ? (isLight
                 ? Avalonia.Media.Color.Parse("#B8F2F2F7")
-                : (isAmoled ? Avalonia.Media.Color.Parse("#000000") : Avalonia.Media.Color.Parse("#B80E1016")))
+                : (isAmoled ? Avalonia.Media.Color.Parse("#000000") : Avalonia.Media.Color.Parse("#B807070A")))
             : (isLight
                 ? Avalonia.Media.Color.Parse("#FFF2F2F7")
-                : (isAmoled ? Avalonia.Media.Color.Parse("#FF000000") : Avalonia.Media.Color.Parse("#FF0E1016")));
+                : (isAmoled ? Avalonia.Media.Color.Parse("#FF000000") : Avalonia.Media.Color.Parse("#FF07070A")));
 
         var surfColor = useMica
             ? (isLight
-                ? Avalonia.Media.Color.Parse("#FFFFFF")
-                : (isAmoled ? Avalonia.Media.Color.Parse("#101014") : Avalonia.Media.Color.Parse("#FF20212B")))
+                ? Avalonia.Media.Color.Parse("#E6FFFFFF")
+                : (isAmoled ? Avalonia.Media.Color.Parse("#D00C0C10") : Avalonia.Media.Color.Parse("#B8181822")))
             : (isLight
-                ? Avalonia.Media.Color.Parse("#FFFFFFFF")
-                : (isAmoled ? Avalonia.Media.Color.Parse("#FF101014") : Avalonia.Media.Color.Parse("#FF20212B")));
+                ? Avalonia.Media.Color.Parse("#E8FFFFFF")
+                : (isAmoled ? Avalonia.Media.Color.Parse("#D80C0C10") : Avalonia.Media.Color.Parse("#B8181822")));
 
         var surf2Color = isLight
-            ? Avalonia.Media.Color.Parse("#E5E5EA")
-            : (isAmoled ? Avalonia.Media.Color.Parse("#1A1A20") : Avalonia.Media.Color.Parse("#2A2933"));
+            ? Avalonia.Media.Color.Parse("#FFE6E6EE")
+            : (isAmoled ? Avalonia.Media.Color.Parse("#FF14141A") : Avalonia.Media.Color.Parse("#FF222230"));
 
         var headerColor = useMica
             ? (isLight
                 ? Avalonia.Media.Color.Parse("#A0F2F2F7")
-                : (isAmoled ? Avalonia.Media.Color.Parse("#EE000000") : Avalonia.Media.Color.Parse("#900E1016")))
+                : (isAmoled ? Avalonia.Media.Color.Parse("#EE000000") : Avalonia.Media.Color.Parse("#A80B0B10")))
             : (isLight
-                ? Avalonia.Media.Color.Parse("#FFF2F2F7")
-                : (isAmoled ? Avalonia.Media.Color.Parse("#FF000000") : Avalonia.Media.Color.Parse("#FF0E1016")));
+                ? Avalonia.Media.Color.Parse("#DCF2F2F7")
+                : (isAmoled ? Avalonia.Media.Color.Parse("#EB000000") : Avalonia.Media.Color.Parse("#CC0B0B10")));
 
         var footerColor = useMica
             ? (isLight
                 ? Avalonia.Media.Color.Parse("#A0F2F2F7")
-                : (isAmoled ? Avalonia.Media.Color.Parse("#EE000000") : Avalonia.Media.Color.Parse("#9014151E")))
+                : (isAmoled ? Avalonia.Media.Color.Parse("#EE000000") : Avalonia.Media.Color.Parse("#CC101018")))
             : (isLight
-                ? Avalonia.Media.Color.Parse("#FFF2F2F7")
-                : (isAmoled ? Avalonia.Media.Color.Parse("#FF000000") : Avalonia.Media.Color.Parse("#FF14151E")));
+                ? Avalonia.Media.Color.Parse("#DCF2F2F7")
+                : (isAmoled ? Avalonia.Media.Color.Parse("#EB000000") : Avalonia.Media.Color.Parse("#CC101018")));
 
-        var text1Color = isLight ? Avalonia.Media.Color.Parse("#000000") : Avalonia.Media.Color.Parse("#EDE8F5");
-        var text2Color = isLight ? Avalonia.Media.Color.Parse("#6E6E78") : Avalonia.Media.Color.Parse("#A6A7B8");
-        var glassPill = isLight ? Avalonia.Media.Color.Parse("#12000000") : Avalonia.Media.Color.Parse("#1AFFFFFF");
+        var text1Color = isLight ? Avalonia.Media.Color.Parse("#FF0D0B14") : Avalonia.Media.Color.Parse("#FFF4F4F8");
+        var text2Color = isLight ? Avalonia.Media.Color.Parse("#FF5C5C6B") : Avalonia.Media.Color.Parse("#FF9A9AB0");
+        var text3Color = isLight ? Avalonia.Media.Color.Parse("#FF8B8B99") : Avalonia.Media.Color.Parse("#FF66667A");
+        var glassPill = isLight ? Avalonia.Media.Color.Parse("#14000000") : Avalonia.Media.Color.Parse("#14FFFFFF");
+
+        // Obsidian Glass Translucent Material Tokens (paired with Skia GlassBlurBackdrop)
+        var glassPillBg = isLight
+            ? Avalonia.Media.Color.Parse("#B8F2F2F8")
+            : (isAmoled ? Avalonia.Media.Color.Parse("#AD08080D") : Avalonia.Media.Color.Parse("#A614141C"));
+        var glassSheetBg = isLight
+            ? Avalonia.Media.Color.Parse("#D6F7F7FC")
+            : (isAmoled ? Avalonia.Media.Color.Parse("#C80A0A0F") : Avalonia.Media.Color.Parse("#BF12121A"));
+        var glassHudBg = isLight
+            ? Avalonia.Media.Color.Parse("#8A14141C")
+            : (isAmoled ? Avalonia.Media.Color.Parse("#9906060A") : Avalonia.Media.Color.Parse("#940E0E14"));
+        var glassSurfaceHover = isLight
+            ? Avalonia.Media.Color.Parse("#1A000000")
+            : Avalonia.Media.Color.Parse("#1CFFFFFF");
 
         // Solid fully-opaque backgrounds for panels and modals
         var solidBgColor = isLight
             ? Avalonia.Media.Color.Parse("#FFF2F2F7")
-            : (isAmoled ? Avalonia.Media.Color.Parse("#FF000000") : Avalonia.Media.Color.Parse("#FF0E1016"));
+            : (isAmoled ? Avalonia.Media.Color.Parse("#FF000000") : Avalonia.Media.Color.Parse("#FF0B0B10"));
 
         var solidHeaderColor = isLight
             ? Avalonia.Media.Color.Parse("#FFF2F2F7")
-            : (isAmoled ? Avalonia.Media.Color.Parse("#FF000000") : Avalonia.Media.Color.Parse("#FF0E1016"));
+            : (isAmoled ? Avalonia.Media.Color.Parse("#FF000000") : Avalonia.Media.Color.Parse("#FF0B0B10"));
+
+        var edgeColor = isLight ? Avalonia.Media.Color.Parse("#18000000") : Avalonia.Media.Color.Parse("#14FFFFFF");
+        var glassEdgeColor = isLight ? Avalonia.Media.Color.Parse("#24000000") : Avalonia.Media.Color.Parse("#20FFFFFF");
+        var glassTopEdgeColor = isLight ? Avalonia.Media.Color.Parse("#CCFFFFFF") : Avalonia.Media.Color.Parse("#30FFFFFF");
+
+        var accentStrong = isLight ? Avalonia.Media.Color.Parse("#FF6D28D9") : Avalonia.Media.Color.Parse("#FFA78BFA");
+        var accentLight = isLight ? Avalonia.Media.Color.Parse("#FF5B21B6") : Avalonia.Media.Color.Parse("#FFDCD1FF");
+        var accentSoft = isLight ? Avalonia.Media.Color.Parse("#1F6D28D9") : Avalonia.Media.Color.Parse("#24C4B5FD");
+        var accentBorder = isLight ? Avalonia.Media.Color.Parse("#596D28D9") : Avalonia.Media.Color.Parse("#6BC4B5FD");
+        var accentInk = isLight ? Avalonia.Media.Color.Parse("#FFFFFFFF") : Avalonia.Media.Color.Parse("#FF0D0B14");
+
+        var primaryBtnBg = isLight ? Avalonia.Media.Color.Parse("#FF1F1E26") : Avalonia.Media.Color.Parse("#FFFAF9FC");
+        var primaryBtnFg = isLight ? Avalonia.Media.Color.Parse("#FFFFFFFF") : Avalonia.Media.Color.Parse("#FF0D0B14");
+
+        var accentCtaBrush = new Avalonia.Media.LinearGradientBrush
+        {
+            StartPoint = new Avalonia.RelativePoint(0, 0, Avalonia.RelativeUnit.Relative),
+            EndPoint = new Avalonia.RelativePoint(1, 1, Avalonia.RelativeUnit.Relative),
+            GradientStops = new Avalonia.Media.GradientStops
+            {
+                new Avalonia.Media.GradientStop(isLight ? Avalonia.Media.Color.Parse("#FF7C3AED") : Avalonia.Media.Color.Parse("#FFD8CCFF"), 0.0),
+                new Avalonia.Media.GradientStop(isLight ? Avalonia.Media.Color.Parse("#FF5B21B6") : Avalonia.Media.Color.Parse("#FFB39DFA"), 1.0)
+            }
+        };
 
         SetOrUpdateBrush("AppBackgroundBrush", bgColor);
         SetOrUpdateBrush("AppSolidBackgroundBrush", solidBgColor);
@@ -127,25 +172,44 @@ public partial class App : Application
         SetOrUpdateBrush("AppFooterBrush", footerColor);
         SetOrUpdateBrush("AppTextPrimaryBrush", text1Color);
         SetOrUpdateBrush("AppTextSecondaryBrush", text2Color);
+        SetOrUpdateBrush("AppTextMutedBrush", text3Color);
+        SetOrUpdateBrush("AppTextTertiaryBrush", text3Color);
         SetOrUpdateBrush("AppGlassPillBrush", glassPill);
-        var edgeColor = isLight ? Avalonia.Media.Color.Parse("#1E000000") : Avalonia.Media.Color.Parse("#26FFFFFF");
-        var primaryBtnBg = isLight ? Avalonia.Media.Color.Parse("#1F1E26") : Avalonia.Media.Color.Parse("#FFFAF9FC");
-        var primaryBtnFg = isLight ? Avalonia.Media.Color.Parse("#FFFFFF") : Avalonia.Media.Color.Parse("#FF252332");
+        SetOrUpdateBrush("AppGlassPillBgBrush", glassPillBg);
+        SetOrUpdateBrush("AppGlassSheetBgBrush", glassSheetBg);
+        SetOrUpdateBrush("AppGlassHudBgBrush", glassHudBg);
+        SetOrUpdateBrush("AppGlassHoverBrush", glassSurfaceHover);
         SetOrUpdateBrush("AppEdgeBrush", edgeColor);
+        SetOrUpdateBrush("AppBorderGlassBrush", glassEdgeColor);
+        SetOrUpdateBrush("AppBorderGlassTopBrush", glassTopEdgeColor);
         SetOrUpdateBrush("AppPrimaryBtnBgBrush", primaryBtnBg);
         SetOrUpdateBrush("AppPrimaryBtnFgBrush", primaryBtnFg);
-        SetOrUpdateBrush("AppAccentLightBrush", Avalonia.Media.Color.Parse("#E3D6FF"));
+        SetOrUpdateBrush("AppAccentLightBrush", accentLight);
+        SetOrUpdateBrush("AppAccentStrongBrush", accentStrong);
+        SetOrUpdateBrush("AppAccentSoftBrush", accentSoft);
+        SetOrUpdateBrush("AppAccentBorderBrush", accentBorder);
+        SetOrUpdateBrush("AppAccentInkBrush", accentInk);
+        SetBrush("AppAccentCtaBrush", accentCtaBrush);
+        SetOrUpdateBrush("AppStatusOkBrush", Avalonia.Media.Color.Parse("#FF34D399"));
+        SetOrUpdateBrush("AppStatusWarnBrush", Avalonia.Media.Color.Parse("#FFFBBF24"));
 
         var selectedRowColor = isLight
-            ? Avalonia.Media.Color.Parse("#209679BC")
-            : (isAmoled ? Avalonia.Media.Color.Parse("#28CCB6FF") : Avalonia.Media.Color.Parse("#1ECCB6FF"));
+            ? Avalonia.Media.Color.Parse("#207C3AED")
+            : (isAmoled ? Avalonia.Media.Color.Parse("#28C4B5FD") : Avalonia.Media.Color.Parse("#24C4B5FD"));
         var selectedBorderColor = isLight
-            ? Avalonia.Media.Color.Parse("#607351B5")
-            : (isAmoled ? Avalonia.Media.Color.Parse("#6ECCB6FF") : Avalonia.Media.Color.Parse("#4ECCB6FF"));
+            ? Avalonia.Media.Color.Parse("#606D28D9")
+            : (isAmoled ? Avalonia.Media.Color.Parse("#70C4B5FD") : Avalonia.Media.Color.Parse("#5EC4B5FD"));
         SetOrUpdateBrush("AppSelectedRowBrush", selectedRowColor);
         SetOrUpdateBrush("AppSelectedBorderBrush", selectedBorderColor);
 
-        UpdateAccentBrush();
+        if (isLight)
+        {
+            SetOrUpdateBrush("AppAccentBrush", accentStrong);
+        }
+        else
+        {
+            UpdateAccentBrush();
+        }
     }
 
     public static void ApplyTheme(bool isDark) => ApplyTheme(isDark ? "Dark" : "Light");
@@ -322,6 +386,7 @@ public partial class App : Application
             {
                 DataContext = vm,
             };
+            mainWindow.AttachAndRestoreSettings(settingsService);
             vm.OwnerWindow = mainWindow;
             desktop.MainWindow = mainWindow;
 

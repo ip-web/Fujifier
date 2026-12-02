@@ -665,6 +665,52 @@ namespace Fujify.Common
             Process.Start(psi);
         }
 
+        public static void RevealFileInFolder(string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath)) return;
+            try
+            {
+                if (!File.Exists(filePath))
+                {
+                    string? fallbackDir = Path.GetDirectoryName(filePath);
+                    if (!string.IsNullOrEmpty(fallbackDir) && Directory.Exists(fallbackDir))
+                    {
+                        OpenFolder(fallbackDir);
+                    }
+                    return;
+                }
+
+                string fullPath = Path.GetFullPath(filePath);
+                if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                {
+                    Process.Start(new ProcessStartInfo("explorer.exe")
+                    {
+                        Arguments = $"/select,\"{fullPath}\"",
+                        UseShellExecute = true
+                    });
+                }
+                else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+                {
+                    var psi = new ProcessStartInfo("open") { UseShellExecute = false };
+                    psi.ArgumentList.Add("-R");
+                    psi.ArgumentList.Add(fullPath);
+                    Process.Start(psi);
+                }
+                else
+                {
+                    string? dir = Path.GetDirectoryName(fullPath);
+                    if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                    {
+                        OpenFolder(dir);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"Error revealing file {filePath}: {ex.Message}");
+            }
+        }
+
         public static void OpenFolder(string folderPath)
         {
             try

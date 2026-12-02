@@ -43,8 +43,12 @@ namespace Fujify.Services
                 }
             }
         }
-        public double WindowHeight { get; set; } = 770;
-        public double WindowWidth { get; set; } = 700;
+        public double WindowHeight { get; set; } = 800;
+        public double WindowWidth { get; set; } = 1180;
+        public double? WindowX { get; set; }
+        public double? WindowY { get; set; }
+        public bool WindowIsMaximized { get; set; }
+        public bool HasSavedWindowBounds { get; set; }
         public bool BackupOriginalFile { get; set; } = true;
         public bool EmbedOriginalRaw { get; set; } = false;
         public int MaxConcurrentConversions { get; set; } = 0;
@@ -86,6 +90,35 @@ namespace Fujify.Services
         public string? RafContainerPath { get; set; }
         public string ConversionTargetMode { get; set; } = "Lightroom"; // "Lightroom" (DNG) or "CaptureOne" (RAF)
         public bool AutoOpenInCaptureOne { get; set; } = false;
+
+        // Photo Editor Preferences
+        public bool EditorCompactView { get; set; } = false;
+        public string LastWorkspaceMode { get; set; } = "Batch"; // "Batch" or "Editor"
+        public System.Collections.Generic.List<PhotoEditor.SavedFilmRecipe> SavedRecipes { get; set; } = new();
+        public string EditorExportFormat { get; set; } = "Jpeg"; // "Jpeg", "Heic", "Tiff", "Dng"
+        public int EditorExportQuality { get; set; } = 95;
+        public string EditorExportAuthor { get; set; } = string.Empty;
+        public bool EditorExportToSameFolder { get; set; } = true;
+        public string? EditorExportFolder { get; set; }
+        public bool EditorExportCreateSubfolder { get; set; } = false;
+        public string EditorExportSubfolderName { get; set; } = "Export";
+        public string EditorPostExportAction { get; set; } = "DoNothing"; // "DoNothing", "OpenFolder", "OpenImage"
+        public bool EditorInspectorExpanded { get; set; } = true;
+        public double EditorInspectorWidth { get; set; } = 288.0;
+        public bool EditorFilmstripExpanded { get; set; } = true;
+        public bool LibraryIncludeSubfolders { get; set; } = true;
+        public System.Collections.Generic.List<string> LibraryFolders { get; set; } = new();
+        public bool EditorSoloAccordionMode { get; set; } = false;
+        public bool HasSavedEditorSections { get; set; } = false;
+        public System.Collections.Generic.List<string> EditorExpandedSections { get; set; } = new()
+        {
+            "FilmSimulation",
+            "RecipeWhiteBalance",
+            "RecipeToneEffects",
+            "WhiteBalance",
+            "Tone",
+            "ColorEffects"
+        };
     }
 
     public interface ISettingsService

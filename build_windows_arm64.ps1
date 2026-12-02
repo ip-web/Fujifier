@@ -30,11 +30,22 @@ if (-not (Test-Path $armDllSource)) {
     Pop-Location
 }
 
+$renderGpuArmDllSource = Join-Path $repoRoot "native\render_gpu_ffi\target\aarch64-pc-windows-gnullvm\release\render_gpu_ffi.dll"
+if (-not (Test-Path $renderGpuArmDllSource)) {
+    Write-Host "Compiling native render_gpu_ffi for aarch64-pc-windows-gnullvm..." -ForegroundColor Yellow
+    Push-Location (Join-Path $repoRoot "native\render_gpu_ffi")
+    cargo build --release --target aarch64-pc-windows-gnullvm
+    Pop-Location
+}
+
 # Ensure libs\win-arm64 has up-to-date ARM64 binaries
 $libsArm64 = Join-Path $repoRoot "Fujify\libs\win-arm64"
 New-Item -ItemType Directory -Force -Path $libsArm64 | Out-Null
 if (Test-Path $armDllSource) {
     Copy-Item $armDllSource (Join-Path $libsArm64 "dnglab_ffi.dll") -Force
+}
+if (Test-Path $renderGpuArmDllSource) {
+    Copy-Item $renderGpuArmDllSource (Join-Path $libsArm64 "render_gpu_ffi.dll") -Force
 }
 $unwindSource = Join-Path $env:USERPROFILE ".llvm-mingw\aarch64-w64-mingw32\bin\libunwind.dll"
 if (Test-Path $unwindSource) {
@@ -54,6 +65,10 @@ Remove-Item -Recurse -Force -Path (Join-Path $pubLibs "osx-arm64") -ErrorAction 
 if (Test-Path $armDllSource) {
     Copy-Item $armDllSource (Join-Path $publishDir "dnglab_ffi.dll") -Force
     Copy-Item $armDllSource (Join-Path $pubLibs "dnglab_ffi.dll") -Force
+}
+if (Test-Path $renderGpuArmDllSource) {
+    Copy-Item $renderGpuArmDllSource (Join-Path $publishDir "render_gpu_ffi.dll") -Force
+    Copy-Item $renderGpuArmDllSource (Join-Path $pubLibs "render_gpu_ffi.dll") -Force
 }
 if (Test-Path $unwindSource) {
     Copy-Item $unwindSource (Join-Path $publishDir "libunwind.dll") -Force

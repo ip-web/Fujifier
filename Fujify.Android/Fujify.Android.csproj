@@ -23,6 +23,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Ensure Xamarin.Kotlin.StdLib JAR is never stripped by .NET IL trimming in Release builds -->
+    <TrimmerRootAssembly Include="Xamarin.Kotlin.StdLib" RootMode="All" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProguardConfiguration Include="proguard.cfg" />
   </ItemGroup>
 

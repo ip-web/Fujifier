@@ -63,11 +63,13 @@ if ($Architecture -eq "All" -or $Architecture -eq "x64") {
     Remove-Item -Recurse -Force -Path (Join-Path $pubLibsX64 "osx-arm64") -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force -Path (Join-Path $pubLibsX64 "win-arm64") -ErrorAction SilentlyContinue
 
-    # Ensure dnglab_ffi.dll is placed in root and libs
-    $nativeDllX64 = Join-Path $repoRoot "Fujify\libs\win-x64\dnglab_ffi.dll"
-    if (Test-Path $nativeDllX64) {
-        Copy-Item $nativeDllX64 (Join-Path $publishDirX64 "dnglab_ffi.dll") -Force
-        Copy-Item $nativeDllX64 (Join-Path $pubLibsX64 "dnglab_ffi.dll") -Force
+    # Ensure dnglab_ffi.dll and render_gpu_ffi.dll are placed in root and libs
+    foreach ($dllName in @("dnglab_ffi.dll", "render_gpu_ffi.dll")) {
+        $nativeDllX64 = Join-Path $repoRoot "Fujify\libs\win-x64\$dllName"
+        if (Test-Path $nativeDllX64) {
+            Copy-Item $nativeDllX64 (Join-Path $publishDirX64 $dllName) -Force
+            Copy-Item $nativeDllX64 (Join-Path $pubLibsX64 $dllName) -Force
+        }
     }
 
     # Create Portable ZIP
@@ -115,11 +117,13 @@ if ($Architecture -eq "All" -or $Architecture -eq "arm64") {
     Remove-Item -Recurse -Force -Path (Join-Path $pubLibsArm64 "osx-arm64") -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force -Path (Join-Path $pubLibsArm64 "win-x64") -ErrorAction SilentlyContinue
 
-    # Ensure dnglab_ffi.dll and libunwind.dll are placed in root and libs
-    $nativeDllArm64 = Join-Path $repoRoot "Fujify\libs\win-arm64\dnglab_ffi.dll"
-    if (Test-Path $nativeDllArm64) {
-        Copy-Item $nativeDllArm64 (Join-Path $publishDirArm64 "dnglab_ffi.dll") -Force
-        Copy-Item $nativeDllArm64 (Join-Path $pubLibsArm64 "dnglab_ffi.dll") -Force
+    # Ensure dnglab_ffi.dll, render_gpu_ffi.dll, and libunwind.dll are placed in root and libs
+    foreach ($dllName in @("dnglab_ffi.dll", "render_gpu_ffi.dll")) {
+        $nativeDllArm64 = Join-Path $repoRoot "Fujify\libs\win-arm64\$dllName"
+        if (Test-Path $nativeDllArm64) {
+            Copy-Item $nativeDllArm64 (Join-Path $publishDirArm64 $dllName) -Force
+            Copy-Item $nativeDllArm64 (Join-Path $pubLibsArm64 $dllName) -Force
+        }
     }
     $unwindDllArm64 = Join-Path $repoRoot "Fujify\libs\win-arm64\libunwind.dll"
     if (Test-Path $unwindDllArm64) {

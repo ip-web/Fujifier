@@ -1,0 +1,2007 @@
+/*
+ * This file is part of Fujify.
+ *
+ * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Input;
+using Avalonia;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using Avalonia.Threading;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using Fujify.Services;
+using Fujify.Services.Camera;
+using Fujify.Services.PhotoEditor;
+
+namespace Fujify.ViewModels
+{
+    public sealed class CameraShutterStop
+    {
+        public double Seconds { get; }
+        public string Label { get; }
+
+        public CameraShutterStop(double seconds, string label)
+        {
+            Seconds = seconds;
+            Label = label;
+        }
+    }
+
+    public enum RawBurstStackMode
+    {
+        Off,
+        Stack4x,
+        SuperRes2x
+    }
+
+    public sealed class CameraLensOptionViewModel : ObservableObject
+    {
+        public CameraLensOption Model { get; }
+        public string Id => Model.Id;
+        public string Label => Model.Label;
+        public bool IsFront => Model.IsFront;
+
+        private bool _isSelected;
+        public bool IsSelected
+        {
+            get => _isSelected;
+            set => SetProperty(ref _isSelected, value);
+        }
+
+        public CameraLensOptionViewModel(CameraLensOption model)
+        {
+            Model = model;
+        }
+    }
+
+    public sealed class PhotoCameraViewModel : ViewModelBase, IDisposable
+    {
+        private static readonly CameraShutterStop[] StandardShutterStops =
+        {
+            new(1.0 / 8000.0, "1/8000"),
+            new(1.0 / 4000.0, "1/4000"),
+            new(1.0 / 2000.0, "1/2000"),
+            new(1.0 / 1000.0, "1/1000"),
+            new(1.0 / 500.0, "1/500"),
+            new(1.0 / 250.0, "1/250"),
+            new(1.0 / 125.0, "1/125"),
+            new(1.0 / 60.0, "1/60"),
+            new(1.0 / 30.0, "1/30"),
+            new(1.0 / 15.0, "1/15"),
+            new(1.0 / 8.0, "1/8"),
+            new(1.0 / 4.0, "1/4"),
+            new(1.0 / 2.0, "1/2"),
+            new(1.0, "1.0\"")
+        };
+
+        private readonly OfficialLutService _lutService;
+        private readonly PhotoCatalogService _catalogService;
+        private readonly ISettingsService? _settingsService;
+        private readonly RealTimeFilmPreviewRenderer _previewRenderer;
+        private readonly RawPhotoRenderEngine _rawRenderEngine;
+        private readonly Action<string, RawEditParameters?>? _openInEditorCallback;
+        private readonly Action? _closeCameraCallback;
+
+        private IMobileCameraService? _cameraService;
+        private MobileCameraCapabilities _capabilities = new();
+        private readonly MobileCameraSettings _hwSettings = new();
+        private RawEditParameters _recipe = new() { FilmProfile = FilmProfileId.ClassicChrome };
+
+        private byte[]? _gradedFrameBuf;
+        private readonly WriteableBitmap?[] _viewfinderPool = new WriteableBitmap?[2];
+        private int _viewfinderPoolIdx;
+        private readonly int[] _histBins = new int[256];
+        private int _frameProcessingBusy;
+        private volatile bool _isRunning;
+        private readonly SemaphoreSlim _sessionGate = new(1, 1);
+        private CancellationTokenSource? _sessionCts;
+        private readonly CaptureProcessingQueue _captureQueue = new();
+        private readonly Dictionary<string, (bool AutoFocus, float Diopters, bool IsHyperfocal)> _lensFocusMemory = new(StringComparer.Ordinal);
+        private CancellationTokenSource? _recordingTimerCts;
+        private DateTime _recordingStartUtc;
+
+        public ObservableCollection<EditorFilmOption> FilmOptions { get; } = new();
+        public ObservableCollection<SavedFilmRecipeItem> SavedRecipes { get; } = new();
+        public ObservableCollection<CameraLensOptionViewModel> Lenses { get; } = new();
+        public ObservableCollection<CameraShutterStop> AvailableShutterStops { get; } = new();
+        public ObservableCollection<float> AvailableApertures { get; } = new();
+
+        public PhotoCameraViewModel(
+            PhotoCatalogService? catalogService = null,
+            ISettingsService? settingsService = null,
+            OfficialLutService? lutService = null,
+            IMobileCameraService? cameraService = null,
+            Action<string, RawEditParameters?>? openInEditorCallback = null,
+            Action? closeCameraCallback = null)
+        {
+            _lutService = lutService ?? new OfficialLutService();
+            _catalogService = catalogService ?? new PhotoCatalogService();
+            _settingsService = settingsService;
+            _previewRenderer = new RealTimeFilmPreviewRenderer(_lutService);
+            _rawRenderEngine = new RawPhotoRenderEngine(_lutService);
+            _cameraService = cameraService;
+            _openInEditorCallback = openInEditorCallback;
+            _closeCameraCallback = closeCameraCallback;
+
+            BuildFilmOptions();
+            RebuildShutterStops(1.0 / 4000.0, 0.5);
+            LoadSavedRecipes();
+            _previewRenderer.RebuildCompositeLut(_recipe);
+
+            CloseCameraCommand = new RelayCommand(() => _closeCameraCallback?.Invoke());
+            SelectFilmCommand = new RelayCommand<EditorFilmOption>(opt =>
+            {
+                if (opt != null && opt.IsSelectable) SelectFilmProfile(opt.Id, opt.CustomLutId);
+            });
+            ApplySavedRecipeCommand = new RelayCommand<SavedFilmRecipeItem>(item =>
+            {
+                if (item != null) ApplySavedRecipe(item);
+            });
+            SelectLensCommand = new AsyncRelayCommand<CameraLensOptionViewModel>(async lens =>
+            {
+                if (lens != null) await SwitchLensAsync(lens.Id);
+            });
+            FlipCameraCommand = new AsyncRelayCommand(FlipCameraAsync);
+            CapturePhotoCommand = new AsyncRelayCommand(CapturePhotoAsync, () => !IsCapturing && !IsStarting);
+            OpenLastPhotoCommand = new RelayCommand(() =>
+            {
+                if (!string.IsNullOrWhiteSpace(LastCapturedPhotoPath) && File.Exists(LastCapturedPhotoPath))
+                {
+                    _openInEditorCallback?.Invoke(LastCapturedPhotoPath, _recipe.Clone());
+                }
+            }, () => !string.IsNullOrWhiteSpace(LastCapturedPhotoPath));
+
+            ToggleExpertModeCommand = new RelayCommand(() => IsExpertMode = !IsExpertMode);
+            ToggleRecipePanelCommand = new RelayCommand(() => IsRecipePanelOpen = !IsRecipePanelOpen);
+            ToggleFlashCommand = new RelayCommand(() => FlashEnabled = !FlashEnabled);
+            ToggleRawCaptureCommand = new RelayCommand(() =>
+            {
+                if (SupportsRawCapture) CaptureRawDng = !CaptureRawDng;
+            });
+            ToggleGridCommand = new RelayCommand(() => ShowGrid = !ShowGrid);
+            ToggleAutoExposureCommand = new RelayCommand(() => IsAutoExposure = !IsAutoExposure);
+            ToggleAutoWhiteBalanceCommand = new RelayCommand(() => IsAutoWhiteBalance = !IsAutoWhiteBalance);
+            SetDynamicRangeCommand = new RelayCommand<string>(val =>
+            {
+                if (int.TryParse(val, out int dr) && dr is 100 or 200 or 400)
+                {
+                    DynamicRange = dr;
+                }
+            });
+            SetGrainCommand = new RelayCommand<string>(val =>
+            {
+                if (Enum.TryParse<EffectStrength>(val, true, out var gs)) Grain = gs;
+            });
+            SetMonoFilterCommand = new RelayCommand<string>(val =>
+            {
+                if (Enum.TryParse<MonoColorFilter>(val, true, out var mf)) MonoFilter = mf;
+            });
+            SelectApertureCommand = new RelayCommand<float>(fStop =>
+            {
+                if (SupportsVariableAperture && fStop > 0.5f)
+                {
+                    SelectedApertureFStop = fStop;
+                }
+            });
+            ResetRecipeCommand = new RelayCommand(ResetRecipe);
+            CycleGridModeCommand = new RelayCommand(CycleGridMode);
+            ToggleLevelCommand = new RelayCommand(() => ShowLevel = !ShowLevel);
+            ToggleAutoFocusCommand = new RelayCommand(() => IsAutoFocus = !IsAutoFocus);
+            SetHyperfocalFocusCommand = new RelayCommand(ApplyHyperfocalFocus);
+            CycleRawBurstModeCommand = new RelayCommand(CycleRawBurstMode);
+            ToggleUltraHdrCommand = new RelayCommand(() => CaptureUltraHdr = !CaptureUltraHdr);
+            ToggleVideoModeCommand = new RelayCommand(() =>
+            {
+                if (!IsRecordingVideo) IsVideoMode = !IsVideoMode;
+            });
+            ToggleAudioRecordingCommand = new RelayCommand(() => RecordAudioEnabled = !RecordAudioEnabled);
+            PrimaryShutterCommand = new AsyncRelayCommand(ExecutePrimaryShutterAsync, () => (!IsCapturing && !IsStarting) || IsVideoMode);
+
+            _captureQueue.PendingCountChanged += count =>
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    PendingCaptureCount = count;
+                    OnPropertyChanged(nameof(HasPendingCaptureJobs));
+                    OnPropertyChanged(nameof(QueueStatusBadge));
+                });
+            };
+        }
+
+        public ICommand CloseCameraCommand { get; }
+        public ICommand SelectFilmCommand { get; }
+        public ICommand ApplySavedRecipeCommand { get; }
+        public ICommand SelectLensCommand { get; }
+        public ICommand FlipCameraCommand { get; }
+        public ICommand CapturePhotoCommand { get; }
+        public ICommand OpenLastPhotoCommand { get; }
+        public ICommand ToggleExpertModeCommand { get; }
+        public ICommand ToggleRecipePanelCommand { get; }
+        public ICommand ToggleFlashCommand { get; }
+        public ICommand ToggleRawCaptureCommand { get; }
+        public ICommand ToggleGridCommand { get; }
+        public ICommand ToggleAutoExposureCommand { get; }
+        public ICommand ToggleAutoWhiteBalanceCommand { get; }
+        public ICommand SetDynamicRangeCommand { get; }
+        public ICommand SetGrainCommand { get; }
+        public ICommand SetMonoFilterCommand { get; }
+        public ICommand SelectApertureCommand { get; }
+        public ICommand ResetRecipeCommand { get; }
+        public ICommand CycleGridModeCommand { get; }
+        public ICommand ToggleLevelCommand { get; }
+        public ICommand ToggleAutoFocusCommand { get; }
+        public ICommand SetHyperfocalFocusCommand { get; }
+        public ICommand CycleRawBurstModeCommand { get; }
+        public ICommand ToggleUltraHdrCommand { get; }
+        public ICommand ToggleVideoModeCommand { get; }
+        public ICommand ToggleAudioRecordingCommand { get; }
+        public ICommand PrimaryShutterCommand { get; }
+
+        private ICameraViewfinderHost? _viewfinderHost;
+        public ICameraViewfinderHost? ViewfinderHost
+        {
+            get => _viewfinderHost;
+            set
+            {
+                if (SetProperty(ref _viewfinderHost, value))
+                {
+                    _cameraService?.SetViewfinderHost(value);
+                    OnPropertyChanged(nameof(UseGpuViewfinder));
+                    SyncGpuPreviewShader();
+                }
+            }
+        }
+        public bool UseGpuViewfinder => Controls.CameraViewfinderPlatformBridge.IsGpuViewfinderSupported;
+
+        private WriteableBitmap? _viewfinderBitmap;
+        public WriteableBitmap? ViewfinderBitmap
+        {
+            get => _viewfinderBitmap;
+            private set => SetProperty(ref _viewfinderBitmap, value);
+        }
+
+        private int _previewFrameWidth = 1080;
+        public int PreviewFrameWidth
+        {
+            get => _previewFrameWidth;
+            private set => SetProperty(ref _previewFrameWidth, Math.Max(1, value));
+        }
+
+        private int _previewFrameHeight = 1440;
+        public int PreviewFrameHeight
+        {
+            get => _previewFrameHeight;
+            private set => SetProperty(ref _previewFrameHeight, Math.Max(1, value));
+        }
+
+        private float _currentZoomFactor = 1.0f;
+        public float CurrentZoomFactor
+        {
+            get => _currentZoomFactor;
+            private set
+            {
+                if (SetProperty(ref _currentZoomFactor, value))
+                {
+                    OnPropertyChanged(nameof(ZoomBadgeText));
+                    OnPropertyChanged(nameof(IsZoomBadgeVisible));
+                }
+            }
+        }
+
+        public float MinZoomFactor => MathF.Max(0.2f, _capabilities.MinZoomRatio);
+        public float MaxZoomFactor => MathF.Max(MinZoomFactor, _capabilities.MaxZoomRatio);
+        public string ZoomBadgeText => CameraZoomHelper.FormatLiveZoomBadge(_currentZoomFactor);
+
+        private bool _isPinchingZoom;
+        public bool IsZoomBadgeVisible
+        {
+            get
+            {
+                if (_isPinchingZoom) return true;
+                var sel = Lenses.FirstOrDefault(l => l.IsSelected);
+                float baseZ = sel?.Model.ZoomRatio ?? 1.0f;
+                return MathF.Abs(_currentZoomFactor - baseZ) >= 0.08f;
+            }
+        }
+
+        private float _latestRequestedZoom;
+        private int _zoomLoopActive;
+
+        private Points _histLumaPoints = new();
+        public Points HistLumaPoints
+        {
+            get => _histLumaPoints;
+            private set => SetProperty(ref _histLumaPoints, value);
+        }
+
+        private bool _isStarting;
+        public bool IsStarting
+        {
+            get => _isStarting;
+            private set
+            {
+                if (SetProperty(ref _isStarting, value))
+                {
+                    (CapturePhotoCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+                }
+            }
+        }
+
+        private bool _isCapturing;
+        public bool IsCapturing
+        {
+            get => _isCapturing;
+            private set
+            {
+                if (SetProperty(ref _isCapturing, value))
+                {
+                    (CapturePhotoCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+                }
+            }
+        }
+
+        private bool _shutterFlashActive;
+        public bool ShutterFlashActive
+        {
+            get => _shutterFlashActive;
+            private set => SetProperty(ref _shutterFlashActive, value);
+        }
+
+        private string _statusMessage = string.Empty;
+        public string StatusMessage
+        {
+            get => _statusMessage;
+            private set => SetProperty(ref _statusMessage, value);
+        }
+
+        private string? _lastCapturedPhotoPath;
+        public string? LastCapturedPhotoPath
+        {
+            get => _lastCapturedPhotoPath;
+            private set
+            {
+                if (SetProperty(ref _lastCapturedPhotoPath, value))
+                {
+                    OnPropertyChanged(nameof(HasLastCapturedPhoto));
+                    (OpenLastPhotoCommand as RelayCommand)?.NotifyCanExecuteChanged();
+                }
+            }
+        }
+
+        private WriteableBitmap? _lastCapturedThumbnail;
+        public WriteableBitmap? LastCapturedThumbnail
+        {
+            get => _lastCapturedThumbnail;
+            private set => SetProperty(ref _lastCapturedThumbnail, value);
+        }
+
+        public bool HasLastCapturedPhoto => !string.IsNullOrWhiteSpace(LastCapturedPhotoPath);
+
+        private bool _isExpertMode;
+        public bool IsExpertMode
+        {
+            get => _isExpertMode;
+            set => SetProperty(ref _isExpertMode, value);
+        }
+
+        private bool _isRecipePanelOpen;
+        public bool IsRecipePanelOpen
+        {
+            get => _isRecipePanelOpen;
+            set => SetProperty(ref _isRecipePanelOpen, value);
+        }
+
+        private bool _showGrid = true;
+        public bool ShowGrid
+        {
+            get => _gridMode != FrameGridMode.Off;
+            set
+            {
+                _showGrid = value;
+                GridMode = value ? FrameGridMode.RuleOfThirds : FrameGridMode.Off;
+                OnPropertyChanged();
+            }
+        }
+
+        private FrameGridMode _gridMode = FrameGridMode.RuleOfThirds;
+        public FrameGridMode GridMode
+        {
+            get => _gridMode;
+            set
+            {
+                if (SetProperty(ref _gridMode, value))
+                {
+                    _showGrid = value != FrameGridMode.Off;
+                    OnPropertyChanged(nameof(ShowGrid));
+                    OnPropertyChanged(nameof(ShowGridThirds));
+                    OnPropertyChanged(nameof(ShowGridGolden));
+                    OnPropertyChanged(nameof(ShowGridCrosshair));
+                    OnPropertyChanged(nameof(ShowGridDiagonal));
+                    OnPropertyChanged(nameof(GridBadgeText));
+                }
+            }
+        }
+        public bool ShowGridThirds => _gridMode == FrameGridMode.RuleOfThirds;
+        public bool ShowGridGolden => _gridMode == FrameGridMode.GoldenRatio;
+        public bool ShowGridCrosshair => _gridMode == FrameGridMode.Crosshair;
+        public bool ShowGridDiagonal => _gridMode == FrameGridMode.Diagonal;
+        public string GridBadgeText => _gridMode switch
+        {
+            FrameGridMode.RuleOfThirds => "3x3",
+            FrameGridMode.GoldenRatio => "PHI",
+            FrameGridMode.Crosshair => "CROSS",
+            FrameGridMode.Diagonal => "DIAG",
+            _ => "GRID"
+        };
+
+        private bool _showLevel = true;
+        public bool ShowLevel
+        {
+            get => _showLevel;
+            set => SetProperty(ref _showLevel, value);
+        }
+
+        private double _levelAngleDegrees;
+        public double LevelAngleDegrees
+        {
+            get => _levelAngleDegrees;
+            private set
+            {
+                if (SetProperty(ref _levelAngleDegrees, value))
+                {
+                    OnPropertyChanged(nameof(IsLevelAligned));
+                    OnPropertyChanged(nameof(LevelText));
+                    OnPropertyChanged(nameof(LevelLineOffsetY));
+                }
+            }
+        }
+        public bool IsLevelAligned => Math.Abs(_levelAngleDegrees) <= 1.2;
+        public string LevelText => $"{_levelAngleDegrees:+0.0;-0.0;0.0}°";
+        public double LevelLineOffsetY => Math.Clamp(_levelAngleDegrees * 0.6, -12.0, 12.0);
+
+        private int _pendingCaptureCount;
+        public int PendingCaptureCount
+        {
+            get => _pendingCaptureCount;
+            private set => SetProperty(ref _pendingCaptureCount, value);
+        }
+        public bool HasPendingCaptureJobs => _pendingCaptureCount > 0;
+        public string QueueStatusBadge => $"Q:{_pendingCaptureCount}";
+
+        private RawBurstStackMode _rawBurstMode = RawBurstStackMode.Off;
+        public RawBurstStackMode RawBurstMode
+        {
+            get => _rawBurstMode;
+            set
+            {
+                if (SetProperty(ref _rawBurstMode, value))
+                {
+                    OnPropertyChanged(nameof(IsBurstStackEnabled));
+                    OnPropertyChanged(nameof(RawBurstBadgeText));
+                }
+            }
+        }
+        public bool IsBurstStackEnabled => _rawBurstMode != RawBurstStackMode.Off;
+        public string RawBurstBadgeText => _rawBurstMode switch
+        {
+            RawBurstStackMode.Stack4x => "HDR4x",
+            RawBurstStackMode.SuperRes2x => "SR2x",
+            _ => "1x"
+        };
+
+        private bool _captureUltraHdr;
+        public bool CaptureUltraHdr
+        {
+            get => _captureUltraHdr;
+            set
+            {
+                if (SetProperty(ref _captureUltraHdr, value))
+                {
+                    OnPropertyChanged(nameof(FormatBadgeText));
+                }
+            }
+        }
+
+        private bool _isVideoMode;
+        public bool IsVideoMode
+        {
+            get => _isVideoMode;
+            set
+            {
+                if (SetProperty(ref _isVideoMode, value))
+                {
+                    OnPropertyChanged(nameof(IsPhotoMode));
+                    (PrimaryShutterCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+                }
+            }
+        }
+        public bool IsPhotoMode => !_isVideoMode;
+
+        private bool _isRecordingVideo;
+        public bool IsRecordingVideo
+        {
+            get => _isRecordingVideo;
+            private set => SetProperty(ref _isRecordingVideo, value);
+        }
+
+        private bool _recordAudioEnabled = true;
+        public bool RecordAudioEnabled
+        {
+            get => _recordAudioEnabled;
+            set => SetProperty(ref _recordAudioEnabled, value);
+        }
+
+        private string _recordingDurationText = "00:00";
+        public string RecordingDurationText
+        {
+            get => _recordingDurationText;
+            private set => SetProperty(ref _recordingDurationText, value);
+        }
+
+        // Hardware capabilities
+        public bool SupportsManualIso => _capabilities.SupportsManualIso;
+        public int MinIso => Math.Max(25, _capabilities.MinIso);
+        public int MaxIso => Math.Max(MinIso + 50, _capabilities.MaxIso);
+        public bool SupportsManualShutter => _capabilities.SupportsManualShutter;
+        public bool SupportsVariableAperture => _capabilities.SupportsVariableAperture;
+        public bool SupportsExposureCompensation => _capabilities.SupportsExposureCompensation;
+        public float MinEvBias => _capabilities.MinEvBias;
+        public float MaxEvBias => Math.Max(MinEvBias + 0.5f, _capabilities.MaxEvBias);
+        public bool SupportsManualWhiteBalance => _capabilities.SupportsManualWhiteBalance;
+        public bool SupportsManualFocus => _capabilities.SupportsManualFocus;
+        public float MaxFocusDiopters => Math.Max(1.0f, _capabilities.MinimumFocusDistanceDiopters);
+        public bool SupportsRawCapture => _capabilities.SupportsRawCapture;
+        public bool SupportsFlash => _capabilities.SupportsFlash;
+        public bool HasMultipleLenses => Lenses.Count > 1;
+        public bool HasCanFlipCamera => Lenses.Any(l => l.IsFront) && Lenses.Any(l => !l.IsFront);
+
+        public bool IsAutoFocus
+        {
+            get => _hwSettings.AutoFocus;
+            set
+            {
+                if (_hwSettings.AutoFocus != value)
+                {
+                    _hwSettings.AutoFocus = value;
+                    if (value) _isHyperfocalActive = false;
+                    SaveFocusMemoryForActiveLens();
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(IsManualFocus));
+                    OnPropertyChanged(nameof(IsHyperfocalActive));
+                    OnPropertyChanged(nameof(FocusDisplayText));
+                    PushHardwareSettings();
+                }
+            }
+        }
+        public bool IsManualFocus => !IsAutoFocus;
+
+        private bool _isHyperfocalActive;
+        public bool IsHyperfocalActive => _isHyperfocalActive && IsManualFocus;
+
+        public float FocusDistanceDiopters
+        {
+            get => _hwSettings.FocusDistanceDiopters;
+            set
+            {
+                float c = Math.Clamp(value, 0f, MaxFocusDiopters);
+                if (MathF.Abs(_hwSettings.FocusDistanceDiopters - c) > 0.01f)
+                {
+                    _hwSettings.FocusDistanceDiopters = c;
+                    _isHyperfocalActive = false;
+                    SaveFocusMemoryForActiveLens();
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(IsHyperfocalActive));
+                    OnPropertyChanged(nameof(FocusDisplayText));
+                    if (!IsAutoFocus) PushHardwareSettings();
+                }
+            }
+        }
+
+        public string FocusDisplayText
+        {
+            get
+            {
+                if (IsAutoFocus) return "AF";
+                if (_hwSettings.FocusDistanceDiopters <= 0.05f) return _isHyperfocalActive ? "HYP ∞" : "MF ∞";
+                float meters = 1.0f / _hwSettings.FocusDistanceDiopters;
+                string prefix = _isHyperfocalActive ? "HYP" : "MF";
+                return meters >= 10f ? $"{prefix} ∞" : $"{prefix} {meters:0.0}m";
+            }
+        }
+
+        // Expert camera settings
+        public bool IsAutoExposure
+        {
+            get => _hwSettings.AutoExposure;
+            set
+            {
+                if (_hwSettings.AutoExposure != value)
+                {
+                    _hwSettings.AutoExposure = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(IsManualExposure));
+                    PushHardwareSettings();
+                }
+            }
+        }
+        public bool IsManualExposure => !IsAutoExposure;
+
+        public int Iso
+        {
+            get => _hwSettings.Iso;
+            set
+            {
+                int clamped = Math.Clamp(value, MinIso, MaxIso);
+                if (_hwSettings.Iso != clamped)
+                {
+                    _hwSettings.Iso = clamped;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(IsoDisplayText));
+                    if (!IsAutoExposure) PushHardwareSettings();
+                }
+            }
+        }
+        public string IsoDisplayText => IsAutoExposure ? "ISO AUTO" : $"ISO {Iso}";
+
+        private int _shutterStopIndex = 6; // 1/125 default
+        public int ShutterStopIndex
+        {
+            get => _shutterStopIndex;
+            set
+            {
+                int maxIdx = Math.Max(0, AvailableShutterStops.Count - 1);
+                int clamped = Math.Clamp(value, 0, maxIdx);
+                if (SetProperty(ref _shutterStopIndex, clamped) && AvailableShutterStops.Count > 0)
+                {
+                    _hwSettings.ShutterSeconds = AvailableShutterStops[clamped].Seconds;
+                    OnPropertyChanged(nameof(ShutterDisplayText));
+                    if (!IsAutoExposure) PushHardwareSettings();
+                }
+            }
+        }
+        public int MaxShutterStopIndex => Math.Max(0, AvailableShutterStops.Count - 1);
+        public string ShutterDisplayText => IsAutoExposure || AvailableShutterStops.Count == 0
+            ? "SS AUTO"
+            : AvailableShutterStops[Math.Clamp(_shutterStopIndex, 0, AvailableShutterStops.Count - 1)].Label;
+
+        public float SelectedApertureFStop
+        {
+            get => _hwSettings.ApertureFStop;
+            set
+            {
+                if (MathF.Abs(_hwSettings.ApertureFStop - value) > 0.02f)
+                {
+                    _hwSettings.ApertureFStop = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(ApertureDisplayText));
+                    if (SupportsVariableAperture) PushHardwareSettings();
+                }
+            }
+        }
+        public string ApertureDisplayText => $"f/{_hwSettings.ApertureFStop:0.#}";
+
+        public float ExposureCompensationEv
+        {
+            get => _hwSettings.ExposureCompensationEv;
+            set
+            {
+                float c = Math.Clamp(value, MinEvBias, MaxEvBias);
+                if (MathF.Abs(_hwSettings.ExposureCompensationEv - c) > 0.02f)
+                {
+                    _hwSettings.ExposureCompensationEv = c;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(EvDisplayText));
+                    PushHardwareSettings();
+                }
+            }
+        }
+        public string EvDisplayText => $"{ExposureCompensationEv:+0.0;-0.0;0.0} EV";
+
+        public bool IsAutoWhiteBalance
+        {
+            get => _hwSettings.AutoWhiteBalance;
+            set
+            {
+                if (_hwSettings.AutoWhiteBalance != value)
+                {
+                    _hwSettings.AutoWhiteBalance = value;
+                    OnPropertyChanged();
+                    PushHardwareSettings();
+                }
+            }
+        }
+
+        public bool FlashEnabled
+        {
+            get => _hwSettings.FlashEnabled;
+            set
+            {
+                if (_hwSettings.FlashEnabled != value)
+                {
+                    _hwSettings.FlashEnabled = value;
+                    OnPropertyChanged();
+                    PushHardwareSettings();
+                }
+            }
+        }
+
+        public bool CaptureRawDng
+        {
+            get => _hwSettings.CaptureRawDng;
+            set
+            {
+                if (_hwSettings.CaptureRawDng != value)
+                {
+                    _hwSettings.CaptureRawDng = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(FormatBadgeText));
+                }
+            }
+        }
+        public string FormatBadgeText
+        {
+            get
+            {
+                string fmt = CaptureRawDng ? "DNG + JPG" : "JPG";
+                return CaptureUltraHdr ? $"{fmt} • UHDR" : fmt;
+            }
+        }
+
+        // Recipe Parameters applied live on viewfinder + capture
+        public FilmProfileId FilmProfile => _recipe.FilmProfile;
+        public string ActiveFilmName => FindActiveFilmOption()?.DisplayName ?? "PROVIA / Standard";
+        public string ActiveFilmShortTag => FindActiveFilmOption()?.ShortTag ?? "STD";
+        public bool IsAcrosSelected => _recipe.FilmProfile == FilmProfileId.Acros;
+        public bool HasSavedRecipes => SavedRecipes.Count > 0;
+
+        private EditorFilmOption? FindActiveFilmOption()
+        {
+            if (_recipe.FilmProfile == FilmProfileId.CustomLut && !string.IsNullOrWhiteSpace(_recipe.CustomLutId))
+            {
+                var customOpt = FilmOptions.FirstOrDefault(o =>
+                    o.IsSelectable && o.Id == FilmProfileId.CustomLut &&
+                    string.Equals(o.CustomLutId, _recipe.CustomLutId, StringComparison.OrdinalIgnoreCase));
+                if (customOpt != null) return customOpt;
+            }
+            return FilmOptions.FirstOrDefault(o => o.IsSelectable && o.Id == _recipe.FilmProfile);
+        }
+
+        public float LutStrength
+        {
+            get => _recipe.LutStrength;
+            set
+            {
+                float c = Math.Clamp(value, 0f, 100f);
+                if (MathF.Abs(_recipe.LutStrength - c) > 0.1f)
+                {
+                    _recipe.LutStrength = c;
+                    OnPropertyChanged();
+                    BakeRecipe();
+                }
+            }
+        }
+
+        public int DynamicRange
+        {
+            get => _recipe.DynamicRange;
+            set
+            {
+                int norm = value is 200 or 400 ? value : 100;
+                if (_recipe.DynamicRange != norm)
+                {
+                    _recipe.DynamicRange = norm;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(IsDr100));
+                    OnPropertyChanged(nameof(IsDr200));
+                    OnPropertyChanged(nameof(IsDr400));
+                    BakeRecipe();
+                }
+            }
+        }
+        public bool IsDr100 => DynamicRange == 100;
+        public bool IsDr200 => DynamicRange == 200;
+        public bool IsDr400 => DynamicRange == 400;
+
+        public float TemperatureKelvin
+        {
+            get => _recipe.TemperatureKelvin;
+            set
+            {
+                float c = Math.Clamp(value, 2500f, 9500f);
+                if (MathF.Abs(_recipe.TemperatureKelvin - c) > 5f)
+                {
+                    _recipe.WhiteBalance = MathF.Abs(c - 5500f) > 50f ? WhiteBalancePreset.Custom : WhiteBalancePreset.AsShot;
+                    _recipe.TemperatureKelvin = c;
+                    _hwSettings.WhiteBalanceKelvin = c;
+                    OnPropertyChanged();
+                    BakeRecipe();
+                }
+            }
+        }
+
+        public int WbShiftRed
+        {
+            get => _recipe.WbShiftRed;
+            set
+            {
+                int c = Math.Clamp(value, -9, 9);
+                if (_recipe.WbShiftRed != c)
+                {
+                    _recipe.WbShiftRed = c;
+                    OnPropertyChanged();
+                    BakeRecipe();
+                }
+            }
+        }
+
+        public int WbShiftBlue
+        {
+            get => _recipe.WbShiftBlue;
+            set
+            {
+                int c = Math.Clamp(value, -9, 9);
+                if (_recipe.WbShiftBlue != c)
+                {
+                    _recipe.WbShiftBlue = c;
+                    OnPropertyChanged();
+                    BakeRecipe();
+                }
+            }
+        }
+
+        public float Highlights
+        {
+            get => _recipe.Highlights;
+            set
+            {
+                float c = Math.Clamp(value, -100f, 100f);
+                if (MathF.Abs(_recipe.Highlights - c) > 0.1f)
+                {
+                    _recipe.Highlights = c;
+                    OnPropertyChanged();
+                    BakeRecipe();
+                }
+            }
+        }
+
+        public float Shadows
+        {
+            get => _recipe.Shadows;
+            set
+            {
+                float c = Math.Clamp(value, -100f, 100f);
+                if (MathF.Abs(_recipe.Shadows - c) > 0.1f)
+                {
+                    _recipe.Shadows = c;
+                    OnPropertyChanged();
+                    BakeRecipe();
+                }
+            }
+        }
+
+        public float Contrast
+        {
+            get => _recipe.Contrast;
+            set
+            {
+                float c = Math.Clamp(value, -100f, 100f);
+                if (MathF.Abs(_recipe.Contrast - c) > 0.1f)
+                {
+                    _recipe.Contrast = c;
+                    OnPropertyChanged();
+                    BakeRecipe();
+                }
+            }
+        }
+
+        public float Saturation
+        {
+            get => _recipe.Saturation;
+            set
+            {
+                float c = Math.Clamp(value, -100f, 100f);
+                if (MathF.Abs(_recipe.Saturation - c) > 0.1f)
+                {
+                    _recipe.Saturation = c;
+                    OnPropertyChanged();
+                    BakeRecipe();
+                }
+            }
+        }
+
+        public float HighlightDiffusion
+        {
+            get => _recipe.HighlightDiffusion;
+            set
+            {
+                float c = Math.Clamp(value, 0f, 100f);
+                if (MathF.Abs(_recipe.HighlightDiffusion - c) > 0.1f)
+                {
+                    _recipe.HighlightDiffusion = c;
+                    OnPropertyChanged();
+                    BakeRecipe();
+                }
+            }
+        }
+
+        public float Halation
+        {
+            get => _recipe.Halation;
+            set
+            {
+                float c = Math.Clamp(value, 0f, 100f);
+                if (MathF.Abs(_recipe.Halation - c) > 0.1f)
+                {
+                    _recipe.Halation = c;
+                    OnPropertyChanged();
+                    BakeRecipe();
+                }
+            }
+        }
+
+        public float BleachBypass
+        {
+            get => _recipe.BleachBypass;
+            set
+            {
+                float c = Math.Clamp(value, 0f, 100f);
+                if (MathF.Abs(_recipe.BleachBypass - c) > 0.1f)
+                {
+                    _recipe.BleachBypass = c;
+                    OnPropertyChanged();
+                    BakeRecipe();
+                }
+            }
+        }
+
+        public float Fade
+        {
+            get => _recipe.Fade;
+            set
+            {
+                float c = Math.Clamp(value, 0f, 100f);
+                if (MathF.Abs(_recipe.Fade - c) > 0.1f)
+                {
+                    _recipe.Fade = c;
+                    OnPropertyChanged();
+                    BakeRecipe();
+                }
+            }
+        }
+
+        public EffectStrength Grain
+        {
+            get => _recipe.Grain;
+            set
+            {
+                if (_recipe.Grain != value)
+                {
+                    _recipe.Grain = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(IsGrainOff));
+                    OnPropertyChanged(nameof(IsGrainWeak));
+                    OnPropertyChanged(nameof(IsGrainStrong));
+                    SyncGpuPreviewShader();
+                }
+            }
+        }
+        public bool IsGrainOff => Grain == EffectStrength.Off;
+        public bool IsGrainWeak => Grain == EffectStrength.Weak;
+        public bool IsGrainStrong => Grain == EffectStrength.Strong;
+
+        public MonoColorFilter MonoFilter
+        {
+            get => _recipe.MonoFilter;
+            set
+            {
+                if (_recipe.MonoFilter != value)
+                {
+                    _recipe.MonoFilter = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(IsMonoNone));
+                    OnPropertyChanged(nameof(IsMonoYellow));
+                    OnPropertyChanged(nameof(IsMonoRed));
+                    OnPropertyChanged(nameof(IsMonoGreen));
+                    BakeRecipe();
+                }
+            }
+        }
+        public bool IsMonoNone => MonoFilter == MonoColorFilter.None;
+        public bool IsMonoYellow => MonoFilter == MonoColorFilter.Yellow;
+        public bool IsMonoRed => MonoFilter == MonoColorFilter.Red;
+        public bool IsMonoGreen => MonoFilter == MonoColorFilter.Green;
+
+        public async Task StartCameraSessionAsync()
+        {
+            await _sessionGate.WaitAsync();
+            try
+            {
+                if (_isRunning) return;
+                _isRunning = true;
+                IsStarting = true;
+                ViewfinderBitmap = null;
+                StatusMessage = "Starting film camera...";
+
+                LoadSavedRecipes();
+                _cameraService ??= MobileCameraServiceRegistry.CreateService();
+                _cameraService.PreviewFrameReceived -= OnCameraFrameReceived;
+                _cameraService.CapabilitiesChanged -= OnCapabilitiesUpdated;
+                _cameraService.LevelAngleChanged -= OnCameraLevelAngleChanged;
+                _cameraService.PreviewFrameReceived += OnCameraFrameReceived;
+                _cameraService.CapabilitiesChanged += OnCapabilitiesUpdated;
+                _cameraService.LevelAngleChanged += OnCameraLevelAngleChanged;
+                if (_viewfinderHost != null)
+                {
+                    _cameraService.SetViewfinderHost(_viewfinderHost);
+                }
+
+                _sessionCts?.Cancel();
+                _sessionCts = new CancellationTokenSource();
+
+                try
+                {
+                    var caps = await _cameraService.StartAsync(_hwSettings.LensId, _sessionCts.Token);
+                    if (!_isRunning)
+                    {
+                        try { await _cameraService.StopAsync(); } catch { }
+                        return;
+                    }
+                    void ApplyStartedState()
+                    {
+                        ApplyCapabilities(caps);
+                        PushHardwareSettings();
+                        SyncGpuPreviewShader();
+                        StatusMessage = caps.IsAvailable
+                            ? $"{ActiveFilmName} ready"
+                            : "Native camera requires Android or iPhone hardware.";
+                    }
+
+                    if (Dispatcher.UIThread.CheckAccess() || Application.Current?.ApplicationLifetime == null)
+                    {
+                        ApplyStartedState();
+                    }
+                    else
+                    {
+                        Dispatcher.UIThread.Post(ApplyStartedState);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    StatusMessage = "Camera cancelled.";
+                }
+                catch (Exception ex)
+                {
+                    StatusMessage = $"Camera unavailable: {ex.Message}";
+                }
+                finally
+                {
+                    IsStarting = false;
+                }
+            }
+            finally
+            {
+                _sessionGate.Release();
+            }
+        }
+
+        public async Task StopCameraSessionAsync()
+        {
+            await _sessionGate.WaitAsync();
+            try
+            {
+                if (!_isRunning) return;
+                _isRunning = false;
+                if (IsRecordingVideo)
+                {
+                    try { await StopVideoRecordingInternalAsync(); } catch { }
+                }
+                try { _sessionCts?.Cancel(); } catch { }
+
+                if (_cameraService != null)
+                {
+                    _cameraService.PreviewFrameReceived -= OnCameraFrameReceived;
+                    _cameraService.CapabilitiesChanged -= OnCapabilitiesUpdated;
+                    _cameraService.LevelAngleChanged -= OnCameraLevelAngleChanged;
+                    try { await _cameraService.StopAsync(); } catch { }
+                }
+                ViewfinderBitmap = null;
+            }
+            finally
+            {
+                _sessionGate.Release();
+            }
+        }
+
+        private void OnCameraLevelAngleChanged(double angleDeg)
+        {
+            Dispatcher.UIThread.Post(() => LevelAngleDegrees = angleDeg);
+        }
+
+        private void CycleGridMode()
+        {
+            GridMode = _gridMode switch
+            {
+                FrameGridMode.Off => FrameGridMode.RuleOfThirds,
+                FrameGridMode.RuleOfThirds => FrameGridMode.GoldenRatio,
+                FrameGridMode.GoldenRatio => FrameGridMode.Crosshair,
+                FrameGridMode.Crosshair => FrameGridMode.Diagonal,
+                _ => FrameGridMode.Off
+            };
+        }
+
+        private void CycleRawBurstMode()
+        {
+            RawBurstMode = _rawBurstMode switch
+            {
+                RawBurstStackMode.Off => RawBurstStackMode.Stack4x,
+                RawBurstStackMode.Stack4x => RawBurstStackMode.SuperRes2x,
+                _ => RawBurstStackMode.Off
+            };
+            if (_rawBurstMode != RawBurstStackMode.Off && SupportsRawCapture && !CaptureRawDng)
+            {
+                CaptureRawDng = true;
+            }
+        }
+
+        public static float CalculateHyperfocalDiopters(float focalLengthMm, float apertureFStop, float cocMm = 0.025f)
+        {
+            float f = MathF.Max(1.0f, focalLengthMm);
+            float n = MathF.Max(0.95f, apertureFStop);
+            float c = MathF.Max(0.005f, cocMm);
+            float hyperfocalMm = (f * f) / (n * c) + f;
+            return Math.Clamp(1000f / hyperfocalMm, 0f, 15f);
+        }
+
+        private void ApplyHyperfocalFocus()
+        {
+            if (!SupportsManualFocus) return;
+            var active = Lenses.FirstOrDefault(l => l.IsSelected);
+            float focal = active?.Model.FocalLengthMm ?? 24f;
+            float ap = SelectedApertureFStop > 0.5f ? SelectedApertureFStop : (active?.Model.ApertureFStop ?? 1.8f);
+            float diopters = Math.Clamp(CalculateHyperfocalDiopters(focal, ap), 0f, MaxFocusDiopters);
+
+            _hwSettings.AutoFocus = false;
+            _hwSettings.FocusDistanceDiopters = diopters;
+            _isHyperfocalActive = true;
+            SaveFocusMemoryForActiveLens();
+
+            OnPropertyChanged(nameof(IsAutoFocus));
+            OnPropertyChanged(nameof(IsManualFocus));
+            OnPropertyChanged(nameof(IsHyperfocalActive));
+            OnPropertyChanged(nameof(FocusDistanceDiopters));
+            OnPropertyChanged(nameof(FocusDisplayText));
+            PushHardwareSettings();
+            StatusMessage = $"Hyperfocal locked ({FocusDisplayText})";
+        }
+
+        private void SaveFocusMemoryForActiveLens()
+        {
+            string key = _capabilities.ActiveLensId;
+            if (!string.IsNullOrEmpty(key))
+            {
+                _lensFocusMemory[key] = (_hwSettings.AutoFocus, _hwSettings.FocusDistanceDiopters, _isHyperfocalActive);
+            }
+        }
+
+        private void RestoreFocusMemoryForActiveLens(string lensId)
+        {
+            if (string.IsNullOrEmpty(lensId)) return;
+            if (_lensFocusMemory.TryGetValue(lensId, out var mem) && _capabilities.SupportsManualFocus)
+            {
+                _hwSettings.AutoFocus = mem.AutoFocus;
+                _hwSettings.FocusDistanceDiopters = Math.Clamp(mem.Diopters, 0f, MaxFocusDiopters);
+                _isHyperfocalActive = mem.IsHyperfocal && !mem.AutoFocus;
+            }
+            else
+            {
+                _hwSettings.AutoFocus = true;
+                _hwSettings.FocusDistanceDiopters = 0f;
+                _isHyperfocalActive = false;
+            }
+            OnPropertyChanged(nameof(IsAutoFocus));
+            OnPropertyChanged(nameof(IsManualFocus));
+            OnPropertyChanged(nameof(IsHyperfocalActive));
+            OnPropertyChanged(nameof(FocusDistanceDiopters));
+            OnPropertyChanged(nameof(FocusDisplayText));
+        }
+
+        private async Task ExecutePrimaryShutterAsync()
+        {
+            if (IsVideoMode)
+            {
+                if (IsRecordingVideo) await StopVideoRecordingInternalAsync();
+                else await StartVideoRecordingInternalAsync();
+                return;
+            }
+            await CapturePhotoAsync(deferProcessing: true);
+        }
+
+        private async Task StartVideoRecordingInternalAsync()
+        {
+            if (_cameraService == null || IsRecordingVideo) return;
+            string stagingDir = DialogService.PlatformStagingDirectoryResolver?.Invoke()
+                ?? Path.Combine(Path.GetTempPath(), "Fujifier_Staging");
+            Directory.CreateDirectory(stagingDir);
+            string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            string filmSlug = ActiveFilmShortTag.Replace(" ", "_").ToLowerInvariant();
+            string outMp4 = Path.Combine(stagingDir, $"FUJI_VID_{stamp}_{filmSlug}.mp4");
+
+            bool started = await _cameraService.StartVideoRecordingAsync(outMp4, RecordAudioEnabled);
+            if (!started)
+            {
+                StatusMessage = "LUT video recording is unavailable on this device.";
+                return;
+            }
+
+            IsRecordingVideo = true;
+            _recordingStartUtc = DateTime.UtcNow;
+            RecordingDurationText = "00:00";
+            StatusMessage = $"Recording {ActiveFilmName} video...";
+
+            _recordingTimerCts?.Cancel();
+            _recordingTimerCts = new CancellationTokenSource();
+            var timerToken = _recordingTimerCts.Token;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    while (!timerToken.IsCancellationRequested)
+                    {
+                        await Task.Delay(500, timerToken);
+                        var elapsed = DateTime.UtcNow - _recordingStartUtc;
+                        Dispatcher.UIThread.Post(() =>
+                            RecordingDurationText = $"{(int)elapsed.TotalMinutes:00}:{elapsed.Seconds:00}");
+                    }
+                }
+                catch (OperationCanceledException) { }
+            }, timerToken);
+        }
+
+        private async Task StopVideoRecordingInternalAsync()
+        {
+            if (!IsRecordingVideo || _cameraService == null) return;
+            _recordingTimerCts?.Cancel();
+            IsRecordingVideo = false;
+            string? path = await _cameraService.StopVideoRecordingAsync();
+            RecordingDurationText = "00:00";
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            {
+                MobileCameraServiceRegistry.PlatformSaveToGalleryCallback?.Invoke(path);
+                StatusMessage = $"Saved video {Path.GetFileName(path)}";
+            }
+            else
+            {
+                StatusMessage = "Video recording stopped.";
+            }
+        }
+
+        public async Task SwitchLensAsync(string lensId)
+        {
+            if (_cameraService == null || string.IsNullOrWhiteSpace(lensId)) return;
+            try
+            {
+                _isPinchingZoom = false;
+                var caps = await _cameraService.SwitchLensAsync(lensId);
+                ApplyCapabilities(caps);
+                PushHardwareSettings();
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"Lens switch failed: {ex.Message}";
+            }
+        }
+
+        public void BeginPinchZoom()
+        {
+            _isPinchingZoom = true;
+            OnPropertyChanged(nameof(IsZoomBadgeVisible));
+        }
+
+        public void RequestPinchZoom(float targetZoom)
+        {
+            if (_cameraService == null) return;
+            float clamped = Math.Clamp(targetZoom, MinZoomFactor, MaxZoomFactor);
+            _isPinchingZoom = true;
+            CurrentZoomFactor = clamped;
+            Volatile.Write(ref _latestRequestedZoom, clamped);
+
+            if (Interlocked.CompareExchange(ref _zoomLoopActive, 1, 0) == 0)
+            {
+                _ = Task.Run(ProcessZoomPumpAsync);
+            }
+        }
+
+        public void EndPinchZoom()
+        {
+            _isPinchingZoom = false;
+            OnPropertyChanged(nameof(IsZoomBadgeVisible));
+        }
+
+        private async Task ProcessZoomPumpAsync()
+        {
+            try
+            {
+                while (true)
+                {
+                    float target = Volatile.Read(ref _latestRequestedZoom);
+                    if (_cameraService == null || !_isRunning) break;
+
+                    try
+                    {
+                        var caps = await _cameraService.SetZoomAsync(target);
+                        Dispatcher.UIThread.Post(() => ApplyCapabilities(caps));
+                    }
+                    catch { }
+
+                    float nextTarget = Volatile.Read(ref _latestRequestedZoom);
+                    if (MathF.Abs(nextTarget - target) < 0.015f)
+                    {
+                        break;
+                    }
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _zoomLoopActive, 0);
+            }
+        }
+
+        private async Task FlipCameraAsync()
+        {
+            var active = Lenses.FirstOrDefault(l => l.IsSelected);
+            bool wantFront = active == null || !active.IsFront;
+            var target = wantFront
+                ? Lenses.FirstOrDefault(l => l.IsFront)
+                : (Lenses.FirstOrDefault(l => !l.IsFront && (l.Label.StartsWith("1x", StringComparison.OrdinalIgnoreCase) || MathF.Abs(l.Model.ZoomRatio - 1.0f) < 0.08f))
+                   ?? Lenses.FirstOrDefault(l => !l.IsFront));
+            if (target != null)
+            {
+                await SwitchLensAsync(target.Id);
+            }
+        }
+
+        public Task CapturePhotoAsync() => CapturePhotoAsync(deferProcessing: false);
+
+        public async Task CapturePhotoAsync(bool deferProcessing)
+        {
+            if (_cameraService == null || IsCapturing) return;
+
+            IsCapturing = true;
+            ShutterFlashActive = true;
+            var recipeSnapshot = _recipe.Clone();
+            string filmNameSnapshot = ActiveFilmName;
+            string filmSlug = ActiveFilmShortTag.Replace(" ", "_").ToLowerInvariant();
+            bool wantRaw = CaptureRawDng && SupportsRawCapture;
+            var burstMode = _rawBurstMode;
+            bool wantUltraHdr = CaptureUltraHdr;
+
+            StatusMessage = burstMode != RawBurstStackMode.Off && wantRaw
+                ? $"Capturing {RawBurstBadgeText} burst..."
+                : $"Capturing with {filmNameSnapshot}...";
+
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(120);
+                Dispatcher.UIThread.Post(() => ShutterFlashActive = false);
+            });
+
+            try
+            {
+                IReadOnlyList<CameraRawFrame>? burstFrames = null;
+                if (wantRaw && burstMode != RawBurstStackMode.Off)
+                {
+                    burstFrames = await _cameraService.CaptureRawBurstAsync(4);
+                }
+
+                var capture = await _cameraService.CapturePhotoAsync(wantRaw && (burstFrames == null || burstFrames.Count == 0));
+                if (!capture.Success && (burstFrames == null || burstFrames.Count == 0))
+                {
+                    StatusMessage = capture.ErrorMessage ?? "Capture failed.";
+                    return;
+                }
+
+                // Release shutter immediately when deferred so consecutive captures don't wait for recipe bake/RAW stack
+                if (deferProcessing)
+                {
+                    IsCapturing = false;
+                    StatusMessage = $"Processing in queue ({filmNameSnapshot})...";
+                }
+
+                var jobDoneTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _captureQueue.Enqueue(async () =>
+                {
+                    try
+                    {
+                        string stagingDir = DialogService.PlatformStagingDirectoryResolver?.Invoke()
+                            ?? Path.Combine(Path.GetTempPath(), "Fujifier_Staging");
+                        Directory.CreateDirectory(stagingDir);
+                        string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff");
+                        string? preferredEditorPath = null;
+
+                        if (!string.IsNullOrWhiteSpace(capture.JpegPath) && File.Exists(capture.JpegPath))
+                        {
+                            string outJpg = Path.Combine(stagingDir, $"FUJI_{stamp}_{filmSlug}.jpg");
+                            await _previewRenderer.ApplyRecipeToJpegFileAsync(
+                                capture.JpegPath, outJpg, recipeSnapshot, jpegQuality: 95, exportUltraHdr: wantUltraHdr);
+                            try { File.Delete(capture.JpegPath); } catch { }
+
+                            preferredEditorPath = outJpg;
+                            if (deferProcessing)
+                            {
+                                Dispatcher.UIThread.Post(() => UpdateLastCapturedPreview(outJpg));
+                            }
+                            else
+                            {
+                                UpdateLastCapturedPreview(outJpg);
+                            }
+                            MobileCameraServiceRegistry.PlatformSaveToGalleryCallback?.Invoke(outJpg);
+                        }
+
+                        if (burstFrames is { Count: > 0 })
+                        {
+                            string outDng = Path.Combine(stagingDir, $"FUJI_{stamp}_{filmSlug}_stack.dng");
+                            bool sr = burstMode == RawBurstStackMode.SuperRes2x;
+                            await Task.Run(() =>
+                            {
+                                var merged = RawBurstStackerAndDngWriter.StackBurst(burstFrames, enableSuperResolution: sr);
+                                RawBurstStackerAndDngWriter.WriteDng(merged, outDng);
+                            });
+                            _catalogService.UpsertEntry(outDng, recipeSnapshot.Clone(), persistImmediately: true);
+                            MobileCameraServiceRegistry.PlatformSaveToGalleryCallback?.Invoke(outDng);
+                            preferredEditorPath = outDng;
+                        }
+                        else if (!string.IsNullOrWhiteSpace(capture.RawDngPath) && File.Exists(capture.RawDngPath))
+                        {
+                            string outDng = Path.Combine(stagingDir, $"FUJI_{stamp}_{filmSlug}.dng");
+                            File.Move(capture.RawDngPath, outDng, overwrite: true);
+                            _catalogService.UpsertEntry(outDng, recipeSnapshot.Clone(), persistImmediately: true);
+                            MobileCameraServiceRegistry.PlatformSaveToGalleryCallback?.Invoke(outDng);
+                            preferredEditorPath = outDng;
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(preferredEditorPath))
+                        {
+                            if (deferProcessing)
+                            {
+                                Dispatcher.UIThread.Post(() =>
+                                {
+                                    LastCapturedPhotoPath = preferredEditorPath;
+                                    StatusMessage = $"Saved {Path.GetFileName(preferredEditorPath)} ({filmNameSnapshot})";
+                                });
+                            }
+                            else
+                            {
+                                LastCapturedPhotoPath = preferredEditorPath;
+                                StatusMessage = $"Saved {Path.GetFileName(preferredEditorPath)} ({filmNameSnapshot})";
+                            }
+                        }
+                        jobDoneTcs.TrySetResult(true);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (deferProcessing)
+                        {
+                            Dispatcher.UIThread.Post(() => StatusMessage = $"Capture processing error: {ex.Message}");
+                        }
+                        jobDoneTcs.TrySetException(ex);
+                    }
+                });
+
+                if (!deferProcessing)
+                {
+                    await jobDoneTcs.Task;
+                }
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"Capture failed: {ex.Message}";
+            }
+            finally
+            {
+                IsCapturing = false;
+            }
+        }
+
+        public void SelectFilmProfile(FilmProfileId id, string? customLutId = null)
+        {
+            _recipe.FilmProfile = id;
+            _recipe.CustomLutId = id == FilmProfileId.CustomLut ? customLutId : null;
+            foreach (var opt in FilmOptions)
+            {
+                opt.IsSelected = opt.IsSelectable && opt.Id == id &&
+                                 (id != FilmProfileId.CustomLut || string.Equals(opt.CustomLutId, customLutId, StringComparison.OrdinalIgnoreCase));
+            }
+            OnPropertyChanged(nameof(FilmProfile));
+            OnPropertyChanged(nameof(ActiveFilmName));
+            OnPropertyChanged(nameof(ActiveFilmShortTag));
+            OnPropertyChanged(nameof(IsAcrosSelected));
+            BakeRecipe();
+        }
+
+        public void ApplySavedRecipe(SavedFilmRecipeItem item)
+        {
+            _recipe = item.Model.Parameters.Clone();
+            foreach (var rec in SavedRecipes)
+            {
+                rec.IsActive = rec.Id == item.Id;
+            }
+            RaiseAllRecipeBindings();
+            BakeRecipe();
+            StatusMessage = $"Applied recipe: {item.Name}";
+        }
+
+        public void LoadSavedRecipes()
+        {
+            SavedRecipes.Clear();
+            var list = _settingsService?.Settings.SavedRecipes;
+            if (list != null)
+            {
+                foreach (var r in list)
+                {
+                    string disp = (r.Parameters.FilmProfile == FilmProfileId.CustomLut && !string.IsNullOrWhiteSpace(r.Parameters.CustomLutId)
+                        ? FilmOptions.FirstOrDefault(o => o.IsSelectable && o.Id == FilmProfileId.CustomLut &&
+                            string.Equals(o.CustomLutId, r.Parameters.CustomLutId, StringComparison.OrdinalIgnoreCase))?.DisplayName
+                        : FilmOptions.FirstOrDefault(o => o.IsSelectable && o.Id == r.Parameters.FilmProfile)?.DisplayName) ?? r.FilmTag;
+                    SavedRecipes.Add(new SavedFilmRecipeItem(r, disp));
+                }
+            }
+            OnPropertyChanged(nameof(HasSavedRecipes));
+        }
+
+        private void ResetRecipe()
+        {
+            var keepFilm = _recipe.FilmProfile;
+            _recipe.ResetAdjustments();
+            _recipe.FilmProfile = keepFilm;
+            RaiseAllRecipeBindings();
+            BakeRecipe();
+        }
+
+        private void RaiseAllRecipeBindings()
+        {
+            foreach (var opt in FilmOptions)
+            {
+                opt.IsSelected = opt.IsSelectable && opt.Id == _recipe.FilmProfile &&
+                                 (_recipe.FilmProfile != FilmProfileId.CustomLut ||
+                                  string.Equals(opt.CustomLutId, _recipe.CustomLutId, StringComparison.OrdinalIgnoreCase));
+            }
+            OnPropertyChanged(nameof(FilmProfile));
+            OnPropertyChanged(nameof(ActiveFilmName));
+            OnPropertyChanged(nameof(ActiveFilmShortTag));
+            OnPropertyChanged(nameof(IsAcrosSelected));
+            OnPropertyChanged(nameof(LutStrength));
+            OnPropertyChanged(nameof(DynamicRange));
+            OnPropertyChanged(nameof(IsDr100));
+            OnPropertyChanged(nameof(IsDr200));
+            OnPropertyChanged(nameof(IsDr400));
+            OnPropertyChanged(nameof(TemperatureKelvin));
+            OnPropertyChanged(nameof(WbShiftRed));
+            OnPropertyChanged(nameof(WbShiftBlue));
+            OnPropertyChanged(nameof(Highlights));
+            OnPropertyChanged(nameof(Shadows));
+            OnPropertyChanged(nameof(Contrast));
+            OnPropertyChanged(nameof(Saturation));
+            OnPropertyChanged(nameof(Grain));
+            OnPropertyChanged(nameof(IsGrainOff));
+            OnPropertyChanged(nameof(IsGrainWeak));
+            OnPropertyChanged(nameof(IsGrainStrong));
+            OnPropertyChanged(nameof(HighlightDiffusion));
+            OnPropertyChanged(nameof(Halation));
+            OnPropertyChanged(nameof(BleachBypass));
+            OnPropertyChanged(nameof(Fade));
+            OnPropertyChanged(nameof(MonoFilter));
+            OnPropertyChanged(nameof(IsMonoNone));
+            OnPropertyChanged(nameof(IsMonoYellow));
+            OnPropertyChanged(nameof(IsMonoRed));
+            OnPropertyChanged(nameof(IsMonoGreen));
+        }
+
+        private void BakeRecipe()
+        {
+            var snapshot = _recipe.Clone();
+            Task.Run(() =>
+            {
+                _previewRenderer.RebuildCompositeLut(snapshot);
+                SyncGpuPreviewShader();
+            });
+        }
+
+        private void SyncGpuPreviewShader()
+        {
+            _cameraService?.UpdatePreviewShader(
+                _previewRenderer.GetCompositeCubeCopy(),
+                _previewRenderer.GetOpticalShaderParams());
+            _cameraService?.UpdatePreviewShaderPipeline(_previewRenderer.GetGpuPipelinePayload());
+        }
+
+        private void OnCapabilitiesUpdated(MobileCameraCapabilities caps)
+        {
+            Dispatcher.UIThread.Post(() => ApplyCapabilities(caps));
+        }
+
+        private void ApplyCapabilities(MobileCameraCapabilities caps)
+        {
+            _capabilities = caps;
+            _hwSettings.LensId = caps.ActiveLensId;
+            _hwSettings.ApertureFStop = caps.CurrentApertureFStop > 0.5f ? caps.CurrentApertureFStop : 1.8f;
+
+            if (caps.PreviewWidth > 0 && caps.PreviewHeight > 0)
+            {
+                PreviewFrameWidth = caps.PreviewWidth;
+                PreviewFrameHeight = caps.PreviewHeight;
+            }
+
+            if (_previewRenderer.UseDirectLinearSensorInput != caps.SupportsLinearTonemap)
+            {
+                _previewRenderer.UseDirectLinearSensorInput = caps.SupportsLinearTonemap;
+                BakeRecipe();
+            }
+
+            Lenses.Clear();
+            foreach (var l in caps.Lenses)
+            {
+                var vm = new CameraLensOptionViewModel(l)
+                {
+                    IsSelected = string.Equals(l.Id, caps.ActiveLensId, StringComparison.Ordinal)
+                };
+                Lenses.Add(vm);
+            }
+
+            if (!_isPinchingZoom && caps.CurrentZoomRatio > 0.05f)
+            {
+                CurrentZoomFactor = caps.CurrentZoomRatio;
+            }
+            OnPropertyChanged(nameof(MinZoomFactor));
+            OnPropertyChanged(nameof(MaxZoomFactor));
+            OnPropertyChanged(nameof(IsZoomBadgeVisible));
+
+            AvailableApertures.Clear();
+            if (caps.AvailableApertures.Length > 0)
+            {
+                foreach (float ap in caps.AvailableApertures) AvailableApertures.Add(ap);
+            }
+
+            RebuildShutterStops(caps.MinShutterSeconds, caps.MaxShutterSeconds);
+
+            if (!caps.SupportsRawCapture) CaptureRawDng = false;
+            RestoreFocusMemoryForActiveLens(caps.ActiveLensId);
+
+            OnPropertyChanged(nameof(SupportsManualIso));
+            OnPropertyChanged(nameof(MinIso));
+            OnPropertyChanged(nameof(MaxIso));
+            OnPropertyChanged(nameof(SupportsManualShutter));
+            OnPropertyChanged(nameof(SupportsVariableAperture));
+            OnPropertyChanged(nameof(SupportsExposureCompensation));
+            OnPropertyChanged(nameof(MinEvBias));
+            OnPropertyChanged(nameof(MaxEvBias));
+            OnPropertyChanged(nameof(SupportsManualFocus));
+            OnPropertyChanged(nameof(MaxFocusDiopters));
+            OnPropertyChanged(nameof(SupportsRawCapture));
+            OnPropertyChanged(nameof(SupportsFlash));
+            OnPropertyChanged(nameof(HasMultipleLenses));
+            OnPropertyChanged(nameof(HasCanFlipCamera));
+            OnPropertyChanged(nameof(ApertureDisplayText));
+            OnPropertyChanged(nameof(SelectedApertureFStop));
+            OnPropertyChanged(nameof(IsoDisplayText));
+            OnPropertyChanged(nameof(ShutterDisplayText));
+            OnPropertyChanged(nameof(EvDisplayText));
+            OnPropertyChanged(nameof(FocusDisplayText));
+        }
+
+        private void RebuildShutterStops(double minSec, double maxSec)
+        {
+            double lo = minSec > 0 ? minSec : 1.0 / 8000.0;
+            double hi = maxSec > lo ? maxSec : 1.0;
+
+            AvailableShutterStops.Clear();
+            foreach (var stop in StandardShutterStops)
+            {
+                if (stop.Seconds >= lo * 0.9 && stop.Seconds <= hi * 1.1)
+                {
+                    AvailableShutterStops.Add(stop);
+                }
+            }
+            if (AvailableShutterStops.Count == 0)
+            {
+                AvailableShutterStops.Add(new CameraShutterStop(Math.Clamp(1.0 / 60.0, lo, hi), "1/60"));
+            }
+
+            int closest = 0;
+            double bestDiff = double.MaxValue;
+            for (int i = 0; i < AvailableShutterStops.Count; i++)
+            {
+                double diff = Math.Abs(AvailableShutterStops[i].Seconds - _hwSettings.ShutterSeconds);
+                if (diff < bestDiff) { bestDiff = diff; closest = i; }
+            }
+            _shutterStopIndex = closest;
+            OnPropertyChanged(nameof(MaxShutterStopIndex));
+            OnPropertyChanged(nameof(ShutterStopIndex));
+            OnPropertyChanged(nameof(ShutterDisplayText));
+        }
+
+        private void PushHardwareSettings()
+        {
+            _cameraService?.ApplySettings(_hwSettings);
+        }
+
+        private void OnCameraFrameReceived(byte[] rawBgra, int width, int height)
+        {
+            if (!_isRunning || width <= 0 || height <= 0 || rawBgra == null) return;
+            int needed = width * height * 4;
+            if (rawBgra.Length < needed) return;
+            if (Interlocked.CompareExchange(ref _frameProcessingBusy, 1, 0) != 0) return;
+
+            byte[]? srcCopy = null;
+            try
+            {
+                srcCopy = ArrayPool<byte>.Shared.Rent(needed);
+                Buffer.BlockCopy(rawBgra, 0, srcCopy, 0, needed);
+            }
+            catch
+            {
+                if (srcCopy != null) ArrayPool<byte>.Shared.Return(srcCopy);
+                Interlocked.Exchange(ref _frameProcessingBusy, 0);
+                return;
+            }
+
+            _ = Task.Run(() =>
+            {
+                byte[]? rentedForUi = null;
+                try
+                {
+                    if (!_isRunning) return;
+
+                    if (_gradedFrameBuf == null || _gradedFrameBuf.Length != needed)
+                    {
+                        _gradedFrameBuf = new byte[needed];
+                    }
+
+                    _previewRenderer.ApplyToPreviewBgra(srcCopy, width, height, _gradedFrameBuf, null);
+                    rentedForUi = ArrayPool<byte>.Shared.Rent(needed);
+                    Buffer.BlockCopy(_gradedFrameBuf, 0, rentedForUi, 0, needed);
+                    byte[] frameBytes = rentedForUi;
+                    rentedForUi = null;
+
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        try
+                        {
+                            if (!_isRunning) return;
+
+                            _viewfinderPoolIdx ^= 1;
+                            var wb = _viewfinderPool[_viewfinderPoolIdx];
+                            if (wb == null ||
+                                wb.PixelSize.Width != width ||
+                                wb.PixelSize.Height != height)
+                            {
+                                wb?.Dispose();
+                                wb = new WriteableBitmap(
+                                    new PixelSize(width, height),
+                                    new Vector(96, 96),
+                                    PixelFormat.Bgra8888,
+                                    AlphaFormat.Opaque);
+                                _viewfinderPool[_viewfinderPoolIdx] = wb;
+                            }
+
+                            using (var fb = wb.Lock())
+                            {
+                                int rowBytes = width * 4;
+                                if (fb.RowBytes == rowBytes)
+                                {
+                                    Marshal.Copy(frameBytes, 0, fb.Address, needed);
+                                }
+                                else
+                                {
+                                    for (int y = 0; y < height; y++)
+                                    {
+                                        Marshal.Copy(frameBytes, y * rowBytes, fb.Address + y * fb.RowBytes, Math.Min(rowBytes, fb.RowBytes));
+                                    }
+                                }
+                            }
+
+                            ViewfinderBitmap = wb;
+                            PreviewFrameWidth = width;
+                            PreviewFrameHeight = height;
+                        }
+                        catch
+                        {
+                            // Guard UI dispatcher frame upload against teardown races
+                        }
+                        finally
+                        {
+                            ArrayPool<byte>.Shared.Return(frameBytes);
+                        }
+                    }, DispatcherPriority.Render);
+                }
+                catch
+                {
+                    if (rentedForUi != null)
+                    {
+                        ArrayPool<byte>.Shared.Return(rentedForUi);
+                    }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(srcCopy);
+                    Interlocked.Exchange(ref _frameProcessingBusy, 0);
+                }
+            });
+        }
+
+        private void UpdateLastCapturedPreview(string jpegPath)
+        {
+            Task.Run(() =>
+            {
+                try
+                {
+                    if (string.IsNullOrWhiteSpace(jpegPath) || !File.Exists(jpegPath)) return;
+                    using var stream = File.OpenRead(jpegPath);
+                    using var codec = SkiaSharp.SKCodec.Create(stream);
+                    if (codec == null) return;
+
+                    int maxDim = Math.Max(1, Math.Max(codec.Info.Width, codec.Info.Height));
+                    float scale = Math.Min(1f, 192f / maxDim);
+                    var scaledInfo = codec.GetScaledDimensions(scale);
+                    var decodeInfo = new SkiaSharp.SKImageInfo(
+                        Math.Max(1, scaledInfo.Width),
+                        Math.Max(1, scaledInfo.Height),
+                        SkiaSharp.SKColorType.Bgra8888,
+                        SkiaSharp.SKAlphaType.Opaque);
+
+                    using var bmp = SkiaSharp.SKBitmap.Decode(codec, decodeInfo);
+                    if (bmp == null) return;
+                    using var scaled = bmp.Resize(
+                        new SkiaSharp.SKImageInfo(96, 96, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Opaque),
+                        new SkiaSharp.SKSamplingOptions(SkiaSharp.SKFilterMode.Linear, SkiaSharp.SKMipmapMode.Linear));
+                    if (scaled == null) return;
+
+                    int thumbW = scaled.Width;
+                    int thumbH = scaled.Height;
+                    byte[] bytes = scaled.Bytes;
+                    if (thumbW <= 0 || thumbH <= 0 || bytes.Length == 0) return;
+
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        try
+                        {
+                            var wb = new WriteableBitmap(
+                                new PixelSize(thumbW, thumbH),
+                                new Vector(96, 96),
+                                PixelFormat.Bgra8888,
+                                AlphaFormat.Opaque);
+                            using (var fb = wb.Lock())
+                            {
+                                int rowBytes = thumbW * 4;
+                                if (fb.RowBytes == rowBytes)
+                                {
+                                    Marshal.Copy(bytes, 0, fb.Address, Math.Min(bytes.Length, fb.RowBytes * thumbH));
+                                }
+                                else
+                                {
+                                    for (int y = 0; y < thumbH; y++)
+                                    {
+                                        Marshal.Copy(bytes, y * rowBytes, fb.Address + y * fb.RowBytes, Math.Min(rowBytes, fb.RowBytes));
+                                    }
+                                }
+                            }
+                            LastCapturedThumbnail = wb;
+                        }
+                        catch { }
+                    });
+                }
+                catch { }
+            });
+        }
+
+        private static Points BuildMiniHistogram(int[] bins)
+        {
+            const double w = 88.0;
+            const double h = 28.0;
+            int max = 1;
+            for (int i = 2; i < 254; i++)
+            {
+                if (bins[i] > max) max = bins[i];
+            }
+            var pts = new Points { new Point(0, h) };
+            for (int i = 0; i < 44; i++)
+            {
+                int b0 = i * 256 / 44;
+                int b1 = Math.Min(256, (i + 1) * 256 / 44);
+                int sum = 0;
+                for (int b = b0; b < b1; b++) sum += bins[b];
+                double norm = Math.Min(1.0, Math.Sqrt((sum / (double)Math.Max(1, b1 - b0)) / max));
+                pts.Add(new Point(i * w / 43.0, h - norm * (h - 2.0)));
+            }
+            pts.Add(new Point(w, h));
+            return pts;
+        }
+
+        public void RefreshLutOptions()
+        {
+            BuildFilmOptions();
+            OnPropertyChanged(nameof(ActiveFilmName));
+            OnPropertyChanged(nameof(ActiveFilmShortTag));
+            _previewRenderer.RebuildCompositeLut(_recipe);
+        }
+
+        private void BuildFilmOptions()
+        {
+            FilmOptions.Clear();
+            foreach (var spec in OfficialLutService.OfficialSpecs)
+            {
+                bool installed = _lutService.ResolveLutFilePath(spec.Id) != null;
+                FilmOptions.Add(new EditorFilmOption(spec.Id, spec.DisplayName, spec.ShortTag, spec.Description, true, installed)
+                {
+                    IsSelected = spec.Id == _recipe.FilmProfile
+                });
+            }
+            FilmOptions.Add(new EditorFilmOption(FilmProfileId.Neutral, "Natural RAW", "RAW", "Standard un-graded profile", false, true)
+            {
+                IsSelected = _recipe.FilmProfile == FilmProfileId.Neutral
+            });
+
+            var customLuts = _lutService.GetCustomLuts();
+            if (customLuts.Count > 0)
+            {
+                FilmOptions.Add(new EditorFilmOption(
+                    FilmProfileId.CustomLut,
+                    Localization.LocalizationManager.Tr("EditorCustomSectionHeader"),
+                    "LUT",
+                    string.Empty,
+                    requiresOfficialLut: false,
+                    isInstalled: true,
+                    customLutId: null,
+                    isSectionHeader: true));
+
+                foreach (var spec in customLuts)
+                {
+                    FilmOptions.Add(new EditorFilmOption(
+                        FilmProfileId.CustomLut,
+                        spec.DisplayName,
+                        "LUT",
+                        $"{spec.GridSize}³ custom LUT",
+                        requiresOfficialLut: false,
+                        isInstalled: true,
+                        customLutId: spec.Id)
+                    {
+                        IsSelected = _recipe.FilmProfile == FilmProfileId.CustomLut &&
+                                     string.Equals(_recipe.CustomLutId, spec.Id, StringComparison.OrdinalIgnoreCase)
+                    });
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            _recordingTimerCts?.Cancel();
+            _recordingTimerCts?.Dispose();
+            _captureQueue.Dispose();
+            _ = StopCameraSessionAsync();
+            _cameraService?.Dispose();
+        }
+    }
+}

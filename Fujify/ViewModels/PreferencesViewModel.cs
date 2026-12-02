@@ -31,6 +31,7 @@ using Fujify.Common;
 using Fujify.Localization;
 using Fujify.Models;
 using Fujify.Services;
+using Fujify.Services.PhotoEditor;
 using Fujify.Views;
 
 namespace Fujify.ViewModels
@@ -38,6 +39,7 @@ namespace Fujify.ViewModels
     public enum PreferencesTab
     {
         General,
+        Editor,
         Performance,
         FileHandling,
         Experimental,
@@ -52,6 +54,7 @@ namespace Fujify.ViewModels
         private readonly IUpdateService _updateService;
         private readonly IDialogService? _dialogService;
         private readonly ILightroomPresetService _lightroomPresetService;
+        private readonly OfficialLutService _lutService = new OfficialLutService();
 
         public Avalonia.Controls.Window? OwnerWindow { get; set; }
 
@@ -77,6 +80,15 @@ namespace Fujify.ViewModels
         private bool _enableCaptureOneMode;
         private string? _rafContainerPath;
         private bool _exportFailedConversionsLog;
+        private bool _editorCompactView;
+        private string _editorExportFormat = "Jpeg";
+        private int _editorExportQuality = 95;
+        private string _editorExportAuthor = string.Empty;
+        private bool _editorExportToSameFolder = true;
+        private string _editorExportFolder = string.Empty;
+        private bool _editorExportCreateSubfolder;
+        private string _editorExportSubfolderName = "Export";
+        private string _editorPostExportAction = "DoNothing";
 
         private bool _isCheckingForUpdate;
         private string _updateStatusMessage = string.Empty;
@@ -821,6 +833,149 @@ namespace Fujify.ViewModels
             set => SetProperty(ref _checkForUpdatesOnStartup, value);
         }
 
+        public bool EditorCompactView
+        {
+            get => _editorCompactView;
+            set => SetProperty(ref _editorCompactView, value);
+        }
+
+        public string[] EditorExportFormatOptions { get; } = { "JPG", "HEIC", "TIFF", "DNG" };
+
+        public string EditorExportFormat
+        {
+            get => _editorExportFormat;
+            set
+            {
+                string norm = NormalizeExportFormatKey(value);
+                if (SetProperty(ref _editorExportFormat, norm))
+                {
+                    OnPropertyChanged(nameof(SelectedEditorExportFormatDisplay));
+                    OnPropertyChanged(nameof(IsEditorLossyExportFormat));
+                }
+            }
+        }
+
+        public string SelectedEditorExportFormatDisplay
+        {
+            get => _editorExportFormat switch
+            {
+                "Heic" => "HEIC",
+                "Tiff" => "TIFF",
+                "Dng" => "DNG",
+                _ => "JPG"
+            };
+            set
+            {
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    EditorExportFormat = value;
+                }
+            }
+        }
+
+        public bool IsEditorLossyExportFormat => _editorExportFormat is "Jpeg" or "Heic";
+
+        public int EditorExportQuality
+        {
+            get => _editorExportQuality;
+            set => SetProperty(ref _editorExportQuality, Math.Clamp(value, 50, 100));
+        }
+
+        public string EditorExportAuthor
+        {
+            get => _editorExportAuthor;
+            set => SetProperty(ref _editorExportAuthor, value ?? string.Empty);
+        }
+
+        public bool EditorExportToSameFolder
+        {
+            get => _editorExportToSameFolder;
+            set
+            {
+                if (SetProperty(ref _editorExportToSameFolder, value))
+                {
+                    OnPropertyChanged(nameof(IsEditorCustomExportFolder));
+                }
+            }
+        }
+
+        public bool IsEditorCustomExportFolder
+        {
+            get => !_editorExportToSameFolder;
+            set => EditorExportToSameFolder = !value;
+        }
+
+        public string EditorExportFolder
+        {
+            get => _editorExportFolder;
+            set => SetProperty(ref _editorExportFolder, value ?? string.Empty);
+        }
+
+        public bool EditorExportCreateSubfolder
+        {
+            get => _editorExportCreateSubfolder;
+            set => SetProperty(ref _editorExportCreateSubfolder, value);
+        }
+
+        public string EditorExportSubfolderName
+        {
+            get => _editorExportSubfolderName;
+            set => SetProperty(ref _editorExportSubfolderName, value ?? string.Empty);
+        }
+
+        public string[] EditorPostExportActionLabels { get; } =
+        {
+            LocalizationManager.Tr("EditorPostActionNothing"),
+            LocalizationManager.Tr("EditorPostActionOpenFolder"),
+            LocalizationManager.Tr("EditorPostActionOpenImage")
+        };
+
+        public string EditorPostExportAction
+        {
+            get => _editorPostExportAction;
+            set
+            {
+                string norm = NormalizePostExportActionKey(value);
+                if (SetProperty(ref _editorPostExportAction, norm))
+                {
+                    OnPropertyChanged(nameof(EditorPostExportActionIndex));
+                }
+            }
+        }
+
+        public int EditorPostExportActionIndex
+        {
+            get => _editorPostExportAction switch
+            {
+                "OpenFolder" => 1,
+                "OpenImage" => 2,
+                _ => 0
+            };
+            set => EditorPostExportAction = value switch
+            {
+                1 => "OpenFolder",
+                2 => "OpenImage",
+                _ => "DoNothing"
+            };
+        }
+
+        private static string NormalizeExportFormatKey(string? value) =>
+            (value ?? string.Empty).Trim().ToUpperInvariant() switch
+            {
+                "HEIC" or "HEIF" => "Heic",
+                "TIFF" or "TIF" => "Tiff",
+                "DNG" => "Dng",
+                _ => "Jpeg"
+            };
+
+        private static string NormalizePostExportActionKey(string? value) =>
+            (value ?? string.Empty).Trim() switch
+            {
+                "OpenFolder" => "OpenFolder",
+                "OpenImage" => "OpenImage",
+                _ => "DoNothing"
+            };
+
         public bool IsCheckingForUpdate
         {
             get => _isCheckingForUpdate;
@@ -866,12 +1021,14 @@ namespace Fujify.ViewModels
         public ICommand ActivateThisDeviceCommand { get; }
         public ICommand BrowseRafContainerFileCommand { get; }
         public ICommand BrowseRafContainerFolderCommand { get; }
+        public ICommand BrowseEditorExportFolderCommand { get; }
         public ICommand ClearRafContainerCommand { get; }
         public ICommand OpenPixlsUsCommand { get; }
         public ICommand OpenDngLabDbCommand { get; }
         public ICommand OpenLatestFailureLogCommand { get; }
 
         public ICommand SelectGeneralTabCommand { get; }
+        public ICommand SelectEditorTabCommand { get; }
         public ICommand SelectPerformanceTabCommand { get; }
         public ICommand SelectFileHandlingTabCommand { get; }
         public ICommand SelectExperimentalTabCommand { get; }
@@ -887,6 +1044,7 @@ namespace Fujify.ViewModels
                 if (SetProperty(ref _selectedTab, value))
                 {
                     OnPropertyChanged(nameof(IsGeneralTabSelected));
+                    OnPropertyChanged(nameof(IsEditorTabSelected));
                     OnPropertyChanged(nameof(IsPerformanceTabSelected));
                     OnPropertyChanged(nameof(IsFileHandlingTabSelected));
                     OnPropertyChanged(nameof(IsExperimentalTabSelected));
@@ -898,6 +1056,7 @@ namespace Fujify.ViewModels
         }
 
         public bool IsGeneralTabSelected => SelectedTab == PreferencesTab.General;
+        public bool IsEditorTabSelected => SelectedTab == PreferencesTab.Editor;
         public bool IsPerformanceTabSelected => SelectedTab == PreferencesTab.Performance;
         public bool IsFileHandlingTabSelected => SelectedTab == PreferencesTab.FileHandling;
         public bool IsExperimentalTabSelected => SelectedTab == PreferencesTab.Experimental;
@@ -907,6 +1066,7 @@ namespace Fujify.ViewModels
         public string CurrentSectionTitle => SelectedTab switch
         {
             PreferencesTab.General => LocalizationManager.Tr("General"),
+            PreferencesTab.Editor => LocalizationManager.Tr("EditorTab"),
             PreferencesTab.Performance => LocalizationManager.Tr("Performance"),
             PreferencesTab.FileHandling => LocalizationManager.Tr("FileHandling"),
             PreferencesTab.Experimental => LocalizationManager.Tr("ExperimentalFeaturesTitle"),
@@ -950,6 +1110,38 @@ namespace Fujify.ViewModels
         }
 
         public string PresetInstallPercentText => $"{(int)_presetInstallProgress}%";
+
+        private bool _areLutsInstalled;
+        public bool AreLutsInstalled
+        {
+            get => _areLutsInstalled;
+            private set => SetProperty(ref _areLutsInstalled, value);
+        }
+
+        private string _lutSetupStatusMessage = string.Empty;
+        public string LutSetupStatusMessage
+        {
+            get => _lutSetupStatusMessage;
+            private set => SetProperty(ref _lutSetupStatusMessage, value);
+        }
+
+        private string _lutStatusBadgeText = string.Empty;
+        public string LutStatusBadgeText
+        {
+            get => _lutStatusBadgeText;
+            private set => SetProperty(ref _lutStatusBadgeText, value);
+        }
+
+        public ICommand OpenOfficialLutPageCommand { get; }
+        public ICommand InstallLutZipCommand { get; }
+        public ICommand InstallLutFolderCommand { get; }
+        public ICommand ImportCustomLutsCommand { get; }
+        public ICommand DeleteCustomLutCommand { get; }
+        public ICommand ToggleCustomLutInputSpaceCommand { get; }
+
+        public ObservableCollection<CustomLutSpecItemViewModel> CustomLuts { get; } = new();
+        public bool HasCustomLuts => CustomLuts.Count > 0;
+        public string CustomLutsCountBadge => CustomLuts.Count == 0 ? "0" : CustomLuts.Count.ToString();
 
         public PreferencesViewModel(
             ISettingsService settingsService,
@@ -1047,10 +1239,47 @@ namespace Fujify.ViewModels
             _rafContainerPath = settings.RafContainerPath;
             LoadContainersFromSetting(settings.RafContainerPath);
             _exportFailedConversionsLog = settings.ExportFailedConversionsLog;
-            _exportFailedConversionsLog = settings.ExportFailedConversionsLog;
+            _editorCompactView = settings.EditorCompactView;
+            _editorExportFormat = NormalizeExportFormatKey(settings.EditorExportFormat);
+            _editorExportQuality = Math.Clamp(settings.EditorExportQuality, 50, 100);
+            _editorExportAuthor = settings.EditorExportAuthor ?? string.Empty;
+            _editorExportToSameFolder = settings.EditorExportToSameFolder;
+            _editorExportFolder = settings.EditorExportFolder ?? string.Empty;
+            _editorExportCreateSubfolder = settings.EditorExportCreateSubfolder;
+            _editorExportSubfolderName = string.IsNullOrWhiteSpace(settings.EditorExportSubfolderName) ? "Export" : settings.EditorExportSubfolderName;
+            _editorPostExportAction = NormalizePostExportActionKey(settings.EditorPostExportAction);
 
             BrowseRafContainerFileCommand = new AsyncRelayCommand(ExecuteBrowseRafContainerFileAsync);
             BrowseRafContainerFolderCommand = new AsyncRelayCommand(ExecuteBrowseRafContainerFolderAsync);
+            BrowseEditorExportFolderCommand = new AsyncRelayCommand(ExecuteBrowseEditorExportFolderAsync);
+            OpenOfficialLutPageCommand = new RelayCommand(() => CrossPlatformLauncher.OpenUrl(OfficialLutService.OfficialDownloadPageUrl));
+            InstallLutZipCommand = new AsyncRelayCommand(ExecuteInstallLutZipAsync);
+            InstallLutFolderCommand = new AsyncRelayCommand(ExecuteInstallLutFolderAsync);
+            ImportCustomLutsCommand = new AsyncRelayCommand(ExecuteImportCustomLutsAsync);
+            DeleteCustomLutCommand = new RelayCommand<CustomLutSpecItemViewModel>(item =>
+            {
+                if (item == null) return;
+                if (_lutService.DeleteCustomLut(item.Id))
+                {
+                    RefreshCustomLuts();
+                    SyncLutChangesToWorkspace();
+                }
+            });
+            ToggleCustomLutInputSpaceCommand = new RelayCommand<CustomLutSpecItemViewModel>(item =>
+            {
+                if (item == null) return;
+                var next = item.InputSpace switch
+                {
+                    CustomLutInputSpace.FLog2 => CustomLutInputSpace.StandardLog,
+                    CustomLutInputSpace.StandardLog => CustomLutInputSpace.Rec709Srgb,
+                    _ => CustomLutInputSpace.FLog2
+                };
+                _lutService.SetCustomLutInputSpace(item.Id, next);
+                RefreshCustomLuts();
+                SyncLutChangesToWorkspace();
+            });
+            RefreshLutStatus();
+            RefreshCustomLuts();
             ClearRafContainerCommand = new RelayCommand(ClearAllContainers);
             OpenPixlsUsCommand = new RelayCommand(() => CrossPlatformLauncher.OpenUrl("https://raw.pixls.us/"));
             OpenDngLabDbCommand = new RelayCommand(() => CrossPlatformLauncher.OpenUrl("https://rawdb.dnglab.org/"));
@@ -1083,6 +1312,7 @@ namespace Fujify.ViewModels
             SetAccountTabCommand = new RelayCommand(() => IsAccountTabActive = true);
 
             SelectGeneralTabCommand = new RelayCommand(() => SelectedTab = PreferencesTab.General);
+            SelectEditorTabCommand = new RelayCommand(() => SelectedTab = PreferencesTab.Editor);
             SelectPerformanceTabCommand = new RelayCommand(() => SelectedTab = PreferencesTab.Performance);
             SelectFileHandlingTabCommand = new RelayCommand(() => SelectedTab = PreferencesTab.FileHandling);
             SelectExperimentalTabCommand = new RelayCommand(() => SelectedTab = PreferencesTab.Experimental);
@@ -1438,6 +1668,15 @@ namespace Fujify.ViewModels
             s.AutoOpenOutputFolder = _autoOpenOutputFolder;
             s.ExportFailedConversionsLog = _exportFailedConversionsLog;
             s.CheckForUpdatesOnStartup = _checkForUpdatesOnStartup;
+            s.EditorCompactView = _editorCompactView;
+            s.EditorExportFormat = _editorExportFormat;
+            s.EditorExportQuality = Math.Clamp(_editorExportQuality, 50, 100);
+            s.EditorExportAuthor = _editorExportAuthor?.Trim() ?? string.Empty;
+            s.EditorExportToSameFolder = _editorExportToSameFolder;
+            s.EditorExportFolder = _editorExportFolder?.Trim() ?? string.Empty;
+            s.EditorExportCreateSubfolder = _editorExportCreateSubfolder;
+            s.EditorExportSubfolderName = Fujify.Services.PhotoEditor.ImageGeometryTransform.SanitizeSubfolderName(_editorExportSubfolderName);
+            s.EditorPostExportAction = _editorPostExportAction;
             s.EnableCaptureOneMode = _enableCaptureOneMode;
             if (RafContainers.Count > 0)
             {
@@ -1524,6 +1763,15 @@ namespace Fujify.ViewModels
             _rafContainerPath = settings.RafContainerPath;
             LoadContainersFromSetting(settings.RafContainerPath);
             _exportFailedConversionsLog = settings.ExportFailedConversionsLog;
+            _editorCompactView = settings.EditorCompactView;
+            _editorExportFormat = NormalizeExportFormatKey(settings.EditorExportFormat);
+            _editorExportQuality = Math.Clamp(settings.EditorExportQuality, 50, 100);
+            _editorExportAuthor = settings.EditorExportAuthor ?? string.Empty;
+            _editorExportToSameFolder = settings.EditorExportToSameFolder;
+            _editorExportFolder = settings.EditorExportFolder ?? string.Empty;
+            _editorExportCreateSubfolder = settings.EditorExportCreateSubfolder;
+            _editorExportSubfolderName = string.IsNullOrWhiteSpace(settings.EditorExportSubfolderName) ? "Export" : settings.EditorExportSubfolderName;
+            _editorPostExportAction = NormalizePostExportActionKey(settings.EditorPostExportAction);
 
             UpdateRegisteredDevicesCollection();
             if (_licenseService.IsPro || _licenseService.IsAccountLoggedIn)
@@ -1907,6 +2155,119 @@ namespace Fujify.ViewModels
             }
         }
 
+        private async Task ExecuteBrowseEditorExportFolderAsync()
+        {
+            var dialogService = _dialogService ?? new DialogService(_settingsService, _licenseService);
+            var folder = await dialogService.ShowFolderBrowserDialogAsync(OwnerWindow, LocalizationManager.Tr("EditorExportDestinationLabel"));
+            if (!string.IsNullOrWhiteSpace(folder))
+            {
+                EditorExportFolder = folder;
+                EditorExportToSameFolder = false;
+            }
+        }
+
+        public void RefreshLutStatus()
+        {
+            var missing = _lutService.GetMissingLuts();
+            AreLutsInstalled = missing.Count == 0;
+            LutStatusBadgeText = AreLutsInstalled ? "10/10 Installed" : $"{missing.Count}/10 Missing";
+            LutSetupStatusMessage = AreLutsInstalled
+                ? "All 10 official GFX ETERNA 55 F-Log2 LUTs verified and ready."
+                : $"{missing.Count} of 10 official GFX ETERNA 55 LUTs not installed yet.";
+        }
+
+        public void RefreshCustomLuts()
+        {
+            CustomLuts.Clear();
+            foreach (var spec in _lutService.GetCustomLuts())
+            {
+                CustomLuts.Add(new CustomLutSpecItemViewModel(spec));
+            }
+            OnPropertyChanged(nameof(HasCustomLuts));
+            OnPropertyChanged(nameof(CustomLutsCountBadge));
+        }
+
+        private async Task ExecuteImportCustomLutsAsync()
+        {
+            var dialogService = _dialogService ?? new DialogService(_settingsService, _licenseService);
+            var files = await dialogService.ShowOpenCustomLutFilesDialogAsync(
+                OwnerWindow,
+                LocalizationManager.Tr("SettingsImportCubeBtn"));
+            if (files.Count == 0)
+            {
+                return;
+            }
+
+            try
+            {
+                var imported = await _lutService.ImportCustomLutFilesAsync(files);
+                RefreshCustomLuts();
+                SyncLutChangesToWorkspace();
+                if (imported.Count > 0)
+                {
+                    await ShowResultDialogAsync(
+                        LocalizationManager.Tr("SettingsCustomLutsTitle"),
+                        $"Imported {imported.Count} custom .cube LUT{(imported.Count == 1 ? "" : "s")}.",
+                        isSuccess: true);
+                }
+            }
+            catch (Exception ex)
+            {
+                RefreshCustomLuts();
+                await ShowResultDialogAsync("Custom LUT Import Failed", ex.Message, isSuccess: false);
+            }
+        }
+
+        private static void SyncLutChangesToWorkspace()
+        {
+            MainViewModel.Instance?.PhotoEditor.RefreshLutStatus();
+            MainViewModel.Instance?.Camera.RefreshLutOptions();
+        }
+
+        private async Task ExecuteInstallLutZipAsync()
+        {
+            var dialogService = _dialogService ?? new DialogService(_settingsService, _licenseService);
+            string? zipPath = await dialogService.ShowOpenArchiveDialogAsync(
+                OwnerWindow,
+                "Select GFX ETERNA 55 v1.10 LUT Archive (.zip)");
+            if (!string.IsNullOrWhiteSpace(zipPath))
+            {
+                await InstallLutsFromSourceAsync(zipPath);
+            }
+        }
+
+        private async Task ExecuteInstallLutFolderAsync()
+        {
+            var dialogService = _dialogService ?? new DialogService(_settingsService, _licenseService);
+            string? folder = await dialogService.ShowFolderBrowserDialogAsync(
+                OwnerWindow,
+                "Select Extracted GFX ETERNA 55 LUT Folder");
+            if (!string.IsNullOrWhiteSpace(folder))
+            {
+                await InstallLutsFromSourceAsync(folder);
+            }
+        }
+
+        private async Task InstallLutsFromSourceAsync(string sourcePath)
+        {
+            try
+            {
+                LutSetupStatusMessage = "Verifying SHA-256 and installing official Fujifilm LUTs...";
+                string installedDir = await _lutService.InstallFromZipOrFolderAsync(sourcePath);
+                RefreshLutStatus();
+                SyncLutChangesToWorkspace();
+                await ShowResultDialogAsync(
+                    LocalizationManager.Tr("EditorLutSetupTitle"),
+                    $"10 official GFX ETERNA 55 LUTs installed in {installedDir}",
+                    isSuccess: true);
+            }
+            catch (Exception ex)
+            {
+                RefreshLutStatus();
+                await ShowResultDialogAsync("LUT Installation Failed", ex.Message, isSuccess: false);
+            }
+        }
+
         private async Task ExecuteBrowseRafContainerFolderAsync()
         {
             var dialogService = _dialogService ?? new DialogService(_settingsService, _licenseService);
@@ -2060,6 +2421,26 @@ namespace Fujify.ViewModels
             {
                 System.Diagnostics.Debug.WriteLine($"[PreferencesViewModel] Failed to display result dialog: {ex.Message}");
             }
+        }
+    }
+
+    public sealed class CustomLutSpecItemViewModel : ViewModelBase
+    {
+        public CustomLutSpec Model { get; }
+        public string Id => Model.Id;
+        public string DisplayName => Model.DisplayName;
+        public CustomLutInputSpace InputSpace => Model.InputSpace;
+        public string InputSpaceLabel => Model.InputSpace switch
+        {
+            CustomLutInputSpace.FLog2 => "F-Log2",
+            CustomLutInputSpace.StandardLog => "Standard Log",
+            _ => "Rec.709 / sRGB"
+        };
+        public string Subtitle => $"{Model.GridSize}³ .cube • {Model.FileName}";
+
+        public CustomLutSpecItemViewModel(CustomLutSpec model)
+        {
+            Model = model;
         }
     }
 

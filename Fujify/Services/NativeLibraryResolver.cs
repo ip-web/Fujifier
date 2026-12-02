@@ -54,7 +54,7 @@ namespace Fujify.Services
 
         public static IntPtr DllImportResolver(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
         {
-            if (libraryName != "dnglab_ffi" && libraryName != "raw2raf_ffi")
+            if (libraryName != "dnglab_ffi" && libraryName != "raw2raf_ffi" && libraryName != "render_gpu_ffi")
             {
                 return IntPtr.Zero;
             }
@@ -231,6 +231,8 @@ namespace Fujify.Services
             searchPaths.Add(Path.Combine(baseDir, "..", "..", "..", "Fujify", "libs", fileName));
             searchPaths.Add(Path.Combine(baseDir, "..", "..", "..", "native", "dnglab_ffi", "target", "release", fileName));
             searchPaths.Add(Path.Combine(baseDir, "..", "..", "..", "..", "native", "dnglab_ffi", "target", "release", fileName));
+            searchPaths.Add(Path.Combine(baseDir, "..", "..", "..", "native", "render_gpu_ffi", "target", "release", fileName));
+            searchPaths.Add(Path.Combine(baseDir, "..", "..", "..", "..", "native", "render_gpu_ffi", "target", "release", fileName));
             searchPaths.Add(Path.Combine(baseDir, "..", "..", "..", "tools", "Raw2Raf", "target", "release", fileName));
             searchPaths.Add(Path.Combine(baseDir, "..", "..", "..", "..", "tools", "Raw2Raf", "target", "release", fileName));
 

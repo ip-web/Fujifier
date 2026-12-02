@@ -114,11 +114,30 @@ namespace Fujify.Views
 
 
 
+        private Services.ISettingsService? _settingsService;
+        private Avalonia.PixelPoint? _lastNormalPosition;
+        private Avalonia.Size? _lastNormalSize;
+        private bool _isRestoringWindowBounds;
+
         public MainWindow()
         {
             InitializeComponent();
             SuppressFullScreenButton();
             Loaded += (s, e) => SuppressFullScreenButton();
+            Closing += (_, _) => ViewModels.MainViewModel.Instance?.PhotoEditor.CatalogService.FlushSave();
+            PositionChanged += (_, _) => CaptureNormalBounds();
+            PropertyChanged += (_, args) =>
+            {
+                if (args.Property == BoundsProperty || args.Property == WindowStateProperty)
+                {
+                    CaptureNormalBounds();
+                }
+            };
+            Closing += (_, _) =>
+            {
+                SaveWindowPlacement();
+                ViewModels.MainViewModel.Instance?.PhotoEditor.CatalogService.FlushSave();
+            };
             if (!App.SupportsMica)
             {
                 TransparencyLevelHint = new[] { WindowTransparencyLevel.None };
@@ -149,6 +168,7 @@ namespace Fujify.Views
         {
             base.OnOpened(e);
             SuppressFullScreenButton();
+            ClampWindowPositionToAvailableScreens();
             if (OperatingSystem.IsWindows())
             {
                 var handle = TryGetPlatformHandle()?.Handle;
@@ -157,6 +177,150 @@ namespace Fujify.Views
                     EnsureDwmTransitionsEnabled(handle.Value);
                 }
             }
+        }
+
+        public void AttachAndRestoreSettings(Services.ISettingsService settingsService)
+        {
+            _settingsService = settingsService;
+            var s = settingsService.Settings;
+            if (!s.HasSavedWindowBounds) return;
+
+            _isRestoringWindowBounds = true;
+            try
+            {
+                double minW = Math.Max(380, MinWidth);
+                double minH = Math.Max(420, MinHeight);
+                if (double.IsFinite(s.WindowWidth) && s.WindowWidth >= minW)
+                {
+                    Width = s.WindowWidth;
+                }
+                if (double.IsFinite(s.WindowHeight) && s.WindowHeight >= minH)
+                {
+                    Height = s.WindowHeight;
+                }
+                _lastNormalSize = new Avalonia.Size(Width, Height);
+
+                if (s.WindowX.HasValue && s.WindowY.HasValue &&
+                    double.IsFinite(s.WindowX.Value) && double.IsFinite(s.WindowY.Value))
+                {
+                    var pt = new Avalonia.PixelPoint((int)Math.Round(s.WindowX.Value), (int)Math.Round(s.WindowY.Value));
+                    WindowStartupLocation = WindowStartupLocation.Manual;
+                    Position = pt;
+                    _lastNormalPosition = pt;
+                }
+
+                if (s.WindowIsMaximized)
+                {
+                    WindowState = WindowState.Maximized;
+                }
+            }
+            finally
+            {
+                _isRestoringWindowBounds = false;
+            }
+        }
+
+        private void CaptureNormalBounds()
+        {
+            if (_isRestoringWindowBounds || WindowState != WindowState.Normal) return;
+            if (Bounds.Width >= Math.Max(380, MinWidth) && Bounds.Height >= Math.Max(420, MinHeight))
+            {
+                _lastNormalSize = Bounds.Size;
+                _lastNormalPosition = Position;
+            }
+        }
+
+        private void ClampWindowPositionToAvailableScreens()
+        {
+            if (_settingsService?.Settings.HasSavedWindowBounds != true || WindowStartupLocation != WindowStartupLocation.Manual)
+            {
+                return;
+            }
+
+            try
+            {
+                var screens = Screens?.All;
+                if (screens == null || screens.Count == 0) return;
+
+                var screenInfos = new System.Collections.Generic.List<(Avalonia.PixelRect WorkingArea, double Scaling)>(screens.Count);
+                var primary = Screens?.Primary ?? screens[0];
+                screenInfos.Add((primary.WorkingArea, primary.Scaling));
+                foreach (var screen in screens)
+                {
+                    if (!ReferenceEquals(screen, primary))
+                    {
+                        screenInfos.Add((screen.WorkingArea, screen.Scaling));
+                    }
+                }
+
+                var clamped = ResolveClampedWindowPosition(Position, Width, Height, screenInfos);
+                if (clamped.HasValue)
+                {
+                    Position = clamped.Value;
+                }
+            }
+            catch
+            {
+                // Keep OS-assigned position if screen enumeration isn't available yet
+            }
+        }
+
+        internal static Avalonia.PixelPoint? ResolveClampedWindowPosition(
+            Avalonia.PixelPoint currentPos,
+            double logicalWidth,
+            double logicalHeight,
+            System.Collections.Generic.IReadOnlyList<(Avalonia.PixelRect WorkingArea, double Scaling)> screens)
+        {
+            if (screens.Count == 0) return null;
+
+            foreach (var (wa, _) in screens)
+            {
+                if (currentPos.X + 80 >= wa.X && currentPos.X <= wa.Right - 80 &&
+                    currentPos.Y + 40 >= wa.Y && currentPos.Y <= wa.Bottom - 40)
+                {
+                    return null;
+                }
+            }
+
+            var (primaryWa, rawScale) = screens[0];
+            double scale = rawScale > 0 ? rawScale : 1.0;
+            int pxW = (int)Math.Round(logicalWidth * scale);
+            int pxH = (int)Math.Round(logicalHeight * scale);
+            int nx = Math.Max(primaryWa.X, primaryWa.X + (primaryWa.Width - pxW) / 2);
+            int ny = Math.Max(primaryWa.Y, primaryWa.Y + (primaryWa.Height - pxH) / 2);
+            return new Avalonia.PixelPoint(nx, ny);
+        }
+
+        public void SaveWindowPlacement()
+        {
+            if (_settingsService == null) return;
+            var s = _settingsService.Settings;
+            bool isMax = WindowState == WindowState.Maximized;
+            s.WindowIsMaximized = isMax;
+
+            if (WindowState == WindowState.Normal && Bounds.Width >= Math.Max(380, MinWidth) && Bounds.Height >= Math.Max(420, MinHeight))
+            {
+                s.WindowWidth = Math.Round(Bounds.Width);
+                s.WindowHeight = Math.Round(Bounds.Height);
+                s.WindowX = Position.X;
+                s.WindowY = Position.Y;
+            }
+            else
+            {
+                if (_lastNormalSize.HasValue)
+                {
+                    s.WindowWidth = Math.Round(_lastNormalSize.Value.Width);
+                    s.WindowHeight = Math.Round(_lastNormalSize.Value.Height);
+                }
+                if (_lastNormalPosition.HasValue)
+                {
+                    s.WindowX = _lastNormalPosition.Value.X;
+                    s.WindowY = _lastNormalPosition.Value.Y;
+                }
+            }
+
+            s.HasSavedWindowBounds = true;
+            _settingsService.Save();
         }
 
         public void SuppressFullScreenButton()

@@ -53,6 +53,7 @@ namespace Fujify.ViewModels
 
         public bool IsPro => _licenseService.IsPro;
         public ILicenseService LicenseService => _licenseService;
+        public ISettingsService SettingsService => _settingsService;
 
         private readonly HashSet<string> _supportedFormats = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -101,7 +102,118 @@ namespace Fujify.ViewModels
             _fileIntegrityService = fileIntegrityService ?? new FileIntegrityService();
             _createBackup = _settingsService.Settings.BackupOriginalFile;
             _outputFolderPath = _settingsService.Settings.CustomOutputFolder;
+            _isPhotoEditorActive = string.Equals(_settingsService.Settings.LastWorkspaceMode, "Editor", StringComparison.OrdinalIgnoreCase);
             Instance = this;
+
+            PhotoEditor = new PhotoEditorViewModel(_dialogService, _thumbnailService, _metadataService, settingsService: _settingsService)
+            {
+                OwnerWindowResolver = () => OwnerWindow
+            };
+            Library = new LibraryViewModel(
+                _dialogService,
+                _thumbnailService,
+                _settingsService,
+                PhotoEditor.CatalogService,
+                _supportedFormats,
+                ownerResolver: () => OwnerWindow,
+                openInConvert: paths =>
+                {
+                    IsCameraActive = false;
+                    if (IsPhoneLayout)
+                    {
+                        IsLibraryOpen = false;
+                    }
+                    IsPhotoEditorActive = false;
+                    _ = AddFilesAsync(paths);
+                },
+                openInEditor: paths =>
+                {
+                    IsCameraActive = false;
+                    if (IsPhoneLayout)
+                    {
+                        IsLibraryOpen = false;
+                    }
+                    PhotoEditor.OpenPaths(paths, selectFirst: true);
+                    IsPhotoEditorActive = true;
+                },
+                closeLibrary: () => IsLibraryOpen = false);
+            Library.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(LibraryViewModel.PhotoCountLabel))
+                {
+                    OnPropertyChanged(nameof(PhoneTopSubtitleText));
+                }
+            };
+            ToggleLibraryCommand = new RelayCommand(() => IsLibraryOpen = !IsLibraryOpen);
+            SelectLibraryModeCommand = new RelayCommand(() =>
+            {
+                IsCameraActive = false;
+                IsLibraryOpen = true;
+            });
+            Camera = new PhotoCameraViewModel(
+                PhotoEditor.CatalogService,
+                _settingsService,
+                openInEditorCallback: (path, _) =>
+                {
+                    IsCameraActive = false;
+                    if (string.Equals(Path.GetExtension(path), ".dng", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (IsPhoneLayout)
+                        {
+                            IsLibraryOpen = false;
+                        }
+                        PhotoEditor.OpenPaths(new[] { path }, selectFirst: true);
+                        IsPhotoEditorActive = true;
+                    }
+                    else
+                    {
+                        CrossPlatformLauncher.OpenPath(path);
+                    }
+                },
+                closeCameraCallback: () => IsCameraActive = false);
+            SelectCameraModeCommand = new RelayCommand(() => IsCameraActive = true);
+            CloseCameraModeCommand = new RelayCommand(() => IsCameraActive = false);
+            if (_isPhotoEditorActive)
+            {
+                PhotoEditor.PromptLutSetupIfMissing();
+            }
+            SelectBatchModeCommand = new RelayCommand(() =>
+            {
+                IsCameraActive = false;
+                if (IsPhoneLayout)
+                {
+                    IsLibraryOpen = false;
+                }
+                IsPhotoEditorActive = false;
+            });
+            SelectEditorModeCommand = new RelayCommand(() =>
+            {
+                IsCameraActive = false;
+                if (IsPhoneLayout)
+                {
+                    IsLibraryOpen = false;
+                }
+                IsPhotoEditorActive = true;
+                if (!PhotoEditor.HasPhotos && Files.Count > 0)
+                {
+                    var target = SelectedFile ?? Files[0];
+                    PhotoEditor.OpenPaths(new[] { target.FilePath }, selectFirst: true);
+                }
+            });
+            OpenInPhotoEditorCommand = new RelayCommand<FileItem>(item =>
+            {
+                var target = item ?? SelectedFile;
+                if (target != null && !string.IsNullOrWhiteSpace(target.FilePath))
+                {
+                    IsCameraActive = false;
+                    if (IsPhoneLayout)
+                    {
+                        IsLibraryOpen = false;
+                    }
+                    PhotoEditor.OpenPaths(new[] { target.FilePath }, selectFirst: true);
+                    IsPhotoEditorActive = true;
+                }
+            });
 
             void OnLicenseUpdated(LicenseStatus status)
             {
@@ -156,6 +268,7 @@ namespace Fujify.ViewModels
                     SelectedFile = Files[0];
                 }
                 OnPropertyChanged(nameof(HasFiles));
+                OnPropertyChanged(nameof(ShowPhoneConvertClear));
                 OnPropertyChanged(nameof(CanProcess));
                 OnPropertyChanged(nameof(CanClear));
                 OnPropertyChanged(nameof(CanProcessOrStop));
@@ -368,6 +481,133 @@ namespace Fujify.ViewModels
             }
         }
 
+        public PhotoEditorViewModel PhotoEditor { get; }
+        public LibraryViewModel Library { get; }
+        public PhotoCameraViewModel Camera { get; }
+        public ICommand SelectBatchModeCommand { get; }
+        public ICommand SelectEditorModeCommand { get; }
+        public ICommand ToggleLibraryCommand { get; }
+        public ICommand SelectLibraryModeCommand { get; }
+        public ICommand SelectCameraModeCommand { get; }
+        public ICommand CloseCameraModeCommand { get; }
+        public ICommand OpenInPhotoEditorCommand { get; }
+
+        private bool _isLibraryOpen;
+        public bool IsLibraryOpen
+        {
+            get => _isLibraryOpen;
+            set
+            {
+                if (SetProperty(ref _isLibraryOpen, value))
+                {
+                    RaiseMobileNavProperties();
+                }
+            }
+        }
+
+        public bool IsMobileCameraSupported => OperatingSystem.IsAndroid() || OperatingSystem.IsIOS();
+
+        private bool _isCameraActive;
+        public bool IsCameraActive
+        {
+            get => _isCameraActive;
+            set
+            {
+                if (SetProperty(ref _isCameraActive, value))
+                {
+                    OnPropertyChanged(nameof(ShowCameraNavButton));
+                    RaiseMobileNavProperties();
+                    if (value)
+                    {
+                        _ = Camera.StartCameraSessionAsync();
+                    }
+                    else
+                    {
+                        _ = Camera.StopCameraSessionAsync();
+                    }
+                }
+            }
+        }
+
+        public bool ShowCameraNavButton => IsMobileCameraSupported && !IsCameraActive;
+
+        private bool _isPhotoEditorActive;
+        public bool IsPhotoEditorActive
+        {
+            get => _isPhotoEditorActive;
+            set
+            {
+                if (SetProperty(ref _isPhotoEditorActive, value))
+                {
+                    OnPropertyChanged(nameof(HeaderSubtitleText));
+                    RaiseMobileNavProperties();
+                    _settingsService.Settings.LastWorkspaceMode = value ? "Editor" : "Batch";
+                    if (Avalonia.Application.Current != null && !Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+                    {
+                        _settingsService.Save();
+                    }
+                    else if (Avalonia.Application.Current != null)
+                    {
+                        Avalonia.Threading.Dispatcher.UIThread.Post(() => _settingsService.Save(), Avalonia.Threading.DispatcherPriority.Background);
+                    }
+                    else
+                    {
+                        _settingsService.Save();
+                    }
+                    if (value)
+                    {
+                        PhotoEditor.PromptLutSetupIfMissing();
+                    }
+                }
+            }
+        }
+
+        public bool IsMobileConvertNavActive => !IsLibraryOpen && !IsPhotoEditorActive && !IsCameraActive;
+        public bool IsMobileLibraryNavActive => IsLibraryOpen && !IsCameraActive;
+        public bool IsMobileEditorNavActive => !IsLibraryOpen && IsPhotoEditorActive && !IsCameraActive;
+        public bool IsMobileCameraNavActive => IsCameraActive;
+
+        public bool ShowPhoneConvertScreen => IsMobileConvertNavActive;
+        public bool ShowPhoneLibraryScreen => IsPhoneLayout && IsMobileLibraryNavActive;
+        public bool ShowPhoneEditorScreen => IsMobileEditorNavActive;
+        public bool ShowPhoneHeaderBar => !ShowPhoneEditorScreen;
+        public bool ShowPhoneConvertClear => HasFiles && IsMobileConvertNavActive;
+        public bool ShowPhoneFloatingNav => IsPhoneLayout
+            && !IsCameraActive
+            && !IsPreferencesModal
+            && !IsAboutModal
+            && !IsMultiSelectMode
+            && !IsMobileSidebarOpen
+            && !IsBottomSheetOpen;
+
+        public string PhoneTopTitleText => IsLibraryOpen
+            ? "Library"
+            : (IsPhotoEditorActive ? LocalizationManager.Tr("NavEditor") : "Fujifier");
+
+        public string PhoneTopSubtitleText => IsLibraryOpen
+            ? Library.PhotoCountLabel
+            : HeaderSubtitleText;
+
+        private void RaiseMobileNavProperties()
+        {
+            OnPropertyChanged(nameof(IsMobileConvertNavActive));
+            OnPropertyChanged(nameof(IsMobileLibraryNavActive));
+            OnPropertyChanged(nameof(IsMobileEditorNavActive));
+            OnPropertyChanged(nameof(IsMobileCameraNavActive));
+            OnPropertyChanged(nameof(ShowPhoneConvertScreen));
+            OnPropertyChanged(nameof(ShowPhoneLibraryScreen));
+            OnPropertyChanged(nameof(ShowPhoneEditorScreen));
+            OnPropertyChanged(nameof(ShowPhoneHeaderBar));
+            OnPropertyChanged(nameof(ShowPhoneConvertClear));
+            OnPropertyChanged(nameof(ShowPhoneFloatingNav));
+            OnPropertyChanged(nameof(PhoneTopTitleText));
+            OnPropertyChanged(nameof(PhoneTopSubtitleText));
+        }
+
+        public string HeaderSubtitleText => IsPhotoEditorActive
+            ? LocalizationManager.Tr("EditorSubtitle")
+            : LocalizationManager.Tr("TaglineSub");
+
         public static MainViewModel? Instance { get; set; }
         public static readonly List<string> PendingInitialFiles = new();
         public static Action<string>? PlatformFileCreatedCallback { get; set; }
@@ -457,6 +697,7 @@ namespace Fujify.ViewModels
                     OnPropertyChanged(nameof(HasSelectedFiles));
                     OnPropertyChanged(nameof(SelectAllButtonText));
                     OnPropertyChanged(nameof(SelectedFilesList));
+                    OnPropertyChanged(nameof(ShowPhoneFloatingNav));
                 }
             }
         }
@@ -606,6 +847,7 @@ namespace Fujify.ViewModels
                 if (SetProperty(ref _isMobileSidebarOpen, value))
                 {
                     OnPropertyChanged(nameof(MobileSidebarChevron));
+                    OnPropertyChanged(nameof(ShowPhoneFloatingNav));
                 }
             }
         }
@@ -787,7 +1029,9 @@ namespace Fujify.ViewModels
             {
                 if (SetProperty(ref _isPhoneLayout, value))
                 {
+                    Library.IsPhoneMode = value;
                     OnPropertyChanged(nameof(IsTabletOrDesktopLayout));
+                    RaiseMobileNavProperties();
                 }
             }
         }
@@ -1337,6 +1581,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(AutoOpenOutputFolder));
             OnPropertyChanged(nameof(OverallStatusText));
             OnPropertyChanged(nameof(ProgressSummaryText));
+            PhotoEditor.RefreshFromSettings();
             (ClearCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
             (ProcessCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
         }
@@ -1380,6 +1625,7 @@ namespace Fujify.ViewModels
                     OnPropertyChanged(nameof(IsFreeTierDelayModal));
                     OnPropertyChanged(nameof(IsBatchSummaryModal));
                     OnPropertyChanged(nameof(IsUpdateAvailableModal));
+                    OnPropertyChanged(nameof(ShowPhoneFloatingNav));
                 }
             }
         }
@@ -1402,6 +1648,7 @@ namespace Fujify.ViewModels
                     OnPropertyChanged(nameof(IsBatchSummaryModal));
                     OnPropertyChanged(nameof(IsUpdateAvailableModal));
                     OnPropertyChanged(nameof(IsBottomSheetOpen));
+                    OnPropertyChanged(nameof(ShowPhoneFloatingNav));
                 }
             }
         }
@@ -2152,6 +2399,13 @@ namespace Fujify.ViewModels
                 return true;
             }
 
+            // 0.5 If Camera viewfinder is active on mobile, close it cleanly
+            if (IsCameraActive)
+            {
+                IsCameraActive = false;
+                return true;
+            }
+
             // 1. If Preferences modal (Settings) or About modal is open, close it and return to main screen
             if (IsPreferencesModal || IsAboutModal)
             {
@@ -2191,6 +2445,33 @@ namespace Fujify.ViewModels
             if (IsMobileAddMenuOpen)
             {
                 IsMobileAddMenuOpen = false;
+                return true;
+            }
+
+            // 6. If mobile Editor curve overlay, overflow popover, or inspector drawer is open, close it
+            if (IsPhoneLayout && ShowPhoneEditorScreen)
+            {
+                if (PhotoEditor.IsMobileCurveEditorOpen)
+                {
+                    PhotoEditor.IsMobileCurveEditorOpen = false;
+                    return true;
+                }
+                if (PhotoEditor.IsMobileOverflowOpen)
+                {
+                    PhotoEditor.IsMobileOverflowOpen = false;
+                    return true;
+                }
+                if (PhotoEditor.IsMobileDrawerOpen && PhotoEditor.CloseMobileDrawerCommand.CanExecute(null))
+                {
+                    PhotoEditor.CloseMobileDrawerCommand.Execute(null);
+                    return true;
+                }
+            }
+
+            // 7. If full-screen mobile Library tab is active, return to previous tab
+            if (IsPhoneLayout && IsLibraryOpen)
+            {
+                IsLibraryOpen = false;
                 return true;
             }
 

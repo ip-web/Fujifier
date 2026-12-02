@@ -9,25 +9,42 @@
     </Application.DataTemplates>
 
     <Application.Resources>
-        <!-- Semantic App Theme Brushes: Studio Purple & Reduced Glass Design System -->
-        <SolidColorBrush x:Key="AppBackgroundBrush" Color="#FF0E1016"/>
-        <SolidColorBrush x:Key="AppSolidBackgroundBrush" Color="#FF0E1016"/>
-        <SolidColorBrush x:Key="AppSurfaceBrush" Color="#FF20212B"/>
-        <SolidColorBrush x:Key="AppSurfaceSecondaryBrush" Color="#FF2A2933"/>
-        <SolidColorBrush x:Key="AppHeaderBrush" Color="#FF0E1016"/>
-        <SolidColorBrush x:Key="AppSolidHeaderBrush" Color="#FF0E1016"/>
-        <SolidColorBrush x:Key="AppFooterBrush" Color="#FF14151E"/>
-        <SolidColorBrush x:Key="AppTextPrimaryBrush" Color="#FFEDE8F5"/>
-        <SolidColorBrush x:Key="AppTextSecondaryBrush" Color="#FFA6A7B8"/>
-        <SolidColorBrush x:Key="AppTextMutedBrush" Color="#FF7E7E93"/>
-        <SolidColorBrush x:Key="AppGlassPillBrush" Color="#1AFFFFFF"/>
-        <SolidColorBrush x:Key="AppAccentBrush" Color="#FFC2ACEB"/>
-        <SolidColorBrush x:Key="AppAccentLightBrush" Color="#FFE3D6FF"/>
-        <SolidColorBrush x:Key="AppEdgeBrush" Color="#26FFFFFF"/>
+        <!-- Semantic App Theme Brushes: Studio Purple & Obsidian Glass Design System -->
+        <SolidColorBrush x:Key="AppBackgroundBrush" Color="#FF07070A"/>
+        <SolidColorBrush x:Key="AppSolidBackgroundBrush" Color="#FF0B0B10"/>
+        <SolidColorBrush x:Key="AppSurfaceBrush" Color="#B8181822"/>
+        <SolidColorBrush x:Key="AppSurfaceSecondaryBrush" Color="#FF222230"/>
+        <SolidColorBrush x:Key="AppHeaderBrush" Color="#CC0B0B10"/>
+        <SolidColorBrush x:Key="AppSolidHeaderBrush" Color="#FF0B0B10"/>
+        <SolidColorBrush x:Key="AppFooterBrush" Color="#CC101018"/>
+        <SolidColorBrush x:Key="AppTextPrimaryBrush" Color="#FFF4F4F8"/>
+        <SolidColorBrush x:Key="AppTextSecondaryBrush" Color="#FF9A9AB0"/>
+        <SolidColorBrush x:Key="AppTextMutedBrush" Color="#FF66667A"/>
+        <SolidColorBrush x:Key="AppTextTertiaryBrush" Color="#FF66667A"/>
+        <SolidColorBrush x:Key="AppGlassPillBrush" Color="#14FFFFFF"/>
+        <SolidColorBrush x:Key="AppGlassPillBgBrush" Color="#C414141C"/>
+        <SolidColorBrush x:Key="AppGlassSheetBgBrush" Color="#DE12121A"/>
+        <SolidColorBrush x:Key="AppGlassHudBgBrush" Color="#9E0E0E14"/>
+        <SolidColorBrush x:Key="AppGlassHoverBrush" Color="#1CFFFFFF"/>
+        <SolidColorBrush x:Key="AppAccentBrush" Color="#FFC4B5FD"/>
+        <SolidColorBrush x:Key="AppAccentLightBrush" Color="#FFDCD1FF"/>
+        <SolidColorBrush x:Key="AppAccentStrongBrush" Color="#FFA78BFA"/>
+        <SolidColorBrush x:Key="AppAccentSoftBrush" Color="#24C4B5FD"/>
+        <SolidColorBrush x:Key="AppAccentBorderBrush" Color="#6BC4B5FD"/>
+        <SolidColorBrush x:Key="AppAccentInkBrush" Color="#FF0D0B14"/>
+        <LinearGradientBrush x:Key="AppAccentCtaBrush" StartPoint="0%,0%" EndPoint="100%,100%">
+            <GradientStop Color="#FFD8CCFF" Offset="0"/>
+            <GradientStop Color="#FFB39DFA" Offset="1"/>
+        </LinearGradientBrush>
+        <SolidColorBrush x:Key="AppEdgeBrush" Color="#14FFFFFF"/>
+        <SolidColorBrush x:Key="AppBorderGlassBrush" Color="#20FFFFFF"/>
+        <SolidColorBrush x:Key="AppBorderGlassTopBrush" Color="#30FFFFFF"/>
+        <SolidColorBrush x:Key="AppStatusOkBrush" Color="#FF34D399"/>
+        <SolidColorBrush x:Key="AppStatusWarnBrush" Color="#FFFBBF24"/>
         <SolidColorBrush x:Key="AppPrimaryBtnBgBrush" Color="#FFFAF9FC"/>
-        <SolidColorBrush x:Key="AppPrimaryBtnFgBrush" Color="#FF252332"/>
-        <SolidColorBrush x:Key="AppSelectedRowBrush" Color="#1ECCB6FF"/>
-        <SolidColorBrush x:Key="AppSelectedBorderBrush" Color="#4ECCB6FF"/>
+        <SolidColorBrush x:Key="AppPrimaryBtnFgBrush" Color="#FF0D0B14"/>
+        <SolidColorBrush x:Key="AppSelectedRowBrush" Color="#24C4B5FD"/>
+        <SolidColorBrush x:Key="AppSelectedBorderBrush" Color="#5EC4B5FD"/>
         <x:Double x:Key="DataGridSortIconMinWidth">0</x:Double>
 
         <!-- Global FluentTheme Accent Color Overrides: Constant Purple Palette -->
@@ -298,6 +315,13 @@
         <!-- Global Interactive Controls Pointer & Content Alignment -->
         <Style Selector="Button">
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="ToggleButton">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
         </Style>
         <Style Selector="ToggleSwitch">
             <Setter Property="Cursor" Value="Hand"/>
@@ -1158,6 +1182,192 @@
             <Setter Property="Width" Value="0"/>
             <Setter Property="MaxWidth" Value="0"/>
             <Setter Property="Opacity" Value="0"/>
+        </Style>
+
+        <!-- ========================================================= -->
+        <!-- OBSIDIAN GLASS MOBILE DESIGN SYSTEM PRIMITIVES            -->
+        <!-- ========================================================= -->
+        <Style Selector="Border.glass-pill">
+            <Setter Property="Background" Value="{DynamicResource AppGlassPillBgBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AppBorderGlassBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="999"/>
+            <Setter Property="BoxShadow" Value="0 12 32 0 #70000000"/>
+        </Style>
+        <Style Selector="Border.glass-surface">
+            <Setter Property="Background" Value="{DynamicResource AppSurfaceBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AppEdgeBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="18"/>
+        </Style>
+        <Style Selector="Border.glass-sheet">
+            <Setter Property="Background" Value="{DynamicResource AppGlassSheetBgBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AppBorderGlassBrush}"/>
+            <Setter Property="BorderThickness" Value="1,1,1,0"/>
+            <Setter Property="CornerRadius" Value="26,26,0,0"/>
+            <Setter Property="BoxShadow" Value="0 -10 36 0 #88000000"/>
+        </Style>
+        <Style Selector="Border.settings-card">
+            <Setter Property="Background" Value="{DynamicResource AppSurfaceBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AppEdgeBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="20"/>
+        </Style>
+        <Style Selector="TextBlock.settings-group-label">
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="{DynamicResource AppTextTertiaryBrush}"/>
+            <Setter Property="Margin" Value="6,0,0,6"/>
+        </Style>
+
+        <!-- Lavender Gradient CTA Button (Obsidian Glass Primary Pill) -->
+        <Style Selector="Button.obsidian-primary">
+            <Setter Property="Background" Value="{DynamicResource AppAccentCtaBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource AppAccentInkBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="CornerRadius" Value="999"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="16,0"/>
+            <Setter Property="Height" Value="38"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="Button.obsidian-primary /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppAccentCtaBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource AppAccentInkBrush}"/>
+            <Setter Property="CornerRadius" Value="999"/>
+        </Style>
+        <Style Selector="Button.obsidian-primary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Opacity" Value="0.93"/>
+        </Style>
+        <Style Selector="Button.obsidian-primary:pressed">
+            <Setter Property="RenderTransform" Value="scale(0.97)"/>
+        </Style>
+        <Style Selector="Button.obsidian-primary:disabled">
+            <Setter Property="Opacity" Value="0.38"/>
+        </Style>
+        <Style Selector="Button.obsidian-primary TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AppAccentInkBrush}"/>
+        </Style>
+        <Style Selector="Button.obsidian-primary PathIcon">
+            <Setter Property="Foreground" Value="{DynamicResource AppAccentInkBrush}"/>
+        </Style>
+
+        <!-- Translucent Glass Secondary Pill -->
+        <Style Selector="Button.obsidian-secondary">
+            <Setter Property="Background" Value="{DynamicResource AppGlassPillBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource AppTextPrimaryBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AppBorderGlassBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="999"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="14,0"/>
+            <Setter Property="Height" Value="38"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="Button.obsidian-secondary /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppGlassPillBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource AppTextPrimaryBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AppBorderGlassBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="999"/>
+        </Style>
+        <Style Selector="Button.obsidian-secondary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppGlassHoverBrush}"/>
+        </Style>
+
+        <!-- Circular 36x36 Glass Icon Button -->
+        <Style Selector="Button.obsidian-icon">
+            <Setter Property="Width" Value="36"/>
+            <Setter Property="Height" Value="36"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="CornerRadius" Value="18"/>
+            <Setter Property="Background" Value="{DynamicResource AppGlassPillBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource AppTextPrimaryBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AppEdgeBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="Button.obsidian-icon /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="CornerRadius" Value="18"/>
+            <Setter Property="Background" Value="{DynamicResource AppGlassPillBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AppEdgeBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+        </Style>
+        <Style Selector="Button.obsidian-icon:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppGlassHoverBrush}"/>
+        </Style>
+        <Style Selector="Button.obsidian-icon.active /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppAccentSoftBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AppAccentBorderBrush}"/>
+        </Style>
+
+        <!-- Chip Pill Button -->
+        <Style Selector="Button.obsidian-chip">
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="Padding" Value="12,0"/>
+            <Setter Property="CornerRadius" Value="16"/>
+            <Setter Property="Background" Value="{DynamicResource AppGlassPillBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource AppTextSecondaryBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AppEdgeBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="Button.obsidian-chip /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="CornerRadius" Value="16"/>
+            <Setter Property="Background" Value="{DynamicResource AppGlassPillBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AppEdgeBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+        </Style>
+        <Style Selector="Button.obsidian-chip.active">
+            <Setter Property="Foreground" Value="{DynamicResource AppAccentBrush}"/>
+        </Style>
+        <Style Selector="Button.obsidian-chip.active /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppAccentSoftBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AppAccentBorderBrush}"/>
+        </Style>
+        <Style Selector="Button.obsidian-chip.active TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AppAccentBrush}"/>
+        </Style>
+
+        <!-- Floating Bottom Pill Nav Item -->
+        <Style Selector="Button.bottom-nav-item">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="24"/>
+            <Setter Property="Padding" Value="4,6"/>
+            <Setter Property="Foreground" Value="{DynamicResource AppTextSecondaryBrush}"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="VerticalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="Button.bottom-nav-item /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="24"/>
+        </Style>
+        <Style Selector="Button.bottom-nav-item.active">
+            <Setter Property="Foreground" Value="{DynamicResource AppAccentBrush}"/>
+        </Style>
+        <Style Selector="Button.bottom-nav-item.active /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AppAccentSoftBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AppAccentBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+        </Style>
+        <Style Selector="Button.bottom-nav-item.active TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource AppAccentBrush}"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+        </Style>
+        <Style Selector="Button.bottom-nav-item.active PathIcon">
+            <Setter Property="Foreground" Value="{DynamicResource AppAccentBrush}"/>
         </Style>
     </Application.Styles>
 </Application>

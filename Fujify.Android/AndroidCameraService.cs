@@ -1,0 +1,2098 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Android.Content;
+using Android.Graphics;
+using Android.Hardware;
+using Android.Hardware.Camera2;
+using Android.Hardware.Camera2.Params;
+using Android.Media;
+using Android.OS;
+using Android.Runtime;
+using Android.Util;
+using Android.Views;
+using Fujify.Services.Camera;
+using Java.Nio;
+using Java.Util.Concurrent;
+using Size = Android.Util.Size;
+
+namespace Fujify.Android
+{
+    public sealed class AndroidCameraService : IMobileCameraService
+    {
+        private readonly MainActivity _activity;
+        private readonly CameraManager? _manager;
+        private readonly object _sync = new();
+
+        private HandlerThread? _bgThread;
+        private Handler? _bgHandler;
+        private CameraDevice? _device;
+        private CameraCaptureSession? _session;
+        private CaptureRequest.Builder? _previewBuilder;
+        private ImageReader? _previewReader;
+        private ImageReader? _jpegReader;
+        private ImageReader? _rawReader;
+
+        private string _activeCameraId = string.Empty;
+        private string _activeLensId = string.Empty;
+        private string? _activePhysicalCameraId;
+        private string? _logicalMultiCameraId;
+        private float _activeZoomRatio = 1.0f;
+        private float _activeTotalZoomRatio = 1.0f;
+        private bool _activeIsVirtualIsz;
+        private int _sensorOrientation = 90;
+        private bool _isFront;
+        private CameraCharacteristics? _activeChars;
+        private CameraCharacteristics? _physicalChars;
+        private MobileCameraCapabilities _capabilities = new();
+        private MobileCameraSettings _lastSettings = new();
+        private readonly Dictionary<string, (string CameraId, float ZoomRatio, string? PhysicalCameraId, bool IsVirtualIsz)> _lensRoutes = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _failedPhysicalOutputProfiles = new(StringComparer.Ordinal);
+        private (string LensId, float TotalZoom, float HwZoom)? _pendingZoomOverride;
+        private readonly SemaphoreSlim _zoomSwitchLock = new(1, 1);
+        private PreviewListener? _previewListener;
+        private StillJpegListener? _jpegListener;
+        private StillRawListener? _rawListener;
+
+        private TaskCompletionSource<CameraCaptureResult>? _captureTcs;
+        private TotalCaptureResult? _pendingCaptureResult;
+        private byte[]? _pendingJpegBytes;
+        private Image? _pendingRawImage;
+        private bool _expectingRaw;
+
+        private TaskCompletionSource<IReadOnlyList<CameraRawFrame>>? _burstTcs;
+        private List<CameraRawFrame>? _burstFrames;
+        private int _burstTargetCount;
+        private bool _isCapturingBurst;
+
+        private AndroidCameraPreviewGlView? _glView;
+        private Surface? _activePreviewTargetSurface;
+        private TaskCompletionSource<Surface?>? _glSurfaceTcs;
+        private int _gpuPreviewW = 1280;
+        private int _gpuPreviewH = 960;
+        private AndroidCameraVideoRecorder? _videoRecorder;
+        private int? _preferredIspTonemapMode;
+
+        private SensorManager? _sensorManager;
+        private Sensor? _gravitySensor;
+        private LevelSensorListener? _levelListener;
+        private double _smoothedRollDeg;
+        private long _lastLevelDispatchMs;
+
+        private byte[]? _bgraFramePool;
+        private byte[]? _yDataPool;
+        private byte[]? _uDataPool;
+        private byte[]? _vDataPool;
+        private volatile bool _isClosing;
+        private int _cachedDisplayRotationDeg;
+        private int _cachedDeviceOrientationDeg;
+        private bool _hasDeviceOrientationSample;
+        private IExecutor? _sessionExecutor;
+
+        public event Action<byte[], int, int>? PreviewFrameReceived;
+        public event Action<MobileCameraCapabilities>? CapabilitiesChanged;
+        public event Action<double>? LevelAngleChanged;
+
+        public AndroidCameraService(MainActivity activity)
+        {
+            _activity = activity;
+            _manager = activity.GetSystemService(Context.CameraService) as CameraManager;
+            _sensorManager = activity.GetSystemService(Context.SensorService) as SensorManager;
+            _gravitySensor = _sensorManager?.GetDefaultSensor(SensorType.Gravity)
+                ?? _sensorManager?.GetDefaultSensor(SensorType.Accelerometer);
+        }
+
+        public void SetViewfinderHost(ICameraViewfinderHost? host)
+        {
+            if (_glView != null)
+            {
+                _glView.PreviewSurfaceReady -= OnGlPreviewSurfaceReady;
+                _glView.PreviewSurfaceDestroyed -= OnGlPreviewSurfaceDestroyed;
+            }
+            _glView = host as AndroidCameraPreviewGlView;
+            if (_glView != null)
+            {
+                _glView.PreviewSurfaceReady += OnGlPreviewSurfaceReady;
+                _glView.PreviewSurfaceDestroyed += OnGlPreviewSurfaceDestroyed;
+                if (_glView.PreviewSurface is { IsValid: true } readySurf)
+                {
+                    _glSurfaceTcs?.TrySetResult(readySurf);
+                    OnGlPreviewSurfaceReady(readySurf);
+                }
+            }
+        }
+
+        public void UpdatePreviewShader(float[] rgbCube17, OpticalShaderParams optical)
+        {
+            _glView?.UpdateLutAndOpticalParams(rgbCube17, optical);
+        }
+
+        public void UpdatePreviewShaderPipeline(CameraGpuPipelinePayload payload)
+        {
+            _glView?.UpdatePipelinePayload(payload);
+        }
+
+        private void OnGlPreviewSurfaceReady(Surface surface)
+        {
+            _glSurfaceTcs?.TrySetResult(surface);
+            if (_device != null && !_isClosing && !string.IsNullOrEmpty(_activeLensId) &&
+                !ReferenceEquals(_activePreviewTargetSurface, surface))
+            {
+                _ = Task.Run(async () =>
+                {
+                    try { await SwitchLensAsync(_activeLensId); } catch { }
+                });
+            }
+        }
+
+        private void OnGlPreviewSurfaceDestroyed()
+        {
+            _activePreviewTargetSurface = null;
+            if (_videoRecorder != null)
+            {
+                _ = StopVideoRecordingAsync();
+            }
+        }
+
+        public async Task<MobileCameraCapabilities> StartAsync(string? preferredLensId = null, CancellationToken ct = default)
+        {
+            _isClosing = false;
+            RefreshCachedDisplayRotation();
+
+            bool granted = await _activity.RequestCameraPermissionAsync();
+            if (!granted || _manager == null)
+            {
+                return new MobileCameraCapabilities { IsAvailable = false };
+            }
+
+            StartBackgroundThread();
+            StartLevelSensor();
+            var lenses = EnumerateLenses();
+            if (lenses.Count == 0)
+            {
+                return new MobileCameraCapabilities { IsAvailable = false };
+            }
+
+            string targetId = !string.IsNullOrWhiteSpace(preferredLensId) && lenses.Any(l => l.Id == preferredLensId)
+                ? preferredLensId
+                : (lenses.FirstOrDefault(l => !l.IsFront && l.Label.StartsWith("1x", StringComparison.OrdinalIgnoreCase))?.Id
+                   ?? lenses.FirstOrDefault(l => !l.IsFront)?.Id
+                   ?? lenses[0].Id);
+
+            await OpenCameraInternalAsync(targetId, lenses, ct);
+            CapabilitiesChanged?.Invoke(_capabilities);
+            return _capabilities;
+        }
+
+        public async Task StopAsync()
+        {
+            _isClosing = true;
+            await StopVideoRecordingAsync();
+            StopLevelSensor();
+            CloseCameraInternal();
+            StopBackgroundThread();
+        }
+
+        public async Task<MobileCameraCapabilities> SwitchLensAsync(string lensId, CancellationToken ct = default)
+        {
+            return await SwitchLensInternalAsync(lensId, zoomOverride: null, ct).ConfigureAwait(false);
+        }
+
+        public async Task<MobileCameraCapabilities> SetZoomAsync(float targetTotalZoom, CancellationToken ct = default)
+        {
+            if (_manager == null || _capabilities.Lenses.Count == 0) return _capabilities;
+
+            await _zoomSwitchLock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                float minZoom = MathF.Max(0.1f, _capabilities.MinZoomRatio);
+                float maxZoom = MathF.Max(minZoom, _capabilities.MaxZoomRatio);
+                float clampedTotal = Math.Clamp(targetTotalZoom, minZoom, maxZoom);
+
+                var targetLens = CameraZoomHelper.ResolvePhysicalLensForZoom(
+                    _capabilities.Lenses, clampedTotal, _activeLensId);
+                if (targetLens == null)
+                {
+                    return _capabilities;
+                }
+
+                bool usesLogicalZoom = !targetLens.IsFront &&
+                    !string.IsNullOrEmpty(_logicalMultiCameraId) &&
+                    _lensRoutes.TryGetValue(targetLens.Id, out var r) &&
+                    string.Equals(r.CameraId, _logicalMultiCameraId, StringComparison.Ordinal) &&
+                    string.IsNullOrEmpty(r.PhysicalCameraId);
+
+                var (sensMin, sensMax) = _activeChars != null ? GetZoomRatioRange(_activeChars) : (1.0f, 10.0f);
+                if (!usesLogicalZoom && targetLens.IsFront == false)
+                {
+                    sensMax = MathF.Max(sensMax, maxZoom / MathF.Max(0.1f, targetLens.ZoomRatio));
+                }
+
+                float hwZoom = CameraZoomHelper.ComputeHardwareZoomRatioForLens(
+                    clampedTotal,
+                    targetLens,
+                    usesLogicalZoom,
+                    minSensorZoom: MathF.Min(1.0f, sensMin),
+                    maxSensorZoom: sensMax);
+
+                return await SwitchLensInternalAsync(
+                    targetLens.Id,
+                    zoomOverride: (targetLens.Id, clampedTotal, hwZoom),
+                    ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                _zoomSwitchLock.Release();
+            }
+        }
+
+        private async Task<MobileCameraCapabilities> SwitchLensInternalAsync(
+            string lensId,
+            (string LensId, float TotalZoom, float HwZoom)? zoomOverride,
+            CancellationToken ct)
+        {
+            if (_manager == null || string.IsNullOrWhiteSpace(lensId)) return _capabilities;
+            RefreshCachedDisplayRotation();
+
+            var lenses = EnumerateLenses();
+            var matchedLens = lenses.FirstOrDefault(l => string.Equals(l.Id, lensId, StringComparison.Ordinal));
+            float targetTotalZoom = zoomOverride.HasValue && string.Equals(zoomOverride.Value.LensId, lensId, StringComparison.Ordinal)
+                ? zoomOverride.Value.TotalZoom
+                : (matchedLens?.ZoomRatio ?? 1.0f);
+
+            bool gpuReadyWhileUsingCpu = _previewReader != null && (_glView?.IsGpuSurfaceReady == true);
+            if (!gpuReadyWhileUsingCpu &&
+                _lensRoutes.TryGetValue(lensId, out var route) &&
+                _device != null && _session != null && _previewBuilder != null &&
+                string.Equals(_activeCameraId, route.CameraId, StringComparison.Ordinal) &&
+                string.Equals(_activePhysicalCameraId, route.PhysicalCameraId, StringComparison.Ordinal))
+            {
+                _activeLensId = lensId;
+                _activeZoomRatio = zoomOverride.HasValue && string.Equals(zoomOverride.Value.LensId, lensId, StringComparison.Ordinal)
+                    ? zoomOverride.Value.HwZoom
+                    : route.ZoomRatio;
+                _activeTotalZoomRatio = targetTotalZoom;
+                _activeIsVirtualIsz = route.IsVirtualIsz;
+                _capabilities = CloneWithActiveLens(_capabilities, lensId, lenses, _gpuPreviewW, _gpuPreviewH, _activeTotalZoomRatio);
+                ApplySettings(_lastSettings);
+                CapabilitiesChanged?.Invoke(_capabilities);
+                return _capabilities;
+            }
+
+            _pendingZoomOverride = zoomOverride;
+            _isClosing = true;
+            CloseCameraInternal();
+            await Task.Delay(60, ct).ConfigureAwait(false);
+            _isClosing = false;
+            StartBackgroundThread();
+            await OpenCameraInternalAsync(lensId, lenses, ct);
+            CapabilitiesChanged?.Invoke(_capabilities);
+            return _capabilities;
+        }
+
+        public void ApplySettings(MobileCameraSettings settings)
+        {
+            _lastSettings = settings;
+            lock (_sync)
+            {
+                if (_device == null || _session == null || _previewBuilder == null || _bgHandler == null)
+                    return;
+
+                try
+                {
+                    ConfigureBuilder(_previewBuilder, settings);
+                    _session.SetRepeatingRequest(_previewBuilder.Build(), null, _bgHandler);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("FujifierCamera", $"ApplySettings warning: {ex.Message}");
+                }
+            }
+        }
+
+        public async Task<CameraCaptureResult> CapturePhotoAsync(bool captureRaw, CancellationToken ct = default)
+        {
+            TaskCompletionSource<CameraCaptureResult> tcs;
+            lock (_sync)
+            {
+                if (_device == null || _session == null || _jpegReader == null || _bgHandler == null)
+                {
+                    return new CameraCaptureResult(false, ErrorMessage: "Camera is not active.");
+                }
+
+                tcs = new TaskCompletionSource<CameraCaptureResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _captureTcs = tcs;
+                _pendingCaptureResult = null;
+                _pendingJpegBytes = null;
+                _pendingRawImage?.Close();
+                _pendingRawImage = null;
+                _expectingRaw = captureRaw && _rawReader != null && _capabilities.SupportsRawCapture;
+
+                try
+                {
+                    var captureBuilder = _device.CreateCaptureRequest(CameraTemplate.StillCapture);
+                    captureBuilder.AddTarget(_jpegReader.Surface!);
+                    if (_expectingRaw && _rawReader?.Surface != null)
+                    {
+                        captureBuilder.AddTarget(_rawReader.Surface);
+                    }
+
+                    ConfigureBuilder(captureBuilder, _lastSettings);
+                    captureBuilder.Set(CaptureRequest.JpegOrientation!, ComputeStillCaptureOrientation());
+
+                    _session.Capture(captureBuilder.Build(), new CaptureDoneCallback(this), _bgHandler);
+                }
+                catch (Exception ex)
+                {
+                    _captureTcs = null;
+                    return new CameraCaptureResult(false, ErrorMessage: ex.Message);
+                }
+            }
+
+            using var reg = ct.Register(() => tcs.TrySetCanceled(ct));
+            return await tcs.Task.ConfigureAwait(false);
+        }
+
+        private static float[]? GetCharFloatArray(CameraCharacteristics chars, CameraCharacteristics.Key? key)
+        {
+            if (key == null) return null;
+            try
+            {
+                using var obj = chars.Get(key);
+                if (obj == null || obj.Handle == IntPtr.Zero) return null;
+                return JNIEnv.GetArray<float>(obj.Handle);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static int[]? GetCharIntArray(CameraCharacteristics chars, CameraCharacteristics.Key? key)
+        {
+            if (key == null) return null;
+            try
+            {
+                using var obj = chars.Get(key);
+                if (obj == null || obj.Handle == IntPtr.Zero) return null;
+                return JNIEnv.GetArray<int>(obj.Handle);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private void RefreshCachedDisplayRotation()
+        {
+            try
+            {
+                var display = OperatingSystem.IsAndroidVersionAtLeast(30)
+                    ? _activity.Display
+                    : _activity.WindowManager?.DefaultDisplay;
+                _cachedDisplayRotationDeg = display?.Rotation switch
+                {
+                    SurfaceOrientation.Rotation90 => 90,
+                    SurfaceOrientation.Rotation180 => 180,
+                    SurfaceOrientation.Rotation270 => 270,
+                    _ => 0
+                };
+            }
+            catch
+            {
+                _cachedDisplayRotationDeg = 0;
+            }
+        }
+
+        private (int Width, int Height) GetDisplayPixelBounds()
+        {
+            try
+            {
+                if (OperatingSystem.IsAndroidVersionAtLeast(30) && _activity.WindowManager?.CurrentWindowMetrics is { } wm)
+                {
+                    var b = wm.Bounds;
+                    if (b.Width() > 0 && b.Height() > 0)
+                    {
+                        return (b.Width(), b.Height());
+                    }
+                }
+                var dm = _activity.Resources?.DisplayMetrics;
+                if (dm != null && dm.WidthPixels > 0 && dm.HeightPixels > 0)
+                {
+                    return (dm.WidthPixels, dm.HeightPixels);
+                }
+            }
+            catch { }
+            return (1920, 1440);
+        }
+
+        private static float Compute35mmEquivFocal(CameraCharacteristics chars, float focalMm)
+        {
+            try
+            {
+                if (chars.Get(CameraCharacteristics.SensorInfoPhysicalSize) is SizeF physSize &&
+                    physSize.Width > 0.1f && physSize.Height > 0.1f)
+                {
+                    float sensorDiag = MathF.Sqrt(physSize.Width * physSize.Width + physSize.Height * physSize.Height);
+                    if (sensorDiag > 0.1f)
+                    {
+                        return focalMm * (43.266615f / sensorDiag);
+                    }
+                }
+            }
+            catch { }
+            return focalMm * 5.0f;
+        }
+
+        private static long GetPixelArrayArea(CameraCharacteristics chars)
+        {
+            try
+            {
+                if (chars.Get(CameraCharacteristics.SensorInfoActiveArraySize) is global::Android.Graphics.Rect active &&
+                    active.Width() > 0 && active.Height() > 0)
+                {
+                    return (long)active.Width() * active.Height();
+                }
+                if (chars.Get(CameraCharacteristics.SensorInfoPixelArraySize) is Size sz &&
+                    sz.Width > 0 && sz.Height > 0)
+                {
+                    return (long)sz.Width * sz.Height;
+                }
+            }
+            catch { }
+            return 0L;
+        }
+
+        private static (float MinZoom, float MaxZoom) GetZoomRatioRange(CameraCharacteristics chars)
+        {
+            if (OperatingSystem.IsAndroidVersionAtLeast(30) && CameraCharacteristics.ControlZoomRatioRange != null)
+            {
+                try
+                {
+                    if (chars.Get(CameraCharacteristics.ControlZoomRatioRange) is global::Android.Util.Range zr)
+                    {
+                        float lo = (zr.Lower as Java.Lang.Float)?.FloatValue() ?? 1.0f;
+                        float hi = (zr.Upper as Java.Lang.Float)?.FloatValue() ?? 1.0f;
+                        if (lo > 0.1f && hi >= lo) return (lo, hi);
+                    }
+                }
+                catch { }
+            }
+            return (1.0f, 1.0f);
+        }
+
+        private List<CameraLensOption> EnumerateLenses()
+        {
+            var result = new List<CameraLensOption>();
+            _lensRoutes.Clear();
+            if (_manager == null) return result;
+
+            string[] baseIds;
+            try
+            {
+                baseIds = _manager.GetCameraIdList() ?? Array.Empty<string>();
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("FujifierCamera", $"GetCameraIdList error: {ex.Message}");
+                return result;
+            }
+
+            // Probe IDs 0..5 plus Samsung hidden camera IDs (52, 54, 56, 58) per PhotonCamera CameraDiscovery
+            var idCandidates = new List<string>(baseIds);
+            for (int probe = 0; probe <= 5; probe++)
+            {
+                string pStr = probe.ToString();
+                if (!idCandidates.Contains(pStr, StringComparer.Ordinal)) idCandidates.Add(pStr);
+            }
+            bool isSamsung = (Build.Manufacturer ?? string.Empty).Contains("samsung", StringComparison.OrdinalIgnoreCase);
+            if (isSamsung)
+            {
+                foreach (int sId in new[] { 52, 54, 56, 58 })
+                {
+                    string sStr = sId.ToString();
+                    if (!idCandidates.Contains(sStr, StringComparer.Ordinal)) idCandidates.Add(sStr);
+                }
+            }
+
+            var compatible = new List<(string Id, CameraCharacteristics Chars, bool IsFront, float FocalMm, float Equiv35Mm, float Aperture, long Area, int[]? Caps)>();
+            foreach (string id in idCandidates)
+            {
+                try
+                {
+                    var chars = _manager.GetCameraCharacteristics(id);
+                    int[]? caps = GetCharIntArray(chars, CameraCharacteristics.RequestAvailableCapabilities);
+                    if (caps != null && caps.Length > 0 && !caps.Contains((int)RequestAvailableCapabilities.BackwardCompatible))
+                    {
+                        continue;
+                    }
+
+                    var map = chars.Get(CameraCharacteristics.ScalerStreamConfigurationMap) as StreamConfigurationMap;
+                    var yuvSizes = map?.GetOutputSizes((int)ImageFormatType.Yuv420888);
+                    if (yuvSizes == null || yuvSizes.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    int facing = (chars.Get(CameraCharacteristics.LensFacing) as Java.Lang.Integer)?.IntValue() ?? (int)LensFacing.Back;
+                    bool isFront = facing == (int)LensFacing.Front;
+
+                    float[]? focals = GetCharFloatArray(chars, CameraCharacteristics.LensInfoAvailableFocalLengths);
+                    float focal = focals is { Length: > 0 } ? focals[0] : 4.5f;
+                    float[]? apertures = GetCharFloatArray(chars, CameraCharacteristics.LensInfoAvailableApertures);
+                    float ap = apertures is { Length: > 0 } ? apertures[0] : 1.8f;
+                    float equiv35 = Compute35mmEquivFocal(chars, focal);
+                    long area = GetPixelArrayArea(chars);
+
+                    compatible.Add((id, chars, isFront, focal, equiv35, ap, area, caps));
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("FujifierCamera", $"Skipping camera id {id}: {ex.Message}");
+                }
+            }
+
+            // 1. Back Cameras: prefer primary LogicalMultiCamera + ControlZoomRatio routing so ultra-wide & telephoto work reliably on Samsung/Android HALs
+            var backCandidates = compatible.Where(c => !c.IsFront).ToList();
+            var coveredPhysicalIds = new HashSet<string>(StringComparer.Ordinal);
+            var backLenses = new List<(CameraLensOption Option, float SortZoom)>();
+
+            var primaryLogical = backCandidates.FirstOrDefault(c =>
+                OperatingSystem.IsAndroidVersionAtLeast(28) &&
+                c.Caps != null &&
+                c.Caps.Contains((int)RequestAvailableCapabilities.LogicalMultiCamera) &&
+                c.Chars.PhysicalCameraIds.Count > 1);
+            _logicalMultiCameraId = primaryLogical.Id;
+
+            float mainEquivReference = primaryLogical.Equiv35Mm > 1f
+                ? primaryLogical.Equiv35Mm
+                : (backCandidates.Count > 0 ? backCandidates[0].Equiv35Mm : 24f);
+
+            if (!string.IsNullOrEmpty(primaryLogical.Id))
+            {
+                var (minZoom, maxZoom) = GetZoomRatioRange(primaryLogical.Chars);
+                if (OperatingSystem.IsAndroidVersionAtLeast(30) && maxZoom > minZoom + 0.05f)
+                {
+                    var physInfos = new List<(string PhysId, float FocalMm, float Equiv35Mm, float Aperture, long Area)>();
+                    foreach (string physId in primaryLogical.Chars.PhysicalCameraIds)
+                    {
+                        if (string.IsNullOrWhiteSpace(physId)) continue;
+                        coveredPhysicalIds.Add(physId);
+                        try
+                        {
+                            var pChars = _manager.GetCameraCharacteristics(physId);
+                            float[]? pFocals = GetCharFloatArray(pChars, CameraCharacteristics.LensInfoAvailableFocalLengths);
+                            float pFocal = pFocals is { Length: > 0 } ? pFocals[0] : primaryLogical.FocalMm;
+                            float[]? pAps = GetCharFloatArray(pChars, CameraCharacteristics.LensInfoAvailableApertures);
+                            float pAp = pAps is { Length: > 0 } ? pAps[0] : primaryLogical.Aperture;
+                            float pEquiv = Compute35mmEquivFocal(pChars, pFocal);
+                            long pArea = GetPixelArrayArea(pChars);
+                            physInfos.Add((physId, pFocal, pEquiv, pAp, pArea));
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.Warn("FujifierCamera", $"Physical camera {physId} inspect warning: {ex.Message}");
+                        }
+                    }
+
+                    if (physInfos.Count > 0)
+                    {
+                        // Identify the 1x main lens (closest to logical camera's default focal length / ~24mm)
+                        var mainPhys = physInfos
+                            .OrderBy(p => Math.Abs(p.FocalMm - primaryLogical.FocalMm))
+                            .ThenByDescending(p => p.Area)
+                            .First();
+                        float mainEquiv = Math.Max(1f, mainPhys.Equiv35Mm);
+                        mainEquivReference = mainEquiv;
+
+                        // Deduplicate physical lenses with nearly identical FOV (e.g. 50MP vs 12MP binned entries)
+                        var distinctPhys = new List<(string PhysId, float FocalMm, float Equiv35Mm, float Aperture, float ZoomRatio)>();
+                        foreach (var p in physInfos.OrderBy(x => x.Equiv35Mm))
+                        {
+                            float rawZoom = p.Equiv35Mm / mainEquiv;
+                            if (rawZoom >= 0.85f && rawZoom <= 1.25f) rawZoom = 1.0f;
+                            else if (rawZoom < 0.85f) rawZoom = Math.Max(minZoom, MathF.Round(rawZoom, 1));
+                            else
+                            {
+                                float roundedInt = MathF.Round(rawZoom);
+                                rawZoom = Math.Abs(rawZoom - roundedInt) <= 0.25f ? roundedInt : MathF.Round(rawZoom, 1);
+                                rawZoom = Math.Min(maxZoom, rawZoom);
+                            }
+
+                            if (rawZoom < minZoom * 0.90f || rawZoom > maxZoom * 1.05f)
+                            {
+                                continue;
+                            }
+                            float clampedZoom = Math.Clamp(rawZoom, minZoom, maxZoom);
+                            if (distinctPhys.Any(d => Math.Abs(d.ZoomRatio - clampedZoom) < 0.15f))
+                            {
+                                continue;
+                            }
+                            distinctPhys.Add((p.PhysId, p.FocalMm, p.Equiv35Mm, p.Aperture, clampedZoom));
+                        }
+
+                        // Ensure 1x main is always present
+                        if (!distinctPhys.Any(d => Math.Abs(d.ZoomRatio - 1.0f) < 0.1f))
+                        {
+                            distinctPhys.Add((primaryLogical.Id, primaryLogical.FocalMm, mainEquiv, primaryLogical.Aperture, 1.0f));
+                        }
+
+                        // If ultra-wide minZoom < 0.85 is supported by logical camera even if physical ID wasn't exposed, add 0.6x
+                        if (minZoom < 0.85f && !distinctPhys.Any(d => d.ZoomRatio < 0.85f))
+                        {
+                            float uwZoom = MathF.Round(minZoom, 1);
+                            distinctPhys.Add((primaryLogical.Id, primaryLogical.FocalMm * uwZoom, mainEquiv * uwZoom, 2.2f, uwZoom));
+                        }
+
+                        foreach (var d in distinctPhys.OrderBy(x => x.ZoomRatio))
+                        {
+                            string routeId = Math.Abs(d.ZoomRatio - 1.0f) < 0.02f
+                                ? primaryLogical.Id
+                                : $"{primaryLogical.Id}@z{d.ZoomRatio:0.##}";
+                            string label = CameraZoomHelper.FormatLensMultiplierLabel(d.ZoomRatio);
+                            string? physicalId = d.ZoomRatio < 0.95f && !string.Equals(d.PhysId, primaryLogical.Id, StringComparison.Ordinal)
+                                ? d.PhysId
+                                : null;
+                            if (physicalId != null && _failedPhysicalOutputProfiles.Contains($"{primaryLogical.Id}|{physicalId}"))
+                            {
+                                physicalId = null;
+                            }
+                            float routeZoom = physicalId != null ? 1.0f : d.ZoomRatio;
+                            _lensRoutes[routeId] = (primaryLogical.Id, routeZoom, physicalId, false);
+                            backLenses.Add((new CameraLensOption(routeId, label, false, d.FocalMm, d.Aperture, IsVirtualIsz: false, ZoomRatio: d.ZoomRatio), d.ZoomRatio));
+                        }
+
+                        // Add In-Sensor Zoom (ISZ) 2x virtual lens on high-res main sensor if not already a dedicated ~2x optical lens
+                        if (!backLenses.Any(b => Math.Abs(b.SortZoom - 2.0f) < 0.35f) && maxZoom >= 2.0f)
+                        {
+                            string iszId = $"{primaryLogical.Id}@isz2";
+                            _lensRoutes[iszId] = (primaryLogical.Id, 2.0f, null, true);
+                            backLenses.Add((new CameraLensOption(iszId, "2x", false, primaryLogical.FocalMm * 2f, primaryLogical.Aperture, IsVirtualIsz: true, ZoomRatio: 2.0f), 2.0f));
+                        }
+
+                        coveredPhysicalIds.Add(primaryLogical.Id);
+                    }
+                }
+            }
+
+            // Add any standalone back cameras not already covered by the primary logical multi-camera
+            foreach (var c in backCandidates)
+            {
+                if (coveredPhysicalIds.Contains(c.Id)) continue;
+                // Also skip standalone back cameras whose 35mm-equiv FOV matches an already-routed logical zoom lens
+                if (backLenses.Count > 0 && backLenses.Any(b => Math.Abs(b.Option.FocalLengthMm - c.FocalMm) < 0.35f && Math.Abs(b.Option.ApertureFStop - c.Aperture) < 0.25f))
+                {
+                    continue;
+                }
+
+                float estZoom = backLenses.Count > 0
+                    ? c.Equiv35Mm / Math.Max(1f, mainEquivReference)
+                    : 1.0f;
+                if (estZoom >= 0.85f && estZoom <= 1.15f)
+                {
+                    estZoom = 1.0f;
+                }
+                else if (estZoom > 1.15f)
+                {
+                    float rInt = MathF.Round(estZoom);
+                    estZoom = MathF.Abs(estZoom - rInt) <= 0.25f ? rInt : MathF.Round(estZoom, 1);
+                }
+                else
+                {
+                    estZoom = MathF.Round(estZoom, 1);
+                }
+                string label = CameraZoomHelper.FormatLensMultiplierLabel(estZoom);
+                _lensRoutes[c.Id] = (c.Id, 0f, null, false);
+                backLenses.Add((new CameraLensOption(c.Id, label, false, c.FocalMm, c.Aperture, IsVirtualIsz: false, ZoomRatio: estZoom), estZoom));
+            }
+
+            // Ensure an ISZ 2x option is also offered on single-sensor / standalone main cameras >= 12MP
+            if (!backLenses.Any(b => Math.Abs(b.SortZoom - 2.0f) < 0.35f) && backLenses.Count > 0)
+            {
+                var mainBack = backCandidates.FirstOrDefault(c => c.Id == backLenses[0].Option.Id);
+                if (!string.IsNullOrEmpty(mainBack.Id) && mainBack.Area >= 12_000_000L)
+                {
+                    string iszId = $"{mainBack.Id}@isz2";
+                    _lensRoutes[iszId] = (mainBack.Id, 2.0f, null, true);
+                    backLenses.Add((new CameraLensOption(iszId, "2x", false, mainBack.FocalMm * 2f, mainBack.Aperture, IsVirtualIsz: true, ZoomRatio: 2.0f), 2.0f));
+                }
+            }
+
+            foreach (var b in backLenses.OrderBy(x => x.SortZoom))
+            {
+                result.Add(b.Option);
+            }
+
+            // 2. Front Cameras: deduplicate wide vs normal cropped modes of the same sensor (e.g. Samsung front IDs 1 & 3)
+            var frontCandidates = compatible.Where(c => c.IsFront).ToList();
+            var dedupedFront = new List<(string Id, CameraCharacteristics Chars, bool IsFront, float FocalMm, float Equiv35Mm, float Aperture, long Area, int[]? Caps)>();
+            foreach (var fc in frontCandidates.OrderByDescending(f => f.Area).ThenBy(f => GetZoomRatioRange(f.Chars).MinZoom))
+            {
+                bool sameSensor = dedupedFront.Any(existing =>
+                    Math.Abs(existing.FocalMm - fc.FocalMm) < 0.25f &&
+                    Math.Abs(existing.Aperture - fc.Aperture) < 0.25f);
+                if (!sameSensor)
+                {
+                    dedupedFront.Add(fc);
+                }
+            }
+
+            // Keep the primary (highest resolution / widest) front camera first, and label any distinct secondary (e.g. inner UDC) distinctly
+            for (int i = 0; i < dedupedFront.Count; i++)
+            {
+                var fc = dedupedFront[i];
+                var (fMinZoom, _) = GetZoomRatioRange(fc.Chars);
+                float frontZoom = fMinZoom < 0.95f ? fMinZoom : 0f;
+                string label = i == 0 ? "Front" : $"Front {i + 1}";
+                _lensRoutes[fc.Id] = (fc.Id, frontZoom, null, false);
+                result.Add(new CameraLensOption(fc.Id, label, true, fc.FocalMm, fc.Aperture, IsVirtualIsz: false, ZoomRatio: frontZoom > 0f ? frontZoom : 1.0f));
+            }
+
+            return result;
+        }
+
+        private async Task OpenCameraInternalAsync(string lensId, List<CameraLensOption> lenses, CancellationToken ct)
+        {
+            if (_manager == null || _bgHandler == null) return;
+
+            var route = _lensRoutes.TryGetValue(lensId, out var r)
+                ? r
+                : (CameraId: lensId, ZoomRatio: 0f, PhysicalCameraId: (string?)null, IsVirtualIsz: false);
+
+            var matchedLensOpt = lenses.FirstOrDefault(l => string.Equals(l.Id, lensId, StringComparison.Ordinal));
+            _activeLensId = lensId;
+            _activeCameraId = route.CameraId;
+            _activePhysicalCameraId = route.PhysicalCameraId;
+            _activeZoomRatio = route.ZoomRatio;
+            _activeTotalZoomRatio = matchedLensOpt?.ZoomRatio ?? 1.0f;
+            _activeIsVirtualIsz = route.IsVirtualIsz;
+
+            var zoomOv = _pendingZoomOverride;
+            _pendingZoomOverride = null;
+            if (zoomOv.HasValue && string.Equals(zoomOv.Value.LensId, lensId, StringComparison.Ordinal))
+            {
+                _activeTotalZoomRatio = zoomOv.Value.TotalZoom;
+                _activeZoomRatio = zoomOv.Value.HwZoom;
+            }
+            _activeChars = _manager.GetCameraCharacteristics(_activeCameraId);
+            _physicalChars = _activeChars;
+            if (!string.IsNullOrEmpty(_activePhysicalCameraId))
+            {
+                try { _physicalChars = _manager.GetCameraCharacteristics(_activePhysicalCameraId); } catch { _physicalChars = _activeChars; }
+            }
+            var capChars = _physicalChars ?? _activeChars;
+            _sensorOrientation = (capChars.Get(CameraCharacteristics.SensorOrientation) as Java.Lang.Integer)?.IntValue() ?? 90;
+            int facing = (_activeChars.Get(CameraCharacteristics.LensFacing) as Java.Lang.Integer)?.IntValue() ?? (int)LensFacing.Back;
+            _isFront = facing == (int)LensFacing.Front;
+
+            _capabilities = BuildCapabilities(lensId, capChars, lenses);
+
+            var map = capChars.Get(CameraCharacteristics.ScalerStreamConfigurationMap) as StreamConfigurationMap
+                ?? (_activeChars.Get(CameraCharacteristics.ScalerStreamConfigurationMap) as StreamConfigurationMap);
+            Size jpegSize = PickBestSize(map?.GetOutputSizes((int)ImageFormatType.Jpeg), maxW: 4096, maxH: 3072) ?? new Size(1920, 1080);
+            double sensorAspect = jpegSize.Height > 0 ? (double)jpegSize.Width / jpegSize.Height : (4.0 / 3.0);
+            if (capChars.Get(CameraCharacteristics.SensorInfoActiveArraySize) is global::Android.Graphics.Rect activeRect &&
+                activeRect.Width() > 0 && activeRect.Height() > 0)
+            {
+                sensorAspect = (double)activeRect.Width() / activeRect.Height();
+                var aspectMatchedJpeg = PickBestSizeMatchingAspect(map?.GetOutputSizes((int)ImageFormatType.Jpeg), maxW: 4096, maxH: 3072, targetAspect: sensorAspect);
+                if (aspectMatchedJpeg != null) jpegSize = aspectMatchedJpeg;
+            }
+
+            // Wait briefly for GL viewfinder SurfaceTexture even if UI host is still attaching/laying out
+            Surface? gpuSurface = _glView?.PreviewSurface;
+            if (Fujify.Controls.CameraViewfinderPlatformBridge.IsGpuViewfinderSupported && (gpuSurface == null || !gpuSurface.IsValid))
+            {
+                var tcs = new TaskCompletionSource<Surface?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _glSurfaceTcs = tcs;
+                // Re-check in case surface became ready right before assigning _glSurfaceTcs
+                var alreadyReady = _glView?.PreviewSurface;
+                if (alreadyReady is { IsValid: true })
+                {
+                    tcs.TrySetResult(alreadyReady);
+                }
+                var completed = await Task.WhenAny(tcs.Task, Task.Delay(1500, ct)).ConfigureAwait(false);
+                if (completed == tcs.Task && tcs.Task.IsCompletedSuccessfully)
+                {
+                    gpuSurface = tcs.Task.Result;
+                }
+                else
+                {
+                    gpuSurface = _glView?.PreviewSurface;
+                }
+            }
+            bool useGpuPreview = gpuSurface != null && gpuSurface.IsValid && _glView != null;
+
+            Size[]? streamPool = useGpuPreview
+                ? (map?.GetOutputSizes(Java.Lang.Class.FromType(typeof(SurfaceTexture))) ?? map?.GetOutputSizes((int)ImageFormatType.Yuv420888))
+                : map?.GetOutputSizes((int)ImageFormatType.Yuv420888);
+
+            // Cap GPU preview to Camera2 mandatory PREVIEW bounds (<= 1920x1080, i.e. 1440x1080 for 4:3)
+            // so concurrent JPEG + RAW_SENSOR + physical-lens streams never exceed HAL limits.
+            int maxPreviewW = useGpuPreview ? 1920 : 640;
+            int maxPreviewH = useGpuPreview ? 1080 : 480;
+
+            Size previewSize = PickBestSizeMatchingAspect(streamPool, maxW: maxPreviewW, maxH: maxPreviewH, targetAspect: sensorAspect)
+                ?? PickBestSize(streamPool, maxW: maxPreviewW, maxH: maxPreviewH)
+                ?? new Size(useGpuPreview ? 1440 : 640, useGpuPreview ? 1080 : 480);
+
+            int rot = ComputeJpegOrientation();
+            bool swap = rot == 90 || rot == 270;
+            _gpuPreviewW = swap ? previewSize.Height : previewSize.Width;
+            _gpuPreviewH = swap ? previewSize.Width : previewSize.Height;
+
+            Size? rawSize = _capabilities.SupportsRawCapture ? PickLargestSize(map?.GetOutputSizes((int)ImageFormatType.RawSensor)) : null;
+
+            _jpegListener = new StillJpegListener(this);
+            _rawListener = new StillRawListener(this);
+
+            Surface previewTargetSurface;
+            if (useGpuPreview && _glView != null && gpuSurface != null)
+            {
+                _glView.SetStreamSize(previewSize.Width, previewSize.Height);
+                _glView.SetFrameGeometry(_gpuPreviewW, _gpuPreviewH, _isFront);
+                previewTargetSurface = gpuSurface;
+            }
+            else
+            {
+                _previewListener = new PreviewListener(this);
+                _previewReader = ImageReader.NewInstance(previewSize.Width, previewSize.Height, ImageFormatType.Yuv420888, 4);
+                _previewReader.SetOnImageAvailableListener(_previewListener, _bgHandler);
+                previewTargetSurface = _previewReader.Surface!;
+            }
+            _activePreviewTargetSurface = previewTargetSurface;
+
+            _jpegReader = ImageReader.NewInstance(jpegSize.Width, jpegSize.Height, ImageFormatType.Jpeg, 2);
+            _jpegReader.SetOnImageAvailableListener(_jpegListener, _bgHandler);
+
+            if (rawSize != null)
+            {
+                try
+                {
+                    _rawReader = ImageReader.NewInstance(rawSize.Width, rawSize.Height, ImageFormatType.RawSensor, 4);
+                    _rawReader.SetOnImageAvailableListener(_rawListener, _bgHandler);
+                }
+                catch
+                {
+                    try
+                    {
+                        _rawReader = ImageReader.NewInstance(rawSize.Width, rawSize.Height, ImageFormatType.RawSensor, 1);
+                        _rawReader.SetOnImageAvailableListener(_rawListener, _bgHandler);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn("FujifierCamera", $"RAW ImageReader disabled: {ex.Message}");
+                        _rawReader = null;
+                        _capabilities = CloneWithoutRaw(_capabilities);
+                    }
+                }
+            }
+
+            var openTcs = new TaskCompletionSource<CameraDevice?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _manager.OpenCamera(_activeCameraId, new DeviceStateCallback(openTcs, this), _bgHandler);
+
+            using var reg = ct.Register(() => openTcs.TrySetCanceled(ct));
+            _device = await openTcs.Task.ConfigureAwait(false);
+            if (_device == null || _isClosing || ct.IsCancellationRequested) return;
+
+            // If GL SurfaceTexture finished initializing while CameraDevice was opening, upgrade before creating session
+            if (!useGpuPreview && _glView?.PreviewSurface is { IsValid: true } lateSurf)
+            {
+                useGpuPreview = true;
+                try { _previewReader?.Close(); } catch { }
+                _previewReader = null;
+                _previewListener = null;
+
+                Size[]? gpuPool = map?.GetOutputSizes(Java.Lang.Class.FromType(typeof(SurfaceTexture)))
+                    ?? map?.GetOutputSizes((int)ImageFormatType.Yuv420888);
+                streamPool = gpuPool;
+                previewSize = PickBestSizeMatchingAspect(gpuPool, maxW: 1920, maxH: 1080, targetAspect: sensorAspect)
+                    ?? PickBestSize(gpuPool, maxW: 1920, maxH: 1080)
+                    ?? new Size(1440, 1080);
+                _gpuPreviewW = swap ? previewSize.Height : previewSize.Width;
+                _gpuPreviewH = swap ? previewSize.Width : previewSize.Height;
+                _glView.SetStreamSize(previewSize.Width, previewSize.Height);
+                _glView.SetFrameGeometry(_gpuPreviewW, _gpuPreviewH, _isFront);
+                previewTargetSurface = lateSurf;
+                _activePreviewTargetSurface = lateSurf;
+            }
+
+            var baseSurfaces = new List<Surface> { previewTargetSurface, _jpegReader.Surface! };
+            var allSurfaces = new List<Surface>(baseSurfaces);
+            if (_rawReader?.Surface != null) allSurfaces.Add(_rawReader.Surface);
+
+            try
+            {
+                _session = await CreateCaptureSessionWithFallbackAsync(_device, allSurfaces, _activePhysicalCameraId, ct).ConfigureAwait(false);
+            }
+            catch when (_rawReader != null && !ct.IsCancellationRequested && !_isClosing)
+            {
+                bool steppedDownPreview = false;
+                if (useGpuPreview && _glView != null && (previewSize.Width > 1920 || previewSize.Height > 1080))
+                {
+                    Size boundedPreview = PickBestSizeMatchingAspect(streamPool, maxW: 1920, maxH: 1080, targetAspect: sensorAspect)
+                        ?? PickBestSize(streamPool, maxW: 1920, maxH: 1080)
+                        ?? new Size(1440, 1080);
+                    if (boundedPreview.Width < previewSize.Width || boundedPreview.Height < previewSize.Height)
+                    {
+                        previewSize = boundedPreview;
+                        _gpuPreviewW = swap ? previewSize.Height : previewSize.Width;
+                        _gpuPreviewH = swap ? previewSize.Width : previewSize.Height;
+                        _glView.SetStreamSize(previewSize.Width, previewSize.Height);
+                        _glView.SetFrameGeometry(_gpuPreviewW, _gpuPreviewH, _isFront);
+                        try
+                        {
+                            _session = await CreateCaptureSessionWithFallbackAsync(_device, allSurfaces, _activePhysicalCameraId, ct).ConfigureAwait(false);
+                            steppedDownPreview = _session != null;
+                        }
+                        catch { steppedDownPreview = false; }
+                    }
+                }
+
+                if (!steppedDownPreview)
+                {
+                    Log.Warn("FujifierCamera", "Retrying Camera2 capture session without RAW surface.");
+                    try { _rawReader.Close(); } catch { }
+                    _rawReader = null;
+                    _capabilities = CloneWithoutRaw(_capabilities);
+                    try
+                    {
+                        _session = await CreateCaptureSessionWithFallbackAsync(_device, baseSurfaces, _activePhysicalCameraId, ct).ConfigureAwait(false);
+                    }
+                    catch when (!string.IsNullOrEmpty(_activePhysicalCameraId) && !ct.IsCancellationRequested && !_isClosing)
+                    {
+                        Log.Warn("FujifierCamera", $"Retrying Camera2 capture session without physical camera override '{_activePhysicalCameraId}'.");
+                        _failedPhysicalOutputProfiles.Add($"{_activeCameraId}|{_activePhysicalCameraId}");
+                        _activePhysicalCameraId = null;
+                        _physicalChars = _activeChars;
+                        if (_activeChars != null)
+                        {
+                            var (minZoom, _) = GetZoomRatioRange(_activeChars);
+                            if (minZoom > 0f && minZoom < 1.0f) _activeZoomRatio = minZoom;
+                        }
+                        _session = await CreateCaptureSessionWithFallbackAsync(_device, baseSurfaces, null, ct).ConfigureAwait(false);
+                    }
+                }
+            }
+            catch when (!string.IsNullOrEmpty(_activePhysicalCameraId) && !ct.IsCancellationRequested && !_isClosing)
+            {
+                Log.Warn("FujifierCamera", $"Retrying Camera2 capture session without physical camera override '{_activePhysicalCameraId}'.");
+                _failedPhysicalOutputProfiles.Add($"{_activeCameraId}|{_activePhysicalCameraId}");
+                _activePhysicalCameraId = null;
+                _physicalChars = _activeChars;
+                if (_activeChars != null)
+                {
+                    var (minZoom, _) = GetZoomRatioRange(_activeChars);
+                    if (minZoom > 0f && minZoom < 1.0f) _activeZoomRatio = minZoom;
+                }
+                _session = await CreateCaptureSessionWithFallbackAsync(_device, baseSurfaces, null, ct).ConfigureAwait(false);
+            }
+
+            if (_session != null && _device != null && !_isClosing && !ct.IsCancellationRequested)
+            {
+                _previewBuilder = _device.CreateCaptureRequest(CameraTemplate.Preview);
+                _previewBuilder.AddTarget(previewTargetSurface);
+                ConfigureBuilder(_previewBuilder, _lastSettings);
+                _session.SetRepeatingRequest(_previewBuilder.Build(), null, _bgHandler);
+                _capabilities = CloneWithActiveLens(
+                    _capabilities,
+                    _activeLensId,
+                    lenses,
+                    _gpuPreviewW,
+                    _gpuPreviewH,
+                    _activeTotalZoomRatio);
+
+                if (_glView?.PreviewSurface is { IsValid: true } newestSurf &&
+                    !ReferenceEquals(_activePreviewTargetSurface, newestSurf))
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        try { await SwitchLensAsync(_activeLensId); } catch { }
+                    });
+                }
+            }
+        }
+
+        private async Task<CameraCaptureSession?> CreateCaptureSessionWithFallbackAsync(
+            CameraDevice device,
+            List<Surface> surfaces,
+            string? physicalCameraId,
+            CancellationToken ct)
+        {
+            var sessionTcs = new TaskCompletionSource<CameraCaptureSession?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var reg = ct.Register(() => sessionTcs.TrySetCanceled(ct));
+
+            if (OperatingSystem.IsAndroidVersionAtLeast(28))
+            {
+                var outputs = new JavaList<OutputConfiguration>();
+                foreach (var s in surfaces)
+                {
+                    var cfg = new OutputConfiguration(s);
+                    if (!string.IsNullOrEmpty(physicalCameraId))
+                    {
+                        cfg.SetPhysicalCameraId(physicalCameraId);
+                    }
+                    outputs.Add(cfg);
+                }
+                _sessionExecutor ??= Executors.NewSingleThreadExecutor();
+                var config = new SessionConfiguration(
+                    (int)SessionType.Regular,
+                    outputs,
+                    _sessionExecutor!,
+                    new CaptureSessionCallback(sessionTcs));
+                device.CreateCaptureSession(config);
+            }
+            else
+            {
+#pragma warning disable CS0618
+                device.CreateCaptureSession(surfaces, new CaptureSessionCallback(sessionTcs), _bgHandler);
+#pragma warning restore CS0618
+            }
+
+            return await sessionTcs.Task.ConfigureAwait(false);
+        }
+
+        private static MobileCameraCapabilities CloneWithActiveLens(
+            MobileCameraCapabilities src,
+            string activeLensId,
+            List<CameraLensOption> lenses,
+            int? previewW = null,
+            int? previewH = null,
+            float? currentZoomRatio = null) => new()
+        {
+            IsAvailable = src.IsAvailable,
+            SupportsManualIso = src.SupportsManualIso,
+            MinIso = src.MinIso,
+            MaxIso = src.MaxIso,
+            SupportsManualShutter = src.SupportsManualShutter,
+            MinShutterSeconds = src.MinShutterSeconds,
+            MaxShutterSeconds = src.MaxShutterSeconds,
+            SupportsVariableAperture = src.SupportsVariableAperture,
+            AvailableApertures = src.AvailableApertures,
+            CurrentApertureFStop = src.CurrentApertureFStop,
+            SupportsExposureCompensation = src.SupportsExposureCompensation,
+            MinEvBias = src.MinEvBias,
+            MaxEvBias = src.MaxEvBias,
+            EvBiasStep = src.EvBiasStep,
+            SupportsManualWhiteBalance = src.SupportsManualWhiteBalance,
+            SupportsManualFocus = src.SupportsManualFocus,
+            MinimumFocusDistanceDiopters = src.MinimumFocusDistanceDiopters,
+            SupportsRawCapture = src.SupportsRawCapture,
+            SupportsFlash = src.SupportsFlash,
+            SupportsLinearTonemap = src.SupportsLinearTonemap,
+            Lenses = lenses,
+            ActiveLensId = activeLensId,
+            MinZoomRatio = src.MinZoomRatio,
+            MaxZoomRatio = src.MaxZoomRatio,
+            CurrentZoomRatio = currentZoomRatio ?? src.CurrentZoomRatio,
+            PreviewWidth = previewW is > 0 ? previewW.Value : src.PreviewWidth,
+            PreviewHeight = previewH is > 0 ? previewH.Value : src.PreviewHeight
+        };
+
+        private static MobileCameraCapabilities CloneWithoutRaw(MobileCameraCapabilities src) => new()
+        {
+            IsAvailable = src.IsAvailable,
+            SupportsManualIso = src.SupportsManualIso,
+            MinIso = src.MinIso,
+            MaxIso = src.MaxIso,
+            SupportsManualShutter = src.SupportsManualShutter,
+            MinShutterSeconds = src.MinShutterSeconds,
+            MaxShutterSeconds = src.MaxShutterSeconds,
+            SupportsVariableAperture = src.SupportsVariableAperture,
+            AvailableApertures = src.AvailableApertures,
+            CurrentApertureFStop = src.CurrentApertureFStop,
+            SupportsExposureCompensation = src.SupportsExposureCompensation,
+            MinEvBias = src.MinEvBias,
+            MaxEvBias = src.MaxEvBias,
+            EvBiasStep = src.EvBiasStep,
+            SupportsManualWhiteBalance = src.SupportsManualWhiteBalance,
+            SupportsManualFocus = src.SupportsManualFocus,
+            MinimumFocusDistanceDiopters = src.MinimumFocusDistanceDiopters,
+            SupportsRawCapture = false,
+            SupportsFlash = src.SupportsFlash,
+            SupportsLinearTonemap = src.SupportsLinearTonemap,
+            Lenses = src.Lenses,
+            ActiveLensId = src.ActiveLensId,
+            MinZoomRatio = src.MinZoomRatio,
+            MaxZoomRatio = src.MaxZoomRatio,
+            CurrentZoomRatio = src.CurrentZoomRatio,
+            PreviewWidth = src.PreviewWidth,
+            PreviewHeight = src.PreviewHeight
+        };
+
+        private void CloseCameraInternal()
+        {
+            lock (_sync)
+            {
+                try { _session?.StopRepeating(); } catch { }
+                try { _session?.Close(); } catch { }
+                _session = null;
+                try { _device?.Close(); } catch { }
+                _device = null;
+                try { _previewReader?.Close(); } catch { }
+                _previewReader = null;
+                try { _jpegReader?.Close(); } catch { }
+                _jpegReader = null;
+                try { _rawReader?.Close(); } catch { }
+                _rawReader = null;
+                _pendingRawImage?.Close();
+                _pendingRawImage = null;
+            }
+        }
+
+        private MobileCameraCapabilities BuildCapabilities(string id, CameraCharacteristics chars, List<CameraLensOption> lenses)
+        {
+            int hwLevel = (chars.Get(CameraCharacteristics.InfoSupportedHardwareLevel) as Java.Lang.Integer)?.IntValue() ?? 0;
+            bool supportsManualSensor = false;
+            bool supportsRaw = false;
+            int[]? caps = GetCharIntArray(chars, CameraCharacteristics.RequestAvailableCapabilities);
+            if (caps != null)
+            {
+                supportsManualSensor = caps.Contains((int)RequestAvailableCapabilities.ManualSensor);
+                supportsRaw = caps.Contains((int)RequestAvailableCapabilities.Raw);
+            }
+
+            global::Android.Util.Range? isoRange = null;
+            try { isoRange = chars.Get(CameraCharacteristics.SensorInfoSensitivityRange) as global::Android.Util.Range; } catch { }
+            int minIso = (isoRange?.Lower as Java.Lang.Integer)?.IntValue() ?? 50;
+            int maxIso = (isoRange?.Upper as Java.Lang.Integer)?.IntValue() ?? 3200;
+
+            global::Android.Util.Range? expRange = null;
+            try { expRange = chars.Get(CameraCharacteristics.SensorInfoExposureTimeRange) as global::Android.Util.Range; } catch { }
+            long minNs = (expRange?.Lower as Java.Lang.Long)?.LongValue() ?? 125_000L;
+            long maxNs = (expRange?.Upper as Java.Lang.Long)?.LongValue() ?? 500_000_000L;
+
+            float[]? apertures = GetCharFloatArray(chars, CameraCharacteristics.LensInfoAvailableApertures);
+            global::Android.Util.Range? evRange = null;
+            try { evRange = chars.Get(CameraCharacteristics.ControlAeCompensationRange) as global::Android.Util.Range; } catch { }
+            Rational? evStepRat = null;
+            try { evStepRat = chars.Get(CameraCharacteristics.ControlAeCompensationStep) as Rational; } catch { }
+            float evStep = evStepRat != null && evStepRat.Denominator != 0 ? evStepRat.FloatValue() : 0.25f;
+            int minStep = (evRange?.Lower as Java.Lang.Integer)?.IntValue() ?? -8;
+            int maxStep = (evRange?.Upper as Java.Lang.Integer)?.IntValue() ?? 8;
+
+            bool hasFlash = false;
+            try { hasFlash = (chars.Get(CameraCharacteristics.FlashInfoAvailable) as Java.Lang.Boolean)?.BooleanValue() ?? false; } catch { }
+
+            // Keep Camera2 ISP on HighQuality/Fast so vendor ADRC/LTM maintain accurate midtone
+            // exposure and shadow lift; overriding ContrastCurve disables ADRC and drops exposure ~2 EV.
+            _preferredIspTonemapMode = null;
+            try
+            {
+                int[]? toneModes = GetCharIntArray(chars, CameraCharacteristics.TonemapAvailableToneMapModes);
+                if (toneModes != null && CaptureRequest.TonemapMode != null)
+                {
+                    if (toneModes.Contains((int)TonemapMode.HighQuality))
+                    {
+                        _preferredIspTonemapMode = (int)TonemapMode.HighQuality;
+                    }
+                    else if (toneModes.Contains((int)TonemapMode.Fast))
+                    {
+                        _preferredIspTonemapMode = (int)TonemapMode.Fast;
+                    }
+                }
+            }
+            catch
+            {
+                _preferredIspTonemapMode = null;
+            }
+
+            float minFocusDiopters = 0f;
+            try { minFocusDiopters = (chars.Get(CameraCharacteristics.LensInfoMinimumFocusDistance) as Java.Lang.Float)?.FloatValue() ?? 0f; } catch { }
+            int[]? afModes = GetCharIntArray(chars, CameraCharacteristics.ControlAfAvailableModes);
+            bool supportsMf = minFocusDiopters > 0.05f && afModes != null && afModes.Contains((int)ControlAFMode.Off);
+
+            var rearLenses = lenses.Where(l => !l.IsFront && l.ZoomRatio > 0.05f).ToList();
+            float minZoomCap = rearLenses.Count > 0 ? rearLenses.Min(l => l.ZoomRatio) : 1.0f;
+            float maxZoomCap = rearLenses.Count > 0 ? rearLenses.Max(l => l.ZoomRatio) * 5.0f : 10.0f;
+            if (!string.IsNullOrEmpty(_logicalMultiCameraId))
+            {
+                try
+                {
+                    var logChars = _manager?.GetCameraCharacteristics(_logicalMultiCameraId);
+                    if (logChars != null)
+                    {
+                        var (lzMin, lzMax) = GetZoomRatioRange(logChars);
+                        if (lzMin > 0.1f && lzMin < minZoomCap) minZoomCap = lzMin;
+                        if (lzMax > maxZoomCap) maxZoomCap = lzMax;
+                    }
+                }
+                catch { }
+            }
+            if (_isFront)
+            {
+                var (fzMin, fzMax) = GetZoomRatioRange(chars);
+                minZoomCap = MathF.Min(1.0f, fzMin);
+                maxZoomCap = MathF.Max(4.0f, fzMax);
+            }
+
+            return new MobileCameraCapabilities
+            {
+                IsAvailable = true,
+                SupportsManualIso = supportsManualSensor && isoRange != null,
+                MinIso = minIso,
+                MaxIso = maxIso,
+                SupportsManualShutter = supportsManualSensor && expRange != null,
+                MinShutterSeconds = minNs / 1_000_000_000.0,
+                MaxShutterSeconds = maxNs / 1_000_000_000.0,
+                SupportsVariableAperture = apertures is { Length: > 1 },
+                AvailableApertures = apertures ?? [1.8f],
+                CurrentApertureFStop = apertures is { Length: > 0 } ? apertures[0] : 1.8f,
+                SupportsExposureCompensation = minStep < maxStep,
+                MinEvBias = minStep * evStep,
+                MaxEvBias = maxStep * evStep,
+                EvBiasStep = evStep,
+                SupportsManualWhiteBalance = hwLevel != (int)InfoSupportedHardwareLevel.Legacy,
+                SupportsManualFocus = supportsMf,
+                MinimumFocusDistanceDiopters = minFocusDiopters,
+                SupportsRawCapture = supportsRaw,
+                SupportsFlash = hasFlash,
+                SupportsLinearTonemap = false,
+                Lenses = lenses,
+                ActiveLensId = id,
+                MinZoomRatio = MathF.Max(0.2f, minZoomCap),
+                MaxZoomRatio = Math.Clamp(maxZoomCap, 2.0f, 100.0f),
+                CurrentZoomRatio = MathF.Max(0.2f, _activeTotalZoomRatio),
+                PreviewWidth = _gpuPreviewW,
+                PreviewHeight = _gpuPreviewH
+            };
+        }
+
+        private void ConfigureBuilder(CaptureRequest.Builder builder, MobileCameraSettings s)
+        {
+            if (s.AutoExposure || !_capabilities.SupportsManualIso || !_capabilities.SupportsManualShutter)
+            {
+                builder.Set(CaptureRequest.ControlAeMode!, (int)ControlAEMode.On);
+                if (_capabilities.SupportsExposureCompensation && _capabilities.EvBiasStep > 0)
+                {
+                    int steps = (int)Math.Round(Math.Clamp(s.ExposureCompensationEv, _capabilities.MinEvBias, _capabilities.MaxEvBias) / _capabilities.EvBiasStep);
+                    builder.Set(CaptureRequest.ControlAeExposureCompensation!, steps);
+                }
+                if (_capabilities.SupportsFlash)
+                {
+                    builder.Set(CaptureRequest.FlashMode!, s.FlashEnabled ? (int)FlashMode.Single : (int)FlashMode.Off);
+                }
+            }
+            else
+            {
+                builder.Set(CaptureRequest.ControlAeMode!, (int)ControlAEMode.Off);
+                int iso = Math.Clamp(s.Iso, _capabilities.MinIso, _capabilities.MaxIso);
+                long ns = (long)Math.Clamp(s.ShutterSeconds * 1_000_000_000.0,
+                    _capabilities.MinShutterSeconds * 1_000_000_000.0,
+                    _capabilities.MaxShutterSeconds * 1_000_000_000.0);
+                builder.Set(CaptureRequest.SensorSensitivity!, iso);
+                builder.Set(CaptureRequest.SensorExposureTime!, ns);
+            }
+
+            if (_capabilities.SupportsVariableAperture && CaptureRequest.LensAperture != null)
+            {
+                builder.Set(CaptureRequest.LensAperture, s.ApertureFStop);
+            }
+
+            var focusChars = _physicalChars ?? _activeChars;
+            if (focusChars != null)
+            {
+                int[]? afModes = GetCharIntArray(focusChars, CameraCharacteristics.ControlAfAvailableModes);
+                if (!s.AutoFocus && _capabilities.SupportsManualFocus && CaptureRequest.LensFocusDistance != null)
+                {
+                    builder.Set(CaptureRequest.ControlAfMode!, (int)ControlAFMode.Off);
+                    float dist = Math.Clamp(s.FocusDistanceDiopters, 0f, _capabilities.MinimumFocusDistanceDiopters);
+                    builder.Set(CaptureRequest.LensFocusDistance, dist);
+                }
+                else if (afModes != null)
+                {
+                    if (afModes.Contains((int)ControlAFMode.ContinuousPicture))
+                    {
+                        builder.Set(CaptureRequest.ControlAfMode!, (int)ControlAFMode.ContinuousPicture);
+                    }
+                    else if (afModes.Contains((int)ControlAFMode.Auto))
+                    {
+                        builder.Set(CaptureRequest.ControlAfMode!, (int)ControlAFMode.Auto);
+                    }
+                }
+            }
+
+            if (s.AutoWhiteBalance || !_capabilities.SupportsManualWhiteBalance)
+            {
+                builder.Set(CaptureRequest.ControlAwbMode!, (int)ControlAwbMode.Auto);
+            }
+            else
+            {
+                builder.Set(CaptureRequest.ControlAwbMode!, (int)ControlAwbMode.Off);
+                builder.Set(CaptureRequest.ColorCorrectionMode!, (int)ColorCorrectionMode.TransformMatrix);
+                float t = (s.WhiteBalanceKelvin - 5500f) / 3500f;
+                float rGain = Math.Clamp(1.6f + t * 0.7f, 0.8f, 3.0f);
+                float bGain = Math.Clamp(1.6f - t * 0.7f, 0.8f, 3.0f);
+                builder.Set(CaptureRequest.ColorCorrectionGains!, new RggbChannelVector(rGain, 1.0f, 1.0f, bGain));
+            }
+
+            if (_preferredIspTonemapMode.HasValue && CaptureRequest.TonemapMode != null)
+            {
+                builder.Set(CaptureRequest.TonemapMode, _preferredIspTonemapMode.Value);
+            }
+
+            bool zoomApplied = false;
+            if (OperatingSystem.IsAndroidVersionAtLeast(30) &&
+                _activeZoomRatio > 0f &&
+                _activeChars != null &&
+                CaptureRequest.ControlZoomRatio != null)
+            {
+                var (minZ, maxZ) = GetZoomRatioRange(_activeChars);
+                if (maxZ > minZ + 0.02f)
+                {
+                    float clamped = Math.Clamp(_activeZoomRatio, minZ, maxZ);
+                    builder.Set(CaptureRequest.ControlZoomRatio, clamped);
+                    zoomApplied = true;
+                }
+            }
+
+            if (!zoomApplied && (_activeIsVirtualIsz || _activeZoomRatio > 1.02f) && _activeZoomRatio > 1.02f && _activeChars != null &&
+                _activeChars.Get(CameraCharacteristics.SensorInfoActiveArraySize) is global::Android.Graphics.Rect sensorRect &&
+                CaptureRequest.ScalerCropRegion != null)
+            {
+                int cw = Math.Max(64, (int)Math.Round(sensorRect.Width() / _activeZoomRatio));
+                int ch = Math.Max(64, (int)Math.Round(sensorRect.Height() / _activeZoomRatio));
+                int cx = sensorRect.Left + (sensorRect.Width() - cw) / 2;
+                int cy = sensorRect.Top + (sensorRect.Height() - ch) / 2;
+                builder.Set(CaptureRequest.ScalerCropRegion, new global::Android.Graphics.Rect(cx, cy, cx + cw, cy + ch));
+            }
+        }
+
+        private int ComputeJpegOrientation()
+        {
+            int dispRot = _cachedDisplayRotationDeg;
+            return _isFront
+                ? (_sensorOrientation + dispRot) % 360
+                : (_sensorOrientation - dispRot + 360) % 360;
+        }
+
+        private int ComputeStillCaptureOrientation()
+        {
+            int rot = _hasDeviceOrientationSample ? _cachedDeviceOrientationDeg : _cachedDisplayRotationDeg;
+            return _isFront
+                ? (_sensorOrientation + rot) % 360
+                : (_sensorOrientation - rot + 360) % 360;
+        }
+
+        private static int DegreesToExifOrientation(int jpegDegrees) => jpegDegrees switch
+        {
+            90 => 6,
+            180 => 3,
+            270 => 8,
+            _ => 1
+        };
+
+        private void OnPreviewImageAvailable(ImageReader reader)
+        {
+            if (_isClosing) return;
+
+            int srcW = 0, srcH = 0;
+            int yStride = 0, uStride = 0, uPixStride = 0, vStride = 0, vPixStride = 0;
+            int yLen = 0, uLen = 0, vLen = 0;
+            byte[] yData;
+            byte[] uData;
+            byte[] vData;
+
+            Image? image = null;
+            try
+            {
+                image = reader.AcquireLatestImage();
+                if (image == null || _isClosing) return;
+
+                var planes = image.GetPlanes();
+                if (planes == null || planes.Length < 3) return;
+
+                srcW = image.Width;
+                srcH = image.Height;
+                if (srcW <= 0 || srcH <= 0) return;
+
+                var yBuf = planes[0].Buffer;
+                var uBuf = planes[1].Buffer;
+                var vBuf = planes[2].Buffer;
+                if (yBuf == null || uBuf == null || vBuf == null) return;
+
+                yStride = planes[0].RowStride;
+                uStride = planes[1].RowStride;
+                uPixStride = planes[1].PixelStride;
+                vStride = planes[2].RowStride;
+                vPixStride = planes[2].PixelStride;
+
+                yBuf.Rewind();
+                uBuf.Rewind();
+                vBuf.Rewind();
+
+                yLen = yBuf.Remaining();
+                uLen = uBuf.Remaining();
+                vLen = vBuf.Remaining();
+                if (yLen <= 0 || uLen <= 0 || vLen <= 0) return;
+
+                if (_yDataPool == null || _yDataPool.Length < yLen) _yDataPool = new byte[yLen];
+                if (_uDataPool == null || _uDataPool.Length < uLen) _uDataPool = new byte[uLen];
+                if (_vDataPool == null || _vDataPool.Length < vLen) _vDataPool = new byte[vLen];
+
+                yData = _yDataPool;
+                uData = _uDataPool;
+                vData = _vDataPool;
+                yBuf.Get(yData, 0, yLen);
+                uBuf.Get(uData, 0, uLen);
+                vBuf.Get(vData, 0, vLen);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("FujifierCamera", $"Preview acquire error: {ex.Message}");
+                return;
+            }
+            finally
+            {
+                // Explicitly close the Android Image immediately so the ImageReader buffer returns to Camera2 HAL without waiting for GC
+                if (image != null)
+                {
+                    try { image.Close(); } catch { }
+                    try { image.Dispose(); } catch { }
+                }
+            }
+
+            if (_isClosing || srcW <= 0 || srcH <= 0) return;
+
+            try
+            {
+                RefreshCachedDisplayRotation();
+                int rot = ComputeJpegOrientation();
+                bool swap = rot == 90 || rot == 270;
+                int outW = swap ? srcH : srcW;
+                int outH = swap ? srcW : srcH;
+
+                int needed = outW * outH * 4;
+                if (_bgraFramePool == null || _bgraFramePool.Length != needed)
+                {
+                    _bgraFramePool = new byte[needed];
+                }
+                byte[] dst = _bgraFramePool;
+
+                bool mirrorX = _isFront;
+                Parallel.For(0, srcH, sy =>
+                {
+                    int yRow = sy * yStride;
+                    int uRow = (sy >> 1) * uStride;
+                    int vRow = (sy >> 1) * vStride;
+
+                    for (int sx = 0; sx < srcW; sx++)
+                    {
+                        int yIdx = yRow + sx;
+                        int yVal = yIdx < yLen ? (yData[yIdx] & 0xFF) : 0;
+                        int uvCol = sx >> 1;
+                        int uIdx = uRow + uvCol * uPixStride;
+                        int vIdx = vRow + uvCol * vPixStride;
+                        int uVal = (uIdx >= 0 && uIdx < uLen ? (uData[uIdx] & 0xFF) : 128) - 128;
+                        int vVal = (vIdx >= 0 && vIdx < vLen ? (vData[vIdx] & 0xFF) : 128) - 128;
+
+                        int r = yVal + ((359 * vVal) >> 8);
+                        int g = yVal - ((88 * uVal + 183 * vVal) >> 8);
+                        int b = yVal + ((454 * uVal) >> 8);
+                        if (r < 0) r = 0; else if (r > 255) r = 255;
+                        if (g < 0) g = 0; else if (g > 255) g = 255;
+                        if (b < 0) b = 0; else if (b > 255) b = 255;
+
+                        int dx, dy;
+                        if (rot == 90) { dx = srcH - 1 - sy; dy = sx; }
+                        else if (rot == 180) { dx = srcW - 1 - sx; dy = srcH - 1 - sy; }
+                        else if (rot == 270) { dx = sy; dy = srcW - 1 - sx; }
+                        else { dx = sx; dy = sy; }
+
+                        if (mirrorX) dx = outW - 1 - dx;
+
+                        int oIdx = (dy * outW + dx) * 4;
+                        if ((uint)(oIdx + 3) < (uint)dst.Length)
+                        {
+                            dst[oIdx] = (byte)b;
+                            dst[oIdx + 1] = (byte)g;
+                            dst[oIdx + 2] = (byte)r;
+                            dst[oIdx + 3] = 255;
+                        }
+                    }
+                });
+
+                if (!_isClosing)
+                {
+                    PreviewFrameReceived?.Invoke(dst, outW, outH);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("FujifierCamera", $"Preview frame error: {ex.Message}");
+            }
+        }
+
+        private void OnJpegAvailable(ImageReader reader)
+        {
+            Image? img = null;
+            try
+            {
+                img = reader.AcquireLatestImage();
+                if (img == null) return;
+                var buf = img.GetPlanes()?[0].Buffer;
+                if (buf == null) return;
+                buf.Rewind();
+                byte[] bytes = new byte[buf.Remaining()];
+                buf.Get(bytes);
+
+                lock (_sync)
+                {
+                    _pendingJpegBytes = bytes;
+                    TryFinalizeCaptureLocked();
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("FujifierCamera", $"OnJpegAvailable warning: {ex.Message}");
+            }
+            finally
+            {
+                if (img != null)
+                {
+                    try { img.Close(); } catch { }
+                    try { img.Dispose(); } catch { }
+                }
+            }
+        }
+
+        private void OnRawAvailable(ImageReader reader)
+        {
+            try
+            {
+                var img = reader.AcquireLatestImage();
+                if (img == null) return;
+
+                lock (_sync)
+                {
+                    if (_isCapturingBurst && _burstFrames != null && _burstTcs != null)
+                    {
+                        try
+                        {
+                            var unpacked = UnpackRawImage(img, _pendingCaptureResult);
+                            if (unpacked != null)
+                            {
+                                _burstFrames.Add(unpacked);
+                            }
+                        }
+                        finally
+                        {
+                            img.Close();
+                        }
+
+                        if (_burstFrames.Count >= _burstTargetCount)
+                        {
+                            var tcs = _burstTcs;
+                            var resultFrames = (IReadOnlyList<CameraRawFrame>)_burstFrames.ToArray();
+                            _burstTcs = null;
+                            _burstFrames = null;
+                            _isCapturingBurst = false;
+                            tcs.TrySetResult(resultFrames);
+                        }
+                        return;
+                    }
+
+                    _pendingRawImage?.Close();
+                    _pendingRawImage = img;
+                    TryFinalizeCaptureLocked();
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("FujifierCamera", $"OnRawAvailable warning: {ex.Message}");
+            }
+        }
+
+        private void OnCaptureCompleted(TotalCaptureResult result)
+        {
+            lock (_sync)
+            {
+                _pendingCaptureResult = result;
+                TryFinalizeCaptureLocked();
+            }
+        }
+
+        private void TryFinalizeCaptureLocked()
+        {
+            if (_captureTcs == null) return;
+            if (_pendingJpegBytes == null) return;
+            if (_expectingRaw && (_pendingRawImage == null || _pendingCaptureResult == null)) return;
+
+            var tcs = _captureTcs;
+            _captureTcs = null;
+
+            try
+            {
+                string dir = _activity.CacheDir?.AbsolutePath ?? System.IO.Path.GetTempPath();
+                string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff");
+                string jpgPath = System.IO.Path.Combine(dir, $"cam_cap_{stamp}.jpg");
+                File.WriteAllBytes(jpgPath, _pendingJpegBytes);
+
+                string? dngPath = null;
+                var dngChars = _physicalChars ?? _activeChars;
+                if (_expectingRaw && _pendingRawImage != null && _pendingCaptureResult != null && dngChars != null)
+                {
+                    CaptureResult dngResult = _pendingCaptureResult;
+                    if (OperatingSystem.IsAndroidVersionAtLeast(28) && !string.IsNullOrEmpty(_activePhysicalCameraId))
+                    {
+                        try
+                        {
+#pragma warning disable CA1422
+                            if (_pendingCaptureResult.PhysicalCameraResults != null &&
+                                _pendingCaptureResult.PhysicalCameraResults.TryGetValue(_activePhysicalCameraId, out var physRes) &&
+                                physRes != null)
+                            {
+                                dngResult = physRes;
+                            }
+#pragma warning restore CA1422
+                        }
+                        catch { }
+                    }
+
+                    dngPath = System.IO.Path.Combine(dir, $"cam_cap_{stamp}.dng");
+                    using var dngCreator = new DngCreator(dngChars, dngResult);
+                    dngCreator.SetOrientation((global::Android.Media.Orientation)DegreesToExifOrientation(ComputeStillCaptureOrientation()));
+                    using var fs = File.Create(dngPath);
+                    dngCreator.WriteImage(fs, _pendingRawImage);
+                }
+
+                _pendingRawImage?.Close();
+                _pendingRawImage = null;
+                _pendingJpegBytes = null;
+                _pendingCaptureResult = null;
+                tcs.TrySetResult(new CameraCaptureResult(true, jpgPath, dngPath));
+            }
+            catch (Exception ex)
+            {
+                _pendingRawImage?.Close();
+                _pendingRawImage = null;
+                tcs.TrySetResult(new CameraCaptureResult(false, ErrorMessage: ex.Message));
+            }
+        }
+
+        public async Task<IReadOnlyList<CameraRawFrame>> CaptureRawBurstAsync(int frameCount, CancellationToken ct = default)
+        {
+            int count = Math.Clamp(frameCount, 1, 6);
+            TaskCompletionSource<IReadOnlyList<CameraRawFrame>> tcs;
+
+            lock (_sync)
+            {
+                if (_device == null || _session == null || _rawReader?.Surface == null || _bgHandler == null || !_capabilities.SupportsRawCapture)
+                {
+                    return Array.Empty<CameraRawFrame>();
+                }
+
+                tcs = new TaskCompletionSource<IReadOnlyList<CameraRawFrame>>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _burstTcs = tcs;
+                _burstFrames = new List<CameraRawFrame>(count);
+                _burstTargetCount = count;
+                _isCapturingBurst = true;
+                _pendingCaptureResult = null;
+
+                try
+                {
+                    var requests = new List<CaptureRequest>(count);
+                    for (int i = 0; i < count; i++)
+                    {
+                        var rb = _device.CreateCaptureRequest(CameraTemplate.StillCapture);
+                        rb.AddTarget(_rawReader.Surface);
+                        ConfigureBuilder(rb, _lastSettings);
+                        if (CaptureRequest.ControlAeLock != null) rb.Set(CaptureRequest.ControlAeLock, true);
+                        if (CaptureRequest.ControlAwbLock != null) rb.Set(CaptureRequest.ControlAwbLock, true);
+                        requests.Add(rb.Build());
+                    }
+                    _session.CaptureBurst(requests, new CaptureDoneCallback(this), _bgHandler);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("FujifierCamera", $"CaptureRawBurstAsync error: {ex.Message}");
+                    _isCapturingBurst = false;
+                    _burstTcs = null;
+                    _burstFrames = null;
+                    return Array.Empty<CameraRawFrame>();
+                }
+            }
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(8));
+            using var reg = timeoutCts.Token.Register(() =>
+            {
+                lock (_sync)
+                {
+                    if (_burstTcs == tcs)
+                    {
+                        var partial = _burstFrames?.ToArray() ?? Array.Empty<CameraRawFrame>();
+                        _burstTcs = null;
+                        _burstFrames = null;
+                        _isCapturingBurst = false;
+                        tcs.TrySetResult(partial);
+                    }
+                }
+            });
+
+            return await tcs.Task.ConfigureAwait(false);
+        }
+
+        private CameraRawFrame? UnpackRawImage(Image img, TotalCaptureResult? res)
+        {
+            var planes = img.GetPlanes();
+            if (planes == null || planes.Length == 0 || planes[0].Buffer == null) return null;
+
+            int w = img.Width;
+            int h = img.Height;
+            int stride = planes[0].RowStride;
+            var buf = planes[0].Buffer!;
+            buf.Rewind();
+
+            ushort[] pixels = new ushort[w * h];
+            byte[] rowBytes = new byte[w * 2];
+            int remaining = buf.Remaining();
+            for (int y = 0; y < h; y++)
+            {
+                int pos = y * stride;
+                if (pos + w * 2 > remaining) break;
+                buf.Position(pos);
+                buf.Get(rowBytes, 0, w * 2);
+                System.Buffer.BlockCopy(rowBytes, 0, pixels, y * w * 2, w * 2);
+            }
+
+            var chars = _physicalChars ?? _activeChars;
+            int cfa = (chars?.Get(CameraCharacteristics.SensorInfoColorFilterArrangement) as Java.Lang.Integer)?.IntValue() ?? 0;
+            float whiteLevel = (chars?.Get(CameraCharacteristics.SensorInfoWhiteLevel) as Java.Lang.Integer)?.IntValue() ?? 65535;
+            float[] blackLevels = [0f, 0f, 0f, 0f];
+            if (chars?.Get(CameraCharacteristics.SensorBlackLevelPattern) is BlackLevelPattern blp)
+            {
+                for (int i = 0; i < 4; i++) blackLevels[i] = blp.GetOffsetForIndex(i & 1, i >> 1);
+            }
+
+            float[] cm1 = [1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f];
+            if (chars?.Get(CameraCharacteristics.SensorColorTransform1) is ColorSpaceTransform cst)
+            {
+                for (int r = 0; r < 3; r++)
+                {
+                    for (int c = 0; c < 3; c++)
+                    {
+                        cm1[r * 3 + c] = cst.GetElement(c, r)?.FloatValue() ?? (r == c ? 1f : 0f);
+                    }
+                }
+            }
+
+            float[] asShotNeutral = [0.5f, 1f, 0.6f];
+            int iso = _lastSettings.Iso;
+            long expNs = (long)(_lastSettings.ShutterSeconds * 1_000_000_000.0);
+            if (res != null)
+            {
+                if (CaptureResult.SensorSensitivity != null && res.Get(CaptureResult.SensorSensitivity) is Java.Lang.Integer sIso)
+                    iso = sIso.IntValue();
+                if (CaptureResult.SensorExposureTime != null && res.Get(CaptureResult.SensorExposureTime) is Java.Lang.Long sExp)
+                    expNs = sExp.LongValue();
+                try
+                {
+                    if (CaptureResult.SensorNeutralColorPoint != null && res.Get(CaptureResult.SensorNeutralColorPoint) is Java.Lang.Object nObj)
+                    {
+                        var rats = JNIEnv.GetArray<Rational>(nObj.Handle);
+                        if (rats is { Length: >= 3 })
+                        {
+                            asShotNeutral = [rats[0].FloatValue(), rats[1].FloatValue(), rats[2].FloatValue()];
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            int jpegOrient = ComputeStillCaptureOrientation();
+            int exifOrient = jpegOrient switch
+            {
+                90 => 6,
+                180 => 3,
+                270 => 8,
+                _ => 1
+            };
+
+            return new CameraRawFrame
+            {
+                Pixels = pixels,
+                Width = w,
+                Height = h,
+                CfaPattern = cfa,
+                BlackLevels = blackLevels,
+                WhiteLevel = whiteLevel,
+                ColorMatrix1 = cm1,
+                AsShotNeutral = asShotNeutral,
+                FocalLengthMm = _capabilities.Lenses.FirstOrDefault(l => l.Id == _activeLensId)?.FocalLengthMm ?? 24f,
+                ApertureFStop = _capabilities.CurrentApertureFStop,
+                Iso = iso,
+                ExposureTimeNs = expNs,
+                Orientation = exifOrient,
+                Make = Build.Manufacturer ?? "Android",
+                Model = Build.Model ?? "Camera2"
+            };
+        }
+
+        public async Task<bool> StartVideoRecordingAsync(string outputPath, bool recordAudio, CancellationToken ct = default)
+        {
+            if (_glView == null) return false;
+            if (recordAudio)
+            {
+                recordAudio = await _activity.RequestAudioPermissionAsync().ConfigureAwait(false);
+            }
+
+            await StopVideoRecordingAsync(ct).ConfigureAwait(false);
+
+            var rec = new AndroidCameraVideoRecorder(outputPath);
+            // Match sensor preview aspect cleanly in HD/1080p bounds
+            double aspect = (double)_gpuPreviewW / Math.Max(1, _gpuPreviewH);
+            int vidW, vidH;
+            if (_gpuPreviewW >= _gpuPreviewH)
+            {
+                vidW = 1440;
+                vidH = Math.Max(480, (int)Math.Round(vidW / aspect));
+            }
+            else
+            {
+                vidH = 1440;
+                vidW = Math.Max(480, (int)Math.Round(vidH * aspect));
+            }
+
+            if (!rec.Start(vidW, vidH, rotationHint: 0, recordAudio: recordAudio))
+            {
+                rec.Dispose();
+                return false;
+            }
+
+            _videoRecorder = rec;
+            _glView.AttachVideoRecorder(rec);
+            return true;
+        }
+
+        public Task<string?> StopVideoRecordingAsync(CancellationToken ct = default)
+        {
+            var rec = _videoRecorder;
+            _videoRecorder = null;
+            _glView?.AttachVideoRecorder(null);
+            if (rec == null) return Task.FromResult<string?>(null);
+
+            string path = rec.OutputPath;
+            try
+            {
+                rec.Stop();
+                rec.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("FujifierCamera", $"StopVideoRecordingAsync warning: {ex.Message}");
+            }
+            return Task.FromResult<string?>(File.Exists(path) ? path : null);
+        }
+
+        private void StartLevelSensor()
+        {
+            if (_sensorManager == null || _gravitySensor == null || _levelListener != null) return;
+            _levelListener = new LevelSensorListener(this);
+            _sensorManager.RegisterListener(_levelListener, _gravitySensor, SensorDelay.Ui);
+        }
+
+        private void StopLevelSensor()
+        {
+            if (_sensorManager != null && _levelListener != null)
+            {
+                try { _sensorManager.UnregisterListener(_levelListener); } catch { }
+            }
+            _levelListener = null;
+        }
+
+        private void OnCaptureFailed(string reason)
+        {
+            lock (_sync)
+            {
+                if (_captureTcs != null)
+                {
+                    var tcs = _captureTcs;
+                    _captureTcs = null;
+                    _pendingRawImage?.Close();
+                    _pendingRawImage = null;
+                    _pendingJpegBytes = null;
+                    _pendingCaptureResult = null;
+                    tcs.TrySetResult(new CameraCaptureResult(false, ErrorMessage: reason));
+                }
+            }
+        }
+
+        private void OnGravitySample(float gx, float gy, float gz)
+        {
+            float mag = MathF.Sqrt(gx * gx + gy * gy);
+            if (mag < 2.2f) return; // Phone is nearly flat on table; keep last horizon angle stable
+
+            if (mag >= 4.2f)
+            {
+                // Gravity in Android sensor space: upright portrait=(0,+9.8)->0°, top-left landscape=(+9.8,0)->90°, upside-down=180°, top-right=(-9.8,0)->270°
+                double physDeg = Math.Atan2(gx, gy) * (180.0 / Math.PI);
+                if (physDeg < 0) physDeg += 360.0;
+                int snapped = physDeg switch
+                {
+                    >= 45.0 and < 135.0 => 90,
+                    >= 135.0 and < 225.0 => 180,
+                    >= 225.0 and < 315.0 => 270,
+                    _ => 0
+                };
+                _cachedDeviceOrientationDeg = snapped;
+                _hasDeviceOrientationSample = true;
+            }
+
+            double rawDeg = Math.Atan2(-gx, gy) * (180.0 / Math.PI) - _cachedDisplayRotationDeg;
+            while (rawDeg > 180.0) rawDeg -= 360.0;
+            while (rawDeg < -180.0) rawDeg += 360.0;
+
+            double diff = rawDeg - _smoothedRollDeg;
+            while (diff > 180.0) diff -= 360.0;
+            while (diff < -180.0) diff += 360.0;
+            _smoothedRollDeg += diff * 0.25;
+
+            long now = Java.Lang.JavaSystem.CurrentTimeMillis();
+            if (now - _lastLevelDispatchMs >= 40)
+            {
+                _lastLevelDispatchMs = now;
+                LevelAngleChanged?.Invoke(_smoothedRollDeg);
+            }
+        }
+
+        private static Size? PickBestSize(Size[]? sizes, int maxW, int maxH)
+        {
+            if (sizes == null || sizes.Length == 0) return null;
+            return sizes
+                .Where(s => s.Width <= maxW && s.Height <= maxH)
+                .OrderByDescending(s => s.Width * s.Height)
+                .FirstOrDefault() ?? sizes.OrderBy(s => s.Width * s.Height).First();
+        }
+
+        private static Size? PickBestSizeMatchingAspect(Size[]? sizes, int maxW, int maxH, double targetAspect)
+        {
+            if (sizes == null || sizes.Length == 0) return null;
+            var bounded = sizes.Where(s => s.Width <= maxW && s.Height <= maxH && s.Height > 0).ToArray();
+            var pool = bounded.Length > 0 ? bounded : sizes.Where(s => s.Height > 0).ToArray();
+            if (pool.Length == 0) return null;
+
+            var aspectMatched = pool
+                .Where(s => Math.Abs(((double)s.Width / s.Height) - targetAspect) <= 0.04)
+                .OrderByDescending(s => s.Width * s.Height)
+                .FirstOrDefault();
+            if (aspectMatched != null) return aspectMatched;
+
+            return pool
+                .OrderBy(s => Math.Abs(((double)s.Width / s.Height) - targetAspect))
+                .ThenByDescending(s => s.Width * s.Height)
+                .First();
+        }
+
+        private static Size? PickLargestSize(Size[]? sizes)
+        {
+            if (sizes == null || sizes.Length == 0) return null;
+            return sizes.OrderByDescending(s => s.Width * s.Height).First();
+        }
+
+        private void StartBackgroundThread()
+        {
+            if (_bgThread != null) return;
+            _bgThread = new HandlerThread("FujifierCamera2");
+            _bgThread.Start();
+            _bgHandler = new Handler(_bgThread.Looper!);
+        }
+
+        private void StopBackgroundThread()
+        {
+            try
+            {
+                _bgThread?.QuitSafely();
+                _bgThread?.Join(500);
+            }
+            catch { }
+            _bgThread = null;
+            _bgHandler = null;
+        }
+
+        public void Dispose()
+        {
+            _ = StopAsync();
+        }
+
+        private sealed class DeviceStateCallback : CameraDevice.StateCallback
+        {
+            private readonly TaskCompletionSource<CameraDevice?> _tcs;
+            private readonly AndroidCameraService _owner;
+            public DeviceStateCallback(TaskCompletionSource<CameraDevice?> tcs, AndroidCameraService owner)
+            {
+                _tcs = tcs;
+                _owner = owner;
+            }
+            public override void OnOpened(CameraDevice camera) => _tcs.TrySetResult(camera);
+            public override void OnDisconnected(CameraDevice camera)
+            {
+                _owner._isClosing = true;
+                try { camera.Close(); } catch { }
+                _tcs.TrySetResult(null);
+            }
+            public override void OnError(CameraDevice camera, global::Android.Hardware.Camera2.CameraError error)
+            {
+                _owner._isClosing = true;
+                try { camera.Close(); } catch { }
+                _tcs.TrySetException(new InvalidOperationException($"Camera error: {error}"));
+            }
+        }
+
+        private sealed class CaptureSessionCallback : CameraCaptureSession.StateCallback
+        {
+            private readonly TaskCompletionSource<CameraCaptureSession?> _tcs;
+            public CaptureSessionCallback(TaskCompletionSource<CameraCaptureSession?> tcs) => _tcs = tcs;
+            public override void OnConfigured(CameraCaptureSession session) => _tcs.TrySetResult(session);
+            public override void OnConfigureFailed(CameraCaptureSession session) => _tcs.TrySetException(new InvalidOperationException("Failed to configure camera session."));
+        }
+
+        private sealed class PreviewListener : Java.Lang.Object, ImageReader.IOnImageAvailableListener
+        {
+            private readonly AndroidCameraService _owner;
+            public PreviewListener(AndroidCameraService owner) => _owner = owner;
+            public void OnImageAvailable(ImageReader? reader) { if (reader != null) _owner.OnPreviewImageAvailable(reader); }
+        }
+
+        private sealed class StillJpegListener : Java.Lang.Object, ImageReader.IOnImageAvailableListener
+        {
+            private readonly AndroidCameraService _owner;
+            public StillJpegListener(AndroidCameraService owner) => _owner = owner;
+            public void OnImageAvailable(ImageReader? reader) { if (reader != null) _owner.OnJpegAvailable(reader); }
+        }
+
+        private sealed class StillRawListener : Java.Lang.Object, ImageReader.IOnImageAvailableListener
+        {
+            private readonly AndroidCameraService _owner;
+            public StillRawListener(AndroidCameraService owner) => _owner = owner;
+            public void OnImageAvailable(ImageReader? reader) { if (reader != null) _owner.OnRawAvailable(reader); }
+        }
+
+        private sealed class CaptureDoneCallback : CameraCaptureSession.CaptureCallback
+        {
+            private readonly AndroidCameraService _owner;
+            public CaptureDoneCallback(AndroidCameraService owner) => _owner = owner;
+            public override void OnCaptureCompleted(CameraCaptureSession session, CaptureRequest request, TotalCaptureResult result)
+                => _owner.OnCaptureCompleted(result);
+            public override void OnCaptureFailed(CameraCaptureSession session, CaptureRequest request, CaptureFailure failure)
+                => _owner.OnCaptureFailed($"Capture failed: {failure.Reason}");
+        }
+
+        private sealed class LevelSensorListener : Java.Lang.Object, ISensorEventListener
+        {
+            private readonly AndroidCameraService _owner;
+            public LevelSensorListener(AndroidCameraService owner) => _owner = owner;
+            public void OnAccuracyChanged(Sensor? sensor, SensorStatus accuracy) { }
+            public void OnSensorChanged(SensorEvent? e)
+            {
+                if (e?.Values is { Count: >= 3 })
+                {
+                    _owner.OnGravitySample(e.Values[0], e.Values[1], e.Values[2]);
+                }
+            }
+        }
+    }
+}

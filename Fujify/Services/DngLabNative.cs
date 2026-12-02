@@ -18,7 +18,9 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -578,6 +580,354 @@ namespace Fujify.Services
                 cancellationToken.ThrowIfCancellationRequested();
                 return ConvertFile(inputPath, outputPath, embedRaw, losslessCompression);
             }, cancellationToken);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RawLinearBufferNative
+        {
+            public IntPtr Data;
+            public UIntPtr Len;
+            public uint Width;
+            public uint Height;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 4)]
+            public float[] WbCoeffs;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 9)]
+            public float[] CamToSrgb;
+            public float BaselineExposure;
+            public ushort Orientation;
+            public byte IsMonochrome;
+        }
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+        private static extern int dnglab_decode_linear_rgb(
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string inPath,
+            uint maxEdge,
+            out RawLinearBufferNative outBuf,
+            byte[] errBuf,
+            UIntPtr errBufLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+        private static extern void dnglab_free_linear_buffer(IntPtr dataPtr, UIntPtr len);
+
+        /// <summary>
+        /// Decodes any supported RAW camera file into unclipped Linear sRGB (D65) float32 pixels.
+        /// </summary>
+        public static (bool Success, DecodedLinearRaw? Image, string? ErrorMessage) DecodeLinearRgb(
+            string inputPath,
+            int maxEdge = 1600)
+        {
+            if (!IsAvailable)
+            {
+                return (false, null, "Native dnglab_ffi library is not available.");
+            }
+
+            if (string.IsNullOrWhiteSpace(inputPath) || !File.Exists(inputPath))
+            {
+                return (false, null, "Input RAW file does not exist.");
+            }
+
+            RawLinearBufferNative nativeBuf = default;
+            try
+            {
+                byte[] errorBuf = new byte[2048];
+                int rc = dnglab_decode_linear_rgb(
+                    inputPath,
+                    (uint)Math.Max(0, maxEdge),
+                    out nativeBuf,
+                    errorBuf,
+                    (UIntPtr)errorBuf.Length);
+
+                if (rc != 0)
+                {
+                    string errorMsg = Encoding.UTF8.GetString(errorBuf).TrimEnd('\0', ' ', '\r', '\n');
+                    if (string.IsNullOrWhiteSpace(errorMsg))
+                    {
+                        errorMsg = $"Native linear decode failed with exit code {rc}";
+                    }
+                    return (false, null, errorMsg);
+                }
+
+                int totalFloats = checked((int)(ulong)nativeBuf.Len);
+                int width = checked((int)nativeBuf.Width);
+                int height = checked((int)nativeBuf.Height);
+                if (nativeBuf.Data == IntPtr.Zero || totalFloats != width * height * 3 || width <= 0 || height <= 0)
+                {
+                    return (false, null, "Native decoder returned an invalid linear buffer.");
+                }
+
+                float[] pixels = new float[totalFloats];
+                Marshal.Copy(nativeBuf.Data, pixels, 0, totalFloats);
+
+                float[] wb = nativeBuf.WbCoeffs is { Length: 4 }
+                    ? (float[])nativeBuf.WbCoeffs.Clone()
+                    : [1f, 1f, 1f, 1f];
+
+                float[] camToSrgb = nativeBuf.CamToSrgb is { Length: 9 }
+                    ? (float[])nativeBuf.CamToSrgb.Clone()
+                    : [1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f];
+
+                var decoded = new DecodedLinearRaw(
+                    pixels,
+                    width,
+                    height,
+                    wb,
+                    camToSrgb,
+                    float.IsFinite(nativeBuf.BaselineExposure) ? nativeBuf.BaselineExposure : 0f,
+                    nativeBuf.Orientation,
+                    nativeBuf.IsMonochrome != 0);
+
+                return (true, decoded, null);
+            }
+            catch (EntryPointNotFoundException)
+            {
+                return (false, null, "The bundled dnglab_ffi library does not expose dnglab_decode_linear_rgb. Rebuild or update dnglab_ffi.");
+            }
+            catch (Exception ex)
+            {
+                return (false, null, $"Native linear decode exception: {ex.Message}");
+            }
+            finally
+            {
+                if (nativeBuf.Data != IntPtr.Zero && (ulong)nativeBuf.Len > 0)
+                {
+                    try
+                    {
+                        dnglab_free_linear_buffer(nativeBuf.Data, nativeBuf.Len);
+                    }
+                    catch { }
+                }
+            }
+        }
+
+        public static Task<(bool Success, DecodedLinearRaw? Image, string? ErrorMessage)> DecodeLinearRgbAsync(
+            string inputPath,
+            int maxEdge = 1600,
+            CancellationToken cancellationToken = default)
+        {
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return DecodeLinearRgb(inputPath, maxEdge);
+            }, cancellationToken);
+        }
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+        private static extern int dnglab_lensfun_match_profile(
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string make,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string model,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string lens,
+            byte[] outBuf,
+            UIntPtr outBufLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+        private static extern int dnglab_lensfun_search_lenses(
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string query,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string makeHint,
+            byte[] outBuf,
+            UIntPtr outBufLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+        private static extern int dnglab_lensfun_apply_correction(
+            float[] srcPixels,
+            uint width,
+            uint height,
+            float cropFactor,
+            float focalMm,
+            float aperture,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string lensMaker,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string lensModel,
+            [MarshalAs(UnmanagedType.I1)] bool enableDistortion,
+            float distortionAmount,
+            [MarshalAs(UnmanagedType.I1)] bool enableTca,
+            [MarshalAs(UnmanagedType.I1)] bool enableVignetting,
+            float vignetteAmount,
+            float manualDistortion,
+            float manualCaRed,
+            float manualCaBlue,
+            float manualVignette,
+            [MarshalAs(UnmanagedType.I1)] bool constrainCrop,
+            float[] dstPixels,
+            byte[] errBuf,
+            UIntPtr errBufLen);
+
+        public static LensfunMatchResult MatchLensfunProfile(string? make, string? model, string? lensModel)
+        {
+            if (!IsAvailable) return new LensfunMatchResult(false, make ?? "", model ?? "", 1.0f, "", "");
+            try
+            {
+                byte[] buf = new byte[1024];
+                int len = dnglab_lensfun_match_profile(make ?? string.Empty, model ?? string.Empty, lensModel ?? string.Empty, buf, (UIntPtr)buf.Length);
+                if (len <= 0) return new LensfunMatchResult(false, make ?? "", model ?? "", 1.0f, "", "");
+
+                string str = Encoding.UTF8.GetString(buf, 0, Math.Min(len, buf.Length));
+                var parts = str.Split('|');
+                if (parts.Length >= 6)
+                {
+                    bool matched = parts[0] == "1";
+                    float crop = float.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out float c) && c > 0.1f ? c : 1.0f;
+                    return new LensfunMatchResult(matched, parts[1], parts[2], crop, parts[4], parts[5]);
+                }
+            }
+            catch (EntryPointNotFoundException) { }
+            catch { }
+
+            return new LensfunMatchResult(false, make ?? "", model ?? "", 1.0f, "", "");
+        }
+
+        public static IReadOnlyList<LensfunProfileItem> SearchLensfunProfiles(string? query, string? makeHint = null)
+        {
+            if (!IsAvailable) return Array.Empty<LensfunProfileItem>();
+            try
+            {
+                byte[] buf = new byte[16384];
+                int len = dnglab_lensfun_search_lenses(query ?? string.Empty, makeHint ?? string.Empty, buf, (UIntPtr)buf.Length);
+                if (len <= 0) return Array.Empty<LensfunProfileItem>();
+
+                string str = Encoding.UTF8.GetString(buf, 0, Math.Min(len, buf.Length));
+                var list = new List<LensfunProfileItem>();
+                foreach (var line in str.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    int sep = line.IndexOf('|');
+                    if (sep >= 0)
+                    {
+                        string mk = line[..sep].Trim();
+                        string md = line[(sep + 1)..].Trim();
+                        if (!string.IsNullOrEmpty(md))
+                        {
+                            list.Add(new LensfunProfileItem(mk, md));
+                        }
+                    }
+                }
+                return list;
+            }
+            catch (EntryPointNotFoundException) { }
+            catch { }
+            return Array.Empty<LensfunProfileItem>();
+        }
+
+        public static DecodedLinearRaw ApplyLensCorrection(
+            DecodedLinearRaw src,
+            float cropFactor,
+            float focalMm,
+            float aperture,
+            string? lensMaker,
+            string? lensModel,
+            bool enableDistortion,
+            float distortionAmount,
+            bool enableTca,
+            bool enableVignetting,
+            float vignetteAmount,
+            float manualDistortion,
+            float manualCaRed,
+            float manualCaBlue,
+            float manualVignette,
+            bool constrainCrop)
+        {
+            if (!IsAvailable || src.Width < 4 || src.Height < 4)
+            {
+                return src;
+            }
+
+            try
+            {
+                float[] dst = new float[src.Pixels.Length];
+                byte[] errBuf = new byte[512];
+                int rc = dnglab_lensfun_apply_correction(
+                    src.Pixels,
+                    (uint)src.Width,
+                    (uint)src.Height,
+                    cropFactor,
+                    focalMm,
+                    aperture,
+                    lensMaker ?? string.Empty,
+                    lensModel ?? string.Empty,
+                    enableDistortion,
+                    distortionAmount,
+                    enableTca,
+                    enableVignetting,
+                    vignetteAmount,
+                    manualDistortion,
+                    manualCaRed,
+                    manualCaBlue,
+                    manualVignette,
+                    constrainCrop,
+                    dst,
+                    errBuf,
+                    (UIntPtr)errBuf.Length);
+
+                if (rc != 0)
+                {
+                    return src;
+                }
+
+                return new DecodedLinearRaw(
+                    dst,
+                    src.Width,
+                    src.Height,
+                    src.WbCoeffs,
+                    src.CamToSrgb,
+                    src.BaselineExposureEv,
+                    src.Orientation,
+                    src.IsMonochrome);
+            }
+            catch (EntryPointNotFoundException)
+            {
+                return src;
+            }
+            catch
+            {
+                return src;
+            }
+        }
+    }
+
+    public sealed record LensfunMatchResult(
+        bool Matched,
+        string CameraMaker,
+        string CameraModel,
+        float CropFactor,
+        string LensMaker,
+        string LensModel);
+
+    public sealed record LensfunProfileItem(string Maker, string Model)
+    {
+        public string DisplayName => string.IsNullOrWhiteSpace(Maker) ? Model : $"{Maker} — {Model}";
+        public override string ToString() => DisplayName;
+    }
+
+    /// <summary>
+    /// Decoded linear scene-referred RGB buffer returned by <see cref="DngLabNative.DecodeLinearRgb"/>.
+    /// Pixels are interleaved float32 RGB in unclipped Linear sRGB (D65), oriented and cropped.
+    /// </summary>
+    public sealed class DecodedLinearRaw
+    {
+        public float[] Pixels { get; }
+        public int Width { get; }
+        public int Height { get; }
+        public float[] WbCoeffs { get; }
+        public float[] CamToSrgb { get; }
+        public float BaselineExposureEv { get; }
+        public ushort Orientation { get; }
+        public bool IsMonochrome { get; }
+
+        public DecodedLinearRaw(
+            float[] pixels,
+            int width,
+            int height,
+            float[] wbCoeffs,
+            float[] camToSrgb,
+            float baselineExposureEv,
+            ushort orientation,
+            bool isMonochrome)
+        {
+            Pixels = pixels;
+            Width = width;
+            Height = height;
+            WbCoeffs = wbCoeffs;
+            CamToSrgb = camToSrgb;
+            BaselineExposureEv = baselineExposureEv;
+            Orientation = orientation;
+            IsMonochrome = isMonochrome;
         }
     }
 }

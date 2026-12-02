@@ -78,14 +78,22 @@ if (-not $SkipAndroid) {
     Write-Host "`n[2/4] Building Fujify for Android ($Configuration)..." -ForegroundColor Yellow
     $androidProj = Join-Path $repoRoot "Fujify.Android\Fujify.Android.csproj"
     
-    # Ensure native dnglab_ffi libraries are present
+    # Ensure native dnglab_ffi libraries are present and up to date
     $arm64Lib = Join-Path $repoRoot "Fujify.Android\libs\arm64-v8a\libdnglab_ffi.so"
     $x64Lib = Join-Path $repoRoot "Fujify.Android\libs\x86_64\libdnglab_ffi.so"
-    if (-not (Test-Path $arm64Lib) -or -not (Test-Path $x64Lib)) {
+    $nativeDir = Join-Path $repoRoot "native\dnglab_ffi"
+    $libRs = Join-Path $nativeDir "src\lib.rs"
+    $cargoToml = Join-Path $nativeDir "Cargo.toml"
+    $latestSrcTime = @((Get-Item $libRs).LastWriteTimeUtc, (Get-Item $cargoToml).LastWriteTimeUtc) | Sort-Object -Descending | Select-Object -First 1
+    $needsNativeDngLabRebuild = (-not (Test-Path $arm64Lib)) -or (-not (Test-Path $x64Lib)) -or
+        ((Get-Item $arm64Lib).LastWriteTimeUtc -lt $latestSrcTime) -or
+        ((Get-Item $x64Lib).LastWriteTimeUtc -lt $latestSrcTime)
+    if ($needsNativeDngLabRebuild) {
         Write-Host "Building dnglab_ffi native libraries for Android (arm64-v8a and x86_64)..." -ForegroundColor Cyan
-        $nativeDir = Join-Path $repoRoot "native\dnglab_ffi"
         $outputLibs = Join-Path $repoRoot "Fujify.Android\libs"
-        & cargo ndk -t arm64-v8a -t x86_64 -P 26 -o $outputLibs --manifest-path (Join-Path $nativeDir "Cargo.toml") build --release
+        Push-Location $nativeDir
+        & cargo ndk -t arm64-v8a -t x86_64 -P 26 -o $outputLibs build --release
+        Pop-Location
     }
 
     # Ensure native raw2raf_ffi libraries are present
@@ -96,6 +104,26 @@ if (-not $SkipAndroid) {
         $raw2rafDir = Join-Path $repoRoot "tools\Raw2Raf"
         $outputLibs = Join-Path $repoRoot "Fujify.Android\libs"
         Push-Location $raw2rafDir
+        & cargo ndk -t arm64-v8a -t x86_64 -P 26 -o $outputLibs build --release
+        Pop-Location
+    }
+
+    # Ensure native render_gpu_ffi libraries are present and up to date
+    $arm64RenderGpu = Join-Path $repoRoot "Fujify.Android\libs\arm64-v8a\librender_gpu_ffi.so"
+    $x64RenderGpu = Join-Path $repoRoot "Fujify.Android\libs\x86_64\librender_gpu_ffi.so"
+    $renderGpuDir = Join-Path $repoRoot "native\render_gpu_ffi"
+    $renderGpuLatest = @(
+        (Get-Item (Join-Path $renderGpuDir "src\lib.rs")).LastWriteTimeUtc,
+        (Get-Item (Join-Path $renderGpuDir "src\shaders.rs")).LastWriteTimeUtc,
+        (Get-Item (Join-Path $renderGpuDir "src\types.rs")).LastWriteTimeUtc,
+        (Get-Item (Join-Path $renderGpuDir "Cargo.toml")).LastWriteTimeUtc
+    ) | Sort-Object -Descending | Select-Object -First 1
+    if ((-not (Test-Path $arm64RenderGpu)) -or (-not (Test-Path $x64RenderGpu)) -or
+        ((Get-Item $arm64RenderGpu).LastWriteTimeUtc -lt $renderGpuLatest) -or
+        ((Get-Item $x64RenderGpu).LastWriteTimeUtc -lt $renderGpuLatest)) {
+        Write-Host "Building render_gpu_ffi native libraries for Android (arm64-v8a and x86_64)..." -ForegroundColor Cyan
+        $outputLibs = Join-Path $repoRoot "Fujify.Android\libs"
+        Push-Location $renderGpuDir
         & cargo ndk -t arm64-v8a -t x86_64 -P 26 -o $outputLibs build --release
         Pop-Location
     }
@@ -131,7 +159,7 @@ if (-not $SkipAndroid) {
         }
     }
 
-    $globalVersionCode = 10
+    $globalVersionCode = 11
     $architectures = @(
         @{ Rid = "android-arm64"; Arch = "arm64" },
         @{ Rid = "android-x64"; Arch = "x64" }
@@ -184,6 +212,7 @@ if (-not $SkipAndroid) {
                 if ($KeystorePath -and (Test-Path $KeystorePath)) {
                     Write-Host "Signing AAB with release upload key ($KeystorePath)..." -ForegroundColor Yellow
                     & jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 -keystore $KeystorePath -storepass $KeystorePass -tsa "http://timestamp.digicert.com" $targetReleaseAab $KeyAlias | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw "jarsigner failed with exit code $LASTEXITCODE" }
                     Write-Host "[OK] AAB signed with release key '$KeyAlias'." -ForegroundColor Green
                 } else {
                     Write-Warning "No release keystore found. AAB left with default/debug signature."
@@ -270,6 +299,7 @@ if (-not $SkipAndroid) {
         if ($KeystorePath -and (Test-Path $KeystorePath)) {
             Write-Host "Signing Universal AAB with release upload key ($KeystorePath)..." -ForegroundColor Yellow
             & jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 -keystore $KeystorePath -storepass $KeystorePass -tsa "http://timestamp.digicert.com" $universalAabPath $KeyAlias | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "jarsigner failed with exit code $LASTEXITCODE" }
             Write-Host "[OK] Universal AAB signed with release key '$KeyAlias'." -ForegroundColor Green
         }
 

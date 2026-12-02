@@ -1,0 +1,386 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:Fujify.ViewModels;assembly=Fujifier"
+             xmlns:controls="clr-namespace:Fujify.Controls;assembly=Fujifier"
+             x:Class="Fujify.Views.LibrarySidebarControl"
+             x:DataType="vm:LibraryViewModel">
+
+    <UserControl.Styles>
+        <Style Selector="Border.lib-photo">
+            <Setter Property="Background" Value="{DynamicResource AppSurfaceSecondaryBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AppEdgeBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style Selector="Border.lib-photo:pointerover">
+            <Setter Property="BorderBrush" Value="#55CCB6FF"/>
+            <Setter Property="Background" Value="#18CCB6FF"/>
+        </Style>
+        <Style Selector="Border.lib-photo.selected">
+            <Setter Property="Background" Value="{DynamicResource AppSelectedRowBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AppAccentBrush}"/>
+            <Setter Property="BorderThickness" Value="1.5"/>
+        </Style>
+
+        <!-- Obsidian Glass Mobile Library Tile -->
+        <Style Selector="Border.mobile-lib-tile">
+            <Setter Property="Background" Value="{DynamicResource AppSurfaceSecondaryBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AppEdgeBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="14"/>
+            <Setter Property="ClipToBounds" Value="True"/>
+        </Style>
+        <Style Selector="Border.mobile-lib-tile.selected">
+            <Setter Property="BorderBrush" Value="Transparent"/>
+        </Style>
+    </UserControl.Styles>
+
+    <Panel>
+    <!-- A. DESKTOP / TABLET SIDEBAR LAYOUT (Preserved intact) -->
+    <Border IsVisible="{Binding IsDesktopSidebarMode}" Classes="panel" BorderThickness="0" CornerRadius="22" ClipToBounds="True">
+        <Panel>
+        <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
+
+            <!-- 1. Header -->
+            <Border Grid.Row="0" Padding="12,10" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1" Background="#101118">
+                <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="4" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
+                        <TextBlock Text="LIBRARY CATALOG" FontSize="10" FontWeight="Bold" LetterSpacing="0.8" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                        <TextBlock Text="{Binding PhotoCountLabel}" FontSize="9.5" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                    </StackPanel>
+                    <Button Grid.Column="1" Classes="primary" Command="{Binding AddFolderCommand}"
+                            Height="26" Padding="9,0" CornerRadius="13" FontSize="10" FontWeight="SemiBold"
+                            ToolTip.Tip="Add a folder into catalog">
+                        <TextBlock Text="+ Folder" VerticalAlignment="Center"/>
+                    </Button>
+                    <Button Grid.Column="2" Classes="secondary" Command="{Binding RefreshLibraryCommand}"
+                            Width="26" Height="26" Padding="0" CornerRadius="13" FontSize="11"
+                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                            ToolTip.Tip="Refresh catalog folders" Content="↻"/>
+                    <Button Grid.Column="3" Classes="secondary" Command="{Binding CloseLibraryCommand}"
+                            Width="26" Height="26" Padding="0" CornerRadius="13" FontSize="10"
+                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                            ToolTip.Tip="Close Library sidebar" Content="✕"/>
+                </Grid>
+            </Border>
+
+            <!-- 2. Folders Tree (Lightroom Catalog Folders) -->
+            <Border Grid.Row="1" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1"
+                    Background="#0E0F16" Padding="8,6" MaxHeight="195">
+                <Panel>
+                    <StackPanel IsVisible="{Binding !HasCatalogFolders}" Spacing="8" Margin="6,10" HorizontalAlignment="Center">
+                        <TextBlock Text="No folders in catalog yet." FontSize="11" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource AppTextPrimaryBrush}" HorizontalAlignment="Center"/>
+                        <TextBlock Text="Add a folder of RAW photos to browse and send them to Convert or Editor."
+                                   FontSize="10" Foreground="{DynamicResource AppTextSecondaryBrush}"
+                                   TextWrapping="Wrap" TextAlignment="Center" MaxWidth="210"/>
+                        <Button Classes="secondary" Command="{Binding AddFolderCommand}"
+                                Height="28" Padding="12,0" CornerRadius="14" FontSize="10.5" HorizontalAlignment="Center"
+                                Content="+ Add Folder to Catalog"/>
+                    </StackPanel>
+
+                    <ScrollViewer IsVisible="{Binding HasCatalogFolders}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <TreeView ItemsSource="{Binding FolderRoots}"
+                                  SelectedItem="{Binding SelectedFolder, Mode=TwoWay}"
+                                  Background="Transparent" BorderThickness="0" Padding="0">
+                            <TreeView.ItemTemplate>
+                                <TreeDataTemplate DataType="vm:LibraryFolderNode" ItemsSource="{Binding Children}">
+                                    <Border Background="Transparent" Padding="2,3" CornerRadius="6" ToolTip.Tip="{Binding FolderPath}">
+                                        <Border.ContextMenu>
+                                            <ContextMenu x:DataType="vm:LibraryFolderNode">
+                                                <MenuItem Header="Open Folder in Photo Editor"
+                                                          Command="{Binding $parent[UserControl].((vm:LibraryViewModel)DataContext).OpenFolderInEditorCommand}"
+                                                          CommandParameter="{Binding}"/>
+                                                <MenuItem Header="Open Folder for Conversion"
+                                                          Command="{Binding $parent[UserControl].((vm:LibraryViewModel)DataContext).OpenFolderInConvertCommand}"
+                                                          CommandParameter="{Binding}"/>
+                                                <Separator/>
+                                                <MenuItem Header="Open Folder in Explorer"
+                                                          IsVisible="{Binding !IsAllCatalog}"
+                                                          Command="{Binding $parent[UserControl].((vm:LibraryViewModel)DataContext).RevealFolderInExplorerCommand}"
+                                                          CommandParameter="{Binding}"/>
+                                                <MenuItem Header="Remove from Catalog"
+                                                          IsVisible="{Binding IsRoot}"
+                                                          Command="{Binding $parent[UserControl].((vm:LibraryViewModel)DataContext).RemoveFolderCommand}"
+                                                          CommandParameter="{Binding}"/>
+                                            </ContextMenu>
+                                        </Border.ContextMenu>
+                                        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="6">
+                                            <PathIcon Grid.Column="0"
+                                                      Data="M 3 7 V 5 h 7 l 2 3 h 9 v 12 H 3 Z"
+                                                      Width="12" Height="12"
+                                                      Foreground="{DynamicResource AppAccentBrush}"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding DisplayName}" FontSize="10.5"
+                                                       Foreground="{DynamicResource AppTextPrimaryBrush}"
+                                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="2" Text="{Binding CountLabel}" FontSize="9.5"
+                                                       Foreground="{DynamicResource AppTextSecondaryBrush}" VerticalAlignment="Center"/>
+                                            <Button Grid.Column="3" IsVisible="{Binding IsRoot}" Content="✕"
+                                                    Command="{Binding $parent[UserControl].((vm:LibraryViewModel)DataContext).RemoveFolderCommand}"
+                                                    CommandParameter="{Binding}"
+                                                    Width="16" Height="16" Padding="0" CornerRadius="8"
+                                                    Background="Transparent" BorderThickness="0"
+                                                    Foreground="{DynamicResource AppTextSecondaryBrush}" FontSize="8.5"
+                                                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                                    ToolTip.Tip="Remove folder from catalog"/>
+                                        </Grid>
+                                    </Border>
+                                </TreeDataTemplate>
+                            </TreeView.ItemTemplate>
+                        </TreeView>
+                    </ScrollViewer>
+                </Panel>
+            </Border>
+
+            <!-- 3. Filter & Subfolders Bar -->
+            <Border Grid.Row="2" Padding="10,7" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1">
+                <StackPanel Spacing="6">
+                    <TextBox Text="{Binding SearchText}" PlaceholderText="Filter filename..."
+                             Height="28" FontSize="10.5" CornerRadius="8"
+                             Padding="8,4"
+                             Background="{DynamicResource AppSurfaceSecondaryBrush}"
+                             BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1"
+                             Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                    <Grid ColumnDefinitions="*,Auto">
+                        <CheckBox Grid.Column="0" IsChecked="{Binding IncludeSubfolders, Mode=TwoWay}"
+                                  Content="Include subfolders" FontSize="10"
+                                  Foreground="{DynamicResource AppTextSecondaryBrush}" MinHeight="22"/>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" IsVisible="{Binding HasSelection}" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding SelectionBadgeLabel}" FontSize="9.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource AppAccentLightBrush}" VerticalAlignment="Center"/>
+                            <Button Classes="secondary" Command="{Binding ClearSelectionCommand}"
+                                    Height="18" Width="18" Padding="0" CornerRadius="9" FontSize="8.5"
+                                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                    ToolTip.Tip="Clear selection" Content="✕"/>
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- 4. Catalog Thumbnails Grid -->
+            <Panel Grid.Row="3" Background="#0A0B10">
+                <TextBlock Text="{Binding StatusText}" IsVisible="{Binding !HasPhotos}"
+                           FontSize="10.5" Foreground="{DynamicResource AppTextSecondaryBrush}"
+                           TextWrapping="Wrap" TextAlignment="Center" Margin="16"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+
+                <ScrollViewer IsVisible="{Binding HasPhotos}" Padding="10,8"
+                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <ItemsControl ItemsSource="{Binding FilteredPhotos}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel HorizontalAlignment="Left"/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:LibraryPhotoItem">
+                                <Border Classes="lib-photo"
+                                        Classes.selected="{Binding IsSelected}"
+                                        PointerPressed="LibraryPhoto_PointerPressed"
+                                        DoubleTapped="LibraryPhoto_DoubleTapped"
+                                        Width="118" Margin="0,0,6,6" Padding="5">
+                                    <Border.ContextMenu>
+                                        <ContextMenu x:DataType="vm:LibraryPhotoItem">
+                                            <MenuItem Header="Open in Photo Editor"
+                                                      Command="{Binding $parent[UserControl].((vm:LibraryViewModel)DataContext).OpenItemInEditorCommand}"
+                                                      CommandParameter="{Binding}"/>
+                                            <MenuItem Header="Open for Conversion"
+                                                      Command="{Binding $parent[UserControl].((vm:LibraryViewModel)DataContext).OpenItemInConvertCommand}"
+                                                      CommandParameter="{Binding}"/>
+                                            <Separator/>
+                                            <MenuItem Header="Select All"
+                                                      Command="{Binding $parent[UserControl].((vm:LibraryViewModel)DataContext).SelectAllPhotosCommand}"/>
+                                            <MenuItem Header="Open in Explorer"
+                                                      Command="{Binding $parent[UserControl].((vm:LibraryViewModel)DataContext).RevealItemInExplorerCommand}"
+                                                      CommandParameter="{Binding}"/>
+                                        </ContextMenu>
+                                    </Border.ContextMenu>
+                                    <StackPanel Spacing="4">
+                                        <Grid Height="72">
+                                            <Border CornerRadius="6" ClipToBounds="True" Background="{DynamicResource AppSurfaceBrush}">
+                                                <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"/>
+                                            </Border>
+                                            <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="3"
+                                                    Background="#AA000000" CornerRadius="4" Padding="4,1">
+                                                <TextBlock Text="{Binding ExtensionBadge}" FontSize="8" FontWeight="Bold" Foreground="#FFFFFFFF"/>
+                                            </Border>
+                                            <Border IsVisible="{Binding HasCatalogEdits}"
+                                                    HorizontalAlignment="Right" VerticalAlignment="Top" Margin="3"
+                                                    Background="#CC8B6BFF" CornerRadius="4" Padding="4,1"
+                                                    ToolTip.Tip="Has saved non-destructive edits in catalog">
+                                                <TextBlock Text="EDITED" FontSize="7.5" FontWeight="Bold" Foreground="#FFFFFFFF"/>
+                                            </Border>
+                                        </Grid>
+                                        <TextBlock Text="{Binding FileName}" FontSize="9.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource AppTextPrimaryBrush}" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding SizeLabel}" FontSize="8.5"
+                                                   Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </Panel>
+
+            <!-- 5. Footer Open Actions (Convert / Editor) -->
+            <Border Grid.Row="4" Padding="10,9" CornerRadius="0,0,22,22"
+                    BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,1,0,0"
+                    Background="{DynamicResource AppFooterBrush}">
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                    <Button Grid.Column="0" Classes="secondary"
+                            Command="{Binding OpenSelectedInConvertCommand}"
+                            Height="32" CornerRadius="16" HorizontalAlignment="Stretch"
+                            FontSize="10.5" FontWeight="SemiBold"
+                            ToolTip.Tip="Open selected (or folder) photos for batch conversion"
+                            Content="{Binding OpenInConvertLabel}"/>
+                    <Button Grid.Column="1" Classes="primary"
+                            Command="{Binding OpenSelectedInEditorCommand}"
+                            Height="32" CornerRadius="16" HorizontalAlignment="Stretch"
+                            FontSize="10.5" FontWeight="SemiBold"
+                            ToolTip.Tip="Open selected (or folder) photos in Photo Editor"
+                            Content="{Binding OpenInEditorLabel}"/>
+                </Grid>
+            </Border>
+        </Grid>
+        <Border CornerRadius="23" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" IsHitTestVisible="False"/>
+        </Panel>
+    </Border>
+
+    <!-- B. MOBILE FULL-SCREEN OBSIDIAN GLASS LIBRARY DESTINATION -->
+    <Panel IsVisible="{Binding IsPhoneMode}">
+        <!-- 1. Content: Empty State OR 3-Column Adaptive Photo Grid (scrolls underneath floating glass tools bar) -->
+        <Panel>
+            <!-- Empty State (Obsidian Orb + Direct Add Folder CTA) -->
+            <StackPanel IsVisible="{Binding !HasPhotos}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                        Spacing="14" Margin="28,0,28,110" MaxWidth="310">
+                <Border Width="70" Height="70" CornerRadius="24"
+                        Background="{DynamicResource AppAccentSoftBrush}"
+                        BorderBrush="{DynamicResource AppBorderGlassBrush}" BorderThickness="1"
+                        HorizontalAlignment="Center">
+                    <PathIcon Data="M 4 6 h 6 l 2 2 h 8 a 1 1 0 0 1 1 1 v 9 a 1 1 0 0 1 -1 1 H 4 a 1 1 0 0 1 -1 -1 V 7 a 1 1 0 0 1 1 -1 Z"
+                              Width="28" Height="28" Foreground="{DynamicResource AppAccentBrush}"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+                <TextBlock Text="Library Catalog" FontSize="18" FontWeight="Bold"
+                           Foreground="{DynamicResource AppTextPrimaryBrush}" HorizontalAlignment="Center"/>
+                <TextBlock Text="{Binding StatusText}" FontSize="12.5" LineHeight="18"
+                           Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap" TextAlignment="Center"/>
+                <Button Classes="obsidian-primary" Command="{Binding AddFolderCommand}"
+                        HorizontalAlignment="Center" Padding="20,0" Content="+ Add Folder to Catalog"/>
+            </StackPanel>
+
+            <!-- 3-Column Photo Grid (scrolls underneath Unified Glass Top Block) -->
+            <ScrollViewer x:Name="MobileLibraryScrollViewer"
+                          IsVisible="{Binding HasPhotos}"
+                          Padding="0"
+                          VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled"
+                          IsScrollInertiaEnabled="True">
+                <ItemsControl x:Name="MobileLibraryItemsControl" ItemsSource="{Binding FilteredPhotos}" Margin="16,156,16,164">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid Columns="3"/>
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:LibraryPhotoItem">
+                            <Border Classes="mobile-lib-tile"
+                                    Classes.selected="{Binding IsSelected}"
+                                    PointerPressed="LibraryPhoto_PointerPressed"
+                                    PointerReleased="LibraryPhoto_PointerReleased"
+                                    DoubleTapped="LibraryPhoto_DoubleTapped"
+                                    Margin="4" Height="112" Cursor="Hand">
+                                <Border.ContextMenu>
+                                    <ContextMenu x:DataType="vm:LibraryPhotoItem">
+                                        <MenuItem Header="Open in Photo Editor"
+                                                  Command="{Binding $parent[UserControl].((vm:LibraryViewModel)DataContext).OpenItemInEditorCommand}"
+                                                  CommandParameter="{Binding}"/>
+                                        <MenuItem Header="Open for Conversion"
+                                                  Command="{Binding $parent[UserControl].((vm:LibraryViewModel)DataContext).OpenItemInConvertCommand}"
+                                                  CommandParameter="{Binding}"/>
+                                        <Separator/>
+                                        <MenuItem Header="Select All"
+                                                  Command="{Binding $parent[UserControl].((vm:LibraryViewModel)DataContext).SelectAllPhotosCommand}"/>
+                                        <MenuItem Header="Open in Explorer"
+                                                  Command="{Binding $parent[UserControl].((vm:LibraryViewModel)DataContext).RevealItemInExplorerCommand}"
+                                                  CommandParameter="{Binding}"/>
+                                    </ContextMenu>
+                                </Border.ContextMenu>
+                                <Grid>
+                                    <Border CornerRadius="13" ClipToBounds="True" Background="{DynamicResource AppSurfaceBrush}">
+                                        <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"/>
+                                    </Border>
+
+                                    <!-- Format Badge (Bottom-Left) -->
+                                    <Border HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="6"
+                                            Background="#B80A0A0E" CornerRadius="6" Padding="6,2">
+                                        <TextBlock Text="{Binding ExtensionBadge}" FontSize="9" FontWeight="Bold" Foreground="#FFF4F4F8"/>
+                                    </Border>
+
+                                    <!-- Edited Dot (Top-Left) -->
+                                    <Border IsVisible="{Binding HasCatalogEdits}"
+                                            HorizontalAlignment="Left" VerticalAlignment="Top" Margin="6"
+                                            Background="{DynamicResource AppAccentBrush}" CornerRadius="5" Padding="5,1.5">
+                                        <TextBlock Text="EDITED" FontSize="7.5" FontWeight="Bold" Foreground="{DynamicResource AppAccentInkBrush}"/>
+                                    </Border>
+
+                                    <!-- Checkmark Circle (Top-Right) -->
+                                    <Panel HorizontalAlignment="Right" VerticalAlignment="Top" Margin="6" Width="20" Height="20">
+                                        <Ellipse Fill="#5A000000" Stroke="#AAFFFFFF" StrokeThickness="1.5"
+                                                 IsVisible="{Binding !IsSelected}"/>
+                                        <Border Background="{DynamicResource AppAccentBrush}" CornerRadius="10"
+                                                IsVisible="{Binding IsSelected}">
+                                            <TextBlock Text="✓" FontSize="10.5" FontWeight="Bold"
+                                                       Foreground="{DynamicResource AppAccentInkBrush}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                    </Panel>
+
+                                    <!-- Crisp Rounded Selection Ring (never clipped by thumbnail pixels) -->
+                                    <Border CornerRadius="14" BorderThickness="2"
+                                            BorderBrush="{DynamicResource AppAccentBrush}"
+                                            IsHitTestVisible="False"
+                                            IsVisible="{Binding IsSelected}"/>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+
+            <!-- Contextual Send-to Glass Pill (Docked cleanly above Floating Bottom Pill Nav) -->
+            <Border x:Name="MobileLibraryActionBar"
+                    IsVisible="{Binding HasPhotos}"
+                    VerticalAlignment="Bottom" HorizontalAlignment="Stretch"
+                    Margin="16,0,16,86" Padding="0"
+                    Classes="glass-pill" Background="Transparent" ClipToBounds="True" ZIndex="25">
+                <Panel>
+                    <controls:GlassBlurBackdrop CornerRadius="30" BlurRadius="22" Saturation="1.45"
+                                                TintBrush="{DynamicResource AppGlassSheetBgBrush}"
+                                                TopRimBrush="{DynamicResource AppBorderGlassTopBrush}"/>
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6" VerticalAlignment="Center" Margin="10,7">
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="6,0,0,0">
+                        <TextBlock Text="{Binding SelectionBadgeLabel}" IsVisible="{Binding HasSelection}"
+                                   FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AppTextSecondaryBrush}"
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                        <TextBlock Text="{Binding PhotoCountLabel}" IsVisible="{Binding !HasSelection}"
+                                   FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AppTextSecondaryBrush}"
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <Button Grid.Column="1" Classes="obsidian-secondary"
+                            Command="{Binding OpenSelectedInConvertCommand}"
+                            Height="34" Padding="14,0" FontSize="11.5"
+                            Content="{Binding OpenInConvertLabel}"/>
+                    <Button Grid.Column="2" Classes="obsidian-primary"
+                            Command="{Binding OpenSelectedInEditorCommand}"
+                            Height="34" Padding="15,0" FontSize="11.5"
+                            Content="{Binding OpenInEditorLabel}"/>
+                </Grid>
+                </Panel>
+            </Border>
+        </Panel>
+    </Panel>
+    </Panel>
+</UserControl>

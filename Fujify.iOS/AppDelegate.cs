@@ -89,6 +89,9 @@ public class AppDelegate : AvaloniaAppDelegate<App>
         // Wire native iOS photo gallery picker (PHPickerViewController)
         MainViewModel.PlatformPickPhotosCallback = PickPhotosAsync;
 
+        // Wire native iOS AVFoundation camera + Photos library save callback
+        Fujify.Services.Camera.MobileCameraServiceRegistry.PlatformFactory = () => new IOSCameraService();
+
         // Wire media library export for newly converted DNG files (saving to iOS Photos Library)
         MainViewModel.PlatformFileCreatedCallback = (filePath) =>
         {
@@ -119,6 +122,7 @@ public class AppDelegate : AvaloniaAppDelegate<App>
                 System.Diagnostics.Debug.WriteLine($"[Fujify iOS] Exception in PlatformFileCreatedCallback: {ex}");
             }
         };
+        Fujify.Services.Camera.MobileCameraServiceRegistry.PlatformSaveToGalleryCallback = MainViewModel.PlatformFileCreatedCallback;
 
         // Wire native URL opening handler (Safari / External Browser)
         MainViewModel.PlatformOpenUrlCallback = (url) =>

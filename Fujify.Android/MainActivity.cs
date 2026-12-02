@@ -57,23 +57,26 @@ public class MainActivity : AvaloniaMainActivity
 {
     public static MainActivity? Instance { get; private set; }
     private const int StoragePermissionRequestCode = 2001;
+    private const int CameraPermissionRequestCode = 2002;
+    private const int AudioPermissionRequestCode = 2003;
+    private TaskCompletionSource<bool>? _cameraPermissionTcs;
+    private TaskCompletionSource<bool>? _audioPermissionTcs;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         Instance = this;
-        try
-        {
-            AndroidX.Activity.EdgeToEdge.Enable(this);
-        }
-        catch (Exception ex)
-        {
-            global::Android.Util.Log.Warn("Fujifier", $"Could not enable EdgeToEdge: {ex.Message}");
-        }
+        Fujify.Controls.NativeGpuPlatformBridge.AndroidSurfaceFactory = new AndroidNativeGpuSurfaceFactory();
+        Fujify.Controls.CameraViewfinderPlatformBridge.Factory = new AndroidCameraViewfinderFactory();
+        WirePlatformStorageAndCameraBridges();
+        ApplyEdgeToEdgeWindow();
         AdManager.Instance.PreInitialize(this);
         base.OnCreate(savedInstanceState);
+        ApplyEdgeToEdgeWindow();
+        Window?.DecorView?.Post(() => ApplyEdgeToEdgeWindow());
         Window?.SetSoftInputMode(SoftInput.AdjustResize | SoftInput.StateHidden);
         EnableHighRefreshRate();
         RequestRuntimeStoragePermissions();
+        MainViewModel.Instance?.Library.RefreshCatalogFolders();
 
         Fujify.Services.DeviceIdentityService.PlatformDeviceNameProvider = () =>
         {
@@ -146,6 +149,15 @@ public class MainActivity : AvaloniaMainActivity
             global::Android.Util.Log.Error("FujifierCrash", $"[Fujifier AppDomain Interceptor]: {ex}");
         };
 
+        // Process any incoming share or view intent
+        HandleIncomingIntent(Intent);
+
+        // Initialize Google Mobile Ads (Banner, Splash Video, Interstitial)
+        AdManager.Instance.Initialize(this);
+    }
+
+    private void WirePlatformStorageAndCameraBridges()
+    {
         // Configure persistent writable staging directory for Android
         DialogService.PlatformStagingDirectoryResolver = () =>
             CacheDir?.AbsolutePath ?? FilesDir?.AbsolutePath ?? "";
@@ -159,26 +171,32 @@ public class MainActivity : AvaloniaMainActivity
                 var androidUri = global::Android.Net.Uri.Parse(uri.ToString());
                 if (androidUri != null)
                 {
-                    try
-                    {
-                        if (androidUri.Scheme == "content")
-                        {
-                            ApplicationContext?.ContentResolver?.TakePersistableUriPermission(
-                                androidUri,
-                                ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission);
-                        }
-                    }
-                    catch { }
-
                     if (Build.VERSION.SdkInt >= BuildVersionCodes.Kitkat &&
                         global::Android.Provider.DocumentsContract.IsTreeUri(androidUri))
                     {
                         string? docId = global::Android.Provider.DocumentsContract.GetTreeDocumentId(androidUri);
                         if (!string.IsNullOrEmpty(docId))
                         {
-                            return DialogService.ResolveAndroidStoragePathString(docId);
+                            var treeUri = !string.IsNullOrEmpty(androidUri.Authority)
+                                ? global::Android.Provider.DocumentsContract.BuildTreeDocumentUri(androidUri.Authority, docId) ?? androidUri
+                                : androidUri;
+                            TryTakePersistableReadWritePermission(treeUri);
+                            if (!ReferenceEquals(treeUri, androidUri))
+                            {
+                                TryTakePersistableReadWritePermission(androidUri);
+                            }
+
+                            string resolved = DialogService.ResolveAndroidStoragePathString(docId);
+                            if (string.IsNullOrWhiteSpace(resolved) || resolved == docId)
+                            {
+                                resolved = $"/saf/{Uri.EscapeDataString(docId)}";
+                            }
+                            RegisterSafTree(resolved, treeUri, docId);
+                            return resolved;
                         }
                     }
+
+                    TryTakePersistableReadWritePermission(androidUri);
                 }
                 return DialogService.ResolveAndroidStoragePathString(uri.ToString());
             }
@@ -187,6 +205,20 @@ public class MainActivity : AvaloniaMainActivity
                 return null;
             }
         };
+
+        DialogService.PlatformDirectoryExistsResolver = (path) =>
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            try
+            {
+                if (Directory.Exists(path)) return true;
+            }
+            catch { }
+            return TryFindSafTreeForPath(path, out _, out _, out _);
+        };
+
+        DialogService.PlatformDirectoryEnumerator = EnumerateAndroidDirectoryWithSaf;
+        DialogService.PlatformFileMaterializer = MaterializeAndroidFileFromSaf;
 
         // Wire default public Pictures directory for Android
         DialogService.PlatformDefaultOutputDirectoryResolver = () =>
@@ -216,6 +248,13 @@ public class MainActivity : AvaloniaMainActivity
             SaveConvertedPhotoToGallery(this, filePath);
         };
 
+        // Wire native Android Camera2 service & gallery export
+        Fujify.Services.Camera.MobileCameraServiceRegistry.PlatformFactory = () => new AndroidCameraService(this);
+        Fujify.Services.Camera.MobileCameraServiceRegistry.PlatformSaveToGalleryCallback = (filePath) =>
+        {
+            SaveConvertedPhotoToGallery(this, filePath);
+        };
+
         // Wire Open in Lightroom handler
         MainViewModel.PlatformOpenInLightroomCallback = OpenInLightroom;
 
@@ -234,19 +273,49 @@ public class MainActivity : AvaloniaMainActivity
                 global::Android.Util.Log.Error("Fujifier", $"Error opening url {url}: {ex}");
             }
         };
+    }
 
-        // Process any incoming share or view intent
-        HandleIncomingIntent(Intent);
+    private void ApplyEdgeToEdgeWindow()
+    {
+        try
+        {
+            AndroidX.Activity.EdgeToEdge.Enable(this);
+        }
+        catch { }
 
-        // Initialize Google Mobile Ads (Banner, Splash Video, Interstitial)
-        AdManager.Instance.Initialize(this);
+        try
+        {
+            if (Window != null)
+            {
+                AndroidX.Core.View.WindowCompat.SetDecorFitsSystemWindows(Window, false);
+                if (OperatingSystem.IsAndroidVersionAtLeast(28) && Window.Attributes != null)
+                {
+                    Window.Attributes.LayoutInDisplayCutoutMode = LayoutInDisplayCutoutMode.ShortEdges;
+                }
+                Window.DecorView?.RequestApplyInsets();
+            }
+        }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Warn("Fujifier", $"Could not apply edge-to-edge insets: {ex.Message}");
+        }
     }
 
     protected override void OnResume()
     {
         base.OnResume();
+        ApplyEdgeToEdgeWindow();
         EnableHighRefreshRate();
         AdManager.Instance.Resume();
+    }
+
+    public override void OnWindowFocusChanged(bool hasFocus)
+    {
+        base.OnWindowFocusChanged(hasFocus);
+        if (hasFocus)
+        {
+            ApplyEdgeToEdgeWindow();
+        }
     }
 
     public override void OnConfigurationChanged(global::Android.Content.Res.Configuration newConfig)
@@ -773,6 +842,51 @@ public class MainActivity : AvaloniaMainActivity
         // grant transient read URI permissions without broad media library access.
     }
 
+    public Task<bool> RequestCameraPermissionAsync()
+    {
+        if (CheckSelfPermission(global::Android.Manifest.Permission.Camera) == Permission.Granted)
+        {
+            return Task.FromResult(true);
+        }
+
+        _cameraPermissionTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        RequestPermissions(new[] { global::Android.Manifest.Permission.Camera }, CameraPermissionRequestCode);
+        return _cameraPermissionTcs.Task;
+    }
+
+    public Task<bool> RequestAudioPermissionAsync()
+    {
+        if (CheckSelfPermission(global::Android.Manifest.Permission.RecordAudio) == Permission.Granted)
+        {
+            return Task.FromResult(true);
+        }
+
+        _audioPermissionTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        RequestPermissions(new[] { global::Android.Manifest.Permission.RecordAudio }, AudioPermissionRequestCode);
+        return _audioPermissionTcs.Task;
+    }
+
+    public override void OnRequestPermissionsResult(int requestCode, string[] permissions, [global::Android.Runtime.GeneratedEnum] Permission[] grantResults)
+    {
+        base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == StoragePermissionRequestCode)
+        {
+            MainViewModel.Instance?.Library.RefreshCatalogFolders();
+        }
+        else if (requestCode == CameraPermissionRequestCode)
+        {
+            bool granted = grantResults.Length > 0 && grantResults[0] == Permission.Granted;
+            _cameraPermissionTcs?.TrySetResult(granted);
+            _cameraPermissionTcs = null;
+        }
+        else if (requestCode == AudioPermissionRequestCode)
+        {
+            bool granted = grantResults.Length > 0 && grantResults[0] == Permission.Granted;
+            _audioPermissionTcs?.TrySetResult(granted);
+            _audioPermissionTcs = null;
+        }
+    }
+
     public void PromptAllFilesAccessPermission()
     {
         RequestRuntimeStoragePermissions();
@@ -896,20 +1010,34 @@ public class MainActivity : AvaloniaMainActivity
 
             var values = new ContentValues();
             values.Put(global::Android.Provider.MediaStore.IMediaColumns.DisplayName, fileName);
-            values.Put(global::Android.Provider.MediaStore.IMediaColumns.MimeType, "image/x-adobe-dng");
+            string ext = Path.GetExtension(fileName)?.ToLowerInvariant() ?? ".dng";
+            bool isVideo = ext is ".mp4" or ".mov";
+            string mime = ext switch
+            {
+                ".jpg" or ".jpeg" => "image/jpeg",
+                ".png" => "image/png",
+                ".tif" or ".tiff" => "image/tiff",
+                ".heic" or ".heif" => "image/heif",
+                ".mp4" or ".mov" => "video/mp4",
+                _ => "image/x-adobe-dng"
+            };
+            values.Put(global::Android.Provider.MediaStore.IMediaColumns.MimeType, mime);
             values.Put(global::Android.Provider.MediaStore.IMediaColumns.DateAdded, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             values.Put(global::Android.Provider.MediaStore.IMediaColumns.DateModified, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
 
             if (OperatingSystem.IsAndroidVersionAtLeast(29))
             {
+                string rootRel = isVideo ? "Movies/Fujifier" : "Pictures/Fujifier";
                 string relPath = !string.IsNullOrWhiteSpace(subfolder)
-                    ? $"Pictures/Fujifier/{subfolder}"
-                    : "Pictures/Fujifier";
+                    ? $"{rootRel}/{subfolder}"
+                    : rootRel;
                 values.Put(global::Android.Provider.MediaStore.IMediaColumns.RelativePath, relPath);
                 values.Put(global::Android.Provider.MediaStore.IMediaColumns.IsPending, 1);
             }
 
-            var externalUri = global::Android.Provider.MediaStore.Images.Media.ExternalContentUri;
+            var externalUri = isVideo
+                ? global::Android.Provider.MediaStore.Video.Media.ExternalContentUri
+                : global::Android.Provider.MediaStore.Images.Media.ExternalContentUri;
             if (externalUri == null)
             {
                 global::Android.Util.Log.Error("Fujifier", "MediaStore.Images.Media.ExternalContentUri is null");
@@ -950,6 +1078,416 @@ public class MainActivity : AvaloniaMainActivity
             global::Android.Util.Log.Error("Fujifier", $"SaveToMediaStore failed for {fileName}: {ex}");
             return false;
         }
+    }
+
+    private readonly object _safSync = new();
+    private readonly Dictionary<string, (global::Android.Net.Uri TreeUri, string RootDocId)> _safTrees = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (global::Android.Net.Uri TreeUri, string DocId)> _safDirDocCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (global::Android.Net.Uri DocUri, long SizeBytes)> _safFileCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _materializeLock = new();
+    private bool _safTreesLoadedFromPersisted;
+
+    private static string NormalizeLogicalPath(string path) =>
+        path.Replace('\\', '/').TrimEnd('/');
+
+    private void TryTakePersistableReadWritePermission(global::Android.Net.Uri uri)
+    {
+        if (!string.Equals(uri.Scheme, "content", StringComparison.OrdinalIgnoreCase)) return;
+        try
+        {
+            ApplicationContext?.ContentResolver?.TakePersistableUriPermission(
+                uri,
+                ActivityFlags.GrantReadUriPermission | ActivityFlags.GrantWriteUriPermission);
+        }
+        catch
+        {
+            try
+            {
+                ApplicationContext?.ContentResolver?.TakePersistableUriPermission(
+                    uri,
+                    ActivityFlags.GrantReadUriPermission);
+            }
+            catch { }
+        }
+    }
+
+    private const string SafPrefsName = "FujifierSafTrees";
+
+    private void RegisterSafTree(string logicalRoot, global::Android.Net.Uri treeUri, string rootDocId)
+    {
+        string norm = NormalizeLogicalPath(logicalRoot);
+        if (string.IsNullOrEmpty(norm)) return;
+        lock (_safSync)
+        {
+            _safTrees[norm] = (treeUri, rootDocId);
+            _safDirDocCache[norm] = (treeUri, rootDocId);
+        }
+        try
+        {
+            var prefs = ApplicationContext?.GetSharedPreferences(SafPrefsName, FileCreationMode.Private);
+            prefs?.Edit()?.PutString(norm, treeUri.ToString())?.Apply();
+        }
+        catch { }
+    }
+
+    private void EnsurePersistedSafTreesLoadedLocked()
+    {
+        if (_safTreesLoadedFromPersisted) return;
+        _safTreesLoadedFromPersisted = true;
+        try
+        {
+            var perms = ApplicationContext?.ContentResolver?.PersistedUriPermissions;
+            if (perms != null)
+            {
+                foreach (var perm in perms)
+                {
+                    if (!perm.IsReadPermission || perm.Uri == null) continue;
+                    RegisterPersistedTreeUriLocked(perm.Uri, explicitLogicalRoot: null);
+                }
+            }
+
+            var prefs = ApplicationContext?.GetSharedPreferences(SafPrefsName, FileCreationMode.Private);
+            if (prefs?.All != null)
+            {
+                foreach (var kv in prefs.All)
+                {
+                    if (kv.Value is string uriStr && !string.IsNullOrWhiteSpace(uriStr))
+                    {
+                        var parsed = global::Android.Net.Uri.Parse(uriStr);
+                        if (parsed != null)
+                        {
+                            RegisterPersistedTreeUriLocked(parsed, kv.Key);
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void RegisterPersistedTreeUriLocked(global::Android.Net.Uri u, string? explicitLogicalRoot)
+    {
+        if (!global::Android.Provider.DocumentsContract.IsTreeUri(u)) return;
+        string? docId = global::Android.Provider.DocumentsContract.GetTreeDocumentId(u);
+        if (string.IsNullOrEmpty(docId)) return;
+
+        var treeUri = !string.IsNullOrEmpty(u.Authority)
+            ? global::Android.Provider.DocumentsContract.BuildTreeDocumentUri(u.Authority, docId) ?? u
+            : u;
+
+        string resolved = !string.IsNullOrWhiteSpace(explicitLogicalRoot)
+            ? explicitLogicalRoot
+            : DialogService.ResolveAndroidStoragePathString(docId);
+        if (string.IsNullOrWhiteSpace(resolved) || resolved == docId)
+        {
+            resolved = $"/saf/{Uri.EscapeDataString(docId)}";
+        }
+        string norm = NormalizeLogicalPath(resolved);
+        if (!string.IsNullOrEmpty(norm) && !_safTrees.ContainsKey(norm))
+        {
+            _safTrees[norm] = (treeUri, docId);
+            _safDirDocCache[norm] = (treeUri, docId);
+        }
+    }
+
+    private bool TryFindSafTreeForPath(string path, out global::Android.Net.Uri treeUri, out string rootDocId, out string relativeSubpath)
+    {
+        treeUri = null!;
+        rootDocId = string.Empty;
+        relativeSubpath = string.Empty;
+
+        string norm = NormalizeLogicalPath(path);
+        if (string.IsNullOrEmpty(norm)) return false;
+
+        lock (_safSync)
+        {
+            EnsurePersistedSafTreesLoadedLocked();
+
+            string? bestRoot = null;
+            foreach (var kv in _safTrees)
+            {
+                string root = kv.Key;
+                if (string.Equals(norm, root, StringComparison.OrdinalIgnoreCase) ||
+                    norm.StartsWith(root + "/", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (bestRoot == null || root.Length > bestRoot.Length)
+                    {
+                        bestRoot = root;
+                        treeUri = kv.Value.TreeUri;
+                        rootDocId = kv.Value.RootDocId;
+                    }
+                }
+            }
+
+            if (bestRoot == null) return false;
+            relativeSubpath = norm.Length == bestRoot.Length
+                ? string.Empty
+                : norm.Substring(bestRoot.Length + 1);
+            return true;
+        }
+    }
+
+    private bool TryResolveSafDirDocId(string dirPath, out global::Android.Net.Uri treeUri, out string dirDocId)
+    {
+        treeUri = null!;
+        dirDocId = string.Empty;
+        string normDir = NormalizeLogicalPath(dirPath);
+
+        lock (_safSync)
+        {
+            EnsurePersistedSafTreesLoadedLocked();
+            if (_safDirDocCache.TryGetValue(normDir, out var cached))
+            {
+                treeUri = cached.TreeUri;
+                dirDocId = cached.DocId;
+                return true;
+            }
+        }
+
+        if (!TryFindSafTreeForPath(normDir, out treeUri, out string rootDocId, out string rel))
+        {
+            return false;
+        }
+
+        if (string.IsNullOrEmpty(rel))
+        {
+            dirDocId = rootDocId;
+            return true;
+        }
+
+        // Walk segments from tree root so any document provider (primary, SD, Downloads, etc.) resolves accurately
+        string curDocId = rootDocId;
+        string curPath = normDir.Substring(0, normDir.Length - rel.Length - 1);
+        var resolver = ApplicationContext?.ContentResolver;
+        if (resolver == null) return false;
+
+        string[] segments = rel.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        foreach (string seg in segments)
+        {
+            string? nextDocId = null;
+            try
+            {
+                var childrenUri = global::Android.Provider.DocumentsContract.BuildChildDocumentsUriUsingTree(treeUri, curDocId);
+                if (childrenUri == null) return false;
+                string[] projection =
+                {
+                    global::Android.Provider.DocumentsContract.Document.ColumnDocumentId,
+                    global::Android.Provider.DocumentsContract.Document.ColumnDisplayName,
+                    global::Android.Provider.DocumentsContract.Document.ColumnMimeType
+                };
+                using var cursor = resolver.Query(childrenUri, projection, null, null, null);
+                if (cursor != null)
+                {
+                    int idIdx = cursor.GetColumnIndex(global::Android.Provider.DocumentsContract.Document.ColumnDocumentId);
+                    int nameIdx = cursor.GetColumnIndex(global::Android.Provider.DocumentsContract.Document.ColumnDisplayName);
+                    int mimeIdx = cursor.GetColumnIndex(global::Android.Provider.DocumentsContract.Document.ColumnMimeType);
+                    while (cursor.MoveToNext())
+                    {
+                        string? name = nameIdx >= 0 ? cursor.GetString(nameIdx) : null;
+                        string? mime = mimeIdx >= 0 ? cursor.GetString(mimeIdx) : null;
+                        if (!string.Equals(mime, global::Android.Provider.DocumentsContract.Document.MimeTypeDir, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        if (string.Equals(name, seg, StringComparison.OrdinalIgnoreCase))
+                        {
+                            nextDocId = idIdx >= 0 ? cursor.GetString(idIdx) : null;
+                            break;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                return false;
+            }
+
+            if (string.IsNullOrEmpty(nextDocId)) return false;
+            curDocId = nextDocId;
+            curPath = $"{curPath}/{seg}";
+            lock (_safSync)
+            {
+                _safDirDocCache[curPath] = (treeUri, curDocId);
+            }
+        }
+
+        dirDocId = curDocId;
+        return true;
+    }
+
+    private IReadOnlyList<PlatformDirectoryEntry>? EnumerateAndroidDirectoryWithSaf(string dirPath)
+    {
+        if (string.IsNullOrWhiteSpace(dirPath)) return null;
+        if (!TryResolveSafDirDocId(dirPath, out var treeUri, out string dirDocId))
+        {
+            return null;
+        }
+
+        var resolver = ApplicationContext?.ContentResolver;
+        if (resolver == null) return null;
+
+        string normDir = NormalizeLogicalPath(dirPath);
+        var entries = new List<PlatformDirectoryEntry>();
+        try
+        {
+            var childrenUri = global::Android.Provider.DocumentsContract.BuildChildDocumentsUriUsingTree(treeUri, dirDocId);
+            if (childrenUri == null) return null;
+
+            string[] projection =
+            {
+                global::Android.Provider.DocumentsContract.Document.ColumnDocumentId,
+                global::Android.Provider.DocumentsContract.Document.ColumnDisplayName,
+                global::Android.Provider.DocumentsContract.Document.ColumnMimeType,
+                global::Android.Provider.DocumentsContract.Document.ColumnSize
+            };
+
+            using var cursor = resolver.Query(childrenUri, projection, null, null, null);
+            if (cursor == null) return entries;
+
+            int idIdx = cursor.GetColumnIndex(global::Android.Provider.DocumentsContract.Document.ColumnDocumentId);
+            int nameIdx = cursor.GetColumnIndex(global::Android.Provider.DocumentsContract.Document.ColumnDisplayName);
+            int mimeIdx = cursor.GetColumnIndex(global::Android.Provider.DocumentsContract.Document.ColumnMimeType);
+            int sizeIdx = cursor.GetColumnIndex(global::Android.Provider.DocumentsContract.Document.ColumnSize);
+
+            while (cursor.MoveToNext())
+            {
+                string? childId = idIdx >= 0 ? cursor.GetString(idIdx) : null;
+                string? name = nameIdx >= 0 ? cursor.GetString(nameIdx) : null;
+                string? mime = mimeIdx >= 0 ? cursor.GetString(mimeIdx) : null;
+                long size = sizeIdx >= 0 && !cursor.IsNull(sizeIdx) ? cursor.GetLong(sizeIdx) : 0L;
+
+                if (string.IsNullOrWhiteSpace(childId) || string.IsNullOrWhiteSpace(name)) continue;
+                if (name.StartsWith('.')) continue;
+
+                bool isDir = string.Equals(mime, global::Android.Provider.DocumentsContract.Document.MimeTypeDir, StringComparison.OrdinalIgnoreCase);
+                string childPath = $"{normDir}/{name}";
+
+                if (isDir)
+                {
+                    lock (_safSync)
+                    {
+                        _safDirDocCache[childPath] = (treeUri, childId);
+                    }
+                }
+                else
+                {
+                    var docUri = global::Android.Provider.DocumentsContract.BuildDocumentUriUsingTree(treeUri, childId);
+                    if (docUri != null)
+                    {
+                        lock (_safSync)
+                        {
+                            _safFileCache[childPath] = (docUri, size);
+                        }
+                    }
+                }
+
+                entries.Add(new PlatformDirectoryEntry(childPath, name, isDir, size));
+            }
+        }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Warn("Fujifier", $"SAF directory query failed for {dirPath}: {ex.Message}");
+        }
+
+        return entries;
+    }
+
+    private string? MaterializeAndroidFileFromSaf(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return null;
+
+        try
+        {
+            if (File.Exists(filePath))
+            {
+                using var probe = File.OpenRead(filePath);
+                if (probe.Length > 0) return filePath;
+            }
+        }
+        catch
+        {
+            // Scoped Storage prevents direct POSIX open; stream via SAF below
+        }
+
+        string normPath = NormalizeLogicalPath(filePath);
+        global::Android.Net.Uri? docUri = null;
+        long expectedSize = 0;
+
+        lock (_safSync)
+        {
+            if (_safFileCache.TryGetValue(normPath, out var cached))
+            {
+                docUri = cached.DocUri;
+                expectedSize = cached.SizeBytes;
+            }
+        }
+
+        if (docUri == null)
+        {
+            string? parentDir = Path.GetDirectoryName(normPath);
+            if (!string.IsNullOrEmpty(parentDir))
+            {
+                EnumerateAndroidDirectoryWithSaf(parentDir);
+                lock (_safSync)
+                {
+                    if (_safFileCache.TryGetValue(normPath, out var cached))
+                    {
+                        docUri = cached.DocUri;
+                        expectedSize = cached.SizeBytes;
+                    }
+                }
+            }
+        }
+
+        if (docUri == null) return filePath;
+
+        var resolver = ApplicationContext?.ContentResolver;
+        if (resolver == null) return filePath;
+
+        string stagingDir = Path.Combine(DialogService.GetStagingDirectory(), "lib_cache");
+        Directory.CreateDirectory(stagingDir);
+
+        string fileName = Path.GetFileName(normPath);
+        foreach (char c in Path.GetInvalidFileNameChars())
+        {
+            fileName = fileName.Replace(c, '_');
+        }
+        byte[] hashBytes = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(normPath));
+        string hashPrefix = Convert.ToHexString(hashBytes, 0, 6).ToLowerInvariant();
+        string cachedFilePath = Path.Combine(stagingDir, $"{hashPrefix}_{fileName}");
+
+        lock (_materializeLock)
+        {
+            try
+            {
+                if (File.Exists(cachedFilePath))
+                {
+                    long existingLen = new FileInfo(cachedFilePath).Length;
+                    if (existingLen > 0 && (expectedSize <= 0 || existingLen == expectedSize))
+                    {
+                        return cachedFilePath;
+                    }
+                }
+
+                string tmpPath = cachedFilePath + ".tmp";
+                using (var inStream = resolver.OpenInputStream(docUri))
+                {
+                    if (inStream == null) return filePath;
+                    using var outStream = File.Create(tmpPath);
+                    inStream.CopyTo(outStream);
+                }
+
+                if (File.Exists(tmpPath) && new FileInfo(tmpPath).Length > 0)
+                {
+                    File.Move(tmpPath, cachedFilePath, overwrite: true);
+                    return cachedFilePath;
+                }
+            }
+            catch (Exception ex)
+            {
+                global::Android.Util.Log.Warn("Fujifier", $"SAF file materialization failed for {filePath}: {ex.Message}");
+            }
+        }
+
+        return filePath;
     }
 
     private class AndroidXBackCallback : AndroidX.Activity.OnBackPressedCallback

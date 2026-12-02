@@ -11,6 +11,8 @@ crate-type = ["cdylib", "staticlib"]
 
 [dependencies]
 rawler = { git = "https://github.com/dnglab/dnglab.git", default-features = true }
+rayon = "1.12"
+lensfun = "0.7"
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 mimalloc = { version = "0.1", default-features = false }

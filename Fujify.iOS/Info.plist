@@ -179,6 +179,8 @@
     <string>Fujifier requires access to your photo library to select camera RAW photos for conversion.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>Fujifier needs permission to save converted DNG photos to your photo library.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Fujifier needs access to the camera to preview film simulations live and capture photos.</string>
     <key>LSApplicationQueriesSchemes</key>
     <array>
         <string>lightroom</string>
