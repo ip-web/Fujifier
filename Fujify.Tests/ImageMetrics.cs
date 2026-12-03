@@ -168,9 +168,9 @@ namespace Fujify.Tests
             return sorted[Math.Clamp(index, 0, sorted.Length - 1)];
         }
 
-        private readonly record struct Lab(double L, double A, double B);
+        internal readonly record struct Lab(double L, double A, double B);
 
-        private static Lab ToLab(int r8, int g8, int b8)
+        internal static Lab ToLab(int r8, int g8, int b8)
         {
             double r = SrgbToLinear(r8 / 255.0);
             double g = SrgbToLinear(g8 / 255.0);
@@ -191,7 +191,7 @@ namespace Fujify.Tests
         private static double SrgbToLinear(double c) =>
             c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
 
-        private static double DeltaE(Lab a, Lab b)
+        internal static double DeltaE(Lab a, Lab b)
         {
             const double rad = Math.PI / 180.0;
             double c1 = Math.Sqrt(a.A * a.A + a.B * a.B);
