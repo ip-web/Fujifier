@@ -1,0 +1,26 @@
+diff --git a/a/crates/greycard-gpu/src/lib.rs b/b/crates/greycard-gpu/src/lib.rs
+index 48db274..6c12fa3 100644
+--- a/a/crates/greycard-gpu/src/lib.rs
++++ b/b/crates/greycard-gpu/src/lib.rs
+@@ -240,8 +240,21 @@ fn adapter() -> Result<wgpu::Adapter> {
+ /// A device of our own on `adapter`, with the limits the ops want.
+ fn device_on(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue)> {
+     let limits = adapter.limits();
++    // A request above the adapter's limit refuses the device outright:
++    // `Limits::default()` asks for a 64 KiB uniform binding, and
++    // Android drivers may expose the 16 KiB Vulkan minimum (SwiftShader
++    // does exactly that). Each op binds one 256-byte uniform slot
++    // through a dynamic offset, so the smaller limit is enough. The
++    // other three are clamped for drivers below the WebGPU defaults;
++    // the storage-buffer count stays at 8 where the adapter has it
++    // (dehaze binds five).
+     let required_limits = wgpu::Limits {
+         max_texture_dimension_2d: WANTED_TEXTURE_DIMENSION.min(limits.max_texture_dimension_2d),
++        max_uniform_buffer_binding_size: 65536.min(limits.max_uniform_buffer_binding_size),
++        max_storage_buffer_binding_size: (128 << 20).min(limits.max_storage_buffer_binding_size),
++        max_buffer_size: (256 << 20).min(limits.max_buffer_size),
++        max_storage_buffers_per_shader_stage: 8
++            .min(limits.max_storage_buffers_per_shader_stage),
+         ..wgpu::Limits::default()
+     };
+     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {

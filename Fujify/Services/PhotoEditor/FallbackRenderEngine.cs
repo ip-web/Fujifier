@@ -46,12 +46,12 @@ namespace Fujify.Services.PhotoEditor
         public bool IsFallbackActive => !_primary.Capabilities.IsAvailable;
         public string? FallbackReason => Capabilities.FallbackReason;
 
-        private bool UsePrimary => _primary.Capabilities.IsAvailable;
+        private bool UsePrimary => _primary.Capabilities.IsAvailable && _primary.Capabilities.SupportsPreview;
 
         private RenderEngineCapabilities BuildCapabilities()
         {
             var primary = _primary.Capabilities;
-            if (primary.IsAvailable)
+            if (primary.IsAvailable && primary.SupportsPreview)
             {
                 return primary;
             }
@@ -60,8 +60,9 @@ namespace Fujify.Services.PhotoEditor
             return fallback with
             {
                 Kind = primary.Kind,
-                FallbackReason =
-                    $"{primary.Kind} render engine is unavailable; using the Fujify fallback."
+                FallbackReason = primary.IsAvailable
+                    ? $"{primary.Kind} preview is not implemented; using the Fujify fallback."
+                    : $"{primary.Kind} render engine is unavailable; using the Fujify fallback."
             };
         }
 

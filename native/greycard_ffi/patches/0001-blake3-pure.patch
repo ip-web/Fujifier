@@ -1,0 +1,17 @@
+diff --git a/a/crates/greycard-edit/Cargo.toml b/b/crates/greycard-edit/Cargo.toml
+index c2acdb8..e083262 100644
+--- a/a/crates/greycard-edit/Cargo.toml
++++ b/b/crates/greycard-edit/Cargo.toml
+@@ -19,8 +19,10 @@ serde_json.workspace = true
+ thiserror.workspace = true
+ dirs.workspace = true
+ # State ids and revisions in the sidecar (§233); the hash the library
+-# and the editor already use for a file's identity.
+-blake3.workspace = true
++# and the editor already use for a file's identity. `pure` keeps the C
++# and assembly out of the iOS build: cc-rs asks xcrun for the SDK even
++# for a `cargo check`, which a Windows cross-check cannot answer.
++blake3 = { workspace = true, features = ["pure"] }
+ # The host's name on a revision. Already in the tree through x11rb.
+ gethostname = "1"
+ [features]

@@ -1,0 +1,209 @@
+/*
+ * This file is part of Fujify.
+ *
+ * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace Fujify.Services.PhotoEditor
+{
+    internal static class GreyCardNative
+    {
+        public const string LibraryName = "greycard_ffi";
+        public const uint AbiVersion = 1;
+        public const int Ok = 0;
+        public const int ErrInvalidArgument = 1;
+        public const int ErrNotImplemented = 2;
+        public const int ErrBufferTooSmall = 3;
+        public const int ErrPanic = 4;
+        public const int ErrIo = 5;
+        public const int ErrAbi = 6;
+        public const int PingValue = 0x50494E47;
+
+        private static readonly Lazy<IntPtr> Library = new(() =>
+        {
+            try
+            {
+                return NativeLibrary.TryLoad(
+                    LibraryName, typeof(GreyCardNative).Assembly, searchPath: null, out IntPtr handle)
+                    ? handle
+                    : IntPtr.Zero;
+            }
+            catch
+            {
+                return IntPtr.Zero;
+            }
+        });
+
+        public static bool IsAvailable => Library.Value != IntPtr.Zero;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcEngineOptions
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public uint Flags;
+            public uint Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcOpenOptions
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public uint MaxEdge;
+            public uint DecodeFull;
+            public uint DisplayEdge;
+            public uint Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcImageInfo
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public uint FullWidth;
+            public uint FullHeight;
+            public uint DisplayWidth;
+            public uint DisplayHeight;
+            public uint Orientation;
+            public uint IsMonochrome;
+            public uint HasFullResolution;
+            public float BaselineExposure;
+            public float AsShotKelvin;
+            public float AsShotTint;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 64)]
+            public byte[] Make;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 64)]
+            public byte[] Model;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcPreviewDesc
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public uint TargetWidth;
+            public uint TargetHeight;
+            public uint RoiX;
+            public uint RoiY;
+            public uint RoiWidth;
+            public uint RoiHeight;
+            public uint Format;
+            public ulong Generation;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcPreviewInfo
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public ulong RequiredSize;
+            public uint Width;
+            public uint Height;
+            public uint Stride;
+            public uint Format;
+        }
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern uint gc_abi_version();
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_ping();
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_engine_create(
+            ref GcEngineOptions options,
+            out IntPtr engine,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern void gc_engine_destroy(IntPtr engine);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_image_open(
+            IntPtr engine,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
+            ref GcOpenOptions options,
+            out IntPtr image,
+            ref GcImageInfo info,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern void gc_image_release(IntPtr image);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_edit_set_json(
+            IntPtr engine,
+            byte[] json,
+            UIntPtr jsonLen,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_preview(
+            IntPtr engine,
+            IntPtr image,
+            ref GcPreviewDesc desc,
+            IntPtr dst,
+            UIntPtr dstLen,
+            ref GcPreviewInfo info,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_scopes(
+            IntPtr engine,
+            IntPtr bgra,
+            uint width,
+            uint height,
+            uint kind,
+            IntPtr outBins,
+            UIntPtr outLen,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_export(
+            IntPtr engine,
+            IntPtr image,
+            IntPtr desc,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern void gc_cancel(IntPtr engine, ulong generation);
+
+        public static string ErrorText(byte[] buffer)
+        {
+            int len = Array.IndexOf(buffer, (byte)0);
+            if (len < 0) len = buffer.Length;
+            return Encoding.UTF8.GetString(buffer, 0, len);
+        }
+
+        public static string Name(byte[] bytes)
+        {
+            int len = Array.IndexOf(bytes, (byte)0);
+            if (len < 0) len = bytes.Length;
+            return Encoding.UTF8.GetString(bytes, 0, len);
+        }
+    }
+}

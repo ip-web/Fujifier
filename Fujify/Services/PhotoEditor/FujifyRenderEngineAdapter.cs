@@ -706,7 +706,8 @@ namespace Fujify.Services.PhotoEditor
             SupportsCompare: false,
             SupportsMaskOverlay: false,
             SupportsScopes: false,
-            SupportsExport: false);
+            SupportsExport: false,
+            SupportsPreview: false);
 
         public Task<IOpenImage> OpenAsync(
             string path,
