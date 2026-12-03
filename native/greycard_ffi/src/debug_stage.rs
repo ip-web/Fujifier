@@ -12,6 +12,9 @@ use greycard_core::develop::denoise::{self, DenoiseMethod, DenoiseOptions, Stren
 use greycard_core::develop::local_contrast::{self, LocalContrastOptions};
 use greycard_core::develop::noise::NoiseModel;
 use greycard_core::image::WorkingImage;
+use greycard_edit::curve::{self, Curves};
+use greycard_edit::grain::{Grain, Kind};
+use greycard_edit::vignette::{Place, Vignette};
 use greycard_render::output_sharpen::{self, Params};
 
 pub const STAGE_COPY: u32 = 0;
@@ -21,6 +24,10 @@ pub const STAGE_STRUCTURE: u32 = 3;
 pub const STAGE_DEFRINGE: u32 = 4;
 pub const STAGE_DENOISE: u32 = 5;
 pub const STAGE_OUTPUT_SHARPEN: u32 = 6;
+/// S21: the post-LUT stages, over sRGB-encoded f32 [0..1].
+pub const STAGE_CURVE: u32 = 7;
+pub const STAGE_VIGNETTE: u32 = 8;
+pub const STAGE_GRAIN: u32 = 9;
 
 #[repr(C)]
 pub struct GcDebugStageDesc {
@@ -92,6 +99,58 @@ pub fn apply_stage(desc: &GcDebugStageDesc, buffer: &mut [f32]) -> Result<(), St
                 hold: false,
             };
             output_sharpen::sharpen(colors, width, height, &params);
+        }
+        STAGE_CURVE => {
+            // A master curve with a parametric lift and a soft toe: a
+            // nontrivial 256-entry bake over the encoded picture.
+            let curves = Curves {
+                rgb: vec![[0.0, 0.0], [0.25, 0.20], [0.75, 0.82], [1.0, 1.0]],
+                ..Curves::default()
+            };
+            let lut = curves.bake();
+            for px in buffer.chunks_exact_mut(3) {
+                for c in 0..3 {
+                    px[c] = curve::lookup(&lut, c, px[c].clamp(0.0, 1.0));
+                }
+            }
+        }
+        STAGE_VIGNETTE => {
+            let vignette = Vignette {
+                enabled: true,
+                amount: amount.clamp(-2.0, 0.0),
+                midpoint: 0.5,
+                feather: 0.5,
+                roundness: 0.0,
+                place: Place::Display,
+            };
+            let aspect = width as f32 / height.max(1) as f32;
+            for (i, px) in buffer.chunks_exact_mut(3).enumerate() {
+                let (x, y) = (i % width, i / width);
+                let fx = (x as f32 + 0.5) / width as f32;
+                let fy = (y as f32 + 0.5) / height as f32;
+                let out = Vignette::shown(
+                    [px[0], px[1], px[2]],
+                    vignette.amount * vignette.at(fx, fy, aspect),
+                );
+                px.copy_from_slice(&out);
+            }
+        }
+        STAGE_GRAIN => {
+            let grain = Grain {
+                enabled: true,
+                amount: amount.clamp(0.0, 2.0),
+                size: 0.5,
+                roughness: 0.5,
+                kind: Kind::Cubic,
+            };
+            let aspect = width as f32 / height.max(1) as f32;
+            for (i, px) in buffer.chunks_exact_mut(3).enumerate() {
+                let (x, y) = (i % width, i / width);
+                let fx = (x as f32 + 0.5) / width as f32;
+                let fy = (y as f32 + 0.5) / height as f32;
+                let out = Grain::apply(grain.at(fx, fy, aspect), [px[0], px[1], px[2]]);
+                px.copy_from_slice(&out);
+            }
         }
         _ => return Err(format!("unknown stage {}", desc.stage)),
     }

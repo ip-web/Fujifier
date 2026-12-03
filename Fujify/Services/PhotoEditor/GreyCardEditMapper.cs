@@ -19,8 +19,10 @@
 
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Text.Json;
 
@@ -97,6 +99,9 @@ namespace Fujify.Services.PhotoEditor
                 WriteNoise(writer, edit);
                 WriteSharpen(writer, edit);
                 WriteLens(writer, edit);
+                WriteCurves(writer, edit);
+                WriteVignette(writer, edit);
+                WriteGrain(writer, edit);
 
                 writer.WriteStartObject("fujifilm");
                 writer.WriteString("profile", edit.FilmProfile.ToString());
@@ -145,6 +150,9 @@ namespace Fujify.Services.PhotoEditor
                 ReadNoise(root, edit);
                 ReadSharpen(root, edit);
                 ReadLens(root, edit);
+                ReadCurves(root, edit);
+                ReadVignette(root, edit);
+                ReadGrain(root, edit);
                 if (root.TryGetProperty("geometry", out JsonElement geometry) &&
                     geometry.ValueKind == JsonValueKind.Object)
                 {
@@ -415,6 +423,137 @@ namespace Fujify.Services.PhotoEditor
             writer.WriteEndObject();
         }
 
+        /// <summary>
+        /// Point curves are the same 0..1 encoded axis in both editors.
+        /// Fujify applies the parametric curve and the master together,
+        /// then the channel curves; GreyCard applies the parametric, then
+        /// each channel, then the master, so a master and a channel both
+        /// set are ordered differently. Amounts are -1..1 and splits
+        /// 0..1 on both sides.
+        /// </summary>
+        private static void WriteCurves(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            if (!edit.HasAnyCurveModifications) return;
+
+            writer.WriteStartObject("curves");
+            writer.WriteBoolean("enabled", true);
+
+            writer.WriteStartObject("parametric");
+            writer.WriteNumber("highlights", Clamp(edit.ParametricCurve.Highlights, -100f, 100f) / 100f);
+            writer.WriteNumber("lights", Clamp(edit.ParametricCurve.Lights, -100f, 100f) / 100f);
+            writer.WriteNumber("darks", Clamp(edit.ParametricCurve.Darks, -100f, 100f) / 100f);
+            writer.WriteNumber("shadows", Clamp(edit.ParametricCurve.Shadows, -100f, 100f) / 100f);
+            writer.WriteStartArray("splits");
+            writer.WriteNumberValue(Clamp(edit.ParametricCurve.ShadowSplit, 0f, 100f) / 100f);
+            writer.WriteNumberValue(Clamp(edit.ParametricCurve.MidtoneSplit, 0f, 100f) / 100f);
+            writer.WriteNumberValue(Clamp(edit.ParametricCurve.HighlightSplit, 0f, 100f) / 100f);
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+
+            WriteCurve(writer, "rgb", edit.CurveRgb);
+            WriteCurve(writer, "red", edit.CurveRed);
+            WriteCurve(writer, "green", edit.CurveGreen);
+            WriteCurve(writer, "blue", edit.CurveBlue);
+            WriteFlatCurve(writer, "red_green");
+            WriteFlatCurve(writer, "blue_yellow");
+            writer.WriteEndObject();
+        }
+
+        private static void WriteCurve(
+            Utf8JsonWriter writer, string name, IReadOnlyList<ToneCurvePoint>? points)
+        {
+            writer.WriteStartArray(name);
+            if (points == null || points.Count < 2)
+            {
+                writer.WriteStartArray();
+                writer.WriteNumberValue(0f);
+                writer.WriteNumberValue(0f);
+                writer.WriteEndArray();
+                writer.WriteStartArray();
+                writer.WriteNumberValue(1f);
+                writer.WriteNumberValue(1f);
+                writer.WriteEndArray();
+                writer.WriteEndArray();
+                return;
+            }
+            foreach (ToneCurvePoint p in points.OrderBy(p => p.X))
+            {
+                writer.WriteStartArray();
+                writer.WriteNumberValue(Clamp(p.X, 0f, 1f));
+                writer.WriteNumberValue(Clamp(p.Y, 0f, 1f));
+                writer.WriteEndArray();
+            }
+            writer.WriteEndArray();
+        }
+
+        private static void WriteFlatCurve(Utf8JsonWriter writer, string name)
+        {
+            writer.WriteStartArray(name);
+            writer.WriteStartArray();
+            writer.WriteNumberValue(0f);
+            writer.WriteNumberValue(0.5f);
+            writer.WriteEndArray();
+            writer.WriteStartArray();
+            writer.WriteNumberValue(1f);
+            writer.WriteNumberValue(0.5f);
+            writer.WriteEndArray();
+            writer.WriteEndArray();
+        }
+
+        /// <summary>
+        /// Fujify's display vignette is a factor 1 + amount·t at the
+        /// corner; GreyCard's is exposure stops. A negative amount maps
+        /// to log2(1 + amount/100); a positive one, which lifts toward
+        /// white rather than scaling, to log2(1 + 0.85·amount/100).
+        /// GreyCard normalises the corner distance to one, Fujify's runs
+        /// to √2, so the midpoint and feather are divided by √2. GreyCard
+        /// has no style or highlight protection: every style is one
+        /// exposure falloff.
+        /// </summary>
+        private static void WriteVignette(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            float amount = Clamp(edit.Vignette, -100f, 100f);
+            if (MathF.Abs(amount) <= 0.01f) return;
+
+            float stops = amount < 0f
+                ? MathF.Log2(MathF.Max(1e-4f, 1f + amount / 100f))
+                : MathF.Log2(1f + 0.85f * amount / 100f);
+            float start = 0.15f + Clamp(edit.VignetteMidpoint, 0f, 100f) / 100f * 0.95f;
+            float width = 0.05f + Clamp(edit.VignetteFeather, 0f, 100f) / 100f * 1.10f;
+            const float corner = 1.41421356f;
+
+            writer.WriteStartObject("vignette");
+            writer.WriteBoolean("enabled", true);
+            writer.WriteNumber("amount", stops);
+            writer.WriteNumber("midpoint", Clamp(start / corner, 0f, 1f));
+            writer.WriteNumber("feather", Clamp(width / corner, 0f, 1f));
+            writer.WriteNumber("roundness", Clamp(edit.VignetteRoundness, -100f, 100f) / 100f);
+            writer.WriteString("place", "display");
+            writer.WriteEndObject();
+        }
+
+        /// <summary>
+        /// Fujify's resolved Grain amount 0..100 maps to GreyCard's 0..2;
+        /// its size 0..100 to GreyCard's 0.1..2 thousandths of the frame
+        /// width (the map is monotonic, not a unit identity); roughness
+        /// 0..100 to 0..1. GreyCard's tabular crystals have no Fujify
+        /// equivalent, so the cubic kind stays.
+        /// </summary>
+        private static void WriteGrain(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            RawPhotoRenderEngine.ResolveGrainParams(
+                edit, out float amount, out float size, out float roughness);
+            if (amount <= 0.5f) return;
+
+            writer.WriteStartObject("grain");
+            writer.WriteBoolean("enabled", true);
+            writer.WriteNumber("amount", Clamp(amount / 100f, 0f, 2f));
+            writer.WriteNumber("size", 0.1f + 1.9f * Clamp(size / 100f, 0f, 1f));
+            writer.WriteNumber("roughness", Clamp(roughness / 100f, 0f, 1f));
+            writer.WriteString("kind", "cubic");
+            writer.WriteEndObject();
+        }
+
         private static void ReadDetail(JsonElement root, RawEditParameters edit)
         {
             if (!root.TryGetProperty("detail", out JsonElement detail) ||
@@ -479,6 +618,92 @@ namespace Fujify.Services.PhotoEditor
             float purple = ReadFloat(lens, "defringe_purple_amount", 0f);
             float green = ReadFloat(lens, "defringe_green_amount", 0f);
             edit.Defringe = Clamp(MathF.Max(purple, green) * 100f, 0f, 100f);
+        }
+
+        private static void ReadCurves(JsonElement root, RawEditParameters edit)
+        {
+            if (!root.TryGetProperty("curves", out JsonElement curves) ||
+                curves.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+            if (curves.TryGetProperty("parametric", out JsonElement parametric) &&
+                parametric.ValueKind == JsonValueKind.Object)
+            {
+                edit.ParametricCurve.Highlights = Clamp(ReadFloat(parametric, "highlights", 0f) * 100f, -100f, 100f);
+                edit.ParametricCurve.Lights = Clamp(ReadFloat(parametric, "lights", 0f) * 100f, -100f, 100f);
+                edit.ParametricCurve.Darks = Clamp(ReadFloat(parametric, "darks", 0f) * 100f, -100f, 100f);
+                edit.ParametricCurve.Shadows = Clamp(ReadFloat(parametric, "shadows", 0f) * 100f, -100f, 100f);
+                if (parametric.TryGetProperty("splits", out JsonElement splits) &&
+                    splits.ValueKind == JsonValueKind.Array && splits.GetArrayLength() >= 3)
+                {
+                    edit.ParametricCurve.ShadowSplit = Clamp(splits[0].GetSingle() * 100f, 0f, 100f);
+                    edit.ParametricCurve.MidtoneSplit = Clamp(splits[1].GetSingle() * 100f, 0f, 100f);
+                    edit.ParametricCurve.HighlightSplit = Clamp(splits[2].GetSingle() * 100f, 0f, 100f);
+                }
+            }
+            ReadCurve(curves, "rgb", edit.CurveRgb);
+            ReadCurve(curves, "red", edit.CurveRed);
+            ReadCurve(curves, "green", edit.CurveGreen);
+            ReadCurve(curves, "blue", edit.CurveBlue);
+        }
+
+        private static void ReadCurve(JsonElement curves, string name, List<ToneCurvePoint> target)
+        {
+            if (!curves.TryGetProperty(name, out JsonElement points) ||
+                points.ValueKind != JsonValueKind.Array)
+            {
+                return;
+            }
+            var parsed = new List<ToneCurvePoint>(points.GetArrayLength());
+            foreach (JsonElement p in points.EnumerateArray())
+            {
+                if (p.ValueKind != JsonValueKind.Array || p.GetArrayLength() < 2) continue;
+                parsed.Add(new ToneCurvePoint(
+                    Clamp(p[0].GetSingle(), 0f, 1f),
+                    Clamp(p[1].GetSingle(), 0f, 1f)));
+            }
+            if (parsed.Count >= 2)
+            {
+                target.Clear();
+                target.AddRange(parsed);
+            }
+        }
+
+        private static void ReadVignette(JsonElement root, RawEditParameters edit)
+        {
+            if (!root.TryGetProperty("vignette", out JsonElement vignette) ||
+                vignette.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+            float stops = ReadFloat(vignette, "amount", 0f);
+            float amount = stops < 0f
+                ? (MathF.Pow(2f, stops) - 1f) * 100f
+                : (MathF.Pow(2f, stops) - 1f) / 0.85f * 100f;
+            edit.Vignette = Clamp(amount, -100f, 100f);
+            edit.VignetteMidpoint = Clamp(
+                (ReadFloat(vignette, "midpoint", 0.5f) * 1.41421356f - 0.15f) / 0.95f * 100f,
+                0f, 100f);
+            edit.VignetteFeather = Clamp(
+                (ReadFloat(vignette, "feather", 0.5f) * 1.41421356f - 0.05f) / 1.10f * 100f,
+                0f, 100f);
+            edit.VignetteRoundness = Clamp(ReadFloat(vignette, "roundness", 0f) * 100f, -100f, 100f);
+        }
+
+        private static void ReadGrain(JsonElement root, RawEditParameters edit)
+        {
+            if (!root.TryGetProperty("grain", out JsonElement grain) ||
+                grain.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+            float amount = Clamp(ReadFloat(grain, "amount", 0f), 0f, 2f);
+            edit.Grain = EffectStrength.Off;
+            edit.GrainAmount = Clamp(amount * 100f, 0f, 100f);
+            edit.GrainSizeNumeric = Clamp(
+                (ReadFloat(grain, "size", 0.5f) - 0.1f) / 1.9f * 100f, 0f, 100f);
+            edit.GrainRoughness = Clamp(ReadFloat(grain, "roughness", 0.5f) * 100f, 0f, 100f);
         }
 
         private static float Amount(float value) =>

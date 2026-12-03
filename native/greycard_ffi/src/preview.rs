@@ -364,13 +364,31 @@ pub fn finish_working(
     }
 
     let to_out = working_to_srgb_rows();
+    // S21: the vignette and grain are frame effects, read per pixel
+    // after the display curve and the LUT. The vignette's place in the
+    // edit decides whether it acts in the scene or on the shown picture;
+    // the grain is drawn at the frame's proportions.
+    let width = working.width as f32;
+    let height = working.height as f32;
+    let aspect = width / height.max(1.0);
+    let vignette = edit.vignette;
+    let grain = (edit.grain.acting() > 0.0).then_some(edit.grain);
     Ok(finish_with(
         working,
         None,
         &baked,
         &[],
         |x, y| (x as f32, y as f32),
-        |_, _| (0.0, None),
+        move |x, y| {
+            let fx = (x as f32 + 0.5) / width;
+            let fy = (y as f32 + 0.5) / height;
+            let stops = if vignette.enabled {
+                vignette.amount * vignette.at(fx, fy, aspect)
+            } else {
+                0.0
+            };
+            (stops, grain.map(|g| g.at(fx, fy, aspect)))
+        },
         None,
         None,
         None,

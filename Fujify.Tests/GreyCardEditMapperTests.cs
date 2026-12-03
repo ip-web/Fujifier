@@ -383,6 +383,116 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void PostLutUnitsAndRoundTrip()
+        {
+            var edit = new RawEditParameters
+            {
+                Vignette = -50f,
+                VignetteMidpoint = 50f,
+                VignetteFeather = 50f,
+                VignetteRoundness = 25f,
+                GrainAmount = 50f,
+                GrainSizeNumeric = 50f,
+                GrainRoughness = 75f
+            };
+            edit.CurveRgb = [new(0f, 0f), new(0.5f, 0.25f), new(1f, 1f)];
+            edit.ParametricCurve.Highlights = 20f;
+            edit.ParametricCurve.ShadowSplit = 20f;
+            edit.ParametricCurve.MidtoneSplit = 50f;
+            edit.ParametricCurve.HighlightSplit = 80f;
+
+            using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(edit));
+            JsonElement root = doc.RootElement;
+
+            JsonElement curves = root.GetProperty("curves");
+            Assert.Equal(0.20f, curves.GetProperty("parametric").GetProperty("highlights").GetSingle(), 4);
+            var splits = curves.GetProperty("parametric").GetProperty("splits");
+            Assert.Equal(0.20f, splits[0].GetSingle(), 4);
+            Assert.Equal(0.50f, splits[1].GetSingle(), 4);
+            Assert.Equal(0.80f, splits[2].GetSingle(), 4);
+            var rgb = curves.GetProperty("rgb");
+            Assert.Equal(3, rgb.GetArrayLength());
+            Assert.Equal(0.25f, rgb[1][1].GetSingle(), 4);
+
+            JsonElement vig = root.GetProperty("vignette");
+            Assert.True(vig.GetProperty("enabled").GetBoolean());
+            Assert.Equal(-1f, vig.GetProperty("amount").GetSingle(), 4);
+            Assert.Equal(0.625f / 1.41421356f, vig.GetProperty("midpoint").GetSingle(), 4);
+            Assert.Equal(0.60f / 1.41421356f, vig.GetProperty("feather").GetSingle(), 4);
+            Assert.Equal(0.25f, vig.GetProperty("roundness").GetSingle(), 4);
+            Assert.Equal("display", vig.GetProperty("place").GetString());
+
+            JsonElement grain = root.GetProperty("grain");
+            Assert.True(grain.GetProperty("enabled").GetBoolean());
+            Assert.Equal(0.50f, grain.GetProperty("amount").GetSingle(), 4);
+            Assert.Equal(1.05f, grain.GetProperty("size").GetSingle(), 4);
+            Assert.Equal(0.75f, grain.GetProperty("roughness").GetSingle(), 4);
+            Assert.Equal("cubic", grain.GetProperty("kind").GetString());
+
+            var back = GreyCardEditMapper.FromJson(GreyCardEditMapper.ToJson(edit));
+            Assert.NotNull(back);
+            var e = back!.Edit;
+            Assert.Equal(0.25f, e.CurveRgb[1].Y, 4);
+            Assert.Equal(20f, e.ParametricCurve.Highlights, 3);
+            Assert.Equal(20f, e.ParametricCurve.ShadowSplit, 3);
+            Assert.Equal(80f, e.ParametricCurve.HighlightSplit, 3);
+            Assert.Equal(-50f, e.Vignette, 3);
+            Assert.Equal(50f, e.VignetteMidpoint, 3);
+            Assert.Equal(50f, e.VignetteFeather, 3);
+            Assert.Equal(25f, e.VignetteRoundness, 3);
+            Assert.Equal(50f, e.GrainAmount, 3);
+            Assert.Equal(50f, e.GrainSizeNumeric, 3);
+            Assert.Equal(75f, e.GrainRoughness, 3);
+        }
+
+        [Fact]
+        public void PostLutControlsAreMonotonic()
+        {
+            float[] negative = { -100f, -75f, -50f, -25f, -10f };
+            AssertMonotonic(negative, v => VignetteField(v, "amount"));
+            float[] positive = { 10f, 25f, 50f, 75f, 100f };
+            AssertMonotonic(positive, v => VignetteField(v, "amount"));
+
+            float[] grain = { 10f, 25f, 50f, 75f, 100f };
+            AssertMonotonic(grain, v =>
+            {
+                var e = new RawEditParameters { GrainAmount = v };
+                using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
+                return doc.RootElement.GetProperty("grain").GetProperty("amount").GetSingle();
+            });
+            AssertMonotonic(grain, v =>
+            {
+                var e = new RawEditParameters { GrainAmount = 50f, GrainSizeNumeric = v };
+                using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
+                return doc.RootElement.GetProperty("grain").GetProperty("size").GetSingle();
+            });
+            AssertMonotonic(grain, v =>
+            {
+                var e = new RawEditParameters { GrainAmount = 50f, GrainRoughness = v };
+                using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
+                return doc.RootElement.GetProperty("grain").GetProperty("roughness").GetSingle();
+            });
+
+            float[] curves = { -100f, -50f, 0f, 50f, 100f };
+            AssertMonotonic(curves, v =>
+            {
+                var e = new RawEditParameters();
+                e.CurveRgb = [new(0f, 0f), new(0.5f, 0.45f), new(1f, 1f)];
+                e.ParametricCurve.Highlights = v;
+                using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
+                return doc.RootElement.GetProperty("curves").GetProperty("parametric")
+                    .GetProperty("highlights").GetSingle();
+            });
+        }
+
+        private static float VignetteField(float amount, string name)
+        {
+            var e = new RawEditParameters { Vignette = amount };
+            using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
+            return doc.RootElement.GetProperty("vignette").GetProperty(name).GetSingle();
+        }
+
+        [Fact]
         public async System.Threading.Tasks.Task JsonIsAcceptedByGreyCardItself()
         {
             if (!GreyCardNative.IsAvailable) return;
@@ -406,8 +516,14 @@ namespace Fujify.Tests
                 Whites = 10f,
                 Blacks = -15f,
                 Saturation = 12f,
-                Vibrance = -8f
+                Vibrance = -8f,
+                Vignette = -30f,
+                GrainAmount = 40f,
+                GrainSizeNumeric = 60f,
+                GrainRoughness = 70f
             };
+            edit.CurveRgb = [new(0f, 0f), new(0.5f, 0.4f), new(1f, 1f)];
+            edit.ParametricCurve.Shadows = 15f;
             edit.ColorMixer.SetBand(0, new HslBandAdjustment(10f, -5f, 15f));
             edit.ColorMixer.SetBand(5, new HslBandAdjustment(-20f, 30f, -10f));
             byte[] json = Encoding.UTF8.GetBytes(GreyCardEditMapper.ToJson(edit, 0.2f));

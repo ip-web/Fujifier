@@ -77,6 +77,9 @@ namespace Fujify.Tests
             Assert.True(controls.IsApproximate(EditControlGroup.Defringe));
             Assert.True(controls.IsApproximate(EditControlGroup.Sharpen));
             Assert.True(controls.IsApproximate(EditControlGroup.NoiseReduction));
+            Assert.True(controls.IsApproximate(EditControlGroup.ToneCurve));
+            Assert.True(controls.IsApproximate(EditControlGroup.Vignette));
+            Assert.True(controls.IsApproximate(EditControlGroup.Grain));
 
             foreach (EditControlGroup group in new[]
                      {
@@ -88,15 +91,12 @@ namespace Fujify.Tests
                          EditControlGroup.HotPixels,
                          EditControlGroup.Dehaze,
                          EditControlGroup.ColorChrome,
-                         EditControlGroup.ToneCurve,
                          EditControlGroup.PointColor,
                          EditControlGroup.ColorGrading,
                          EditControlGroup.Calibration,
                          EditControlGroup.Grayscale,
                          EditControlGroup.CustomLut,
                          EditControlGroup.MonoFilter,
-                         EditControlGroup.Vignette,
-                         EditControlGroup.Grain,
                          EditControlGroup.OpticalEffects,
                          EditControlGroup.GeometryFine,
                          EditControlGroup.LensCorrection,
@@ -173,7 +173,10 @@ namespace Fujify.Tests
                          EditControlGroup.Detail,
                          EditControlGroup.Defringe,
                          EditControlGroup.Sharpen,
-                         EditControlGroup.NoiseReduction
+                         EditControlGroup.NoiseReduction,
+                         EditControlGroup.ToneCurve,
+                         EditControlGroup.Vignette,
+                         EditControlGroup.Grain
                      })
             {
                 Assert.True(grey.IsEnabled(group), $"{group} should be enabled.");
@@ -190,7 +193,7 @@ namespace Fujify.Tests
             var edit = NeutralEdit();
             foreach (EditControlDefinition definition in EditControlCatalog.All)
             {
-                if (!definition.Fields.Any(f => f is "DynamicRange" or "Dehaze" or "Vignette" or "ConvertToGrayscale"))
+                if (!definition.Fields.Any(f => f is "DynamicRange" or "Dehaze" or "ConvertToGrayscale"))
                 {
                     continue;
                 }
@@ -198,7 +201,6 @@ namespace Fujify.Tests
             }
             edit.DynamicRange = 400;
             edit.Dehaze = 60f;
-            edit.Vignette = -50f;
             edit.ConvertToGrayscale = true;
 
             RawEditParameters cleared = EditControlCatalog.ClearUnsupported(
@@ -206,12 +208,11 @@ namespace Fujify.Tests
 
             // The copy has the unsupported values back at their defaults.
             string baseline = GreyCardEditMapper.ToJson(NeutralEdit());
-            Assert.Equal(baseline, GreyCardEditMapper.ToJson(cleared));
+            Assert.Equal(baseline, GreyCardEditMapper.ToJson(cleared, 0f));
 
             // The caller's edit keeps every value for a switch back.
             Assert.Equal(400, edit.DynamicRange);
             Assert.Equal(60f, edit.Dehaze);
-            Assert.Equal(-50f, edit.Vignette);
             Assert.True(edit.ConvertToGrayscale);
 
             // Fujify enables the same groups again.
@@ -248,9 +249,13 @@ namespace Fujify.Tests
                 Assert.False(greyVm.Controls.NoiseDetailEnabled);
                 Assert.False(greyVm.Controls.ColorNoiseEnabled);
                 Assert.False(greyVm.Controls.HotPixelsEnabled);
-                Assert.False(greyVm.Controls.GrainEnabled);
+                Assert.True(greyVm.Controls.GrainEnabled);
+                Assert.True(greyVm.Controls.IsApproximate(EditControlGroup.ToneCurve));
+                Assert.True(greyVm.Controls.IsApproximate(EditControlGroup.Vignette));
+                Assert.True(greyVm.Controls.IsApproximate(EditControlGroup.Grain));
                 Assert.True(greyVm.Controls.ColorMixerApproximate);
-                Assert.Contains("Grain", greyVm.EngineLimitationsSummary, StringComparison.Ordinal);
+                Assert.DoesNotContain("Grain", greyVm.EngineLimitationsSummary, StringComparison.Ordinal);
+                Assert.DoesNotContain("Tone curve", greyVm.EngineLimitationsSummary, StringComparison.Ordinal);
 
                 string raw = Path.Combine(dir, "shot.ARW");
                 File.WriteAllBytes(raw, Array.Empty<byte>());
@@ -258,14 +263,12 @@ namespace Fujify.Tests
                 Assert.NotNull(greyVm.SelectedPhoto);
                 greyVm.SelectedPhoto!.EditParameters.Texture = 60f;
                 greyVm.SelectedPhoto.EditParameters.SharpenDetail = 70f;
-                greyVm.SelectedPhoto.EditParameters.GrainAmount = 40f;
                 greyVm.SelectedPhoto.EditParameters.Halation = 30f;
                 greyVm.RefreshUnappliedControls();
 
                 Assert.True(greyVm.HasUnappliedControls);
                 Assert.DoesNotContain("Texture, clarity & structure", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
                 Assert.Contains("Sharpen detail", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
-                Assert.Contains("Grain", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
                 Assert.Contains("Optical effects", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
 
                 var fujiSettings = new SettingsService(Path.Combine(dir, "fuji.json"));
