@@ -20,6 +20,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
+using Fujify.Services;
 
 namespace Fujify.Services.PhotoEditor
 {
@@ -40,9 +41,13 @@ namespace Fujify.Services.PhotoEditor
         {
             try
             {
+                NativeLibraryResolver.EnsureRegistered();
+                IntPtr handle = NativeLibraryResolver.DllImportResolver(
+                    LibraryName, typeof(GreyCardNative).Assembly, null);
+                if (handle != IntPtr.Zero) return handle;
                 return NativeLibrary.TryLoad(
-                    LibraryName, typeof(GreyCardNative).Assembly, searchPath: null, out IntPtr handle)
-                    ? handle
+                    LibraryName, typeof(GreyCardNative).Assembly, searchPath: null, out IntPtr direct)
+                    ? direct
                     : IntPtr.Zero;
             }
             catch
@@ -121,6 +126,7 @@ namespace Fujify.Services.PhotoEditor
             public uint Format;
         }
 
+
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern uint gc_abi_version();
 
@@ -149,6 +155,9 @@ namespace Fujify.Services.PhotoEditor
 
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern void gc_image_release(IntPtr image);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern ulong gc_image_memory(IntPtr image);
 
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int gc_edit_set_json(

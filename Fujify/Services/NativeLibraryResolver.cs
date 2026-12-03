@@ -54,7 +54,7 @@ namespace Fujify.Services
 
         public static IntPtr DllImportResolver(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
         {
-            if (libraryName != "dnglab_ffi" && libraryName != "raw2raf_ffi" && libraryName != "render_gpu_ffi")
+            if (libraryName != "dnglab_ffi" && libraryName != "raw2raf_ffi" && libraryName != "render_gpu_ffi" && libraryName != "greycard_ffi")
             {
                 return IntPtr.Zero;
             }

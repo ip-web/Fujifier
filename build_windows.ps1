@@ -54,6 +54,9 @@ if ($Architecture -eq "All" -or $Architecture -eq "x64") {
 
     New-Item -ItemType Directory -Force -Path $publishDirX64 | Out-Null
 
+    Write-Host "Building GreyCard FFI (skipped when cargo is absent)..." -ForegroundColor Cyan
+    & (Join-Path $repoRoot "scripts/build-greycard-ffi.ps1") -RuntimeIdentifier win-x64
+
     Write-Host "Publishing .NET application for win-x64..." -ForegroundColor Cyan
     & $dotnet publish "$repoRoot\Fujify\Fujify.csproj" -c $Configuration -f net10.0 -r win-x64 --self-contained true -o $publishDirX64
 
@@ -63,8 +66,8 @@ if ($Architecture -eq "All" -or $Architecture -eq "x64") {
     Remove-Item -Recurse -Force -Path (Join-Path $pubLibsX64 "osx-arm64") -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force -Path (Join-Path $pubLibsX64 "win-arm64") -ErrorAction SilentlyContinue
 
-    # Ensure dnglab_ffi.dll and render_gpu_ffi.dll are placed in root and libs
-    foreach ($dllName in @("dnglab_ffi.dll", "render_gpu_ffi.dll")) {
+    # Ensure dnglab_ffi.dll, render_gpu_ffi.dll, and greycard_ffi.dll are placed in root and libs
+    foreach ($dllName in @("dnglab_ffi.dll", "render_gpu_ffi.dll", "greycard_ffi.dll")) {
         $nativeDllX64 = Join-Path $repoRoot "Fujify\libs\win-x64\$dllName"
         if (Test-Path $nativeDllX64) {
             Copy-Item $nativeDllX64 (Join-Path $publishDirX64 $dllName) -Force
@@ -118,7 +121,7 @@ if ($Architecture -eq "All" -or $Architecture -eq "arm64") {
     Remove-Item -Recurse -Force -Path (Join-Path $pubLibsArm64 "win-x64") -ErrorAction SilentlyContinue
 
     # Ensure dnglab_ffi.dll, render_gpu_ffi.dll, and libunwind.dll are placed in root and libs
-    foreach ($dllName in @("dnglab_ffi.dll", "render_gpu_ffi.dll")) {
+    foreach ($dllName in @("dnglab_ffi.dll", "render_gpu_ffi.dll", "greycard_ffi.dll")) {
         $nativeDllArm64 = Join-Path $repoRoot "Fujify\libs\win-arm64\$dllName"
         if (Test-Path $nativeDllArm64) {
             Copy-Item $nativeDllArm64 (Join-Path $publishDirArm64 $dllName) -Force

@@ -389,3 +389,7 @@ tools/
 test_files/
 *.aab
 bundle/
+
+# GreyCard FFI is built locally by scripts/build-greycard-ffi*.ps1.
+Fujify/libs/*/greycard_ffi.*
+Fujify.Android/libs/*/libgreycard_ffi.so

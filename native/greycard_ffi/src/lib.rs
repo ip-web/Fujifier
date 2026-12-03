@@ -8,10 +8,15 @@
 use std::ffi::{c_char, c_void, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+use greycard_core::color::{profile_from_frame, resolve_white_balance};
 use greycard_core::decode::decode_path_with_metadata;
-use greycard_core::raw::{Orientation, RawFrame, SensorLayout};
+use greycard_core::develop::DevelopSettings;
+use greycard_core::develop::reduced::develop_reduced_by;
+use greycard_core::image::WorkingImage;
+use greycard_core::raw::{Orientation, RawFrame, Samples, SensorLayout};
+use greycard_core::{CameraProfile, TempTint, WhiteBalance, WhitePoint};
 use greycard_edit::Edit;
 
 pub const GC_ABI_VERSION: u32 = 1;
@@ -109,8 +114,26 @@ pub struct GcEngine {
     generation: Mutex<u64>,
 }
 
+/// What an open image holds. A full open keeps the decoded mosaic; a
+/// reduced open develops it once, binned, and keeps only the working-space
+/// picture, so a mobile preview never holds the full frame; a metadata
+/// open keeps neither.
+pub enum GcImageData {
+    Full(RawFrame),
+    Reduced {
+        image: WorkingImage,
+        /// The white balance the stored picture was developed at.
+        base: WhiteBalance,
+        /// The frame's camera profile, kept so a later white balance can be
+        /// resolved without the frame.
+        profile: Option<Arc<CameraProfile>>,
+        as_shot_gains: [f32; 3],
+    },
+    Metadata,
+}
+
 pub struct GcImage {
-    frame: RawFrame,
+    data: GcImageData,
     info: GcImageInfo,
 }
 
@@ -141,31 +164,47 @@ fn write_name(dst: &mut [u8; 64], value: &str) {
     dst[n] = 0;
 }
 
-fn image_info(frame: &RawFrame) -> GcImageInfo {
+fn display_size(frame: &RawFrame) -> (usize, usize) {
     let (raw_w, raw_h) = match frame.crop {
         Some(r) => (r.width, r.height),
         None => (frame.width, frame.height),
     };
-    let (display_w, display_h) = match frame.orientation {
+    match frame.orientation {
         Orientation::Transpose
         | Orientation::Rotate90
         | Orientation::Transverse
         | Orientation::Rotate270 => (raw_h, raw_w),
         _ => (raw_w, raw_h),
-    };
+    }
+}
+
+fn as_shot_temp_tint(frame: &RawFrame) -> Option<TempTint> {
+    let profile = profile_from_frame(frame).ok()?;
+    resolve_white_balance(frame, &profile, WhitePoint::AsShot)
+        .ok()
+        .map(|wb| wb.temp_tint)
+}
+
+fn image_info(
+    frame: &RawFrame,
+    temp_tint: Option<TempTint>,
+    display_override: Option<(u32, u32)>,
+) -> GcImageInfo {
+    let (full_w, full_h) = display_size(frame);
+    let (display_w, display_h) = display_override.unwrap_or((full_w as u32, full_h as u32));
     let mut info = GcImageInfo {
         struct_size: std::mem::size_of::<GcImageInfo>() as u32,
         abi_version: GC_ABI_VERSION,
-        full_width: display_w as u32,
-        full_height: display_h as u32,
-        display_width: display_w as u32,
-        display_height: display_h as u32,
+        full_width: full_w as u32,
+        full_height: full_h as u32,
+        display_width: display_w,
+        display_height: display_h,
         orientation: frame.orientation.to_exif() as u32,
         is_monochrome: matches!(frame.layout, SensorLayout::Monochrome) as u32,
         has_full_resolution: 1,
         baseline_exposure: frame.dng.baseline_exposure.unwrap_or(0.0),
-        as_shot_kelvin: 0.0,
-        as_shot_tint: 0.0,
+        as_shot_kelvin: temp_tint.map_or(0.0, |t| t.cct as f32),
+        as_shot_tint: temp_tint.map_or(0.0, |t| t.duv as f32),
         make: [0; 64],
         model: [0; 64],
     };
@@ -296,13 +335,81 @@ pub unsafe extern "C" fn gc_image_open(
             unsafe { set_error(error, error_len, "path is null or not UTF-8") };
             return GC_ERR_INVALID_ARGUMENT;
         };
+        let (decode_full, max_edge) = if options.is_null() {
+            (false, 0u32)
+        } else {
+            let o = unsafe { &*options };
+            (o.decode_full != 0, o.max_edge)
+        };
         match decode_path_with_metadata(&path) {
             Ok((frame, _metadata)) => {
-                let info = image_info(&frame);
+                let temp_tint = as_shot_temp_tint(&frame);
+                let (full_w, full_h) = display_size(&frame);
+                let long_edge = full_w.max(full_h) as u32;
+                // A zero max edge with no full decode asks for the metadata
+                // alone. A max edge at or over the long edge keeps the frame
+                // whole. Below it, the frame is developed once, binned far
+                // enough to fit, and dropped: what a mobile preview holds is
+                // the binned picture, not the mosaic.
+                let mut info = image_info(&frame, temp_tint, None);
+                let data = if decode_full || (max_edge > 0 && max_edge >= long_edge) {
+                    GcImageData::Full(frame)
+                } else if max_edge == 0 {
+                    // Metadata alone: the frame is dropped, nothing is held.
+                    info.has_full_resolution = 0;
+                    GcImageData::Metadata
+                } else {
+                    // The binned picture is interleaved f32 RGB: twelve bytes a
+                    // pixel. It only saves memory over the frame's own samples
+                    // (two bytes a photosite for a u16 mosaic) from a bin of
+                    // three up, so the edge fit is raised to that.
+                    let bytes_per_sample = match &frame.samples {
+                        Samples::U16(_) => 2.0f64,
+                        Samples::F32(_) => 4.0f64,
+                    };
+                    let memory_bin = (12.0 / bytes_per_sample).sqrt().ceil() as u32;
+                    let bin = long_edge.div_ceil(max_edge).max(memory_bin).max(2) as usize;
+                    let settings = DevelopSettings::default();
+                    match develop_reduced_by(&frame, &settings, None, bin) {
+                        Ok(reduced) => {
+                            let developed = reduced.developed;
+                            let as_shot_gains = developed.white_balance.coefficients_f32();
+                            let image = developed.image;
+                            let size = (image.width as u32, image.height as u32);
+                            let profile = profile_from_frame(&frame).ok().map(Arc::new);
+                            let info = GcImageInfo {
+                                has_full_resolution: 0,
+                                display_width: size.0,
+                                display_height: size.1,
+                                ..image_info(&frame, temp_tint, None)
+                            };
+                            if !out_info.is_null() {
+                                unsafe { *out_info = info };
+                            }
+                            let image = GcImage {
+                                data: GcImageData::Reduced {
+                                    image,
+                                    base: developed.white_balance,
+                                    profile,
+                                    as_shot_gains,
+                                },
+                                info,
+                            };
+                            unsafe { *out_image = Box::into_raw(Box::new(image)) };
+                            return GC_OK;
+                        }
+                        Err(e) => {
+                            unsafe {
+                                set_error(error, error_len, &format!("reduced develop failed: {e}"))
+                            };
+                            return GC_ERR_IO;
+                        }
+                    }
+                };
                 if !out_info.is_null() {
                     unsafe { *out_info = info };
                 }
-                let image = Box::new(GcImage { frame, info });
+                let image = Box::new(GcImage { data, info });
                 unsafe { *out_image = Box::into_raw(image) };
                 GC_OK
             }
@@ -325,6 +432,27 @@ pub unsafe extern "C" fn gc_image_release(image: *mut GcImage) {
     }
 }
 
+/// Bytes an open image holds: its decoded mosaic, its binned working
+/// picture, or nothing for a metadata open. Lets a caller measure what a
+/// reduced open saves without trusting a process counter.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_image_memory(image: *mut GcImage) -> u64 {
+    if image.is_null() {
+        return 0;
+    }
+    let image = unsafe { &*image };
+    match &image.data {
+        GcImageData::Full(frame) => match &frame.samples {
+            Samples::U16(v) => (v.capacity() * std::mem::size_of::<u16>()) as u64,
+            Samples::F32(v) => (v.capacity() * std::mem::size_of::<f32>()) as u64,
+        },
+        GcImageData::Reduced { image, .. } => {
+            (image.data.capacity() * std::mem::size_of::<f32>()) as u64
+        }
+        GcImageData::Metadata => 0,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gc_preview(
     engine: *mut GcEngine,
@@ -342,7 +470,17 @@ pub unsafe extern "C" fn gc_preview(
             return GC_ERR_INVALID_ARGUMENT;
         }
         let image_ref = unsafe { &*image };
-        let _ = (image_ref.frame.width, image_ref.frame.height, image_ref.info.full_width);
+        match &image_ref.data {
+            GcImageData::Full(frame) => {
+                let _ = (frame.width, frame.height, image_ref.info.full_width);
+            }
+            GcImageData::Reduced { image, .. } => {
+                let _ = (image.width, image.height, image_ref.info.full_width);
+            }
+            GcImageData::Metadata => {
+                let _ = image_ref.info.full_width;
+            }
+        }
         let d = unsafe { &*desc };
         if d.abi_version != GC_ABI_VERSION {
             unsafe { set_error(error, error_len, "unsupported ABI version") };
@@ -425,3 +563,4 @@ pub unsafe extern "C" fn gc_cancel(engine: *mut GcEngine, generation: u64) {
         *engine.generation.lock().unwrap_or_else(|e| e.into_inner()) = generation;
     }
 }
+

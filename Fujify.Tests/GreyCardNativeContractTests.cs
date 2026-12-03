@@ -24,11 +24,19 @@ using System.Threading.Tasks;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Fujify.Tests
 {
     public class GreyCardNativeContractTests : IClassFixture<GcAfterClassFixture>
     {
+        private readonly ITestOutputHelper _output;
+
+        public GreyCardNativeContractTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         [Fact]
         public void AbiVersionAndPing()
         {
@@ -118,6 +126,43 @@ namespace Fujify.Tests
                 Assert.Contains(Normalize(metadata.CameraModel), Normalize(fujiName), StringComparison.Ordinal);
                 Assert.False(string.IsNullOrWhiteSpace(greyName));
             }
+        }
+
+        [Theory]
+        [InlineData("Canon-EOS-D60.CRW")]
+        [InlineData("Fujifilm-X-T4.RAF")]
+        public async Task ReducedOpenHoldsLessThanFullAndMetadataHoldsNothing(string name)
+        {
+            string? root = FindRepoRoot();
+            if (root == null || !GreyCardNative.IsAvailable) return;
+            string raw = Path.Combine(root, "test_files", name);
+            if (!File.Exists(raw)) return;
+
+            await using var engine = new GreyCardRenderEngine();
+            using var full = await engine.OpenAsync(raw, new RenderOpenOptions(DecodeFullResolution: true));
+            ulong fullBytes = GreyCardNative.gc_image_memory(((GreyCardOpenImage)full).Handle);
+
+            using var reduced = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));
+            var reducedImage = Assert.IsType<GreyCardOpenImage>(reduced);
+            ulong reducedBytes = GreyCardNative.gc_image_memory(reducedImage.Handle);
+
+            using var metadata = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 0));
+            var metadataImage = Assert.IsType<GreyCardOpenImage>(metadata);
+            ulong metadataBytes = GreyCardNative.gc_image_memory(metadataImage.Handle);
+
+            _output.WriteLine(
+                "{0}: full {1:N0} B ({2}x{3}), reduced {4:N0} B ({5}x{6}), metadata {7:N0} B",
+                name, fullBytes, full.Metadata.DisplayWidth, full.Metadata.DisplayHeight,
+                reducedBytes, reducedImage.Metadata.DisplayWidth, reducedImage.Metadata.DisplayHeight,
+                metadataBytes);
+
+            Assert.True(full.Metadata.HasFullResolution);
+            Assert.False(reducedImage.Metadata.HasFullResolution);
+            Assert.Equal(full.Metadata.Width, reducedImage.Metadata.Width);
+            Assert.True(Math.Max(reducedImage.Metadata.DisplayWidth, reducedImage.Metadata.DisplayHeight) <= 1600);
+            Assert.True(reducedBytes > 0);
+            Assert.True(reducedBytes < fullBytes);
+            Assert.Equal(0UL, metadataBytes);
         }
 
         [Fact]
