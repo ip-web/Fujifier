@@ -92,6 +92,7 @@ namespace Fujify.Services
         public bool AutoOpenInCaptureOne { get; set; } = false;
 
         // Photo Editor Preferences
+        public string EditorRenderEngine { get; set; } = "Fujify"; // "Fujify" or "GreyCard"
         public bool EditorCompactView { get; set; } = false;
         public string LastWorkspaceMode { get; set; } = "Batch"; // "Batch" or "Editor"
         public System.Collections.Generic.List<PhotoEditor.SavedFilmRecipe> SavedRecipes { get; set; } = new();

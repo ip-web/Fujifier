@@ -256,6 +256,7 @@ namespace Fujify.ViewModels
         private readonly ISettingsService? _settingsService;
         private readonly PhotoCatalogService _catalogService;
         private readonly RawPhotoRenderEngine _renderEngine;
+        private readonly IRenderEngine _renderEngineSeam;
         private readonly RawPhotoRenderEngine _thumbRenderEngine;
         private readonly OfficialLutService _lutService;
         internal GpuPhotoRenderPipeline GpuPipeline { get; } = new();
@@ -349,6 +350,7 @@ namespace Fujify.ViewModels
             LoadExportDefaultsFromSettings();
             _lutService = renderEngine?.LutService ?? new OfficialLutService();
             _renderEngine = renderEngine ?? new RawPhotoRenderEngine(_lutService);
+            _renderEngineSeam = RenderEngineFactory.Create(_settingsService?.Settings, _renderEngine);
             _thumbRenderEngine = new RawPhotoRenderEngine(_lutService);
 
             BuildFilmOptions();
@@ -6864,7 +6866,7 @@ namespace Fujify.ViewModels
                             destPath = ConversionPipelineHelper.GetUniqueFilePath(destPath);
                         }
 
-                        await _renderEngine.ExportImageAsync(
+                        await _renderEngineSeam.ExportAsync(
                             photo.FilePath,
                             destPath,
                             photo.EditParameters.Clone(),
@@ -6956,7 +6958,7 @@ namespace Fujify.ViewModels
             try
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
-                await _renderEngine.ExportImageAsync(
+                await _renderEngineSeam.ExportAsync(
                     SelectedPhoto.FilePath,
                     destPath,
                     SelectedPhoto.EditParameters.Clone(),
@@ -7010,7 +7012,7 @@ namespace Fujify.ViewModels
                             dest = ConversionPipelineHelper.GetUniqueFilePath(dest);
                         }
 
-                        await _renderEngine.ExportImageAsync(
+                        await _renderEngineSeam.ExportAsync(
                             photo.FilePath,
                             dest,
                             photo.EditParameters.Clone(),

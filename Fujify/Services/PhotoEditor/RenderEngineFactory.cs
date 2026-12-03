@@ -1,0 +1,72 @@
+/*
+ * This file is part of Fujify.
+ *
+ * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System;
+
+namespace Fujify.Services.PhotoEditor
+{
+    /// <summary>
+    /// Chooses the editor's render engine. The environment variable wins over
+    /// the saved setting; both default to Fujify.
+    /// </summary>
+    public static class RenderEngineFactory
+    {
+        public const string EnvironmentVariable = "FUJIFY_RENDER_ENGINE";
+
+        public static RenderEngineKind ResolveKind(AppSettings? settings = null)
+        {
+            string? requested = Environment.GetEnvironmentVariable(EnvironmentVariable);
+            if (string.IsNullOrWhiteSpace(requested))
+            {
+                requested = settings?.EditorRenderEngine;
+            }
+
+            return TryParseKind(requested, out var kind) ? kind : RenderEngineKind.Fujify;
+        }
+
+        public static bool TryParseKind(string? value, out RenderEngineKind kind)
+        {
+            if (string.Equals(value, "GreyCard", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = RenderEngineKind.GreyCard;
+                return true;
+            }
+            if (string.Equals(value, "Fujify", StringComparison.OrdinalIgnoreCase))
+            {
+                kind = RenderEngineKind.Fujify;
+                return true;
+            }
+
+            kind = RenderEngineKind.Fujify;
+            return false;
+        }
+
+        public static IRenderEngine Create(AppSettings? settings = null, RawPhotoRenderEngine? fujifyEngine = null) =>
+            Create(ResolveKind(settings), fujifyEngine);
+
+        public static IRenderEngine Create(RenderEngineKind kind, RawPhotoRenderEngine? fujifyEngine = null) =>
+            kind switch
+            {
+                RenderEngineKind.Fujify => new FujifyRenderEngineAdapter(
+                    fujifyEngine ?? new RawPhotoRenderEngine()),
+                RenderEngineKind.GreyCard => new GreyCardRenderEnginePlaceholder(),
+                _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown render engine.")
+            };
+    }
+}
