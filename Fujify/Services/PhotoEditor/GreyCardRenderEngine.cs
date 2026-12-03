@@ -171,7 +171,7 @@ namespace Fujify.Services.PhotoEditor
             SupportsDraft: _engine != IntPtr.Zero,
             SupportsCompare: false,
             SupportsMaskOverlay: false,
-            SupportsScopes: false,
+            SupportsScopes: _engine != IntPtr.Zero,
             // S26: JPEG, PNG, TIFF 16/8-bit are written by GreyCard;
             // HEIC and UltraHDR come back as RGB16 for the C# encoders.
             // DNG stays on the Fujify rail and falls back per capability.
@@ -867,8 +867,20 @@ namespace Fujify.Services.PhotoEditor
             ScopeKind kind,
             int outWidth,
             int outHeight,
-            CancellationToken ct = default) =>
-            Task.FromException<ScopeData?>(NotImplemented());
+            CancellationToken ct = default)
+        {
+            ThrowIfUnavailable();
+            return Task.Run(() =>
+            {
+                ct.ThrowIfCancellationRequested();
+                byte[]? pixels = ScopeRenderer.Render(
+                    bgra, width, height, kind, outWidth, outHeight);
+                ct.ThrowIfCancellationRequested();
+                return pixels == null
+                    ? null
+                    : new ScopeData(kind, outWidth, outHeight, outWidth * 4, pixels);
+            }, ct);
+        }
 
         public void Cancel()
         {
@@ -1042,8 +1054,5 @@ namespace Fujify.Services.PhotoEditor
                     _initError ?? "GreyCard native engine is not available.");
             }
         }
-
-        private static RenderEngineUnavailableException NotImplemented() =>
-            new("GreyCard rendering is not implemented for this operation yet.");
     }
 }
