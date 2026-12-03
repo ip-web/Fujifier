@@ -16,3 +16,12 @@ lensfun = "0.7"
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 mimalloc = { version = "0.1", default-features = false }
+
+[profile.dev]
+opt-level = 1
+lto = false
+
+[profile.test]
+opt-level = 1
+lto = false
+codegen-units = 16

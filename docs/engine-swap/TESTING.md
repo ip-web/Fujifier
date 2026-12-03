@@ -127,7 +127,7 @@ so test builds avoid release LTO while still running at moderate speed.
 Release builds keep `opt-level = 3` with thin LTO and one codegen unit for
 packaging and measurements.
 
-Run the native tests with the same C# verification above:
+Run the native test builds with:
 
 ```sh
 cd native/greycard_ffi && cargo test --no-run
@@ -135,5 +135,15 @@ cd ../dnglab_ffi && cargo test --no-run
 cd ../render_gpu_ffi && cargo test --no-run
 ```
 
-Build times are recorded in `native/AGENTS.md` and in the merge report; use
-`cargo build --release` (unchanged) for the shipped binaries.
+Measured `cargo test --no-run` on 2026-12-04, Windows x64, rustc 1.99.1:
+
+| Crate | Before (unoptimized, warm deps) | After (first build with the profile) |
+|---|---:|---:|
+| `native/greycard_ffi` | 14.1 s | 1 m 50 s |
+| `native/dnglab_ffi` | 20.1 s | 51.9 s |
+| `native/render_gpu_ffi` | 26.6 s | 31.3 s |
+
+The "after" column is the one-time rebuild of the dependency graph at
+`opt-level = 1`; later test builds are incremental. The profile changes only
+dev/test builds: `cargo build --release` still uses `opt-level = 3`, thin LTO
+and one codegen unit for packaging and measurements.

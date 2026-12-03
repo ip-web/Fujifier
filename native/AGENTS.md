@@ -21,6 +21,16 @@ Extends root. Different language/build from the C# core. Two crates live here; a
 - iOS: `cargo build --lib --release --target aarch64-apple-ios` → `Fujify.iOS/Frameworks/` (CI builds dnglab_ffi + raw2raf_ffi only).
 - Toolchain: recent stable (edition 2024 needs ≥1.85). No `rust-toolchain.toml`. TODO: verify exact MSRV (wgpu 30 / rawler).
 
+## Dev/test profile
+- Each crate sets `[profile.dev]` and `[profile.test]` to `opt-level = 1`,
+  `lto = false`, `codegen-units = 16`; `cargo test --no-run` is the native test
+  build.
+- `[profile.release]` is unchanged (`opt-level = 3`, thin LTO, one codegen
+  unit) for packaging and measurements.
+- First `cargo test --no-run` after the profile (2026-12-04): greycard_ffi
+  1 m 50 s, dnglab_ffi 51.9 s, render_gpu_ffi 31.3 s; the earlier unoptimized
+  test targets built in 14.1/20.1/26.6 s. Later builds are incremental.
+
 ## Rules
 - Do not hand-edit committed binaries in `Fujify/libs/**` / `Fujify.Android/libs/**`; regenerate with cargo and let scripts copy them.
 - `native/*/target/` is generated — never commit.
