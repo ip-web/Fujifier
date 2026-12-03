@@ -713,6 +713,7 @@ dependencies = [
  "greycard-gpu",
  "greycard-render",
  "greycard-viewport",
+ "serde_json",
 ]
 
 [[package]]

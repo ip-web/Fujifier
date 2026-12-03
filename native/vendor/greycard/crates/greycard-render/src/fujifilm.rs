@@ -406,17 +406,23 @@ impl PartialEq for FujifilmFinish {
     }
 }
 
+/// The working space (linear Rec.2020) to linear sRGB, rows, as the
+/// finish's output matrix takes it.
+pub fn working_to_srgb_rows() -> [[f32; 3]; 3] {
+    let cols = WORKING_SPACE
+        .to_space_matrix(&RgbSpace::SRGB, CAT)
+        .expect("the working space reaches sRGB")
+        .to_cols_f32();
+    [
+        [cols[0][0], cols[1][0], cols[2][0]],
+        [cols[0][1], cols[1][1], cols[2][1]],
+        [cols[0][2], cols[1][2], cols[2][2]],
+    ]
+}
+
 impl FujifilmFinish {
     pub fn new(lut: Arc<Lut3D>, strength: f32, preserve_hue: bool) -> Self {
-        let cols = WORKING_SPACE
-            .to_space_matrix(&RgbSpace::SRGB, CAT)
-            .expect("the working space reaches sRGB")
-            .to_cols_f32();
-        let to_srgb = [
-            [cols[0][0], cols[1][0], cols[2][0]],
-            [cols[0][1], cols[1][1], cols[2][1]],
-            [cols[0][2], cols[1][2], cols[2][2]],
-        ];
+        let to_srgb = working_to_srgb_rows();
         let from_srgb = invert3(to_srgb).expect("the sRGB matrix inverts");
         FujifilmFinish {
             lut,

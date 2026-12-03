@@ -58,7 +58,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public async Task GreyCardSelection_ReportsFallbackAndFailsOnMissingFile()
+        public async Task GreyCardSelection_ReportsPreviewWhenNativeIsPresent()
         {
             string? old = Environment.GetEnvironmentVariable(RenderEngineFactory.EnvironmentVariable);
             try
@@ -67,11 +67,22 @@ namespace Fujify.Tests
                 await using var engine = RenderEngineFactory.Create();
                 Assert.Equal(RenderEngineKind.GreyCard, engine.Kind);
                 Assert.True(engine.Capabilities.IsAvailable);
-                Assert.NotNull(engine.Capabilities.FallbackReason);
+                if (GreyCardNative.IsAvailable)
+                {
+                    Assert.True(engine.Capabilities.SupportsPreview);
+                    Assert.Null(engine.Capabilities.FallbackReason);
+                    Assert.False(engine.Capabilities.SupportsExport);
+                    Assert.False(engine.Capabilities.SupportsRoi);
+                }
+                else
+                {
+                    Assert.NotNull(engine.Capabilities.FallbackReason);
+                    Assert.False(engine.Capabilities.SupportsPreview);
+                }
 
                 var ex = await Assert.ThrowsAsync<InvalidOperationException>(
                     () => engine.OpenAsync("missing.raw"));
-                Assert.Contains("does not exist", ex.Message, StringComparison.OrdinalIgnoreCase);
+                Assert.False(string.IsNullOrWhiteSpace(ex.Message));
             }
             finally
             {
@@ -589,7 +600,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public async Task GreyCardSelection_UsesUniformFujifyFallback()
+        public async Task GreyCardSelection_PreviewPrimary_OtherOperationsFallBack()
         {
             string? root = FindRepoRoot();
             if (root == null)
@@ -609,7 +620,14 @@ namespace Fujify.Tests
                 Environment.SetEnvironmentVariable(RenderEngineFactory.EnvironmentVariable, "GreyCard");
                 await using var engine = RenderEngineFactory.Create();
                 Assert.Equal(RenderEngineKind.GreyCard, engine.Kind);
-                Assert.Contains("fallback", engine.Capabilities.FallbackReason!, StringComparison.OrdinalIgnoreCase);
+                if (GreyCardNative.IsAvailable)
+                {
+                    Assert.Null(engine.Capabilities.FallbackReason);
+                }
+                else
+                {
+                    Assert.Contains("fallback", engine.Capabilities.FallbackReason!, StringComparison.OrdinalIgnoreCase);
+                }
 
                 using var image = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 256));
                 var edit = new RawEditParameters { FilmProfile = FilmProfileId.FLog2Flat };

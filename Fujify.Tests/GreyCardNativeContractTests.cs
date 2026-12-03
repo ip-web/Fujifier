@@ -166,7 +166,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public async Task FactoryFallbackCoversOpenOnlyGreyCard()
+        public async Task FactoryUsesGreyCardPreviewWhenNativeIsPresent()
         {
             string? root = FindRepoRoot();
             if (root == null) return;
@@ -179,7 +179,16 @@ namespace Fujify.Tests
                 Environment.SetEnvironmentVariable(RenderEngineFactory.EnvironmentVariable, "GreyCard");
                 await using var engine = RenderEngineFactory.Create();
                 Assert.True(engine.Capabilities.IsAvailable);
-                Assert.NotNull(engine.Capabilities.FallbackReason);
+                if (GreyCardNative.IsAvailable)
+                {
+                    Assert.True(engine.Capabilities.SupportsPreview);
+                    Assert.Null(engine.Capabilities.FallbackReason);
+                }
+                else
+                {
+                    Assert.NotNull(engine.Capabilities.FallbackReason);
+                }
+
                 using var image = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 256));
                 var frame = await engine.RenderPreviewAsync(
                     image, new RawEditParameters { FilmProfile = FilmProfileId.FLog2Flat },

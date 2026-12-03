@@ -21,6 +21,8 @@ use greycard_core::{CameraProfile, TempTint, WhiteBalance, WhitePoint};
 use greycard_edit::Edit;
 use greycard_render::fujifilm::{FujifilmFinish, Lut3D, encode_flog2};
 
+mod preview;
+
 pub const GC_ABI_VERSION: u32 = 1;
 pub const GC_PING: i32 = 0x5049_4E47;
 
@@ -117,6 +119,10 @@ pub struct GcEngine {
     /// official files' SHA-256 and hands the bytes over; Rust never
     /// touches the disk for them.
     luts: Mutex<HashMap<u32, Arc<Lut3D>>>,
+    /// The Fujifilm block of the edit JSON beside GreyCard's own fields.
+    fujifilm: Mutex<preview::FujifilmRequest>,
+    /// Fujify's base lift, the exposure its edit's zero stands for.
+    base_lift: Mutex<f32>,
     generation: Mutex<u64>,
 }
 
@@ -270,6 +276,8 @@ pub unsafe extern "C" fn gc_engine_create(
         let engine = Box::new(GcEngine {
             edit: Mutex::new(None),
             luts: Mutex::new(HashMap::new()),
+            fujifilm: Mutex::new(preview::FujifilmRequest::default()),
+            base_lift: Mutex::new(0.0),
             generation: Mutex::new(0),
         });
         unsafe { *out_engine = Box::into_raw(engine) };
@@ -311,8 +319,14 @@ pub unsafe extern "C" fn gc_edit_set_json(
         };
         match Edit::from_json(text) {
             Ok(edit) => {
+                let (fujifilm, base_lift) = match serde_json::from_str::<serde_json::Value>(text) {
+                    Ok(value) => preview::parse_fujifilm(&value),
+                    Err(_) => (preview::FujifilmRequest::default(), 0.0),
+                };
                 let engine = unsafe { &*engine };
                 *engine.edit.lock().unwrap_or_else(|e| e.into_inner()) = Some(edit);
+                *engine.fujifilm.lock().unwrap_or_else(|e| e.into_inner()) = fujifilm;
+                *engine.base_lift.lock().unwrap_or_else(|e| e.into_inner()) = base_lift;
                 GC_OK
             }
             Err(e) => {
@@ -539,10 +553,25 @@ pub unsafe extern "C" fn gc_preview(
             unsafe { set_error(error, error_len, "destination buffer is too small") };
             return GC_ERR_BUFFER_TOO_SMALL;
         }
-        // S10: open and metadata only. The buffer size contract is already
-        // exercised; no pixels are written yet.
-        unsafe { set_error(error, error_len, "rendering is not implemented") };
-        GC_ERR_NOT_IMPLEMENTED
+        if d.format != 0 && d.format != GC_PIXEL_BGRA8 {
+            unsafe { set_error(error, error_len, "unsupported pixel format") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let image_ref = unsafe { &*image };
+        let engine_ref = unsafe { &*engine };
+        match preview::render(engine_ref, image_ref, (d.target_width, d.target_height)) {
+            Ok(bytes) => {
+                debug_assert_eq!(bytes.len() as u64, required);
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+                }
+                GC_OK
+            }
+            Err(e) => {
+                unsafe { set_error(error, error_len, &e) };
+                GC_ERR_IO
+            }
+        }
     }));
     result.unwrap_or_else(|_| {
         unsafe { set_error(error, error_len, "panic in gc_preview") };

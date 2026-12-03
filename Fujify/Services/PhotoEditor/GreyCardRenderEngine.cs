@@ -18,8 +18,13 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Fujify.Services;
 
 namespace Fujify.Services.PhotoEditor
 {
@@ -67,12 +72,18 @@ namespace Fujify.Services.PhotoEditor
     }
 
     /// <summary>
-    /// S10 open/metadata adapter. Rendering is not implemented; the uniform
-    /// FallbackRenderEngine keeps Fujify for preview/export until it is.
+    /// The GreyCard engine behind the seam: open (full, reduced or
+    /// metadata), the neutral develop into a caller-owned BGRA buffer,
+    /// and the Fujifilm finish set through the one edit mapper. Preview
+    /// only; export, scopes, ROI, draft and compare stay false in the
+    /// capabilities, so the view model keeps them on the Fujify path or
+    /// its fallback.
     /// </summary>
     public sealed class GreyCardRenderEngine : IRenderEngine
     {
         private readonly object _editLock = new();
+        private readonly HashSet<FilmProfileId> _loadedLuts = new();
+        private readonly OfficialLutService _lutService = new();
         private RawEditParameters _edit = new();
         private IntPtr _engine;
         private readonly string? _initError;
@@ -93,7 +104,7 @@ namespace Fujify.Services.PhotoEditor
 
             var options = new GreyCardNative.GcEngineOptions
             {
-                StructSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<GreyCardNative.GcEngineOptions>(),
+                StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcEngineOptions>(),
                 AbiVersion = GreyCardNative.AbiVersion
             };
             byte[] error = new byte[2048];
@@ -117,7 +128,7 @@ namespace Fujify.Services.PhotoEditor
             SupportsMaskOverlay: false,
             SupportsScopes: false,
             SupportsExport: false,
-            SupportsPreview: false);
+            SupportsPreview: _engine != IntPtr.Zero);
 
         public static bool IsNativeAvailable => GreyCardNative.IsAvailable;
         internal IntPtr HandleForTests => _engine;
@@ -127,11 +138,7 @@ namespace Fujify.Services.PhotoEditor
             RenderOpenOptions? options = null,
             CancellationToken ct = default)
         {
-            if (_engine == IntPtr.Zero)
-            {
-                throw new RenderEngineUnavailableException(
-                    _initError ?? "GreyCard native engine is not available.");
-            }
+            ThrowIfUnavailable();
 
             options ??= new RenderOpenOptions();
             return Task.Run(() =>
@@ -139,7 +146,7 @@ namespace Fujify.Services.PhotoEditor
                 ct.ThrowIfCancellationRequested();
                 var open = new GreyCardNative.GcOpenOptions
                 {
-                    StructSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<GreyCardNative.GcOpenOptions>(),
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcOpenOptions>(),
                     AbiVersion = GreyCardNative.AbiVersion,
                     MaxEdge = (uint)Math.Max(0, options.MaxEdge),
                     DecodeFull = options.DecodeFullResolution ? 1u : 0u,
@@ -147,7 +154,7 @@ namespace Fujify.Services.PhotoEditor
                 };
                 var info = new GreyCardNative.GcImageInfo
                 {
-                    StructSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<GreyCardNative.GcImageInfo>(),
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcImageInfo>(),
                     AbiVersion = GreyCardNative.AbiVersion,
                     Make = new byte[64],
                     Model = new byte[64]
@@ -158,8 +165,7 @@ namespace Fujify.Services.PhotoEditor
                     error, (UIntPtr)error.Length);
                 if (code != GreyCardNative.Ok)
                 {
-                    throw new InvalidOperationException(
-                        GreyCardNative.ErrorText(error));
+                    throw new InvalidOperationException(GreyCardNative.ErrorText(error));
                 }
 
                 var metadata = new ImageMetadata(
@@ -184,9 +190,19 @@ namespace Fujify.Services.PhotoEditor
             ArgumentNullException.ThrowIfNull(edit);
             lock (_editLock)
             {
-                // RawEditParameters is not GreyCard's typed Edit; the mapper
-                // is out of scope for S10, so this only keeps UI state.
                 _edit = edit.Clone();
+            }
+            if (_engine == IntPtr.Zero) return;
+            try
+            {
+                // The base lift is not known here; a preview re-sends the
+                // edit with it. This keeps the native state current for any
+                // caller that previews without calling SetEdit again.
+                SyncEdit(edit, 0f);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[GreyCard] edit not applied: {ex.Message}");
             }
         }
 
@@ -198,12 +214,24 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        public Task<float> ComputeBaseLiftAsync(
+        public async Task<float> ComputeBaseLiftAsync(
             string rawPath,
             IOpenImage image,
             int fujiDevelopmentDr,
-            CancellationToken ct = default) =>
-            Task.FromException<float>(NotImplemented());
+            CancellationToken ct = default)
+        {
+            ThrowIfUnavailable();
+            var (ok, decoded, error) = await DngLabNative.DecodeLinearRgbAsync(rawPath, 1600, ct)
+                .ConfigureAwait(false);
+            if (!ok || decoded == null)
+            {
+                throw new InvalidOperationException(error ?? "The RAW could not be decoded for the base lift.");
+            }
+            var renderer = new RawPhotoRenderEngine();
+            return await Task.Run(
+                () => renderer.ComputeNormalizedBaseLiftEv(rawPath, decoded, fujiDevelopmentDr), ct)
+                .ConfigureAwait(false);
+        }
 
         public Task<PreviewFrame> RenderPreviewAsync(
             IOpenImage image,
@@ -212,8 +240,63 @@ namespace Fujify.Services.PhotoEditor
             float asShotKelvin,
             float asShotTint,
             RenderPreviewRequest request,
-            CancellationToken ct = default) =>
-            Task.FromException<PreviewFrame>(NotImplemented());
+            CancellationToken ct = default)
+        {
+            if (image is not GreyCardOpenImage grey) throw new ArgumentException("Expected a GreyCard image.", nameof(image));
+            ThrowIfUnavailable();
+
+            return Task.Run(() =>
+            {
+                ct.ThrowIfCancellationRequested();
+                RawEditParameters previewEdit = request.ForceNeutralCompare
+                    ? NeutralOf(edit)
+                    : edit;
+                SyncEdit(previewEdit, baseLiftEv);
+
+                var (width, height) = ChooseTarget(grey, request);
+                int required = checked(width * height * 4);
+                byte[] bgra = new byte[required];
+                var desc = new GreyCardNative.GcPreviewDesc
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcPreviewDesc>(),
+                    AbiVersion = GreyCardNative.AbiVersion,
+                    TargetWidth = (uint)width,
+                    TargetHeight = (uint)height,
+                    RoiWidth = (uint)grey.Metadata.DisplayWidth,
+                    RoiHeight = (uint)grey.Metadata.DisplayHeight,
+                    Format = 1,
+                    Generation = request.Generation
+                };
+                var info = new GreyCardNative.GcPreviewInfo
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcPreviewInfo>(),
+                    AbiVersion = GreyCardNative.AbiVersion
+                };
+                byte[] error = new byte[4096];
+                var handle = GCHandle.Alloc(bgra, GCHandleType.Pinned);
+                try
+                {
+                    int code = GreyCardNative.gc_preview(
+                        _engine, grey.Handle, ref desc, handle.AddrOfPinnedObject(),
+                        (UIntPtr)bgra.Length, ref info, error, (UIntPtr)error.Length);
+                    if (code != GreyCardNative.Ok)
+                    {
+                        throw new InvalidOperationException(GreyCardNative.ErrorText(error));
+                    }
+                }
+                finally
+                {
+                    handle.Free();
+                }
+
+                var histogram = BuildHistogram(bgra);
+                return new PreviewFrame(
+                    bgra, width, height, width * 4,
+                    0, 0, grey.Metadata.DisplayWidth, grey.Metadata.DisplayHeight,
+                    width / (double)Math.Max(1, grey.Metadata.DisplayWidth),
+                    histogram, null, request.Generation);
+            }, ct);
+        }
 
         public Task<(int Width, int Height)> GetPreviewSizeAsync(
             IOpenImage image,
@@ -221,8 +304,18 @@ namespace Fujify.Services.PhotoEditor
             bool useFullResolution,
             bool applyCrop,
             bool applyStraighten,
-            CancellationToken ct = default) =>
-            Task.FromException<(int Width, int Height)>(NotImplemented());
+            CancellationToken ct = default)
+        {
+            if (image is not GreyCardOpenImage grey) throw new ArgumentException("Expected a GreyCard image.", nameof(image));
+            int width = useFullResolution ? grey.Metadata.Width : grey.Metadata.DisplayWidth;
+            int height = useFullResolution ? grey.Metadata.Height : grey.Metadata.DisplayHeight;
+            if (applyCrop && edit.HasCrop)
+            {
+                width = Math.Max(1, (int)Math.Round(width * Math.Clamp(edit.CropWidth, 0f, 1f)));
+                height = Math.Max(1, (int)Math.Round(height * Math.Clamp(edit.CropHeight, 0f, 1f)));
+            }
+            return Task.FromResult((width, height));
+        }
 
         public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
             IOpenImage image,
@@ -267,7 +360,114 @@ namespace Fujify.Services.PhotoEditor
             return ValueTask.CompletedTask;
         }
 
+        private void SyncEdit(RawEditParameters edit, float baseLiftEv)
+        {
+            if (OfficialLutService.GetSpec(edit.FilmProfile) != null)
+            {
+                EnsureLut(edit.FilmProfile);
+            }
+
+            byte[] json = Encoding.UTF8.GetBytes(GreyCardEditMapper.ToJson(edit, baseLiftEv));
+            byte[] error = new byte[4096];
+            int code = GreyCardNative.gc_edit_set_json(
+                _engine, json, (UIntPtr)json.Length, error, (UIntPtr)error.Length);
+            if (code != GreyCardNative.Ok)
+            {
+                throw new InvalidOperationException(GreyCardNative.ErrorText(error));
+            }
+        }
+
+        private void EnsureLut(FilmProfileId profile)
+        {
+            if (profile == FilmProfileId.Neutral || profile == FilmProfileId.FLog2Flat) return;
+            if (profile == FilmProfileId.CustomLut)
+            {
+                throw new InvalidOperationException("Custom LUTs are not on the GreyCard preview path yet.");
+            }
+            if (OfficialLutService.GetSpec(profile) == null) return;
+            if (_loadedLuts.Contains(profile)) return;
+
+            _ = _lutService.LoadLut(profile);
+            string path = _lutService.ResolveLutFilePath(profile)
+                ?? throw new FileNotFoundException($"Official LUT for {profile} is not installed.");
+            byte[] bytes = File.ReadAllBytes(path);
+            if (!GreyCardFujifilmStage.SetLut(_engine, profile, bytes, out string? error))
+            {
+                throw new InvalidOperationException(error ?? "The LUT could not be handed to GreyCard.");
+            }
+            _loadedLuts.Add(profile);
+        }
+
+        private static RawEditParameters NeutralOf(RawEditParameters edit)
+        {
+            var neutral = edit.Clone();
+            neutral.FilmProfile = FilmProfileId.Neutral;
+            neutral.LutStrength = 0f;
+            neutral.ExposureEv = 0f;
+            neutral.Contrast = 0f;
+            neutral.Highlights = 0f;
+            neutral.Shadows = 0f;
+            neutral.Whites = 0f;
+            neutral.Blacks = 0f;
+            neutral.DynamicRange = 100;
+            return neutral;
+        }
+
+        private static (int Width, int Height) ChooseTarget(GreyCardOpenImage image, RenderPreviewRequest request)
+        {
+            int sourceW = Math.Max(1, image.Metadata.DisplayWidth);
+            int sourceH = Math.Max(1, image.Metadata.DisplayHeight);
+            if (request.TargetWidth > 0 && request.TargetHeight > 0)
+            {
+                return (request.TargetWidth, request.TargetHeight);
+            }
+
+            int longEdge;
+            if (request.ViewportWidth > 0 && request.ViewportHeight > 0)
+            {
+                longEdge = Math.Max(1, Math.Max(request.ViewportWidth, request.ViewportHeight));
+            }
+            else
+            {
+                longEdge = 1600;
+            }
+            if (request.IsInteractiveDraft)
+            {
+                longEdge = Math.Min(longEdge, request.DraftMaxEdge > 0 ? request.DraftMaxEdge : 900);
+            }
+            longEdge = Math.Min(longEdge, Math.Max(sourceW, sourceH));
+            double scale = longEdge / (double)Math.Max(sourceW, sourceH);
+            return (Math.Max(1, (int)Math.Round(sourceW * scale)),
+                    Math.Max(1, (int)Math.Round(sourceH * scale)));
+        }
+
+        private static HistogramData BuildHistogram(byte[] bgra)
+        {
+            var luma = new int[256];
+            var r = new int[256];
+            var g = new int[256];
+            var b = new int[256];
+            for (int i = 0; i < bgra.Length; i += 4)
+            {
+                b[bgra[i]]++;
+                g[bgra[i + 1]]++;
+                r[bgra[i + 2]]++;
+                int l = (int)(0.2126 * bgra[i + 2] + 0.7152 * bgra[i + 1] + 0.0722 * bgra[i] + 0.5);
+                luma[Math.Clamp(l, 0, 255)]++;
+            }
+            return new HistogramData(luma, r, g, b);
+        }
+
+        private void ThrowIfUnavailable()
+        {
+            if (_engine == IntPtr.Zero)
+            {
+                throw new RenderEngineUnavailableException(
+                    _initError ?? "GreyCard native engine is not available.");
+            }
+        }
+
         private static RenderEngineUnavailableException NotImplemented() =>
-            new("GreyCard rendering is not implemented yet.");
+            new("GreyCard rendering is not implemented for this operation yet.");
     }
 }

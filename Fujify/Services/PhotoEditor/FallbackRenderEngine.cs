@@ -123,9 +123,9 @@ namespace Fujify.Services.PhotoEditor
             float asShotTint,
             RenderPreviewRequest request,
             CancellationToken ct = default) =>
-            UsePrimary
-                ? _primary.RenderDisplayLinearAsync(image, edit, baseLiftEv, asShotKelvin, asShotTint, request, ct)
-                : _fallback.RenderDisplayLinearAsync(image, edit, baseLiftEv, asShotKelvin, asShotTint, request, ct);
+            // The seam has no capability bit for this stage; the fallback
+            // (the Fujify adapter) is the one that implements it.
+            _fallback.RenderDisplayLinearAsync(image, edit, baseLiftEv, asShotKelvin, asShotTint, request, ct);
 
         public Task ExportAsync(
             string rawPath,
@@ -137,15 +137,10 @@ namespace Fujify.Services.PhotoEditor
             IProgress<RenderProgress>? progress = null,
             CancellationToken ct = default)
         {
-            if (!UsePrimary)
+            if (!UsePrimary || !_primary.Capabilities.SupportsExport)
             {
                 return _fallback.ExportAsync(rawPath, outputPath, edit, settings,
                     fujiDevelopmentDr, overrideBaseLiftEv, progress, ct);
-            }
-            if (!_primary.Capabilities.SupportsExport)
-            {
-                return Task.FromException(new RenderEngineUnavailableException(
-                    $"{_primary.Kind} does not support export."));
             }
             return _primary.ExportAsync(rawPath, outputPath, edit, settings,
                 fujiDevelopmentDr, overrideBaseLiftEv, progress, ct);
@@ -159,7 +154,7 @@ namespace Fujify.Services.PhotoEditor
             int outWidth,
             int outHeight,
             CancellationToken ct = default) =>
-            UsePrimary
+            UsePrimary && _primary.Capabilities.SupportsScopes
                 ? _primary.ComputeScopesAsync(bgra, width, height, kind, outWidth, outHeight, ct)
                 : _fallback.ComputeScopesAsync(bgra, width, height, kind, outWidth, outHeight, ct);
 

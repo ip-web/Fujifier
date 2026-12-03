@@ -17,6 +17,7 @@ greycard-edit = { path = "../vendor/greycard/crates/greycard-edit" }
 greycard-render = { path = "../vendor/greycard/crates/greycard-render" }
 greycard-gpu = { path = "../vendor/greycard/crates/greycard-gpu" }
 greycard-viewport = { path = "../vendor/greycard/crates/greycard-viewport" }
+serde_json = "1"
 
 [profile.release]
 opt-level = 3
