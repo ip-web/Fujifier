@@ -57,7 +57,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public async Task GreyCardSelection_FailsClearly()
+        public async Task GreyCardSelection_ReportsFallbackAndFailsOnMissingFile()
         {
             string? old = Environment.GetEnvironmentVariable(RenderEngineFactory.EnvironmentVariable);
             try
@@ -70,7 +70,7 @@ namespace Fujify.Tests
 
                 var ex = await Assert.ThrowsAsync<InvalidOperationException>(
                     () => engine.OpenAsync("missing.raw"));
-                Assert.Contains("decode", ex.Message, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("does not exist", ex.Message, StringComparison.OrdinalIgnoreCase);
             }
             finally
             {
@@ -499,6 +499,47 @@ namespace Fujify.Tests
                 : 0f;
             float seamLift = await engine.ComputeBaseLiftAsync(raw, image, 100);
             Assert.Equal(directLift, seamLift);
+        }
+
+        [Fact]
+        public async Task FujifyAdapter_OfficialLutPreview_MatchesDirect()
+        {
+            string? root = FindRepoRoot();
+            if (root == null)
+            {
+                return;
+            }
+
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!File.Exists(raw))
+            {
+                return;
+            }
+
+            var lutService = new OfficialLutService();
+            if (!lutService.AreAllOfficialLutsInstalled())
+            {
+                return;
+            }
+
+            var (ok, decoded, _) = await DngLabNative.DecodeLinearRgbAsync(raw, maxEdge: 640);
+            Assert.True(ok && decoded != null);
+            var (k, t) = WhiteBalanceMath.EstimateAsShotTemperatureAndTint(decoded!.WbCoeffs, decoded.CamToSrgb);
+            var edit = new RawEditParameters
+            {
+                FilmProfile = FilmProfileId.ClassicNegative,
+                TemperatureKelvin = k,
+                Tint = t,
+                ExposureEv = 0.1f
+            };
+
+            var engine = new RawPhotoRenderEngine(lutService);
+            await using var adapter = new FujifyRenderEngineAdapter(engine);
+            using var image = FujifyOpenImage.Wrap(decoded);
+            var expected = engine.Render(decoded, edit, 0f, k, t);
+            var actual = await adapter.RenderPreviewAsync(
+                image, edit, 0f, k, t, new RenderPreviewRequest());
+            Assert.True(expected.BgraBytes.SequenceEqual(actual.BgraBytes));
         }
 
         [Fact]
