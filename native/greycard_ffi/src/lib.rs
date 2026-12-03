@@ -35,6 +35,11 @@ pub const GC_ERR_IO: i32 = 5;
 pub const GC_ERR_ABI: i32 = 6;
 
 pub const GC_PIXEL_BGRA8: u32 = 1;
+/// Diagnostic only (S14): interleaved f32 RGB in the working space,
+/// linear Rec.2020.
+pub const GC_PIXEL_F32_RGB_LINEAR_WORKING: u32 = 2;
+/// Diagnostic only (S14): interleaved f32 RGB, sRGB encoded.
+pub const GC_PIXEL_F32_RGB_SRGB: u32 = 3;
 
 #[repr(C)]
 pub struct GcEngineOptions {
@@ -89,6 +94,34 @@ pub struct GcPreviewDesc {
 
 #[repr(C)]
 pub struct GcPreviewInfo {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub required_size: u64,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub format: u32,
+}
+
+/// Diagnostic only (S14): a crop of the linear working picture, or a
+/// synthetic linear picture to finish. `width`/`height` are the source
+/// size for a finish and are ignored for a linear read.
+#[repr(C)]
+pub struct GcDebugImageDesc {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub width: u32,
+    pub height: u32,
+    pub roi_x: u32,
+    pub roi_y: u32,
+    pub roi_width: u32,
+    pub roi_height: u32,
+    pub format: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+pub struct GcDebugImageInfo {
     pub struct_size: u32,
     pub abi_version: u32,
     pub required_size: u64,
@@ -575,6 +608,179 @@ pub unsafe extern "C" fn gc_preview(
     }));
     result.unwrap_or_else(|_| {
         unsafe { set_error(error, error_len, "panic in gc_preview") };
+        GC_ERR_PANIC
+    })
+}
+
+/// Diagnostic only (S14): the developed linear working-space picture
+/// (optionally a crop in full-image coordinates), interleaved f32 RGB.
+/// Not used by the app; it exists so decode isolation can compare the
+/// same stage the preview develops.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_debug_linear(
+    engine: *mut GcEngine,
+    image: *mut GcImage,
+    desc: *const GcDebugImageDesc,
+    dst: *mut u8,
+    dst_len: usize,
+    out_info: *mut GcDebugImageInfo,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() || image.is_null() || desc.is_null() {
+            unsafe { set_error(error, error_len, "engine, image or desc is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let d = unsafe { &*desc };
+        if d.abi_version != GC_ABI_VERSION {
+            unsafe { set_error(error, error_len, "unsupported ABI version") };
+            return GC_ERR_ABI;
+        }
+        if d.struct_size < std::mem::size_of::<GcDebugImageDesc>() as u32 {
+            unsafe { set_error(error, error_len, "debug desc struct is too small") };
+            return GC_ERR_ABI;
+        }
+        if d.format != 0 && d.format != GC_PIXEL_F32_RGB_LINEAR_WORKING {
+            unsafe { set_error(error, error_len, "unsupported pixel format") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let engine_ref = unsafe { &*engine };
+        let image_ref = unsafe { &*image };
+        match preview::debug_linear(
+            engine_ref,
+            image_ref,
+            (d.roi_x, d.roi_y, d.roi_width, d.roi_height),
+            d.reserved & 1 != 0,
+        ) {
+            Ok((width, height, pixels)) => {
+                let stride = (width as u64 * 3 * 4) as u32;
+                let required = (width as u64) * (height as u64) * 3 * 4;
+                let info = GcDebugImageInfo {
+                    struct_size: std::mem::size_of::<GcDebugImageInfo>() as u32,
+                    abi_version: GC_ABI_VERSION,
+                    required_size: required,
+                    width: width as u32,
+                    height: height as u32,
+                    stride,
+                    format: GC_PIXEL_F32_RGB_LINEAR_WORKING,
+                };
+                if !out_info.is_null() {
+                    unsafe { *out_info = info };
+                }
+                if dst.is_null() {
+                    unsafe { set_error(error, error_len, "destination buffer is null") };
+                    return GC_ERR_INVALID_ARGUMENT;
+                }
+                if (dst_len as u64) < required {
+                    unsafe { set_error(error, error_len, "destination buffer is too small") };
+                    return GC_ERR_BUFFER_TOO_SMALL;
+                }
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        pixels.as_ptr() as *const u8,
+                        dst,
+                        pixels.len() * std::mem::size_of::<f32>(),
+                    );
+                }
+                GC_OK
+            }
+            Err(e) => {
+                unsafe { set_error(error, error_len, &e) };
+                GC_ERR_IO
+            }
+        }
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_debug_linear") };
+        GC_ERR_PANIC
+    })
+}
+
+/// Diagnostic only (S14): GreyCard's finish over a caller-owned linear
+/// working-space picture, sRGB-encoded f32 RGB out. No develop and no
+/// resize, so a synthetic picture reaches the same finish the preview
+/// uses.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_debug_finish(
+    engine: *mut GcEngine,
+    desc: *const GcDebugImageDesc,
+    src: *const f32,
+    src_len: usize,
+    dst: *mut f32,
+    dst_len: usize,
+    out_info: *mut GcDebugImageInfo,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() || desc.is_null() || src.is_null() {
+            unsafe { set_error(error, error_len, "engine, desc or source is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let d = unsafe { &*desc };
+        if d.abi_version != GC_ABI_VERSION {
+            unsafe { set_error(error, error_len, "unsupported ABI version") };
+            return GC_ERR_ABI;
+        }
+        if d.struct_size < std::mem::size_of::<GcDebugImageDesc>() as u32 {
+            unsafe { set_error(error, error_len, "debug desc struct is too small") };
+            return GC_ERR_ABI;
+        }
+        if d.width == 0 || d.height == 0 {
+            unsafe { set_error(error, error_len, "source size must be non-zero") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        if d.format != 0 && d.format != GC_PIXEL_F32_RGB_LINEAR_WORKING {
+            unsafe { set_error(error, error_len, "unsupported source format") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let required = (d.width as u64) * (d.height as u64) * 3;
+        if (src_len as u64) < required {
+            unsafe { set_error(error, error_len, "source buffer is too small") };
+            return GC_ERR_BUFFER_TOO_SMALL;
+        }
+        let info = GcDebugImageInfo {
+            struct_size: std::mem::size_of::<GcDebugImageInfo>() as u32,
+            abi_version: GC_ABI_VERSION,
+            required_size: required * 4,
+            width: d.width,
+            height: d.height,
+            stride: d.width.saturating_mul(3 * 4),
+            format: GC_PIXEL_F32_RGB_SRGB,
+        };
+        if !out_info.is_null() {
+            unsafe { *out_info = info };
+        }
+        if dst.is_null() {
+            unsafe { set_error(error, error_len, "destination buffer is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        if (dst_len as u64) < required {
+            unsafe { set_error(error, error_len, "destination buffer is too small") };
+            return GC_ERR_BUFFER_TOO_SMALL;
+        }
+        let input = unsafe { std::slice::from_raw_parts(src, required as usize) };
+        let engine_ref = unsafe { &*engine };
+        match preview::debug_finish(engine_ref, d.width as usize, d.height as usize, input) {
+            Ok(out) => {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        out.as_ptr(),
+                        dst,
+                        out.len(),
+                    );
+                }
+                GC_OK
+            }
+            Err(e) => {
+                unsafe { set_error(error, error_len, &e) };
+                GC_ERR_IO
+            }
+        }
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_debug_finish") };
         GC_ERR_PANIC
     })
 }

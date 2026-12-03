@@ -37,6 +37,8 @@ namespace Fujify.Services.PhotoEditor
         public const int ErrAbi = 6;
         public const int PingValue = 0x50494E47;
         public const uint FujifilmPreserveHue = 1;
+        public const uint PixelF32RgbLinearWorking = 2;
+        public const uint PixelF32RgbSrgb = 3;
 
         private static readonly Lazy<IntPtr> Library = new(() =>
         {
@@ -198,6 +200,57 @@ namespace Fujify.Services.PhotoEditor
             uint kind,
             IntPtr outBins,
             UIntPtr outLen,
+            byte[] error,
+            UIntPtr errorLen);
+
+        /// <summary>Diagnostic only (S14); the app never calls these.</summary>
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcDebugImageDesc
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public uint Width;
+            public uint Height;
+            public uint RoiX;
+            public uint RoiY;
+            public uint RoiWidth;
+            public uint RoiHeight;
+            public uint Format;
+            public uint Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcDebugImageInfo
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public ulong RequiredSize;
+            public uint Width;
+            public uint Height;
+            public uint Stride;
+            public uint Format;
+        }
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_debug_linear(
+            IntPtr engine,
+            IntPtr image,
+            ref GcDebugImageDesc desc,
+            IntPtr dst,
+            UIntPtr dstLen,
+            ref GcDebugImageInfo info,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_debug_finish(
+            IntPtr engine,
+            ref GcDebugImageDesc desc,
+            IntPtr src,
+            UIntPtr srcLen,
+            IntPtr dst,
+            UIntPtr dstLen,
+            ref GcDebugImageInfo info,
             byte[] error,
             UIntPtr errorLen);
 

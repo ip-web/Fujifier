@@ -46,6 +46,7 @@ namespace Fujify.Tests
         [Theory]
         [InlineData("Canon-EOS-D60.CRW")]
         [InlineData("Fujifilm-X-T4.RAF")]
+        [InlineData("Nikon-Z6.NEF")]
         public async Task PrintPreviewHash(string name)
         {
             string? root = Environment.GetEnvironmentVariable("FUJIFY_TEST_RAW_ROOT") ?? FindRepoRoot();
