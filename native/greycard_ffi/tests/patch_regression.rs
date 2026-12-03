@@ -111,6 +111,12 @@ fn patch_0006_vendored_test_scope_and_fixtures() {
             .contains("GPU AMaZE tolerance varies by adapter"),
         "0006 lost: the adapter-sensitive AMaZE tolerance test must stay documented"
     );
+    assert!(
+        read("native/vendor/greycard/crates/greycard-gpu/tests/ca.rs")
+            .matches("GPU CA tolerance varies by adapter")
+            .count() == 3,
+        "0006 lost: the adapter-sensitive CA tolerance tests must stay documented"
+    );
     for fixture in [
         "native/vendor/greycard/fuzz/corpus/focus_point/seed-cr3-two-in-focus",
         "native/vendor/greycard/fuzz/corpus/join_json/seed-meta-location",

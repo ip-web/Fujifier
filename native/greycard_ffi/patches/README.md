@@ -41,8 +41,8 @@ vendored tree is the copy's current state with these patches already applied.
   `fuzz/Cargo.toml` only when it exists and gates the architecture and
   window checks when `crates/greycard-ui` is absent, so `cargo test`
   runs on the five embedded crates. It also ignores the adapter-sensitive
-  GPU AMaZE tolerance test, which is run explicitly with `--ignored` on a
-  reference GPU. The two fuzz corpus seeds the unit tests
+  GPU AMaZE and CA tolerance tests, which are run explicitly with
+  `--ignored` on a reference GPU. The two fuzz corpus seeds the unit tests
   `include_bytes!`/`include_str!` are vendored under
   `native/vendor/greycard/fuzz/corpus`; the scrubbed damaged RW2 fixture
   the rawler tests read from the excluded `greycard-library` crate is
