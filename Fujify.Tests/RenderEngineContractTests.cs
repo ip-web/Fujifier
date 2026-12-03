@@ -19,6 +19,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -644,6 +645,130 @@ namespace Fujify.Tests
             {
                 Environment.SetEnvironmentVariable(RenderEngineFactory.EnvironmentVariable, old);
             }
+        }
+
+        [Fact]
+        public async Task DraftPreview_FirstVsCached_Timing()
+        {
+            string? root = FindRepoRoot();
+            if (root == null)
+            {
+                return;
+            }
+
+            string raw = Path.Combine(root, "test_files", "Fujifilm-X-T4.RAF");
+            if (!File.Exists(raw))
+            {
+                return;
+            }
+
+            await using var engine = RenderEngineFactory.Create(RenderEngineKind.Fujify);
+            using var image = await engine.OpenAsync(raw, new RenderOpenOptions(
+                DecodeFullResolution: true, DisplayEdge: 1600));
+            var edit = new RawEditParameters
+            {
+                FilmProfile = FilmProfileId.FLog2Flat,
+                ExposureEv = 0.1f
+            };
+            var request = new RenderPreviewRequest(
+                IsInteractiveDraft: true,
+                UseFullResolution: true,
+                DraftMaxEdge: 1600);
+
+            var sw = Stopwatch.StartNew();
+            var first = await engine.RenderPreviewAsync(
+                image, edit, 0f, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint,
+                request);
+            long firstMs = sw.ElapsedMilliseconds;
+
+            sw.Restart();
+            var second = await engine.RenderPreviewAsync(
+                image, edit, 0f, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint,
+                request);
+            long secondMs = sw.ElapsedMilliseconds;
+
+            Assert.True(first.BgraBytes.SequenceEqual(second.BgraBytes));
+            string path = Path.Combine(Path.GetTempPath(), "fujify_draft_timing.csv");
+            File.WriteAllText(path, $"first_ms,second_ms\n{firstMs},{secondMs}\n");
+        }
+
+        [Fact]
+        public async Task IOpenImage_Dispose_IsIdempotentAndRejected()
+        {
+            int w = 32;
+            int h = 24;
+            float[] px = new float[w * h * 3];
+            for (int i = 0; i < px.Length; i++)
+            {
+                px[i] = 0.1f + (i % 13) * 0.01f;
+            }
+
+            var raw = new DecodedLinearRaw(
+                px, w, h, [1f, 1f, 1f, 1f],
+                [1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f], 0f, 1, false);
+            await using var adapter = new FujifyRenderEngineAdapter(new RawPhotoRenderEngine());
+            var image = FujifyOpenImage.Wrap(raw);
+            image.Dispose();
+            image.Dispose();
+
+            await Assert.ThrowsAsync<ObjectDisposedException>(() =>
+                adapter.RenderPreviewAsync(
+                    image, new RawEditParameters(), 0f, 5500f, 0f,
+                    new RenderPreviewRequest()));
+            Assert.Throws<ObjectDisposedException>(() =>
+            {
+                _ = adapter.GetPreviewSizeAsync(
+                    image, new RawEditParameters(), false, true, true);
+            });
+        }
+
+        [Fact]
+        public async Task NativeOpenRenderDispose50_DoesNotGrowUnbounded()
+        {
+            string? root = FindRepoRoot();
+            if (root == null)
+            {
+                return;
+            }
+
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!File.Exists(raw) || !DngLabNative.IsAvailable)
+            {
+                return;
+            }
+
+            var samples = new List<(string Label, long Managed, long Private)>();
+            void Sample(string label)
+            {
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+                samples.Add((label, GC.GetTotalMemory(forceFullCollection: false),
+                    Process.GetCurrentProcess().PrivateMemorySize64));
+            }
+
+            Sample("start");
+            for (int i = 0; i < 50; i++)
+            {
+                var engine = new RawPhotoRenderEngine();
+                await using var adapter = new FujifyRenderEngineAdapter(engine);
+                using var image = await adapter.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 640));
+                var edit = new RawEditParameters { FilmProfile = FilmProfileId.FLog2Flat };
+                _ = await adapter.RenderPreviewAsync(
+                    image, edit, 0f, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint,
+                    new RenderPreviewRequest());
+                if ((i + 1) % 10 == 0)
+                {
+                    Sample($"after-{i + 1}");
+                }
+            }
+
+            string path = Path.Combine(Path.GetTempPath(), "fujify_native_leak.csv");
+            File.WriteAllLines(path, samples.Select(s => $"{s.Label},{s.Managed},{s.Private}"));
+            var first = samples[0];
+            var last = samples[^1];
+            Assert.True(last.Private - first.Private < 300L * 1024 * 1024,
+                $"private bytes grew by {last.Private - first.Private} bytes");
         }
 
         [Fact]

@@ -1072,6 +1072,9 @@ namespace Fujify.ViewModels
                     float asShotTint = photo.AsShotTint;
                     bool applyCrop = !IsCropMode;
 
+                    // Mask components are stored in the framed (post-crop/rotate)
+                    // canvas, so the geometry has to be applied before the mask
+                    // proxy is built. The render itself still goes through the seam.
                     var effectivePreview = compare
                         ? ImageGeometryTransform.ApplyTransform(raw, snapshot, applyCrop, CancellationToken.None)
                         : GetOrComputeTransformedRaw(photo, raw, snapshot, isFull: false, applyCrop: applyCrop);

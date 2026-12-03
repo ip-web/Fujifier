@@ -4750,53 +4750,6 @@ namespace Fujify.ViewModels
             _ = Task.Run(RunInteractiveDraftLoop);
         }
 
-        private RenderedPhotoResult RenderZoomedViewportSmart(
-            DecodedLinearRaw effFull,
-            RawEditParameters snapshot,
-            int x0,
-            int y0,
-            int cw,
-            int ch,
-            float baseLift,
-            float asShotK,
-            float asShotTint,
-            bool compare,
-            bool applyCrop,
-            string? overlayMaskId,
-            PointColorTarget? visualizePointColor,
-            bool visualizeSpots,
-            bool isInteractiveDraft,
-            CancellationToken ct)
-        {
-            int vpW, vpH;
-            lock (_ctsLock)
-            {
-                vpW = _viewportPhysW > 100 ? _viewportPhysW : 1600;
-                vpH = _viewportPhysH > 100 ? _viewportPhysH : 1000;
-            }
-
-            var request = ApplyPreviewCapabilities(new RenderPreviewRequest(
-                RoiX: x0,
-                RoiY: y0,
-                RoiW: cw,
-                RoiH: ch,
-                ForceNeutralCompare: compare,
-                IsCroppedCanvas: applyCrop,
-                OverlayMaskId: overlayMaskId,
-                VisualizePointColor: visualizePointColor,
-                OverlayStyle: MaskOverlayStyleMode,
-                VisualizeSpots: visualizeSpots,
-                IsInteractiveDraft: isInteractiveDraft,
-                ApplyStraighten: false,
-                ImageAlreadyTransformed: true,
-                ViewportWidth: vpW,
-                ViewportHeight: vpH));
-            var image = FujifyOpenImage.Wrap(effFull);
-            var frame = _renderEngineSeam.RenderPreviewAsync(
-                image, snapshot, baseLift, asShotK, asShotTint, request, ct).GetAwaiter().GetResult();
-            return frame.ToRenderedPhotoResult();
-        }
-
         private void RunInteractiveDraftLoop()
         {
             try
@@ -4839,16 +4792,44 @@ namespace Fujify.ViewModels
                     var sw = System.Diagnostics.Stopwatch.StartNew();
                     if (useFullRoi && _activeFullRaw != null)
                     {
-                        var effFull = compare
-                            ? ImageGeometryTransform.ApplyTransform(_activeFullRaw, snapshot, applyCrop, CancellationToken.None, applyStraighten)
-                            : GetOrComputeTransformedRaw(photo, _activeFullRaw, snapshot, isFull: true, applyCrop: applyCrop, applyStraighten: applyStraighten);
-                        int x0 = Math.Clamp(rx, 0, Math.Max(0, effFull.Width - 1));
-                        int y0 = Math.Clamp(ry, 0, Math.Max(0, effFull.Height - 1));
-                        int cw = Math.Clamp(rw, 1, effFull.Width - x0);
-                        int ch = Math.Clamp(rh, 1, effFull.Height - y0);
-                        var rendered = RenderZoomedViewportSmart(
-                            effFull, snapshot, x0, y0, cw, ch, baseLift, asShotK, asShotTint, compare,
-                            applyCrop, overlayMaskId, visualizePointColor, visualizeSpots, isInteractiveDraft: true, CancellationToken.None);
+                        var roiImage = _activeFullOpenImage
+                            ?? FujifyOpenImage.Wrap(
+                                _activeFullRaw, _activeDisplayRaw ?? _activeFullRaw,
+                                hasFullResolution: true, sourcePath: null);
+                        var (previewW, previewH) = _renderEngineSeam.GetPreviewSizeAsync(
+                            roiImage, snapshot, useFullResolution: true,
+                            applyCrop, applyStraighten, CancellationToken.None).GetAwaiter().GetResult();
+                        int x0 = Math.Clamp(rx, 0, Math.Max(0, previewW - 1));
+                        int y0 = Math.Clamp(ry, 0, Math.Max(0, previewH - 1));
+                        int cw = Math.Clamp(rw, 1, previewW - x0);
+                        int ch = Math.Clamp(rh, 1, previewH - y0);
+                        int vpW, vpH;
+                        lock (_ctsLock)
+                        {
+                            vpW = _viewportPhysW > 100 ? _viewportPhysW : 1600;
+                            vpH = _viewportPhysH > 100 ? _viewportPhysH : 1000;
+                        }
+                        var roiRequest = ApplyPreviewCapabilities(new RenderPreviewRequest(
+                            RoiX: x0,
+                            RoiY: y0,
+                            RoiW: cw,
+                            RoiH: ch,
+                            ForceNeutralCompare: compare,
+                            IsCroppedCanvas: applyCrop,
+                            OverlayMaskId: overlayMaskId,
+                            VisualizePointColor: visualizePointColor,
+                            OverlayStyle: MaskOverlayStyleMode,
+                            VisualizeSpots: visualizeSpots,
+                            IsInteractiveDraft: true,
+                            ApplyStraighten: applyStraighten,
+                            UseFullResolution: true,
+                            ViewportWidth: vpW,
+                            ViewportHeight: vpH,
+                            Generation: (ulong)gen));
+                        var roiFrame = _renderEngineSeam.RenderPreviewAsync(
+                            roiImage, snapshot, baseLift, asShotK, asShotTint, roiRequest,
+                            CancellationToken.None).GetAwaiter().GetResult();
+                        var rendered = roiFrame.ToRenderedPhotoResult();
                         sw.Stop();
                         _interactiveNeedsFullSettle = true;
 
@@ -5017,9 +4998,16 @@ namespace Fujify.ViewModels
                         var histRaw = needHist ? GetTinyHistogramRaw() : null;
                         if (histRaw != null)
                         {
-                            var eff = ImageGeometryTransform.ApplyTransform(histRaw, snap, !IsCropMode, ct, !IsCropMode);
-                            var rendered = _renderEngine.Render(eff, snap, photo.BaseLiftEv, photo.AsShotKelvin, photo.AsShotTint, false, ct,
-                                isCroppedCanvas: !IsCropMode, isInteractiveDraft: true);
+                            var histImage = FujifyOpenImage.Wrap(
+                                histRaw, histRaw, hasFullResolution: false, sourcePath: null);
+                            var histRequest = ApplyPreviewCapabilities(new RenderPreviewRequest(
+                                IsCroppedCanvas: !IsCropMode,
+                                ApplyStraighten: !IsCropMode,
+                                IsInteractiveDraft: true));
+                            var histFrame = await _renderEngineSeam.RenderPreviewAsync(
+                                histImage, snap, photo.BaseLiftEv, photo.AsShotKelvin,
+                                photo.AsShotTint, histRequest, ct).ConfigureAwait(false);
+                            var rendered = histFrame.ToRenderedPhotoResult();
                             if (!ct.IsCancellationRequested && SelectedPhoto == photo)
                             {
                                 var histL = BuildHistogramPolygon(rendered.HistLuma);

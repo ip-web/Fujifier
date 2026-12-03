@@ -91,6 +91,13 @@ namespace Fujify.Services.PhotoEditor
     /// An opened image, owned by the engine that opened it. Width/Height are
     /// the display-resolution dimensions; Metadata carries the full dimensions
     /// and whether a full-resolution decode is available.
+    ///
+    /// Ownership: the caller disposes it exactly once, after cancelling any
+    /// in-flight render that uses it. A preview image and a full-resolution
+    /// image may be the same object; dispose that object once. An image must
+    /// not be used after disposal, and must not be passed to another engine
+    /// instance. Replacement follows the same rule: cancel, then dispose.
+    /// Disposal is idempotent.
     /// </summary>
     public interface IOpenImage : IDisposable
     {

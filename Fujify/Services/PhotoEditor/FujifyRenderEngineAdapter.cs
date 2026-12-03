@@ -55,8 +55,45 @@ namespace Fujify.Services.PhotoEditor
         private string? _displayTransformKey;
         private DecodedLinearRaw? _displayTransform;
 
+        private readonly object _draftLock = new();
+        private DecodedLinearRaw? _draftSource;
+        private int _draftEdge;
+        private DecodedLinearRaw? _draftResult;
+        private bool _disposed;
+
         internal DecodedLinearRaw PixelsFor(bool roi) =>
             roi && HasFullResolution ? FullPixels : DisplayPixels;
+
+        internal bool IsDisposed => _disposed;
+
+        internal void ThrowIfDisposed()
+        {
+            if (_disposed)
+            {
+                throw new ObjectDisposedException(nameof(FujifyOpenImage));
+            }
+        }
+
+        internal DecodedLinearRaw DownscaleForDraft(DecodedLinearRaw source, int maxEdge, CancellationToken ct)
+        {
+            ThrowIfDisposed();
+            lock (_draftLock)
+            {
+                if (ReferenceEquals(_draftSource, source) && _draftEdge == maxEdge && _draftResult != null)
+                {
+                    return _draftResult;
+                }
+            }
+
+            var down = RenderSupport.DownsampleLinearRaw(source, maxEdge);
+            lock (_draftLock)
+            {
+                _draftSource = source;
+                _draftEdge = maxEdge;
+                _draftResult = down;
+            }
+            return down;
+        }
 
         internal DecodedLinearRaw TransformForPreview(
             RawEditParameters p,
@@ -215,6 +252,12 @@ namespace Fujify.Services.PhotoEditor
 
         public void Dispose()
         {
+            _disposed = true;
+            lock (_draftLock)
+            {
+                _draftSource = null;
+                _draftResult = null;
+            }
         }
     }
 
@@ -313,6 +356,7 @@ namespace Fujify.Services.PhotoEditor
                 throw new RenderEngineUnavailableException(
                     "The Fujify adapter needs an image opened by the Fujify engine.");
             }
+            fujifyImage.ThrowIfDisposed();
 
             if (request.Generation != 0)
             {
@@ -345,7 +389,7 @@ namespace Fujify.Services.PhotoEditor
                     if (request.IsInteractiveDraft && request.DraftMaxEdge > 0 &&
                         Math.Max(raw.Width, raw.Height) > request.DraftMaxEdge)
                     {
-                        raw = RenderSupport.DownsampleLinearRaw(raw, request.DraftMaxEdge);
+                        raw = fujifyImage.DownscaleForDraft(raw, request.DraftMaxEdge, operation.Token);
                     }
 
                     RenderedPhotoResult rendered;
@@ -444,6 +488,7 @@ namespace Fujify.Services.PhotoEditor
                 throw new RenderEngineUnavailableException(
                     "The Fujify adapter needs an image opened by the Fujify engine.");
             }
+            fujifyImage.ThrowIfDisposed();
 
             return Task.Run(() =>
             {
@@ -468,6 +513,7 @@ namespace Fujify.Services.PhotoEditor
                 throw new RenderEngineUnavailableException(
                     "The Fujify adapter needs an image opened by the Fujify engine.");
             }
+            fujifyImage.ThrowIfDisposed();
 
             var operation = BeginOperation(ct);
             try
@@ -510,6 +556,7 @@ namespace Fujify.Services.PhotoEditor
                 throw new RenderEngineUnavailableException(
                     "The Fujify adapter needs an image opened by the Fujify engine.");
             }
+            fujifyImage.ThrowIfDisposed();
 
             return Task.Run(
                 () => _engine.ComputeNormalizedBaseLiftEv(rawPath, fujifyImage.DisplayPixels, fujiDevelopmentDr),
