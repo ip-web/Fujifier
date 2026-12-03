@@ -46,6 +46,17 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void BuildFingerprintMatchesTheCheckedInSource()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            Assert.NotNull(GreyCardNative.ExpectedBuildFingerprint);
+            Assert.True(
+                GreyCardNative.VerifyBuildFingerprint(out string? expected, out string? actual),
+                $"stale greycard_ffi.dll: library '{actual}', source '{expected}'");
+            Assert.Equal(expected, actual);
+        }
+
+        [Fact]
         public async Task ErrorBufferOnMissingFile()
         {
             if (!GreyCardNative.IsAvailable) return;

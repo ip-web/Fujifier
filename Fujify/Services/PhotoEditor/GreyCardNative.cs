@@ -18,6 +18,8 @@
  */
 
 using System;
+using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using Fujify.Services;
@@ -84,6 +86,51 @@ namespace Fujify.Services.PhotoEditor
         });
 
         public static bool IsAvailable => Library.Value != IntPtr.Zero;
+
+        /// <summary>S29: the source fingerprint embedded in the built
+        /// library, checked against the checked-in value.</summary>
+        public static string? ExpectedBuildFingerprint { get; } = LoadExpectedFingerprint();
+
+        public static string? ActualBuildFingerprint
+        {
+            get
+            {
+                if (!IsAvailable) return null;
+                try
+                {
+                    return Marshal.PtrToStringUTF8(gc_build_fingerprint());
+                }
+                catch
+                {
+                    return null;
+                }
+            }
+        }
+
+        public static bool VerifyBuildFingerprint(out string? expected, out string? actual)
+        {
+            expected = ExpectedBuildFingerprint;
+            actual = ActualBuildFingerprint;
+            return expected != null && actual != null &&
+                string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string? LoadExpectedFingerprint()
+        {
+            try
+            {
+                var assembly = typeof(GreyCardNative).Assembly;
+                using Stream? stream = assembly.GetManifestResourceStream(
+                    "Fujifier.GreyCardFingerprint.txt");
+                if (stream == null) return null;
+                using var reader = new StreamReader(stream, Encoding.UTF8, false);
+                return reader.ReadToEnd().Trim().ToLowerInvariant();
+            }
+            catch
+            {
+                return null;
+            }
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         public struct GcEngineOptions
@@ -166,6 +213,10 @@ namespace Fujify.Services.PhotoEditor
 
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern uint gc_abi_version();
+
+        /// <summary>S29: the source fingerprint embedded by build.rs.</summary>
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern IntPtr gc_build_fingerprint();
 
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int gc_ping();

@@ -96,11 +96,16 @@ fn crates() -> &'static BTreeMap<String, Deps> {
     static CRATES: OnceLock<BTreeMap<String, Deps>> = OnceLock::new();
     CRATES.get_or_init(|| {
         let root = root();
+        // Fujify vendors only the five embedded crates; the fuzz
+        // workspace is intentionally absent. Read it when it exists so
+        // a full GreyCard checkout still exercises the same rule.
+        let fuzz = root.join("fuzz/Cargo.toml");
+        let mut manifests = vec![root.join("Cargo.toml")];
+        if fuzz.is_file() {
+            manifests.push(fuzz);
+        }
         let packages: Vec<serde_json::Value> =
-            [root.join("Cargo.toml"), root.join("fuzz/Cargo.toml")]
-                .iter()
-                .flat_map(|m| packages(m))
-                .collect();
+            manifests.iter().flat_map(|m| packages(m)).collect();
         let ours: BTreeSet<&str> = packages
             .iter()
             .map(|p| p["name"].as_str().unwrap())
@@ -147,8 +152,17 @@ fn packages(manifest: &Path) -> Vec<serde_json::Value> {
     }
 }
 
+/// Fujify vendors only the five embedded crates; the architecture and
+/// window checks name the excluded UI, library and fuzz crates too.
+fn vendored_subset() -> bool {
+    !root().join("crates/greycard-ui").is_dir()
+}
+
 #[test]
 fn the_crates_depend_on_what_the_architecture_page_lists() {
+    if vendored_subset() {
+        return;
+    }
     let crates = crates();
     let listed: BTreeMap<String, BTreeSet<String>> = EDGES
         .iter()
@@ -184,6 +198,9 @@ fn the_crates_depend_on_what_the_architecture_page_lists() {
 
 #[test]
 fn the_crates_tests_depend_on_what_the_list_allows() {
+    if vendored_subset() {
+        return;
+    }
     let crates = crates();
     let mut wrong = Vec::new();
     for (name, deps) in crates {
@@ -343,6 +360,9 @@ fn develop_paths(code: &str, names: &BTreeSet<String>) -> Vec<(usize, String)> {
 
 #[test]
 fn the_window_names_no_develop_op_outside_its_tests() {
+    if vendored_subset() {
+        return;
+    }
     let lib = std::fs::read_to_string(root().join("crates/greycard-core/src/lib.rs")).unwrap();
     let names = develop_names(&lib);
     assert!(

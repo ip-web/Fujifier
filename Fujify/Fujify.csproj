@@ -23,6 +23,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="..\native\greycard_ffi\FINGERPRINT.txt"
+                      LogicalName="Fujifier.GreyCardFingerprint.txt"
+                      Condition="Exists('..\native\greycard_ffi\FINGERPRINT.txt')" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Folder Include="Models\" />
     <AvaloniaResource Include="Assets\**" />
     <!-- Include all platform libs when building without a specific RID (e.g. IDE/tests); otherwise bundle only the target RID -->

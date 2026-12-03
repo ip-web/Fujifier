@@ -1,7 +1,7 @@
-diff --git a/greycard-master/crates/greycard-render/src/export.rs b/FujifyNET/native/vendor/greycard/crates/greycard-render/src/export.rs
+diff --git a/greycard-master/crates/greycard-render/src/export.rs b/greycard-master/crates/greycard-render/src/export.rs
 index f684df7..f145297 100644
 --- a/greycard-master/crates/greycard-render/src/export.rs
-+++ b/FujifyNET/native/vendor/greycard/crates/greycard-render/src/export.rs
++++ b/greycard-master/crates/greycard-render/src/export.rs
 @@ -1791,6 +1791,174 @@ pub const WEBP_MAX_SIDE: u32 = 16383;
  /// The `Software` tag on what the editor writes.
  const SOFTWARE: &str = concat!("greycard ", env!("CARGO_PKG_VERSION"));

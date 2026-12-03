@@ -410,6 +410,15 @@ pub extern "C" fn gc_abi_version() -> u32 {
     GC_ABI_VERSION
 }
 
+/// S29: the source fingerprint embedded by build.rs. C# compares it
+/// with the checked-in FINGERPRINT.txt so a stale library fails.
+static GC_SOURCE_FINGERPRINT_C: &[u8] = concat!(env!("GC_SOURCE_FINGERPRINT"), "\0").as_bytes();
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gc_build_fingerprint() -> *const c_char {
+    GC_SOURCE_FINGERPRINT_C.as_ptr().cast()
+}
+
 
 
 #[unsafe(no_mangle)]

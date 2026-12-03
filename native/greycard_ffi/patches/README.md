@@ -35,6 +35,22 @@ vendored tree is the copy's current state with these patches already applied.
   interior matches the full develop. The diff is against
   `greycard-master`; the existing `local_contrast` callers are
   unchanged.
+- `0006-vendored-test-scope.patch` — S29. The vendored tree intentionally
+  excludes the fuzz workspace, the UI/Slint crates and the library
+  crate; `greycard-core/tests/layering.rs` now reads
+  `fuzz/Cargo.toml` only when it exists and gates the architecture and
+  window checks when `crates/greycard-ui` is absent, so `cargo test`
+  runs on the five embedded crates. It also ignores the adapter-sensitive
+  GPU AMaZE tolerance test, which is run explicitly with `--ignored` on a
+  reference GPU. The two fuzz corpus seeds the unit tests
+  `include_bytes!`/`include_str!` are vendored under
+  `native/vendor/greycard/fuzz/corpus`; the scrubbed damaged RW2 fixture
+  the rawler tests read from the excluded `greycard-library` crate is
+  vendored at `crates/greycard-library/tests/fixtures`.
+
+`native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
+0004, 0005 or 0006 loses its marker on an upstream bump. 0003 is the FFI
+itself and is covered by its exports and `profile_override`.
 
 The spike's workspace-member additions are not in this series: the vendored
 workspace lists only the five crates Fujify embeds.

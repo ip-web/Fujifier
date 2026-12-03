@@ -14,7 +14,11 @@
   `greycard-match`, `greycard-lens`, `greycard-ui`, `greycard-slint`,
   `greycard-cli`, `greycard-bench`, `greycard-i18n-probe`, `ort-dylib`,
   `greycard-edit-io`, `greycard-version`
-- Patch series: `patches/0001-blake3-pure.patch`,
-  `patches/0002-gpu-limits.patch` (already applied to the vendored tree).
+- Patch series: `patches/0001` through `patches/0006`; 0001, 0002, 0004,
+  0005 and 0006 are applied to the vendored crates, 0003 is the FFI's own
+  diagnostic plumbing.
+- Integrity: `FINGERPRINT.txt` is the SHA-256 of the FFI and vendored
+  source set, embedded by `build.rs` and checked by the C# loader.
+  `VENDORED_SNAPSHOT.sha256` records every vendored file.
 - License: GPL-3.0-or-later; the upstream `LICENSE` is vendored beside the
   workspace manifest.

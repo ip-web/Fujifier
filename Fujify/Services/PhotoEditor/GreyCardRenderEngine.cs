@@ -133,6 +133,14 @@ namespace Fujify.Services.PhotoEditor
                 _initError = "GreyCard native ABI version mismatch.";
                 return;
             }
+            if (!GreyCardNative.VerifyBuildFingerprint(
+                    out string? expectedFingerprint, out string? actualFingerprint))
+            {
+                _initError =
+                    $"GreyCard native library is stale (library '{actualFingerprint ?? "missing"}', " +
+                    $"source '{expectedFingerprint ?? "missing"}'). Rebuild it with scripts/build-greycard-ffi.ps1.";
+                return;
+            }
 
             var options = new GreyCardNative.GcEngineOptions
             {

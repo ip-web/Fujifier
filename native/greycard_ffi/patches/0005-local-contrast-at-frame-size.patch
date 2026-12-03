@@ -1,7 +1,7 @@
-diff --git a/greycard-master/crates/greycard-core/src/develop/local_contrast.rs b/FujifyNET/native/vendor/greycard/crates/greycard-core/src/develop/local_contrast.rs
+diff --git a/greycard-master/crates/greycard-core/src/develop/local_contrast.rs b/greycard-master/crates/greycard-core/src/develop/local_contrast.rs
 index 98c477f..1e81b85 100644
 --- a/greycard-master/crates/greycard-core/src/develop/local_contrast.rs
-+++ b/FujifyNET/native/vendor/greycard/crates/greycard-core/src/develop/local_contrast.rs
++++ b/greycard-master/crates/greycard-core/src/develop/local_contrast.rs
 @@ -319,6 +319,7 @@ pub struct Bands {
  /// The bands of `image` that are asked for, and the op left undone.
  pub fn bands(image: &WorkingImage, wanted: Wanted) -> Bands {

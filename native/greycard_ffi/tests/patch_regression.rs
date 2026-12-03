@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2024 Fujifier Project / Isidore Paulin
+//
+// S29: every vendored patch leaves a marker. If an upstream bump drops
+// or rewrites a hunk, the marker disappears and this test fails before
+// the C# suite measures a changed engine.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+fn read(relative: &str) -> String {
+    let path = root().join(relative);
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn patch(name: &str) -> String {
+    read(&format!("native/greycard_ffi/patches/{name}"))
+}
+
+#[test]
+fn patch_0001_blake3_is_pure() {
+    let manifest = read("native/vendor/greycard/crates/greycard-edit/Cargo.toml");
+    assert!(
+        manifest.contains("blake3 = { workspace = true, features = [\"pure\"] }"),
+        "0001 lost: greycard-edit must take blake3 with the pure feature"
+    );
+    assert!(patch("0001-blake3-pure.patch").contains("features = [\"pure\"]"));
+}
+
+#[test]
+fn patch_0002_gpu_limits_are_clamped() {
+    let gpu = read("native/vendor/greycard/crates/greycard-gpu/src/lib.rs");
+    for marker in [
+        "max_uniform_buffer_binding_size: 65536.min(",
+        "max_storage_buffer_binding_size: (128 << 20).min(",
+        "max_buffer_size: (256 << 20).min(",
+        "max_storage_buffers_per_shader_stage: 8",
+    ] {
+        assert!(gpu.contains(marker), "0002 lost: {marker}");
+    }
+    assert!(patch("0002-gpu-limits.patch").contains("65536.min"));
+}
+
+#[test]
+fn patch_0003_profile_override_exports_remain() {
+    let ffi = read("native/greycard_ffi/src/lib.rs");
+    for marker in [
+        "gc_debug_profile_set",
+        "gc_debug_profile_clear",
+        "gc_debug_camera_profile_json",
+        "profile_override",
+    ] {
+        assert!(ffi.contains(marker), "0003 lost: {marker}");
+    }
+    assert!(patch("0003-ffi-profile-override.patch").contains("gc_debug_profile_set"));
+}
+
+#[test]
+fn patch_0004_finish_first_export_remains() {
+    let export = read("native/vendor/greycard/crates/greycard-render/src/export.rs");
+    assert!(
+        export.contains("pub fn render_finish_first("),
+        "0004 lost: render_finish_first"
+    );
+    assert!(
+        export.contains("pub fn render_from_linear("),
+        "0004 lost: render_from_linear"
+    );
+    assert!(
+        read("native/greycard_ffi/src/lib.rs").contains("export::render_finish_first"),
+        "0004 lost: the FFI no longer uses the finish-first rail"
+    );
+    assert!(patch("0004-export-finish-first.patch").contains("render_finish_first"));
+}
+
+#[test]
+fn patch_0005_local_contrast_uses_frame_size() {
+    let local = read("native/vendor/greycard/crates/greycard-core/src/develop/local_contrast.rs");
+    assert!(
+        local.contains("pub fn local_contrast_reaching("),
+        "0005 lost: local_contrast_reaching"
+    );
+    assert!(
+        read("native/greycard_ffi/src/preview.rs").contains("local_contrast_reaching"),
+        "0005 lost: the detail stages no longer use local_contrast_reaching"
+    );
+    assert!(
+        read("native/greycard_ffi/src/crop.rs").contains("apply_detail_stages_for_frame("),
+        "0005 lost: the crop path no longer passes its full-frame size"
+    );
+    assert!(patch("0005-local-contrast-at-frame-size.patch").contains("local_contrast_reaching"));
+}
+
+#[test]
+fn patch_0006_vendored_test_scope_and_fixtures() {
+    let layering = read("native/vendor/greycard/crates/greycard-core/tests/layering.rs");
+    assert!(
+        layering.contains("let fuzz = root.join(\"fuzz/Cargo.toml\");"),
+        "0006 lost: the layering test must tolerate the absent fuzz workspace"
+    );
+    assert!(
+        layering.contains("fn vendored_subset()"),
+        "0006 lost: the architecture/window checks must be gated for the vendored subset"
+    );
+    assert!(
+        read("native/vendor/greycard/crates/greycard-gpu/tests/amaze.rs")
+            .contains("GPU AMaZE tolerance varies by adapter"),
+        "0006 lost: the adapter-sensitive AMaZE tolerance test must stay documented"
+    );
+    for fixture in [
+        "native/vendor/greycard/fuzz/corpus/focus_point/seed-cr3-two-in-focus",
+        "native/vendor/greycard/fuzz/corpus/join_json/seed-meta-location",
+        "native/vendor/greycard/crates/greycard-library/tests/fixtures/rawler-rw2-divide-by-zero.RW2",
+    ] {
+        assert!(root().join(fixture).is_file(), "missing fuzz fixture {fixture}");
+    }
+    assert!(patch("0006-vendored-test-scope.patch").contains("fuzz/Cargo.toml"));
+}

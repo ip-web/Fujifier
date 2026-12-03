@@ -21,6 +21,19 @@ $root = Split-Path -Parent $PSScriptRoot
 $testProject = Join-Path $root "Fujify.Tests/Fujify.Tests.csproj"
 $testSource = Join-Path $root "Fujify.Tests"
 
+# S29: a stale or unknown native library must not silently run the tests.
+$LASTEXITCODE = 0
+& (Join-Path $PSScriptRoot "check-greycard-snapshot.ps1")
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$LASTEXITCODE = 0
+if ($NoBuild) {
+    & (Join-Path $PSScriptRoot "verify-greycard-ffi.ps1") -NoRebuild
+}
+else {
+    & (Join-Path $PSScriptRoot "verify-greycard-ffi.ps1")
+}
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 if (-not $NoBuild) {
     dotnet build $testProject -c $Configuration
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
