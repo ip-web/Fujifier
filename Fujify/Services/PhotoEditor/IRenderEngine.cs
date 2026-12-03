@@ -154,7 +154,15 @@ namespace Fujify.Services.PhotoEditor
         bool SupportsScopes,
         bool SupportsExport,
         string? FallbackReason = null,
-        bool SupportsPreview = true);
+        bool SupportsPreview = true)
+    {
+        /// <summary>
+        /// Which editor control groups this engine can honor. Views read
+        /// this through the view model; they never inspect the engine
+        /// kind. An engine that does not report a set honors every group.
+        /// </summary>
+        public RenderEngineControls Controls { get; init; } = RenderEngineControls.AllSupported;
+    }
 
     public sealed class RenderEngineUnavailableException : InvalidOperationException
     {

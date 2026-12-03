@@ -584,9 +584,11 @@ namespace Fujify.ViewModels
                     if (HasSelectedPhoto && !IsCropMode) IsCropMode = true;
                     break;
                 case "Mask":
+                    if (!Controls.MasksEnabled) return;
                     if (HasSelectedPhoto && !IsMaskMode) IsMaskMode = true;
                     break;
                 case "Heal":
+                    if (!Controls.RetouchEnabled) return;
                     if (HasSelectedPhoto && !IsSpotMode && !IsRedEyeMode) IsSpotMode = true;
                     break;
                 case "Light":

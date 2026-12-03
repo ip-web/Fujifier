@@ -136,5 +136,6 @@ ROI/mask/retouch fallback behavior is unchanged.
 - The mixer's Oklab band model is not Fujify's HSL model; a strongly
   saturated band can land a few degrees away from the Fujify look.
 - The ±1 stop HSL luminance map is a stated approximation.
-- Dynamic range and WB fine shifts remain Fujify-only and are silently
-  not sent; the UI does not yet disable them on the GreyCard path.
+- Dynamic range and WB fine shifts remain Fujify-only. S18 adds the
+  capability table that disables them (and every other unmapped group)
+  on the GreyCard path and reports values already in the edit.

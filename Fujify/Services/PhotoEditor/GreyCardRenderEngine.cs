@@ -128,7 +128,10 @@ namespace Fujify.Services.PhotoEditor
             SupportsMaskOverlay: false,
             SupportsScopes: false,
             SupportsExport: false,
-            SupportsPreview: _engine != IntPtr.Zero);
+            SupportsPreview: _engine != IntPtr.Zero)
+        {
+            Controls = GreyCardEditControls.Controls
+        };
 
         public static bool IsNativeAvailable => GreyCardNative.IsAvailable;
         internal IntPtr HandleForTests => _engine;
@@ -394,12 +397,18 @@ namespace Fujify.Services.PhotoEditor
 
         private void SyncEdit(RawEditParameters edit, float baseLiftEv)
         {
-            if (OfficialLutService.GetSpec(edit.FilmProfile) != null)
+            // The engine never sees a control it cannot honor: unsupported
+            // groups are returned to their defaults on a copy, while the
+            // caller's edit keeps every value for a switch back to Fujify.
+            RawEditParameters mapped = EditControlCatalog.ClearUnsupported(
+                edit, GreyCardEditControls.Controls);
+
+            if (OfficialLutService.GetSpec(mapped.FilmProfile) != null)
             {
-                EnsureLut(edit.FilmProfile);
+                EnsureLut(mapped.FilmProfile);
             }
 
-            byte[] json = Encoding.UTF8.GetBytes(GreyCardEditMapper.ToJson(edit, baseLiftEv));
+            byte[] json = Encoding.UTF8.GetBytes(GreyCardEditMapper.ToJson(mapped, baseLiftEv));
             byte[] error = new byte[4096];
             int code = GreyCardNative.gc_edit_set_json(
                 _engine, json, (UIntPtr)json.Length, error, (UIntPtr)error.Length);

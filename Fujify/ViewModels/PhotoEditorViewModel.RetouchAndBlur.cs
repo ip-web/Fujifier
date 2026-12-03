@@ -42,6 +42,7 @@ namespace Fujify.ViewModels
             get => _isSpotMode;
             set
             {
+                if (value && !Controls.RetouchEnabled) return;
                 if (SetProperty(ref _isSpotMode, value))
                 {
                     if (value)
@@ -70,6 +71,7 @@ namespace Fujify.ViewModels
             get => _isRedEyeMode;
             set
             {
+                if (value && !Controls.RetouchEnabled) return;
                 if (SetProperty(ref _isRedEyeMode, value))
                 {
                     if (value)

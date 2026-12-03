@@ -196,6 +196,7 @@ namespace Fujify.ViewModels
             get => _isMaskMode;
             set
             {
+                if (value && !Controls.MasksEnabled) return;
                 if (SetProperty(ref _isMaskMode, value))
                 {
                     if (value)

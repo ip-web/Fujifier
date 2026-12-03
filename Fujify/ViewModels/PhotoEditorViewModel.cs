@@ -360,6 +360,7 @@ namespace Fujify.ViewModels
             _renderEngineSeam = RenderEngineFactory.Create(_settingsService?.Settings, _renderEngine);
             _thumbRenderEngine = new RawPhotoRenderEngine(_lutService);
             _thumbRenderEngineSeam = new FujifyRenderEngineAdapter(_thumbRenderEngine);
+            InitializeControlSupport(_renderEngineSeam);
             if (IsRenderEngineFallbackActive)
             {
                 StatusMessage = RenderEngineFallbackReason ?? string.Empty;
@@ -797,6 +798,9 @@ namespace Fujify.ViewModels
                     }
 
                     OnPropertyChanged(nameof(HasSelectedPhoto));
+                    OnPropertyChanged(nameof(CanUseMasks));
+                    OnPropertyChanged(nameof(CanUseRetouch));
+                    RefreshUnappliedControls();
                     OnPropertyChanged(nameof(HasPhotos));
                     OnPropertyChanged(nameof(IsFilmstripContentVisible));
                     OnPropertyChanged(nameof(IsFilmstripBarVisible));
@@ -5596,6 +5600,7 @@ namespace Fujify.ViewModels
 
         private void ScheduleRender(bool immediate = false, bool skipDebounce = false, bool saveToCatalog = true)
         {
+            RefreshUnappliedControls();
             if (!_suppressRender && saveToCatalog && SelectedPhoto != null && !_isExplicitSliderDrag)
             {
                 _catalogService.UpsertEntry(SelectedPhoto.FilePath, SelectedPhoto.EditParameters, persistImmediately: false);

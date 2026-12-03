@@ -88,9 +88,12 @@ patches, where color differences are largest.
 
 The GreyCard frame is visibly about 3–4 % tighter than the embedded JPEG
 and the old-Fujify frame (the ColorChecker occupies a slightly larger
-fraction of the frame). This is a decode active-area/framing difference,
-not a lens or crop setting: both engines requested the same target size
-and the same untransformed frame. It penalises GreyCard on texture and
+fraction of the frame). GreyCard's `lens` section is on by default and
+applies the file's own lens profile with auto-scale, while Fujify's lens
+correction was turned off for this comparison. The framing difference is
+consistent with that lens/profile geometry, not with a render-size or
+decode active-area error; both engines requested the same target size
+from the same untransformed frame. It penalises GreyCard on texture and
 edges but does not move the patch centres used below. The chart-region
 and central-mask results agree, so it is not the source of the ranking.
 
@@ -203,8 +206,8 @@ exact; the ground truth does not justify changing it.
   contain shared processing differences.
 - GreyCard's framing is 3–4 % tighter than the camera JPEG; the fixed
   masks and patch interiors keep it from deciding the ranking, but it is
-  a real decode/active-area difference that should be understood before
-  any framing-sensitive work.
+  a real lens-profile/auto-scale geometry difference: GreyCard's lens
+  section is on by default, while Fujify's correction was off here.
 - The base lift is the old-Fujify normalized lift, derived from the
   embedded JPEG's luma quantiles. It is identical for both engines and
   is the editor's normal path, but it means exposure is not independent

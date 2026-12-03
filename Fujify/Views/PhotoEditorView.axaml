@@ -124,6 +124,21 @@
             <Setter Property="Opacity" Value="0.48"/>
         </Style>
 
+        <Style Selector="TextBlock.engine-note">
+            <Setter Property="FontSize" Value="9.5"/>
+            <Setter Property="Foreground" Value="#FFF5A623"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,2,0,2"/>
+        </Style>
+        <Style Selector="Border.engine-banner">
+            <Setter Property="Background" Value="#2AF5A623"/>
+            <Setter Property="BorderBrush" Value="#66F5A623"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="Padding" Value="9,7"/>
+            <Setter Property="Margin" Value="0,4,0,6"/>
+        </Style>
+
         <Style Selector="Button.seg-btn">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="{DynamicResource AppTextSecondaryBrush}"/>
@@ -569,6 +584,15 @@
                                     IsVisible="{Binding HasSelectedPhoto}">
                                 <TextBlock Text="{Binding ActiveFilmName}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AppAccentLightBrush}"/>
                             </Border>
+                            <Border Background="#12131A" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="6" Padding="8,3"
+                                    ToolTip.Tip="{Binding EngineBadgeTooltip}">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <TextBlock Text="{loc:Loc EditorEngineLabel}" FontSize="9.5" Foreground="{DynamicResource AppTextSecondaryBrush}" VerticalAlignment="Center"/>
+                                    <TextBlock Text="{Binding ActiveRenderEngineName}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center"/>
+                                    <TextBlock Text="{Binding UnappliedControlsBadge}" FontSize="9.5" FontWeight="SemiBold" Foreground="#FFF5A623"
+                                               VerticalAlignment="Center" IsVisible="{Binding HasUnappliedControls}"/>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
 
                         <!-- Right: View Modes, Copy/Sync, Masking, Crop, Compare, Full Res & Zoom Controls -->
@@ -604,7 +628,7 @@
                             </ToggleButton>
 
                             <ToggleButton IsChecked="{Binding IsSpotMode, Mode=TwoWay}"
-                                          IsEnabled="{Binding HasSelectedPhoto}"
+                                          IsEnabled="{Binding CanUseRetouch}"
                                           Height="28" Padding="10,0" CornerRadius="14"
                                           FontSize="10.5" FontWeight="SemiBold"
                                           ToolTip.Tip="Spot Removal, Healing, Clone &amp; Content-Aware Fill">
@@ -612,7 +636,7 @@
                             </ToggleButton>
 
                             <ToggleButton IsChecked="{Binding IsRedEyeMode, Mode=TwoWay}"
-                                          IsEnabled="{Binding HasSelectedPhoto}"
+                                          IsEnabled="{Binding CanUseRetouch}"
                                           Height="28" Padding="10,0" CornerRadius="14"
                                           FontSize="10.5" FontWeight="SemiBold"
                                           ToolTip.Tip="Red-Eye &amp; Pet-Eye Correction">
@@ -620,7 +644,7 @@
                             </ToggleButton>
 
                             <ToggleButton IsChecked="{Binding IsMaskMode, Mode=TwoWay}"
-                                          IsEnabled="{Binding HasSelectedPhoto}"
+                                          IsEnabled="{Binding CanUseMasks}"
                                           Height="28" Padding="10,0" CornerRadius="14"
                                           FontSize="10.5" FontWeight="SemiBold"
                                           ToolTip.Tip="Local Adjustments &amp; Masking (Brush, Gradients, Luma, Color)">
@@ -1276,6 +1300,18 @@
                 <ScrollViewer x:Name="InspectorScrollViewer" Grid.Row="2" Classes="inspector-scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel x:Name="InspectorRootStack" Classes="editor-root-stack" IsEnabled="{Binding HasSelectedPhoto}">
 
+                        <Border Classes="engine-banner" IsVisible="{Binding IsRenderEngineLimited}">
+                            <StackPanel Spacing="3">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <TextBlock Text="{loc:Loc EditorEngineLimitedTitle}" FontSize="10" FontWeight="SemiBold" Foreground="#FFF5A623"/>
+                                    <TextBlock Text="{Binding ActiveRenderEngineName}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                </StackPanel>
+                                <TextBlock Text="{Binding EngineLimitationsSummary}" Classes="engine-note"/>
+                                <TextBlock Text="{Binding UnappliedControlsSummary}" Classes="engine-note" FontWeight="SemiBold"
+                                           IsVisible="{Binding HasUnappliedControls}"/>
+                            </StackPanel>
+                        </Border>
+
                         <!-- ACTIVE CROP & ROTATE WORKSPACE -->
                         <Border IsVisible="{Binding IsDesktopCropCardVisible}"
                                 Background="#181924" BorderBrush="{DynamicResource AppAccentBrush}" BorderThickness="1"
@@ -1305,7 +1341,8 @@
                                 </Grid>
 
                                 <!-- Interactive Straighten Line Tool + Auto Level + Overlay Cycle -->
-                                <Grid ColumnDefinitions="*,*,*" ColumnSpacing="4">
+                                <Grid ColumnDefinitions="*,*,*" ColumnSpacing="4"
+                                      IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}">
                                     <ToggleButton Grid.Column="0" IsChecked="{Binding IsStraightenLineToolActive, Mode=TwoWay}"
                                                   Classes="seg-btn" CornerRadius="7" Padding="4,4" FontSize="9.5"
                                                   ToolTip.Tip="Draw a line along any horizon or vertical edge" Content="📏 Line"/>
@@ -1322,7 +1359,8 @@
                                     <TextBlock Text="{loc:Loc EditorCropStraightenLabel}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding CropAngleDisplay}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
-                                <Slider Classes="editor-slider" Minimum="-45" Maximum="45" Value="{Binding StraightenAngleDeg}" Tag="0"/>
+                                <Slider Classes="editor-slider" Minimum="-45" Maximum="45" Value="{Binding StraightenAngleDeg}" Tag="0"
+                                        IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}"/>
 
                                 <!-- Common Aspect Ratio Pills + Custom -->
                                 <TextBlock Text="{loc:Loc EditorCropRatioLabel}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
@@ -2189,7 +2227,8 @@
                                             </ItemsControl.ItemTemplate>
                                         </ItemsControl>
 
-                                        <StackPanel IsVisible="{Binding HasCustomLuts}" Spacing="4">
+                                        <StackPanel IsVisible="{Binding HasCustomLuts}" Spacing="4"
+                                                IsEnabled="{Binding Controls.CustomLutEnabled}" ToolTip.Tip="{Binding Controls.CustomLutReason}">
                                             <Separator Height="1" Background="{DynamicResource AppEdgeBrush}" Margin="2,3"/>
                                             <TextBlock Text="{loc:Loc EditorCustomSectionHeader}" FontSize="8.5" FontWeight="Bold"
                                                        Foreground="#FF63E6D9" Margin="3,0"/>
@@ -2250,7 +2289,8 @@
                             </StackPanel>
 
                             <!-- ACROS Color Filter -->
-                            <StackPanel IsVisible="{Binding IsAcrosSelected}" Classes="editor-sub">
+                            <StackPanel IsVisible="{Binding IsAcrosSelected}" Classes="editor-sub"
+                                    IsEnabled="{Binding Controls.MonoFilterEnabled}" ToolTip.Tip="{Binding Controls.MonoFilterReason}">
                                 <TextBlock Text="{loc:Loc EditorAcrosFilter}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 <Border Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8">
                                     <Grid ColumnDefinitions="*,*,*,*">
@@ -2304,13 +2344,15 @@
                                     <TextBlock Text="{loc:Loc EditorWbShiftRed}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding WbShiftRed, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
-                                <Slider Classes="editor-slider" Minimum="-9" Maximum="9" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding WbShiftRed}"/>
+                                <Slider Classes="editor-slider" Minimum="-9" Maximum="9" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding WbShiftRed}"
+                                        IsEnabled="{Binding Controls.WbFineShiftEnabled}" ToolTip.Tip="{Binding Controls.WbFineShiftReason}"/>
 
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="{loc:Loc EditorWbShiftBlue}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding WbShiftBlue, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
-                                <Slider Classes="editor-slider" Minimum="-9" Maximum="9" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding WbShiftBlue}"/>
+                                <Slider Classes="editor-slider" Minimum="-9" Maximum="9" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding WbShiftBlue}"
+                                        IsEnabled="{Binding Controls.WbFineShiftEnabled}" ToolTip.Tip="{Binding Controls.WbFineShiftReason}"/>
                                 </StackPanel>
                             </StackPanel>
 
@@ -2340,7 +2382,8 @@
                                 <!-- Dynamic Range -->
                                 <Grid ColumnDefinitions="Auto,*" VerticalAlignment="Center">
                                     <TextBlock Grid.Column="0" Text="{loc:Loc EditorDynamicRange}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                    <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8">
+                                    <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8"
+                                            IsEnabled="{Binding Controls.DynamicRangeEnabled}" ToolTip.Tip="{Binding Controls.DynamicRangeReason}">
                                         <Grid ColumnDefinitions="*,*,*">
                                             <Button Grid.Column="0" Classes="seg-btn" Classes.active="{Binding IsDr100}" Command="{Binding SetDynamicRangeCommand}" CommandParameter="100" Content="DR100"/>
                                             <Button Grid.Column="1" Classes="seg-btn" Classes.active="{Binding IsDr200}" Command="{Binding SetDynamicRangeCommand}" CommandParameter="200" Content="DR200"/>
@@ -2375,7 +2418,8 @@
 
                                 <Grid ColumnDefinitions="Auto,*" VerticalAlignment="Center">
                                     <TextBlock Grid.Column="0" Text="Color Chrome" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                    <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8">
+                                    <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8"
+                                            IsEnabled="{Binding Controls.ColorChromeEnabled}" ToolTip.Tip="{Binding Controls.ColorChromeReason}">
                                         <Grid ColumnDefinitions="*,*,*">
                                             <Button Grid.Column="0" Classes="seg-btn" Classes.active="{Binding IsColorChromeOff}" Command="{Binding SetColorChromeCommand}" CommandParameter="Off" Content="Off"/>
                                             <Button Grid.Column="1" Classes="seg-btn" Classes.active="{Binding IsColorChromeWeak}" Command="{Binding SetColorChromeCommand}" CommandParameter="Weak" Content="Weak"/>
@@ -2386,7 +2430,8 @@
 
                                 <Grid ColumnDefinitions="Auto,*" VerticalAlignment="Center">
                                     <TextBlock Grid.Column="0" Text="FX Blue" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                    <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8">
+                                    <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8"
+                                            IsEnabled="{Binding Controls.ColorChromeEnabled}" ToolTip.Tip="{Binding Controls.ColorChromeReason}">
                                         <Grid ColumnDefinitions="*,*,*">
                                             <Button Grid.Column="0" Classes="seg-btn" Classes.active="{Binding IsFxBlueOff}" Command="{Binding SetColorChromeBlueCommand}" CommandParameter="Off" Content="Off"/>
                                             <Button Grid.Column="1" Classes="seg-btn" Classes.active="{Binding IsFxBlueWeak}" Command="{Binding SetColorChromeBlueCommand}" CommandParameter="Weak" Content="Weak"/>
@@ -2399,23 +2444,27 @@
                                     <TextBlock Text="{loc:Loc EditorClarity}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding FujiClarityStep, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
-                                <Slider Classes="editor-slider" Minimum="-5" Maximum="5" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding FujiClarityStep}"/>
+                                <Slider Classes="editor-slider" Minimum="-5" Maximum="5" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding FujiClarityStep}"
+                                        IsEnabled="{Binding Controls.DetailEnabled}" ToolTip.Tip="{Binding Controls.DetailReason}"/>
 
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="{loc:Loc EditorSharpness}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding FujiSharpnessStep, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
-                                <Slider Classes="editor-slider" Minimum="-4" Maximum="4" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding FujiSharpnessStep}"/>
+                                <Slider Classes="editor-slider" Minimum="-4" Maximum="4" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding FujiSharpnessStep}"
+                                        IsEnabled="{Binding Controls.DetailEnabled}" ToolTip.Tip="{Binding Controls.DetailReason}"/>
 
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="{loc:Loc EditorHighIsoNr}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding FujiNoiseReductionStep, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
-                                <Slider Classes="editor-slider" Minimum="-4" Maximum="4" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding FujiNoiseReductionStep}"/>
+                                <Slider Classes="editor-slider" Minimum="-4" Maximum="4" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding FujiNoiseReductionStep}"
+                                        IsEnabled="{Binding Controls.DetailEnabled}" ToolTip.Tip="{Binding Controls.DetailReason}"/>
 
                                 <Grid ColumnDefinitions="Auto,*" VerticalAlignment="Center">
                                     <TextBlock Grid.Column="0" Text="{loc:Loc EditorGrain}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                    <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8">
+                                    <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8"
+                                            IsEnabled="{Binding Controls.GrainEnabled}" ToolTip.Tip="{Binding Controls.GrainReason}">
                                         <Grid ColumnDefinitions="*,*,*">
                                             <Button Grid.Column="0" Classes="seg-btn" Classes.active="{Binding IsGrainOff}" Command="{Binding SetGrainCommand}" CommandParameter="Off" Content="Off"/>
                                             <Button Grid.Column="1" Classes="seg-btn" Classes.active="{Binding IsGrainWeak}" Command="{Binding SetGrainCommand}" CommandParameter="Weak" Content="Weak"/>
@@ -2426,7 +2475,8 @@
 
                                 <Grid ColumnDefinitions="Auto,*" VerticalAlignment="Center" IsVisible="{Binding HasGrainEnabled}">
                                     <TextBlock Grid.Column="0" Text="{loc:Loc EditorGrainSize}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                    <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8">
+                                    <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8"
+                                            IsEnabled="{Binding Controls.GrainEnabled}" ToolTip.Tip="{Binding Controls.GrainReason}">
                                         <Grid ColumnDefinitions="*,*">
                                             <Button Grid.Column="0" Classes="seg-btn" Classes.active="{Binding IsGrainSmall}" Command="{Binding SetGrainSizeCommand}" CommandParameter="Small" Content="Small"/>
                                             <Button Grid.Column="1" Classes="seg-btn" Classes.active="{Binding IsGrainLarge}" Command="{Binding SetGrainSizeCommand}" CommandParameter="Large" Content="Large"/>
@@ -2507,7 +2557,8 @@
                             <!-- Dynamic Range -->
                             <Grid ColumnDefinitions="Auto,*" VerticalAlignment="Center">
                                 <TextBlock Grid.Column="0" Text="{loc:Loc EditorDynamicRange}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8">
+                                <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8"
+                                        IsEnabled="{Binding Controls.DynamicRangeEnabled}" ToolTip.Tip="{Binding Controls.DynamicRangeReason}">
                                     <Grid ColumnDefinitions="*,*,*">
                                         <Button Grid.Column="0" Classes="seg-btn" Classes.active="{Binding IsDr100}" Command="{Binding SetDynamicRangeCommand}" CommandParameter="100" Content="DR100"/>
                                         <Button Grid.Column="1" Classes="seg-btn" Classes.active="{Binding IsDr200}" Command="{Binding SetDynamicRangeCommand}" CommandParameter="200" Content="DR200"/>
@@ -2588,7 +2639,8 @@
 
                             <Grid ColumnDefinitions="Auto,*" VerticalAlignment="Center">
                                 <TextBlock Grid.Column="0" Text="Color Chrome" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8">
+                                <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8"
+                                        IsEnabled="{Binding Controls.ColorChromeEnabled}" ToolTip.Tip="{Binding Controls.ColorChromeReason}">
                                     <Grid ColumnDefinitions="*,*,*">
                                         <Button Grid.Column="0" Classes="seg-btn" Classes.active="{Binding IsColorChromeOff}" Command="{Binding SetColorChromeCommand}" CommandParameter="Off" Content="Off"/>
                                         <Button Grid.Column="1" Classes="seg-btn" Classes.active="{Binding IsColorChromeWeak}" Command="{Binding SetColorChromeCommand}" CommandParameter="Weak" Content="Weak"/>
@@ -2599,7 +2651,8 @@
 
                             <Grid ColumnDefinitions="Auto,*" VerticalAlignment="Center">
                                 <TextBlock Grid.Column="0" Text="FX Blue" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8">
+                                <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8"
+                                        IsEnabled="{Binding Controls.ColorChromeEnabled}" ToolTip.Tip="{Binding Controls.ColorChromeReason}">
                                     <Grid ColumnDefinitions="*,*,*">
                                         <Button Grid.Column="0" Classes="seg-btn" Classes.active="{Binding IsFxBlueOff}" Command="{Binding SetColorChromeBlueCommand}" CommandParameter="Off" Content="Off"/>
                                         <Button Grid.Column="1" Classes="seg-btn" Classes.active="{Binding IsFxBlueWeak}" Command="{Binding SetColorChromeBlueCommand}" CommandParameter="Weak" Content="Weak"/>
@@ -2612,40 +2665,47 @@
                                 <TextBlock Text="{loc:Loc EditorClarity}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                 <TextBlock Grid.Column="1" Text="{Binding Clarity, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                             </Grid>
-                            <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding Clarity}"/>
+                            <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding Clarity}"
+                                    IsEnabled="{Binding Controls.DetailEnabled}" ToolTip.Tip="{Binding Controls.DetailReason}"/>
 
                             <Grid ColumnDefinitions="*,Auto">
                                 <TextBlock Text="{loc:Loc EditorTexture}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                 <TextBlock Grid.Column="1" Text="{Binding Texture, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                             </Grid>
-                            <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding Texture}"/>
+                            <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding Texture}"
+                                    IsEnabled="{Binding Controls.DetailEnabled}" ToolTip.Tip="{Binding Controls.DetailReason}"/>
 
                             <Grid ColumnDefinitions="*,Auto">
                                 <TextBlock Text="{loc:Loc EditorStructure}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                 <TextBlock Grid.Column="1" Text="{Binding Structure, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                             </Grid>
-                            <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding Structure}"/>
+                            <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding Structure}"
+                                    IsEnabled="{Binding Controls.DetailEnabled}" ToolTip.Tip="{Binding Controls.DetailReason}"/>
 
                             <Grid ColumnDefinitions="*,Auto">
                                 <TextBlock Text="{loc:Loc EditorMaskDehaze}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                 <TextBlock Grid.Column="1" Text="{Binding Dehaze, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                             </Grid>
-                            <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding Dehaze}"/>
+                            <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding Dehaze}"
+                                    IsEnabled="{Binding Controls.DehazeEnabled}" ToolTip.Tip="{Binding Controls.DehazeReason}"/>
 
                             <Grid ColumnDefinitions="*,Auto">
                                 <TextBlock Text="{loc:Loc EditorDefringe}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                 <TextBlock Grid.Column="1" Text="{Binding Defringe, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                             </Grid>
-                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding Defringe}"/>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding Defringe}"
+                                    IsEnabled="{Binding Controls.DetailEnabled}" ToolTip.Tip="{Binding Controls.DetailReason}"/>
 
                             <Grid ColumnDefinitions="*,Auto">
                                 <TextBlock Text="{loc:Loc EditorVignette}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                 <TextBlock Grid.Column="1" Text="{Binding Vignette, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                             </Grid>
-                            <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding Vignette}"/>
+                            <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding Vignette}"
+                                    IsEnabled="{Binding Controls.VignetteEnabled}" ToolTip.Tip="{Binding Controls.VignetteReason}"/>
 
                             <!-- Expanded Post-Crop Vignette Options -->
-                            <StackPanel Spacing="6" Margin="6,2,0,4" IsVisible="{Binding HasVignetteEnabled}">
+                            <StackPanel Spacing="6" Margin="6,2,0,4" IsVisible="{Binding HasVignetteEnabled}"
+                                        IsEnabled="{Binding Controls.VignetteEnabled}">
                                 <Border Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8">
                                     <Grid ColumnDefinitions="*,*,*">
                                         <Button Grid.Column="0" Classes="seg-btn" Classes.active="{Binding IsVignetteHighlightPriority}" Command="{Binding SetVignetteStyleCommand}" CommandParameter="HighlightPriority" Content="Highlight"/>
@@ -2695,7 +2755,8 @@
                                     </StackPanel>
                                 </Button>
 
-                                <StackPanel Spacing="6" IsVisible="{Binding IsDetailSectionExpanded}">
+                                <StackPanel Spacing="6" IsVisible="{Binding IsDetailSectionExpanded}"
+                                    IsEnabled="{Binding Controls.DetailEnabled}" ToolTip.Tip="{Binding Controls.DetailReason}">
 
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="{loc:Loc EditorSharpness}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
@@ -2801,6 +2862,8 @@
                                 </Grid>
 
                                 <StackPanel Spacing="6" IsVisible="{Binding IsHslSectionExpanded}">
+                                    <TextBlock Classes="engine-note" Text="{Binding Controls.ColorMixerNote}"
+                                               IsVisible="{Binding Controls.ColorMixerApproximate}"/>
 
                                 <Border Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8">
                                     <Grid ColumnDefinitions="*,*,*">
@@ -2829,10 +2892,12 @@
 
                                 <!-- Lightroom Black & White Treatment + 8-Channel Grayscale Mix -->
                                 <Grid ColumnDefinitions="*,Auto" Margin="0,6,0,0">
-                                    <CheckBox Grid.Column="0" Classes="editor-check" IsChecked="{Binding ConvertToGrayscale}" Content="Black &amp; White Mix"/>
+                                    <CheckBox Grid.Column="0" Classes="editor-check" IsChecked="{Binding ConvertToGrayscale}" Content="Black &amp; White Mix"
+                                              IsEnabled="{Binding Controls.GrayscaleEnabled}" ToolTip.Tip="{Binding Controls.GrayscaleReason}"/>
                                     <Button Grid.Column="1" Command="{Binding ResetGrayscaleMixCommand}" Classes="hyperlink" Content="{loc:Loc EditorReset}" FontSize="9.5" IsVisible="{Binding ConvertToGrayscale}"/>
                                 </Grid>
-                                <StackPanel Spacing="4" IsVisible="{Binding ConvertToGrayscale}">
+                                <StackPanel Spacing="4" IsVisible="{Binding ConvertToGrayscale}"
+                                    IsEnabled="{Binding Controls.GrayscaleEnabled}">
                                     <Grid ColumnDefinitions="*,Auto"><TextBlock Text="B&amp;W Red" Classes="editor-label" Foreground="#FFFF6B6B"/><TextBlock Grid.Column="1" Text="{Binding GrayMixerRed, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding GrayMixerRed}"/>
                                     <Grid ColumnDefinitions="*,Auto"><TextBlock Text="B&amp;W Orange" Classes="editor-label" Foreground="#FFFFA854"/><TextBlock Grid.Column="1" Text="{Binding GrayMixerOrange, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
@@ -2873,11 +2938,14 @@
                                     </Button>
                                     <Button Grid.Column="1" Command="{Binding TogglePickPointColorCommand}"
                                             Classes="seg-btn" Classes.active="{Binding IsPickingPointColor}"
-                                            Padding="8,2" FontSize="10" Margin="0,0,6,0" Content="+ Pick"/>
-                                    <Button Grid.Column="2" Command="{Binding ResetPointColorsCommand}" Classes="hyperlink" Content="{loc:Loc EditorReset}" FontSize="10"/>
+                                            Padding="8,2" FontSize="10" Margin="0,0,6,0" Content="+ Pick"
+                                            IsEnabled="{Binding Controls.PointColorEnabled}"/>
+                                    <Button Grid.Column="2" Command="{Binding ResetPointColorsCommand}" Classes="hyperlink" Content="{loc:Loc EditorReset}" FontSize="10"
+                                            IsEnabled="{Binding Controls.PointColorEnabled}"/>
                                 </Grid>
 
-                                <StackPanel Spacing="6" IsVisible="{Binding IsPointColorSectionExpanded}">
+                                <StackPanel Spacing="6" IsVisible="{Binding IsPointColorSectionExpanded}"
+                                    IsEnabled="{Binding Controls.PointColorEnabled}" ToolTip.Tip="{Binding Controls.PointColorReason}">
 
                                 <ItemsControl ItemsSource="{Binding PointColorSwatches}" IsVisible="{Binding HasPointColors}">
                                     <ItemsControl.ItemsPanel>
@@ -2941,7 +3009,8 @@
                                     <Button Grid.Column="1" Command="{Binding ResetGradingCommand}" Classes="hyperlink" Content="{loc:Loc EditorReset}" FontSize="10"/>
                                 </Grid>
 
-                                <StackPanel Spacing="6" IsVisible="{Binding IsGradingSectionExpanded}">
+                                <StackPanel Spacing="6" IsVisible="{Binding IsGradingSectionExpanded}"
+                                    IsEnabled="{Binding Controls.ColorGradingEnabled}" ToolTip.Tip="{Binding Controls.ColorGradingReason}">
 
                                 <Border Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8">
                                     <Grid ColumnDefinitions="*,*,*,*,*">
@@ -3008,7 +3077,8 @@
                                     <Button Grid.Column="1" Command="{Binding ResetCalibrationCommand}" Classes="hyperlink" Content="{loc:Loc EditorReset}" FontSize="10"/>
                                 </Grid>
 
-                                <StackPanel Spacing="6" IsVisible="{Binding IsCalibrationSectionExpanded}">
+                                <StackPanel Spacing="6" IsVisible="{Binding IsCalibrationSectionExpanded}"
+                                        IsEnabled="{Binding Controls.CalibrationEnabled}" ToolTip.Tip="{Binding Controls.CalibrationReason}">
                                     <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Shadow Tint" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding CalShadowTint, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding CalShadowTint}"/>
 
@@ -3081,7 +3151,8 @@
                                     <Button Grid.Column="1" Command="{Binding ResetCurveCommand}" Classes="hyperlink" Content="{loc:Loc EditorResetCurve}" FontSize="10"/>
                                 </Grid>
 
-                                <StackPanel Spacing="6" IsVisible="{Binding IsToneCurveSectionExpanded}">
+                                <StackPanel Spacing="6" IsVisible="{Binding IsToneCurveSectionExpanded}"
+                                    IsEnabled="{Binding Controls.ToneCurveEnabled}" ToolTip.Tip="{Binding Controls.ToneCurveReason}">
 
                                 <!-- Mobile: Launch Dedicated Non-Scrolling Tone Curve Submenu (avoids accidental points while scrolling) -->
                                 <Button Classes="obsidian-chip"
@@ -3141,11 +3212,13 @@
                                             <TextBlock Text="LENS BLUR (BOKEH)" Classes="editor-section-title" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}"/>
                                         </StackPanel>
                                     </Button>
-                                    <CheckBox Grid.Column="1" IsChecked="{Binding LensBlurEnabled}" Content="On" FontSize="10" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center"/>
+                                    <CheckBox Grid.Column="1" IsChecked="{Binding LensBlurEnabled}" Content="On" FontSize="10" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center"
+                                              IsEnabled="{Binding Controls.LensBlurEnabled}" ToolTip.Tip="{Binding Controls.LensBlurReason}"/>
                                     <Button Grid.Column="2" Command="{Binding ResetLensBlurCommand}" Classes="hyperlink" Content="{loc:Loc EditorReset}" FontSize="9.5"/>
                                 </Grid>
 
-                                <StackPanel IsVisible="{Binding IsLensBlurSectionExpanded}" Spacing="4">
+                                <StackPanel IsVisible="{Binding IsLensBlurSectionExpanded}" Spacing="4"
+                                    IsEnabled="{Binding Controls.LensBlurEnabled}" ToolTip.Tip="{Binding Controls.LensBlurReason}">
                                     <StackPanel IsVisible="{Binding LensBlurEnabled}" Classes="editor-sub" Spacing="4">
                                     <Grid ColumnDefinitions="*,Auto">
                                         <TextBlock Text="Blur Amount" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
@@ -3201,7 +3274,8 @@
                                     </StackPanel>
                                 </Button>
 
-                                <StackPanel Spacing="6" IsVisible="{Binding IsLensCorrectionSectionExpanded}">
+                                <StackPanel Spacing="6" IsVisible="{Binding IsLensCorrectionSectionExpanded}"
+                                    IsEnabled="{Binding Controls.LensCorrectionEnabled}" ToolTip.Tip="{Binding Controls.LensCorrectionReason}">
 
                                 <Border Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8">
                                     <Grid ColumnDefinitions="*,*,*">
@@ -3305,7 +3379,8 @@
                                     <Button Grid.Column="1" Command="{Binding ResetPerspectiveCommand}" Classes="hyperlink" Content="{loc:Loc EditorReset}" FontSize="10"/>
                                 </Grid>
 
-                                <StackPanel Spacing="6" IsVisible="{Binding IsTransformSectionExpanded}">
+                                <StackPanel Spacing="6" IsVisible="{Binding IsTransformSectionExpanded}"
+                                    IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}">
 
                                 <Border Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8">
                                     <UniformGrid Columns="3">

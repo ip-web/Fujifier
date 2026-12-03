@@ -366,7 +366,13 @@ namespace Fujify.Services.PhotoEditor
         private static bool PreservesHue(RawEditParameters edit) =>
             edit.FilmProfile != FilmProfileId.Neutral &&
             edit.FilmProfile != FilmProfileId.FLog2Flat &&
-            edit.HasToneModifications;
+            // Only mapped scene-tone controls. DynamicRange is in
+            // HasToneModifications for the Fujify path, but GreyCard does
+            // not receive it, so it must not change this JSON.
+            (MathF.Abs(edit.Highlights) > 0.01f ||
+             MathF.Abs(edit.Shadows) > 0.01f ||
+             MathF.Abs(edit.Whites) > 0.01f ||
+             MathF.Abs(edit.Blacks) > 0.01f);
 
         private static float ReadFloat(JsonElement element, string name, float fallback) =>
             element.TryGetProperty(name, out JsonElement value) &&

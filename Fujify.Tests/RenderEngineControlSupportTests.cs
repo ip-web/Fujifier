@@ -1,0 +1,344 @@
+/*
+ * This file is part of Fujify.
+ *
+ * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading.Tasks;
+using Avalonia.Controls;
+using Fujify.Models;
+using Fujify.Services;
+using Fujify.Services.PhotoEditor;
+using Fujify.ViewModels;
+using Xunit;
+
+namespace Fujify.Tests
+{
+    /// <summary>
+    /// S18: the capability table is the single source of truth for what
+    /// each engine honors. A field the engine does not honor must not
+    /// reach the edit it is sent, and switching back must keep every
+    /// value and re-enable the control.
+    /// </summary>
+    [Collection("RenderEngineContract")]
+    public class RenderEngineControlSupportTests
+    {
+        [Fact]
+        public void CatalogCoversEverySettableEditField()
+        {
+            var covered = EditControlCatalog.All
+                .SelectMany(d => d.Fields)
+                .ToHashSet(StringComparer.Ordinal);
+
+            var missing = typeof(RawEditParameters)
+                .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                .Where(p => p.CanWrite)
+                .Select(p => p.Name)
+                .Where(name => !covered.Contains(name))
+                .ToList();
+
+            Assert.True(missing.Count == 0,
+                "RawEditParameters fields missing from the control catalog: " +
+                string.Join(", ", missing));
+        }
+
+        [Fact]
+        public async Task GreyCardReportsOnlyItsMappedGroups()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            await using var engine = new GreyCardRenderEngine();
+            RenderEngineControls controls = engine.Capabilities.Controls;
+
+            Assert.True(controls.IsEnabled(EditControlGroup.Light));
+            Assert.True(controls.IsEnabled(EditControlGroup.WhiteBalance));
+            Assert.True(controls.IsEnabled(EditControlGroup.ColorGlobal));
+            Assert.True(controls.IsEnabled(EditControlGroup.FilmSimulation));
+            Assert.True(controls.IsEnabled(EditControlGroup.Geometry));
+            Assert.True(controls.IsApproximate(EditControlGroup.ColorMixer));
+
+            foreach (EditControlGroup group in new[]
+                     {
+                         EditControlGroup.DynamicRange,
+                         EditControlGroup.WbFineShift,
+                         EditControlGroup.Detail,
+                         EditControlGroup.Dehaze,
+                         EditControlGroup.ColorChrome,
+                         EditControlGroup.ToneCurve,
+                         EditControlGroup.PointColor,
+                         EditControlGroup.ColorGrading,
+                         EditControlGroup.Calibration,
+                         EditControlGroup.Grayscale,
+                         EditControlGroup.CustomLut,
+                         EditControlGroup.MonoFilter,
+                         EditControlGroup.Vignette,
+                         EditControlGroup.Grain,
+                         EditControlGroup.OpticalEffects,
+                         EditControlGroup.GeometryFine,
+                         EditControlGroup.LensCorrection,
+                         EditControlGroup.Masks,
+                         EditControlGroup.Retouch,
+                         EditControlGroup.LensBlur
+                     })
+            {
+                Assert.False(controls.IsEnabled(group), $"{group} should be unsupported on GreyCard.");
+                Assert.False(string.IsNullOrWhiteSpace(controls.Get(group).Reason),
+                    $"{group} should report a reason.");
+            }
+        }
+
+        [Fact]
+        public void FujifyReportsEveryGroup()
+        {
+            var controls = new FujifyRenderEngineAdapter(new RawPhotoRenderEngine())
+                .Capabilities.Controls;
+            foreach (EditControlGroup group in Enum.GetValues<EditControlGroup>())
+            {
+                Assert.True(controls.IsEnabled(group), $"{group} should be supported on Fujify.");
+            }
+        }
+
+        [Fact]
+        public void UnsupportedGroupsDoNotChangeTheGreyCardEdit()
+        {
+            string baseline = GreyCardEditMapper.ToJson(NeutralEdit());
+            RenderEngineControls grey = GreyCardEditControls.Controls;
+
+            foreach (EditControlDefinition definition in EditControlCatalog.All)
+            {
+                if (grey.IsEnabled(definition.Group)) continue;
+
+                var edit = NeutralEdit();
+                Mutate(definition.Group, edit);
+
+                if (definition.Group == EditControlGroup.CustomLut)
+                {
+                    // A custom LUT has no GreyCard representation: the only
+                    // honest preview is Neutral. It is reported as unapplied,
+                    // and the caller's edit keeps the custom selection.
+                    RawEditParameters cleared = EditControlCatalog.ClearUnsupported(edit, grey);
+                    Assert.Equal(FilmProfileId.Neutral, cleared.FilmProfile);
+                    Assert.Null(cleared.CustomLutId);
+                    Assert.Equal(FilmProfileId.CustomLut, edit.FilmProfile);
+                    Assert.Contains(
+                        EditControlCatalog.Unapplied(edit, grey),
+                        d => d.Group == EditControlGroup.CustomLut);
+                    continue;
+                }
+
+                string mapped = GreyCardEditMapper.ToJson(edit);
+                Assert.True(baseline == mapped,
+                    $"{definition.Group} changed the edit sent to GreyCard:\n{baseline}\n{mapped}");
+            }
+        }
+
+        [Fact]
+        public void MappedGroupsDoChangeTheGreyCardEdit()
+        {
+            string baseline = GreyCardEditMapper.ToJson(NeutralEdit());
+            RenderEngineControls grey = GreyCardEditControls.Controls;
+
+            foreach (EditControlGroup group in new[]
+                     {
+                         EditControlGroup.Light,
+                         EditControlGroup.WhiteBalance,
+                         EditControlGroup.ColorGlobal,
+                         EditControlGroup.ColorMixer,
+                         EditControlGroup.FilmSimulation,
+                         EditControlGroup.Geometry
+                     })
+            {
+                Assert.True(grey.IsEnabled(group), $"{group} should be enabled.");
+                var edit = NeutralEdit();
+                Mutate(group, edit);
+                Assert.True(baseline != GreyCardEditMapper.ToJson(edit),
+                    $"{group} should change the edit sent to GreyCard.");
+            }
+        }
+
+        [Fact]
+        public void UnsupportedFieldsAreClearedOnACopyAndKeptInTheOriginal()
+        {
+            var edit = NeutralEdit();
+            foreach (EditControlDefinition definition in EditControlCatalog.All)
+            {
+                if (!definition.Fields.Any(f => f is "DynamicRange" or "Texture" or "Vignette" or "ConvertToGrayscale"))
+                {
+                    continue;
+                }
+                Mutate(definition.Group, edit);
+            }
+            edit.DynamicRange = 400;
+            edit.Texture = 60f;
+            edit.Vignette = -50f;
+            edit.ConvertToGrayscale = true;
+
+            RawEditParameters cleared = EditControlCatalog.ClearUnsupported(
+                edit, GreyCardEditControls.Controls);
+
+            // The copy has the unsupported values back at their defaults.
+            string baseline = GreyCardEditMapper.ToJson(NeutralEdit());
+            Assert.Equal(baseline, GreyCardEditMapper.ToJson(cleared));
+
+            // The caller's edit keeps every value for a switch back.
+            Assert.Equal(400, edit.DynamicRange);
+            Assert.Equal(60f, edit.Texture);
+            Assert.Equal(-50f, edit.Vignette);
+            Assert.True(edit.ConvertToGrayscale);
+
+            // Fujify enables the same groups again.
+            var fujify = new FujifyRenderEngineAdapter(new RawPhotoRenderEngine())
+                .Capabilities.Controls;
+            Assert.True(fujify.IsEnabled(EditControlGroup.Detail));
+            Assert.True(fujify.IsEnabled(EditControlGroup.DynamicRange));
+        }
+
+        [Fact]
+        public async Task ViewModel_DisablesUnsupportedControlsAndReportsUnappliedValues()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            string dir = Path.Combine(Path.GetTempPath(), $"fujify_s18_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var greySettings = new SettingsService(Path.Combine(dir, "grey.json"));
+                greySettings.Settings.EditorRenderEngine = "GreyCard";
+                var greyVm = new PhotoEditorViewModel(
+                    new NoopDialogService(),
+                    new ThumbnailService(),
+                    new MetadataService(),
+                    settingsService: greySettings);
+
+                Assert.Equal("GreyCard", greyVm.ActiveRenderEngineName);
+                Assert.True(greyVm.IsRenderEngineLimited);
+                Assert.False(greyVm.Controls.DetailEnabled);
+                Assert.True(greyVm.Controls.ColorMixerApproximate);
+                Assert.Contains("Detail", greyVm.EngineLimitationsSummary, StringComparison.Ordinal);
+
+                string raw = Path.Combine(dir, "shot.ARW");
+                File.WriteAllBytes(raw, Array.Empty<byte>());
+                greyVm.OpenPaths([raw], selectFirst: true);
+                Assert.NotNull(greyVm.SelectedPhoto);
+                greyVm.SelectedPhoto!.EditParameters.Texture = 60f;
+                greyVm.SelectedPhoto.EditParameters.Halation = 30f;
+                greyVm.RefreshUnappliedControls();
+
+                Assert.True(greyVm.HasUnappliedControls);
+                Assert.Contains("Detail", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
+                Assert.Contains("Optical effects", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
+
+                var fujiSettings = new SettingsService(Path.Combine(dir, "fuji.json"));
+                fujiSettings.Settings.EditorRenderEngine = "Fujify";
+                var fujiVm = new PhotoEditorViewModel(
+                    new NoopDialogService(),
+                    new ThumbnailService(),
+                    new MetadataService(),
+                    settingsService: fujiSettings);
+
+                Assert.Equal("Fujify", fujiVm.ActiveRenderEngineName);
+                Assert.False(fujiVm.IsRenderEngineLimited);
+                Assert.True(fujiVm.Controls.DetailEnabled);
+                Assert.True(fujiVm.Controls.DynamicRangeEnabled);
+            }
+            finally
+            {
+                try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+        }
+
+        private static RawEditParameters NeutralEdit() => new()
+        {
+            FilmProfile = FilmProfileId.Provia,
+            LutStrength = 100f
+        };
+
+        private static void Mutate(EditControlGroup group, RawEditParameters edit)
+        {
+            switch (group)
+            {
+                case EditControlGroup.Light: edit.ExposureEv = 1f; break;
+                case EditControlGroup.WhiteBalance:
+                    edit.WhiteBalance = WhiteBalancePreset.Custom;
+                    edit.TemperatureKelvin = 6500f;
+                    edit.Tint = 10f;
+                    break;
+                case EditControlGroup.ColorGlobal: edit.Saturation = 20f; break;
+                case EditControlGroup.ColorMixer:
+                    edit.ColorMixer.SetBand(3, new HslBandAdjustment(10f, 20f, 10f));
+                    break;
+                case EditControlGroup.FilmSimulation: edit.FilmProfile = FilmProfileId.Velvia; break;
+                case EditControlGroup.Geometry: edit.Rotation90Steps = 1; break;
+                case EditControlGroup.WbFineShift: edit.WbShiftRed = 5; break;
+                case EditControlGroup.DynamicRange: edit.DynamicRange = 400; break;
+                case EditControlGroup.Detail: edit.Texture = 50f; break;
+                case EditControlGroup.Dehaze: edit.Dehaze = 50f; break;
+                case EditControlGroup.ColorChrome: edit.ColorChrome = EffectStrength.Weak; break;
+                case EditControlGroup.ToneCurve:
+                    edit.CurveRgb = [new(0f, 0f), new(0.5f, 0.25f), new(1f, 1f)];
+                    break;
+                case EditControlGroup.PointColor:
+                    edit.PointColors.Add(new PointColorTarget { HueShift = 20f });
+                    break;
+                case EditControlGroup.ColorGrading:
+                    edit.ColorGrading.Shadows = new GradingWheel(30f, 0.5f, 0.1f);
+                    break;
+                case EditControlGroup.Calibration: edit.Calibration.RedSaturation = 20f; break;
+                case EditControlGroup.Grayscale: edit.ConvertToGrayscale = true; break;
+                case EditControlGroup.CustomLut:
+                    edit.FilmProfile = FilmProfileId.CustomLut;
+                    edit.CustomLutId = "test";
+                    break;
+                case EditControlGroup.MonoFilter: edit.MonoFilter = MonoColorFilter.Red; break;
+                case EditControlGroup.Vignette: edit.Vignette = -50f; break;
+                case EditControlGroup.Grain:
+                    edit.Grain = EffectStrength.Weak;
+                    edit.GrainAmount = 50f;
+                    break;
+                case EditControlGroup.OpticalEffects: edit.Halation = 50f; break;
+                case EditControlGroup.GeometryFine: edit.StraightenAngleDeg = 5f; break;
+                case EditControlGroup.LensCorrection:
+                    edit.LensCorrectionMode = LensCorrectionMode.Manual;
+                    edit.LensManualDistortion = 20f;
+                    break;
+                case EditControlGroup.Masks: edit.Masks.Add(new ImageMask()); break;
+                case EditControlGroup.Retouch: edit.Spots.Add(new SpotAdjustment()); break;
+                case EditControlGroup.LensBlur: edit.LensBlur.Enabled = true; break;
+            }
+        }
+
+        private sealed class NoopDialogService : IDialogService
+        {
+            public Task ShowMessageAsync(Window? owner, string title, string message, bool isSuccess = true) =>
+                Task.CompletedTask;
+            public Task<bool> ShowConfirmationAsync(Window? owner, string title, string message, string? confirmText = null, string? cancelText = null) =>
+                Task.FromResult(false);
+            public Task<FileConflictResolution> PromptFileConflictAsync(Window? owner, string destinationFilePath) =>
+                Task.FromResult(new FileConflictResolution(ConflictChoice.Skip));
+            public Task<IReadOnlyList<string>> ShowOpenFileDialogAsync(Window? owner, string title, bool allowMultiple = true) =>
+                Task.FromResult<IReadOnlyList<string>>([]);
+            public Task<IReadOnlyList<string>> ShowOpenFolderFilesDialogAsync(Window? owner, string title, IReadOnlyCollection<string>? supportedExtensions) =>
+                Task.FromResult<IReadOnlyList<string>>([]);
+            public Task<string?> ShowFolderBrowserDialogAsync(Window? owner, string title) =>
+                Task.FromResult<string?>(null);
+            public Task ShowPreferencesDialogAsync(Window? owner) => Task.CompletedTask;
+            public Task ShowAboutDialogAsync(Window? owner) => Task.CompletedTask;
+        }
+    }
+}
