@@ -83,3 +83,16 @@ rather than applied here.
   test class completes.
 - Treat a single clean full run as necessary but not sufficient until the
   sharding/fixture work lands; run twice or shard in CI.
+
+## Follow-up attempt
+
+- Added a test-only `xunit.runner.json` forcing `parallelizeAssembly: false`,
+  `parallelizeTestCollections: false` and `maxParallelThreads: 1`, and copied
+  it to the output. Two full runs still did not stabilize: one aborted at
+  `MetadataAndConversionTests.DngLabNative_ConvertFile_ShouldSucceedForMinolta5D`;
+  the other completed at 513 passed / 1 failed / 11 skipped, the failure being
+  the unrelated network-backed
+  `LicensingAndTierGatingTests.LicenseService_FetchRegisteredDevicesAsync_OnlineApi_ParsesDevices`.
+- The config was reverted because it did not address the abort. The remaining
+  suspects are host-level memory/native pressure and fire-and-forget work, as
+  above.
