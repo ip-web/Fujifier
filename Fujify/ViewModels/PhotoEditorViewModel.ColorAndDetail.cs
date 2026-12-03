@@ -128,6 +128,18 @@ namespace Fujify.ViewModels
             set => UpdateEditParam(p => p.Texture = Math.Clamp(value, -100f, 100f), nameof(Texture));
         }
 
+        public float Structure
+        {
+            get => CurrentEdit.Structure;
+            set => UpdateEditParam(p => p.Structure = Math.Clamp(value, -100f, 100f), nameof(Structure));
+        }
+
+        public float Defringe
+        {
+            get => CurrentEdit.Defringe;
+            set => UpdateEditParam(p => p.Defringe = Math.Clamp(value, 0f, 100f), nameof(Defringe));
+        }
+
         public float VignetteMidpoint
         {
             get => CurrentEdit.VignetteMidpoint;
@@ -746,6 +758,8 @@ namespace Fujify.ViewModels
         private void RaiseColorAndDetailBindings()
         {
             OnPropertyChanged(nameof(Texture));
+            OnPropertyChanged(nameof(Structure));
+            OnPropertyChanged(nameof(Defringe));
             OnPropertyChanged(nameof(VignetteMidpoint));
             OnPropertyChanged(nameof(VignetteRoundness));
             OnPropertyChanged(nameof(VignetteFeather));

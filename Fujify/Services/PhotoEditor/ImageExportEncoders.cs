@@ -23,6 +23,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Tasks;
 using SkiaSharp;
 
 namespace Fujify.Services.PhotoEditor
@@ -127,7 +128,7 @@ namespace Fujify.Services.PhotoEditor
             return ms.ToArray();
         }
 
-        public static void WriteRgb16Tiff(float[] displayRgb, int width, int height, string outputPath, string? author)
+        public static void WriteRgb16Tiff(float[] displayRgb, int width, int height, string outputPath, string? author, byte[]? iccProfile = null)
         {
             var entries = new List<(ushort tag, ushort type, uint count, uint inlineOrVal, byte[]? extra)>();
 
@@ -162,6 +163,10 @@ namespace Fujify.Services.PhotoEditor
             {
                 entries.Add((0x013B, 2, (uint)artistBytes.Length, 0, artistBytes));  // Artist
             }
+            if (iccProfile != null && iccProfile.Length > 0)
+            {
+                entries.Add((0x8773, 7, (uint)iccProfile.Length, 0, iccProfile));    // ICC Profile
+            }
 
             entries.Sort((a, b) => a.tag.CompareTo(b.tag));
 
@@ -176,6 +181,7 @@ namespace Fujify.Services.PhotoEditor
                 var e = entries[i];
                 if (e.extra != null && e.extra.Length > 4)
                 {
+                    cursor = (cursor + 3u) & ~3u;
                     extraChunks.Add((i, cursor, e.extra));
                     entries[i] = (e.tag, e.type, e.count, cursor, e.extra);
                     cursor += (uint)e.extra.Length;
@@ -224,9 +230,16 @@ namespace Fujify.Services.PhotoEditor
             }
             bw.Write((uint)0);
 
+            uint written = extraOffset;
             foreach (var chunk in extraChunks)
             {
+                while (written < chunk.offset)
+                {
+                    bw.Write((byte)0);
+                    written++;
+                }
                 bw.Write(chunk.data);
+                written += (uint)chunk.data.Length;
             }
             for (uint p = 0; p < pad; p++)
             {
@@ -256,6 +269,213 @@ namespace Fujify.Services.PhotoEditor
                 bw.Write(rowBuf);
             }
             bw.Flush();
+        }
+
+        /// <summary>
+        /// Quantizes encoded RGB floats to 8-bit RGBA, optionally with triangular
+        /// (TPDF) dither at one 8-bit step. The hash is deterministic per pixel
+        /// and channel, so the same image always dithers the same way.
+        /// </summary>
+        public static byte[] ToRgba8(float[] encodedRgb, int width, int height, bool dither)
+        {
+            var rgba = new byte[width * height * 4];
+            Parallel.For(0, height, y =>
+            {
+                int row = y * width;
+                for (int x = 0; x < width; x++)
+                {
+                    int s = (row + x) * 3;
+                    int d = (row + x) * 4;
+                    rgba[d] = Quantize8(encodedRgb[s], x, y, 0, dither);
+                    rgba[d + 1] = Quantize8(encodedRgb[s + 1], x, y, 1, dither);
+                    rgba[d + 2] = Quantize8(encodedRgb[s + 2], x, y, 2, dither);
+                    rgba[d + 3] = 255;
+                }
+            });
+            return rgba;
+        }
+
+        private static byte Quantize8(float value, int x, int y, int channel, bool dither)
+        {
+            float scaled = Math.Clamp(value, 0f, 1f) * 255f;
+            if (dither)
+            {
+                float first = Hash01(x, y, channel, 0x9E3779B1u);
+                float second = Hash01(x, y, channel, 0x85EBCA77u);
+                scaled += (first - second) * 0.5f;
+            }
+            int q = (int)MathF.Round(scaled);
+            return (byte)Math.Clamp(q, 0, 255);
+        }
+
+        private static float Hash01(int x, int y, int channel, uint salt)
+        {
+            uint h = (uint)x * 0x8DA6B343u ^ (uint)y * 0xD8163841u ^ (uint)channel * 0xCB1AB31Fu ^ salt;
+            h ^= h >> 16;
+            h *= 0x7FEB352Du;
+            h ^= h >> 15;
+            h *= 0x846CA68Bu;
+            h ^= h >> 16;
+            return (h & 0xFFFFFFu) / 16777216f;
+        }
+
+        /// <summary>Embeds an ICC profile into a JPEG as APP2 ICC_PROFILE segments.</summary>
+        public static byte[] InjectJpegIccProfile(byte[] jpeg, byte[]? iccProfile)
+        {
+            if (iccProfile == null || iccProfile.Length == 0 || jpeg == null || jpeg.Length < 4 ||
+                jpeg[0] != 0xFF || jpeg[1] != 0xD8)
+            {
+                return jpeg ?? Array.Empty<byte>();
+            }
+
+            const int maxPayload = 65519;
+            int count = (iccProfile.Length + maxPayload - 1) / maxPayload;
+            if (count > 255)
+            {
+                throw new InvalidOperationException("ICC profile is too large for JPEG APP2 segments.");
+            }
+
+            using var ms = new MemoryStream(jpeg.Length + iccProfile.Length + count * 20 + 2);
+            ms.WriteByte(0xFF);
+            ms.WriteByte(0xD8);
+
+            for (int i = 0; i < count; i++)
+            {
+                int offset = i * maxPayload;
+                int length = Math.Min(maxPayload, iccProfile.Length - offset);
+                ms.WriteByte(0xFF);
+                ms.WriteByte(0xE2);
+                int segmentLength = 2 + 12 + length;
+                ms.WriteByte((byte)(segmentLength >> 8));
+                ms.WriteByte((byte)segmentLength);
+                ms.Write(Encoding.ASCII.GetBytes("ICC_PROFILE\0"));
+                ms.WriteByte((byte)(i + 1));
+                ms.WriteByte((byte)count);
+                ms.Write(iccProfile, offset, length);
+            }
+
+            ms.Write(jpeg, 2, jpeg.Length - 2);
+            return ms.ToArray();
+        }
+
+        /// <summary>
+        /// Embeds an ICC profile into a PNG as an iCCP chunk, removing any sRGB or
+        /// pre-existing iCCP chunk so only one colour description remains.
+        /// </summary>
+        public static byte[] InjectPngIccProfile(byte[] png, byte[]? iccProfile)
+        {
+            if (iccProfile == null || iccProfile.Length == 0 || png == null || png.Length < 8)
+            {
+                return png ?? Array.Empty<byte>();
+            }
+
+            byte[] compressed;
+            using (var raw = new MemoryStream())
+            {
+                using (var zlib = new System.IO.Compression.ZLibStream(raw, System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true))
+                {
+                    zlib.Write(iccProfile, 0, iccProfile.Length);
+                }
+                compressed = raw.ToArray();
+            }
+
+            byte[] name = Encoding.ASCII.GetBytes("ICC Profile");
+            var data = new byte[name.Length + 1 + 1 + compressed.Length];
+            name.CopyTo(data, 0);
+            data[name.Length] = 0;
+            data[name.Length + 1] = 0;
+            compressed.CopyTo(data, name.Length + 2);
+
+            using var output = new MemoryStream(png.Length + data.Length + 16);
+            output.Write(png, 0, 8);
+
+            int pos = 8;
+            bool inserted = false;
+            while (pos + 12 <= png.Length)
+            {
+                int length = ReadBigEndian32(png, pos);
+                if (length < 0 || pos + 12 + length > png.Length)
+                {
+                    break;
+                }
+
+                string type = Encoding.ASCII.GetString(png, pos + 4, 4);
+                if (type == "iCCP" || type == "sRGB")
+                {
+                    pos += 12 + length;
+                    continue;
+                }
+
+                if ((type == "IDAT" || type == "IEND") && !inserted)
+                {
+                    WritePngChunk(output, "iCCP", data);
+                    inserted = true;
+                }
+
+                output.Write(png, pos, 12 + length);
+                pos += 12 + length;
+            }
+
+            if (pos < png.Length)
+            {
+                output.Write(png, pos, png.Length - pos);
+            }
+
+            return output.ToArray();
+        }
+
+        private static int ReadBigEndian32(byte[] buffer, int offset)
+        {
+            return (buffer[offset] << 24) | (buffer[offset + 1] << 16) | (buffer[offset + 2] << 8) | buffer[offset + 3];
+        }
+
+        private static void WritePngChunk(Stream output, string type, byte[] data)
+        {
+            WriteBigEndian32(output, (uint)data.Length);
+            byte[] typeBytes = Encoding.ASCII.GetBytes(type);
+            output.Write(typeBytes, 0, 4);
+            output.Write(data, 0, data.Length);
+            uint crc = Crc32(typeBytes, data);
+            WriteBigEndian32(output, crc);
+        }
+
+        private static void WriteBigEndian32(Stream output, uint value)
+        {
+            output.WriteByte((byte)(value >> 24));
+            output.WriteByte((byte)(value >> 16));
+            output.WriteByte((byte)(value >> 8));
+            output.WriteByte((byte)value);
+        }
+
+        private static readonly uint[] CrcTable = BuildCrcTable();
+
+        private static uint[] BuildCrcTable()
+        {
+            var table = new uint[256];
+            for (uint n = 0; n < 256; n++)
+            {
+                uint c = n;
+                for (int k = 0; k < 8; k++)
+                {
+                    c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+                }
+                table[n] = c;
+            }
+            return table;
+        }
+
+        private static uint Crc32(byte[] first, byte[] second)
+        {
+            uint crc = 0xFFFFFFFFu;
+            for (int i = 0; i < first.Length; i++)
+            {
+                crc = CrcTable[(crc ^ first[i]) & 0xFF] ^ (crc >> 8);
+            }
+            for (int i = 0; i < second.Length; i++)
+            {
+                crc = CrcTable[(crc ^ second[i]) & 0xFF] ^ (crc >> 8);
+            }
+            return crc ^ 0xFFFFFFFFu;
         }
 
         public static void EncodeHeic(byte[] rgba, int width, int height, int quality, string outputPath, string? author)

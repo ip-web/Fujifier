@@ -456,6 +456,34 @@ namespace Fujify.ViewModels
                     ExportFormat = fmt;
                 }
             });
+            SetExportLongEdgeCommand = new RelayCommand<string>(val =>
+            {
+                if (int.TryParse(val, out int pixels))
+                {
+                    ExportLongEdge = pixels;
+                }
+            });
+            SetExportColorSpaceCommand = new RelayCommand<string>(val =>
+            {
+                if (Enum.TryParse<ExportColorSpace>(val, true, out var space))
+                {
+                    SelectedExportColorSpace = space;
+                }
+            });
+            SetExportOutputSharpeningCommand = new RelayCommand<string>(val =>
+            {
+                if (Enum.TryParse<OutputSharpeningLevel>(val, true, out var level))
+                {
+                    ExportOutputSharpening = level;
+                }
+            });
+            SetScopeModeCommand = new RelayCommand<string>(val =>
+            {
+                if (Enum.TryParse<ScopeKind>(val, true, out var kind))
+                {
+                    ScopeMode = kind;
+                }
+            });
 
             ToggleLutSetupCommand = new RelayCommand(() => IsLutSetupOpen = !IsLutSetupOpen);
             CloseLutSetupCommand = new RelayCommand(() => IsLutSetupOpen = false);
@@ -550,6 +578,10 @@ namespace Fujify.ViewModels
         public ICommand ExportWithPreviousCommand { get; }
         public ICommand BrowseExportFolderCommand { get; }
         public ICommand SetExportFormatCommand { get; }
+        public ICommand SetExportLongEdgeCommand { get; }
+        public ICommand SetExportColorSpaceCommand { get; }
+        public ICommand SetExportOutputSharpeningCommand { get; }
+        public ICommand SetScopeModeCommand { get; }
         public ICommand ToggleLutSetupCommand { get; }
         public ICommand CloseLutSetupCommand { get; }
         public ICommand OpenOfficialLutPageCommand { get; }
@@ -1559,6 +1591,11 @@ namespace Fujify.ViewModels
                     OnPropertyChanged(nameof(IsExportFormatTiff));
                     OnPropertyChanged(nameof(IsExportFormatDng));
                     OnPropertyChanged(nameof(IsLossyExportFormat));
+                    OnPropertyChanged(nameof(IsExportRasterFormat));
+                    OnPropertyChanged(nameof(IsExportSizeVisible));
+                    OnPropertyChanged(nameof(IsExportColorSpaceVisible));
+                    OnPropertyChanged(nameof(IsOutputSharpeningVisible));
+                    OnPropertyChanged(nameof(IsOutputSharpeningActive));
                     OnPropertyChanged(nameof(ExportPreviousSummary));
                 }
             }
@@ -1574,8 +1611,127 @@ namespace Fujify.ViewModels
         public bool ExportUltraHdr
         {
             get => _exportUltraHdr;
-            set => SetProperty(ref _exportUltraHdr, value);
+            set
+            {
+                if (SetProperty(ref _exportUltraHdr, value))
+                {
+                    if (value)
+                    {
+                        ExportLongEdge = 0;
+                        SelectedExportColorSpace = ExportColorSpace.Srgb;
+                    }
+                    OnPropertyChanged(nameof(IsExportSizeVisible));
+                    OnPropertyChanged(nameof(IsExportColorSpaceVisible));
+                    OnPropertyChanged(nameof(IsOutputSharpeningActive));
+                    OnPropertyChanged(nameof(ExportPreviousSummary));
+                }
+            }
         }
+
+        public bool IsExportRasterFormat => _exportFormat is PhotoExportFormat.Jpeg or PhotoExportFormat.Png or PhotoExportFormat.Heic or PhotoExportFormat.Tiff;
+        public bool IsExportSizeVisible => IsExportRasterFormat && !ExportUltraHdr;
+        public bool IsExportColorSpaceVisible => IsExportRasterFormat && !ExportUltraHdr && _exportFormat != PhotoExportFormat.Heic;
+        public bool IsOutputSharpeningVisible => IsExportRasterFormat && !ExportUltraHdr;
+        public bool IsOutputSharpeningActive => IsOutputSharpeningVisible && _exportLongEdge > 0;
+
+        private int _exportLongEdge;
+        public int ExportLongEdge
+        {
+            get => _exportLongEdge;
+            set
+            {
+                int clamped = value <= 0 ? 0 : Math.Clamp(value, 64, 20000);
+                if (SetProperty(ref _exportLongEdge, clamped))
+                {
+                    OnPropertyChanged(nameof(IsExportLongEdgeFull));
+                    OnPropertyChanged(nameof(IsExportLongEdge4096));
+                    OnPropertyChanged(nameof(IsExportLongEdge2048));
+                    OnPropertyChanged(nameof(IsExportLongEdge1024));
+                    OnPropertyChanged(nameof(ExportLongEdgeText));
+                    OnPropertyChanged(nameof(IsOutputSharpeningActive));
+                    OnPropertyChanged(nameof(ExportPreviousSummary));
+                }
+            }
+        }
+
+        public string ExportLongEdgeText
+        {
+            get => _exportLongEdge == 0 ? string.Empty : _exportLongEdge.ToString();
+            set
+            {
+                string text = value?.Trim() ?? string.Empty;
+                if (text.Length == 0)
+                {
+                    ExportLongEdge = 0;
+                }
+                else if (int.TryParse(text, out int pixels) && pixels >= 64 && pixels <= 20000)
+                {
+                    ExportLongEdge = pixels;
+                }
+            }
+        }
+
+        public bool IsExportLongEdgeFull => _exportLongEdge == 0;
+        public bool IsExportLongEdge4096 => _exportLongEdge == 4096;
+        public bool IsExportLongEdge2048 => _exportLongEdge == 2048;
+        public bool IsExportLongEdge1024 => _exportLongEdge == 1024;
+
+        private ExportColorSpace _selectedExportColorSpace = ExportColorSpace.Srgb;
+        public ExportColorSpace SelectedExportColorSpace
+        {
+            get => _selectedExportColorSpace;
+            set
+            {
+                if (SetProperty(ref _selectedExportColorSpace, value))
+                {
+                    OnPropertyChanged(nameof(IsExportColorSpaceSrgb));
+                    OnPropertyChanged(nameof(IsExportColorSpaceP3));
+                    OnPropertyChanged(nameof(IsExportColorSpaceAdobe));
+                    OnPropertyChanged(nameof(IsExportColorSpaceRec2020));
+                    OnPropertyChanged(nameof(IsExportColorSpaceProPhoto));
+                    OnPropertyChanged(nameof(ExportPreviousSummary));
+                }
+            }
+        }
+
+        public bool IsExportColorSpaceSrgb => _selectedExportColorSpace == ExportColorSpace.Srgb;
+        public bool IsExportColorSpaceP3 => _selectedExportColorSpace == ExportColorSpace.DisplayP3;
+        public bool IsExportColorSpaceAdobe => _selectedExportColorSpace == ExportColorSpace.AdobeRgb;
+        public bool IsExportColorSpaceRec2020 => _selectedExportColorSpace == ExportColorSpace.Rec2020;
+        public bool IsExportColorSpaceProPhoto => _selectedExportColorSpace == ExportColorSpace.ProPhoto;
+
+        private OutputSharpeningLevel _exportOutputSharpening = OutputSharpeningLevel.Standard;
+        public OutputSharpeningLevel ExportOutputSharpening
+        {
+            get => _exportOutputSharpening;
+            set
+            {
+                if (SetProperty(ref _exportOutputSharpening, value))
+                {
+                    OnPropertyChanged(nameof(IsOutputSharpeningOff));
+                    OnPropertyChanged(nameof(IsOutputSharpeningLow));
+                    OnPropertyChanged(nameof(IsOutputSharpeningStandard));
+                    OnPropertyChanged(nameof(IsOutputSharpeningHigh));
+                    OnPropertyChanged(nameof(ExportPreviousSummary));
+                }
+            }
+        }
+
+        public bool IsOutputSharpeningOff => _exportOutputSharpening == OutputSharpeningLevel.Off;
+        public bool IsOutputSharpeningLow => _exportOutputSharpening == OutputSharpeningLevel.Low;
+        public bool IsOutputSharpeningStandard => _exportOutputSharpening == OutputSharpeningLevel.Standard;
+        public bool IsOutputSharpeningHigh => _exportOutputSharpening == OutputSharpeningLevel.High;
+
+        private PhotoExportSettings BuildExportSettings() => new()
+        {
+            Format = _exportFormat,
+            Quality = _exportJpegQuality,
+            LongEdge = _exportLongEdge,
+            ColorSpace = _selectedExportColorSpace,
+            OutputSharpening = _exportOutputSharpening,
+            Author = _exportAuthor?.Trim(),
+            UltraHdr = _exportUltraHdr
+        };
 
         private bool _isExportModalOpen;
         public bool IsExportModalOpen
@@ -1756,7 +1912,12 @@ namespace Fujify.ViewModels
                 string subPart = _exportCreateSubfolder
                     ? $" / {ImageGeometryTransform.SanitizeSubfolderName(_exportSubfolderName)}"
                     : string.Empty;
-                return $"{fmt}{qPart} • {destPart}{subPart}";
+                string sizePart = _exportLongEdge > 0 ? $" • {_exportLongEdge}px" : string.Empty;
+                string spacePart = IsExportColorSpaceVisible
+                    ? $" • {ExportColorProfiles.DisplayName(_selectedExportColorSpace)}"
+                    : string.Empty;
+                string sharpPart = IsOutputSharpeningActive ? $" • {_exportOutputSharpening}" : string.Empty;
+                return $"{fmt}{qPart}{sizePart}{spacePart}{sharpPart} • {destPart}{subPart}";
             }
         }
 
@@ -1769,6 +1930,117 @@ namespace Fujify.ViewModels
         public Points HistGreenPoints { get => _histGreenPoints; private set => SetProperty(ref _histGreenPoints, value); }
         private Points _histBluePoints = new();
         public Points HistBluePoints { get => _histBluePoints; private set => SetProperty(ref _histBluePoints, value); }
+
+        private ScopeKind _scopeMode = ScopeKind.Histogram;
+        public ScopeKind ScopeMode
+        {
+            get => _scopeMode;
+            set
+            {
+                if (SetProperty(ref _scopeMode, value))
+                {
+                    OnPropertyChanged(nameof(IsScopeHistogram));
+                    OnPropertyChanged(nameof(IsScopeImageView));
+                    OnPropertyChanged(nameof(IsScopeWaveform));
+                    OnPropertyChanged(nameof(IsScopeParade));
+                    OnPropertyChanged(nameof(IsScopeVectorscope));
+                    if (value == ScopeKind.Histogram)
+                    {
+                        ClearScopeBitmap();
+                    }
+                    else
+                    {
+                        RecomputeScope();
+                    }
+                }
+            }
+        }
+
+        public bool IsScopeHistogram => _scopeMode == ScopeKind.Histogram;
+        public bool IsScopeImageView => !IsScopeHistogram;
+        public bool IsScopeWaveform => _scopeMode == ScopeKind.Waveform;
+        public bool IsScopeParade => _scopeMode == ScopeKind.Parade;
+        public bool IsScopeVectorscope => _scopeMode == ScopeKind.Vectorscope;
+
+        private WriteableBitmap? _scopeBitmap;
+        public WriteableBitmap? ScopeBitmap
+        {
+            get => _scopeBitmap;
+            private set => SetProperty(ref _scopeBitmap, value);
+        }
+
+        private readonly WriteableBitmap?[] _scopeSlots = new WriteableBitmap?[2];
+        private int _scopeSlot;
+
+        private byte[]? _lastScopeBgra;
+        private int _lastScopeWidth;
+        private int _lastScopeHeight;
+
+        internal void UpdateScopeSource(RenderedPhotoResult rendered)
+        {
+            _lastScopeBgra = rendered.BgraBytes;
+            _lastScopeWidth = rendered.Width;
+            _lastScopeHeight = rendered.Height;
+            if (_scopeMode != ScopeKind.Histogram)
+            {
+                RecomputeScope();
+            }
+        }
+
+        private void RecomputeScope()
+        {
+            if (_lastScopeBgra == null || _lastScopeWidth <= 0 || _lastScopeHeight <= 0)
+            {
+                ClearScopeBitmap();
+                return;
+            }
+
+            int outWidth = _scopeMode == ScopeKind.Vectorscope ? 120 : 240;
+            const int outHeight = 120;
+            byte[]? pixels = ScopeRenderer.Render(
+                _lastScopeBgra, _lastScopeWidth, _lastScopeHeight, _scopeMode, outWidth, outHeight);
+            if (pixels == null)
+            {
+                ClearScopeBitmap();
+                return;
+            }
+
+            int slotIndex = _scopeSlot ^ 1;
+            WriteableBitmap? slot = _scopeSlots[slotIndex];
+            if (slot == null || slot.PixelSize.Width != outWidth || slot.PixelSize.Height != outHeight)
+            {
+                slot = new WriteableBitmap(
+                    new PixelSize(outWidth, outHeight),
+                    new Vector(96, 96),
+                    PixelFormat.Bgra8888,
+                    AlphaFormat.Opaque);
+                _scopeSlots[slotIndex] = slot;
+            }
+
+            using (var fb = slot.Lock())
+            {
+                int rowBytes = outWidth * 4;
+                if (fb.RowBytes == rowBytes)
+                {
+                    Marshal.Copy(pixels, 0, fb.Address, pixels.Length);
+                }
+                else
+                {
+                    for (int y = 0; y < outHeight; y++)
+                    {
+                        Marshal.Copy(pixels, y * rowBytes, fb.Address + y * fb.RowBytes, rowBytes);
+                    }
+                }
+            }
+
+            _scopeSlot = slotIndex;
+            ScopeBitmap = slot;
+        }
+
+        private void ClearScopeBitmap()
+        {
+            ScopeBitmap = null;
+        }
 
         #region Bound Edit Properties
 
@@ -4340,6 +4612,7 @@ namespace Fujify.ViewModels
                             RoiLeft = x0; RoiTop = y0; RoiWidth = cw; RoiHeight = ch;
                             RoiPreviewBitmap = CreateWriteableBitmap(rendered);
                             HistLumaPoints = histL; HistRedPoints = histR; HistGreenPoints = histG; HistBluePoints = histB;
+                            UpdateScopeSource(rendered);
                             RenderTimingText = $"{ActiveFilmName} (ROI) • {sw.ElapsedMilliseconds} ms";
                         });
                     }
@@ -4388,6 +4661,7 @@ namespace Fujify.ViewModels
                                 ReferencePixelHeight = rendered.Height;
                             }
                             HistLumaPoints = histL; HistRedPoints = histR; HistGreenPoints = histG; HistBluePoints = histB;
+                            UpdateScopeSource(rendered);
                             RenderTimingText = compare ? $"Original Reference • {ms} ms" : $"{ActiveFilmName} • {ms} ms";
                         });
                     }
@@ -5225,6 +5499,8 @@ namespace Fujify.ViewModels
                     // Keep Clarity/Texture/NR/Grain disabled in 112px miniature previews for crisp, near-instant color grading
                     snapshot.Clarity = 0f;
                     snapshot.Texture = 0f;
+                    snapshot.Structure = 0f;
+                    snapshot.Defringe = 0f;
                     snapshot.Sharpness = 0f;
                     snapshot.NoiseReduction = 0f;
                     snapshot.ColorNoiseReduction = 0f;
@@ -5358,6 +5634,7 @@ namespace Fujify.ViewModels
                     HistRedPoints = histR;
                     HistGreenPoints = histG;
                     HistBluePoints = histB;
+                    UpdateScopeSource(rendered);
                     RenderTimingText = compare
                         ? $"Original Crop • {sw.ElapsedMilliseconds} ms"
                         : $"{ActiveFilmName} (Viewport) • {sw.ElapsedMilliseconds} ms";
@@ -5503,6 +5780,7 @@ namespace Fujify.ViewModels
                     HistRedPoints = histR;
                     HistGreenPoints = histG;
                     HistBluePoints = histB;
+                    UpdateScopeSource(rendered);
                     if (!IsGpuOverlayActive)
                     {
                         RenderTimingText = compare ? $"Original Reference • {sw.ElapsedMilliseconds} ms" : $"{ActiveFilmName} • {sw.ElapsedMilliseconds} ms";
@@ -6432,6 +6710,13 @@ namespace Fujify.ViewModels
                 _ => PhotoExportFormat.Jpeg
             };
             ExportJpegQuality = Math.Clamp(s.EditorExportQuality, 50, 100);
+            ExportLongEdge = s.EditorExportLongEdge;
+            SelectedExportColorSpace = Enum.TryParse<ExportColorSpace>(s.EditorExportColorSpace, true, out var space)
+                ? space
+                : ExportColorSpace.Srgb;
+            ExportOutputSharpening = Enum.TryParse<OutputSharpeningLevel>(s.EditorExportOutputSharpening, true, out var sharpening)
+                ? sharpening
+                : OutputSharpeningLevel.Standard;
             ExportAuthor = s.EditorExportAuthor ?? string.Empty;
             ExportToSameFolder = s.EditorExportToSameFolder;
             ExportFolder = s.EditorExportFolder ?? string.Empty;
@@ -6451,6 +6736,9 @@ namespace Fujify.ViewModels
             var s = _settingsService.Settings;
             s.EditorExportFormat = _exportFormat.ToString();
             s.EditorExportQuality = Math.Clamp(_exportJpegQuality, 50, 100);
+            s.EditorExportLongEdge = _exportLongEdge;
+            s.EditorExportColorSpace = _selectedExportColorSpace.ToString();
+            s.EditorExportOutputSharpening = _exportOutputSharpening.ToString();
             s.EditorExportAuthor = _exportAuthor?.Trim() ?? string.Empty;
             s.EditorExportToSameFolder = _exportToSameFolder;
             s.EditorExportFolder = _exportFolder?.Trim() ?? string.Empty;
@@ -6580,12 +6868,9 @@ namespace Fujify.ViewModels
                             photo.FilePath,
                             destPath,
                             photo.EditParameters.Clone(),
-                            ExportJpegQuality,
-                            ExportFormat,
+                            BuildExportSettings(),
                             photo.FujiDevelopmentDr,
-                            photo.HasInitializedRecipe ? photo.BaseLiftEv : null,
-                            ExportAuthor,
-                            exportUltraHdr: ExportUltraHdr);
+                            photo.HasInitializedRecipe ? photo.BaseLiftEv : null);
 
                         exportedPaths.Add(destPath);
                         done++;
@@ -6675,11 +6960,9 @@ namespace Fujify.ViewModels
                     SelectedPhoto.FilePath,
                     destPath,
                     SelectedPhoto.EditParameters.Clone(),
-                    ExportJpegQuality,
-                    ExportFormat,
+                    BuildExportSettings(),
                     SelectedPhoto.FujiDevelopmentDr,
-                    SelectedPhoto.HasInitializedRecipe ? SelectedPhoto.BaseLiftEv : null,
-                    exportUltraHdr: ExportUltraHdr);
+                    SelectedPhoto.HasInitializedRecipe ? SelectedPhoto.BaseLiftEv : null);
                 sw.Stop();
 
                 StatusMessage = $"Exported {Path.GetFileName(destPath)} in {sw.Elapsed.TotalSeconds:F1}s";
@@ -6731,11 +7014,9 @@ namespace Fujify.ViewModels
                             photo.FilePath,
                             dest,
                             photo.EditParameters.Clone(),
-                            ExportJpegQuality,
-                            ExportFormat,
+                            BuildExportSettings(),
                             photo.FujiDevelopmentDr,
-                            photo.HasInitializedRecipe ? photo.BaseLiftEv : null,
-                            exportUltraHdr: ExportUltraHdr);
+                            photo.HasInitializedRecipe ? photo.BaseLiftEv : null);
                         done++;
                     }
                     catch

@@ -97,6 +97,9 @@ namespace Fujify.Services
         public System.Collections.Generic.List<PhotoEditor.SavedFilmRecipe> SavedRecipes { get; set; } = new();
         public string EditorExportFormat { get; set; } = "Jpeg"; // "Jpeg", "Heic", "Tiff", "Dng"
         public int EditorExportQuality { get; set; } = 95;
+        public int EditorExportLongEdge { get; set; } = 0;
+        public string EditorExportColorSpace { get; set; } = "Srgb";
+        public string EditorExportOutputSharpening { get; set; } = "Standard";
         public string EditorExportAuthor { get; set; } = string.Empty;
         public bool EditorExportToSameFolder { get; set; } = true;
         public string? EditorExportFolder { get; set; }

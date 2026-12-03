@@ -109,16 +109,6 @@ namespace Fujify.Services.PhotoEditor
             public PostMaskCacheKey? PostColorKey;
             public float[]? PostColorBuf;
 
-            public int TexSig;
-            public int TexRadius;
-            public float[]? TexLuma;
-            public float[]? TexBlurred;
-
-            public int ClarSig;
-            public int ClarRadius;
-            public float[]? ClarLuma;
-            public float[]? ClarBlurred;
-
             public int ShpSig;
             public int ShpRadius;
             public float[]? ShpLuma;
@@ -181,6 +171,10 @@ namespace Fujify.Services.PhotoEditor
             string? CustomLutId,
             float LutStrength,
             float Dehaze,
+            float Texture,
+            float Clarity,
+            float Structure,
+            float Defringe,
             int CurveSignature,
             int CalibrationSignature);
 
@@ -997,7 +991,9 @@ namespace Fujify.Services.PhotoEditor
                     p.Contrast, p.Highlights, p.Shadows, p.Whites, p.Blacks,
                     forceNeutralCompare ? 100 : p.DynamicRange, nrSig,
                     p.FilmProfile == FilmProfileId.Acros ? p.MonoFilter : MonoColorFilter.None,
-                    p.FilmProfile, p.CustomLutId, p.LutStrength, p.Dehaze, ComputeCurveSignature(p), ComputeCalibrationSignature(p));
+                    p.FilmProfile, p.CustomLutId, p.LutStrength, p.Dehaze,
+                    p.Texture, p.Clarity, p.Structure, p.Defringe,
+                    ComputeCurveSignature(p), ComputeCalibrationSignature(p));
 
                 if (canUsePostMaskCache)
                 {
@@ -1125,7 +1121,8 @@ namespace Fujify.Services.PhotoEditor
                 float lutBlend = Math.Clamp(p.LutStrength / 100f, 0f, 1f);
 
                 // Fast Stage-A F-Log2 cache: switching Official Film Simulation (at 100% LUT strength) skips WB, Exposure, NR, Tone, F-Gamut & Log10
-                bool canUseCache = useStageCache && !forceNeutralCompare && !isCustomLut && lut != null && lutBlend >= 0.999f;
+                bool canUseCache = useStageCache && !forceNeutralCompare && !isCustomLut && lut != null && lutBlend >= 0.999f
+                    && p.Texture == 0f && p.Clarity == 0f && p.Structure == 0f && p.Defringe <= 0.01f;
                 StageACacheKey? cacheKey = null;
                 float[]? cachedLog = null;
                 float[]? cachedRefLog = null;
@@ -1330,6 +1327,21 @@ namespace Fujify.Services.PhotoEditor
                         }
                     }
                     _ = linBaseDeltaGain;
+
+                    if (!forceNeutralCompare && !ct.IsCancellationRequested)
+                    {
+                        if (p.Defringe > 0.1f && w >= 11 && h >= 11)
+                        {
+                            DefringeProcessor.Apply(buf, w, h, p.Defringe / 100f, ct);
+                        }
+                        if ((p.Texture != 0f || p.Clarity != 0f || p.Structure != 0f) && w >= 4 && h >= 4)
+                        {
+                            LocalContrastProcessor.Apply(
+                                buf, w, h,
+                                p.Texture / 100f, p.Clarity / 100f, p.Structure / 100f,
+                                1.0f, ct);
+                        }
+                    }
 
                     float[]? newLogCache = canUseCache ? new float[totalFloats] : null;
                     float[]? newRefLogCache = canUseCache && needsHuePreservation ? new float[totalFloats] : null;
@@ -1829,134 +1841,8 @@ namespace Fujify.Services.PhotoEditor
             // LightCraft-inspired shift-equivariant spatial planes:
             // When pre-exposure LinBaseBuf is cached on stageLinKey, cache log2(luma) and its blurs ONLY on stageLinKey
             // so dragging Exposure, Tone, LUT, Color Mixer, Point Color, Grading, Curves, or Vignette NEVER invalidates blurs!
-            bool hasLogPlanes = canUsePostMaskCache && stageLinKey != null;
-
-            // Texture (fine-medium surface micro-contrast, tamed against high-contrast halo clipping)
-            if (MathF.Abs(p.Texture) > 0.5f && w >= 6 && h >= 6)
-            {
-                int texRadius = Math.Clamp((int)MathF.Round(Math.Max(w, h) / 450f), 2, 10);
-                if (hasLogPlanes && TryGetPreExposureLogLumaAndBlur(bucket, stageLinKey!, w, h, texRadius, slot: 0, ct, out float[]? logLuma, out float[]? logBlur))
-                {
-                    ApplyLogTextureWithPlanes(buf, w, h, logLuma!, logBlur!, p.Texture / 100f, ct);
-                }
-                else
-                {
-                    float[]? texLuma = null;
-                    float[]? texBlurred = null;
-                    if (canUsePostMaskCache)
-                    {
-                        lock (_stageCacheLock)
-                        {
-                            if (bucket.TexSig == postColorPlanHash && bucket.TexRadius == texRadius &&
-                                bucket.TexLuma != null && bucket.TexLuma.Length == w * h &&
-                                bucket.TexBlurred != null && bucket.TexBlurred.Length == w * h)
-                            {
-                                texLuma = bucket.TexLuma;
-                                texBlurred = bucket.TexBlurred;
-                            }
-                        }
-                    }
-                    bool pooled = false;
-                    if (texLuma == null || texBlurred == null)
-                    {
-                        if (canUsePostMaskCache)
-                        {
-                            ComputeLumaAndBlur(buf, w, h, texRadius, out texLuma, out texBlurred, ct);
-                            if (!ct.IsCancellationRequested)
-                            {
-                                lock (_stageCacheLock)
-                                {
-                                    bucket.TexSig = postColorPlanHash;
-                                    bucket.TexRadius = texRadius;
-                                    bucket.TexLuma = texLuma;
-                                    bucket.TexBlurred = texBlurred;
-                                }
-                            }
-                        }
-                        else
-                        {
-                            pooled = true;
-                            ComputeLumaAndBlurPooled(buf, w, h, texRadius, out texLuma, out texBlurred, ct);
-                        }
-                    }
-                    try
-                    {
-                        ApplyTextureLumaWithPlanes(buf, w, h, texLuma, texBlurred, p.Texture / 100f, ct);
-                    }
-                    finally
-                    {
-                        if (pooled)
-                        {
-                            ArrayPool<float>.Shared.Return(texLuma);
-                            ArrayPool<float>.Shared.Return(texBlurred);
-                        }
-                    }
-                }
-            }
-
-            // Clarity (midtone-weighted broad local contrast via fast separable blur)
-            if (MathF.Abs(p.Clarity) > 0.5f && w >= 8 && h >= 8)
-            {
-                int radius = Math.Clamp((int)MathF.Round(Math.Max(w, h) / 140f), 3, 24);
-                if (hasLogPlanes && TryGetPreExposureLogLumaAndBlur(bucket, stageLinKey!, w, h, radius, slot: 1, ct, out float[]? logLuma, out float[]? logBlur))
-                {
-                    ApplyLogUnsharpWithPlanes(buf, w, h, logLuma!, logBlur!, (p.Clarity / 100f) * 0.60f, ct, midtoneWeighted: true);
-                }
-                else
-                {
-                    bool canCacheClarity = canUsePostMaskCache && MathF.Abs(p.Texture) <= 0.5f;
-                    float[]? clarLuma = null;
-                    float[]? clarBlurred = null;
-                    if (canCacheClarity)
-                    {
-                        lock (_stageCacheLock)
-                        {
-                            if (bucket.ClarSig == postColorPlanHash && bucket.ClarRadius == radius &&
-                                bucket.ClarLuma != null && bucket.ClarLuma.Length == w * h &&
-                                bucket.ClarBlurred != null && bucket.ClarBlurred.Length == w * h)
-                            {
-                                clarLuma = bucket.ClarLuma;
-                                clarBlurred = bucket.ClarBlurred;
-                            }
-                        }
-                    }
-                    bool pooled = false;
-                    if (clarLuma == null || clarBlurred == null)
-                    {
-                        if (canCacheClarity)
-                        {
-                            ComputeLumaAndBlur(buf, w, h, radius, out clarLuma, out clarBlurred, ct);
-                            if (!ct.IsCancellationRequested)
-                            {
-                                lock (_stageCacheLock)
-                                {
-                                    bucket.ClarSig = postColorPlanHash;
-                                    bucket.ClarRadius = radius;
-                                    bucket.ClarLuma = clarLuma;
-                                    bucket.ClarBlurred = clarBlurred;
-                                }
-                            }
-                        }
-                        else
-                        {
-                            pooled = true;
-                            ComputeLumaAndBlurPooled(buf, w, h, radius, out clarLuma, out clarBlurred, ct);
-                        }
-                    }
-                    try
-                    {
-                        ApplyUnsharpLumaWithPlanes(buf, w, h, clarLuma, clarBlurred, (p.Clarity / 100f) * 0.60f, ct, midtoneWeighted: true);
-                    }
-                    finally
-                    {
-                        if (pooled)
-                        {
-                            ArrayPool<float>.Shared.Return(clarLuma);
-                            ArrayPool<float>.Shared.Return(clarBlurred);
-                        }
-                    }
-                }
-            }
+            bool hasLogPlanes = canUsePostMaskCache && stageLinKey != null
+                && p.Texture == 0f && p.Clarity == 0f && p.Structure == 0f && p.Defringe <= 0.01f;
 
             // Granular Sharpness (Amount + Radius + Detail + Masking)
             if (p.Sharpness > 0.5f && w >= 4 && h >= 4)
@@ -2234,14 +2120,22 @@ namespace Fujify.Services.PhotoEditor
             string rawPath,
             string outputPath,
             RawEditParameters editParams,
-            int jpegQuality = 95,
-            PhotoExportFormat format = PhotoExportFormat.Jpeg,
+            PhotoExportSettings settings,
             int fujiDevelopmentDr = 100,
             float? overrideBaseLiftEv = null,
-            string? author = null,
-            bool exportUltraHdr = false,
             CancellationToken ct = default)
         {
+            ArgumentNullException.ThrowIfNull(settings);
+            ArgumentNullException.ThrowIfNull(editParams);
+
+            PhotoExportFormat format = settings.Format;
+            string? author = settings.Author;
+            int quality = Math.Clamp(settings.Quality, 50, 100);
+            bool exportUltraHdr = settings.UltraHdr && format == PhotoExportFormat.Jpeg;
+            ExportColorSpace colorSpace = format is PhotoExportFormat.Heic or PhotoExportFormat.Dng
+                ? ExportColorSpace.Srgb
+                : settings.ColorSpace;
+
             string? dir = Path.GetDirectoryName(outputPath);
             if (!string.IsNullOrEmpty(dir))
             {
@@ -2299,122 +2193,156 @@ namespace Fujify.Services.PhotoEditor
                     isCroppedCanvas: true, overlayMaskId: null, visualizePointColor: null,
                     overlayStyle: MaskOverlayStyle.Tint, visualizeSpots: false, isInteractiveDraft: false, rentBuffer: true, ct: ct), ct);
 
-            int w = fullRaw.Width;
-            int h = fullRaw.Height;
-            int quality = Math.Clamp(jpegQuality, 50, 100);
-
-            if (format == PhotoExportFormat.Tiff)
+            int sourceWidth = fullRaw.Width;
+            int sourceHeight = fullRaw.Height;
+            bool resize = settings.LongEdge > 0 && Math.Max(sourceWidth, sourceHeight) > settings.LongEdge;
+            if (exportUltraHdr && (resize || colorSpace != ExportColorSpace.Srgb))
             {
-                string tempTiff = outputPath + $".tmp_{Guid.NewGuid():N}.tif";
-                try
-                {
-                    await Task.Run(() => ImageExportEncoders.WriteRgb16Tiff(display, w, h, tempTiff, author), ct);
-                    File.Move(tempTiff, outputPath, overwrite: true);
-                }
-                finally
-                {
-                    ArrayPool<float>.Shared.Return(display);
-                    if (File.Exists(tempTiff))
-                    {
-                        try { File.Delete(tempTiff); } catch { }
-                    }
-                }
-                return;
+                ArrayPool<float>.Shared.Return(display);
+                throw new InvalidOperationException("Ultra HDR export requires full-resolution sRGB output.");
             }
 
-            byte[] rgba = new byte[w * h * 4];
-            bool keepDisplayForUltraHdr = exportUltraHdr && format == PhotoExportFormat.Jpeg;
+            bool needsLinear = resize || colorSpace != ExportColorSpace.Srgb;
+            float[] output = display;
+            bool outputPooled = true;
+            int outWidth = sourceWidth;
+            int outHeight = sourceHeight;
+
             try
             {
-                ct.ThrowIfCancellationRequested();
-                await Task.Run(() =>
+                if (needsLinear)
                 {
-                    Parallel.For(0, h, y =>
+                    await Task.Run(() => ExportColorProfiles.SrgbToLinearInPlace(output, ct), ct);
+                }
+
+                if (resize)
+                {
+                    var (targetWidth, targetHeight) = ExportResampler.TargetSize(sourceWidth, sourceHeight, settings.LongEdge);
+                    float[] resized = await Task.Run(
+                        () => ExportResampler.ResizeLanczos(output, sourceWidth, sourceHeight, targetWidth, targetHeight, ct), ct);
+                    ArrayPool<float>.Shared.Return(output);
+                    output = resized;
+                    outputPooled = false;
+                    outWidth = targetWidth;
+                    outHeight = targetHeight;
+
+                    if (settings.OutputSharpening != OutputSharpeningLevel.Off)
                     {
-                        if (ct.IsCancellationRequested) return;
-                        int rowOffset = y * w;
-                        for (int x = 0; x < w; x++)
+                        double sigma = settings.OutputSharpenSigma;
+                        await Task.Run(() => OutputSharpener.Apply(output, outWidth, outHeight, sigma, ct), ct);
+                    }
+                }
+
+                if (needsLinear)
+                {
+                    await Task.Run(() => ExportColorProfiles.LinearWorkingToOutput(output, outWidth, outHeight, colorSpace, ct), ct);
+                }
+
+                byte[]? iccProfile = settings.EmbedProfile ? ExportColorProfiles.GetIcc(colorSpace) : null;
+
+                if (format == PhotoExportFormat.Tiff)
+                {
+                    string tempTiff = outputPath + $".tmp_{Guid.NewGuid():N}.tif";
+                    try
+                    {
+                        await Task.Run(() => ImageExportEncoders.WriteRgb16Tiff(output, outWidth, outHeight, tempTiff, author, iccProfile), ct);
+                        File.Move(tempTiff, outputPath, overwrite: true);
+                    }
+                    finally
+                    {
+                        if (File.Exists(tempTiff))
                         {
-                            int sIdx = (rowOffset + x) * 3;
-                            int dIdx = (rowOffset + x) * 4;
-                            // SkiaSharp SKColorType.Rgba8888
-                            rgba[dIdx] = FloatToByte(display[sIdx]);
-                            rgba[dIdx + 1] = FloatToByte(display[sIdx + 1]);
-                            rgba[dIdx + 2] = FloatToByte(display[sIdx + 2]);
-                            rgba[dIdx + 3] = 255;
+                            try { File.Delete(tempTiff); } catch { }
                         }
-                    });
-                }, ct);
-                ct.ThrowIfCancellationRequested();
-            }
-            finally
-            {
-                if (!keepDisplayForUltraHdr)
-                {
-                    ArrayPool<float>.Shared.Return(display);
+                    }
+                    return;
                 }
-            }
 
-            if (format == PhotoExportFormat.Heic)
-            {
-                if (keepDisplayForUltraHdr) ArrayPool<float>.Shared.Return(display);
-                string tempHeic = outputPath + $".tmp_{Guid.NewGuid():N}.heic";
+                bool dither = format switch
+                {
+                    PhotoExportFormat.Jpeg => quality >= DitherJpegQuality,
+                    PhotoExportFormat.Png => true,
+                    PhotoExportFormat.Heic => true,
+                    _ => false
+                };
+
+                byte[] rgba = await Task.Run(
+                    () => ImageExportEncoders.ToRgba8(output, outWidth, outHeight, dither), ct);
+
+                if (format == PhotoExportFormat.Heic)
+                {
+                    string tempHeic = outputPath + $".tmp_{Guid.NewGuid():N}.heic";
+                    try
+                    {
+                        await Task.Run(() => ImageExportEncoders.EncodeHeic(rgba, outWidth, outHeight, quality, tempHeic, author), ct);
+                        File.Move(tempHeic, outputPath, overwrite: true);
+                    }
+                    finally
+                    {
+                        if (File.Exists(tempHeic))
+                        {
+                            try { File.Delete(tempHeic); } catch { }
+                        }
+                    }
+                    return;
+                }
+
+                string tempOut = outputPath + $".tmp_{Guid.NewGuid():N}";
                 try
                 {
-                    await Task.Run(() => ImageExportEncoders.EncodeHeic(rgba, w, h, quality, tempHeic, author), ct);
-                    File.Move(tempHeic, outputPath, overwrite: true);
+                    var info = new SKImageInfo(outWidth, outHeight, SKColorType.Rgba8888, SKAlphaType.Opaque, SKColorSpace.CreateSrgb());
+                    using var skData = SKData.CreateCopy(rgba);
+                    using var image = SKImage.FromPixels(info, skData, outWidth * 4);
+                    var skFormat = format == PhotoExportFormat.Png ? SKEncodedImageFormat.Png : SKEncodedImageFormat.Jpeg;
+                    using var encoded = image.Encode(skFormat, quality);
+                    byte[] encodedBytes = encoded.ToArray();
+
+                    if (format == PhotoExportFormat.Jpeg && !string.IsNullOrWhiteSpace(author))
+                    {
+                        encodedBytes = ImageExportEncoders.InjectJpegExifAuthor(encodedBytes, author);
+                    }
+
+                    if (iccProfile != null)
+                    {
+                        encodedBytes = format == PhotoExportFormat.Png
+                            ? ImageExportEncoders.InjectPngIccProfile(encodedBytes, iccProfile)
+                            : ImageExportEncoders.InjectJpegIccProfile(encodedBytes, iccProfile);
+                    }
+
+                    if (exportUltraHdr)
+                    {
+                        float hdrGain = MathF.Pow(2f, baseLift + editParams.ExposureEv + 0.5f);
+                        encodedBytes = await Task.Run(() => UltraHdrJpegEncoder.EncodeFromSdrAndSceneLinear(
+                            encodedBytes, output, fullRaw.Pixels, outWidth, outHeight, hdrGain, Math.Clamp(quality - 5, 78, 95)), ct);
+                    }
+
+                    await File.WriteAllBytesAsync(tempOut, encodedBytes, ct);
+                    File.Move(tempOut, outputPath, overwrite: true);
                 }
                 finally
                 {
-                    if (File.Exists(tempHeic))
+                    if (File.Exists(tempOut))
                     {
-                        try { File.Delete(tempHeic); } catch { }
+                        try { File.Delete(tempOut); } catch { }
                     }
                 }
-                return;
-            }
 
-            string tempOut = outputPath + $".tmp_{Guid.NewGuid():N}";
-            try
-            {
-                var info = new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Opaque, SKColorSpace.CreateSrgb());
-                using var skData = SKData.CreateCopy(rgba);
-                using var image = SKImage.FromPixels(info, skData, w * 4);
-                var skFormat = format == PhotoExportFormat.Png ? SKEncodedImageFormat.Png : SKEncodedImageFormat.Jpeg;
-                using var encoded = image.Encode(skFormat, quality);
-                byte[] encodedBytes = encoded.ToArray();
-                if (format == PhotoExportFormat.Jpeg && !string.IsNullOrWhiteSpace(author))
+                // Best-effort EXIF preservation (camera, lens, shutter, ISO, date) if ExifTool is available on the system
+                if (format == PhotoExportFormat.Jpeg)
                 {
-                    encodedBytes = ImageExportEncoders.InjectJpegExifAuthor(encodedBytes, author);
+                    TryCopyExifMetadataWithExifTool(rawPath, outputPath, author);
                 }
-                if (keepDisplayForUltraHdr)
-                {
-                    float hdrGain = MathF.Pow(2f, baseLift + editParams.ExposureEv + 0.5f);
-                    encodedBytes = await Task.Run(() => UltraHdrJpegEncoder.EncodeFromSdrAndSceneLinear(
-                        encodedBytes, display, fullRaw.Pixels, w, h, hdrGain, Math.Clamp(quality - 5, 78, 95)), ct);
-                }
-
-                await File.WriteAllBytesAsync(tempOut, encodedBytes, ct);
-                File.Move(tempOut, outputPath, overwrite: true);
             }
             finally
             {
-                if (keepDisplayForUltraHdr)
+                if (outputPooled)
                 {
-                    ArrayPool<float>.Shared.Return(display);
+                    ArrayPool<float>.Shared.Return(output);
                 }
-                if (File.Exists(tempOut))
-                {
-                    try { File.Delete(tempOut); } catch { }
-                }
-            }
-
-            // Best-effort EXIF preservation (camera, lens, shutter, ISO, date) if ExifTool is available on the system
-            if (format == PhotoExportFormat.Jpeg)
-            {
-                TryCopyExifMetadataWithExifTool(rawPath, outputPath, author);
             }
         }
+
+        private const int DitherJpegQuality = 95;
 
         private static void TryCopyExifMetadataWithExifTool(string sourceRawPath, string jpegOutputPath, string? author = null)
         {
@@ -2744,54 +2672,6 @@ namespace Fujify.Services.PhotoEditor
             return true;
         }
 
-        private static void ApplyLogTextureWithPlanes(
-            float[] buf, int w, int h, float[] logLuma, float[] logBlur, float strength, CancellationToken ct)
-        {
-            Parallel.For(0, h, y =>
-            {
-                if (ct.IsCancellationRequested) return;
-                int rBase = y * w;
-                for (int x = 0; x < w; x++)
-                {
-                    int p = rBase + x;
-                    int idx = p * 3;
-                    float r = buf[idx], g = buf[idx + 1], b = buf[idx + 2];
-                    float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-                    float logDet = logLuma[p] - logBlur[p];
-                    float det = logDet * (0.07f + 0.19f * lum) * MathF.Min(1f, lum * 8f);
-                    float tame = 1f - 0.60f * OkLabColorMath.Smoothstep(0.06f, 0.28f, MathF.Abs(det));
-                    float delta = Math.Clamp(det, -0.25f, 0.25f) * strength * 0.85f * tame;
-                    buf[idx] = Math.Clamp(r + delta, 0f, 1f);
-                    buf[idx + 1] = Math.Clamp(g + delta, 0f, 1f);
-                    buf[idx + 2] = Math.Clamp(b + delta, 0f, 1f);
-                }
-            });
-        }
-
-        private static void ApplyLogUnsharpWithPlanes(
-            float[] buf, int w, int h, float[] logLuma, float[] logBlur, float amount, CancellationToken ct, bool midtoneWeighted = false)
-        {
-            Parallel.For(0, h, y =>
-            {
-                if (ct.IsCancellationRequested) return;
-                int rBase = y * w;
-                for (int x = 0; x < w; x++)
-                {
-                    int p = rBase + x;
-                    int idx = p * 3;
-                    float r = buf[idx], g = buf[idx + 1], b = buf[idx + 2];
-                    float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-                    float det = (logLuma[p] - logBlur[p]) * (0.07f + 0.19f * lum) * MathF.Min(1f, lum * 8f);
-                    float rawDet = Math.Clamp(det, -0.35f, 0.35f);
-                    float env = midtoneWeighted ? (0.35f + 0.65f * Math.Clamp(4f * lum * (1f - lum), 0f, 1f)) : 1f;
-                    float detail = rawDet * amount * env;
-                    buf[idx] = Math.Clamp(r + detail, 0f, 1f);
-                    buf[idx + 1] = Math.Clamp(g + detail, 0f, 1f);
-                    buf[idx + 2] = Math.Clamp(b + detail, 0f, 1f);
-                }
-            });
-        }
-
         private static void ApplyLogGranularSharpeningWithPlanes(
             float[] buf, int w, int h, float[] logLuma, float[] logBlur,
             float amount, float radiusParam, float detailParam, float maskingParam, CancellationToken ct)
@@ -2826,56 +2706,6 @@ namespace Fujify.Services.PhotoEditor
                     buf[idx] = Math.Clamp(r + boost, 0f, 1f);
                     buf[idx + 1] = Math.Clamp(g + boost, 0f, 1f);
                     buf[idx + 2] = Math.Clamp(b + boost, 0f, 1f);
-                }
-            });
-        }
-
-        private static void ApplyUnsharpLuma(float[] buf, int w, int h, int radius, float amount, CancellationToken ct, bool midtoneWeighted = false)
-        {
-            ComputeLumaAndBlur(buf, w, h, radius, out float[] luma, out float[] blurred, ct);
-            ApplyUnsharpLumaWithPlanes(buf, w, h, luma, blurred, amount, ct, midtoneWeighted);
-        }
-
-        private static void ApplyUnsharpLumaWithPlanes(
-            float[] buf, int w, int h, float[] luma, float[] blurred, float amount, CancellationToken ct, bool midtoneWeighted = false)
-        {
-            Parallel.For(0, h, y =>
-            {
-                if (ct.IsCancellationRequested) return;
-                int rBase = y * w;
-                for (int x = 0; x < w; x++)
-                {
-                    int p = rBase + x;
-                    float lum = luma[p];
-                    float rawDet = Math.Clamp(lum - blurred[p], -0.35f, 0.35f);
-                    float env = midtoneWeighted ? (0.35f + 0.65f * Math.Clamp(4f * lum * (1f - lum), 0f, 1f)) : 1f;
-                    float detail = rawDet * amount * env;
-                    int idx = p * 3;
-                    buf[idx] = Math.Clamp(buf[idx] + detail, 0f, 1f);
-                    buf[idx + 1] = Math.Clamp(buf[idx + 1] + detail, 0f, 1f);
-                    buf[idx + 2] = Math.Clamp(buf[idx + 2] + detail, 0f, 1f);
-                }
-            });
-        }
-
-        private static void ApplyTextureLumaWithPlanes(
-            float[] buf, int w, int h, float[] luma, float[] blurred, float strength, CancellationToken ct)
-        {
-            Parallel.For(0, h, y =>
-            {
-                if (ct.IsCancellationRequested) return;
-                int rBase = y * w;
-                for (int x = 0; x < w; x++)
-                {
-                    int p = rBase + x;
-                    float det = luma[p] - blurred[p];
-                    // LightCraft-inspired halo taming: strong edges dampen micro-contrast so flat textures pop without haloes
-                    float tame = 1f - 0.60f * OkLabColorMath.Smoothstep(0.06f, 0.28f, MathF.Abs(det));
-                    float delta = Math.Clamp(det, -0.25f, 0.25f) * strength * 0.85f * tame;
-                    int idx = p * 3;
-                    buf[idx] = Math.Clamp(buf[idx] + delta, 0f, 1f);
-                    buf[idx + 1] = Math.Clamp(buf[idx + 1] + delta, 0f, 1f);
-                    buf[idx + 2] = Math.Clamp(buf[idx + 2] + delta, 0f, 1f);
                 }
             });
         }
@@ -3058,6 +2888,10 @@ namespace Fujify.Services.PhotoEditor
             hc.Add(p.FilmProfile);
             hc.Add(p.CustomLutId);
             hc.Add(p.LutStrength);
+            hc.Add(p.Texture);
+            hc.Add(p.Clarity);
+            hc.Add(p.Structure);
+            hc.Add(p.Defringe);
             hc.Add(ComputeCurveSignature(p));
             return hc.ToHashCode();
         }

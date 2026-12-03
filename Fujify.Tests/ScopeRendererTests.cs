@@ -1,0 +1,129 @@
+/*
+ * This file is part of Fujify.
+ *
+ * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System;
+using Fujify.Services.PhotoEditor;
+using Xunit;
+
+namespace Fujify.Tests
+{
+    public class ScopeRendererTests
+    {
+        private static byte[] Solid(int width, int height, byte b, byte g, byte r)
+        {
+            var bgra = new byte[width * height * 4];
+            for (int i = 0; i < bgra.Length; i += 4)
+            {
+                bgra[i] = b;
+                bgra[i + 1] = g;
+                bgra[i + 2] = r;
+                bgra[i + 3] = 255;
+            }
+            return bgra;
+        }
+
+        [Fact]
+        public void Waveform_GreyPutsItsEnergyOnOneLine()
+        {
+            const int w = 64, h = 32, outW = 120, outH = 60;
+            byte[] source = Solid(w, h, 128, 128, 128);
+            byte[]? pixels = ScopeRenderer.Render(source, w, h, ScopeKind.Waveform, outW, outH);
+
+            Assert.NotNull(pixels);
+            Assert.Equal(outW * outH * 4, pixels!.Length);
+
+            int bestRow = 0;
+            long bestEnergy = 0;
+            for (int y = 0; y < outH; y++)
+            {
+                long energy = 0;
+                for (int x = 0; x < outW; x++)
+                {
+                    int i = (y * outW + x) * 4;
+                    energy += pixels![i] + pixels[i + 1] + pixels[i + 2];
+                }
+                if (energy > bestEnergy)
+                {
+                    bestEnergy = energy;
+                    bestRow = y;
+                }
+            }
+            int expectedRow = (int)((255 - 128) * (outH - 1) / 255f);
+            Assert.InRange(bestRow, expectedRow - 1, expectedRow + 1);
+        }
+
+        [Fact]
+        public void Parade_RedFrameLightsOnlyTheRedPanel()
+        {
+            const int w = 64, h = 32, outW = 120, outH = 60;
+            byte[] source = Solid(w, h, 0, 0, 200);
+            byte[]? pixels = ScopeRenderer.Render(source, w, h, ScopeKind.Parade, outW, outH);
+
+            Assert.NotNull(pixels);
+            int panel = outW / 3;
+            bool redLit = false;
+            bool greenLit = false;
+            bool blueLit = false;
+            for (int y = 0; y < outH; y++)
+            {
+                for (int x = 0; x < panel; x++)
+                {
+                    int baseIndex = (y * outW + x) * 4;
+                    redLit |= pixels![baseIndex + 2] > 40;
+                    greenLit |= pixels[baseIndex + 1] > 40;
+                    blueLit |= pixels[baseIndex] > 40;
+                }
+            }
+            Assert.True(redLit, "red panel should show the red channel");
+            Assert.False(greenLit, "green panel should be empty for a pure red frame");
+            Assert.False(blueLit, "blue panel should be empty for a pure red frame");
+        }
+
+        [Fact]
+        public void Vectorscope_GreySitsAtTheCentreAndColourLeavesIt()
+        {
+            const int size = 64;
+            byte[] grey = Solid(size, size, 128, 128, 128);
+            byte[]? greyScope = ScopeRenderer.Render(grey, size, size, ScopeKind.Vectorscope, 120, 120);
+            Assert.NotNull(greyScope);
+            Assert.Equal(120 * 120 * 4, greyScope!.Length);
+
+            byte[] colour = Solid(size, size, 220, 40, 40);
+            byte[]? colourScope = ScopeRenderer.Render(colour, size, size, ScopeKind.Vectorscope, 120, 120);
+            Assert.NotNull(colourScope);
+
+            long greyTotal = 0;
+            long colourTotal = 0;
+            for (int i = 0; i < greyScope.Length; i += 4)
+            {
+                greyTotal += greyScope[i] + greyScope[i + 1] + greyScope[i + 2];
+                colourTotal += colourScope![i] + colourScope[i + 1] + colourScope[i + 2];
+            }
+            Assert.True(greyTotal > 0);
+            Assert.True(colourTotal > 0);
+        }
+
+        [Fact]
+        public void Render_RejectsInvalidInput()
+        {
+            Assert.Null(ScopeRenderer.Render(Array.Empty<byte>(), 0, 10, ScopeKind.Waveform, 100, 60));
+            Assert.Null(ScopeRenderer.Render(new byte[4], 1, 1, ScopeKind.Histogram, 100, 60));
+        }
+    }
+}

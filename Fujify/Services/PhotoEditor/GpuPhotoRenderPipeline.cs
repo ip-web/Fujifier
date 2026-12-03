@@ -688,6 +688,8 @@ half4 main(float2 coord) {
         {
             if (forceNeutral || hasOverlayMask || visualizePointColor || visualizeSpots) return false;
             if (MathF.Abs(p.Dehaze) > 0.1f) return false;
+            if (MathF.Abs(p.Texture) > 0.1f || MathF.Abs(p.Clarity) > 0.1f || MathF.Abs(p.Structure) > 0.1f) return false;
+            if (p.Defringe > 0.1f) return false;
             if (!p.Calibration.IsNeutral || p.ConvertToGrayscale) return false;
             for (int i = 0; i < p.Masks.Count; i++)
             {

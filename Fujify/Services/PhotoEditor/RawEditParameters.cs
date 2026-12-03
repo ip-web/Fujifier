@@ -346,6 +346,8 @@ namespace Fujify.Services.PhotoEditor
 
         public float Clarity { get; set; } = 0f; // -100..100
         public float Texture { get; set; } = 0f; // -100..100
+        public float Structure { get; set; } = 0f; // -100..100
+        public float Defringe { get; set; } = 0f; // 0..100
         public float Dehaze { get; set; } = 0f; // -100..100
 
         // Granular Sharpening
@@ -524,6 +526,8 @@ namespace Fujify.Services.PhotoEditor
             ColorChromeBlue = EffectStrength.Off;
             Clarity = 0f;
             Texture = 0f;
+            Structure = 0f;
+            Defringe = 0f;
             Dehaze = 0f;
             Sharpness = 0f;
             SharpenRadius = 1.0f;

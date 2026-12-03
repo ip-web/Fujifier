@@ -211,6 +211,8 @@ namespace Fujify.Services.PhotoEditor
             scaled.Vibrance = Math.Clamp(scaled.Vibrance * k, -100f, 100f);
             scaled.Clarity = Math.Clamp(scaled.Clarity * k, -100f, 100f);
             scaled.Texture = Math.Clamp(scaled.Texture * k, -100f, 100f);
+            scaled.Structure = Math.Clamp(scaled.Structure * k, -100f, 100f);
+            scaled.Defringe = Math.Clamp(scaled.Defringe * k, 0f, 100f);
             scaled.Dehaze = Math.Clamp(scaled.Dehaze * k, -100f, 100f);
             scaled.Vignette = Math.Clamp(scaled.Vignette * k, -100f, 100f);
             scaled.LutStrength = Math.Clamp(scaled.LutStrength * Math.Min(k, 1f), 0f, 100f);
@@ -846,6 +848,24 @@ namespace Fujify.Services.PhotoEditor
             if (TryGetFloat(bag, out float tex, "Texture")) { p.Texture = Math.Clamp(tex, -100f, 100f); hasFx = true; applied++; }
             if (TryGetFloat(bag, out float clr, "Clarity2012", "Clarity")) { p.Clarity = Math.Clamp(clr, -100f, 100f); hasFx = true; applied++; }
             if (TryGetFloat(bag, out float dhz, "Dehaze")) { p.Dehaze = Math.Clamp(dhz, -100f, 100f); hasFx = true; applied++; }
+            float defringeAmount = 0f;
+            bool hasDefringe = false;
+            if (TryGetFloat(bag, out float defringePurple, "DefringePurpleAmount"))
+            {
+                defringeAmount = MathF.Max(defringeAmount, defringePurple);
+                hasDefringe = true;
+            }
+            if (TryGetFloat(bag, out float defringeGreen, "DefringeGreenAmount"))
+            {
+                defringeAmount = MathF.Max(defringeAmount, defringeGreen);
+                hasDefringe = true;
+            }
+            if (hasDefringe)
+            {
+                p.Defringe = Math.Clamp(defringeAmount, 0f, 100f);
+                hasFx = true;
+                applied++;
+            }
             if (TryGetFloat(bag, out float vib, "Vibrance")) { p.Vibrance = Math.Clamp(vib, -100f, 100f); hasFx = true; applied++; }
             if (TryGetFloat(bag, out float sat, "Saturation")) { p.Saturation = Math.Clamp(sat, -100f, 100f); hasFx = true; applied++; }
             if (TryGetFloat(bag, out float vig, "PostCropVignetteAmount", "VignetteAmount")) { p.Vignette = Math.Clamp(vig, -100f, 100f); hasFx = true; applied++; }

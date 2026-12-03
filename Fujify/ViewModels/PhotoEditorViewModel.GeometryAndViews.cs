@@ -156,6 +156,8 @@ namespace Fujify.ViewModels
                 dst.ColorChromeBlue = src.ColorChromeBlue;
                 dst.Clarity = src.Clarity;
                 dst.Texture = src.Texture;
+                dst.Structure = src.Structure;
+                dst.Defringe = src.Defringe;
                 dst.Dehaze = src.Dehaze;
                 dst.Vignette = src.Vignette;
                 dst.VignetteMidpoint = src.VignetteMidpoint;

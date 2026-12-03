@@ -1243,12 +1243,19 @@
                 <!-- 1.5 Live RGB + Luminance Histogram (Desktop Full Editor only) -->
                 <Border Grid.Row="1" Classes="hist-card" CornerRadius="0" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1" Background="#12131B"
                         IsVisible="{Binding IsDesktopHistogramVisible}">
-                    <Grid RowDefinitions="Auto,Auto">
+                    <Grid RowDefinitions="Auto,Auto,Auto">
                         <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,4">
                             <TextBlock Grid.Column="0" Text="{loc:Loc EditorHistogram}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                             <TextBlock Grid.Column="1" Text="F-Log2 → Rec.709" FontSize="9.5" Foreground="{DynamicResource AppAccentBrush}"/>
                         </Grid>
-                        <Border Grid.Row="1" Classes="hist-canvas-box" CornerRadius="8" Background="#0A0B10" BorderBrush="#1AFFFFFF" BorderThickness="1" ClipToBounds="True">
+                        <Grid Grid.Row="1" ColumnDefinitions="*,*,*,*" Margin="0,0,0,4">
+                            <Button Grid.Column="0" Classes="seg-btn" Classes.active="{Binding IsScopeHistogram}" Command="{Binding SetScopeModeCommand}" CommandParameter="Histogram" Content="Hist" FontSize="9" Height="20" Padding="0" Margin="0,0,2,0"/>
+                            <Button Grid.Column="1" Classes="seg-btn" Classes.active="{Binding IsScopeWaveform}" Command="{Binding SetScopeModeCommand}" CommandParameter="Waveform" Content="Wave" FontSize="9" Height="20" Padding="0" Margin="1,0,2,0"/>
+                            <Button Grid.Column="2" Classes="seg-btn" Classes.active="{Binding IsScopeParade}" Command="{Binding SetScopeModeCommand}" CommandParameter="Parade" Content="Parade" FontSize="9" Height="20" Padding="0" Margin="1,0,2,0"/>
+                            <Button Grid.Column="3" Classes="seg-btn" Classes.active="{Binding IsScopeVectorscope}" Command="{Binding SetScopeModeCommand}" CommandParameter="Vectorscope" Content="Vector" FontSize="9" Height="20" Padding="0" Margin="2,0,0,0"/>
+                        </Grid>
+                        <Border Grid.Row="2" Classes="hist-canvas-box" CornerRadius="8" Background="#0A0B10" BorderBrush="#1AFFFFFF" BorderThickness="1" ClipToBounds="True"
+                                IsVisible="{Binding IsScopeHistogram}">
                             <Viewbox Stretch="Fill">
                                 <Canvas Width="240" Height="68">
                                     <Polygon Points="{Binding HistRedPoints}" Fill="#44FF4D4D" Stroke="#AAFF4D4D" StrokeThickness="1"/>
@@ -1257,6 +1264,10 @@
                                     <Polygon Points="{Binding HistLumaPoints}" Fill="#28FFFFFF" Stroke="#CCFFFFFF" StrokeThickness="1.1"/>
                                 </Canvas>
                             </Viewbox>
+                        </Border>
+                        <Border Grid.Row="2" Classes="hist-canvas-box" CornerRadius="8" Background="#0A0B10" BorderBrush="#1AFFFFFF" BorderThickness="1" ClipToBounds="True"
+                                Height="120" IsVisible="{Binding IsScopeImageView}">
+                            <Image Source="{Binding ScopeBitmap}" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="HighQuality"/>
                         </Border>
                     </Grid>
                 </Border>
@@ -2610,10 +2621,22 @@
                             <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding Texture}"/>
 
                             <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorStructure}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding Structure, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding Structure}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
                                 <TextBlock Text="{loc:Loc EditorMaskDehaze}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                 <TextBlock Grid.Column="1" Text="{Binding Dehaze, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                             </Grid>
                             <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding Dehaze}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorDefringe}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding Defringe, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding Defringe}"/>
 
                             <Grid ColumnDefinitions="*,Auto">
                                 <TextBlock Text="{loc:Loc EditorVignette}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
@@ -3533,6 +3556,7 @@
                 <Panel>
                 <controls:GlassBlurBackdrop CornerRadius="22" BlurRadius="28" Saturation="1.4"
                                             TintBrush="{DynamicResource AppGlassSheetBgBrush}"/>
+                <ScrollViewer MaxHeight="660" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Spacing="14" Margin="20">
                     <Grid ColumnDefinitions="*,Auto">
                         <StackPanel Spacing="3">
@@ -3567,6 +3591,74 @@
                             <TextBlock Grid.Column="1" Text="{Binding ExportJpegQuality, StringFormat='{}{0}%'}" FontWeight="Bold" FontSize="11.5" Foreground="{DynamicResource AppAccentLightBrush}"/>
                         </Grid>
                         <Slider Minimum="50" Maximum="100" Value="{Binding ExportJpegQuality}"/>
+                    </StackPanel>
+
+                    <!-- Output Size -->
+                    <StackPanel Spacing="6" IsVisible="{Binding IsExportSizeVisible}">
+                        <TextBlock Text="{loc:Loc EditorExportSizeLabel}" FontWeight="SemiBold" FontSize="11.5" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                        <WrapPanel Orientation="Horizontal">
+                            <Button Classes="seg-btn" Classes.active="{Binding IsExportLongEdgeFull}"
+                                    Command="{Binding SetExportLongEdgeCommand}" CommandParameter="0"
+                                    Content="Full" Margin="0,0,6,6"/>
+                            <Button Classes="seg-btn" Classes.active="{Binding IsExportLongEdge4096}"
+                                    Command="{Binding SetExportLongEdgeCommand}" CommandParameter="4096"
+                                    Content="4096" Margin="0,0,6,6"/>
+                            <Button Classes="seg-btn" Classes.active="{Binding IsExportLongEdge2048}"
+                                    Command="{Binding SetExportLongEdgeCommand}" CommandParameter="2048"
+                                    Content="2048" Margin="0,0,6,6"/>
+                            <Button Classes="seg-btn" Classes.active="{Binding IsExportLongEdge1024}"
+                                    Command="{Binding SetExportLongEdgeCommand}" CommandParameter="1024"
+                                    Content="1024" Margin="0,0,6,6"/>
+                        </WrapPanel>
+                        <TextBox Text="{Binding ExportLongEdgeText, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                                 PlaceholderText="Custom long edge in pixels (blank = full size)"
+                                 Height="34" CornerRadius="8" FontSize="11.5"
+                                 BorderThickness="1" BorderBrush="{DynamicResource AppEdgeBrush}"
+                                 Background="{DynamicResource AppSurfaceSecondaryBrush}"
+                                 Foreground="{DynamicResource AppTextPrimaryBrush}"
+                                 VerticalContentAlignment="Center"/>
+                    </StackPanel>
+
+                    <!-- Output Colour Space -->
+                    <StackPanel Spacing="6" IsVisible="{Binding IsExportColorSpaceVisible}">
+                        <TextBlock Text="{loc:Loc EditorExportColorSpaceLabel}" FontWeight="SemiBold" FontSize="11.5" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                        <WrapPanel Orientation="Horizontal">
+                            <Button Classes="seg-btn" Classes.active="{Binding IsExportColorSpaceSrgb}"
+                                    Command="{Binding SetExportColorSpaceCommand}" CommandParameter="Srgb"
+                                    Content="sRGB" Margin="0,0,6,6"/>
+                            <Button Classes="seg-btn" Classes.active="{Binding IsExportColorSpaceP3}"
+                                    Command="{Binding SetExportColorSpaceCommand}" CommandParameter="DisplayP3"
+                                    Content="Display P3" Margin="0,0,6,6"/>
+                            <Button Classes="seg-btn" Classes.active="{Binding IsExportColorSpaceAdobe}"
+                                    Command="{Binding SetExportColorSpaceCommand}" CommandParameter="AdobeRgb"
+                                    Content="Adobe RGB" Margin="0,0,6,6"/>
+                            <Button Classes="seg-btn" Classes.active="{Binding IsExportColorSpaceRec2020}"
+                                    Command="{Binding SetExportColorSpaceCommand}" CommandParameter="Rec2020"
+                                    Content="Rec.2020" Margin="0,0,6,6"/>
+                            <Button Classes="seg-btn" Classes.active="{Binding IsExportColorSpaceProPhoto}"
+                                    Command="{Binding SetExportColorSpaceCommand}" CommandParameter="ProPhoto"
+                                    Content="ProPhoto" Margin="0,0,6,6"/>
+                        </WrapPanel>
+                    </StackPanel>
+
+                    <!-- Output Sharpening -->
+                    <StackPanel Spacing="6" IsVisible="{Binding IsOutputSharpeningVisible}">
+                        <TextBlock Text="{loc:Loc EditorExportOutputSharpeningLabel}" FontWeight="SemiBold" FontSize="11.5" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                        <WrapPanel Orientation="Horizontal">
+                            <Button Classes="seg-btn" Classes.active="{Binding IsOutputSharpeningOff}" IsEnabled="{Binding IsOutputSharpeningActive}"
+                                    Command="{Binding SetExportOutputSharpeningCommand}" CommandParameter="Off"
+                                    Content="Off" Margin="0,0,6,6"/>
+                            <Button Classes="seg-btn" Classes.active="{Binding IsOutputSharpeningLow}" IsEnabled="{Binding IsOutputSharpeningActive}"
+                                    Command="{Binding SetExportOutputSharpeningCommand}" CommandParameter="Low"
+                                    Content="Low" Margin="0,0,6,6"/>
+                            <Button Classes="seg-btn" Classes.active="{Binding IsOutputSharpeningStandard}" IsEnabled="{Binding IsOutputSharpeningActive}"
+                                    Command="{Binding SetExportOutputSharpeningCommand}" CommandParameter="Standard"
+                                    Content="Standard" Margin="0,0,6,6"/>
+                            <Button Classes="seg-btn" Classes.active="{Binding IsOutputSharpeningHigh}" IsEnabled="{Binding IsOutputSharpeningActive}"
+                                    Command="{Binding SetExportOutputSharpeningCommand}" CommandParameter="High"
+                                    Content="High" Margin="0,0,6,6"/>
+                        </WrapPanel>
+                        <TextBlock Text="{loc:Loc EditorExportOutputSharpeningHint}" FontSize="10" Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
                     </StackPanel>
 
                     <!-- UltraHDR Gainmap (JPG) -->
@@ -3663,6 +3755,7 @@
                                 Content="{loc:Loc EditorExportConfirmBtn}"/>
                     </Grid>
                 </StackPanel>
+                </ScrollViewer>
                 </Panel>
             </Border>
         </Border>

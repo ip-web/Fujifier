@@ -259,7 +259,9 @@ namespace Fujify.Tests
                     if (Path.GetFileName(rawPath) == "Sony-a7III.ARW")
                     {
                         string outJpg = Path.Combine(outDir, "sony_classic_neg.jpg");
-                        await engine.ExportImageAsync(rawPath, outJpg, editParams, jpegQuality: 92, PhotoExportFormat.Jpeg, dr);
+                        await engine.ExportImageAsync(rawPath, outJpg, editParams,
+                            new PhotoExportSettings { Format = PhotoExportFormat.Jpeg, Quality = 92 },
+                            dr);
                         Assert.True(File.Exists(outJpg));
                         using var bmp = SKBitmap.Decode(outJpg);
                         Assert.NotNull(bmp);
