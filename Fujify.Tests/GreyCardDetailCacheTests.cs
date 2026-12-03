@@ -49,7 +49,7 @@ namespace Fujify.Tests
             if (!GreyCardNative.IsAvailable) return;
             string? root = GreyCardGroundTruthSupport.FindRepoRoot();
             if (root == null) return;
-            string raw = Path.Combine(root, "test_files", "Fujifilm-X-T4.RAF");
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
             if (!File.Exists(raw)) return;
 
             const long budget = 48L * 1024 * 1024;
@@ -75,7 +75,7 @@ namespace Fujify.Tests
             if (!GreyCardNative.IsAvailable) return;
             string? root = GreyCardGroundTruthSupport.FindRepoRoot();
             if (root == null) return;
-            string raw = Path.Combine(root, "test_files", "Fujifilm-X-T4.RAF");
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
             if (!File.Exists(raw)) return;
 
             await using var engine = new GreyCardRenderEngine();

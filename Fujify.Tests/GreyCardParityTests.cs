@@ -29,13 +29,17 @@ namespace Fujify.Tests
 {
     [Collection("RenderEngineContract")]
     [Trait("Category", "Slow")]
-    public class GreyCardParityTests : IClassFixture<GcAfterClassFixture>
+    public class GreyCardParityTests :
+        IClassFixture<GcAfterClassFixture>,
+        IClassFixture<GreyCardPreviewFixture>
     {
         private readonly ITestOutputHelper _output;
+        private readonly GreyCardPreviewFixture _preview;
 
-        public GreyCardParityTests(ITestOutputHelper output)
+        public GreyCardParityTests(ITestOutputHelper output, GreyCardPreviewFixture preview)
         {
             _output = output;
+            _preview = preview;
         }
 
         [Theory]
@@ -50,15 +54,16 @@ namespace Fujify.Tests
             string raw = Path.Combine(root, "test_files", name);
             if (!File.Exists(raw)) return;
 
-            await using var fuji = new FujifyRenderEngineAdapter(new RawPhotoRenderEngine());
-            using var fujiImage = await fuji.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));
-            float lift = await fuji.ComputeBaseLiftAsync(raw, fujiImage, 100);
-
-            await using var grey = new GreyCardRenderEngine();
-            if (!grey.Capabilities.IsAvailable || !grey.Capabilities.SupportsPreview) return;
+            if (!_preview.Grey.Capabilities.IsAvailable ||
+                !_preview.Grey.Capabilities.SupportsPreview) return;
             var openWatch = Stopwatch.StartNew();
-            using var greyImage = await grey.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));
+            var opened = await _preview.GetAsync(raw);
             openWatch.Stop();
+            var fuji = opened.Fujify;
+            var grey = opened.Grey;
+            var fujiImage = opened.FujifyImage;
+            var greyImage = opened.GreyImage;
+            float lift = opened.BaseLift;
 
             var edit = new RawEditParameters
             {
@@ -104,13 +109,14 @@ namespace Fujify.Tests
             string raw = Path.Combine(root, "test_files", name);
             if (!File.Exists(raw)) return;
 
-            await using var fuji = new FujifyRenderEngineAdapter(new RawPhotoRenderEngine());
-            using var fujiImage = await fuji.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));
-            float lift = await fuji.ComputeBaseLiftAsync(raw, fujiImage, 100);
-
-            await using var grey = new GreyCardRenderEngine();
-            if (!grey.Capabilities.IsAvailable || !grey.Capabilities.SupportsPreview) return;
-            using var greyImage = await grey.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));
+            if (!_preview.Grey.Capabilities.IsAvailable ||
+                !_preview.Grey.Capabilities.SupportsPreview) return;
+            var opened = await _preview.GetAsync(raw);
+            var fuji = opened.Fujify;
+            var grey = opened.Grey;
+            var fujiImage = opened.FujifyImage;
+            var greyImage = opened.GreyImage;
+            float lift = opened.BaseLift;
 
             var edit = new RawEditParameters
             {

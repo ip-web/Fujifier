@@ -39,9 +39,12 @@ namespace Fujify.Tests
     /// </summary>
     [Collection("RenderEngineContract")]
     [Trait("Category", "Slow")]
-    public class GreyCardColorDiagnosticsTests : IClassFixture<GcAfterClassFixture>
+    public class GreyCardColorDiagnosticsTests :
+        IClassFixture<GcAfterClassFixture>,
+        IClassFixture<DecodedRawFixture>
     {
         private readonly ITestOutputHelper _output;
+        private readonly DecodedRawFixture _decoded;
 
         // sRGB to XYZ D65, the matrix rawler uses in compute_cam_to_srgb.
         private static readonly double[] SrgbToXyzD65 =
@@ -51,9 +54,11 @@ namespace Fujify.Tests
             0.0193339, 0.1191920, 0.9503041
         };
 
-        public GreyCardColorDiagnosticsTests(ITestOutputHelper output)
+        public GreyCardColorDiagnosticsTests(
+            ITestOutputHelper output, DecodedRawFixture decoded)
         {
             _output = output;
+            _decoded = decoded;
         }
 
         private sealed record Rendered(
@@ -98,10 +103,11 @@ namespace Fujify.Tests
                 ColorNoiseReduction = 0f,
                 RemoveHotPixels = false
             };
-            float lift = await ComputeLiftAsync(rawPath, dr);
+            DecodedLinearRaw decoded = await _decoded.GetAsync(rawPath, 1600);
+            float lift = await ComputeLiftAsync(rawPath, decoded, dr);
             byte[] json = Encoding.UTF8.GetBytes(GreyCardEditMapper.ToJson(edit, lift));
 
-            (float[] fujiCamToSrgb, _) = await ReadFujifyMatrixAsync(rawPath);
+            (float[] fujiCamToSrgb, _) = ReadFujifyMatrix(decoded);
             double[] fujiXyzToCamera = Invert(Multiply(SrgbToXyzD65, fujiCamToSrgb));
 
             _output.WriteLine(
@@ -185,9 +191,10 @@ namespace Fujify.Tests
                 ExposureEv = 0f,
                 LutStrength = 0f
             };
-            float lift = await ComputeLiftAsync(rawPath, 100);
+            DecodedLinearRaw decoded = await _decoded.GetAsync(rawPath, 1600);
+            float lift = await ComputeLiftAsync(rawPath, decoded, 100);
             byte[] json = Encoding.UTF8.GetBytes(GreyCardEditMapper.ToJson(edit, lift));
-            (float[] fujiCamToSrgb, _) = await ReadFujifyMatrixAsync(rawPath);
+            (float[] fujiCamToSrgb, _) = ReadFujifyMatrix(decoded);
             double[] fujiXyzToCamera = Invert(Multiply(SrgbToXyzD65, fujiCamToSrgb));
 
             using var a = Render(rawPath, json, null, null, width, height);
@@ -221,7 +228,8 @@ namespace Fujify.Tests
             byte[] lutBytes = File.ReadAllBytes(lutPath);
 
             int dr = RawMetadataReader.TryGetFujiDevelopmentDynamicRange(rawPath);
-            float lift = await ComputeLiftAsync(rawPath, dr);
+            DecodedLinearRaw decoded = await _decoded.GetAsync(rawPath, 1600);
+            float lift = await ComputeLiftAsync(rawPath, decoded, dr);
             var edit = new RawEditParameters
             {
                 FilmProfile = FilmProfileId.Provia,
@@ -885,25 +893,16 @@ namespace Fujify.Tests
 
         // ---- Fujify matrix + lift --------------------------------------
 
-        private static async Task<(float[] CamToSrgb, int Width)> ReadFujifyMatrixAsync(string rawPath)
+        private static (float[] CamToSrgb, int Width) ReadFujifyMatrix(DecodedLinearRaw decoded)
         {
-            var (ok, decoded, error) = await DngLabNative.DecodeLinearRgbAsync(rawPath, 1600);
-            if (!ok || decoded == null)
-            {
-                throw new InvalidOperationException(error ?? "decode for the matrix failed");
-            }
             return (decoded.CamToSrgb, decoded.Width);
         }
 
-        private static async Task<float> ComputeLiftAsync(string rawPath, int dr)
+        private static Task<float> ComputeLiftAsync(
+            string rawPath, DecodedLinearRaw decoded, int dr)
         {
-            var (ok, decoded, error) = await DngLabNative.DecodeLinearRgbAsync(rawPath, 1600);
-            if (!ok || decoded == null)
-            {
-                throw new InvalidOperationException(error ?? "decode for the base lift failed");
-            }
             var renderer = new RawPhotoRenderEngine();
-            return await Task.Run(
+            return Task.Run(
                 () => renderer.ComputeNormalizedBaseLiftEv(rawPath, decoded, dr));
         }
     }

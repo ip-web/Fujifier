@@ -39,13 +39,18 @@ namespace Fujify.Tests
     /// </summary>
     [Collection("RenderEngineContract")]
     [Trait("Category", "Slow")]
-    public class GreyCardParityDiagnosticsTests : IClassFixture<GcAfterClassFixture>
+    public class GreyCardParityDiagnosticsTests :
+        IClassFixture<GcAfterClassFixture>,
+        IClassFixture<GreyCardPreviewFixture>
     {
         private readonly ITestOutputHelper _output;
+        private readonly GreyCardPreviewFixture _preview;
 
-        public GreyCardParityDiagnosticsTests(ITestOutputHelper output)
+        public GreyCardParityDiagnosticsTests(
+            ITestOutputHelper output, GreyCardPreviewFixture preview)
         {
             _output = output;
+            _preview = preview;
         }
 
         [Fact]
@@ -157,13 +162,13 @@ namespace Fujify.Tests
             string raw = Path.Combine(root, "test_files", name);
             if (!File.Exists(raw)) return;
 
-            await using var fuji = new FujifyRenderEngineAdapter(new RawPhotoRenderEngine());
-            using var fujiImage = await fuji.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));
-            float lift = await fuji.ComputeBaseLiftAsync(raw, fujiImage, 100);
-
-            await using var grey = new GreyCardRenderEngine();
-            if (!grey.Capabilities.IsAvailable) return;
-            using var greyImage = await grey.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));
+            if (!_preview.Grey.Capabilities.IsAvailable) return;
+            var opened = await _preview.GetAsync(raw);
+            var fuji = opened.Fujify;
+            var grey = opened.Grey;
+            var fujiImage = opened.FujifyImage;
+            var greyImage = opened.GreyImage;
+            float lift = opened.BaseLift;
 
             var (tw, th) = TargetOf(fujiImage.Width, fujiImage.Height, 512);
             var fujiReq = new RenderPreviewRequest(
@@ -204,9 +209,9 @@ namespace Fujify.Tests
             string raw = Path.Combine(root, "test_files", name);
             if (!File.Exists(raw)) return;
 
-            await using var engine = new GreyCardRenderEngine();
+            var engine = _preview.Grey;
             if (!engine.Capabilities.IsAvailable) return;
-            using var image = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));
+            var image = await _preview.GetGreyAsync(raw);
             var (tw, th) = TargetOf(image.Width, image.Height, 512);
             var request = new RenderPreviewRequest(
                 RoiW: image.Width, RoiH: image.Height, TargetWidth: tw, TargetHeight: th);
@@ -306,11 +311,11 @@ namespace Fujify.Tests
                 RemoveHotPixels = false
             };
 
-            await using var engine = new GreyCardRenderEngine();
+            var engine = _preview.Grey;
             if (!engine.Capabilities.IsAvailable) return;
             engine.SetEdit(edit);
 
-            using var reduced = await engine.OpenAsync(rawPath, new RenderOpenOptions(MaxEdge: 1600));
+            var reduced = await _preview.GetGreyAsync(rawPath);
             var gcReduced = DebugLinear(engine.HandleForTests, ((GreyCardOpenImage)reduced).Handle);
             var (okR, fujiReduced, errorR) = await DngLabNative.DecodeLinearRgbAsync(rawPath, 1600);
             Assert.True(okR && fujiReduced != null, errorR);
