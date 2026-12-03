@@ -20,6 +20,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Windows.Input;
 using CommunityToolkit.Mvvm.Input;
 using Fujify.Services.PhotoEditor;
@@ -462,8 +463,17 @@ namespace Fujify.ViewModels
             if (SelectedPhoto == null || (_activePreviewRaw ?? _activeDecodedRaw) == null) return;
             var raw = _activePreviewRaw ?? _activeDecodedRaw!;
             var snapshot = CurrentEdit.Clone();
-            var eff = ImageGeometryTransform.ApplyTransform(raw, snapshot, !IsCropMode);
-            float[] srgb = _renderEngine.RenderToDisplaySrgbFloat(eff, snapshot, SelectedPhoto.BaseLiftEv, SelectedPhoto.AsShotKelvin, SelectedPhoto.AsShotTint);
+            var image = _activeSeamDisplayImage
+                ?? FujifyOpenImage.Wrap(raw, raw, hasFullResolution: false, sourcePath: null);
+            var request = ApplyPreviewCapabilities(new RenderPreviewRequest(
+                IsCroppedCanvas: !IsCropMode,
+                ApplyStraighten: true,
+                ApplyLensCorrection: false));
+            var linear = _renderEngineSeam.RenderDisplayLinearAsync(
+                image, snapshot, SelectedPhoto.BaseLiftEv, SelectedPhoto.AsShotKelvin,
+                SelectedPhoto.AsShotTint, request, CancellationToken.None).GetAwaiter().GetResult();
+            if (linear == null) return;
+            float[] srgb = linear.Rgb;
 
             float cL = !IsCropMode && snapshot.HasCrop ? snapshot.CropLeft : 0f;
             float cT = !IsCropMode && snapshot.HasCrop ? snapshot.CropTop : 0f;
@@ -471,8 +481,8 @@ namespace Fujify.ViewModels
             float cH = !IsCropMode && snapshot.HasCrop ? snapshot.CropHeight : 1f;
 
             var detected = detectBlemishes
-                ? RetouchAndLensBlurEngine.DetectBlemishes(srgb, eff.Width, eff.Height, 60f, cL, cT, cW, cH)
-                : RetouchAndLensBlurEngine.DetectDustSpots(srgb, eff.Width, eff.Height, 60f, cL, cT, cW, cH);
+                ? RetouchAndLensBlurEngine.DetectBlemishes(srgb, linear.Width, linear.Height, 60f, cL, cT, cW, cH)
+                : RetouchAndLensBlurEngine.DetectDustSpots(srgb, linear.Width, linear.Height, 60f, cL, cT, cW, cH);
 
             if (detected.Count == 0)
             {

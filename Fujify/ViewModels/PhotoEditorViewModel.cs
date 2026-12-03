@@ -774,8 +774,6 @@ namespace Fujify.ViewModels
                         }
                     }
                     _isExplicitSliderDrag = false;
-                    _interactiveDraftSrcRaw = null;
-                    _interactiveDraftScaledRaw = null;
                     _interactiveDraftScale = 1.0f;
                     _interactiveSlowStreak = 0;
                     if (value != null)
@@ -4609,8 +4607,6 @@ namespace Fujify.ViewModels
         private volatile bool _interactiveDraftDirty;
         private CancellationTokenSource? _settleRefineCts;
         private CancellationTokenSource? _zoomRoiRefreshCts;
-        private DecodedLinearRaw? _interactiveDraftSrcRaw;
-        private DecodedLinearRaw? _interactiveDraftScaledRaw;
         private float _interactiveDraftScale = 1.0f;
         private int _interactiveSlowStreak;
         private volatile bool _interactiveNeedsFullSettle;
@@ -4730,37 +4726,6 @@ namespace Fujify.ViewModels
                 }
             }
             return existing;
-        }
-
-        private DecodedLinearRaw GetOrBuildAdaptiveInteractiveRaw(DecodedLinearRaw effectiveSrc)
-        {
-            // Desktop: start at full display resolution (1.0f), stepping down only if sustained frames exceed 24ms.
-            // Mobile: use 0.55f proxy during active CPU drag for smooth scrubbing, then settle to full display res.
-            float scale = Math.Clamp(_interactiveDraftScale, 0.55f, 1.0f);
-            if (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS() || IsMobileLayout)
-            {
-                scale = Math.Min(scale, 0.55f);
-            }
-            if (scale >= 0.99f)
-            {
-                return effectiveSrc;
-            }
-            int maxDim = Math.Max(effectiveSrc.Width, effectiveSrc.Height);
-            int targetEdge = Math.Clamp((int)MathF.Round(maxDim * scale), 640, maxDim);
-            if (maxDim <= targetEdge)
-            {
-                return effectiveSrc;
-            }
-            if (ReferenceEquals(_interactiveDraftSrcRaw, effectiveSrc) &&
-                _interactiveDraftScaledRaw != null &&
-                Math.Max(_interactiveDraftScaledRaw.Width, _interactiveDraftScaledRaw.Height) == targetEdge)
-            {
-                return _interactiveDraftScaledRaw;
-            }
-            var down = RenderSupport.DownsampleLinearRaw(effectiveSrc, maxEdge: targetEdge);
-            _interactiveDraftSrcRaw = effectiveSrc;
-            _interactiveDraftScaledRaw = down;
-            return down;
         }
 
         private void ScheduleInteractiveDraftRender()
@@ -4890,15 +4855,36 @@ namespace Fujify.ViewModels
                     }
                     else
                     {
-                        var effPreview = compare
-                            ? ImageGeometryTransform.ApplyTransform(srcRaw, snapshot, applyCrop, CancellationToken.None, applyStraighten)
-                            : GetOrComputeTransformedRaw(photo, srcRaw, snapshot, isFull: false, applyCrop: applyCrop, applyStraighten: applyStraighten);
-                        var draftRaw = GetOrBuildAdaptiveInteractiveRaw(effPreview);
-                        bool usedReducedDraft = !ReferenceEquals(draftRaw, effPreview);
-                        var rendered = _renderEngine.Render(
-                            draftRaw, snapshot, baseLift, asShotK, asShotTint, compare, CancellationToken.None,
-                            isCroppedCanvas: applyCrop, overlayMaskId: overlayMaskId, visualizePointColor: visualizePointColor,
-                            overlayStyle: MaskOverlayStyleMode, visualizeSpots: visualizeSpots, isInteractiveDraft: true);
+                        var draftImage = _activeSeamDisplayImage
+                            ?? FujifyOpenImage.Wrap(srcRaw, srcRaw, hasFullResolution: false, sourcePath: null);
+                        var (previewW, previewH) = _renderEngineSeam.GetPreviewSizeAsync(
+                            draftImage, snapshot, useFullResolution: false, applyCrop, applyStraighten,
+                            CancellationToken.None).GetAwaiter().GetResult();
+                        int maxDim = Math.Max(previewW, previewH);
+                        float draftScale = Math.Clamp(_interactiveDraftScale, 0.55f, 1.0f);
+                        if (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS() || IsMobileLayout)
+                        {
+                            draftScale = Math.Min(draftScale, 0.55f);
+                        }
+                        int targetEdge = maxDim <= 640
+                            ? maxDim
+                            : Math.Clamp((int)MathF.Round(maxDim * draftScale), 640, maxDim);
+                        bool usedReducedDraft = targetEdge < maxDim;
+                        var draftRequest = ApplyPreviewCapabilities(new RenderPreviewRequest(
+                            ForceNeutralCompare: compare,
+                            IsCroppedCanvas: applyCrop,
+                            OverlayMaskId: overlayMaskId,
+                            VisualizePointColor: visualizePointColor,
+                            OverlayStyle: MaskOverlayStyleMode,
+                            VisualizeSpots: visualizeSpots,
+                            IsInteractiveDraft: true,
+                            ApplyStraighten: applyStraighten,
+                            DraftMaxEdge: usedReducedDraft ? targetEdge : 0,
+                            Generation: (ulong)gen));
+                        var draftFrame = _renderEngineSeam.RenderPreviewAsync(
+                            draftImage, snapshot, baseLift, asShotK, asShotTint, draftRequest,
+                            CancellationToken.None).GetAwaiter().GetResult();
+                        var rendered = draftFrame.ToRenderedPhotoResult();
                         sw.Stop();
 
                         // LightCraft DragScale rule: stay at full display resolution unless 2+ sustained CPU fallback frames exceed 24ms
