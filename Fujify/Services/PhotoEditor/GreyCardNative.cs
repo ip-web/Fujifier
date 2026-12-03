@@ -172,6 +172,21 @@ namespace Fujify.Services.PhotoEditor
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern ulong gc_image_memory(IntPtr image);
 
+        /// <summary>S22: the full-open detail-stage cache budget and its
+        /// held bytes. The app reads the budget through the capability;
+        /// the counters are diagnostic.</summary>
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_set_detail_budget(IntPtr engine, ulong bytes);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_image_detail_cache_info(
+            IntPtr engine,
+            IntPtr image,
+            out ulong bytes,
+            out ulong hits,
+            out ulong misses,
+            out ulong budget);
+
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int gc_edit_set_json(
             IntPtr engine,

@@ -13,6 +13,7 @@
 // only the white shift. The diagnostic exports (`gc_debug_linear`,
 // `gc_debug_finish`) use the same develop and finish helpers.
 
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use greycard_core::color::{apply3, matrix_rows, profile_from_frame, white_balance_at, white_shift};
@@ -96,6 +97,33 @@ pub fn current(engine: &GcEngine) -> (Edit, FujifilmRequest, f32) {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     (edit, fujifilm, base_lift)
+}
+
+/// S22: one full open's detail-stage result. The key covers the white
+/// balance the stages ran after and every parameter they read; geometry
+/// comes later and is not part of it.
+pub struct DetailCacheEntry {
+    pub key: u64,
+    pub image: Arc<WorkingImage>,
+}
+
+#[derive(Default)]
+pub struct DetailCacheStats {
+    pub hits: u64,
+    pub misses: u64,
+}
+
+pub fn detail_cache_key(edit: &Edit) -> u64 {
+    let value = serde_json::json!({
+        "white_balance": edit.white_balance,
+        "noise": edit.noise,
+        "detail": edit.detail,
+        "lens": edit.lens,
+    });
+    let bytes = serde_json::to_vec(&value).unwrap_or_default();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Develop `image` at `edit`'s white balance and return the linear
@@ -189,8 +217,58 @@ pub fn develop_working(
     // GreyCard's capture sharpen is left to the engine's own pipeline
     // and is not part of this preview seam.
     if detail_stages_act(edit) {
+        // S22: only a full open keeps a detail result. A reduced open's
+        // picture is already the interactive one and is small enough to
+        // stage directly.
+        if !matches!(image.data, crate::GcImageData::Full(_)) {
+            let staged = apply_detail_stages(&picture, edit)?;
+            return Ok(Arc::new(staged));
+        }
+        // A full-resolution drag reuses the last detail result for
+        // the same white balance and stage settings instead of running
+        // noise, local contrast and defringe every tick. The entry is
+        // bounded by the engine's budget: over it, nothing is kept.
+        let key = detail_cache_key(edit);
+        let mut stats = image
+            .detail_stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        {
+            let cache = image
+                .detail_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = cache.as_ref() {
+                if entry.key == key {
+                    stats.hits += 1;
+                    return Ok(Arc::clone(&entry.image));
+                }
+            }
+        }
+        stats.misses += 1;
+        drop(stats);
+
         let staged = apply_detail_stages(&picture, edit)?;
-        return Ok(Arc::new(staged));
+        let bytes = (staged.data.len() * std::mem::size_of::<f32>()) as u64;
+        let budget = *engine
+            .detail_budget
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let staged = Arc::new(staged);
+        let mut cache = image
+            .detail_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if budget > 0 && bytes <= budget {
+            *cache = Some(DetailCacheEntry {
+                key,
+                image: Arc::clone(&staged),
+            });
+        } else {
+            // Evict: an entry over budget, or the cache disabled.
+            *cache = None;
+        }
+        return Ok(staged);
     }
     Ok(picture)
 }

@@ -44,6 +44,11 @@ pub const GC_PIXEL_F32_RGB_LINEAR_WORKING: u32 = 2;
 /// Diagnostic only (S14): interleaved f32 RGB, sRGB encoded.
 pub const GC_PIXEL_F32_RGB_SRGB: u32 = 3;
 
+/// S22: the default cap on a full open's detail-stage cache. One 24 MP
+/// working picture (288 MB) fits; a 45 MP one (1.08 GB) does not and is
+/// not kept.
+pub const GC_DEFAULT_DETAIL_CACHE_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
+
 #[repr(C)]
 pub struct GcEngineOptions {
     pub struct_size: u32,
@@ -162,6 +167,9 @@ pub struct GcEngine {
     /// Diagnostic only (S20): a camera profile to develop with in place of
     /// the file's own calibrations. The app never sets it.
     profile_override: Mutex<Option<Arc<Profile>>>,
+    /// S22: the most bytes a full open's detail-stage cache may hold.
+    /// Zero disables the cache; an entry over the budget is not kept.
+    detail_budget: Mutex<u64>,
     generation: Mutex<u64>,
 }
 
@@ -210,6 +218,9 @@ pub struct GcImage {
     data: GcImageData,
     info: GcImageInfo,
     developed: Mutex<Option<CachedDevelop>>,
+    /// S22: the detail-stage result for one edit key on a full open.
+    detail_cache: Mutex<Option<preview::DetailCacheEntry>>,
+    detail_stats: Mutex<preview::DetailCacheStats>,
 }
 
 unsafe fn set_error(buf: *mut c_char, len: usize, msg: &str) {
@@ -327,6 +338,7 @@ pub unsafe extern "C" fn gc_engine_create(
             fujifilm: Mutex::new(preview::FujifilmRequest::default()),
             base_lift: Mutex::new(0.0),
             profile_override: Mutex::new(None),
+            detail_budget: Mutex::new(GC_DEFAULT_DETAIL_CACHE_BUDGET_BYTES),
             generation: Mutex::new(0),
         });
         unsafe { *out_engine = Box::into_raw(engine) };
@@ -488,6 +500,8 @@ pub unsafe extern "C" fn gc_image_open(
                                 },
                                 info,
                                 developed: Mutex::new(None),
+                                detail_cache: Mutex::new(None),
+                                detail_stats: Mutex::new(preview::DetailCacheStats::default()),
                             };
                             unsafe { *out_image = Box::into_raw(Box::new(image)) };
                             return GC_OK;
@@ -507,6 +521,8 @@ pub unsafe extern "C" fn gc_image_open(
                     data,
                     info,
                     developed: Mutex::new(None),
+                    detail_cache: Mutex::new(None),
+                    detail_stats: Mutex::new(preview::DetailCacheStats::default()),
                 });
                 unsafe { *out_image = Box::into_raw(image) };
                 GC_OK
@@ -547,19 +563,90 @@ pub unsafe extern "C" fn gc_image_memory(image: *mut GcImage) -> u64 {
         .map_or(0u64, |c| {
             (c.image.data.capacity() * std::mem::size_of::<f32>()) as u64
         });
+    let cached_detail = image
+        .detail_cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map_or(0u64, |c| {
+            (c.image.data.capacity() * std::mem::size_of::<f32>()) as u64
+        });
     match &image.data {
         GcImageData::Full(frame) => {
             let mosaic = match &frame.samples {
                 Samples::U16(v) => (v.capacity() * std::mem::size_of::<u16>()) as u64,
                 Samples::F32(v) => (v.capacity() * std::mem::size_of::<f32>()) as u64,
             };
-            mosaic + cached
+            mosaic + cached + cached_detail
         }
         GcImageData::Reduced { image, .. } => {
-            (image.data.capacity() * std::mem::size_of::<f32>()) as u64 + cached
+            (image.data.capacity() * std::mem::size_of::<f32>()) as u64 + cached + cached_detail
         }
         GcImageData::Metadata => 0,
     }
+}
+
+/// S22: the most bytes the detail-stage cache may hold. Zero disables
+/// it; an entry larger than the budget is not kept. Defaults to 512 MB.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_set_detail_budget(engine: *mut GcEngine, bytes: u64) -> i32 {
+    if engine.is_null() {
+        return GC_ERR_INVALID_ARGUMENT;
+    }
+    let engine_ref = unsafe { &*engine };
+    *engine_ref
+        .detail_budget
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = bytes;
+    GC_OK
+}
+
+/// S22 diagnostic: the detail cache's held bytes and its hit/miss
+/// counts, plus the engine's budget.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_image_detail_cache_info(
+    engine: *mut GcEngine,
+    image: *mut GcImage,
+    out_bytes: *mut u64,
+    out_hits: *mut u64,
+    out_misses: *mut u64,
+    out_budget: *mut u64,
+) -> i32 {
+    if engine.is_null() || image.is_null() {
+        return GC_ERR_INVALID_ARGUMENT;
+    }
+    let engine_ref = unsafe { &*engine };
+    let image_ref = unsafe { &*image };
+    let bytes = image_ref
+        .detail_cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map_or(0u64, |c| {
+            (c.image.data.capacity() * std::mem::size_of::<f32>()) as u64
+        });
+    let stats = image_ref
+        .detail_stats
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !out_bytes.is_null() {
+        unsafe { *out_bytes = bytes };
+    }
+    if !out_hits.is_null() {
+        unsafe { *out_hits = stats.hits };
+    }
+    if !out_misses.is_null() {
+        unsafe { *out_misses = stats.misses };
+    }
+    if !out_budget.is_null() {
+        unsafe {
+            *out_budget = *engine_ref
+                .detail_budget
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+        }
+    }
+    GC_OK
 }
 
 /// Diagnostic only (S20): develop with a camera profile supplied by the

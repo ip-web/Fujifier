@@ -87,9 +87,11 @@ namespace Fujify.Services.PhotoEditor
         private RawEditParameters _edit = new();
         private IntPtr _engine;
         private readonly string? _initError;
+        private readonly long _interactiveDetailBudgetBytes;
 
-        public GreyCardRenderEngine()
+        public GreyCardRenderEngine(long interactiveDetailBudgetBytes = long.MaxValue)
         {
+            _interactiveDetailBudgetBytes = Math.Max(0, interactiveDetailBudgetBytes);
             if (!GreyCardNative.IsAvailable)
             {
                 _initError = "GreyCard native library is not available.";
@@ -115,6 +117,11 @@ namespace Fujify.Services.PhotoEditor
                 _initError = GreyCardNative.ErrorText(error);
                 _engine = IntPtr.Zero;
             }
+            else if (_interactiveDetailBudgetBytes < long.MaxValue)
+            {
+                GreyCardNative.gc_set_detail_budget(
+                    _engine, (ulong)_interactiveDetailBudgetBytes);
+            }
         }
 
         public RenderEngineKind Kind => RenderEngineKind.GreyCard;
@@ -130,11 +137,49 @@ namespace Fujify.Services.PhotoEditor
             SupportsExport: false,
             SupportsPreview: _engine != IntPtr.Zero)
         {
-            Controls = GreyCardEditControls.Controls
+            Controls = GreyCardEditControls.Controls,
+            InteractiveDetailBudgetBytes = _interactiveDetailBudgetBytes
         };
 
         public static bool IsNativeAvailable => GreyCardNative.IsAvailable;
         internal IntPtr HandleForTests => _engine;
+
+        internal (ulong Bytes, ulong Hits, ulong Misses, ulong Budget) GetDetailCacheInfo(
+            IOpenImage image)
+        {
+            if (image is not GreyCardOpenImage grey) throw new ArgumentException(
+                "Expected a GreyCard image.", nameof(image));
+            int code = GreyCardNative.gc_image_detail_cache_info(
+                _engine, grey.Handle, out ulong bytes, out ulong hits, out ulong misses,
+                out ulong budget);
+            if (code != GreyCardNative.Ok) throw new InvalidOperationException(
+                "The detail cache could not be read.");
+            return (bytes, hits, misses, budget);
+        }
+
+        private (int Width, int Height) ProbeSize(string path, byte[] error)
+        {
+            var open = new GreyCardNative.GcOpenOptions
+            {
+                StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcOpenOptions>(),
+                AbiVersion = GreyCardNative.AbiVersion,
+                MaxEdge = 0,
+                DecodeFull = 0
+            };
+            var info = new GreyCardNative.GcImageInfo
+            {
+                StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcImageInfo>(),
+                AbiVersion = GreyCardNative.AbiVersion,
+                Make = new byte[64],
+                Model = new byte[64]
+            };
+            int code = GreyCardNative.gc_image_open(
+                _engine, path, ref open, out IntPtr image, ref info,
+                error, (UIntPtr)error.Length);
+            if (code != GreyCardNative.Ok) return (0, 0);
+            GreyCardNative.gc_image_release(image);
+            return ((int)info.FullWidth, (int)info.FullHeight);
+        }
 
         public Task<IOpenImage> OpenAsync(
             string path,
@@ -163,6 +208,23 @@ namespace Fujify.Services.PhotoEditor
                     Model = new byte[64]
                 };
                 byte[] error = new byte[4096];
+                if (options.DecodeFullResolution &&
+                    _interactiveDetailBudgetBytes < long.MaxValue)
+                {
+                    long pixels = _interactiveDetailBudgetBytes / (3L * sizeof(float));
+                    var (fullWidth, fullHeight) = ProbeSize(path, error);
+                    long fullPixels = (long)fullWidth * fullHeight;
+                    if (fullPixels > pixels && fullPixels > 0)
+                    {
+                        double scale = Math.Sqrt(pixels / (double)fullPixels);
+                        int edge = Math.Max(64,
+                            (int)Math.Floor(Math.Max(fullWidth, fullHeight) * scale));
+                        // Interactive detail runs on a reduced open; the
+                        // export rail asks for full resolution explicitly.
+                        open.DecodeFull = 0;
+                        open.MaxEdge = (uint)edge;
+                    }
+                }
                 int code = GreyCardNative.gc_image_open(
                     _engine, path, ref open, out IntPtr image, ref info,
                     error, (UIntPtr)error.Length);

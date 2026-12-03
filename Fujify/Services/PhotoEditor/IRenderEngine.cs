@@ -162,6 +162,15 @@ namespace Fujify.Services.PhotoEditor
         /// kind. An engine that does not report a set honors every group.
         /// </summary>
         public RenderEngineControls Controls { get; init; } = RenderEngineControls.AllSupported;
+
+        /// <summary>
+        /// S22: the most bytes an interactive render may spend on a
+        /// full-resolution detail working set. When finite, the engine
+        /// opens a reduced picture for interactive detail above it;
+        /// export asks for full resolution explicitly. Views read this
+        /// from the capability, never from the platform.
+        /// </summary>
+        public long InteractiveDetailBudgetBytes { get; init; } = long.MaxValue;
     }
 
     public sealed class RenderEngineUnavailableException : InvalidOperationException
