@@ -27,6 +27,7 @@ using Xunit;
 
 namespace Fujify.Tests
 {
+    [Trait("Category", "Fast")]
     public class WindowDecorationsTests
     {
         [Fact(Skip = "Visual inspection UI test; requires headless platform runner in Avalonia 12.")]

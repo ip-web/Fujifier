@@ -39,6 +39,7 @@ namespace Fujify.Tests
     /// diagnostic export so no RAW decode is involved; the parity check
     /// drives the real engine on the held-out frames.
     /// </summary>
+    [Trait("Category", "Slow")]
     public class GreyCardExportTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

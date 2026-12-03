@@ -34,6 +34,7 @@ namespace Fujify.Tests
     /// film-simulation ground truth and no rendering behavior is asserted.
     /// </summary>
     [Collection("RenderEngineContract")]
+    [Trait("Category", "Study")]
     public class GreyCardGroundTruthCorpusTests : IClassFixture<GcAfterClassFixture>
     {
         private static readonly string[] Names =

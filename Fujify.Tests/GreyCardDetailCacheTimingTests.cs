@@ -34,6 +34,7 @@ namespace Fujify.Tests
     /// FUJIFY_S22_TIMING=1 because the 45 MP buffers are large.
     /// </summary>
     [Collection("RenderEngineContract")]
+    [Trait("Category", "Study")]
     public class GreyCardDetailCacheTimingTests : IClassFixture<GcAfterClassFixture>
     {
         private const long BudgetBytes = 512L * 1024 * 1024;

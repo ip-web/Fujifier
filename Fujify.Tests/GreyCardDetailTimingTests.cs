@@ -34,6 +34,7 @@ namespace Fujify.Tests
     /// the app never calls it. Run it in Release for the report.
     /// </summary>
     [Collection("RenderEngineContract")]
+    [Trait("Category", "Study")]
     public class GreyCardDetailTimingTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

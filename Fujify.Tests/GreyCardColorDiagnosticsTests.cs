@@ -38,6 +38,7 @@ namespace Fujify.Tests
     /// untouched.
     /// </summary>
     [Collection("RenderEngineContract")]
+    [Trait("Category", "Slow")]
     public class GreyCardColorDiagnosticsTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

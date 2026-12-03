@@ -34,6 +34,7 @@ namespace Fujify.Tests
     /// FUJIFY_S26_TIMING=1. The reported peak includes the caller's
     /// 12-byte-a-pixel source picture and the 16-bit output.
     /// </summary>
+    [Trait("Category", "Study")]
     public class GreyCardExportTimingTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

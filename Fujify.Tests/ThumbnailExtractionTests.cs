@@ -7,6 +7,7 @@ using Xunit;
 
 namespace Fujify.Tests
 {
+    [Trait("Category", "Fast")]
     public class ThumbnailExtractionTests : IDisposable
     {
         private readonly string _testDir;

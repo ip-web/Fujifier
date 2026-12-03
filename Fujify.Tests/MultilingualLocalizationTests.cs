@@ -27,6 +27,7 @@ using Xunit;
 
 namespace Fujify.Tests
 {
+    [Trait("Category", "Fast")]
     public class MultilingualLocalizationTests : IDisposable
     {
         public MultilingualLocalizationTests()

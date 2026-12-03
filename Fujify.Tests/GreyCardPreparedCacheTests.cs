@@ -31,6 +31,7 @@ namespace Fujify.Tests
     /// budget as the detail cache, reports its bytes/counters, and is
     /// released when a full develop supersedes it.
     /// </summary>
+    [Trait("Category", "Native")]
     public class GreyCardPreparedCacheTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

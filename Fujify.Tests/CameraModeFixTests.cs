@@ -8,6 +8,7 @@ using SkiaSharp;
 
 namespace Fujify.Tests;
 
+[Trait("Category", "Fast")]
 public sealed class CameraModeFixTests
 {
     [Theory]

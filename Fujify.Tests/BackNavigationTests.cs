@@ -5,6 +5,7 @@ using Xunit;
 
 namespace Fujify.Tests
 {
+    [Trait("Category", "Fast")]
     public class BackNavigationTests : IClassFixture<GcAfterClassFixture>
     {
         [Fact]

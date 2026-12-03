@@ -39,6 +39,7 @@ namespace Fujify.Tests
     /// pixels are already oriented. The old rail is compared on the
     /// fields it can carry without ExifTool.
     /// </summary>
+    [Trait("Category", "Slow")]
     public class GreyCardExportMetadataTests : IClassFixture<GcAfterClassFixture>
     {
         private const string Author = "S28 Test Author";

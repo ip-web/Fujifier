@@ -40,6 +40,7 @@ namespace Fujify.Tests
     /// git-ignored TestResults/s24; the app never reads them.
     /// </summary>
     [Collection("RenderEngineContract")]
+    [Trait("Category", "Study")]
     public class GreyCardColorFitTests : IClassFixture<GcAfterClassFixture>
     {
         private const int LongEdge = 900;

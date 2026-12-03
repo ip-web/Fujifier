@@ -35,6 +35,7 @@ namespace Fujify.Tests
     }
 
     [Collection("RenderEngineContract")]
+    [Trait("Category", "Fast")]
     public class RenderEngineContractTests : IClassFixture<GcAfterClassFixture>
     {
         [Fact]

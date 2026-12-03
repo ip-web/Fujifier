@@ -32,6 +32,7 @@ namespace Fujify.Tests
     /// display-linear consumers behind the GreyCard seam.
     /// </summary>
     [Collection("RenderEngineContract")]
+    [Trait("Category", "Slow")]
     public class GreyCardS15PreviewTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

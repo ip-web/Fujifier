@@ -35,6 +35,7 @@ namespace Fujify.Tests
     /// FUJIFY_S26_PARITY=1 because each pair is two full develops; the
     /// official LUT is local-only, so PROVIA runs only where installed.
     /// </summary>
+    [Trait("Category", "Slow")]
     public class GreyCardExportParityTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

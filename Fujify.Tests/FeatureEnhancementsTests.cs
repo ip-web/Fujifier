@@ -29,6 +29,7 @@ using Xunit;
 
 namespace Fujify.Tests
 {
+    [Trait("Category", "Fast")]
     public class FeatureEnhancementsTests : IClassFixture<GcAfterClassFixture>
     {
         public FeatureEnhancementsTests()

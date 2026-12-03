@@ -13,6 +13,7 @@ using Xunit.Abstractions;
 namespace Fujify.Tests
 {
     [Collection("UI")]
+    [Trait("Category", "Fast")]
     public class ScreenshotVerificationTests
     {
         private readonly ITestOutputHelper _output;

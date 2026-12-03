@@ -26,6 +26,7 @@ using Xunit.Abstractions;
 
 namespace Fujify.Tests
 {
+    [Trait("Category", "Native")]
     public class GreyCardFujifilmTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

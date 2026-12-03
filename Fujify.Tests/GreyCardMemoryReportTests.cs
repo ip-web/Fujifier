@@ -34,6 +34,7 @@ namespace Fujify.Tests
     /// TestResults/s30-memory.csv. A full-resolution preview open holds
     /// a mosaic and, after an ROI, the prepared cache.
     /// </summary>
+    [Trait("Category", "Study")]
     public class GreyCardMemoryReportTests : IClassFixture<GcAfterClassFixture>
     {
         [Fact]

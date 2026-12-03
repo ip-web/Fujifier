@@ -24,6 +24,7 @@ using Xunit;
 
 namespace Fujify.Tests
 {
+    [Trait("Category", "Fast")]
     public class LocalContrastAndDefringeTests
     {
         private static float[] Flat(int width, int height, float r, float g, float b)

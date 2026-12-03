@@ -29,6 +29,7 @@ using Xunit;
 
 namespace Fujify.Tests
 {
+    [Trait("Category", "Fast")]
     public class FileIntegrityTests : IDisposable
     {
         private readonly string _tempDir;

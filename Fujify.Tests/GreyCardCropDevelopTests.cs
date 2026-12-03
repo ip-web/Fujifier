@@ -33,6 +33,7 @@ namespace Fujify.Tests
     /// picture (linear Rec.2020 D65) taken to sRGB and to CIEDE2000;
     /// the seam target is a mean below 0.5.
     /// </summary>
+    [Trait("Category", "Slow")]
     public class GreyCardCropDevelopTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

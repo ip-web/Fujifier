@@ -28,6 +28,7 @@ using Xunit.Abstractions;
 
 namespace Fujify.Tests
 {
+    [Trait("Category", "Slow")]
     public class GreyCardNativeContractTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

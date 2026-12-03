@@ -33,6 +33,7 @@ namespace Fujify.Tests
     /// before the working set is allocated.
     /// </summary>
     [Collection("RenderEngineContract")]
+    [Trait("Category", "Slow")]
     public class GreyCardDetailCacheTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

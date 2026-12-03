@@ -14,6 +14,7 @@ using Xunit;
 
 namespace Fujify.Tests
 {
+    [Trait("Category", "Fast")]
     public class AuditImprovementsTests
     {
         private class MockSettingsService : ISettingsService

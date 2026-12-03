@@ -31,6 +31,7 @@ namespace Fujify.Tests
     /// picture it previews, and display-linear consumers from the same
     /// frame. The fallback reads the same capability and delegates.
     /// </summary>
+    [Trait("Category", "Native")]
     public class GreyCardScopesTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

@@ -34,6 +34,7 @@ namespace Fujify.Tests
     /// export is diagnostic only and the app never calls it.
     /// </summary>
     [Collection("RenderEngineContract")]
+    [Trait("Category", "Study")]
     public class GreyCardPostLutTimingTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

@@ -39,6 +39,7 @@ namespace Fujify.Tests
     /// validates it leave-one-scene-out. Nothing is applied by default.
     /// </summary>
     [Collection("RenderEngineContract")]
+    [Trait("Category", "Study")]
     public class GreyCardShoulderStudyTests : IClassFixture<GcAfterClassFixture>
     {
         private const int LongEdge = 900;

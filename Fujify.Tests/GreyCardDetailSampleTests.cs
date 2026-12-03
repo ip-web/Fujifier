@@ -32,6 +32,7 @@ namespace Fujify.Tests
     /// pixel parity with Fujify.
     /// </summary>
     [Collection("RenderEngineContract")]
+    [Trait("Category", "Study")]
     public class GreyCardDetailSampleTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

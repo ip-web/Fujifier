@@ -34,6 +34,7 @@ namespace Fujify.Tests
     /// FUJIFY_TEST_RAW_ROOT points a worktree at the real test_files.
     /// </summary>
     [Collection("RenderEngineContract")]
+    [Trait("Category", "Fast")]
     public class DefaultEngineByteIdentityTests
     {
         private readonly ITestOutputHelper _output;

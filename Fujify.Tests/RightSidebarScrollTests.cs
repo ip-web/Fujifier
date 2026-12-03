@@ -12,6 +12,7 @@ using Xunit;
 namespace Fujify.Tests
 {
     [Collection("UI")]
+    [Trait("Category", "Fast")]
     public class RightSidebarScrollTests
     {
         [Fact(Skip = "Visual inspection UI test; requires headless platform runner in Avalonia 12.")]

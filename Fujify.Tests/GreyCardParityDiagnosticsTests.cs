@@ -38,6 +38,7 @@ namespace Fujify.Tests
     /// regressions of the finish operator.
     /// </summary>
     [Collection("RenderEngineContract")]
+    [Trait("Category", "Slow")]
     public class GreyCardParityDiagnosticsTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

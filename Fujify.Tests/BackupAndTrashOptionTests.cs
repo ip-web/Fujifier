@@ -10,6 +10,7 @@ using Xunit;
 
 namespace Fujify.Tests
 {
+    [Trait("Category", "Fast")]
     public class BackupAndTrashOptionTests : IDisposable
     {
         private readonly string _testDir;

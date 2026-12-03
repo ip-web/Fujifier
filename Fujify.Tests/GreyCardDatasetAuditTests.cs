@@ -39,6 +39,7 @@ namespace Fujify.Tests
     /// its tables under the git-ignored TestResults/s23.
     /// </summary>
     [Collection("RenderEngineContract")]
+    [Trait("Category", "Study")]
     public class GreyCardDatasetAuditTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

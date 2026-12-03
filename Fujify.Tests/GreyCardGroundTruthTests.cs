@@ -37,6 +37,7 @@ namespace Fujify.Tests
     /// lens-corrected edges. No rendering behavior is asserted.
     /// </summary>
     [Collection("RenderEngineContract")]
+    [Trait("Category", "Study")]
     public class GreyCardGroundTruthTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

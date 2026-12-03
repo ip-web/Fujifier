@@ -27,6 +27,7 @@ using Xunit;
 
 namespace Fujify.Tests
 {
+    [Trait("Category", "Fast")]
     public class ExportPipelineTests : IClassFixture<GcAfterClassFixture>
     {
         private static uint ReadBigEndian32(byte[] buffer, int offset) =>

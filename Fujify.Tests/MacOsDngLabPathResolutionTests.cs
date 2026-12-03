@@ -8,6 +8,7 @@ using Xunit;
 
 namespace Fujify.Tests
 {
+    [Trait("Category", "Fast")]
     public class MacOsDngLabPathResolutionTests
     {
         [Fact]

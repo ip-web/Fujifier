@@ -33,6 +33,7 @@ namespace Fujify.Tests
     /// delta with and without the mosaic-crop develop, on the held-out
     /// frames (10, 24 and 26 MP). Gated by FUJIFY_S27_TIMING=1.
     /// </summary>
+    [Trait("Category", "Study")]
     public class GreyCardCropTimingTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

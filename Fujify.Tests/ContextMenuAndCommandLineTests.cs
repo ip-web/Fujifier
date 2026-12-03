@@ -9,6 +9,7 @@ using Xunit;
 namespace Fujify.Tests
 {
     [Collection("Registry")]
+    [Trait("Category", "Fast")]
     public class ContextMenuAndCommandLineTests
     {
         [Theory]

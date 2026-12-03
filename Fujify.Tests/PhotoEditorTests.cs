@@ -14,6 +14,7 @@ using Xunit;
 
 namespace Fujify.Tests
 {
+    [Trait("Category", "Fast")]
     public class PhotoEditorTests : IClassFixture<GcAfterClassFixture>
     {
         private static string? FindRepoRoot()

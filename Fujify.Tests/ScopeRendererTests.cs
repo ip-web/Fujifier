@@ -23,6 +23,7 @@ using Xunit;
 
 namespace Fujify.Tests
 {
+    [Trait("Category", "Fast")]
     public class ScopeRendererTests
     {
         private static byte[] Solid(int width, int height, byte b, byte g, byte r)

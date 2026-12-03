@@ -39,6 +39,7 @@ namespace Fujify.Tests
     /// value and re-enable the control.
     /// </summary>
     [Collection("RenderEngineContract")]
+    [Trait("Category", "Fast")]
     public class RenderEngineControlSupportTests
     {
         [Fact]
