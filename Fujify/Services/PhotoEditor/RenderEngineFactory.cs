@@ -65,7 +65,9 @@ namespace Fujify.Services.PhotoEditor
             {
                 RenderEngineKind.Fujify => new FujifyRenderEngineAdapter(
                     fujifyEngine ?? new RawPhotoRenderEngine()),
-                RenderEngineKind.GreyCard => new GreyCardRenderEnginePlaceholder(),
+                RenderEngineKind.GreyCard => new FallbackRenderEngine(
+                    new GreyCardRenderEnginePlaceholder(),
+                    new FujifyRenderEngineAdapter(fujifyEngine ?? new RawPhotoRenderEngine())),
                 _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown render engine.")
             };
     }

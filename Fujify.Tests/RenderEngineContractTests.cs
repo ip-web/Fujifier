@@ -34,7 +34,7 @@ namespace Fujify.Tests
     }
 
     [Collection("RenderEngineContract")]
-    public class RenderEngineContractTests
+    public class RenderEngineContractTests : IClassFixture<GcAfterClassFixture>
     {
         [Fact]
         public void Factory_DefaultsToFujify()
@@ -65,15 +65,12 @@ namespace Fujify.Tests
                 Environment.SetEnvironmentVariable(RenderEngineFactory.EnvironmentVariable, "GreyCard");
                 await using var engine = RenderEngineFactory.Create();
                 Assert.Equal(RenderEngineKind.GreyCard, engine.Kind);
-                Assert.False(engine.Capabilities.IsAvailable);
+                Assert.True(engine.Capabilities.IsAvailable);
+                Assert.NotNull(engine.Capabilities.FallbackReason);
 
-                var ex = await Assert.ThrowsAsync<RenderEngineUnavailableException>(
+                var ex = await Assert.ThrowsAsync<InvalidOperationException>(
                     () => engine.OpenAsync("missing.raw"));
-                Assert.Contains("not implemented", ex.Message, StringComparison.OrdinalIgnoreCase);
-
-                await Assert.ThrowsAsync<RenderEngineUnavailableException>(
-                    () => engine.ExportAsync("in.raw", "out.jpg", new RawEditParameters(),
-                        new PhotoExportSettings()));
+                Assert.Contains("decode", ex.Message, StringComparison.OrdinalIgnoreCase);
             }
             finally
             {
@@ -90,7 +87,7 @@ namespace Fujify.Tests
                 return;
             }
 
-            string raw = Path.Combine(root, "test_files", "Fujifilm-X-T4.RAF");
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
             if (!File.Exists(raw))
             {
                 return;
@@ -468,6 +465,144 @@ namespace Fujify.Tests
             Assert.Equal(expected.Width, actual.Width);
             Assert.Equal(expected.Height, actual.Height);
             Assert.True(expected.BgraBytes.SequenceEqual(actual.BgraBytes));
+        }
+
+        [Fact]
+        public async Task FujifyAdapter_OpenAndBaseLift_MatchDirectDecode()
+        {
+            string? root = FindRepoRoot();
+            if (root == null)
+            {
+                return;
+            }
+
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!File.Exists(raw))
+            {
+                return;
+            }
+
+            var (ok, direct, error) = await DngLabNative.DecodeLinearRgbAsync(raw, maxEdge: 320);
+            Assert.True(ok && direct != null, error);
+
+            await using var engine = RenderEngineFactory.Create(RenderEngineKind.Fujify);
+            using var opened = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 320));
+            var image = Assert.IsType<FujifyOpenImage>(opened);
+            Assert.Equal(direct!.Width, image.DisplayPixels.Width);
+            Assert.Equal(direct.Height, image.DisplayPixels.Height);
+            Assert.True(direct.Pixels.SequenceEqual(image.DisplayPixels.Pixels));
+            Assert.Equal(direct.BaselineExposureEv, image.Metadata.BaselineExposureEv);
+            Assert.InRange(image.Metadata.AsShotKelvin, 1000f, 15000f);
+
+            float directLift = engine is FujifyRenderEngineAdapter
+                ? new RawPhotoRenderEngine().ComputeNormalizedBaseLiftEv(raw, direct, 100)
+                : 0f;
+            float seamLift = await engine.ComputeBaseLiftAsync(raw, image, 100);
+            Assert.Equal(directLift, seamLift);
+        }
+
+        [Fact]
+        public async Task FujifyAdapter_DraftAndLinear_MatchDirectPath()
+        {
+            int w = 120;
+            int h = 90;
+            float[] px = new float[w * h * 3];
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int i = (y * w + x) * 3;
+                    px[i] = 0.05f + 0.7f * x / w;
+                    px[i + 1] = 0.1f + 0.5f * y / h;
+                    px[i + 2] = 0.2f;
+                }
+            }
+
+            var raw = new DecodedLinearRaw(
+                px, w, h, [1f, 1f, 1f, 1f],
+                [1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f], 0f, 1, false);
+            var engine = new RawPhotoRenderEngine();
+            await using var adapter = new FujifyRenderEngineAdapter(engine);
+            using var image = FujifyOpenImage.Wrap(raw);
+            var edit = new RawEditParameters { FilmProfile = FilmProfileId.FLog2Flat, ExposureEv = 0.1f };
+
+            var draftRaw = RenderSupport.DownsampleLinearRaw(raw, 64);
+            var expectedDraft = engine.Render(
+                draftRaw, edit, 0f, 5500f, 0f, false, CancellationToken.None,
+                isInteractiveDraft: true);
+            var actualDraft = await adapter.RenderPreviewAsync(
+                image, edit, 0f, 5500f, 0f,
+                new RenderPreviewRequest(IsInteractiveDraft: true, DraftMaxEdge: 64));
+            Assert.True(expectedDraft.BgraBytes.SequenceEqual(actualDraft.BgraBytes));
+
+            var expectedLinear = engine.RenderToDisplaySrgbFloat(
+                raw, edit, 0f, 5500f, 0f);
+            var actualLinear = await adapter.RenderDisplayLinearAsync(
+                image, edit, 0f, 5500f, 0f,
+                new RenderPreviewRequest(ApplyLensCorrection: false));
+            Assert.NotNull(actualLinear);
+            Assert.Equal(w, actualLinear!.Width);
+            Assert.Equal(h, actualLinear.Height);
+            Assert.True(expectedLinear.SequenceEqual(actualLinear.Rgb));
+        }
+
+        [Fact]
+        public async Task GreyCardSelection_UsesUniformFujifyFallback()
+        {
+            string? root = FindRepoRoot();
+            if (root == null)
+            {
+                return;
+            }
+
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!File.Exists(raw))
+            {
+                return;
+            }
+
+            string? old = Environment.GetEnvironmentVariable(RenderEngineFactory.EnvironmentVariable);
+            try
+            {
+                Environment.SetEnvironmentVariable(RenderEngineFactory.EnvironmentVariable, "GreyCard");
+                await using var engine = RenderEngineFactory.Create();
+                Assert.Equal(RenderEngineKind.GreyCard, engine.Kind);
+                Assert.Contains("fallback", engine.Capabilities.FallbackReason!, StringComparison.OrdinalIgnoreCase);
+
+                using var image = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 256));
+                var edit = new RawEditParameters { FilmProfile = FilmProfileId.FLog2Flat };
+                var frame = await engine.RenderPreviewAsync(
+                    image, edit, 0f, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint,
+                    new RenderPreviewRequest());
+                Assert.Equal(image.Width * image.Height * 4, frame.BgraBytes.Length);
+
+                var scope = await engine.ComputeScopesAsync(
+                    frame.BgraBytes, frame.Width, frame.Height, ScopeKind.Waveform, 80, 40);
+                Assert.NotNull(scope);
+
+                string dir = Path.Combine(Path.GetTempPath(), $"fujify_fallback_{Guid.NewGuid():N}");
+                Directory.CreateDirectory(dir);
+                try
+                {
+                    string output = Path.Combine(dir, "fallback.png");
+                    await engine.ExportAsync(raw, output, edit, new PhotoExportSettings
+                    {
+                        Format = PhotoExportFormat.Png,
+                        LongEdge = 256,
+                        EmbedProfile = false
+                    });
+                    Assert.True(File.Exists(output));
+                    Assert.True(new FileInfo(output).Length > 0);
+                }
+                finally
+                {
+                    try { Directory.Delete(dir, true); } catch { }
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(RenderEngineFactory.EnvironmentVariable, old);
+            }
         }
 
         [Fact]

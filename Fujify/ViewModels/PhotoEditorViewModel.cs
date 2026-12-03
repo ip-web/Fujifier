@@ -270,6 +270,8 @@ namespace Fujify.ViewModels
         internal Func<GpuRenderFrame, GpuRenderFrame?, bool>? NativeGpuFrameSink { get; set; }
 
         public PhotoCatalogService CatalogService => _catalogService;
+        public bool IsRenderEngineFallbackActive => !string.IsNullOrEmpty(_renderEngineSeam.Capabilities.FallbackReason);
+        public string? RenderEngineFallbackReason => _renderEngineSeam.Capabilities.FallbackReason;
 
         private DecodedLinearRaw? _activeDecodedRaw;
         private DecodedLinearRaw? _activePreviewRaw;
@@ -358,6 +360,10 @@ namespace Fujify.ViewModels
             _renderEngineSeam = RenderEngineFactory.Create(_settingsService?.Settings, _renderEngine);
             _thumbRenderEngine = new RawPhotoRenderEngine(_lutService);
             _thumbRenderEngineSeam = new FujifyRenderEngineAdapter(_thumbRenderEngine);
+            if (IsRenderEngineFallbackActive)
+            {
+                StatusMessage = RenderEngineFallbackReason ?? string.Empty;
+            }
 
             BuildFilmOptions();
             RefreshLutStatus();
@@ -4420,6 +4426,14 @@ namespace Fujify.ViewModels
             var activeRaw = _activeFullRaw ?? _activeDecodedRaw;
             if (photo == null || activeRaw == null)
             {
+                return;
+            }
+
+            if (comparing && !_renderEngineSeam.Capabilities.SupportsCompare)
+            {
+                _isComparingOriginal = false;
+                OnPropertyChanged(nameof(IsComparingOriginal));
+                StatusMessage = $"{_renderEngineSeam.Kind} does not support Compare; showing the current preview.";
                 return;
             }
 

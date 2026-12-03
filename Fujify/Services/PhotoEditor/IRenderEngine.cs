@@ -145,7 +145,8 @@ namespace Fujify.Services.PhotoEditor
         bool SupportsCompare,
         bool SupportsMaskOverlay,
         bool SupportsScopes,
-        bool SupportsExport);
+        bool SupportsExport,
+        string? FallbackReason = null);
 
     public sealed class RenderEngineUnavailableException : InvalidOperationException
     {
