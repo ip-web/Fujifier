@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -29,7 +30,12 @@ namespace Fujify.Services.PhotoEditor
         GreyCard
     }
 
-    public sealed record RenderImageMetadata(
+    public sealed record ImageMetadata(
+        int Width,
+        int Height,
+        int DisplayWidth,
+        int DisplayHeight,
+        bool HasFullResolution,
         ushort Orientation,
         float BaselineExposureEv,
         float AsShotKelvin,
@@ -38,18 +44,59 @@ namespace Fujify.Services.PhotoEditor
         string? CameraMake = null,
         string? CameraModel = null);
 
+    public sealed record HistogramData(
+        int[] Luma,
+        int[] R,
+        int[] G,
+        int[] B);
+
+    public sealed record RenderStageTiming(string Stage, double Milliseconds);
+
     /// <summary>
-    /// An opened image, owned by the engine that opened it. The legacy
-    /// linear pixels are available only from the Fujify adapter; a future
-    /// GreyCard adapter can leave them null and keep its frame opaque.
+    /// A display-space preview: BGRA8, sRGB encoded, row-major. RoiWidth and
+    /// RoiHeight are the requested region in full-image coordinates; Width and
+    /// Height are the pixels actually produced. Scale is rendered pixels per
+    /// requested ROI pixel.
+    /// </summary>
+    public sealed record PreviewFrame(
+        byte[] BgraBytes,
+        int Width,
+        int Height,
+        int Stride,
+        int RoiX,
+        int RoiY,
+        int RoiWidth,
+        int RoiHeight,
+        double Scale,
+        HistogramData Histogram,
+        IReadOnlyList<RenderStageTiming>? Timings = null)
+    {
+        public int PixelCount => Width * Height;
+    }
+
+    public sealed record ScopeData(
+        ScopeKind Kind,
+        int Width,
+        int Height,
+        int Stride,
+        byte[] BgraBytes);
+
+    /// <summary>
+    /// An opened image, owned by the engine that opened it. Width/Height are
+    /// the display-resolution dimensions; Metadata carries the full dimensions
+    /// and whether a full-resolution decode is available.
     /// </summary>
     public interface IOpenImage : IDisposable
     {
         int Width { get; }
         int Height { get; }
-        RenderImageMetadata Metadata { get; }
-        DecodedLinearRaw? LegacyLinearPixels { get; }
+        ImageMetadata Metadata { get; }
     }
+
+    public sealed record RenderOpenOptions(
+        int MaxEdge = 1600,
+        bool DecodeFullResolution = false,
+        int DisplayEdge = 1600);
 
     /// <summary>
     /// One preview request. No ROI means the whole (possibly transformed)
@@ -66,9 +113,12 @@ namespace Fujify.Services.PhotoEditor
         PointColorTarget? VisualizePointColor = null,
         MaskOverlayStyle OverlayStyle = MaskOverlayStyle.Tint,
         bool VisualizeSpots = false,
-        bool IsInteractiveDraft = false)
+        bool IsInteractiveDraft = false,
+        int TargetWidth = 0,
+        int TargetHeight = 0)
     {
         public bool HasRoi => RoiW > 0 && RoiH > 0;
+        public bool HasTargetSize => TargetWidth > 0 && TargetHeight > 0;
     }
 
     public sealed record RenderProgress(string Stage, double Fraction);
@@ -99,12 +149,12 @@ namespace Fujify.Services.PhotoEditor
         RenderEngineKind Kind { get; }
         RenderEngineCapabilities Capabilities { get; }
 
-        Task<IOpenImage> OpenAsync(string path, int maxEdge = 1600, CancellationToken ct = default);
+        Task<IOpenImage> OpenAsync(string path, RenderOpenOptions? options = null, CancellationToken ct = default);
 
         void SetEdit(RawEditParameters edit);
         RawEditParameters GetEdit();
 
-        Task<RenderedPhotoResult> RenderPreviewAsync(
+        Task<PreviewFrame> RenderPreviewAsync(
             IOpenImage image,
             RawEditParameters edit,
             float baseLiftEv,
@@ -123,7 +173,7 @@ namespace Fujify.Services.PhotoEditor
             IProgress<RenderProgress>? progress = null,
             CancellationToken ct = default);
 
-        Task<byte[]?> ComputeScopesAsync(
+        Task<ScopeData?> ComputeScopesAsync(
             byte[] bgra,
             int width,
             int height,

@@ -25,29 +25,71 @@ namespace Fujify.Services.PhotoEditor
 {
     internal sealed class FujifyOpenImage : IOpenImage
     {
-        public FujifyOpenImage(DecodedLinearRaw image, RenderImageMetadata metadata)
+        public FujifyOpenImage(
+            DecodedLinearRaw fullPixels,
+            DecodedLinearRaw displayPixels,
+            bool hasFullResolution,
+            ImageMetadata metadata,
+            string? sourcePath)
         {
-            Image = image;
+            FullPixels = fullPixels;
+            DisplayPixels = displayPixels;
+            HasFullResolution = hasFullResolution;
             Metadata = metadata;
+            SourcePath = sourcePath;
         }
 
-        public DecodedLinearRaw Image { get; }
-        public int Width => Image.Width;
-        public int Height => Image.Height;
-        public RenderImageMetadata Metadata { get; }
-        public DecodedLinearRaw? LegacyLinearPixels => Image;
+        internal DecodedLinearRaw FullPixels { get; }
+        internal DecodedLinearRaw DisplayPixels { get; }
+        internal bool HasFullResolution { get; }
+        internal string? SourcePath { get; }
 
-        internal static IOpenImage Wrap(DecodedLinearRaw image)
+        public int Width => DisplayPixels.Width;
+        public int Height => DisplayPixels.Height;
+        public ImageMetadata Metadata { get; }
+
+        internal DecodedLinearRaw PixelsFor(bool roi) =>
+            roi && HasFullResolution ? FullPixels : DisplayPixels;
+
+        internal static FujifyOpenImage Wrap(DecodedLinearRaw image)
+        {
+            var metadata = BuildMetadata(image, image, hasFullResolution: false, sourcePath: null);
+            return new FujifyOpenImage(image, image, hasFullResolution: false, metadata, sourcePath: null);
+        }
+
+        internal static ImageMetadata BuildMetadata(
+            DecodedLinearRaw full,
+            DecodedLinearRaw display,
+            bool hasFullResolution,
+            string? sourcePath)
         {
             var (kelvin, tint) = WhiteBalanceMath.EstimateAsShotTemperatureAndTint(
-                image.WbCoeffs, image.CamToSrgb);
-            var metadata = new RenderImageMetadata(
-                image.Orientation,
-                image.BaselineExposureEv,
+                full.WbCoeffs, full.CamToSrgb);
+            string? camera = null;
+            if (!string.IsNullOrEmpty(sourcePath))
+            {
+                try
+                {
+                    camera = RawMetadataReader.TryGetCameraMakeAndModel(sourcePath);
+                }
+                catch
+                {
+                }
+            }
+
+            return new ImageMetadata(
+                full.Width,
+                full.Height,
+                display.Width,
+                display.Height,
+                hasFullResolution,
+                full.Orientation,
+                full.BaselineExposureEv,
                 kelvin,
                 tint,
-                image.IsMonochrome);
-            return new FujifyOpenImage(image, metadata);
+                full.IsMonochrome,
+                CameraMake: null,
+                CameraModel: camera);
         }
 
         public void Dispose()
@@ -84,15 +126,34 @@ namespace Fujify.Services.PhotoEditor
             SupportsScopes: true,
             SupportsExport: true);
 
-        public async Task<IOpenImage> OpenAsync(string path, int maxEdge = 1600, CancellationToken ct = default)
+        public async Task<IOpenImage> OpenAsync(
+            string path,
+            RenderOpenOptions? options = null,
+            CancellationToken ct = default)
         {
-            var (ok, image, error) = await DngLabNative.DecodeLinearRgbAsync(path, maxEdge, ct).ConfigureAwait(false);
-            if (!ok || image == null)
+            options ??= new RenderOpenOptions();
+            bool full = options.DecodeFullResolution || options.MaxEdge <= 0;
+            int decodeEdge = full ? 0 : options.MaxEdge;
+
+            var (ok, decoded, error) = await DngLabNative.DecodeLinearRgbAsync(path, decodeEdge, ct).ConfigureAwait(false);
+            if (!ok || decoded == null)
             {
                 throw new InvalidOperationException(error ?? $"Failed to decode {path}.");
             }
 
-            return FujifyOpenImage.Wrap(image);
+            DecodedLinearRaw display = decoded;
+            if (full)
+            {
+                int displayEdge = options.DisplayEdge > 0 ? options.DisplayEdge : 1600;
+                if (displayEdge > 0 && Math.Max(decoded.Width, decoded.Height) > displayEdge)
+                {
+                    display = await Task.Run(
+                        () => RenderSupport.DownsampleLinearRaw(decoded, displayEdge), ct).ConfigureAwait(false);
+                }
+            }
+
+            var metadata = FujifyOpenImage.BuildMetadata(decoded, display, full, path);
+            return new FujifyOpenImage(decoded, display, full, metadata, path);
         }
 
         public void SetEdit(RawEditParameters edit)
@@ -112,7 +173,7 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        public Task<RenderedPhotoResult> RenderPreviewAsync(
+        public Task<PreviewFrame> RenderPreviewAsync(
             IOpenImage image,
             RawEditParameters edit,
             float baseLiftEv,
@@ -125,10 +186,13 @@ namespace Fujify.Services.PhotoEditor
             ArgumentNullException.ThrowIfNull(edit);
             ArgumentNullException.ThrowIfNull(request);
 
-            var raw = image.LegacyLinearPixels
-                ?? throw new RenderEngineUnavailableException(
-                    "The Fujify adapter needs legacy linear pixels; this image came from another engine.");
+            if (image is not FujifyOpenImage fujifyImage)
+            {
+                throw new RenderEngineUnavailableException(
+                    "The Fujify adapter needs an image opened by the Fujify engine.");
+            }
 
+            var raw = fujifyImage.PixelsFor(request.HasRoi);
             var operation = BeginOperation(ct);
             try
             {
@@ -155,7 +219,7 @@ namespace Fujify.Services.PhotoEditor
                         visualizeSpots: request.VisualizeSpots,
                         isInteractiveDraft: request.IsInteractiveDraft);
 
-                return Task.FromResult(rendered);
+                return Task.FromResult(rendered.ToPreviewFrame(request));
             }
             finally
             {
@@ -188,7 +252,7 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        public Task<byte[]?> ComputeScopesAsync(
+        public Task<ScopeData?> ComputeScopesAsync(
             byte[] bgra,
             int width,
             int height,
@@ -198,7 +262,11 @@ namespace Fujify.Services.PhotoEditor
             CancellationToken ct = default)
         {
             ct.ThrowIfCancellationRequested();
-            return Task.FromResult(ScopeRenderer.Render(bgra, width, height, kind, outWidth, outHeight));
+            byte[]? pixels = ScopeRenderer.Render(bgra, width, height, kind, outWidth, outHeight);
+            ScopeData? data = pixels == null
+                ? null
+                : new ScopeData(kind, outWidth, outHeight, outWidth * 4, pixels);
+            return Task.FromResult(data);
         }
 
         public void Cancel()
@@ -240,6 +308,42 @@ namespace Fujify.Services.PhotoEditor
         }
     }
 
+    internal static class PreviewFrameConversion
+    {
+        internal static PreviewFrame ToPreviewFrame(this RenderedPhotoResult rendered, RenderPreviewRequest request)
+        {
+            int roiX = request.HasRoi ? request.RoiX : 0;
+            int roiY = request.HasRoi ? request.RoiY : 0;
+            int roiW = request.HasRoi ? request.RoiW : rendered.Width;
+            int roiH = request.HasRoi ? request.RoiH : rendered.Height;
+            double scale = request.HasRoi && roiW > 0
+                ? rendered.Width / (double)roiW
+                : 1.0;
+
+            return new PreviewFrame(
+                rendered.BgraBytes,
+                rendered.Width,
+                rendered.Height,
+                rendered.Width * 4,
+                roiX,
+                roiY,
+                roiW,
+                roiH,
+                scale,
+                new HistogramData(rendered.HistLuma, rendered.HistR, rendered.HistG, rendered.HistB));
+        }
+
+        internal static RenderedPhotoResult ToRenderedPhotoResult(this PreviewFrame frame) =>
+            new(
+                frame.Width,
+                frame.Height,
+                frame.BgraBytes,
+                frame.Histogram.R,
+                frame.Histogram.G,
+                frame.Histogram.B,
+                frame.Histogram.Luma);
+    }
+
     /// <summary>
     /// The GreyCard seam, not implemented yet. Construction succeeds so the
     /// app can start and show a clear message; every operation fails with
@@ -266,7 +370,10 @@ namespace Fujify.Services.PhotoEditor
             SupportsScopes: false,
             SupportsExport: false);
 
-        public Task<IOpenImage> OpenAsync(string path, int maxEdge = 1600, CancellationToken ct = default) =>
+        public Task<IOpenImage> OpenAsync(
+            string path,
+            RenderOpenOptions? options = null,
+            CancellationToken ct = default) =>
             Task.FromException<IOpenImage>(Unavailable());
 
         public void SetEdit(RawEditParameters edit)
@@ -286,7 +393,7 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        public Task<RenderedPhotoResult> RenderPreviewAsync(
+        public Task<PreviewFrame> RenderPreviewAsync(
             IOpenImage image,
             RawEditParameters edit,
             float baseLiftEv,
@@ -294,7 +401,7 @@ namespace Fujify.Services.PhotoEditor
             float asShotTint,
             RenderPreviewRequest request,
             CancellationToken ct = default) =>
-            Task.FromException<RenderedPhotoResult>(Unavailable());
+            Task.FromException<PreviewFrame>(Unavailable());
 
         public Task ExportAsync(
             string rawPath,
@@ -307,7 +414,7 @@ namespace Fujify.Services.PhotoEditor
             CancellationToken ct = default) =>
             Task.FromException(Unavailable());
 
-        public Task<byte[]?> ComputeScopesAsync(
+        public Task<ScopeData?> ComputeScopesAsync(
             byte[] bgra,
             int width,
             int height,
@@ -315,7 +422,7 @@ namespace Fujify.Services.PhotoEditor
             int outWidth,
             int outHeight,
             CancellationToken ct = default) =>
-            Task.FromException<byte[]?>(Unavailable());
+            Task.FromException<ScopeData?>(Unavailable());
 
         public void Cancel()
         {

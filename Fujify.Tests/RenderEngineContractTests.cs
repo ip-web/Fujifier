@@ -99,10 +99,11 @@ namespace Fujify.Tests
             Assert.True(engine.Capabilities.IsAvailable);
             Assert.Equal(RenderEngineKind.Fujify, engine.Kind);
 
-            using var image = await engine.OpenAsync(raw, maxEdge: 320);
+            using var image = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 320));
             Assert.True(image.Width > 0 && image.Height > 0);
             Assert.True(image.Width <= 320 && image.Height <= 320);
-            Assert.NotNull(image.LegacyLinearPixels);
+            Assert.False(image.Metadata.HasFullResolution);
+            Assert.True(image.Metadata.DisplayWidth <= 320 && image.Metadata.DisplayHeight <= 320);
             Assert.InRange(image.Metadata.AsShotKelvin, 1000f, 15000f);
 
             var edit = new RawEditParameters
@@ -120,7 +121,8 @@ namespace Fujify.Tests
                 image, edit, 0f, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint,
                 new RenderPreviewRequest());
             Assert.Equal(image.Width * image.Height * 4, full.BgraBytes.Length);
-            Assert.Equal(image.Width * image.Height, full.HistLuma.Sum());
+            Assert.Equal(image.Width * image.Height, full.Histogram.Luma.Sum());
+            Assert.Equal(image.Width * 4, full.Stride);
 
             int roiW = Math.Max(8, image.Width / 3);
             int roiH = Math.Max(8, image.Height / 3);
@@ -133,7 +135,9 @@ namespace Fujify.Tests
             var scope = await engine.ComputeScopesAsync(
                 full.BgraBytes, full.Width, full.Height, ScopeKind.Waveform, 120, 60);
             Assert.NotNull(scope);
-            Assert.Equal(120 * 60 * 4, scope!.Length);
+            Assert.Equal(120, scope!.Width);
+            Assert.Equal(60, scope.Height);
+            Assert.Equal(120 * 60 * 4, scope.BgraBytes.Length);
 
             string outDir = Path.Combine(Path.GetTempPath(), $"fujify_contract_{Guid.NewGuid():N}");
             Directory.CreateDirectory(outDir);
@@ -191,8 +195,8 @@ namespace Fujify.Tests
             Assert.Equal(expected.Width, actual.Width);
             Assert.Equal(expected.Height, actual.Height);
             Assert.True(expected.BgraBytes.SequenceEqual(actual.BgraBytes));
-            Assert.True(expected.HistLuma.SequenceEqual(actual.HistLuma));
-            Assert.True(expected.HistR.SequenceEqual(actual.HistR));
+            Assert.True(expected.HistLuma.SequenceEqual(actual.Histogram.Luma));
+            Assert.True(expected.HistR.SequenceEqual(actual.Histogram.R));
 
             var expectedScope = ScopeRenderer.Render(
                 expected.BgraBytes, expected.Width, expected.Height, ScopeKind.Parade, 80, 40);
@@ -200,7 +204,7 @@ namespace Fujify.Tests
                 actual.BgraBytes, actual.Width, actual.Height, ScopeKind.Parade, 80, 40);
             Assert.NotNull(expectedScope);
             Assert.NotNull(actualScope);
-            Assert.True(expectedScope!.SequenceEqual(actualScope!));
+            Assert.True(expectedScope!.SequenceEqual(actualScope!.BgraBytes));
         }
 
         [Fact]
@@ -212,7 +216,7 @@ namespace Fujify.Tests
                 return;
             }
 
-            string raw = Path.Combine(root, "test_files", "Fujifilm-X-T4.RAF");
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
             if (!File.Exists(raw))
             {
                 return;
@@ -247,6 +251,70 @@ namespace Fujify.Tests
             {
                 try { Directory.Delete(dir, true); } catch { }
             }
+        }
+
+        [Fact]
+        public void PreviewFrame_RoundTripsRenderedPhotoResult()
+        {
+            int w = 6;
+            int h = 4;
+            var bgra = new byte[w * h * 4];
+            var hist = new int[256];
+            for (int i = 0; i < bgra.Length; i++)
+            {
+                bgra[i] = (byte)(i * 7);
+            }
+            hist[10] = w * h;
+            var rendered = new RenderedPhotoResult(w, h, bgra, hist, hist, hist, hist);
+
+            var frame = rendered.ToPreviewFrame(new RenderPreviewRequest());
+            Assert.Equal(w, frame.Width);
+            Assert.Equal(h, frame.Height);
+            Assert.Equal(w * 4, frame.Stride);
+            Assert.Equal(1.0, frame.Scale);
+            Assert.Same(bgra, frame.BgraBytes);
+            Assert.Same(hist, frame.Histogram.R);
+
+            var roundTrip = frame.ToRenderedPhotoResult();
+            Assert.Equal(w, roundTrip.Width);
+            Assert.Equal(h, roundTrip.Height);
+            Assert.Same(bgra, roundTrip.BgraBytes);
+            Assert.Same(hist, roundTrip.HistLuma);
+        }
+
+        [Fact]
+        public async Task FujifyAdapter_OpenFullResolution_KeepsTwoResolutions()
+        {
+            string? root = FindRepoRoot();
+            if (root == null)
+            {
+                return;
+            }
+
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!File.Exists(raw))
+            {
+                return;
+            }
+
+            await using var engine = RenderEngineFactory.Create(RenderEngineKind.Fujify);
+            using var opened = await engine.OpenAsync(raw, new RenderOpenOptions(
+                DecodeFullResolution: true, DisplayEdge: 320));
+            var image = Assert.IsType<FujifyOpenImage>(opened);
+            Assert.True(image.HasFullResolution);
+            Assert.True(image.Metadata.Width > image.Width);
+            Assert.True(image.Metadata.Height > image.Height);
+            Assert.True(image.Width <= 320 && image.Height <= 320);
+            Assert.Equal(image.Metadata.Width, image.FullPixels.Width);
+            Assert.NotSame(image.FullPixels, image.DisplayPixels);
+
+            var frame = await engine.RenderPreviewAsync(
+                image,
+                new RawEditParameters { FilmProfile = FilmProfileId.FLog2Flat },
+                0f, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint,
+                new RenderPreviewRequest());
+            Assert.Equal(image.Width, frame.Width);
+            Assert.Equal(image.Height, frame.Height);
         }
 
         [Fact]
