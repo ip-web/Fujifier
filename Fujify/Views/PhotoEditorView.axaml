@@ -2452,14 +2452,14 @@
                                     <TextBlock Grid.Column="1" Text="{Binding FujiSharpnessStep, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
                                 <Slider Classes="editor-slider" Minimum="-4" Maximum="4" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding FujiSharpnessStep}"
-                                        IsEnabled="{Binding Controls.DetailEnabled}" ToolTip.Tip="{Binding Controls.DetailReason}"/>
+                                        IsEnabled="{Binding Controls.SharpenEnabled}" ToolTip.Tip="{Binding Controls.SharpenReason}"/>
 
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="{loc:Loc EditorHighIsoNr}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding FujiNoiseReductionStep, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
                                 <Slider Classes="editor-slider" Minimum="-4" Maximum="4" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding FujiNoiseReductionStep}"
-                                        IsEnabled="{Binding Controls.DetailEnabled}" ToolTip.Tip="{Binding Controls.DetailReason}"/>
+                                        IsEnabled="{Binding Controls.NoiseReductionEnabled}" ToolTip.Tip="{Binding Controls.NoiseReductionReason}"/>
 
                                 <Grid ColumnDefinitions="Auto,*" VerticalAlignment="Center">
                                     <TextBlock Grid.Column="0" Text="{loc:Loc EditorGrain}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
@@ -2694,7 +2694,7 @@
                                 <TextBlock Grid.Column="1" Text="{Binding Defringe, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                             </Grid>
                             <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding Defringe}"
-                                    IsEnabled="{Binding Controls.DetailEnabled}" ToolTip.Tip="{Binding Controls.DetailReason}"/>
+                                    IsEnabled="{Binding Controls.DefringeEnabled}" ToolTip.Tip="{Binding Controls.DefringeReason}"/>
 
                             <Grid ColumnDefinitions="*,Auto">
                                 <TextBlock Text="{loc:Loc EditorVignette}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
@@ -2755,71 +2755,85 @@
                                     </StackPanel>
                                 </Button>
 
-                                <StackPanel Spacing="6" IsVisible="{Binding IsDetailSectionExpanded}"
-                                    IsEnabled="{Binding Controls.DetailEnabled}" ToolTip.Tip="{Binding Controls.DetailReason}">
+                                <StackPanel Spacing="6" IsVisible="{Binding IsDetailSectionExpanded}">
+                                    <TextBlock Classes="engine-note" Text="{Binding Controls.DetailReason}"
+                                               IsVisible="{Binding Controls.DetailApproximate}"/>
 
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="{loc:Loc EditorSharpness}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding Sharpness, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
-                                <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding Sharpness}"/>
+                                <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding Sharpness}"
+                                    IsEnabled="{Binding Controls.SharpenEnabled}" ToolTip.Tip="{Binding Controls.SharpenReason}"/>
 
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="{loc:Loc EditorSharpenRadius}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding SharpenRadius, StringFormat='{}{0:F1}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
-                                <Slider Classes="editor-slider" Minimum="0.5" Maximum="3.0" Value="{Binding SharpenRadius}"/>
+                                <Slider Classes="editor-slider" Minimum="0.5" Maximum="3.0" Value="{Binding SharpenRadius}"
+                                    IsEnabled="{Binding Controls.SharpenEnabled}" ToolTip.Tip="{Binding Controls.SharpenReason}"/>
 
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="{loc:Loc EditorSharpenDetail}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding SharpenDetail, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
-                                <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding SharpenDetail}"/>
+                                <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding SharpenDetail}"
+                                    IsEnabled="{Binding Controls.SharpenDetailEnabled}" ToolTip.Tip="{Binding Controls.SharpenDetailReason}"/>
 
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="{loc:Loc EditorSharpenMasking}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding SharpenMasking, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
-                                <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding SharpenMasking}"/>
+                                <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding SharpenMasking}"
+                                    IsEnabled="{Binding Controls.SharpenEnabled}" ToolTip.Tip="{Binding Controls.SharpenReason}"/>
 
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="{loc:Loc EditorNoiseReduction}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding NoiseReduction, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
-                                <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding NoiseReduction}"/>
+                                <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding NoiseReduction}"
+                                    IsEnabled="{Binding Controls.NoiseReductionEnabled}" ToolTip.Tip="{Binding Controls.NoiseReductionReason}"/>
 
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="{loc:Loc EditorNrDetail}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding NoiseReductionDetail, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
-                                <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding NoiseReductionDetail}"/>
+                                <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding NoiseReductionDetail}"
+                                    IsEnabled="{Binding Controls.NoiseDetailEnabled}" ToolTip.Tip="{Binding Controls.NoiseDetailReason}"/>
 
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="{loc:Loc EditorNrContrast}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding NoiseReductionContrast, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
-                                <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding NoiseReductionContrast}"/>
+                                <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding NoiseReductionContrast}"
+                                    IsEnabled="{Binding Controls.NoiseDetailEnabled}" ToolTip.Tip="{Binding Controls.NoiseDetailReason}"/>
 
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="{loc:Loc EditorColorNr}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding ColorNoiseReduction, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
-                                <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding ColorNoiseReduction}"/>
+                                <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding ColorNoiseReduction}"
+                                    IsEnabled="{Binding Controls.ColorNoiseEnabled}" ToolTip.Tip="{Binding Controls.ColorNoiseReason}"/>
 
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="{loc:Loc EditorColorNrDetail}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding ColorNoiseReductionDetail, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
-                                <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding ColorNoiseReductionDetail}"/>
+                                <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding ColorNoiseReductionDetail}"
+                                    IsEnabled="{Binding Controls.ColorNoiseEnabled}" ToolTip.Tip="{Binding Controls.ColorNoiseReason}"/>
 
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="{loc:Loc EditorColorNrSmoothness}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding ColorNoiseReductionSmoothness, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
-                                <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding ColorNoiseReductionSmoothness}"/>
+                                <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding ColorNoiseReductionSmoothness}"
+                                    IsEnabled="{Binding Controls.ColorNoiseEnabled}" ToolTip.Tip="{Binding Controls.ColorNoiseReason}"/>
 
-                                <CheckBox Classes="editor-check" IsChecked="{Binding RemoveHotPixels}" Content="{loc:Loc EditorHotPixels}"/>
+                                <CheckBox Classes="editor-check" IsChecked="{Binding RemoveHotPixels}" Content="{loc:Loc EditorHotPixels}"
+                                          IsEnabled="{Binding Controls.HotPixelsEnabled}" ToolTip.Tip="{Binding Controls.HotPixelsReason}"/>
 
+                                <StackPanel Spacing="6" IsEnabled="{Binding Controls.GrainEnabled}"
+                                            ToolTip.Tip="{Binding Controls.GrainReason}">
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="{loc:Loc EditorGrainAmount}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding GrainAmount, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
@@ -2837,6 +2851,7 @@
                                     <TextBlock Grid.Column="1" Text="{Binding GrainRoughness, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
                                 <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding GrainRoughness}"/>
+                                </StackPanel>
                                 </StackPanel>
                             </StackPanel>
 

@@ -194,6 +194,118 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void DetailUnitsAndRoundTrip()
+        {
+            var edit = new RawEditParameters
+            {
+                Texture = 50f,
+                Clarity = -25f,
+                Structure = 80f,
+                Defringe = 40f,
+                Sharpness = 50f,
+                SharpenRadius = 2f,
+                SharpenMasking = 50f,
+                NoiseReduction = 75f
+            };
+
+            using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(edit));
+            JsonElement root = doc.RootElement;
+            JsonElement detail = root.GetProperty("detail");
+            Assert.True(detail.GetProperty("enabled").GetBoolean());
+            Assert.Equal(0.50f, detail.GetProperty("texture").GetSingle(), 4);
+            Assert.Equal(-0.25f, detail.GetProperty("clarity").GetSingle(), 4);
+            Assert.Equal(0.80f, detail.GetProperty("structure").GetSingle(), 4);
+
+            JsonElement lens = root.GetProperty("lens");
+            Assert.True(lens.GetProperty("defringe").GetBoolean());
+            Assert.Equal(0.40f, lens.GetProperty("defringe_purple_amount").GetSingle(), 4);
+            Assert.Equal(0.40f, lens.GetProperty("defringe_green_amount").GetSingle(), 4);
+
+            Assert.False(root.TryGetProperty("sharpen", out _));
+            JsonElement sharp = root.GetProperty("output_sharpen");
+            Assert.True(sharp.GetProperty("enabled").GetBoolean());
+            Assert.Equal(1.00f, sharp.GetProperty("amount").GetSingle(), 4);
+            Assert.Equal(2.00f, sharp.GetProperty("radius").GetSingle(), 4);
+            Assert.Equal(0.05f, sharp.GetProperty("threshold").GetSingle(), 4);
+
+            JsonElement noise = root.GetProperty("noise");
+            Assert.True(noise.GetProperty("enabled").GetBoolean());
+            Assert.True(noise.GetProperty("profiled").GetBoolean());
+            Assert.Equal(0.1f + 2.9f * 0.75f, noise.GetProperty("strength").GetSingle(), 4);
+
+            var back = GreyCardEditMapper.FromJson(GreyCardEditMapper.ToJson(edit));
+            Assert.NotNull(back);
+            Assert.Equal(50f, back!.Edit.Texture, 3);
+            Assert.Equal(-25f, back.Edit.Clarity, 3);
+            Assert.Equal(80f, back.Edit.Structure, 3);
+            Assert.Equal(40f, back.Edit.Defringe, 3);
+            Assert.Equal(50f, back.Edit.Sharpness, 3);
+            Assert.Equal(2f, back.Edit.SharpenRadius, 3);
+            Assert.Equal(50f, back.Edit.SharpenMasking, 3);
+            Assert.Equal(75f, back.Edit.NoiseReduction, 3);
+            Assert.Equal(25f, back.Edit.SharpenDetail, 3);
+        }
+
+        [Fact]
+        public void DetailControlsAreMonotonic()
+        {
+            float[] samples = { 0f, 25f, 50f, 75f, 100f };
+            AssertMonotonic(samples, v =>
+            {
+                var e = new RawEditParameters { Texture = v };
+                using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
+                return doc.RootElement.GetProperty("detail").GetProperty("texture").GetSingle();
+            });
+            AssertMonotonic(samples, v =>
+            {
+                var e = new RawEditParameters { Clarity = v };
+                using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
+                return doc.RootElement.GetProperty("detail").GetProperty("clarity").GetSingle();
+            });
+            AssertMonotonic(samples, v =>
+            {
+                var e = new RawEditParameters { Structure = v };
+                using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
+                return doc.RootElement.GetProperty("detail").GetProperty("structure").GetSingle();
+            });
+            AssertMonotonic(samples, v =>
+            {
+                var e = new RawEditParameters { Defringe = v };
+                using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
+                return doc.RootElement.GetProperty("lens")
+                    .GetProperty("defringe_purple_amount").GetSingle();
+            });
+            AssertMonotonic(samples, v =>
+            {
+                var e = new RawEditParameters { Sharpness = v };
+                using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
+                return doc.RootElement.GetProperty("output_sharpen")
+                    .GetProperty("amount").GetSingle();
+            });
+            AssertMonotonic(samples, v =>
+            {
+                var e = new RawEditParameters { SharpenRadius = 0.5f + v / 40f };
+                using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
+                return doc.RootElement.GetProperty("output_sharpen")
+                    .GetProperty("radius").GetSingle();
+            });
+            AssertMonotonic(samples, v =>
+            {
+                var e = new RawEditParameters { SharpenMasking = v };
+                using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
+                return doc.RootElement.GetProperty("output_sharpen")
+                    .GetProperty("threshold").GetSingle();
+            });
+            AssertMonotonic(samples, v =>
+            {
+                var e = new RawEditParameters { NoiseReduction = v };
+                using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
+                return doc.RootElement.GetProperty("noise")
+                    .GetProperty("strength").GetSingle();
+            });
+        }
+
+        [Fact]
         public void ToneAndColorControlsAreMonotonic()
         {
             float[] samples = { -100f, -50f, 0f, 50f, 100f };

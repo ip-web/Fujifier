@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2024 Fujifier Project / Isidore Paulin
+//
+// Diagnostic only (S19): run one develop stage over a caller-owned
+// interleaved f32 RGB working-space buffer. The app never calls this.
+// Stage 0 copies the buffer through the same WorkingImage allocation as
+// the local-contrast and defringe stages, so a caller can subtract the
+// copy baseline from their timings and peak memory.
+
+use greycard_core::develop::defringe::{self, DefringeOptions};
+use greycard_core::develop::denoise::{self, DenoiseMethod, DenoiseOptions, Strength};
+use greycard_core::develop::local_contrast::{self, LocalContrastOptions};
+use greycard_core::develop::noise::NoiseModel;
+use greycard_core::image::WorkingImage;
+use greycard_render::output_sharpen::{self, Params};
+
+pub const STAGE_COPY: u32 = 0;
+pub const STAGE_TEXTURE: u32 = 1;
+pub const STAGE_CLARITY: u32 = 2;
+pub const STAGE_STRUCTURE: u32 = 3;
+pub const STAGE_DEFRINGE: u32 = 4;
+pub const STAGE_DENOISE: u32 = 5;
+pub const STAGE_OUTPUT_SHARPEN: u32 = 6;
+
+#[repr(C)]
+pub struct GcDebugStageDesc {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub width: u32,
+    pub height: u32,
+    pub stage: u32,
+    pub amount: f32,
+    pub radius: f32,
+    pub reserved: u32,
+}
+
+pub fn apply_stage(desc: &GcDebugStageDesc, buffer: &mut [f32]) -> Result<(), String> {
+    let width = desc.width as usize;
+    let height = desc.height as usize;
+    if width == 0 || height == 0 || buffer.len() != width * height * 3 {
+        return Err("stage buffer size does not match width x height x 3".into());
+    }
+
+    let amount = desc.amount.clamp(-1.0, 3.0);
+    match desc.stage {
+        STAGE_COPY => {
+            let image = WorkingImage::from_data(width, height, buffer.to_vec())
+                .map_err(|e| e.to_string())?;
+            buffer.copy_from_slice(&image.data);
+        }
+        STAGE_TEXTURE | STAGE_CLARITY | STAGE_STRUCTURE => {
+            let mut image = WorkingImage::from_data(width, height, buffer.to_vec())
+                .map_err(|e| e.to_string())?;
+            let options = LocalContrastOptions {
+                texture: if desc.stage == STAGE_TEXTURE { amount } else { 0.0 },
+                clarity: if desc.stage == STAGE_CLARITY { amount } else { 0.0 },
+                structure: if desc.stage == STAGE_STRUCTURE { amount } else { 0.0 },
+            };
+            local_contrast::local_contrast(&mut image, &options, f32::INFINITY);
+            buffer.copy_from_slice(&image.data);
+        }
+        STAGE_DEFRINGE => {
+            let mut image = WorkingImage::from_data(width, height, buffer.to_vec())
+                .map_err(|e| e.to_string())?;
+            let mut options = DefringeOptions::default();
+            options.purple.amount = amount.clamp(0.0, 1.0);
+            options.green.amount = amount.clamp(0.0, 1.0);
+            defringe::defringe(&mut image, &options);
+            buffer.copy_from_slice(&image.data);
+        }
+        STAGE_DENOISE => {
+            let model = NoiseModel {
+                a: [1e-4; 3],
+                b: [1e-6; 3],
+            };
+            let options = DenoiseOptions {
+                method: DenoiseMethod::Wavelets,
+                strength: Strength::Fixed(amount.max(0.1)),
+                ..Default::default()
+            };
+            denoise::denoise_picture(buffer, width, height, &model, &options, false)
+                .map_err(|e| e.to_string())?;
+        }
+        STAGE_OUTPUT_SHARPEN => {
+            let colors = unsafe {
+                std::slice::from_raw_parts_mut(buffer.as_mut_ptr() as *mut [f32; 3], width * height)
+            };
+            let params = Params {
+                amount: amount.clamp(0.0, 2.0),
+                sigma: desc.radius.clamp(0.5, 3.0),
+                threshold: 0.01,
+                hold: false,
+            };
+            output_sharpen::sharpen(colors, width, height, &params);
+        }
+        _ => return Err(format!("unknown stage {}", desc.stage)),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn desc(width: u32, height: u32, stage: u32, amount: f32) -> GcDebugStageDesc {
+        GcDebugStageDesc {
+            struct_size: std::mem::size_of::<GcDebugStageDesc>() as u32,
+            abi_version: 1,
+            width,
+            height,
+            stage,
+            amount,
+            radius: 1.2,
+            reserved: 0,
+        }
+    }
+
+    fn high_frequency_std(buffer: &[f32], width: usize, height: usize) -> f32 {
+        let mut sum = 0.0f64;
+        let mut count = 0usize;
+        for y in 1..height - 1 {
+            for x in 1..width - 1 {
+                let i = (y * width + x) * 3;
+                let mut mean = 0.0f32;
+                for yy in y - 1..=y + 1 {
+                    for xx in x - 1..=x + 1 {
+                        let j = (yy * width + xx) * 3;
+                        mean += buffer[j];
+                    }
+                }
+                mean /= 9.0;
+                let d = buffer[i] - mean;
+                sum += (d * d) as f64;
+                count += 1;
+            }
+        }
+        (sum / count as f64).sqrt() as f32
+    }
+
+    #[test]
+    fn copy_stage_round_trips_the_caller_buffer() {
+        let mut buffer = vec![0.18f32; 16 * 8 * 3];
+        buffer[7] = 0.42;
+        let before = buffer.clone();
+        apply_stage(&desc(16, 8, STAGE_COPY, 0.0), &mut buffer).unwrap();
+        assert_eq!(before, buffer);
+    }
+
+    #[test]
+    fn texture_lifts_a_fine_grating() {
+        let (w, h) = (64usize, 32usize);
+        let mut buffer = vec![0.0f32; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let v = 0.18 * (1.0 + 0.08 * (std::f32::consts::TAU * x as f32 / 8.0).sin());
+                let i = (y * w + x) * 3;
+                buffer[i] = v;
+                buffer[i + 1] = v;
+                buffer[i + 2] = v;
+            }
+        }
+        let before = high_frequency_std(&buffer, w, h);
+        apply_stage(&desc(w as u32, h as u32, STAGE_TEXTURE, 0.8), &mut buffer).unwrap();
+        let after = high_frequency_std(&buffer, w, h);
+        assert!(after > before * 1.2, "texture {before} -> {after}");
+    }
+
+    #[test]
+    fn denoise_reduces_a_noisy_flat_field() {
+        let (w, h) = (64usize, 64usize);
+        let mut buffer = vec![0.18f32; w * h * 3];
+        let mut seed = 0x1234_5678u32;
+        for v in buffer.iter_mut() {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let n = ((seed >> 8) as f32 / 16_777_215.0 - 0.5) * 0.08;
+            *v += n;
+        }
+        let before = high_frequency_std(&buffer, w, h);
+        apply_stage(&desc(w as u32, h as u32, STAGE_DENOISE, 2.5), &mut buffer).unwrap();
+        let after = high_frequency_std(&buffer, w, h);
+        assert!(after < before * 0.95, "denoise {before} -> {after}");
+    }
+}

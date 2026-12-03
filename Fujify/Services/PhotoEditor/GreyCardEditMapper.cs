@@ -93,6 +93,11 @@ namespace Fujify.Services.PhotoEditor
                 WriteGeometry(writer, edit);
                 writer.WriteEndObject();
 
+                WriteDetail(writer, edit);
+                WriteNoise(writer, edit);
+                WriteSharpen(writer, edit);
+                WriteLens(writer, edit);
+
                 writer.WriteStartObject("fujifilm");
                 writer.WriteString("profile", edit.FilmProfile.ToString());
                 writer.WriteNumber("lut_kind", (int)edit.FilmProfile);
@@ -136,6 +141,10 @@ namespace Fujify.Services.PhotoEditor
                 ReadWhiteBalance(root, edit);
                 ReadColor(root, edit);
                 ReadMixer(root, edit);
+                ReadDetail(root, edit);
+                ReadNoise(root, edit);
+                ReadSharpen(root, edit);
+                ReadLens(root, edit);
                 if (root.TryGetProperty("geometry", out JsonElement geometry) &&
                     geometry.ValueKind == JsonValueKind.Object)
                 {
@@ -334,6 +343,149 @@ namespace Fujify.Services.PhotoEditor
                 writer.WriteNull("crop");
             }
         }
+
+        /// <summary>
+        /// Texture, Clarity and Structure are the same -1..1 scene-linear
+        /// log bands. Dehaze stays out of S19 and is left at zero.
+        /// </summary>
+        private static void WriteDetail(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            writer.WriteStartObject("detail");
+            writer.WriteBoolean("enabled", true);
+            writer.WriteNumber("texture", Amount(edit.Texture));
+            writer.WriteNumber("clarity", Amount(edit.Clarity));
+            writer.WriteNumber("structure", Amount(edit.Structure));
+            writer.WriteEndObject();
+        }
+
+        /// <summary>
+        /// Fujify's luminance noise reduction is a 0..100 amount;
+        /// GreyCard's profiled denoiser takes a 0.1..3 multiplier. The
+        /// mapping is linear and monotonic. Colour noise reduction has no
+        /// separate GreyCard control.
+        /// </summary>
+        private static void WriteNoise(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            float amount = Clamp(edit.NoiseReduction, 0f, 100f);
+            bool on = amount > 0.5f;
+            writer.WriteStartObject("noise");
+            writer.WriteBoolean("enabled", on);
+            writer.WriteBoolean("profiled", on);
+            writer.WriteNumber("strength", on ? NoiseStrength(amount) : 0.1f);
+            writer.WriteEndObject();
+        }
+
+        /// <summary>
+        /// Fujify's Sharpness is an amount, radius and edge masking. They
+        /// map to GreyCard's output unsharp mask: amount 0..100 to 0..2,
+        /// radius unchanged, masking 0..100 to a 0..0.1 threshold.
+        /// GreyCard's capture deconvolution is left at its engine default
+        /// because Fujify has no separate capture-sharpen control; this
+        /// keeps the preview baseline of the earlier steps. Sharpen Detail
+        /// has no equivalent.
+        /// </summary>
+        private static void WriteSharpen(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            float amount = Clamp(edit.Sharpness, 0f, 100f);
+            float radius = Clamp(edit.SharpenRadius, 0.5f, 3f);
+            bool on = amount > 0.5f;
+
+            writer.WriteStartObject("output_sharpen");
+            writer.WriteBoolean("enabled", on);
+            writer.WriteNumber("amount", amount / 50f);
+            writer.WriteNumber("radius", radius);
+            writer.WriteNumber("threshold", Clamp(edit.SharpenMasking, 0f, 100f) / 1000f);
+            writer.WriteEndObject();
+        }
+
+        /// <summary>
+        /// Fujify's Defringe 0..100 feeds both GreyCard hue windows
+        /// (violet/magenta and green) as a 0..1 amount; radius, threshold
+        /// and window widths keep GreyCard's defaults. The rest of the
+        /// lens section keeps its defaults, so the file's profile still
+        /// corrects as it did.
+        /// </summary>
+        private static void WriteLens(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            float amount = Clamp(edit.Defringe, 0f, 100f) / 100f;
+            writer.WriteStartObject("lens");
+            writer.WriteBoolean("defringe", amount > 0.005f);
+            writer.WriteNumber("defringe_purple_amount", amount);
+            writer.WriteNumber("defringe_green_amount", amount);
+            writer.WriteEndObject();
+        }
+
+        private static void ReadDetail(JsonElement root, RawEditParameters edit)
+        {
+            if (!root.TryGetProperty("detail", out JsonElement detail) ||
+                detail.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+            edit.Texture = Clamp(ReadFloat(detail, "texture", 0f) * 100f, -100f, 100f);
+            edit.Clarity = Clamp(ReadFloat(detail, "clarity", 0f) * 100f, -100f, 100f);
+            edit.Structure = Clamp(ReadFloat(detail, "structure", 0f) * 100f, -100f, 100f);
+        }
+
+        private static void ReadNoise(JsonElement root, RawEditParameters edit)
+        {
+            if (!root.TryGetProperty("noise", out JsonElement noise) ||
+                noise.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+            bool enabled = noise.TryGetProperty("enabled", out JsonElement e) &&
+                           e.ValueKind == JsonValueKind.True;
+            if (!enabled)
+            {
+                edit.NoiseReduction = 0f;
+                return;
+            }
+            float strength = Clamp(ReadFloat(noise, "strength", 1.5f), 0.1f, 3f);
+            edit.NoiseReduction = Clamp((strength - 0.1f) / 2.9f * 100f, 0f, 100f);
+        }
+
+        private static void ReadSharpen(JsonElement root, RawEditParameters edit)
+        {
+            if (!root.TryGetProperty("output_sharpen", out JsonElement sharpen) ||
+                sharpen.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+            bool enabled = sharpen.TryGetProperty("enabled", out JsonElement e) &&
+                           e.ValueKind == JsonValueKind.True;
+            edit.Sharpness = enabled
+                ? Clamp(ReadFloat(sharpen, "amount", 0f) * 50f, 0f, 100f)
+                : 0f;
+            edit.SharpenRadius = Clamp(ReadFloat(sharpen, "radius", 1f), 0.5f, 3f);
+            edit.SharpenMasking = Clamp(
+                ReadFloat(sharpen, "threshold", 0f) * 1000f, 0f, 100f);
+        }
+
+        private static void ReadLens(JsonElement root, RawEditParameters edit)
+        {
+            if (!root.TryGetProperty("lens", out JsonElement lens) ||
+                lens.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+            bool defringe = lens.TryGetProperty("defringe", out JsonElement d) &&
+                            d.ValueKind == JsonValueKind.True;
+            if (!defringe)
+            {
+                edit.Defringe = 0f;
+                return;
+            }
+            float purple = ReadFloat(lens, "defringe_purple_amount", 0f);
+            float green = ReadFloat(lens, "defringe_green_amount", 0f);
+            edit.Defringe = Clamp(MathF.Max(purple, green) * 100f, 0f, 100f);
+        }
+
+        private static float Amount(float value) =>
+            Clamp(value, -100f, 100f) / 100f;
+
+        private static float NoiseStrength(float amount) =>
+            0.1f + 2.9f * amount / 100f;
 
         private static void ReadGeometry(JsonElement geometry, RawEditParameters edit)
         {

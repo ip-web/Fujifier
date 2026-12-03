@@ -37,6 +37,13 @@ namespace Fujify.Services.PhotoEditor
         ColorGlobal,
         ColorMixer,
         Detail,
+        Defringe,
+        Sharpen,
+        SharpenDetail,
+        NoiseReduction,
+        NoiseDetail,
+        ColorNoise,
+        HotPixels,
         Dehaze,
         ColorChrome,
         ToneCurve,
@@ -231,48 +238,75 @@ namespace Fujify.Services.PhotoEditor
                 ["ColorMixer"],
                 e => !e.ColorMixer.IsNeutral,
                 e => e.ColorMixer.Reset()),
-            new(EditControlGroup.Detail, "Detail",
-                "Texture, clarity, structure, defringe, sharpening and noise reduction.",
-                [
-                    "Clarity", "Texture", "Structure", "Defringe",
-                    "Sharpness", "SharpenRadius", "SharpenDetail", "SharpenMasking",
-                    "NoiseReduction", "NoiseReductionDetail", "NoiseReductionContrast",
-                    "ColorNoiseReduction", "ColorNoiseReductionDetail",
-                    "ColorNoiseReductionSmoothness", "RemoveHotPixels"
-                ],
+            new(EditControlGroup.Detail, "Texture, clarity & structure",
+                "The three scene-linear local-contrast bands.",
+                ["Clarity", "Texture", "Structure"],
                 e => MathF.Abs(e.Clarity) > 0.01f ||
                      MathF.Abs(e.Texture) > 0.01f ||
-                     MathF.Abs(e.Structure) > 0.01f ||
-                     MathF.Abs(e.Defringe) > 0.01f ||
-                     MathF.Abs(e.Sharpness) > 0.01f ||
-                     MathF.Abs(e.SharpenRadius - 1f) > 0.001f ||
-                     MathF.Abs(e.SharpenDetail - 25f) > 0.01f ||
-                     MathF.Abs(e.SharpenMasking) > 0.01f ||
-                     MathF.Abs(e.NoiseReduction) > 0.01f ||
-                     MathF.Abs(e.NoiseReductionDetail - 50f) > 0.01f ||
-                     MathF.Abs(e.NoiseReductionContrast) > 0.01f ||
-                     MathF.Abs(e.ColorNoiseReduction - 25f) > 0.01f ||
-                     MathF.Abs(e.ColorNoiseReductionDetail - 50f) > 0.01f ||
-                     MathF.Abs(e.ColorNoiseReductionSmoothness - 50f) > 0.01f ||
-                     !e.RemoveHotPixels,
+                     MathF.Abs(e.Structure) > 0.01f,
                 e =>
                 {
                     e.Clarity = 0f;
                     e.Texture = 0f;
                     e.Structure = 0f;
-                    e.Defringe = 0f;
+                }),
+            new(EditControlGroup.Defringe, "Defringe",
+                "Axial fringe removal.",
+                ["Defringe"],
+                e => MathF.Abs(e.Defringe) > 0.01f,
+                e => e.Defringe = 0f),
+            new(EditControlGroup.Sharpen, "Sharpening",
+                "Amount, radius and edge masking.",
+                ["Sharpness", "SharpenRadius", "SharpenMasking"],
+                e => MathF.Abs(e.Sharpness) > 0.01f ||
+                     MathF.Abs(e.SharpenRadius - 1f) > 0.001f ||
+                     MathF.Abs(e.SharpenMasking) > 0.01f,
+                e =>
+                {
                     e.Sharpness = 0f;
                     e.SharpenRadius = 1f;
-                    e.SharpenDetail = 25f;
                     e.SharpenMasking = 0f;
-                    e.NoiseReduction = 0f;
+                }),
+            new(EditControlGroup.SharpenDetail, "Sharpen detail",
+                "No GreyCard equivalent.",
+                ["SharpenDetail"],
+                e => MathF.Abs(e.SharpenDetail - 25f) > 0.01f,
+                e => e.SharpenDetail = 25f),
+            new(EditControlGroup.NoiseReduction, "Luminance NR",
+                "The profiled denoiser's strength.",
+                ["NoiseReduction"],
+                e => MathF.Abs(e.NoiseReduction) > 0.01f,
+                e => e.NoiseReduction = 0f),
+            new(EditControlGroup.NoiseDetail, "NR detail & contrast",
+                "No GreyCard equivalent.",
+                ["NoiseReductionDetail", "NoiseReductionContrast"],
+                e => MathF.Abs(e.NoiseReductionDetail - 50f) > 0.01f ||
+                     MathF.Abs(e.NoiseReductionContrast) > 0.01f,
+                e =>
+                {
                     e.NoiseReductionDetail = 50f;
                     e.NoiseReductionContrast = 0f;
+                }),
+            new(EditControlGroup.ColorNoise, "Colour NR",
+                "No separate chroma control on GreyCard.",
+                [
+                    "ColorNoiseReduction", "ColorNoiseReductionDetail",
+                    "ColorNoiseReductionSmoothness"
+                ],
+                e => MathF.Abs(e.ColorNoiseReduction - 25f) > 0.01f ||
+                     MathF.Abs(e.ColorNoiseReductionDetail - 50f) > 0.01f ||
+                     MathF.Abs(e.ColorNoiseReductionSmoothness - 50f) > 0.01f,
+                e =>
+                {
                     e.ColorNoiseReduction = 25f;
                     e.ColorNoiseReductionDetail = 50f;
                     e.ColorNoiseReductionSmoothness = 50f;
-                    e.RemoveHotPixels = true;
                 }),
+            new(EditControlGroup.HotPixels, "Remove hot pixels",
+                "No FFI preview equivalent.",
+                ["RemoveHotPixels"],
+                e => !e.RemoveHotPixels,
+                e => e.RemoveHotPixels = true),
             new(EditControlGroup.Dehaze, "Dehaze",
                 "Dehaze is outside the current detail mapping.",
                 ["Dehaze"],

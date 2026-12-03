@@ -23,7 +23,14 @@ turns that into bound properties. Views never inspect the engine kind.
 | Dynamic range | `DynamicRange` | **Unmapped** | No GreyCard control. The setting is reset on the preview copy and no longer affects `preserve_hue`. |
 | Color | `Saturation`, `Vibrance` | **Mapped** | Scene-linear Oklab pass. |
 | HSL mixer | `ColorMixer` | **Approximate** | Hue and saturation map; band luminance is a ±1 stop approximation of Fujify's Oklab L. The section shows the approximation note. |
-| Detail | `Clarity`, `Texture`, `Structure`, `Defringe`, `Sharpness`, `SharpenRadius`, `SharpenDetail`, `SharpenMasking`, `NoiseReduction`, `NoiseReductionDetail`, `NoiseReductionContrast`, `ColorNoiseReduction`, `ColorNoiseReductionDetail`, `ColorNoiseReductionSmoothness`, `RemoveHotPixels` | **Unmapped** | S19 maps these to GreyCard's detail, sharpen and denoise stages; until then they are disabled and reported. |
+| Texture, clarity & structure | `Clarity`, `Texture`, `Structure` | **Mapped** | GreyCard's three scene-linear local-contrast bands. |
+| Defringe | `Defringe` | **Approximate** | One amount drives both GreyCard hue windows; radius, threshold and window widths stay at their defaults. |
+| Sharpening | `Sharpness`, `SharpenRadius`, `SharpenMasking` | **Approximate** | Maps to GreyCard's display-referred output unsharp mask; halos differ from Fujify's scene-light sharpening. |
+| Sharpen detail | `SharpenDetail` | **Unmapped** | No GreyCard equivalent; disabled. |
+| Luminance NR | `NoiseReduction` | **Approximate** | Maps to the profiled denoiser's one strength; no detail/contrast. |
+| NR detail & contrast | `NoiseReductionDetail`, `NoiseReductionContrast` | **Unmapped** | No GreyCard equivalent; disabled. |
+| Colour NR | `ColorNoiseReduction`, `ColorNoiseReductionDetail`, `ColorNoiseReductionSmoothness` | **Unmapped** | No separate chroma strength; disabled. |
+| Remove hot pixels | `RemoveHotPixels` | **Unmapped** | No FFI preview equivalent; disabled. |
 | Dehaze | `Dehaze` | **Unmapped** | Not mapped to a GreyCard stage. |
 | Color Chrome | `ColorChrome`, `ColorChromeBlue` | **Unmapped** | Not a GreyCard look stage. |
 | Tone curve | `ParametricCurve`, `CurveRgb`, `CurveRed`, `CurveGreen`, `CurveBlue` | **Unmapped** | Point and parametric curves are post-LUT. |
@@ -93,18 +100,20 @@ its `Controls` set.
 5. each mapped/approximate group does change the JSON;
 6. clearing unsupported fields works on a copy while the original edit
    keeps its values and Fujify re-enables them;
-7. a GreyCard view model reports `GreyCard`, disables Detail and the
-   HSL approximation, names the groups a photo uses, and a Fujify view
-   model re-enables them.
+7. a GreyCard view model reports `GreyCard`, reports the detail
+   sub-groups with their own support (mapped, approximate or disabled),
+   disables Grain and the HSL approximation, names the groups a photo
+   uses, and a Fujify view model re-enables them.
 
 The existing GreyCard mapper, parity, S15 and native-contract tests and
 `DefaultEngineByteIdentityTests` still pass with the same hashes.
 
 ## Remaining work
 
-- S19 replaces the Detail row: Texture/Clarity/Structure/Defringe,
-  sharpening and noise reduction become mapped or approximate, and the
-  grain controls get their own disable group.
+- S19 has split the old Detail row into Texture/Clarity/Structure,
+  Defringe, Sharpening, Sharpen detail, Luminance NR, NR detail/contrast,
+  Colour NR and hot pixels, so the controls with no equivalent are
+  disabled individually.
 - The engine's reason strings are English; the localized banner and
   badge use the new `EditorEngine*` keys, and the reason tooltips are
   developer-facing until they are localized.

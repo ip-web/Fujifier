@@ -73,12 +73,19 @@ namespace Fujify.Tests
             Assert.True(controls.IsEnabled(EditControlGroup.FilmSimulation));
             Assert.True(controls.IsEnabled(EditControlGroup.Geometry));
             Assert.True(controls.IsApproximate(EditControlGroup.ColorMixer));
+            Assert.True(controls.IsEnabled(EditControlGroup.Detail));
+            Assert.True(controls.IsApproximate(EditControlGroup.Defringe));
+            Assert.True(controls.IsApproximate(EditControlGroup.Sharpen));
+            Assert.True(controls.IsApproximate(EditControlGroup.NoiseReduction));
 
             foreach (EditControlGroup group in new[]
                      {
                          EditControlGroup.DynamicRange,
                          EditControlGroup.WbFineShift,
-                         EditControlGroup.Detail,
+                         EditControlGroup.SharpenDetail,
+                         EditControlGroup.NoiseDetail,
+                         EditControlGroup.ColorNoise,
+                         EditControlGroup.HotPixels,
                          EditControlGroup.Dehaze,
                          EditControlGroup.ColorChrome,
                          EditControlGroup.ToneCurve,
@@ -162,7 +169,11 @@ namespace Fujify.Tests
                          EditControlGroup.ColorGlobal,
                          EditControlGroup.ColorMixer,
                          EditControlGroup.FilmSimulation,
-                         EditControlGroup.Geometry
+                         EditControlGroup.Geometry,
+                         EditControlGroup.Detail,
+                         EditControlGroup.Defringe,
+                         EditControlGroup.Sharpen,
+                         EditControlGroup.NoiseReduction
                      })
             {
                 Assert.True(grey.IsEnabled(group), $"{group} should be enabled.");
@@ -179,14 +190,14 @@ namespace Fujify.Tests
             var edit = NeutralEdit();
             foreach (EditControlDefinition definition in EditControlCatalog.All)
             {
-                if (!definition.Fields.Any(f => f is "DynamicRange" or "Texture" or "Vignette" or "ConvertToGrayscale"))
+                if (!definition.Fields.Any(f => f is "DynamicRange" or "Dehaze" or "Vignette" or "ConvertToGrayscale"))
                 {
                     continue;
                 }
                 Mutate(definition.Group, edit);
             }
             edit.DynamicRange = 400;
-            edit.Texture = 60f;
+            edit.Dehaze = 60f;
             edit.Vignette = -50f;
             edit.ConvertToGrayscale = true;
 
@@ -199,7 +210,7 @@ namespace Fujify.Tests
 
             // The caller's edit keeps every value for a switch back.
             Assert.Equal(400, edit.DynamicRange);
-            Assert.Equal(60f, edit.Texture);
+            Assert.Equal(60f, edit.Dehaze);
             Assert.Equal(-50f, edit.Vignette);
             Assert.True(edit.ConvertToGrayscale);
 
@@ -228,20 +239,33 @@ namespace Fujify.Tests
 
                 Assert.Equal("GreyCard", greyVm.ActiveRenderEngineName);
                 Assert.True(greyVm.IsRenderEngineLimited);
-                Assert.False(greyVm.Controls.DetailEnabled);
+                Assert.True(greyVm.Controls.DetailEnabled);
+                Assert.True(greyVm.Controls.DetailApproximate);
+                Assert.True(greyVm.Controls.DefringeEnabled);
+                Assert.True(greyVm.Controls.SharpenEnabled);
+                Assert.True(greyVm.Controls.NoiseReductionEnabled);
+                Assert.False(greyVm.Controls.SharpenDetailEnabled);
+                Assert.False(greyVm.Controls.NoiseDetailEnabled);
+                Assert.False(greyVm.Controls.ColorNoiseEnabled);
+                Assert.False(greyVm.Controls.HotPixelsEnabled);
+                Assert.False(greyVm.Controls.GrainEnabled);
                 Assert.True(greyVm.Controls.ColorMixerApproximate);
-                Assert.Contains("Detail", greyVm.EngineLimitationsSummary, StringComparison.Ordinal);
+                Assert.Contains("Grain", greyVm.EngineLimitationsSummary, StringComparison.Ordinal);
 
                 string raw = Path.Combine(dir, "shot.ARW");
                 File.WriteAllBytes(raw, Array.Empty<byte>());
                 greyVm.OpenPaths([raw], selectFirst: true);
                 Assert.NotNull(greyVm.SelectedPhoto);
                 greyVm.SelectedPhoto!.EditParameters.Texture = 60f;
+                greyVm.SelectedPhoto.EditParameters.SharpenDetail = 70f;
+                greyVm.SelectedPhoto.EditParameters.GrainAmount = 40f;
                 greyVm.SelectedPhoto.EditParameters.Halation = 30f;
                 greyVm.RefreshUnappliedControls();
 
                 Assert.True(greyVm.HasUnappliedControls);
-                Assert.Contains("Detail", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
+                Assert.DoesNotContain("Texture, clarity & structure", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
+                Assert.Contains("Sharpen detail", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
+                Assert.Contains("Grain", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
                 Assert.Contains("Optical effects", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
 
                 var fujiSettings = new SettingsService(Path.Combine(dir, "fuji.json"));
@@ -288,6 +312,17 @@ namespace Fujify.Tests
                 case EditControlGroup.WbFineShift: edit.WbShiftRed = 5; break;
                 case EditControlGroup.DynamicRange: edit.DynamicRange = 400; break;
                 case EditControlGroup.Detail: edit.Texture = 50f; break;
+                case EditControlGroup.Defringe: edit.Defringe = 40f; break;
+                case EditControlGroup.Sharpen:
+                    edit.Sharpness = 50f;
+                    edit.SharpenRadius = 2f;
+                    edit.SharpenMasking = 50f;
+                    break;
+                case EditControlGroup.SharpenDetail: edit.SharpenDetail = 70f; break;
+                case EditControlGroup.NoiseReduction: edit.NoiseReduction = 50f; break;
+                case EditControlGroup.NoiseDetail: edit.NoiseReductionDetail = 70f; break;
+                case EditControlGroup.ColorNoise: edit.ColorNoiseReduction = 70f; break;
+                case EditControlGroup.HotPixels: edit.RemoveHotPixels = false; break;
                 case EditControlGroup.Dehaze: edit.Dehaze = 50f; break;
                 case EditControlGroup.ColorChrome: edit.ColorChrome = EffectStrength.Weak; break;
                 case EditControlGroup.ToneCurve:

@@ -21,6 +21,7 @@ use greycard_core::{CameraProfile, TempTint, WhiteBalance, WhitePoint};
 use greycard_edit::Edit;
 use greycard_render::fujifilm::{FujifilmFinish, Lut3D, encode_flog2};
 
+mod debug_stage;
 mod preview;
 
 pub const GC_ABI_VERSION: u32 = 1;
@@ -811,6 +812,46 @@ pub unsafe extern "C" fn gc_debug_finish(
     }));
     result.unwrap_or_else(|_| {
         unsafe { set_error(error, error_len, "panic in gc_debug_finish") };
+        GC_ERR_PANIC
+    })
+}
+
+/// Diagnostic only (S19): one develop stage over a caller-owned
+/// interleaved f32 RGB working-space buffer. Stage 0 is a copy baseline
+/// for the stages that take a WorkingImage. The app never calls this.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_debug_stage(
+    desc: *const debug_stage::GcDebugStageDesc,
+    buffer: *mut f32,
+    len: usize,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if desc.is_null() || buffer.is_null() {
+            unsafe { set_error(error, error_len, "desc or buffer is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let d = unsafe { &*desc };
+        if d.abi_version != GC_ABI_VERSION {
+            unsafe { set_error(error, error_len, "unsupported ABI version") };
+            return GC_ERR_ABI;
+        }
+        if d.struct_size < std::mem::size_of::<debug_stage::GcDebugStageDesc>() as u32 {
+            unsafe { set_error(error, error_len, "debug stage desc is too small") };
+            return GC_ERR_ABI;
+        }
+        let slice = unsafe { std::slice::from_raw_parts_mut(buffer, len) };
+        match debug_stage::apply_stage(d, slice) {
+            Ok(()) => GC_OK,
+            Err(e) => {
+                unsafe { set_error(error, error_len, &e) };
+                GC_ERR_INVALID_ARGUMENT
+            }
+        }
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_debug_stage") };
         GC_ERR_PANIC
     })
 }

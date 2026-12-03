@@ -242,6 +242,35 @@ namespace Fujify.Services.PhotoEditor
             byte[] error,
             UIntPtr errorLen);
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcDebugStageDesc
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public uint Width;
+            public uint Height;
+            public uint Stage;
+            public float Amount;
+            public float Radius;
+            public uint Reserved;
+        }
+
+        public const uint DebugStageCopy = 0;
+        public const uint DebugStageTexture = 1;
+        public const uint DebugStageClarity = 2;
+        public const uint DebugStageStructure = 3;
+        public const uint DebugStageDefringe = 4;
+        public const uint DebugStageDenoise = 5;
+        public const uint DebugStageOutputSharpen = 6;
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_debug_stage(
+            ref GcDebugStageDesc desc,
+            IntPtr buffer,
+            UIntPtr len,
+            byte[] error,
+            UIntPtr errorLen);
+
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int gc_debug_finish(
             IntPtr engine,

@@ -68,7 +68,42 @@ namespace Fujify.ViewModels
         public string ColorMixerNote => Reason(EditControlGroup.ColorMixer);
 
         public bool DetailEnabled => IsEnabled(EditControlGroup.Detail);
-        public string DetailReason => Reason(EditControlGroup.Detail);
+        public bool DetailApproximate =>
+            IsApproximate(EditControlGroup.Defringe) ||
+            IsApproximate(EditControlGroup.Sharpen) ||
+            IsApproximate(EditControlGroup.NoiseReduction);
+        public string DetailReason => string.Join(" ",
+            new[]
+            {
+                IsApproximate(EditControlGroup.Defringe) ? Reason(EditControlGroup.Defringe) : string.Empty,
+                IsApproximate(EditControlGroup.Sharpen) ? Reason(EditControlGroup.Sharpen) : string.Empty,
+                IsApproximate(EditControlGroup.NoiseReduction) ? Reason(EditControlGroup.NoiseReduction) : string.Empty,
+                Reason(EditControlGroup.SharpenDetail),
+                Reason(EditControlGroup.NoiseDetail),
+                Reason(EditControlGroup.ColorNoise),
+                Reason(EditControlGroup.HotPixels)
+            }.Where(r => !string.IsNullOrWhiteSpace(r)));
+
+        public bool DefringeEnabled => IsEnabled(EditControlGroup.Defringe);
+        public string DefringeReason => Reason(EditControlGroup.Defringe);
+
+        public bool SharpenEnabled => IsEnabled(EditControlGroup.Sharpen);
+        public string SharpenReason => Reason(EditControlGroup.Sharpen);
+
+        public bool SharpenDetailEnabled => IsEnabled(EditControlGroup.SharpenDetail);
+        public string SharpenDetailReason => Reason(EditControlGroup.SharpenDetail);
+
+        public bool NoiseReductionEnabled => IsEnabled(EditControlGroup.NoiseReduction);
+        public string NoiseReductionReason => Reason(EditControlGroup.NoiseReduction);
+
+        public bool NoiseDetailEnabled => IsEnabled(EditControlGroup.NoiseDetail);
+        public string NoiseDetailReason => Reason(EditControlGroup.NoiseDetail);
+
+        public bool ColorNoiseEnabled => IsEnabled(EditControlGroup.ColorNoise);
+        public string ColorNoiseReason => Reason(EditControlGroup.ColorNoise);
+
+        public bool HotPixelsEnabled => IsEnabled(EditControlGroup.HotPixels);
+        public string HotPixelsReason => Reason(EditControlGroup.HotPixels);
 
         public bool DehazeEnabled => IsEnabled(EditControlGroup.Dehaze);
         public string DehazeReason => Reason(EditControlGroup.Dehaze);

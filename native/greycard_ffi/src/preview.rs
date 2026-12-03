@@ -16,6 +16,10 @@
 use std::sync::Arc;
 
 use greycard_core::color::{apply3, matrix_rows, profile_from_frame, white_balance_at, white_shift};
+use greycard_core::develop::defringe::{self, DefringeOptions};
+use greycard_core::develop::denoise::{self, DenoiseOptions, Strength};
+use greycard_core::develop::local_contrast;
+use greycard_core::develop::noise::estimate_picture_noise;
 use greycard_core::develop::reduced::develop_reduced_by;
 use greycard_core::develop::DevelopSettings;
 use greycard_core::image::WorkingImage;
@@ -146,7 +150,7 @@ pub fn develop_working(
         }
     };
 
-    if let (Some(profile), WhitePoint::TempTint(target_white)) =
+    let picture = if let (Some(profile), WhitePoint::TempTint(target_white)) =
         (profile.as_ref(), edit.white_balance.white_point())
     {
         if let Ok(target) = white_balance_at(profile, target_white) {
@@ -161,11 +165,72 @@ pub fn develop_working(
                     let out = apply3(&matrix, [px[0], px[1], px[2]]);
                     px.copy_from_slice(&out);
                 }
-                return Ok(Arc::new(shifted));
+                Arc::new(shifted)
+            } else {
+                picture
             }
+        } else {
+            picture
         }
+    } else {
+        picture
+    };
+
+    // Noise, local contrast and defringe are develop stages; the edit's
+    // own settings are applied to the working picture here. A preview
+    // that asks for none of them keeps borrowing the cached develop.
+    // GreyCard's capture sharpen is left to the engine's own pipeline
+    // and is not part of this preview seam.
+    if detail_stages_act(edit) {
+        let staged = apply_detail_stages(&picture, edit)?;
+        return Ok(Arc::new(staged));
     }
     Ok(picture)
+}
+
+fn detail_stages_act(edit: &Edit) -> bool {
+    edit.noise.profiled_runs() || edit.detail.options().is_some() || edit.lens.defringe
+}
+
+fn apply_detail_stages(picture: &WorkingImage, edit: &Edit) -> Result<WorkingImage, String> {
+    let mut image = picture.clone();
+
+    if edit.noise.profiled_runs() {
+        let known = vec![false; image.width * image.height];
+        let noise = estimate_picture_noise(&image.data, image.width, image.height, &known);
+        let options = DenoiseOptions {
+            strength: Strength::Fixed(edit.noise.strength),
+            ..Default::default()
+        };
+        denoise::denoise_picture(
+            &mut image.data,
+            image.width,
+            image.height,
+            &noise.axes,
+            &options,
+            false,
+        )
+        .map_err(|e| format!("denoise: {e}"))?;
+    }
+
+    if let Some(options) = edit.detail.options() {
+        local_contrast::local_contrast(&mut image, &options, f32::INFINITY);
+    }
+
+    if edit.lens.defringe {
+        let mut options = DefringeOptions::default();
+        options.radius = edit.lens.defringe_radius;
+        options.threshold = edit.lens.defringe_threshold;
+        options.purple.center = edit.lens.defringe_purple_center;
+        options.purple.width = edit.lens.defringe_purple_width;
+        options.purple.amount = edit.lens.defringe_purple_amount;
+        options.green.center = edit.lens.defringe_green_center;
+        options.green.width = edit.lens.defringe_green_width;
+        options.green.amount = edit.lens.defringe_green_amount;
+        defringe::defringe(&mut image, &options);
+    }
+
+    Ok(image)
 }
 
 /// The developed picture with the edit's geometry, borrowing the cached
