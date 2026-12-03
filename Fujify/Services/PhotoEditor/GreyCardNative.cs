@@ -285,6 +285,17 @@ namespace Fujify.Services.PhotoEditor
             out ulong misses,
             out ulong budget);
 
+        /// <summary>S30: the prepared-mosaic cache's bytes and counters.</summary>
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_image_prepared_cache_info(
+            IntPtr engine,
+            IntPtr image,
+            out ulong bytes,
+            out ulong hits,
+            out ulong misses,
+            out ulong evictions,
+            out ulong budget);
+
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int gc_edit_set_json(
             IntPtr engine,

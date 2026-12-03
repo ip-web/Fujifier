@@ -192,6 +192,19 @@ namespace Fujify.Services.PhotoEditor
         public static bool IsNativeAvailable => GreyCardNative.IsAvailable;
         internal IntPtr HandleForTests => _engine;
 
+        internal (ulong Bytes, ulong Hits, ulong Misses, ulong Evictions, ulong Budget)
+            GetPreparedCacheInfo(IOpenImage image)
+        {
+            if (image is not GreyCardOpenImage grey) throw new ArgumentException(
+                "Expected a GreyCard image.", nameof(image));
+            int code = GreyCardNative.gc_image_prepared_cache_info(
+                _engine, grey.Handle, out ulong bytes, out ulong hits,
+                out ulong misses, out ulong evictions, out ulong budget);
+            if (code != GreyCardNative.Ok) throw new InvalidOperationException(
+                "The prepared cache could not be read.");
+            return (bytes, hits, misses, evictions, budget);
+        }
+
         internal (ulong Bytes, ulong Hits, ulong Misses, ulong Budget) GetDetailCacheInfo(
             IOpenImage image)
         {

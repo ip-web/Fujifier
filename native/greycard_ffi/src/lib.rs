@@ -307,6 +307,8 @@ pub struct GcImage {
     detail_stats: Mutex<preview::DetailCacheStats>,
     /// S27: the prepared full frame, when a crop needed it.
     prepared: Mutex<Option<Arc<greycard_core::develop::Prepared>>>,
+    /// S30: the prepared cache's held bytes, hits, misses and evictions.
+    prepared_stats: Mutex<crop::PreparedCacheStats>,
     /// S28: what the source file said about itself, for an export's
     /// EXIF and XMP.
     metadata: Option<Box<RawMetadata>>,
@@ -627,6 +629,7 @@ pub unsafe extern "C" fn gc_image_open(
                                 detail_cache: Mutex::new(None),
                                 detail_stats: Mutex::new(preview::DetailCacheStats::default()),
                                 prepared: Mutex::new(None),
+                                prepared_stats: Mutex::new(crop::PreparedCacheStats::default()),
                                 metadata: metadata.clone(),
                             };
                             unsafe { *out_image = Box::into_raw(Box::new(image)) };
@@ -650,6 +653,7 @@ pub unsafe extern "C" fn gc_image_open(
                     detail_cache: Mutex::new(None),
                     detail_stats: Mutex::new(preview::DetailCacheStats::default()),
                                 prepared: Mutex::new(None),
+                    prepared_stats: Mutex::new(crop::PreparedCacheStats::default()),
                     metadata,
                 });
                 unsafe { *out_image = Box::into_raw(image) };
@@ -826,6 +830,50 @@ pub unsafe extern "C" fn gc_image_detail_cache_info(
     }
     if !out_misses.is_null() {
         unsafe { *out_misses = stats.misses };
+    }
+    if !out_budget.is_null() {
+        unsafe {
+            *out_budget = *engine_ref
+                .detail_budget
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+        }
+    }
+    GC_OK
+}
+
+/// S30: the prepared-mosaic cache's held bytes, hits, misses, evictions
+/// and the engine's budget.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_image_prepared_cache_info(
+    engine: *mut GcEngine,
+    image: *mut GcImage,
+    out_bytes: *mut u64,
+    out_hits: *mut u64,
+    out_misses: *mut u64,
+    out_evictions: *mut u64,
+    out_budget: *mut u64,
+) -> i32 {
+    if engine.is_null() || image.is_null() {
+        return GC_ERR_INVALID_ARGUMENT;
+    }
+    let engine_ref = unsafe { &*engine };
+    let image_ref = unsafe { &*image };
+    let stats = image_ref
+        .prepared_stats
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !out_bytes.is_null() {
+        unsafe { *out_bytes = stats.bytes };
+    }
+    if !out_hits.is_null() {
+        unsafe { *out_hits = stats.hits };
+    }
+    if !out_misses.is_null() {
+        unsafe { *out_misses = stats.misses };
+    }
+    if !out_evictions.is_null() {
+        unsafe { *out_evictions = stats.evictions };
     }
     if !out_budget.is_null() {
         unsafe {
@@ -1529,6 +1577,8 @@ pub unsafe extern "C" fn gc_export(
             return GC_ERR_CANCELLED;
         }
         progress("decode", 0.02);
+        // S30: the export does not use the crop's prepared mosaic.
+        crop::release_prepared(image_ref);
         let prepared = match preview::prepare_working(engine_ref, image_ref, &edit) {
             Ok(p) => p,
             Err(e) => {

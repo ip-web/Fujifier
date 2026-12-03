@@ -57,25 +57,83 @@ pub fn crop_margin(edit: &Edit, width: usize, height: usize, cell: usize) -> usi
     margin.div_ceil(cell) * cell
 }
 
+/// S30: what the prepared-mosaic cache holds and how it behaved.
+#[derive(Default, Clone, Copy)]
+pub struct PreparedCacheStats {
+    pub bytes: u64,
+    pub hits: u64,
+    pub misses: u64,
+    pub evictions: u64,
+}
+
 /// The frame prepared once and kept: the whole frame's levels, white
 /// balance, hot pixels, CA correction, highlight reconstruction and
 /// noise model. A crop demosaics its own region of this, so it cannot
 /// measure a different dual threshold or CA fit than the full develop.
+///
+/// S30: the prepared mosaic is admitted only inside the engine's S22
+/// interactive budget. Over it, the crop still runs but the mosaic is
+/// not kept, so the next ROI prepares again rather than holding a
+/// full-frame buffer the policy did not allow.
 fn full_prepared(
+    engine: &GcEngine,
     image: &GcImage,
     frame: &RawFrame,
     settings: &DevelopSettings,
 ) -> Result<Arc<Prepared>, String> {
+    let budget = *engine
+        .detail_budget
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let mut cache = image
         .prepared
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if cache.is_none() {
-        let prepared = prepare_with(frame, settings, true, None)
-            .map_err(|e| format!("prepare: {e}"))?;
-        *cache = Some(Arc::new(prepared));
+    let mut stats = image
+        .prepared_stats
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(prepared) = cache.as_ref() {
+        let bytes = (prepared.samples.capacity() * std::mem::size_of::<f32>()) as u64;
+        if budget > 0 && bytes <= budget {
+            stats.hits += 1;
+            stats.bytes = bytes;
+            return Ok(Arc::clone(prepared));
+        }
+        *cache = None;
+        stats.evictions += 1;
+        stats.bytes = 0;
     }
-    Ok(Arc::clone(cache.as_ref().expect("just filled")))
+    stats.misses += 1;
+    let prepared = prepare_with(frame, settings, true, None)
+        .map_err(|e| format!("prepare: {e}"))?;
+    let arc = Arc::new(prepared);
+    let bytes = (arc.samples.capacity() * std::mem::size_of::<f32>()) as u64;
+    if budget > 0 && bytes <= budget {
+        *cache = Some(Arc::clone(&arc));
+        stats.bytes = bytes;
+    } else {
+        stats.evictions += 1;
+        stats.bytes = 0;
+    }
+    Ok(arc)
+}
+
+/// S30: release the prepared mosaic before a full-frame develop or
+/// export, where the working and finished pictures need the room.
+pub fn release_prepared(image: &GcImage) {
+    let mut cache = image
+        .prepared
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if cache.take().is_some() {
+        let mut stats = image
+            .prepared_stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        stats.evictions += 1;
+        stats.bytes = 0;
+    }
 }
 
 /// The edit's white balance applied to a developed crop, as
@@ -151,7 +209,7 @@ pub fn develop_crop(
         dual_contrast: super::preview::diagnostic_dual(engine),
         ..DevelopSettings::default()
     };
-    let full = full_prepared(image, frame, &settings)?;
+    let full = full_prepared(engine, image, frame, &settings)?;
     // The prepared picture is the active area, orientation normal, so a
     // working-space pixel is the active area's.
     let (aw, ah) = (full.width, full.height);

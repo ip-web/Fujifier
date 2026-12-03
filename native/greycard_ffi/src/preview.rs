@@ -170,6 +170,9 @@ pub fn develop_working(
                     base: developed.white_balance,
                     profile,
                 });
+                // S30: a full develop supersedes the crop's prepared
+                // mosaic; release it before the detail stages allocate.
+                super::crop::release_prepared(image);
             }
             let cached = cache.as_ref().expect("just filled");
             (
