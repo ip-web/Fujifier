@@ -562,7 +562,8 @@ namespace Fujify.Services.PhotoEditor
                             GreyCardNative.ExportDither,
                     Generation = generation,
                     Progress = Marshal.GetFunctionPointerForDelegate(ExportProgressCallback),
-                    User = GCHandle.ToIntPtr(contextHandle)
+                    User = GCHandle.ToIntPtr(contextHandle),
+                    Author = settings.Author
                 };
                 var info = new GreyCardNative.GcExportInfo
                 {
@@ -578,17 +579,18 @@ namespace Fujify.Services.PhotoEditor
                     int code = GreyCardNative.gc_export(
                         _engine, full.Handle, ref desc, ref info, error, (UIntPtr)error.Length);
                     ThrowOnExport(code, error);
-                    await InjectJpegAuthorAsync(outputPath, settings, ct).ConfigureAwait(false);
                     return;
                 }
 
                 byte[] pixels = RenderPixels(
-                    desc, info, full.Handle, full.Metadata, mapped,
+                    desc, ref info, full.Handle, full.Metadata, mapped,
                     ultraHdr ? 0 : settings.LongEdge, error);
                 byte[] rgba = Rgb16ToRgba8(pixels, (int)info.Width, (int)info.Height);
+                byte[] exif = GetMetadataPacket(
+                    full.Handle, (int)info.Width, (int)info.Height, settings.Author);
                 await EncodePixelsAsync(
                     rgba, (int)info.Width, (int)info.Height, outputPath,
-                    settings, ultraHdr, ct).ConfigureAwait(false);
+                    settings, ultraHdr, exif, ct).ConfigureAwait(false);
             }
             finally
             {
@@ -599,7 +601,7 @@ namespace Fujify.Services.PhotoEditor
 
         private byte[] RenderPixels(
             GreyCardNative.GcExportDesc desc,
-            GreyCardNative.GcExportInfo info,
+            ref GreyCardNative.GcExportInfo info,
             IntPtr image,
             ImageMetadata metadata,
             RawEditParameters edit,
@@ -632,6 +634,47 @@ namespace Fujify.Services.PhotoEditor
                 }
                 pixels = new byte[checked((int)info.RequiredSize)];
             }
+        }
+
+        private byte[] GetMetadataPacket(
+            IntPtr image, int width, int height, string? author)
+        {
+            byte[] error = new byte[4096];
+            UIntPtr length;
+            int code = GreyCardNative.gc_export_metadata_packet(
+                image, (uint)width, (uint)height, 1, author, null,
+                IntPtr.Zero, UIntPtr.Zero, out length, error, (UIntPtr)error.Length);
+            if (code == GreyCardNative.Ok && length == UIntPtr.Zero)
+            {
+                return Array.Empty<byte>();
+            }
+            if (code != GreyCardNative.ErrBufferTooSmall || (ulong)length == 0)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"[GreyCard] metadata packet unavailable: {GreyCardNative.ErrorText(error)}");
+                return Array.Empty<byte>();
+            }
+
+            byte[] packet = new byte[(int)(ulong)length];
+            var handle = GCHandle.Alloc(packet, GCHandleType.Pinned);
+            try
+            {
+                code = GreyCardNative.gc_export_metadata_packet(
+                    image, (uint)width, (uint)height, 1, author, null,
+                    handle.AddrOfPinnedObject(), (UIntPtr)(ulong)packet.Length,
+                    out length, error, (UIntPtr)error.Length);
+            }
+            finally
+            {
+                handle.Free();
+            }
+            if (code != GreyCardNative.Ok)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"[GreyCard] metadata packet failed: {GreyCardNative.ErrorText(error)}");
+                return Array.Empty<byte>();
+            }
+            return packet;
         }
 
         private static void ThrowOnExport(int code, byte[] error)
@@ -722,7 +765,8 @@ namespace Fujify.Services.PhotoEditor
 
         private async Task EncodePixelsAsync(
             byte[] rgba, int width, int height, string outputPath,
-            PhotoExportSettings settings, bool ultraHdr, CancellationToken ct)
+            PhotoExportSettings settings, bool ultraHdr, byte[] exif,
+            CancellationToken ct)
         {
             int quality = Math.Clamp(settings.Quality, 50, 100);
             string temp = outputPath + $".tmp_{Guid.NewGuid():N}" +
@@ -731,10 +775,15 @@ namespace Fujify.Services.PhotoEditor
             {
                 if (settings.Format == PhotoExportFormat.Heic && !ultraHdr)
                 {
-                    await Task.Run(
-                        () => ImageExportEncoders.EncodeHeic(
-                            rgba, width, height, quality, temp, settings.Author), ct)
-                        .ConfigureAwait(false);
+                    await Task.Run(() =>
+                    {
+                        ImageExportEncoders.EncodeHeic(
+                            rgba, width, height, quality, temp, settings.Author);
+                        if (exif.Length > 0)
+                        {
+                            ImageExportEncoders.InjectHeifExif(temp, exif);
+                        }
+                    }, ct).ConfigureAwait(false);
                 }
                 else
                 {
@@ -744,12 +793,16 @@ namespace Fujify.Services.PhotoEditor
                             width, height, SKColorType.Rgba8888, SKAlphaType.Opaque,
                             SKColorSpace.CreateSrgb());
                         using var data = SKData.CreateCopy(rgba);
-                        using var image = SKImage.FromPixels(imageInfo, data, width * 4);
-                        using var encoded = image.Encode(SKEncodedImageFormat.Jpeg, quality);
+                        using var image = SKImage.FromPixels(imageInfo, data, width * 4)
+                            ?? throw new InvalidOperationException(
+                                $"Skia could not make a {width}x{height} image.");
+                        using var encoded = image.Encode(SKEncodedImageFormat.Jpeg, quality)
+                            ?? throw new InvalidOperationException(
+                                $"Skia could not encode a {width}x{height} JPEG.");
                         byte[] bytes = encoded.ToArray();
-                        return string.IsNullOrWhiteSpace(settings.Author)
+                        return exif.Length == 0
                             ? bytes
-                            : ImageExportEncoders.InjectJpegExifAuthor(bytes, settings.Author);
+                            : ImageExportEncoders.InjectJpegExifPacket(bytes, exif);
                     }, ct).ConfigureAwait(false);
                     if (ultraHdr)
                     {
@@ -768,32 +821,6 @@ namespace Fujify.Services.PhotoEditor
                 {
                     try { File.Delete(temp); } catch { }
                 }
-            }
-        }
-
-        private static async Task InjectJpegAuthorAsync(
-            string outputPath, PhotoExportSettings settings, CancellationToken ct)
-        {
-            if (settings.Format != PhotoExportFormat.Jpeg ||
-                string.IsNullOrWhiteSpace(settings.Author))
-            {
-                return;
-            }
-            try
-            {
-                byte[] bytes = await File.ReadAllBytesAsync(outputPath, ct).ConfigureAwait(false);
-                byte[] tagged = ImageExportEncoders.InjectJpegExifAuthor(bytes, settings.Author);
-                if (!ReferenceEquals(tagged, bytes))
-                {
-                    await File.WriteAllBytesAsync(outputPath, tagged, ct).ConfigureAwait(false);
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch
-            {
             }
         }
 

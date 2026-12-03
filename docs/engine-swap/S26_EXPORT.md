@@ -28,8 +28,9 @@ callback and either a destination path or a caller buffer.
   write 16-bit samples into `dst_pixels`. A null destination or a short
   one returns `GC_ERR_BUFFER_TOO_SMALL` with the size in `GcExportInfo`.
 
-ABI 2 is a breaking change from ABI 1: the export descriptor grew.
-`GreyCardNative.AbiVersion` and the Rust `GC_ABI_VERSION` are both 2.
+ABI 2 was a breaking change from ABI 1: the export descriptor grew.
+S28 grew it again (ABI 3) with the author and copyright; the current
+`GreyCardNative.AbiVersion` and Rust `GC_ABI_VERSION` are both 3.
 
 ## Stage order and the vendored patch
 

@@ -34,6 +34,75 @@ namespace Fujify.Services.PhotoEditor
     /// </summary>
     internal static class ImageExportEncoders
     {
+        /// <summary>S28: inserts a complete TIFF EXIF packet as the JPEG's
+        /// APP1 segment, replacing any existing EXIF APP1.</summary>
+        public static byte[] InjectJpegExifPacket(byte[] jpeg, byte[] tiffExif)
+        {
+            if (tiffExif == null || tiffExif.Length < 8 || jpeg == null ||
+                jpeg.Length < 4 || jpeg[0] != 0xFF || jpeg[1] != 0xD8)
+            {
+                return jpeg ?? Array.Empty<byte>();
+            }
+
+            const int maxPayload = 65533;
+            if (tiffExif.Length + 6 > maxPayload)
+            {
+                return jpeg;
+            }
+
+            var output = new MemoryStream(jpeg.Length + tiffExif.Length + 12);
+            output.WriteByte(0xFF);
+            output.WriteByte(0xD8);
+
+            int pos = 2;
+            while (pos + 4 <= jpeg.Length && jpeg[pos] == 0xFF)
+            {
+                byte marker = jpeg[pos + 1];
+                if (marker == 0xDA || marker == 0xD9)
+                {
+                    break;
+                }
+                int length = (jpeg[pos + 2] << 8) | jpeg[pos + 3];
+                if (length < 2 || pos + 2 + length > jpeg.Length)
+                {
+                    break;
+                }
+                bool isExif = marker == 0xE1 && length >= 8 &&
+                    jpeg[pos + 4] == (byte)'E' && jpeg[pos + 5] == (byte)'x' &&
+                    jpeg[pos + 6] == (byte)'i' && jpeg[pos + 7] == (byte)'f' &&
+                    jpeg[pos + 8] == 0 && jpeg[pos + 9] == 0;
+                if (!isExif)
+                {
+                    output.Write(jpeg, pos, 2 + length);
+                }
+                pos += 2 + length;
+            }
+
+            int payloadLength = 2 + 6 + tiffExif.Length;
+            output.WriteByte(0xFF);
+            output.WriteByte(0xE1);
+            output.WriteByte((byte)(payloadLength >> 8));
+            output.WriteByte((byte)payloadLength);
+            output.Write(Encoding.ASCII.GetBytes("Exif\0\0"));
+            output.Write(tiffExif, 0, tiffExif.Length);
+            if (pos < jpeg.Length)
+            {
+                output.Write(jpeg, pos, jpeg.Length - pos);
+            }
+            return output.ToArray();
+        }
+
+        /// <summary>S28: inserts the source EXIF into a HEIC as an
+        /// `Exif` metadata item. Implemented below the box helpers.</summary>
+        public static void InjectHeifExif(string path, byte[] tiffExif)
+        {
+            if (tiffExif == null || tiffExif.Length < 8 || !File.Exists(path))
+            {
+                return;
+            }
+            File.WriteAllBytes(path, HeifExifInjector.Inject(File.ReadAllBytes(path), tiffExif));
+        }
+
         public static byte[] InjectJpegExifAuthor(byte[] jpegBytes, string? author)
         {
             if (string.IsNullOrWhiteSpace(author) ||

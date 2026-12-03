@@ -27,7 +27,7 @@ namespace Fujify.Services.PhotoEditor
     internal static class GreyCardNative
     {
         public const string LibraryName = "greycard_ffi";
-        public const uint AbiVersion = 2;
+        public const uint AbiVersion = 3;
         public const int Ok = 0;
         public const int ErrInvalidArgument = 1;
         public const int ErrNotImplemented = 2;
@@ -391,6 +391,10 @@ namespace Fujify.Services.PhotoEditor
             public IntPtr DstPixels;
             public UIntPtr DstLen;
             public uint Reserved;
+            [MarshalAs(UnmanagedType.LPUTF8Str)]
+            public string? Author;
+            [MarshalAs(UnmanagedType.LPUTF8Str)]
+            public string? Copyright;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -407,6 +411,22 @@ namespace Fujify.Services.PhotoEditor
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate void GcProgressCallback(IntPtr stage, float fraction, IntPtr user);
+
+        /// <summary>S28: the EXIF packet for a pixel export, built from the
+        /// source's metadata exactly as the path formats are.</summary>
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_export_metadata_packet(
+            IntPtr image,
+            uint width,
+            uint height,
+            uint srgb,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string? author,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string? copyright,
+            IntPtr dst,
+            UIntPtr dstLen,
+            out UIntPtr outLen,
+            byte[] error,
+            UIntPtr errorLen);
 
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int gc_export(

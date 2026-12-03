@@ -41,7 +41,7 @@ namespace Fujify.Tests
         public void AbiVersionAndPing()
         {
             if (!GreyCardNative.IsAvailable) return;
-            Assert.Equal(2u, GreyCardNative.gc_abi_version());
+            Assert.Equal(GreyCardNative.AbiVersion, GreyCardNative.gc_abi_version());
             Assert.Equal(GreyCardNative.PingValue, GreyCardNative.gc_ping());
         }
 

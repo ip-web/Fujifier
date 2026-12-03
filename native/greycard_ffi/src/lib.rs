@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use greycard_core::color::{
     profile_from_calibrations, profile_from_frame, resolve_white_balance, Profile,
 };
-use greycard_core::decode::decode_path_with_metadata;
+use greycard_core::decode::{RawMetadata, decode_path_with_metadata};
 use greycard_core::develop::DevelopSettings;
 use greycard_core::develop::reduced::develop_reduced_by;
 use greycard_core::image::WorkingImage;
@@ -28,10 +28,9 @@ mod crop;
 mod debug_stage;
 mod preview;
 
-/// S26 bumps the ABI: the export descriptor grew the size, colour-space,
-/// sharpen, dither/profile flags, cancellation generation and the
-/// caller-owned pixel buffer.
-pub const GC_ABI_VERSION: u32 = 2;
+/// S28 bumps the ABI: the export descriptor carries the user's author
+/// and copyright and the native writers carry the source's metadata.
+pub const GC_ABI_VERSION: u32 = 3;
 pub const GC_PING: i32 = 0x5049_4E47;
 
 pub const GC_OK: i32 = 0;
@@ -204,6 +203,10 @@ pub struct GcExportDesc {
     pub dst_pixels: *mut u8,
     pub dst_len: usize,
     pub reserved: u32,
+    /// S28: the user's author and copyright, over the source's. Null
+    /// keeps the source's own tags.
+    pub author: *const c_char,
+    pub copyright: *const c_char,
 }
 
 #[repr(C)]
@@ -304,6 +307,9 @@ pub struct GcImage {
     detail_stats: Mutex<preview::DetailCacheStats>,
     /// S27: the prepared full frame, when a crop needed it.
     prepared: Mutex<Option<Arc<greycard_core::develop::Prepared>>>,
+    /// S28: what the source file said about itself, for an export's
+    /// EXIF and XMP.
+    metadata: Option<Box<RawMetadata>>,
 }
 
 unsafe fn set_error(buf: *mut c_char, len: usize, msg: &str) {
@@ -324,6 +330,23 @@ unsafe fn c_path(ptr: *const c_char) -> Option<PathBuf> {
     }
     let s = unsafe { CStr::from_ptr(ptr) }.to_str().ok()?;
     Some(PathBuf::from(s))
+}
+
+unsafe fn c_text(ptr: *const c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    unsafe { CStr::from_ptr(ptr) }
+        .to_str()
+        .ok()
+        .map(str::to_owned)
+}
+
+/// S28: the source's rights, overridden by the export descriptor's.
+fn export_rights(author: *const c_char, copyright: *const c_char) -> greycard_core::exif::Rights {
+    let author = unsafe { c_text(author) }.unwrap_or_default();
+    let copyright = unsafe { c_text(copyright) }.unwrap_or_default();
+    greycard_core::exif::Rights::new(&author, &copyright)
 }
 
 fn write_name(dst: &mut [u8; 64], value: &str) {
@@ -386,6 +409,8 @@ fn image_info(
 pub extern "C" fn gc_abi_version() -> u32 {
     GC_ABI_VERSION
 }
+
+
 
 #[unsafe(no_mangle)]
 pub extern "C" fn gc_ping() -> i32 {
@@ -528,7 +553,8 @@ pub unsafe extern "C" fn gc_image_open(
             (o.decode_full != 0, o.max_edge)
         };
         match decode_path_with_metadata(&path) {
-            Ok((frame, _metadata)) => {
+            Ok((frame, metadata)) => {
+                let metadata = Some(Box::new(metadata));
                 let temp_tint = as_shot_temp_tint(&frame);
                 let (full_w, full_h) = display_size(&frame);
                 let long_edge = full_w.max(full_h) as u32;
@@ -592,6 +618,7 @@ pub unsafe extern "C" fn gc_image_open(
                                 detail_cache: Mutex::new(None),
                                 detail_stats: Mutex::new(preview::DetailCacheStats::default()),
                                 prepared: Mutex::new(None),
+                                metadata: metadata.clone(),
                             };
                             unsafe { *out_image = Box::into_raw(Box::new(image)) };
                             return GC_OK;
@@ -614,6 +641,7 @@ pub unsafe extern "C" fn gc_image_open(
                     detail_cache: Mutex::new(None),
                     detail_stats: Mutex::new(preview::DetailCacheStats::default()),
                                 prepared: Mutex::new(None),
+                    metadata,
                 });
                 unsafe { *out_image = Box::into_raw(image) };
                 GC_OK
@@ -1320,6 +1348,78 @@ pub unsafe extern "C" fn gc_debug_stage(
     })
 }
 
+/// S28: the EXIF packet for a pixel export (HEIC, UltraHDR), built from
+/// the source file's metadata exactly as `gc_export`'s path formats do.
+/// The bytes are a TIFF structure, without the JPEG `Exif\0\0` header.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_export_metadata_packet(
+    image: *mut GcImage,
+    width: u32,
+    height: u32,
+    srgb: u32,
+    author: *const c_char,
+    copyright: *const c_char,
+    dst: *mut u8,
+    dst_len: usize,
+    out_len: *mut usize,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if image.is_null() || out_len.is_null() {
+            unsafe { set_error(error, error_len, "image or out_len is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let image_ref = unsafe { &*image };
+        let rights = export_rights(author, copyright);
+        let packet = match image_ref.metadata.as_deref() {
+            Some(metadata) => {
+                let provenance = greycard_core::exif::Provenance {
+                    metadata,
+                    software: concat!("greycard_ffi ", env!("CARGO_PKG_VERSION")),
+                    width,
+                    height,
+                    srgb: srgb != 0,
+                    written: Some(std::time::SystemTime::now()),
+                    source_name: None,
+                    output: None,
+                    edit: None,
+                    rights: &rights,
+                };
+                match greycard_core::exif::payload(&provenance) {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        unsafe { set_error(error, error_len, &format!("metadata: {e}")) };
+                        return GC_ERR_IO;
+                    }
+                }
+            }
+            None if !rights.is_empty() => {
+                match greycard_core::exif::rights_payload(&rights) {
+                    Ok(Some(bytes)) => bytes,
+                    Ok(None) => Vec::new(),
+                    Err(e) => {
+                        unsafe { set_error(error, error_len, &format!("metadata: {e}")) };
+                        return GC_ERR_IO;
+                    }
+                }
+            }
+            None => Vec::new(),
+        };
+        unsafe { *out_len = packet.len() };
+        if dst.is_null() || dst_len < packet.len() {
+            unsafe { set_error(error, error_len, "destination buffer is too small") };
+            return GC_ERR_BUFFER_TOO_SMALL;
+        }
+        unsafe { std::ptr::copy_nonoverlapping(packet.as_ptr(), dst, packet.len()) };
+        GC_OK
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_export_metadata_packet") };
+        GC_ERR_PANIC
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gc_export(
     engine: *mut GcEngine,
@@ -1447,7 +1547,7 @@ pub unsafe extern "C" fn gc_export(
             space: space.into(),
             embed_profile: d.flags & GC_EXPORT_EMBED_PROFILE != 0,
             sharpen,
-            metadata: Metadata::None,
+            metadata: Metadata::All,
             dither: d.flags & GC_EXPORT_DITHER != 0,
             ..export::Settings::default()
         };
@@ -1474,9 +1574,15 @@ pub unsafe extern "C" fn gc_export(
             let origin = export::Origin {
                 source_name,
                 edit: None,
-                said: greycard_core::exif::Rights::default(),
+                said: export_rights(d.author, d.copyright),
             };
-            if let Err(e) = export::write(&rendered, &settings, &path, None, &origin) {
+            if let Err(e) = export::write(
+                &rendered,
+                &settings,
+                &path,
+                image_ref.metadata.as_deref(),
+                &origin,
+            ) {
                 unsafe { set_error(error, error_len, &format!("write: {e}")) };
                 return GC_ERR_IO;
             }
@@ -1642,7 +1748,7 @@ pub unsafe extern "C" fn gc_debug_export_linear(
             space: space.into(),
             embed_profile: d.flags & GC_EXPORT_EMBED_PROFILE != 0,
             sharpen,
-            metadata: Metadata::None,
+            metadata: Metadata::All,
             dither: d.flags & GC_EXPORT_DITHER != 0,
             ..export::Settings::default()
         };
@@ -1706,7 +1812,7 @@ pub unsafe extern "C" fn gc_debug_export_linear(
             let origin = export::Origin {
                 source_name: None,
                 edit: None,
-                said: greycard_core::exif::Rights::default(),
+                said: export_rights(d.author, d.copyright),
             };
             if let Err(e) = export::write(&rendered, &settings, &path, None, &origin) {
                 unsafe { set_error(error, error_len, &format!("write: {e}")) };
