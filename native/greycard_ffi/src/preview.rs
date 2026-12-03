@@ -118,6 +118,13 @@ pub fn develop_working(
             if cache.is_none() {
                 let settings = DevelopSettings {
                     white_point: WhitePoint::AsShot,
+                    // Diagnostic only (S20): a caller-supplied profile
+                    // develops the frame in place of its own calibrations.
+                    profile: engine
+                        .profile_override
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone(),
                     ..DevelopSettings::default()
                 };
                 // A true full demosaic, not the memory-rule bin: a full

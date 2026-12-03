@@ -1,0 +1,245 @@
+FFI patch 0003 — diagnostic camera-profile override (S20)
+
+Why: S20 needs to answer whether GreyCard can develop a frame with an
+externally supplied camera matrix or profile. greycard-core already
+accepts one: DevelopSettings.profile replaces the frame's calibrations
+and feeds both the white-balance resolution and the camera-to-working
+matrix. greycard-edit can also name a DCP from a profile folder, but the
+FFI preview has no loader. The only gap is in our FFI crate:
+
+  * preview::develop_working built its DevelopSettings with profile: None;
+  * gc_image_open's reduced develop used DevelopSettings::default().
+
+This patch adds a diagnostic-only override to the engine and plumbs it
+into both develops. It does not change the vendored crates, the edit
+schema or any default. The three new exports are called only from the
+S20 diagnostics test; the app never calls them.
+
+  gc_debug_profile_set(engine, xyz_to_camera[9], forward, illuminant)
+      Builds greycard_core::color::Profile from one DNG calibration
+      through profile_from_calibrations + Profile::embedded.
+  gc_debug_profile_clear(engine)
+      Drops the override.
+  gc_debug_camera_profile_json(image, …)
+      Returns the calibrations the file carries, so S20_COLOR.md reads
+      the matrices from the engine rather than a separate build.
+
+Rationale for an FFI-only patch: the vendored code already exposes the
+seam; patching it would add a Fujify-specific concept to a GPL upstream
+we want to keep mergeable. The override is one Arc clone at two develop
+sites, has no effect unless a caller sets it, and is easy to delete if
+a future GreyCard release exposes the same field through its own UI.
+
+Against: native/greycard_ffi/src/lib.rs, native/greycard_ffi/src/preview.rs
+Built and tested with cargo build --release and cargo test in
+native/greycard_ffi.
+
+--- diff ---diff --git a/native/greycard_ffi/src/lib.rs b/native/greycard_ffi/src/lib.rs
+index aa51e89..022f628 100644
+--- a/native/greycard_ffi/src/lib.rs
++++ b/native/greycard_ffi/src/lib.rs
+@@ -11,12 +11,14 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
+ use std::path::PathBuf;
+ use std::sync::{Arc, Mutex};
+ 
+-use greycard_core::color::{profile_from_frame, resolve_white_balance};
++use greycard_core::color::{
++    profile_from_calibrations, profile_from_frame, resolve_white_balance, Profile,
++};
+ use greycard_core::decode::decode_path_with_metadata;
+ use greycard_core::develop::DevelopSettings;
+ use greycard_core::develop::reduced::develop_reduced_by;
+ use greycard_core::image::WorkingImage;
+-use greycard_core::raw::{Orientation, RawFrame, Samples, SensorLayout};
++use greycard_core::raw::{Calibration, Orientation, RawFrame, Samples, SensorLayout};
+ use greycard_core::{CameraProfile, TempTint, WhiteBalance, WhitePoint};
+ use greycard_edit::Edit;
+ use greycard_render::fujifilm::{FujifilmFinish, Lut3D, encode_flog2};
+@@ -157,6 +159,9 @@ pub struct GcEngine {
+     fujifilm: Mutex<preview::FujifilmRequest>,
+     /// Fujify's base lift, the exposure its edit's zero stands for.
+     base_lift: Mutex<f32>,
++    /// Diagnostic only (S20): a camera profile to develop with in place of
++    /// the file's own calibrations. The app never sets it.
++    profile_override: Mutex<Option<Arc<Profile>>>,
+     generation: Mutex<u64>,
+ }
+ 
+@@ -321,6 +326,7 @@ pub unsafe extern "C" fn gc_engine_create(
+             luts: Mutex::new(HashMap::new()),
+             fujifilm: Mutex::new(preview::FujifilmRequest::default()),
+             base_lift: Mutex::new(0.0),
++            profile_override: Mutex::new(None),
+             generation: Mutex::new(0),
+         });
+         unsafe { *out_engine = Box::into_raw(engine) };
+@@ -448,7 +454,15 @@ pub unsafe extern "C" fn gc_image_open(
+                     };
+                     let memory_bin = (12.0 / bytes_per_sample).sqrt().ceil() as u32;
+                     let bin = long_edge.div_ceil(max_edge).max(memory_bin).max(2) as usize;
+-                    let settings = DevelopSettings::default();
++                    let engine_ref = unsafe { &*engine };
++                    let settings = DevelopSettings {
++                        profile: engine_ref
++                            .profile_override
++                            .lock()
++                            .unwrap_or_else(|e| e.into_inner())
++                            .clone(),
++                        ..DevelopSettings::default()
++                    };
+                     match develop_reduced_by(&frame, &settings, None, bin) {
+                         Ok(reduced) => {
+                             let developed = reduced.developed;
+@@ -548,6 +562,134 @@ pub unsafe extern "C" fn gc_image_memory(image: *mut GcImage) -> u64 {
+     }
+ }
+ 
++/// Diagnostic only (S20): develop with a camera profile supplied by the
++/// caller in place of the file's calibrations. `xyz_to_camera` is DNG's
++/// `ColorMatrix` (XYZ to camera, row-major). The app never calls this.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn gc_debug_profile_set(
++    engine: *mut GcEngine,
++    xyz_to_camera: *const f64,
++    forward: *const f64,
++    illuminant: u32,
++    error: *mut c_char,
++    error_len: usize,
++) -> i32 {
++    let result = catch_unwind(AssertUnwindSafe(|| {
++        if engine.is_null() || xyz_to_camera.is_null() {
++            unsafe { set_error(error, error_len, "engine or matrix is null") };
++            return GC_ERR_INVALID_ARGUMENT;
++        }
++        let m = unsafe { std::slice::from_raw_parts(xyz_to_camera, 9) };
++        if !m.iter().all(|v| v.is_finite()) {
++            unsafe { set_error(error, error_len, "matrix has a non-finite entry") };
++            return GC_ERR_INVALID_ARGUMENT;
++        }
++        let color_matrix: Vec<f32> = m.iter().map(|&v| v as f32).collect();
++        let forward_matrix = if forward.is_null() {
++            None
++        } else {
++            let f = unsafe { std::slice::from_raw_parts(forward, 9) };
++            if !f.iter().all(|v| v.is_finite()) {
++                unsafe { set_error(error, error_len, "forward matrix has a non-finite entry") };
++                return GC_ERR_INVALID_ARGUMENT;
++            }
++            Some(f.iter().map(|&v| v as f32).collect())
++        };
++        let calibration = Calibration {
++            illuminant: illuminant as u16,
++            color_matrix,
++            forward_matrix,
++        };
++        match profile_from_calibrations(&[calibration]) {
++            Ok(camera) => {
++                let engine_ref = unsafe { &*engine };
++                *engine_ref
++                    .profile_override
++                    .lock()
++                    .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Profile::embedded(camera)));
++                GC_OK
++            }
++            Err(e) => {
++                unsafe { set_error(error, error_len, &format!("profile: {e}")) };
++                GC_ERR_INVALID_ARGUMENT
++            }
++        }
++    }));
++    result.unwrap_or_else(|_| {
++        unsafe { set_error(error, error_len, "panic in gc_debug_profile_set") };
++        GC_ERR_PANIC
++    })
++}
++
++/// Diagnostic only (S20): drop the override and develop with the file's
++/// own calibrations again.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn gc_debug_profile_clear(engine: *mut GcEngine) {
++    if !engine.is_null() {
++        let engine_ref = unsafe { &*engine };
++        *engine_ref
++            .profile_override
++            .lock()
++            .unwrap_or_else(|e| e.into_inner()) = None;
++    }
++}
++
++/// Diagnostic only (S20): the calibrations the file carries, as JSON:
++/// `{"calibrations":[{"illuminant":21,"color_matrix":[...]}]}`. A full
++/// open keeps the frame; a reduced open does not and reports an error.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn gc_debug_camera_profile_json(
++    image: *mut GcImage,
++    dst: *mut c_char,
++    dst_len: usize,
++    out_len: *mut usize,
++    error: *mut c_char,
++    error_len: usize,
++) -> i32 {
++    let result = catch_unwind(AssertUnwindSafe(|| {
++        if image.is_null() {
++            unsafe { set_error(error, error_len, "image is null") };
++            return GC_ERR_INVALID_ARGUMENT;
++        }
++        let image_ref = unsafe { &*image };
++        let GcImageData::Full(frame) = &image_ref.data else {
++            unsafe { set_error(error, error_len, "profile dump needs a full open") };
++            return GC_ERR_INVALID_ARGUMENT;
++        };
++        let calibrations: Vec<serde_json::Value> = frame
++            .calibrations
++            .iter()
++            .map(|c| {
++                serde_json::json!({
++                    "illuminant": c.illuminant,
++                    "color_matrix": c.color_matrix,
++                    "forward_matrix": c.forward_matrix,
++                })
++            })
++            .collect();
++        let value = serde_json::json!({
++            "make": frame.make,
++            "model": frame.model,
++            "calibrations": calibrations,
++        });
++        let bytes = serde_json::to_vec(&value).unwrap_or_default();
++        if !out_len.is_null() {
++            unsafe { *out_len = bytes.len() };
++        }
++        if dst.is_null() || dst_len < bytes.len() {
++            return GC_ERR_BUFFER_TOO_SMALL;
++        }
++        unsafe {
++            std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst as *mut u8, bytes.len());
++        }
++        GC_OK
++    }));
++    result.unwrap_or_else(|_| {
++        unsafe { set_error(error, error_len, "panic in gc_debug_camera_profile_json") };
++        GC_ERR_PANIC
++    })
++}
++
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn gc_preview(
+     engine: *mut GcEngine,
+diff --git a/native/greycard_ffi/src/preview.rs b/native/greycard_ffi/src/preview.rs
+index ef67be5..9448635 100644
+--- a/native/greycard_ffi/src/preview.rs
++++ b/native/greycard_ffi/src/preview.rs
+@@ -118,6 +118,13 @@ pub fn develop_working(
+             if cache.is_none() {
+                 let settings = DevelopSettings {
+                     white_point: WhitePoint::AsShot,
++                    // Diagnostic only (S20): a caller-supplied profile
++                    // develops the frame in place of its own calibrations.
++                    profile: engine
++                        .profile_override
++                        .lock()
++                        .unwrap_or_else(|e| e.into_inner())
++                        .clone(),
+                     ..DevelopSettings::default()
+                 };
+                 // A true full demosaic, not the memory-rule bin: a full

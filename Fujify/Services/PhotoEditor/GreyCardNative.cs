@@ -283,6 +283,28 @@ namespace Fujify.Services.PhotoEditor
             byte[] error,
             UIntPtr errorLen);
 
+        /// <summary>Diagnostic only (S20); the app never calls these.</summary>
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_debug_profile_set(
+            IntPtr engine,
+            double[] xyzToCamera,
+            IntPtr forward,
+            uint illuminant,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern void gc_debug_profile_clear(IntPtr engine);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_debug_camera_profile_json(
+            IntPtr image,
+            IntPtr dst,
+            UIntPtr dstLen,
+            out UIntPtr outLen,
+            byte[] error,
+            UIntPtr errorLen);
+
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int gc_export(
             IntPtr engine,
