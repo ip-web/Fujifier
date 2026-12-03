@@ -1936,7 +1936,8 @@ namespace Fujify.Services.PhotoEditor
             PhotoExportSettings settings,
             int fujiDevelopmentDr = 100,
             float? overrideBaseLiftEv = null,
-            CancellationToken ct = default)
+            CancellationToken ct = default,
+            IProgress<RenderProgress>? progress = null)
         {
             ArgumentNullException.ThrowIfNull(settings);
             ArgumentNullException.ThrowIfNull(editParams);
@@ -1954,6 +1955,7 @@ namespace Fujify.Services.PhotoEditor
             {
                 Directory.CreateDirectory(dir);
             }
+            ReportProgress(progress, "decode", 0.02);
 
             if (format == PhotoExportFormat.Dng)
             {
@@ -1973,6 +1975,7 @@ namespace Fujify.Services.PhotoEditor
 
                     File.Move(tempDng, outputPath, overwrite: true);
                     TryApplyAuthorWithExifTool(outputPath, author);
+                    ReportProgress(progress, "encode", 1.0);
                 }
                 finally
                 {
@@ -1989,6 +1992,7 @@ namespace Fujify.Services.PhotoEditor
             {
                 throw new InvalidOperationException(error ?? "Failed to decode full-resolution RAW image.");
             }
+            ReportProgress(progress, "decode", 0.25);
 
             fullRaw = await Task.Run(() =>
             {
@@ -2005,6 +2009,7 @@ namespace Fujify.Services.PhotoEditor
                     originX: 0, originY: 0, fullWidth: fullRaw.Width, fullHeight: fullRaw.Height, useStageCache: false,
                     isCroppedCanvas: true, overlayMaskId: null, visualizePointColor: null,
                     overlayStyle: MaskOverlayStyle.Tint, visualizeSpots: false, isInteractiveDraft: false, rentBuffer: true, ct: ct), ct);
+            ReportProgress(progress, "develop", 0.75);
 
             int sourceWidth = fullRaw.Width;
             int sourceHeight = fullRaw.Height;
@@ -2052,14 +2057,17 @@ namespace Fujify.Services.PhotoEditor
                 }
 
                 byte[]? iccProfile = settings.EmbedProfile ? ExportColorProfiles.GetIcc(colorSpace) : null;
+                ReportProgress(progress, "finish", 0.90);
 
                 if (format == PhotoExportFormat.Tiff)
                 {
                     string tempTiff = outputPath + $".tmp_{Guid.NewGuid():N}.tif";
                     try
                     {
+                        ReportProgress(progress, "encode", 0.95);
                         await Task.Run(() => ImageExportEncoders.WriteRgb16Tiff(output, outWidth, outHeight, tempTiff, author, iccProfile), ct);
                         File.Move(tempTiff, outputPath, overwrite: true);
+                        ReportProgress(progress, "encode", 1.0);
                     }
                     finally
                     {
@@ -2087,8 +2095,10 @@ namespace Fujify.Services.PhotoEditor
                     string tempHeic = outputPath + $".tmp_{Guid.NewGuid():N}.heic";
                     try
                     {
+                        ReportProgress(progress, "encode", 0.95);
                         await Task.Run(() => ImageExportEncoders.EncodeHeic(rgba, outWidth, outHeight, quality, tempHeic, author), ct);
                         File.Move(tempHeic, outputPath, overwrite: true);
+                        ReportProgress(progress, "encode", 1.0);
                     }
                     finally
                     {
@@ -2100,6 +2110,7 @@ namespace Fujify.Services.PhotoEditor
                     return;
                 }
 
+                ReportProgress(progress, "encode", 0.95);
                 string tempOut = outputPath + $".tmp_{Guid.NewGuid():N}";
                 try
                 {
@@ -2131,6 +2142,7 @@ namespace Fujify.Services.PhotoEditor
 
                     await File.WriteAllBytesAsync(tempOut, encodedBytes, ct);
                     File.Move(tempOut, outputPath, overwrite: true);
+                    ReportProgress(progress, "encode", 1.0);
                 }
                 finally
                 {
@@ -2152,6 +2164,18 @@ namespace Fujify.Services.PhotoEditor
                 {
                     ArrayPool<float>.Shared.Return(output);
                 }
+            }
+        }
+
+        private static void ReportProgress(IProgress<RenderProgress>? progress, string stage, double fraction)
+        {
+            if (progress == null) return;
+            try
+            {
+                progress.Report(new RenderProgress(stage, fraction));
+            }
+            catch
+            {
             }
         }
 

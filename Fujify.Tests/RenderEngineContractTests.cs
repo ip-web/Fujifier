@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -144,14 +145,20 @@ namespace Fujify.Tests
             try
             {
                 string outJpg = Path.Combine(outDir, "contract.jpg");
+                var progress = new CollectingProgress();
                 await engine.ExportAsync(raw, outJpg, edit, new PhotoExportSettings
                 {
                     Format = PhotoExportFormat.Jpeg,
                     Quality = 85,
                     LongEdge = 320
-                });
+                }, progress: progress);
                 Assert.True(File.Exists(outJpg));
                 Assert.True(new FileInfo(outJpg).Length > 0);
+                Assert.Contains(progress.Items, p => p.Stage == "decode");
+                Assert.Contains(progress.Items, p => p.Stage == "develop");
+                Assert.Contains(progress.Items, p => p.Stage == "finish");
+                Assert.Contains(progress.Items, p => p.Stage == "encode");
+                Assert.True(progress.Items.Select(p => p.Stage).Distinct().Count() >= 4);
             }
             finally
             {
@@ -422,11 +429,59 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task FujifyAdapter_AlreadyTransformedPreview_SkipsGeometry()
+        {
+            int w = 40;
+            int h = 30;
+            float[] px = new float[w * h * 3];
+            for (int i = 0; i < px.Length; i++)
+            {
+                px[i] = 0.1f + (i % 17) * 0.01f;
+            }
+
+            var raw = new DecodedLinearRaw(
+                px, w, h, [1f, 1f, 1f, 1f],
+                [1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f], 0f, 1, false);
+            var engine = new RawPhotoRenderEngine();
+            await using var adapter = new FujifyRenderEngineAdapter(engine);
+            var edit = new RawEditParameters
+            {
+                FilmProfile = FilmProfileId.FLog2Flat,
+                Rotation90Steps = 1,
+                CropLeft = 0.1f,
+                CropTop = 0.1f,
+                CropWidth = 0.5f,
+                CropHeight = 0.5f
+            };
+
+            var expected = engine.Render(raw, edit, 0f, 5500f, 0f, false, CancellationToken.None,
+                isCroppedCanvas: false);
+            var actual = await adapter.RenderPreviewAsync(
+                FujifyOpenImage.Wrap(raw),
+                edit, 0f, 5500f, 0f,
+                new RenderPreviewRequest(
+                    IsCroppedCanvas: false,
+                    ApplyStraighten: false,
+                    ApplyLensCorrection: false,
+                    ImageAlreadyTransformed: true));
+
+            Assert.Equal(expected.Width, actual.Width);
+            Assert.Equal(expected.Height, actual.Height);
+            Assert.True(expected.BgraBytes.SequenceEqual(actual.BgraBytes));
+        }
+
+        [Fact]
         public async Task FujifyAdapter_Cancel_AfterCompletedRender_IsSafe()
         {
             await using var engine = RenderEngineFactory.Create(RenderEngineKind.Fujify);
             engine.Cancel();
             await engine.DisposeAsync();
+        }
+
+        private sealed class CollectingProgress : IProgress<RenderProgress>
+        {
+            public List<RenderProgress> Items { get; } = new();
+            public void Report(RenderProgress value) => Items.Add(value);
         }
 
         private static string? FindRepoRoot()

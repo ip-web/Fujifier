@@ -1077,17 +1077,19 @@ namespace Fujify.ViewModels
                         : GetOrComputeTransformedRaw(photo, raw, snapshot, isFull: false, applyCrop: applyCrop);
                     var fastMaskRaw = GetOrBuildMaskInteractiveRaw(effectivePreview);
 
-                    var rendered = _renderEngine.Render(
-                        fastMaskRaw,
-                        snapshot,
-                        baseLift,
-                        asShotK,
-                        asShotTint,
-                        compare,
-                        CancellationToken.None,
-                        isCroppedCanvas: applyCrop,
-                        overlayMaskId: overlayMaskId,
-                        overlayStyle: MaskOverlayStyleMode);
+                    var maskFrame = AuxiliaryPreviewEngine.RenderPreviewAsync(
+                        FujifyOpenImage.Wrap(fastMaskRaw, fastMaskRaw, hasFullResolution: false, sourcePath: null),
+                        snapshot, baseLift, asShotK, asShotTint,
+                        ApplyPreviewCapabilities(new RenderPreviewRequest(
+                            ForceNeutralCompare: compare,
+                            IsCroppedCanvas: applyCrop,
+                            OverlayMaskId: overlayMaskId,
+                            OverlayStyle: MaskOverlayStyleMode,
+                            ApplyStraighten: false,
+                            ApplyLensCorrection: false,
+                            ImageAlreadyTransformed: true)),
+                        CancellationToken.None).GetAwaiter().GetResult();
+                    var rendered = maskFrame.ToRenderedPhotoResult();
 
                     if (Volatile.Read(ref _renderGeneration) != gen)
                     {

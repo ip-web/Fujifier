@@ -118,6 +118,7 @@ namespace Fujify.Services.PhotoEditor
         int TargetWidth = 0,
         int TargetHeight = 0,
         bool ApplyStraighten = true,
+        bool ApplyLensCorrection = true,
         bool UseFullResolution = false,
         bool ImageAlreadyTransformed = false,
         int ViewportWidth = 0,

@@ -797,11 +797,15 @@ namespace Fujify.ViewModels
             var snapshot = photo.EditParameters.Clone();
             bool applyCrop = !IsCropMode;
             bool applyStraighten = !IsCropMode;
-            var rendered = await Task.Run(() =>
-            {
-                var eff = ImageGeometryTransform.ApplyTransform(raw, snapshot, applyCrop, CancellationToken.None, applyStraighten);
-                return _renderEngine.Render(eff, snapshot, photo.BaseLiftEv, photo.AsShotKelvin, photo.AsShotTint, forceNeutralCompare: true);
-            }).ConfigureAwait(false);
+            var frame = await AuxiliaryPreviewEngine.RenderPreviewAsync(
+                FujifyOpenImage.Wrap(raw, raw, hasFullResolution: false, sourcePath: null),
+                snapshot, photo.BaseLiftEv, photo.AsShotKelvin, photo.AsShotTint,
+                ApplyPreviewCapabilities(new RenderPreviewRequest(
+                    ForceNeutralCompare: true,
+                    IsCroppedCanvas: applyCrop,
+                    ApplyStraighten: applyStraighten,
+                    ApplyLensCorrection: false))).ConfigureAwait(false);
+            var rendered = frame.ToRenderedPhotoResult();
 
             Dispatcher.UIThread.Post(() => BeforePreviewBitmap = CreateWriteableBitmap(rendered));
         }
@@ -901,11 +905,13 @@ namespace Fujify.ViewModels
                 var p = target.EditParameters.Clone();
                 float lift = _renderEngine.ComputeNormalizedBaseLiftEv(target.FilePath, decoded, target.FujiDevelopmentDr);
                 var (k, t) = WhiteBalanceMath.EstimateAsShotTemperatureAndTint(decoded.WbCoeffs, decoded.CamToSrgb);
-                var rendered = await Task.Run(() =>
-                {
-                    var eff = ImageGeometryTransform.ApplyTransform(decoded, p, applyCrop: true);
-                    return _renderEngine.Render(eff, p, lift, k, t, forceNeutralCompare: false);
-                }).ConfigureAwait(false);
+                var frame = await AuxiliaryPreviewEngine.RenderPreviewAsync(
+                    FujifyOpenImage.Wrap(decoded, decoded, hasFullResolution: false, sourcePath: target.FilePath),
+                    p, lift, k, t,
+                    ApplyPreviewCapabilities(new RenderPreviewRequest(
+                        IsCroppedCanvas: true,
+                        ApplyLensCorrection: false))).ConfigureAwait(false);
+                var rendered = frame.ToRenderedPhotoResult();
 
                 Dispatcher.UIThread.Post(() =>
                 {

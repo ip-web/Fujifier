@@ -258,6 +258,7 @@ namespace Fujify.ViewModels
         private readonly RawPhotoRenderEngine _renderEngine;
         private readonly IRenderEngine _renderEngineSeam;
         private readonly RawPhotoRenderEngine _thumbRenderEngine;
+        private readonly IRenderEngine _thumbRenderEngineSeam;
         private readonly OfficialLutService _lutService;
         internal GpuPhotoRenderPipeline GpuPipeline { get; } = new();
         private volatile bool _isHardwareGpuAvailable;
@@ -354,6 +355,7 @@ namespace Fujify.ViewModels
             _renderEngine = renderEngine ?? new RawPhotoRenderEngine(_lutService);
             _renderEngineSeam = RenderEngineFactory.Create(_settingsService?.Settings, _renderEngine);
             _thumbRenderEngine = new RawPhotoRenderEngine(_lutService);
+            _thumbRenderEngineSeam = new FujifyRenderEngineAdapter(_thumbRenderEngine);
 
             BuildFilmOptions();
             RefreshLutStatus();
@@ -1303,6 +1305,57 @@ namespace Fujify.ViewModels
 
         private DecodedLinearRaw? GetEffectiveDisplayRaw() => _activeDisplayRaw ?? _activePreviewRaw ?? _activeDecodedRaw;
 
+        private IRenderEngine AuxiliaryPreviewEngine =>
+            _renderEngineSeam.Capabilities.IsAvailable ? _renderEngineSeam : _thumbRenderEngineSeam;
+
+        private RenderPreviewRequest ApplyPreviewCapabilities(RenderPreviewRequest request)
+        {
+            RenderEngineCapabilities caps = _renderEngineSeam.Capabilities;
+            if (!caps.IsAvailable)
+            {
+                return request;
+            }
+
+            if (!caps.SupportsRoi && request.HasRoi)
+            {
+                // Defined fallback: render the framed picture and let the view show it.
+                request = request with
+                {
+                    RoiX = 0,
+                    RoiY = 0,
+                    RoiW = 0,
+                    RoiH = 0,
+                    TargetWidth = 0,
+                    TargetHeight = 0,
+                    UseFullResolution = true
+                };
+            }
+
+            if (!caps.SupportsDraft && request.IsInteractiveDraft)
+            {
+                request = request with { IsInteractiveDraft = false };
+            }
+
+            if (!caps.SupportsMaskOverlay)
+            {
+                request = request with
+                {
+                    OverlayMaskId = null,
+                    VisualizePointColor = null,
+                    VisualizeSpots = false
+                };
+            }
+
+            if (!caps.SupportsCompare && request.ForceNeutralCompare)
+            {
+                // Defined fallback: show the current graded preview rather than a
+                // neutral render the engine cannot produce.
+                request = request with { ForceNeutralCompare = false };
+            }
+
+            return request;
+        }
+
         private void RebuildSeamImages()
         {
             var oldFull = _activeSeamFullImage;
@@ -2017,30 +2070,85 @@ namespace Fujify.ViewModels
             }
         }
 
+        private CancellationTokenSource? _scopeCts;
+        private long _scopeGeneration;
+
         private void RecomputeScope()
         {
-            if (_lastScopeBgra == null || _lastScopeWidth <= 0 || _lastScopeHeight <= 0)
+            _ = RecomputeScopeAsync();
+        }
+
+        private async Task RecomputeScopeAsync()
+        {
+            byte[]? bgra = _lastScopeBgra;
+            int width = _lastScopeWidth;
+            int height = _lastScopeHeight;
+            ScopeKind kind = _scopeMode;
+            if (bgra == null || width <= 0 || height <= 0)
             {
                 ClearScopeBitmap();
                 return;
             }
 
-            int outWidth = _scopeMode == ScopeKind.Vectorscope ? 120 : 240;
+            RenderEngineCapabilities caps = _renderEngineSeam.Capabilities;
+            if (!caps.SupportsScopes)
+            {
+                ClearScopeBitmap();
+                return;
+            }
+
+            int outWidth = kind == ScopeKind.Vectorscope ? 120 : 240;
             const int outHeight = 120;
-            byte[]? pixels = ScopeRenderer.Render(
-                _lastScopeBgra, _lastScopeWidth, _lastScopeHeight, _scopeMode, outWidth, outHeight);
-            if (pixels == null)
-            {
-                ClearScopeBitmap();
-                return;
-            }
+            var cts = new CancellationTokenSource();
+            var prev = Interlocked.Exchange(ref _scopeCts, cts);
+            try { prev?.Cancel(); } catch { }
+            prev?.Dispose();
+            long generation = Interlocked.Increment(ref _scopeGeneration);
 
+            try
+            {
+                ScopeData? data = await _renderEngineSeam.ComputeScopesAsync(
+                    bgra, width, height, kind, outWidth, outHeight, cts.Token);
+                if (cts.IsCancellationRequested ||
+                    Interlocked.Read(ref _scopeGeneration) != generation ||
+                    _scopeMode != kind)
+                {
+                    return;
+                }
+
+                if (data == null)
+                {
+                    ClearScopeBitmap();
+                    return;
+                }
+
+                ApplyScopeData(data);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch
+            {
+                if (Interlocked.Read(ref _scopeGeneration) == generation)
+                {
+                    ClearScopeBitmap();
+                }
+            }
+            finally
+            {
+                Interlocked.CompareExchange(ref _scopeCts, null, cts);
+                cts.Dispose();
+            }
+        }
+
+        private void ApplyScopeData(ScopeData data)
+        {
             int slotIndex = _scopeSlot ^ 1;
             WriteableBitmap? slot = _scopeSlots[slotIndex];
-            if (slot == null || slot.PixelSize.Width != outWidth || slot.PixelSize.Height != outHeight)
+            if (slot == null || slot.PixelSize.Width != data.Width || slot.PixelSize.Height != data.Height)
             {
                 slot = new WriteableBitmap(
-                    new PixelSize(outWidth, outHeight),
+                    new PixelSize(data.Width, data.Height),
                     new Vector(96, 96),
                     PixelFormat.Bgra8888,
                     AlphaFormat.Opaque);
@@ -2049,16 +2157,16 @@ namespace Fujify.ViewModels
 
             using (var fb = slot.Lock())
             {
-                int rowBytes = outWidth * 4;
-                if (fb.RowBytes == rowBytes)
+                int rowBytes = data.Width * 4;
+                if (fb.RowBytes == rowBytes && data.Stride == rowBytes)
                 {
-                    Marshal.Copy(pixels, 0, fb.Address, pixels.Length);
+                    Marshal.Copy(data.BgraBytes, 0, fb.Address, data.BgraBytes.Length);
                 }
                 else
                 {
-                    for (int y = 0; y < outHeight; y++)
+                    for (int y = 0; y < data.Height; y++)
                     {
-                        Marshal.Copy(pixels, y * rowBytes, fb.Address + y * fb.RowBytes, rowBytes);
+                        Marshal.Copy(data.BgraBytes, y * data.Stride, fb.Address + y * fb.RowBytes, rowBytes);
                     }
                 }
             }
@@ -2069,6 +2177,9 @@ namespace Fujify.ViewModels
 
         private void ClearScopeBitmap()
         {
+            var cts = Interlocked.Exchange(ref _scopeCts, null);
+            try { cts?.Cancel(); } catch { }
+            cts?.Dispose();
             ScopeBitmap = null;
         }
 
@@ -4154,10 +4265,17 @@ namespace Fujify.ViewModels
                 float asShotK = item.AsShotKelvin;
                 float asShotTint = item.AsShotTint;
 
+                var frame = await AuxiliaryPreviewEngine.RenderPreviewAsync(
+                    FujifyOpenImage.Wrap(fullRaw, fullRaw, hasFullResolution: false, sourcePath: null),
+                    editSnapshot, baseLift, asShotK, asShotTint,
+                    ApplyPreviewCapabilities(new RenderPreviewRequest(
+                        ForceNeutralCompare: true,
+                        ImageAlreadyTransformed: true)),
+                    ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested) return;
+                var rendered = frame.ToRenderedPhotoResult();
                 var (jpegBytes, histL, histR, histG, histB) = await Task.Run(() =>
                 {
-                    var rendered = _renderEngine.Render(
-                        fullRaw, editSnapshot, baseLift, asShotK, asShotTint, forceNeutralCompare: true, ct);
                     if (ct.IsCancellationRequested) return (Array.Empty<byte>(), new Points(), new Points(), new Points(), new Points());
                     byte[] encoded = EncodeBgraToJpeg(rendered.BgraBytes, rendered.Width, rendered.Height, 92);
                     return (
@@ -4264,10 +4382,15 @@ namespace Fujify.ViewModels
                 float asShotK = photo.AsShotKelvin;
                 float asShotTint = photo.AsShotTint;
 
+                var frame = await AuxiliaryPreviewEngine.RenderPreviewAsync(
+                    FujifyOpenImage.Wrap(activeRaw, activeRaw, hasFullResolution: false, sourcePath: null),
+                    editSnapshot, baseLift, asShotK, asShotTint,
+                    ApplyPreviewCapabilities(new RenderPreviewRequest(
+                        ForceNeutralCompare: true,
+                        ImageAlreadyTransformed: true)));
+                var rendered = frame.ToRenderedPhotoResult();
                 var (wb, jpeg, histL, histR, histG, histB) = await Task.Run(() =>
                 {
-                    var rendered = _renderEngine.Render(
-                        activeRaw, editSnapshot, baseLift, asShotK, asShotTint, forceNeutralCompare: true);
                     byte[] encoded = EncodeBgraToJpeg(rendered.BgraBytes, rendered.Width, rendered.Height, 92);
                     var bmp = CreateWriteableBitmap(rendered);
                     return (
@@ -4556,7 +4679,7 @@ namespace Fujify.ViewModels
                 vpH = _viewportPhysH > 100 ? _viewportPhysH : 1000;
             }
 
-            var request = new RenderPreviewRequest(
+            var request = ApplyPreviewCapabilities(new RenderPreviewRequest(
                 RoiX: x0,
                 RoiY: y0,
                 RoiW: cw,
@@ -4571,7 +4694,7 @@ namespace Fujify.ViewModels
                 ApplyStraighten: false,
                 ImageAlreadyTransformed: true,
                 ViewportWidth: vpW,
-                ViewportHeight: vpH);
+                ViewportHeight: vpH));
             var image = FujifyOpenImage.Wrap(effFull);
             var frame = _renderEngineSeam.RenderPreviewAsync(
                 image, snapshot, baseLift, asShotK, asShotTint, request, ct).GetAwaiter().GetResult();
@@ -5548,17 +5671,17 @@ namespace Fujify.ViewModels
 
                         snapshot.FilmProfile = opt.Id;
                         snapshot.CustomLutId = opt.CustomLutId;
-                        var rendered = _thumbRenderEngine.Render(
-                            tinyRaw,
-                            snapshot,
-                            baseLift,
-                            asShotK,
-                            asShotTint,
-                            forceNeutralCompare: false,
-                            ct);
+                        var frame = await _thumbRenderEngineSeam.RenderPreviewAsync(
+                            FujifyOpenImage.Wrap(tinyRaw, tinyRaw, hasFullResolution: false, sourcePath: null),
+                            snapshot, baseLift, asShotK, asShotTint,
+                            ApplyPreviewCapabilities(new RenderPreviewRequest(
+                                ImageAlreadyTransformed: true,
+                                ApplyLensCorrection: false,
+                                ApplyStraighten: false)),
+                            ct).ConfigureAwait(false);
 
                         if (ct.IsCancellationRequested) return;
-                        updates.Add((opt, CreateWriteableBitmap(rendered)));
+                        updates.Add((opt, CreateWriteableBitmap(frame.ToRenderedPhotoResult())));
                     }
 
                     Dispatcher.UIThread.Post(() =>
@@ -5639,7 +5762,7 @@ namespace Fujify.ViewModels
                 }
                 var seamImage = _activeSeamFullImage
                     ?? FujifyOpenImage.Wrap(raw, raw, hasFullResolution: false, sourcePath: null);
-                var request = new RenderPreviewRequest(
+                var request = ApplyPreviewCapabilities(new RenderPreviewRequest(
                     RoiX: x0,
                     RoiY: y0,
                     RoiW: wOut,
@@ -5655,7 +5778,7 @@ namespace Fujify.ViewModels
                     UseFullResolution: true,
                     ViewportWidth: vpW,
                     ViewportHeight: vpH,
-                    Generation: (ulong)gen);
+                    Generation: (ulong)gen));
                 var frame = await _renderEngineSeam.RenderPreviewAsync(
                     seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct).ConfigureAwait(false);
                 var rendered = frame.ToRenderedPhotoResult();
@@ -5786,7 +5909,7 @@ namespace Fujify.ViewModels
                     ? _activeSeamFullImage
                     : _activeSeamDisplayImage;
                 seamImage ??= FujifyOpenImage.Wrap(raw, raw, hasFullResolution: false, sourcePath: null);
-                var request = new RenderPreviewRequest(
+                var request = ApplyPreviewCapabilities(new RenderPreviewRequest(
                     ForceNeutralCompare: compare,
                     IsCroppedCanvas: applyCrop,
                     OverlayMaskId: overlayMaskId,
@@ -5796,7 +5919,7 @@ namespace Fujify.ViewModels
                     IsInteractiveDraft: false,
                     ApplyStraighten: applyStraighten,
                     UseFullResolution: ReferenceEquals(raw, _activeFullRaw),
-                    Generation: (ulong)gen);
+                    Generation: (ulong)gen));
                 var frame = await _renderEngineSeam.RenderPreviewAsync(
                     seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct).ConfigureAwait(false);
                 var rendered = frame.ToRenderedPhotoResult();

@@ -339,7 +339,7 @@ namespace Fujify.Services.PhotoEditor
                             useFull,
                             request.IsCroppedCanvas,
                             request.ApplyStraighten,
-                            applyLens: !request.ForceNeutralCompare,
+                            applyLens: request.ApplyLensCorrection && !request.ForceNeutralCompare,
                             operation.Token);
 
                     RenderedPhotoResult rendered;
@@ -438,11 +438,9 @@ namespace Fujify.Services.PhotoEditor
             var operation = BeginOperation(ct);
             try
             {
-                progress?.Report(new RenderProgress("export", 0.0));
                 await _engine.ExportImageAsync(
                     rawPath, outputPath, edit, settings, fujiDevelopmentDr,
-                    overrideBaseLiftEv, operation.Token).ConfigureAwait(false);
-                progress?.Report(new RenderProgress("export", 1.0));
+                    overrideBaseLiftEv, operation.Token, progress).ConfigureAwait(false);
             }
             finally
             {
@@ -450,7 +448,7 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        public Task<ScopeData?> ComputeScopesAsync(
+        public async Task<ScopeData?> ComputeScopesAsync(
             byte[] bgra,
             int width,
             int height,
@@ -460,11 +458,13 @@ namespace Fujify.Services.PhotoEditor
             CancellationToken ct = default)
         {
             ct.ThrowIfCancellationRequested();
-            byte[]? pixels = ScopeRenderer.Render(bgra, width, height, kind, outWidth, outHeight);
-            ScopeData? data = pixels == null
+            byte[]? pixels = await Task.Run(
+                () => ScopeRenderer.Render(bgra, width, height, kind, outWidth, outHeight),
+                ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            return pixels == null
                 ? null
                 : new ScopeData(kind, outWidth, outHeight, outWidth * 4, pixels);
-            return Task.FromResult(data);
         }
 
         public void Cancel()
