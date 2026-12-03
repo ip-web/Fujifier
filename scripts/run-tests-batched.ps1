@@ -1,25 +1,41 @@
 # Runs the Fujify test suite one test class per test-host process.
 #
 # Each class gets a fresh process, which keeps one class's native/managed peak
-# from accumulating into the next and makes abort attribution obvious. The
-# optional memory log comes from Fujify.Tests/MemoryProbe.cs.
+# from accumulating into the next and makes abort attribution obvious. Classes
+# are grouped by xUnit category: Fast is the default loop, Slow is the
+# pre-merge loop, Study is opt-in, and Native is the native smoke set.
 #
 # Usage:
-#   pwsh scripts/run-tests-batched.ps1
-#   pwsh scripts/run-tests-batched.ps1 -NoBuild -Configuration Release
-#   pwsh scripts/run-tests-batched.ps1 -CsvPath TestResults/batch-memory.csv
+#   pwsh scripts/run-tests-batched.ps1                                  # Fast + Native smoke
+#   pwsh scripts/run-tests-batched.ps1 -Category Fast,Native,Slow       # pre-merge
+#   pwsh scripts/run-tests-batched.ps1 -Category Study                  # opt-in studies
+#   pwsh scripts/run-tests-batched.ps1 -All                             # full gate
+#   pwsh scripts/run-tests-batched.ps1 -Class GreyCardParityTests -NoBuild
+#   pwsh scripts/run-tests-batched.ps1 -All -Serial                     # one at a time
 
 param(
     [string]$Configuration = "Release",
     [switch]$NoBuild,
     [string]$CsvPath = "TestResults/batch-memory.csv",
-    [int]$HangTimeoutSeconds = 120
+    [int]$HangTimeoutSeconds = 120,
+    [string[]]$Category = @(),
+    [string[]]$Class = @(),
+    [switch]$All,
+    [int]$LightParallel = 3,
+    [switch]$Serial
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $testProject = Join-Path $root "Fujify.Tests/Fujify.Tests.csproj"
 $testSource = Join-Path $root "Fujify.Tests"
+
+# Accept both -Category Fast,Slow and -Category @('Fast','Slow'); the -File
+# host passes the comma form as one argument.
+$Category = @($Category | ForEach-Object { $_ -split ',' } |
+    ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$Class = @($Class | ForEach-Object { $_ -split ',' } |
+    ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
 # S29: a stale or unknown native library must not silently run the tests.
 $LASTEXITCODE = 0
@@ -39,11 +55,81 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-$classes = Get-ChildItem $testSource -Filter *.cs |
+$classes = Get-ChildItem $testSource -Filter *Tests.cs |
     Select-String -Pattern '^\s*public\s+(sealed\s+)?class\s+([A-Za-z0-9_]+)' |
     ForEach-Object { $_.Matches[0].Groups[2].Value } |
     Sort-Object -Unique |
     Where-Object { $_ -ne "RenderEngineContractCollection" -and $_ -ne "GcAfterClassFixture" }
+
+# Class-level [Trait("Category", "...")] is the source of truth; every test
+# class must carry one so the categories partition the suite exactly.
+$traitByClass = @{}
+foreach ($file in Get-ChildItem $testSource -Filter *.cs) {
+    $pending = $null
+    foreach ($line in Get-Content $file.FullName) {
+        if ($line -match '\[Trait\("Category",\s*"(\w+)"\)\]') {
+            $pending = $Matches[1]
+            continue
+        }
+        if ($line -match '^\s*public\s+(?:sealed\s+)?class\s+(\w+)') {
+            if ($pending) { $traitByClass[$Matches[1]] = $pending }
+            $pending = $null
+        }
+    }
+}
+
+$allCategories = @('Fast', 'Slow', 'Study', 'Native')
+$unknownRequested = @($Category | Where-Object { $_ -notin $allCategories })
+if ($unknownRequested.Count -gt 0) {
+    Write-Host "Unknown categories: $($unknownRequested -join ', ') (use Fast, Slow, Study, Native)" -ForegroundColor Red
+    exit 2
+}
+$missingTrait = @($classes | Where-Object { -not $traitByClass.ContainsKey($_) })
+if ($missingTrait.Count -gt 0) {
+    Write-Host "Test classes without a Category trait: $($missingTrait -join ', ')" -ForegroundColor Red
+    exit 2
+}
+$unknownCategories = @($classes | Where-Object { $traitByClass[$_] -notin $allCategories })
+if ($unknownCategories.Count -gt 0) {
+    Write-Host "Test classes with an unknown Category trait: $($unknownCategories -join ', ')" -ForegroundColor Red
+    exit 2
+}
+
+if ($All) {
+    $Category = $allCategories
+}
+elseif (-not $PSBoundParameters.ContainsKey('Category')) {
+    $Category = if ($Class.Count -gt 0) { $allCategories } else { @('Fast', 'Native') }
+}
+
+$selected = @($classes | Where-Object { $Category -contains $traitByClass[$_] })
+if ($Class.Count -gt 0) {
+    $unknownClasses = @($Class | Where-Object { $_ -notin $classes })
+    if ($unknownClasses.Count -gt 0) {
+        Write-Host "Unknown test classes: $($unknownClasses -join ', ')" -ForegroundColor Red
+        exit 2
+    }
+    $selected = @($selected | Where-Object { $Class -contains $_ })
+}
+if ($selected.Count -eq 0) {
+    Write-Host "No test classes matched Category=$($Category -join ',') Class=$($Class -join ',')" -ForegroundColor Red
+    exit 2
+}
+
+# Heavy classes stay serial: every Slow/Study class plus the Fast classes whose
+# measured peak working set exceeded ~2 GB in the S5.5 batch run.
+$heavyFast = @(
+    'FeatureEnhancementsTests',
+    'MetadataAndConversionTests',
+    'ObsidianGlassMobileUiTests',
+    'PhotoEditorTests',
+    'RenderEngineContractTests'
+)
+$heavy = @($selected | Where-Object { $traitByClass[$_] -in @('Slow', 'Study') -or $heavyFast -contains $_ })
+$light = @($selected | Where-Object { $heavy -notcontains $_ })
+$heavy = @($heavy | Sort-Object)
+$light = @($light | Sort-Object)
+$parallel = if ($Serial -or $LightParallel -le 1) { 1 } else { $LightParallel }
 
 $csvFull = Join-Path $root $CsvPath
 $csvDir = Split-Path -Parent $csvFull
@@ -52,31 +138,106 @@ if ($csvDir -and -not (Test-Path $csvDir)) {
 }
 "Class,ExitCode,WallTimeSeconds,ManagedPeakBytes,LohPeakBytes,WorkingSetPeakBytes" | Set-Content $csvFull
 
-$failures = 0
-$suiteWatch = [System.Diagnostics.Stopwatch]::StartNew()
-foreach ($class in $classes) {
-    $memFile = Join-Path ([System.IO.Path]::GetTempPath()) "fujify-test-memory-$PID-$class.txt"
-    Remove-Item $memFile -ErrorAction SilentlyContinue
-    $env:FUJIFY_TEST_MEMORY_LOG = $memFile
+$logDir = Join-Path ([System.IO.Path]::GetTempPath()) "fujify-batch-$PID"
+New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 
-    $filter = "FullyQualifiedName~Fujify.Tests.$class."
-    $log = Join-Path ([System.IO.Path]::GetTempPath()) "fujify-test-$PID-$class.log"
-    $classWatch = [System.Diagnostics.Stopwatch]::StartNew()
-    dotnet test $testProject -c $Configuration --no-build --filter $filter `
-        --blame-hang --blame-hang-timeout "${HangTimeoutSeconds}s" `
-        --blame-hang-dump-type none -- xunit.parallelizeTestCollections=false *> $log
-    $code = $LASTEXITCODE
-    $classWatch.Stop()
+$supportsCim = $null -ne (Get-Command Get-CimInstance -ErrorAction SilentlyContinue)
+
+function Update-PeakWorkingSets {
+    param([object[]]$Active)
+    if ($Active.Count -eq 0) { return }
+
+    # Find each run's test host once through the process ancestry, then sample
+    # its cumulative peak by PID. PeakWorkingSet64 keeps the maximum, so a
+    # cheap 100 ms poll does not miss a peak between samples.
+    $pending = @($Active | Where-Object { $_.TestHostId -eq 0 })
+    if ($pending.Count -gt 0 -and $supportsCim) {
+        $snapshot = Get-CimInstance Win32_Process -Filter "Name='testhost.exe' OR Name='dotnet.exe' OR Name='vstest.console.exe'" -ErrorAction SilentlyContinue
+        if ($snapshot) {
+            $parent = @{}
+            foreach ($p in $snapshot) { $parent[[int]$p.ProcessId] = [int]$p.ParentProcessId }
+            foreach ($p in $snapshot) {
+                if ($p.Name -ne 'testhost.exe') { continue }
+                $cursor = [int]$p.ProcessId
+                for ($depth = 0; $depth -lt 10 -and $parent.ContainsKey($cursor); $depth++) {
+                    $cursor = $parent[$cursor]
+                    $owner = $pending | Where-Object { $_.Proc.Id -eq $cursor } | Select-Object -First 1
+                    if ($owner) {
+                        $owner.TestHostId = [int]$p.ProcessId
+                        break
+                    }
+                    if ($cursor -le 0) { break }
+                }
+            }
+        }
+    }
+    elseif ($pending.Count -eq 1) {
+        $run = $pending[0]
+        $testHost = Get-Process -Name testhost -ErrorAction SilentlyContinue |
+            Where-Object { $_.StartTime -ge $run.Started } |
+            Select-Object -First 1
+        if ($testHost) { $run.TestHostId = [int]$testHost.Id }
+    }
+
+    foreach ($run in $Active) {
+        if ($run.TestHostId -le 0) { continue }
+        try {
+            $testHost = Get-Process -Id $run.TestHostId -ErrorAction Stop
+            $run.PeakWs = [Math]::Max($run.PeakWs, [int64]$testHost.PeakWorkingSet64)
+        }
+        catch {
+            $run.TestHostId = -1
+        }
+    }
+}
+
+function Start-ClassRun {
+    param([string]$Name)
+
+    $memFile = Join-Path ([System.IO.Path]::GetTempPath()) "fujify-test-memory-$PID-$Name.txt"
+    Remove-Item $memFile -ErrorAction SilentlyContinue
+    $log = Join-Path $logDir "$Name.log"
+    $filter = "FullyQualifiedName~Fujify.Tests.$Name."
+    $testArgs = @(
+        'test', $testProject, '-c', $Configuration, '--no-build',
+        '--filter', $filter,
+        '--blame-hang', '--blame-hang-timeout', "${HangTimeoutSeconds}s",
+        '--blame-hang-dump-type', 'none', '--', 'xunit.parallelizeTestCollections=false'
+    )
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $proc = Start-Process -FilePath 'dotnet' -ArgumentList $testArgs -WorkingDirectory $root `
+        -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err" `
+        -Environment @{ FUJIFY_TEST_MEMORY_LOG = $memFile }
+    return [pscustomobject]@{
+        Name = $Name
+        Proc = $proc
+        Watch = $watch
+        MemFile = $memFile
+        Log = $log
+        Started = Get-Date
+        PeakWs = 0L
+        TestHostId = 0
+    }
+}
+
+function Complete-ClassRun {
+    param($Run)
+
+    try { $Run.Proc.WaitForExit() } catch { }
+    $Run.Watch.Stop()
+    $code = $Run.Proc.ExitCode
+    if ($null -eq $code) { $code = 1 }
 
     # MemoryProbe writes on ProcessExit; dotnet test can return before the
-    # test host has finished flushing the file.
-    $managed = 0
-    $loh = 0
-    $ws = 0
-    $deadline = [DateTime]::UtcNow.AddSeconds(3)
+    # test host has finished flushing the file. The external working-set
+    # sample keeps the peak even when the probe misses that window.
+    $managed = 0L
+    $loh = 0L
+    $ws = 0L
+    $deadline = [DateTime]::UtcNow.AddSeconds(2)
     while ([DateTime]::UtcNow -lt $deadline) {
-        if (Test-Path $memFile) {
-            $line = Get-Content $memFile -Tail 1 -ErrorAction SilentlyContinue
+        if (Test-Path $Run.MemFile) {
+            $line = Get-Content $Run.MemFile -Tail 1 -ErrorAction SilentlyContinue
             $parts = $line -split ','
             if ($parts.Length -ge 4) {
                 $managed = [int64]$parts[1]
@@ -87,24 +248,74 @@ foreach ($class in $classes) {
         }
         Start-Sleep -Milliseconds 50
     }
+    if ($ws -eq 0) { $ws = $Run.PeakWs }
 
-    if ($code -ne 0) { $failures++ }
-    $seconds = [math]::Round($classWatch.Elapsed.TotalSeconds, 3)
-    $managedMb = [math]::Round($managed / 1MB, 1)
-    $lohMb = [math]::Round($loh / 1MB, 1)
-    $wsMb = [math]::Round($ws / 1MB, 1)
-    Write-Host ("{0,-42} exit={1} time={2,8:F1}s managed={3,8} MB loh={4,8} MB ws={5,8} MB" -f $class, $code, $seconds, $managedMb, $lohMb, $wsMb)
+    $seconds = [math]::Round($Run.Watch.Elapsed.TotalSeconds, 3)
     $secondsText = $seconds.ToString("F3", [System.Globalization.CultureInfo]::InvariantCulture)
-    "$class,$code,$secondsText,$managed,$loh,$ws" | Add-Content $csvFull
+    Write-Host ("{0,-42} exit={1} time={2,7:F1}s managed={3,8:F1} MB loh={4,8:F1} MB ws={5,8:F1} MB" -f `
+        $Run.Name, $code, $seconds, ($managed / 1MB), ($loh / 1MB), ($ws / 1MB))
+    if ($code -ne 0) {
+        Write-Host ("  log: {0}" -f $Run.Log) -ForegroundColor Red
+    }
+    else {
+        Remove-Item $Run.Log, "$($Run.Log).err" -ErrorAction SilentlyContinue
+    }
+    Remove-Item $Run.MemFile -ErrorAction SilentlyContinue
 
-    Remove-Item $memFile -ErrorAction SilentlyContinue
-    Remove-Item $log -ErrorAction SilentlyContinue
-    Remove-Item Env:FUJIFY_TEST_MEMORY_LOG -ErrorAction SilentlyContinue
+    return [pscustomobject]@{
+        Class = $Run.Name
+        ExitCode = $code
+        WallTimeSeconds = $secondsText
+        ManagedPeakBytes = $managed
+        LohPeakBytes = $loh
+        WorkingSetPeakBytes = $ws
+    }
+}
+
+function Invoke-Chunk {
+    param([string[]]$Names)
+
+    $runs = @()
+    foreach ($name in $Names) {
+        $runs += Start-ClassRun $name
+    }
+    while (@($runs | Where-Object { -not $_.Proc.HasExited }).Count -gt 0) {
+        Update-PeakWorkingSets -Active @($runs | Where-Object { -not $_.Proc.HasExited })
+        Start-Sleep -Milliseconds 100
+    }
+    $completed = @()
+    foreach ($run in $runs) {
+        $completed += Complete-ClassRun $run
+    }
+    return $completed
+}
+
+$results = @()
+$failures = 0
+$suiteWatch = [System.Diagnostics.Stopwatch]::StartNew()
+
+Write-Host ("Running {0} class(es): {1} serial, {2} light at {3} parallel (categories: {4})" -f `
+    $selected.Count, $heavy.Count, $light.Count, $parallel, ($Category -join ','))
+Write-Host ""
+
+for ($i = 0; $i -lt $light.Count; $i += $parallel) {
+    $end = [Math]::Min($i + $parallel - 1, $light.Count - 1)
+    $chunk = @($light[$i..$end])
+    $results += @(Invoke-Chunk -Names $chunk)
+}
+foreach ($name in $heavy) {
+    $results += @(Invoke-Chunk -Names @($name))
+}
+
+foreach ($result in @($results | Sort-Object Class)) {
+    if ($result.ExitCode -ne 0) { $failures++ }
+    "$($result.Class),$($result.ExitCode),$($result.WallTimeSeconds),$($result.ManagedPeakBytes),$($result.LohPeakBytes),$($result.WorkingSetPeakBytes)" |
+        Add-Content $csvFull
 }
 
 $suiteWatch.Stop()
 Write-Host ""
-Write-Host ("Total wall time: {0:F1}s across {1} class runs" -f $suiteWatch.Elapsed.TotalSeconds, $classes.Count)
+Write-Host ("Total wall time: {0:F1}s across {1} class runs" -f $suiteWatch.Elapsed.TotalSeconds, $results.Count)
 Write-Host "CSV: $csvFull"
 if ($failures -ne 0) {
     Write-Host "$failures class run(s) failed or aborted."
