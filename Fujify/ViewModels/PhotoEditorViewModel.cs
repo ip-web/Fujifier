@@ -277,6 +277,8 @@ namespace Fujify.ViewModels
         private DecodedLinearRaw? _activeFullRaw;
         private IOpenImage? _activeSeamFullImage;
         private IOpenImage? _activeSeamDisplayImage;
+        private IOpenImage? _activePreviewOpenImage;
+        private IOpenImage? _activeFullOpenImage;
         private string? _activeDecodedPath;
         private int _viewportPhysW;
         private int _viewportPhysH;
@@ -811,6 +813,7 @@ namespace Fujify.ViewModels
                         _activePreviewRaw = null;
                         _activeDisplayRaw = null;
                         _activeFullRaw = null;
+                        ReplaceActiveImages(null, null);
                         RebuildSeamImages();
                         _activeDecodedPath = null;
                         PreviewBitmap = null;
@@ -1282,6 +1285,9 @@ namespace Fujify.ViewModels
                     _activeDisplayRaw = Math.Max(_activeFullRaw.Width, _activeFullRaw.Height) <= target
                         ? _activeFullRaw
                         : RenderSupport.DownsampleLinearRaw(_activeFullRaw, maxEdge: target);
+                    ReplaceActiveImages(
+                        FujifyOpenImage.Wrap(_activeDisplayRaw, _activeDisplayRaw, hasFullResolution: false, sourcePath: null),
+                        _activeFullOpenImage);
                     RebuildSeamImages();
                     ClearLensRawCaches();
                     ScheduleRender(immediate: true, saveToCatalog: false);
@@ -1356,27 +1362,79 @@ namespace Fujify.ViewModels
             return request;
         }
 
+        private static bool TryGetFujifyPixels(
+            IOpenImage? image,
+            out DecodedLinearRaw full,
+            out DecodedLinearRaw display)
+        {
+            if (image is FujifyOpenImage fujify)
+            {
+                full = fujify.FullPixels;
+                display = fujify.DisplayPixels;
+                return true;
+            }
+
+            full = null!;
+            display = null!;
+            return false;
+        }
+
+        private void ReplaceActiveImages(IOpenImage? preview, IOpenImage? full)
+        {
+            var oldPreview = _activePreviewOpenImage;
+            var oldFull = _activeFullOpenImage;
+            _activePreviewOpenImage = preview;
+            _activeFullOpenImage = full;
+
+            if (oldPreview != null &&
+                !ReferenceEquals(oldPreview, preview) &&
+                !ReferenceEquals(oldPreview, full))
+            {
+                oldPreview.Dispose();
+            }
+            if (oldFull != null &&
+                !ReferenceEquals(oldFull, preview) &&
+                !ReferenceEquals(oldFull, full))
+            {
+                oldFull.Dispose();
+            }
+        }
+
         private void RebuildSeamImages()
         {
-            var oldFull = _activeSeamFullImage;
             var oldDisplay = _activeSeamDisplayImage;
-            _activeSeamFullImage = null;
-            _activeSeamDisplayImage = null;
-            oldFull?.Dispose();
-            oldDisplay?.Dispose();
+            var oldFull = _activeSeamFullImage;
 
-            if (_activeDisplayRaw != null)
+            _activeSeamDisplayImage = _activePreviewOpenImage;
+            _activeSeamFullImage = _activeFullOpenImage;
+
+            if (_activeSeamDisplayImage == null && _activeDisplayRaw != null)
             {
                 _activeSeamDisplayImage = FujifyOpenImage.Wrap(
                     _activeDisplayRaw, _activeDisplayRaw, hasFullResolution: false, sourcePath: null);
             }
-            if (_activeFullRaw != null)
+            if (_activeSeamFullImage == null && _activeFullRaw != null)
             {
                 _activeSeamFullImage = FujifyOpenImage.Wrap(
                     _activeFullRaw,
                     _activeDisplayRaw ?? _activeFullRaw,
                     hasFullResolution: true,
                     sourcePath: null);
+            }
+
+            if (oldDisplay != null &&
+                !ReferenceEquals(oldDisplay, _activeSeamDisplayImage) &&
+                !ReferenceEquals(oldDisplay, _activePreviewOpenImage) &&
+                !ReferenceEquals(oldDisplay, _activeFullOpenImage))
+            {
+                oldDisplay.Dispose();
+            }
+            if (oldFull != null &&
+                !ReferenceEquals(oldFull, _activeSeamFullImage) &&
+                !ReferenceEquals(oldFull, _activePreviewOpenImage) &&
+                !ReferenceEquals(oldFull, _activeFullOpenImage))
+            {
+                oldFull.Dispose();
             }
         }
 
@@ -3971,16 +4029,44 @@ namespace Fujify.ViewModels
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 int displayEdge = GetDisplayTargetLongEdge();
-                var (ok, decoded, err) = await DngLabNative.DecodeLinearRgbAsync(item.FilePath, maxEdge: displayEdge, ct);
-                if (ct.IsCancellationRequested) return;
-
-                if (!ok || decoded == null)
+                IOpenImage openImage;
+                try
                 {
-                    StatusMessage = err ?? $"Failed to decode {item.FileName}";
+                    openImage = await _renderEngineSeam.OpenAsync(
+                        item.FilePath, new RenderOpenOptions(MaxEdge: displayEdge), ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    StatusMessage = ex.Message;
                     _activeDecodedRaw = null;
                     _activePreviewRaw = null;
                     _activeDisplayRaw = null;
                     _activeFullRaw = null;
+                    ReplaceActiveImages(null, null);
+                    RebuildSeamImages();
+                    PreviewBitmap = null;
+                    return;
+                }
+
+                if (ct.IsCancellationRequested)
+                {
+                    openImage.Dispose();
+                    return;
+                }
+
+                if (!TryGetFujifyPixels(openImage, out _, out var decoded))
+                {
+                    openImage.Dispose();
+                    StatusMessage = "The selected render engine cannot provide linear pixels yet.";
+                    _activeDecodedRaw = null;
+                    _activePreviewRaw = null;
+                    _activeDisplayRaw = null;
+                    _activeFullRaw = null;
+                    ReplaceActiveImages(null, null);
                     RebuildSeamImages();
                     PreviewBitmap = null;
                     return;
@@ -3989,10 +4075,10 @@ namespace Fujify.ViewModels
                 int fujiDr = await Task.Run(() => RawMetadataReader.TryGetFujiDevelopmentDynamicRange(item.FilePath), ct);
                 var exifData = await Task.Run(() => _metadataService.GetExifData(item.FilePath), ct);
                 string camModel = await Task.Run(() => _metadataService.GetCameraMakeAndModel(item.FilePath), ct);
-                if (ct.IsCancellationRequested) return;
+                if (ct.IsCancellationRequested) { openImage.Dispose(); return; }
 
-                float baseLift = await Task.Run(() => _renderEngine.ComputeNormalizedBaseLiftEv(item.FilePath, decoded, fujiDr), ct);
-                if (ct.IsCancellationRequested) return;
+                float baseLift = await _renderEngineSeam.ComputeBaseLiftAsync(item.FilePath, openImage, fujiDr, ct);
+                if (ct.IsCancellationRequested) { openImage.Dispose(); return; }
                 var (asShotK, asShotTint) = WhiteBalanceMath.EstimateAsShotTemperatureAndTint(decoded.WbCoeffs, decoded.CamToSrgb);
                 var lensMatch = await Task.Run(() => DngLabNative.MatchLensfunProfile(null, camModel, exifData?.Lens), ct);
                 if (ct.IsCancellationRequested) return;
@@ -4044,12 +4130,14 @@ namespace Fujify.ViewModels
                     }
                 }
 
+                if (ct.IsCancellationRequested) { openImage.Dispose(); return; }
                 ClearLensRawCaches();
                 ClearFilmThumbnailPreviews();
                 _activePreviewRaw = decoded;
                 _activeDisplayRaw = decoded;
                 _activeFullRaw = null;
                 _activeDecodedRaw = decoded;
+                ReplaceActiveImages(openImage, null);
                 RebuildSeamImages();
                 _activeDecodedPath = item.FilePath;
                 RoiPreviewBitmap = null;
@@ -4171,40 +4259,69 @@ namespace Fujify.ViewModels
         private async Task DecodeFullResolutionCoreAsync(EditorPhotoItem item, CancellationToken ct)
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var (ok, fullRaw, err) = await DngLabNative.DecodeLinearRgbAsync(item.FilePath, maxEdge: 0, ct).ConfigureAwait(false);
-            if (ct.IsCancellationRequested) return;
-
-            if (!ok || fullRaw == null)
+            int displayEdge = GetDisplayTargetLongEdge();
+            IOpenImage openImage;
+            try
+            {
+                openImage = await _renderEngineSeam.OpenAsync(
+                    item.FilePath,
+                    new RenderOpenOptions(DecodeFullResolution: true, DisplayEdge: displayEdge),
+                    ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
             {
                 Dispatcher.UIThread.Post(() =>
                 {
                     if (!ct.IsCancellationRequested && SelectedPhoto == item)
                     {
-                        StatusMessage = err != null
-                            ? $"Using 1600px preview ({err})"
-                            : $"Using 1600px preview for {item.FileName}";
+                        StatusMessage = $"Using 1600px preview ({ex.Message})";
+                    }
+                });
+                return;
+            }
+
+            if (ct.IsCancellationRequested)
+            {
+                openImage.Dispose();
+                return;
+            }
+
+            if (!TryGetFujifyPixels(openImage, out var fullRaw, out var displayRaw))
+            {
+                openImage.Dispose();
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (!ct.IsCancellationRequested && SelectedPhoto == item)
+                    {
+                        StatusMessage = "The selected render engine cannot provide full-resolution linear pixels yet.";
                     }
                 });
                 return;
             }
 
             sw.Stop();
-            int displayEdge = GetDisplayTargetLongEdge();
-            DecodedLinearRaw displayRaw = await Task.Run(() =>
-                Math.Max(fullRaw.Width, fullRaw.Height) <= displayEdge
-                    ? fullRaw
-                    : RenderSupport.DownsampleLinearRaw(fullRaw, maxEdge: displayEdge), ct).ConfigureAwait(false);
-            if (ct.IsCancellationRequested) return;
+
+            if (ct.IsCancellationRequested)
+            {
+                openImage.Dispose();
+                return;
+            }
 
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (ct.IsCancellationRequested || SelectedPhoto != item || !string.Equals(_activeDecodedPath, item.FilePath, StringComparison.OrdinalIgnoreCase))
                 {
+                    openImage.Dispose();
                     return;
                 }
 
                 _activeFullRaw = fullRaw;
                 _activeDisplayRaw = displayRaw;
+                ReplaceActiveImages(openImage, openImage);
                 RebuildSeamImages();
                 bool keepLowResCropProxy = IsCropMode && _activePreviewRaw != null;
                 bool deferMobileHeavyWork = (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()) && IsFitZoom && !IsBeforeAfterActive && !IsComparingOriginal;

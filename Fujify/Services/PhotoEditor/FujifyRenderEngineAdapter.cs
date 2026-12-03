@@ -342,6 +342,12 @@ namespace Fujify.Services.PhotoEditor
                             applyLens: request.ApplyLensCorrection && !request.ForceNeutralCompare,
                             operation.Token);
 
+                    if (request.IsInteractiveDraft && request.DraftMaxEdge > 0 &&
+                        Math.Max(raw.Width, raw.Height) > request.DraftMaxEdge)
+                    {
+                        raw = RenderSupport.DownsampleLinearRaw(raw, request.DraftMaxEdge);
+                    }
+
                     RenderedPhotoResult rendered;
                     if (request.HasRoi)
                     {
@@ -423,6 +429,91 @@ namespace Fujify.Services.PhotoEditor
             {
                 EndOperation(operation);
             }
+        }
+
+        public Task<(int Width, int Height)> GetPreviewSizeAsync(
+            IOpenImage image,
+            RawEditParameters edit,
+            bool useFullResolution,
+            bool applyCrop,
+            bool applyStraighten,
+            CancellationToken ct = default)
+        {
+            if (image is not FujifyOpenImage fujifyImage)
+            {
+                throw new RenderEngineUnavailableException(
+                    "The Fujify adapter needs an image opened by the Fujify engine.");
+            }
+
+            return Task.Run(() =>
+            {
+                var raw = fujifyImage.TransformForPreview(
+                    edit, useFullResolution, applyCrop, applyStraighten,
+                    applyLens: true, ct);
+                return (raw.Width, raw.Height);
+            }, ct);
+        }
+
+        public async Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
+            IOpenImage image,
+            RawEditParameters edit,
+            float baseLiftEv,
+            float asShotKelvin,
+            float asShotTint,
+            RenderPreviewRequest request,
+            CancellationToken ct = default)
+        {
+            if (image is not FujifyOpenImage fujifyImage)
+            {
+                throw new RenderEngineUnavailableException(
+                    "The Fujify adapter needs an image opened by the Fujify engine.");
+            }
+
+            var operation = BeginOperation(ct);
+            try
+            {
+                return await Task.Run(() =>
+                {
+                    bool useFull = request.UseFullResolution || request.HasRoi;
+                    var raw = request.ImageAlreadyTransformed
+                        ? fujifyImage.PixelsFor(useFull)
+                        : fujifyImage.TransformForPreview(
+                            edit,
+                            useFull,
+                            request.IsCroppedCanvas,
+                            request.ApplyStraighten,
+                            applyLens: request.ApplyLensCorrection && !request.ForceNeutralCompare,
+                            operation.Token);
+                    float[] rgb = _engine.RenderToDisplaySrgbFloat(
+                        raw, edit, baseLiftEv, asShotKelvin, asShotTint,
+                        request.ForceNeutralCompare, operation.Token,
+                        isCroppedCanvas: request.IsCroppedCanvas,
+                        overlayMaskId: request.OverlayMaskId,
+                        overlayStyle: request.OverlayStyle);
+                    return new LinearPreviewFrame(rgb, raw.Width, raw.Height);
+                }, operation.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                EndOperation(operation);
+            }
+        }
+
+        public Task<float> ComputeBaseLiftAsync(
+            string rawPath,
+            IOpenImage image,
+            int fujiDevelopmentDr,
+            CancellationToken ct = default)
+        {
+            if (image is not FujifyOpenImage fujifyImage)
+            {
+                throw new RenderEngineUnavailableException(
+                    "The Fujify adapter needs an image opened by the Fujify engine.");
+            }
+
+            return Task.Run(
+                () => _engine.ComputeNormalizedBaseLiftEv(rawPath, fujifyImage.DisplayPixels, fujiDevelopmentDr),
+                ct);
         }
 
         public async Task ExportAsync(
@@ -593,6 +684,13 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
+        public Task<float> ComputeBaseLiftAsync(
+            string rawPath,
+            IOpenImage image,
+            int fujiDevelopmentDr,
+            CancellationToken ct = default) =>
+            Task.FromException<float>(Unavailable());
+
         public Task<PreviewFrame> RenderPreviewAsync(
             IOpenImage image,
             RawEditParameters edit,
@@ -602,6 +700,25 @@ namespace Fujify.Services.PhotoEditor
             RenderPreviewRequest request,
             CancellationToken ct = default) =>
             Task.FromException<PreviewFrame>(Unavailable());
+
+        public Task<(int Width, int Height)> GetPreviewSizeAsync(
+            IOpenImage image,
+            RawEditParameters edit,
+            bool useFullResolution,
+            bool applyCrop,
+            bool applyStraighten,
+            CancellationToken ct = default) =>
+            Task.FromException<(int Width, int Height)>(Unavailable());
+
+        public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
+            IOpenImage image,
+            RawEditParameters edit,
+            float baseLiftEv,
+            float asShotKelvin,
+            float asShotTint,
+            RenderPreviewRequest request,
+            CancellationToken ct = default) =>
+            Task.FromException<LinearPreviewFrame?>(Unavailable());
 
         public Task ExportAsync(
             string rawPath,

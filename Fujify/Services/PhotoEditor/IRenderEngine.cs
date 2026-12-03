@@ -75,6 +75,11 @@ namespace Fujify.Services.PhotoEditor
         public int PixelCount => Width * Height;
     }
 
+    public sealed record LinearPreviewFrame(
+        float[] Rgb,
+        int Width,
+        int Height);
+
     public sealed record ScopeData(
         ScopeKind Kind,
         int Width,
@@ -123,6 +128,7 @@ namespace Fujify.Services.PhotoEditor
         bool ImageAlreadyTransformed = false,
         int ViewportWidth = 0,
         int ViewportHeight = 0,
+        int DraftMaxEdge = 0,
         ulong Generation = 0)
     {
         public bool HasRoi => RoiW > 0 && RoiH > 0;
@@ -162,7 +168,30 @@ namespace Fujify.Services.PhotoEditor
         void SetEdit(RawEditParameters edit);
         RawEditParameters GetEdit();
 
+        Task<float> ComputeBaseLiftAsync(
+            string rawPath,
+            IOpenImage image,
+            int fujiDevelopmentDr,
+            CancellationToken ct = default);
+
         Task<PreviewFrame> RenderPreviewAsync(
+            IOpenImage image,
+            RawEditParameters edit,
+            float baseLiftEv,
+            float asShotKelvin,
+            float asShotTint,
+            RenderPreviewRequest request,
+            CancellationToken ct = default);
+
+        Task<(int Width, int Height)> GetPreviewSizeAsync(
+            IOpenImage image,
+            RawEditParameters edit,
+            bool useFullResolution,
+            bool applyCrop,
+            bool applyStraighten,
+            CancellationToken ct = default);
+
+        Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
             IOpenImage image,
             RawEditParameters edit,
             float baseLiftEv,

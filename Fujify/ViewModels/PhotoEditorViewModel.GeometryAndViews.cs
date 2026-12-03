@@ -899,14 +899,16 @@ namespace Fujify.ViewModels
         {
             try
             {
-                var (ok, decoded, _) = await Services.DngLabNative.DecodeLinearRgbAsync(target.FilePath, maxEdge: 1400, CancellationToken.None).ConfigureAwait(false);
-                if (!ok || decoded == null) return;
+                using var openImage = await _renderEngineSeam.OpenAsync(
+                    target.FilePath, new RenderOpenOptions(MaxEdge: 1400), CancellationToken.None).ConfigureAwait(false);
+                if (!TryGetFujifyPixels(openImage, out _, out var decoded)) return;
 
                 var p = target.EditParameters.Clone();
-                float lift = _renderEngine.ComputeNormalizedBaseLiftEv(target.FilePath, decoded, target.FujiDevelopmentDr);
+                float lift = await _renderEngineSeam.ComputeBaseLiftAsync(
+                    target.FilePath, openImage, target.FujiDevelopmentDr, CancellationToken.None).ConfigureAwait(false);
                 var (k, t) = WhiteBalanceMath.EstimateAsShotTemperatureAndTint(decoded.WbCoeffs, decoded.CamToSrgb);
                 var frame = await AuxiliaryPreviewEngine.RenderPreviewAsync(
-                    FujifyOpenImage.Wrap(decoded, decoded, hasFullResolution: false, sourcePath: target.FilePath),
+                    openImage,
                     p, lift, k, t,
                     ApplyPreviewCapabilities(new RenderPreviewRequest(
                         IsCroppedCanvas: true,
