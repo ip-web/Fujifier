@@ -6,7 +6,7 @@ unchanged.
 
 ## Rule: reduced develop or full-resolution develop
 
-The openthe caller makes decides; GreyCard never opens a hidden full
+The caller makes the open decision; GreyCard never opens a hidden full
 decode.
 
 - **Reduced open** (`RenderOpenOptions.MaxEdge`): `gc_image_open`

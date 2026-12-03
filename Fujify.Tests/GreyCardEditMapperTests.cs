@@ -19,6 +19,7 @@
 
 using System;
 using System.Text;
+using System.Text.Json;
 using Fujify.Services.PhotoEditor;
 using Xunit;
 
@@ -113,6 +114,163 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void ToneAndColorRoundTrip()
+        {
+            var edit = new RawEditParameters
+            {
+                Contrast = 37f,
+                Highlights = -42f,
+                Shadows = 55f,
+                Whites = -18f,
+                Blacks = 64f,
+                Saturation = 33f,
+                Vibrance = -21f
+            };
+            var bands = new (float Hue, float Sat, float Lum)[]
+            {
+                (12f, -8f, 40f), (-20f, 15f, -10f), (5f, 0f, 0f), (0f, 0f, 0f),
+                (0f, 0f, 0f), (30f, -40f, 20f), (-5f, 5f, -5f), (0f, 0f, 0f)
+            };
+            for (int i = 0; i < bands.Length; i++)
+            {
+                edit.ColorMixer.SetBand(i, new HslBandAdjustment(
+                    bands[i].Hue, bands[i].Sat, bands[i].Lum));
+            }
+
+            var back = GreyCardEditMapper.FromJson(GreyCardEditMapper.ToJson(edit));
+            Assert.NotNull(back);
+            var e = back!.Edit;
+            Assert.Equal(edit.Contrast, e.Contrast, 2);
+            Assert.Equal(edit.Highlights, e.Highlights, 2);
+            Assert.Equal(edit.Shadows, e.Shadows, 2);
+            Assert.Equal(edit.Whites, e.Whites, 2);
+            Assert.Equal(edit.Blacks, e.Blacks, 2);
+            Assert.Equal(edit.Saturation, e.Saturation, 2);
+            Assert.Equal(edit.Vibrance, e.Vibrance, 2);
+            for (int i = 0; i < bands.Length; i++)
+            {
+                var band = e.ColorMixer.GetBand(i);
+                Assert.Equal(bands[i].Hue, band.Hue, 1);
+                Assert.Equal(bands[i].Sat, band.Saturation, 1);
+                Assert.Equal(bands[i].Lum, band.Luminance, 1);
+            }
+        }
+
+        [Fact]
+        public void ToneAndColorUnits()
+        {
+            var edit = new RawEditParameters
+            {
+                Contrast = 37f,
+                Highlights = -42f,
+                Shadows = 55f,
+                Whites = -18f,
+                Blacks = 64f,
+                Saturation = 33f,
+                Vibrance = -21f
+            };
+            edit.ColorMixer.SetBand(0, new HslBandAdjustment(50f, -25f, 40f));
+            using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(edit));
+            JsonElement root = doc.RootElement;
+            JsonElement tone = root.GetProperty("light").GetProperty("tone");
+            Assert.Equal(1f + 0.20f * 0.37f, tone.GetProperty("contrast").GetSingle(), 4);
+            Assert.Equal(-0.84f, tone.GetProperty("highlights").GetSingle(), 4);
+            Assert.Equal(1.10f, tone.GetProperty("shadows").GetSingle(), 4);
+            Assert.Equal(-0.36f, tone.GetProperty("whites").GetSingle(), 4);
+            Assert.Equal(0.192f, tone.GetProperty("blacks").GetSingle(), 4);
+
+            JsonElement color = root.GetProperty("color");
+            Assert.True(color.GetProperty("enabled").GetBoolean());
+            Assert.Equal(0.33f, color.GetProperty("saturation").GetSingle(), 4);
+            Assert.Equal(-0.21f, color.GetProperty("vibrance").GetSingle(), 4);
+
+            JsonElement mixer = root.GetProperty("mixer");
+            Assert.True(mixer.GetProperty("enabled").GetBoolean());
+            Assert.Equal(GreyCardEditMapper.MixerHueDegrees * 0.50f,
+                mixer.GetProperty("hue").EnumerateArray().First().GetSingle(), 3);
+            Assert.Equal(-0.25f, mixer.GetProperty("saturation").EnumerateArray().First().GetSingle(), 4);
+            Assert.Equal(0.40f, mixer.GetProperty("luminance").EnumerateArray().First().GetSingle(), 4);
+            Assert.Equal(0f, mixer.GetProperty("hue").EnumerateArray().ElementAt(1).GetSingle(), 4);
+        }
+
+        [Fact]
+        public void ToneAndColorControlsAreMonotonic()
+        {
+            float[] samples = { -100f, -50f, 0f, 50f, 100f };
+            AssertMonotonic(samples, v =>
+            {
+                var e = new RawEditParameters { Contrast = v };
+                return ToneField(e, "contrast");
+            });
+            foreach (string field in new[] { "highlights", "shadows", "whites", "blacks" })
+            {
+                AssertMonotonic(samples, v =>
+                {
+                    var e = new RawEditParameters();
+                    SetTone(e, field, v);
+                    return ToneField(e, field);
+                });
+            }
+            AssertMonotonic(samples, v =>
+                ColorField(new RawEditParameters { Saturation = v }, "saturation"));
+            AssertMonotonic(samples, v =>
+                ColorField(new RawEditParameters { Vibrance = v }, "vibrance"));
+
+            foreach (string array in new[] { "hue", "saturation", "luminance" })
+            {
+                AssertMonotonic(samples, v =>
+                {
+                    var e = new RawEditParameters();
+                    e.ColorMixer.SetBand(0, array switch
+                    {
+                        "hue" => new HslBandAdjustment(v, 0f, 0f),
+                        "saturation" => new HslBandAdjustment(0f, v, 0f),
+                        _ => new HslBandAdjustment(0f, 0f, v)
+                    });
+                    using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
+                    return doc.RootElement.GetProperty("mixer")
+                        .GetProperty(array).EnumerateArray().First().GetSingle();
+                });
+            }
+        }
+
+        private static float ToneField(RawEditParameters edit, string name)
+        {
+            using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(edit));
+            return doc.RootElement.GetProperty("light").GetProperty("tone")
+                .GetProperty(name).GetSingle();
+        }
+
+        private static float ColorField(RawEditParameters edit, string name)
+        {
+            using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(edit));
+            return doc.RootElement.GetProperty("color").GetProperty(name).GetSingle();
+        }
+
+        private static void SetTone(RawEditParameters edit, string name, float value)
+        {
+            switch (name)
+            {
+                case "highlights": edit.Highlights = value; break;
+                case "shadows": edit.Shadows = value; break;
+                case "whites": edit.Whites = value; break;
+                case "blacks": edit.Blacks = value; break;
+            }
+        }
+
+        private static void AssertMonotonic(float[] samples, Func<float, float> mapped)
+        {
+            float previous = mapped(samples[0]);
+            for (int i = 1; i < samples.Length; i++)
+            {
+                float current = mapped(samples[i]);
+                Assert.True(current > previous,
+                    $"mapping is not strictly increasing at {samples[i]}: {previous} -> {current}");
+                previous = current;
+            }
+        }
+
+        [Fact]
         public async System.Threading.Tasks.Task JsonIsAcceptedByGreyCardItself()
         {
             if (!GreyCardNative.IsAvailable) return;
@@ -129,8 +287,17 @@ namespace Fujify.Tests
                 CropTop = 0.1f,
                 CropWidth = 0.6f,
                 CropHeight = 0.5f,
-                FilmProfile = FilmProfileId.Eterna
+                FilmProfile = FilmProfileId.Eterna,
+                Contrast = 25f,
+                Highlights = -30f,
+                Shadows = 20f,
+                Whites = 10f,
+                Blacks = -15f,
+                Saturation = 12f,
+                Vibrance = -8f
             };
+            edit.ColorMixer.SetBand(0, new HslBandAdjustment(10f, -5f, 15f));
+            edit.ColorMixer.SetBand(5, new HslBandAdjustment(-20f, 30f, -10f));
             byte[] json = Encoding.UTF8.GetBytes(GreyCardEditMapper.ToJson(edit, 0.2f));
             byte[] error = new byte[1024];
             await using var engine = new GreyCardRenderEngine();

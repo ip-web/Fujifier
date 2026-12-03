@@ -193,6 +193,97 @@ namespace Fujify.Tests
         }
 
         [Theory]
+        [InlineData("Canon-EOS-D60.CRW")]
+        [InlineData("Fujifilm-X-T4.RAF")]
+        public async Task S16ToneAndColorRespond(string name)
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            string? root = FindRepoRoot();
+            if (root == null) return;
+            string raw = Path.Combine(root, "test_files", name);
+            if (!File.Exists(raw)) return;
+
+            await using var engine = new GreyCardRenderEngine();
+            if (!engine.Capabilities.IsAvailable) return;
+            using var image = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));
+            var (tw, th) = TargetOf(image.Width, image.Height, 512);
+            var request = new RenderPreviewRequest(
+                RoiW: image.Width, RoiH: image.Height, TargetWidth: tw, TargetHeight: th);
+
+            var baseEdit = new RawEditParameters
+            {
+                FilmProfile = FilmProfileId.Neutral,
+                WhiteBalance = WhiteBalancePreset.AsShot,
+                ExposureEv = 0f
+            };
+            PreviewFrame Render(RawEditParameters e) => engine.RenderPreviewAsync(
+                image, e, 0f, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint, request)
+                .GetAwaiter().GetResult();
+
+            var neutral = Render(baseEdit);
+            var neutralStats = Stats(neutral);
+            _output.WriteLine(
+                "S16 base {0}: mean {1:F1}, p10 {2:F1}, p90 {3:F1}, chroma {4:F1}",
+                name, neutralStats.Mean, neutralStats.P10, neutralStats.P90, neutralStats.Chroma);
+
+            var controls = new (string Name, Action<RawEditParameters> Set, string Expect)[]
+            {
+                ("exposure +1", e => e.ExposureEv = 1f, "mean up"),
+                ("contrast +50", e => e.Contrast = 50f, "p90-p10 up"),
+                ("highlights -80", e => e.Highlights = -80f, "p90 down"),
+                ("shadows +80", e => e.Shadows = 80f, "p10 up"),
+                ("whites +50", e => e.Whites = 50f, "p90 up"),
+                ("blacks -50", e => e.Blacks = -50f, "p10 down"),
+                ("saturation +50", e => e.Saturation = 50f, "chroma up"),
+                ("vibrance +50", e => e.Vibrance = 50f, "chroma up"),
+                ("HSL green sat +80", e => e.ColorMixer.SetBand(3, new HslBandAdjustment(0f, 80f, 0f)), "differs")
+            };
+
+            foreach (var (controlName, set, expect) in controls)
+            {
+                var edit = baseEdit.Clone();
+                set(edit);
+                var frame = Render(edit);
+                var stats = Stats(frame);
+                var (meanDe, _, _) = ImageMetrics.DeltaE2000(
+                    neutral.BgraBytes, frame.BgraBytes, frame.Width, frame.Height);
+                _output.WriteLine(
+                    "S16 {0} {1}: mean {2:F1}, p10 {3:F1}, p90 {4:F1}, chroma {5:F1}, dE {6:F2} ({7})",
+                    name, controlName, stats.Mean, stats.P10, stats.P90, stats.Chroma, meanDe, expect);
+
+                switch (controlName)
+                {
+                    case "exposure +1": Assert.True(stats.Mean > neutralStats.Mean + 3); break;
+                    case "contrast +50":
+                        Assert.True(stats.P90 - stats.P10 > neutralStats.P90 - neutralStats.P10); break;
+                    case "highlights -80": Assert.True(stats.P90 < neutralStats.P90 - 1); break;
+                    case "shadows +80": Assert.True(stats.P10 > neutralStats.P10 + 1); break;
+                    case "whites +50": Assert.True(stats.P90 > neutralStats.P90); break;
+                    case "blacks -50": Assert.True(stats.P10 < neutralStats.P10); break;
+                    case "saturation +50":
+                    case "vibrance +50": Assert.True(stats.Chroma > neutralStats.Chroma); break;
+                    default: Assert.True(meanDe > 0.05f); break;
+                }
+            }
+        }
+
+        private static (double Mean, double P10, double P90, double Chroma) Stats(PreviewFrame frame)
+        {
+            int n = frame.Width * frame.Height;
+            var luma = new double[n];
+            double chroma = 0;
+            for (int p = 0; p < n; p++)
+            {
+                int i = p * 4;
+                double b = frame.BgraBytes[i], g = frame.BgraBytes[i + 1], r = frame.BgraBytes[i + 2];
+                luma[p] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                chroma += Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b));
+            }
+            Array.Sort(luma);
+            return (luma.Average(), luma[(int)(n * 0.10)], luma[(int)(n * 0.90)], chroma / n);
+        }
+
+        [Theory]
         [InlineData("Canon-EOS-D60.CRW", true)]
         [InlineData("Fujifilm-X-T4.RAF", true)]
         [InlineData("Nikon-Z6.NEF", true)]

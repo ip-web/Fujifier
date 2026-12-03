@@ -42,6 +42,25 @@ namespace Fujify.Services.PhotoEditor
     {
         public const float TintDuvScale = 0.05f;
 
+        /// <summary>GreyCard's Tone.contrast is a slope about mid grey:
+        /// 1 leaves the base curve; Fujify's ±100 maps to ±0.20.</summary>
+        public const float ContrastSlopeSpan = 0.20f;
+        /// <summary>GreyCard's tone shifts are in stops; its slider
+        /// range is ±2.</summary>
+        public const float HighlightsStops = 2f;
+        public const float ShadowsStops = 2f;
+        public const float WhitesStops = 2f;
+        /// <summary>GreyCard's black point is a fraction of mid grey,
+        /// ±0.3.</summary>
+        public const float BlacksFraction = 0.3f;
+        /// <summary>Fujify's HSL hue slider ±100 is ±0.50 rad; GreyCard's
+        /// mixer hue is in degrees.</summary>
+        public const float MixerHueDegrees = 0.50f * (180f / MathF.PI);
+        /// <summary>Fujify's HSL luminance ±100 is ±0.18 Oklab L; GreyCard
+        /// takes luminance in stops. There is no single stop conversion;
+        /// ±1 stop is the chosen monotonic map.</summary>
+        public const float MixerLuminanceStops = 1f;
+
         public sealed record Mapped(RawEditParameters Edit, float BaseLiftEv);
 
         public static string ToJson(RawEditParameters edit, float baseLiftEv = 0f)
@@ -57,9 +76,18 @@ namespace Fujify.Services.PhotoEditor
                 writer.WriteStartObject("light");
                 writer.WriteNumber("exposure", Clamp(edit.ExposureEv, -20f, 20f));
                 writer.WriteNumber("baseline", 0);
+                writer.WriteStartObject("tone");
+                writer.WriteNumber("contrast", ContrastSlope(edit.Contrast));
+                writer.WriteNumber("highlights", Stops(edit.Highlights, HighlightsStops));
+                writer.WriteNumber("shadows", Stops(edit.Shadows, ShadowsStops));
+                writer.WriteNumber("whites", Stops(edit.Whites, WhitesStops));
+                writer.WriteNumber("blacks", Clamp(edit.Blacks, -100f, 100f) / 100f * BlacksFraction);
+                writer.WriteEndObject();
                 writer.WriteEndObject();
 
                 WriteWhiteBalance(writer, edit);
+                WriteColor(writer, edit);
+                WriteMixer(writer, edit);
 
                 writer.WriteStartObject("geometry");
                 WriteGeometry(writer, edit);
@@ -92,8 +120,22 @@ namespace Fujify.Services.PhotoEditor
                     light.ValueKind == JsonValueKind.Object)
                 {
                     edit.ExposureEv = ReadFloat(light, "exposure", 0f);
+                    if (light.TryGetProperty("tone", out JsonElement tone) &&
+                        tone.ValueKind == JsonValueKind.Object)
+                    {
+                        edit.Contrast = Clamp(
+                            (ReadFloat(tone, "contrast", 1f) - 1f) / ContrastSlopeSpan * 100f,
+                            -100f, 100f);
+                        edit.Highlights = StopsInverse(ReadFloat(tone, "highlights", 0f), HighlightsStops);
+                        edit.Shadows = StopsInverse(ReadFloat(tone, "shadows", 0f), ShadowsStops);
+                        edit.Whites = StopsInverse(ReadFloat(tone, "whites", 0f), WhitesStops);
+                        edit.Blacks = Clamp(
+                            ReadFloat(tone, "blacks", 0f) / BlacksFraction * 100f, -100f, 100f);
+                    }
                 }
                 ReadWhiteBalance(root, edit);
+                ReadColor(root, edit);
+                ReadMixer(root, edit);
                 if (root.TryGetProperty("geometry", out JsonElement geometry) &&
                     geometry.ValueKind == JsonValueKind.Object)
                 {
@@ -118,6 +160,44 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
+        private static void WriteColor(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            writer.WriteStartObject("color");
+            writer.WriteBoolean("enabled", true);
+            writer.WriteNumber("saturation", Clamp(edit.Saturation, -100f, 100f) / 100f);
+            writer.WriteNumber("vibrance", Clamp(edit.Vibrance, -100f, 100f) / 100f);
+            writer.WriteEndObject();
+        }
+
+        private static void WriteMixer(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            writer.WriteStartObject("mixer");
+            writer.WriteBoolean("enabled", !edit.ColorMixer.IsNeutral);
+            WriteHslArray(writer, "hue", i => Clamp(edit.ColorMixer.GetBand(i).Hue, -100f, 100f)
+                / 100f * MixerHueDegrees);
+            WriteHslArray(writer, "saturation", i => Clamp(edit.ColorMixer.GetBand(i).Saturation, -100f, 100f)
+                / 100f);
+            WriteHslArray(writer, "luminance", i => Clamp(edit.ColorMixer.GetBand(i).Luminance, -100f, 100f)
+                / 100f * MixerLuminanceStops);
+            writer.WriteEndObject();
+        }
+
+        private static void WriteHslArray(Utf8JsonWriter writer, string name, Func<int, float> value)
+        {
+            writer.WriteStartArray(name);
+            for (int i = 0; i < 8; i++)
+            {
+                writer.WriteNumberValue(value(i));
+            }
+            writer.WriteEndArray();
+        }
+
+        private static float ContrastSlope(float contrast) =>
+            1f + Clamp(contrast, -100f, 100f) / 100f * ContrastSlopeSpan;
+
+        private static float Stops(float value, float span) =>
+            Clamp(value, -100f, 100f) / 100f * span;
+
         private static void WriteWhiteBalance(Utf8JsonWriter writer, RawEditParameters edit)
         {
             writer.WriteStartObject("white_balance");
@@ -136,6 +216,59 @@ namespace Fujify.Services.PhotoEditor
             }
             writer.WriteEndObject();
         }
+
+        private static void ReadColor(JsonElement root, RawEditParameters edit)
+        {
+            if (!root.TryGetProperty("color", out JsonElement color) ||
+                color.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+            edit.Saturation = Clamp(ReadFloat(color, "saturation", 0f) * 100f, -100f, 100f);
+            edit.Vibrance = Clamp(ReadFloat(color, "vibrance", 0f) * 100f, -100f, 100f);
+        }
+
+        private static void ReadMixer(JsonElement root, RawEditParameters edit)
+        {
+            if (!root.TryGetProperty("mixer", out JsonElement mixer) ||
+                mixer.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+            for (int i = 0; i < 8; i++)
+            {
+                float hue = Clamp(
+                    ReadArrayFloat(mixer, "hue", i) / MixerHueDegrees * 100f, -100f, 100f);
+                float sat = Clamp(ReadArrayFloat(mixer, "saturation", i) * 100f, -100f, 100f);
+                float lum = Clamp(
+                    ReadArrayFloat(mixer, "luminance", i) / MixerLuminanceStops * 100f, -100f, 100f);
+                edit.ColorMixer.SetBand(i, new HslBandAdjustment(hue, sat, lum));
+            }
+        }
+
+        private static float ReadArrayFloat(JsonElement parent, string name, int index)
+        {
+            if (!parent.TryGetProperty(name, out JsonElement array) ||
+                array.ValueKind != JsonValueKind.Array)
+            {
+                return 0f;
+            }
+            int i = 0;
+            foreach (JsonElement item in array.EnumerateArray())
+            {
+                if (i++ == index)
+                {
+                    return item.ValueKind == JsonValueKind.Number &&
+                           item.TryGetDouble(out double value)
+                        ? (float)value
+                        : 0f;
+                }
+            }
+            return 0f;
+        }
+
+        private static float StopsInverse(float stops, float span) =>
+            Clamp(stops / span * 100f, -100f, 100f);
 
         private static void ReadWhiteBalance(JsonElement root, RawEditParameters edit)
         {
