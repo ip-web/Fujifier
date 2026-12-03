@@ -10,7 +10,7 @@ using Xunit;
 namespace Fujify.Tests
 {
     [Collection("Registry")]
-    public class MetadataAndConversionTests : IDisposable
+    public class MetadataAndConversionTests : IClassFixture<GcAfterClassFixture>, IDisposable
     {
         private readonly string _sampleArw;
         private readonly string _tempDng;

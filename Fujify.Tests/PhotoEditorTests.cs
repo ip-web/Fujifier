@@ -14,7 +14,7 @@ using Xunit;
 
 namespace Fujify.Tests
 {
-    public class PhotoEditorTests
+    public class PhotoEditorTests : IClassFixture<GcAfterClassFixture>
     {
         private static string? FindRepoRoot()
         {
@@ -256,9 +256,9 @@ namespace Fujify.Tests
                     Assert.Equal(decoded.Width * decoded.Height * 4, rendered.BgraBytes.Length);
                     Assert.True(rendered.HistLuma.Sum() == decoded.Width * decoded.Height);
 
-                    if (Path.GetFileName(rawPath) == "Sony-a7III.ARW")
+                    if (Path.GetFileName(rawPath) == "Canon-EOS-D60.CRW")
                     {
-                        string outJpg = Path.Combine(outDir, "sony_classic_neg.jpg");
+                        string outJpg = Path.Combine(outDir, "d60_classic_neg.jpg");
                         await engine.ExportImageAsync(rawPath, outJpg, editParams,
                             new PhotoExportSettings { Format = PhotoExportFormat.Jpeg, Quality = 92 },
                             dr);

@@ -27,7 +27,7 @@ using Xunit;
 
 namespace Fujify.Tests
 {
-    public class ExportPipelineTests
+    public class ExportPipelineTests : IClassFixture<GcAfterClassFixture>
     {
         private static uint ReadBigEndian32(byte[] buffer, int offset) =>
             ((uint)buffer[offset] << 24) | ((uint)buffer[offset + 1] << 16) |
@@ -42,7 +42,7 @@ namespace Fujify.Tests
                 return;
             }
 
-            string raw = Path.Combine(root, "test_files", "Fujifilm-X-T4.RAF");
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
             if (!File.Exists(raw))
             {
                 return;

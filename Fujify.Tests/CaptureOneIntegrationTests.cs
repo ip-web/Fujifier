@@ -28,7 +28,7 @@ using Xunit;
 
 namespace Fujify.Tests
 {
-    public class CaptureOneIntegrationTests
+    public class CaptureOneIntegrationTests : IClassFixture<GcAfterClassFixture>
     {
         private class MockSettingsService : ISettingsService
         {

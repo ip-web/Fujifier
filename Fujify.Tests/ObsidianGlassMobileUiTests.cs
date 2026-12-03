@@ -4,7 +4,7 @@ using Xunit;
 
 namespace Fujify.Tests
 {
-    public class ObsidianGlassMobileUiTests
+    public class ObsidianGlassMobileUiTests : IClassFixture<GcAfterClassFixture>
     {
         [Fact]
         public void PhoneLayout_BottomPillNavRoutesBetweenConvertLibraryEditorAndCamera()

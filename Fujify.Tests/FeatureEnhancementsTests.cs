@@ -29,7 +29,7 @@ using Xunit;
 
 namespace Fujify.Tests
 {
-    public class FeatureEnhancementsTests
+    public class FeatureEnhancementsTests : IClassFixture<GcAfterClassFixture>
     {
         public FeatureEnhancementsTests()
         {

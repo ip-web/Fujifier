@@ -5,7 +5,7 @@ using Xunit;
 
 namespace Fujify.Tests
 {
-    public class BackNavigationTests
+    public class BackNavigationTests : IClassFixture<GcAfterClassFixture>
     {
         [Fact]
         public void HandleBackAction_WhenPreferencesModalOpen_ClosesPreferencesAndReturnsTrue()
