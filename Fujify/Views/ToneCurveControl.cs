@@ -122,7 +122,7 @@ namespace Fujify.Views
             context.DrawLine(diagPen, new Point(pad, pad + plotH), new Point(pad + plotW, pad));
 
             // Spline LUT & curve polyline
-            float[] lut = RawPhotoRenderEngine.BuildToneCurveLut1D(_points);
+            float[] lut = RenderSupport.BuildToneCurveLut1D(_points);
             var geo = new StreamGeometry();
             using (var gc = geo.Open())
             {

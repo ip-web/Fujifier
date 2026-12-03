@@ -1091,11 +1091,11 @@ half4 main(float2 coord) {
             {
                 cachedRow0Sig = r0Sig;
                 float[]? highCurve = r0Sig != 0
-                    ? RawPhotoRenderEngine.BuildHighlightCurveLut(p.Highlights, p.Whites < 0f ? p.Whites * 0.35f : 0f, out _)
+                    ? RenderSupport.BuildHighlightCurveLut(p.Highlights, p.Whites < 0f ? p.Whites * 0.35f : 0f, out _)
                     : null;
                 for (int i = 0; i < Lut1DWidth; i++)
                 {
-                    float hcVal = highCurve != null ? highCurve[Math.Min(highCurve.Length - 1, i * 4)] : (i / 1024f) * RawPhotoRenderEngine.ToneLutMaxEv;
+                    float hcVal = highCurve != null ? highCurve[Math.Min(highCurve.Length - 1, i * 4)] : (i / 1024f) * RenderSupport.ToneLutMaxEv;
                     int p0 = i * 4;
                     table[p0] = (Half)hcVal;
                     table[p0 + 3] = one;
@@ -1107,7 +1107,7 @@ half4 main(float2 coord) {
             {
                 cachedRow1Sig = r1Sig;
                 float[]? dispTone = r1Sig != 0
-                    ? RawPhotoRenderEngine.BuildDisplayToneLut(p.Contrast, p.Whites, p.Blacks)
+                    ? RenderSupport.BuildDisplayToneLut(p.Contrast, p.Whites, p.Blacks)
                     : null;
                 for (int i = 0; i < Lut1DWidth; i++)
                 {
@@ -1125,9 +1125,9 @@ half4 main(float2 coord) {
                 bool hasCurves = r2Sig != 0;
                 bool hasMasterCurve = hasCurves && (!RawEditParameters.IsIdentityCurve(p.CurveRgb) || !p.ParametricCurve.IsNeutral);
                 float[]? rgbCurve = hasMasterCurve ? RawPhotoRenderEngine.BuildMasterToneCurveLut1D(p) : null;
-                float[]? rCurve = hasCurves && !RawEditParameters.IsIdentityCurve(p.CurveRed) ? RawPhotoRenderEngine.BuildToneCurveLut1D(p.CurveRed) : null;
-                float[]? gCurve = hasCurves && !RawEditParameters.IsIdentityCurve(p.CurveGreen) ? RawPhotoRenderEngine.BuildToneCurveLut1D(p.CurveGreen) : null;
-                float[]? bCurve = hasCurves && !RawEditParameters.IsIdentityCurve(p.CurveBlue) ? RawPhotoRenderEngine.BuildToneCurveLut1D(p.CurveBlue) : null;
+                float[]? rCurve = hasCurves && !RawEditParameters.IsIdentityCurve(p.CurveRed) ? RenderSupport.BuildToneCurveLut1D(p.CurveRed) : null;
+                float[]? gCurve = hasCurves && !RawEditParameters.IsIdentityCurve(p.CurveGreen) ? RenderSupport.BuildToneCurveLut1D(p.CurveGreen) : null;
+                float[]? bCurve = hasCurves && !RawEditParameters.IsIdentityCurve(p.CurveBlue) ? RenderSupport.BuildToneCurveLut1D(p.CurveBlue) : null;
                 for (int i = 0; i < Lut1DWidth; i++)
                 {
                     float baseV = rgbCurve != null ? rgbCurve[i] : i / 1024f;
@@ -1273,11 +1273,11 @@ half4 main(float2 coord) {
 
             bool hasHigh = MathF.Abs(p.Highlights) > 0.01f || p.Whites < -0.01f;
             float highLastSlope = hasHigh
-                ? RawPhotoRenderEngine.ComputeHighlightLastSlope(p.Highlights, p.Whites < 0f ? p.Whites * 0.35f : 0f)
+                ? RenderSupport.ComputeHighlightLastSlope(p.Highlights, p.Whites < 0f ? p.Whites * 0.35f : 0f)
                 : 1f;
             int dr = p.DynamicRange;
             float drK = dr is 200 or 400
-                ? ((dr / 100f) - 1f) / (((dr / 100f) - RawPhotoRenderEngine.MiddleGray) * (1f - RawPhotoRenderEngine.MiddleGray))
+                ? ((dr / 100f) - 1f) / (((dr / 100f) - RenderSupport.MiddleGray) * (1f - RenderSupport.MiddleGray))
                 : 0f;
 
             bool isCustomLut = p.FilmProfile == FilmProfileId.CustomLut && !string.IsNullOrWhiteSpace(p.CustomLutId);
@@ -1342,7 +1342,7 @@ half4 main(float2 coord) {
             u.VigParams = new Vec4f(vigAmt, vigStart, 1f / MathF.Max(1e-4f, vigWidth), vigAspectMix);
             u.VigParams2 = new Vec4f(vigPower, vigHl, vigStyle, refAspect);
 
-            RawPhotoRenderEngine.ResolveGrainParams(p, out float gAmt, out float gSize, out float gRough);
+            RenderSupport.ResolveGrainParams(p, out float gAmt, out float gSize, out float gRough);
             float gAmtNorm = gAmt > 0.5f ? Math.Clamp(gAmt / 100f, 0f, 1f) * (0.045f + 0.065f * Math.Clamp(gSize / 100f, 0f, 1f)) : 0f;
             float gFreq = 1f / (0.85f + Math.Clamp(gSize / 100f, 0f, 1f) * 2.4f);
             float gFine = 0.25f + Math.Clamp(gRough / 100f, 0f, 1f) * 0.65f;

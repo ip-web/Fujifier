@@ -237,7 +237,7 @@ namespace Fujify.Tests
                     Assert.True(decoded.Pixels.All(float.IsFinite), $"Non-finite pixels in {Path.GetFileName(rawPath)}");
 
                     int dr = RawMetadataReader.TryGetFujiDevelopmentDynamicRange(rawPath);
-                    float baseLift = RawPhotoRenderEngine.ComputeBaseLiftEv(decoded, dr);
+                    float baseLift = RenderSupport.ComputeBaseLiftEv(decoded, dr);
                     var (asShotK, asShotTint) = WhiteBalanceMath.EstimateAsShotTemperatureAndTint(decoded.WbCoeffs, decoded.CamToSrgb);
                     Assert.InRange(asShotK, 2000f, 10000f);
 
@@ -465,7 +465,7 @@ namespace Fujify.Tests
             Assert.NotNull(dec);
 
             int dr = RawMetadataReader.TryGetFujiDevelopmentDynamicRange(rafPath);
-            float rawBase = RawPhotoRenderEngine.ComputeBaseLiftEv(dec!, dr);
+            float rawBase = RenderSupport.ComputeBaseLiftEv(dec!, dr);
             float normBase = engine.ComputeNormalizedBaseLiftEv(rafPath, dec!, dr);
 
             Assert.True(normBase > rawBase + 0.5f, $"Expected positive base normalization for dark RAW, got raw={rawBase}, norm={normBase}");
@@ -671,7 +671,7 @@ namespace Fujify.Tests
                 new(1f, 1f)
             };
 
-            float[] lut = RawPhotoRenderEngine.BuildToneCurveLut1D(sCurve);
+            float[] lut = RenderSupport.BuildToneCurveLut1D(sCurve);
             Assert.Equal(1025, lut.Length);
             Assert.Equal(0f, lut[0], 4);
             Assert.Equal(1f, lut[^1], 4);
@@ -747,7 +747,7 @@ namespace Fujify.Tests
                 LensConstrainCrop = true
             };
 
-            var corrected = RawPhotoRenderEngine.ApplyOpticalLensCorrectionIfEnabled(raw, edit);
+            var corrected = RenderSupport.ApplyOpticalLensCorrectionIfEnabled(raw, edit);
             Assert.Equal(w, corrected.Width);
             Assert.Equal(h, corrected.Height);
             Assert.NotSame(raw.Pixels, corrected.Pixels);
@@ -774,7 +774,7 @@ namespace Fujify.Tests
                 LensFixVignetting = true,
                 LensConstrainCrop = true
             };
-            var autoCorrected = RawPhotoRenderEngine.ApplyOpticalLensCorrectionIfEnabled(raw, autoEdit);
+            var autoCorrected = RenderSupport.ApplyOpticalLensCorrectionIfEnabled(raw, autoEdit);
             Assert.Equal(w, autoCorrected.Width);
             Assert.Equal(h, autoCorrected.Height);
         }
@@ -907,7 +907,7 @@ namespace Fujify.Tests
                 [1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f],
                 0f, 1, false);
 
-            var tiny = RawPhotoRenderEngine.DownsampleLinearRaw(srcRaw, maxEdge: 112);
+            var tiny = RenderSupport.DownsampleLinearRaw(srcRaw, maxEdge: 112);
             Assert.Equal(112, tiny.Width);
             Assert.Equal(70, tiny.Height);
             Assert.InRange(tiny.Pixels[0], 0.39f, 0.41f);
@@ -2550,7 +2550,7 @@ namespace Fujify.Tests
             Assert.NotEqual(rExactExp.BgraBytes, rTex.BgraBytes);
 
             // Zoomed ROI smart resampling matches target bounds
-            var resampledRoi = RawPhotoRenderEngine.ResampleRegionLinearRaw(raw, 16, 8, 64, 48, 32, 24);
+            var resampledRoi = RenderSupport.ResampleRegionLinearRaw(raw, 16, 8, 64, 48, 32, 24);
             Assert.Equal(32, resampledRoi.Width);
             Assert.Equal(24, resampledRoi.Height);
 
@@ -2800,7 +2800,7 @@ namespace Fujify.Tests
 
             // 4. Cropped zoomed ROI GPU frame matches full-frame vignette/tone center region accurately
             int rx = 12, ry = 8, rw = 24, rh = 20;
-            var roiRaw = RawPhotoRenderEngine.ResampleRegionLinearRaw(raw, rx, ry, rw, rh, rw, rh);
+            var roiRaw = RenderSupport.ResampleRegionLinearRaw(raw, rx, ry, rw, rh, rw, rh);
             var roiBaseSnap = engine.PrepareGpuBaseSnapshot(roiRaw, p, isCroppedCanvas: true, isInteractiveDraft: false, isRoiCache: true);
             var roiFrame = new GpuRenderFrame(
                 roiBaseSnap, p, 0f, 5500f, 0f, false, w, h, FilmLut: null, CustomLutIsFLog2: false,

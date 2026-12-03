@@ -970,7 +970,7 @@ namespace Fujify.ViewModels
             {
                 return _maskInteractiveProxyRaw;
             }
-            var down = RawPhotoRenderEngine.DownsampleLinearRaw(effectivePreviewRaw, maxEdge: targetEdge);
+            var down = RenderSupport.DownsampleLinearRaw(effectivePreviewRaw, maxEdge: targetEdge);
             _maskInteractiveSrcRaw = effectivePreviewRaw;
             _maskInteractiveProxyRaw = down;
             return down;

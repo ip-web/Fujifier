@@ -1274,7 +1274,7 @@ namespace Fujify.ViewModels
                 {
                     _activeDisplayRaw = Math.Max(_activeFullRaw.Width, _activeFullRaw.Height) <= target
                         ? _activeFullRaw
-                        : RawPhotoRenderEngine.DownsampleLinearRaw(_activeFullRaw, maxEdge: target);
+                        : RenderSupport.DownsampleLinearRaw(_activeFullRaw, maxEdge: target);
                     ClearLensRawCaches();
                     ScheduleRender(immediate: true, saveToCatalog: false);
                 }
@@ -3432,7 +3432,7 @@ namespace Fujify.ViewModels
                 }
             }
 
-            DecodedLinearRaw corrected = RawPhotoRenderEngine.ApplyOpticalLensCorrectionIfEnabled(source, p);
+            DecodedLinearRaw corrected = RenderSupport.ApplyOpticalLensCorrectionIfEnabled(source, p);
             lock (_lensCacheLock)
             {
                 if (isFull)
@@ -4050,7 +4050,7 @@ namespace Fujify.ViewModels
             DecodedLinearRaw displayRaw = await Task.Run(() =>
                 Math.Max(fullRaw.Width, fullRaw.Height) <= displayEdge
                     ? fullRaw
-                    : RawPhotoRenderEngine.DownsampleLinearRaw(fullRaw, maxEdge: displayEdge), ct).ConfigureAwait(false);
+                    : RenderSupport.DownsampleLinearRaw(fullRaw, maxEdge: displayEdge), ct).ConfigureAwait(false);
             if (ct.IsCancellationRequested) return;
 
             await Dispatcher.UIThread.InvokeAsync(() =>
@@ -4484,7 +4484,7 @@ namespace Fujify.ViewModels
             {
                 return _interactiveDraftScaledRaw;
             }
-            var down = RawPhotoRenderEngine.DownsampleLinearRaw(effectiveSrc, maxEdge: targetEdge);
+            var down = RenderSupport.DownsampleLinearRaw(effectiveSrc, maxEdge: targetEdge);
             _interactiveDraftSrcRaw = effectiveSrc;
             _interactiveDraftScaledRaw = down;
             return down;
@@ -4532,7 +4532,7 @@ namespace Fujify.ViewModels
                 {
                     int dstW = Math.Max(32, (int)Math.Round(cw * s));
                     int dstH = Math.Max(32, (int)Math.Round(ch * s));
-                    var resampledRoi = RawPhotoRenderEngine.ResampleRegionLinearRaw(effFull, x0, y0, cw, ch, dstW, dstH, ct);
+                    var resampledRoi = RenderSupport.ResampleRegionLinearRaw(effFull, x0, y0, cw, ch, dstW, dstH, ct);
                     return _renderEngine.Render(
                         resampledRoi, snapshot, baseLift, asShotK, asShotTint, compare, ct,
                         isCroppedCanvas: applyCrop, overlayMaskId: overlayMaskId, visualizePointColor: visualizePointColor,
@@ -4689,7 +4689,7 @@ namespace Fujify.ViewModels
             _cachedHistSourceRef = src;
             _cachedHistRaw = Math.Max(src.Width, src.Height) <= 320
                 ? src
-                : RawPhotoRenderEngine.DownsampleLinearRaw(src, maxEdge: 320);
+                : RenderSupport.DownsampleLinearRaw(src, maxEdge: 320);
             return _cachedHistRaw;
         }
 
@@ -4959,7 +4959,7 @@ namespace Fujify.ViewModels
                 }
             }
 
-            var roi = RawPhotoRenderEngine.ResampleRegionLinearRaw(effFull, cropX, cropY, cropW, cropH, dstW, dstH);
+            var roi = RenderSupport.ResampleRegionLinearRaw(effFull, cropX, cropY, cropW, cropH, dstW, dstH);
             lock (_ctsLock)
             {
                 _gpuRoiSrcEffFull = effFull;
@@ -5488,7 +5488,7 @@ namespace Fujify.ViewModels
                     {
                         var correctedPreview = GetOrComputeLensCorrectedRaw(photo, sourceRaw, snapshot, isFull: false);
                         if (ct.IsCancellationRequested) return;
-                        tinyRaw = RawPhotoRenderEngine.DownsampleLinearRaw(correctedPreview, maxEdge: 112);
+                        tinyRaw = RenderSupport.DownsampleLinearRaw(correctedPreview, maxEdge: 112);
                         lock (_ctsLock)
                         {
                             _thumbBaseRaw = tinyRaw;
@@ -5944,7 +5944,7 @@ namespace Fujify.ViewModels
         {
             if (_activeDecodedRaw == null || SelectedPhoto == null) return;
             RecordUndoBeforeMutation(nameof(ExecuteAutoExposure), discrete: true);
-            float autoEv = RawPhotoRenderEngine.EstimateAutoExposureEv(_activeDecodedRaw, SelectedPhoto.BaseLiftEv);
+            float autoEv = RenderSupport.EstimateAutoExposureEv(_activeDecodedRaw, SelectedPhoto.BaseLiftEv);
             _suppressRender = true;
             SelectedPhoto.EditParameters.ExposureEv = Math.Clamp(autoEv, -5f, 5f);
             OnPropertyChanged(nameof(ExposureEv));
