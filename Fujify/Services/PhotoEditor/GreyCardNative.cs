@@ -36,6 +36,7 @@ namespace Fujify.Services.PhotoEditor
         public const int ErrIo = 5;
         public const int ErrAbi = 6;
         public const int PingValue = 0x50494E47;
+        public const uint FujifilmPreserveHue = 1;
 
         private static readonly Lazy<IntPtr> Library = new(() =>
         {
@@ -126,6 +127,16 @@ namespace Fujify.Services.PhotoEditor
             public uint Format;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcFujifilmParams
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public float Strength;
+            public uint Flags;
+            public float ExposureEv;
+            public uint Reserved;
+        }
 
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern uint gc_abi_version();
@@ -200,6 +211,35 @@ namespace Fujify.Services.PhotoEditor
 
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern void gc_cancel(IntPtr engine, ulong generation);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_lut_set(
+            IntPtr engine,
+            uint kind,
+            byte[] bytes,
+            UIntPtr len,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern void gc_lut_clear(IntPtr engine, uint kind);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_fujifilm_apply(
+            IntPtr engine,
+            uint kind,
+            ref GcFujifilmParams parameters,
+            IntPtr rgb,
+            UIntPtr len,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_flog2_encode(
+            IntPtr values,
+            UIntPtr len,
+            byte[] error,
+            UIntPtr errorLen);
 
         public static string ErrorText(byte[] buffer)
         {

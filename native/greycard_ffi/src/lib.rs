@@ -5,6 +5,7 @@
 // implemented yet. The boundary is zero-copy for caller buffers: preview
 // pixels are written into the caller's buffer, never into an internal copy.
 
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -18,6 +19,7 @@ use greycard_core::image::WorkingImage;
 use greycard_core::raw::{Orientation, RawFrame, Samples, SensorLayout};
 use greycard_core::{CameraProfile, TempTint, WhiteBalance, WhitePoint};
 use greycard_edit::Edit;
+use greycard_render::fujifilm::{FujifilmFinish, Lut3D, encode_flog2};
 
 pub const GC_ABI_VERSION: u32 = 1;
 pub const GC_PING: i32 = 0x5049_4E47;
@@ -111,8 +113,27 @@ pub struct GcExportDesc {
 
 pub struct GcEngine {
     edit: Mutex<Option<Edit>>,
+    /// Parsed LUTs by the caller's kind. The C# side verifies the
+    /// official files' SHA-256 and hands the bytes over; Rust never
+    /// touches the disk for them.
+    luts: Mutex<HashMap<u32, Arc<Lut3D>>>,
     generation: Mutex<u64>,
 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GcFujifilmParams {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub strength: f32,
+    /// Bit 0: keep the reference hue (`PreserveFilmHue`).
+    pub flags: u32,
+    /// Stops added before F-Log2; zero is the S12 anchor.
+    pub exposure_ev: f32,
+    pub reserved: u32,
+}
+
+pub const GC_FUJIFILM_PRESERVE_HUE: u32 = 1;
 
 /// What an open image holds. A full open keeps the decoded mosaic; a
 /// reduced open develops it once, binned, and keeps only the working-space
@@ -248,6 +269,7 @@ pub unsafe extern "C" fn gc_engine_create(
         }
         let engine = Box::new(GcEngine {
             edit: Mutex::new(None),
+            luts: Mutex::new(HashMap::new()),
             generation: Mutex::new(0),
         });
         unsafe { *out_engine = Box::into_raw(engine) };
@@ -564,3 +586,140 @@ pub unsafe extern "C" fn gc_cancel(engine: *mut GcEngine, generation: u64) {
     }
 }
 
+/// Parse and cache a `.cube` table under `kind`. The caller owns the
+/// bytes and the verification of official files; the table is kept for
+/// the life of the engine.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_lut_set(
+    engine: *mut GcEngine,
+    kind: u32,
+    bytes: *const u8,
+    len: usize,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() || bytes.is_null() {
+            unsafe { set_error(error, error_len, "engine or LUT bytes is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let data = unsafe { std::slice::from_raw_parts(bytes, len) };
+        match Lut3D::parse_cube(data) {
+            Ok(lut) => {
+                let engine = unsafe { &*engine };
+                engine
+                    .luts
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(kind, Arc::new(lut));
+                GC_OK
+            }
+            Err(e) => {
+                unsafe { set_error(error, error_len, &format!("invalid LUT: {e}")) };
+                GC_ERR_INVALID_ARGUMENT
+            }
+        }
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_lut_set") };
+        GC_ERR_PANIC
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_lut_clear(engine: *mut GcEngine, kind: u32) {
+    if !engine.is_null() {
+        let engine = unsafe { &*engine };
+        engine
+            .luts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&kind);
+    }
+}
+
+/// Run the whole Fujifilm finish — F-Log2, the cached LUT, gamma-2.2 to
+/// sRGB, back to linear Rec.2020, strength and hue preservation — over
+/// a caller-owned interleaved f32 buffer, in place. No develop runs:
+/// what lets the stage be tested on its own.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_fujifilm_apply(
+    engine: *mut GcEngine,
+    kind: u32,
+    params: *const GcFujifilmParams,
+    rgb: *mut f32,
+    len: usize,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() || params.is_null() || rgb.is_null() {
+            unsafe { set_error(error, error_len, "engine, params or buffer is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        if len % 3 != 0 {
+            unsafe { set_error(error, error_len, "buffer length is not a whole number of RGB pixels") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let p = unsafe { &*params };
+        if p.abi_version != GC_ABI_VERSION {
+            unsafe { set_error(error, error_len, "unsupported ABI version") };
+            return GC_ERR_ABI;
+        }
+        if p.struct_size < std::mem::size_of::<GcFujifilmParams>() as u32 {
+            unsafe { set_error(error, error_len, "fujifilm params struct is too small") };
+            return GC_ERR_ABI;
+        }
+        let lut = {
+            let engine = unsafe { &*engine };
+            let luts = engine.luts.lock().unwrap_or_else(|e| e.into_inner());
+            match luts.get(&kind) {
+                Some(lut) => Arc::clone(lut),
+                None => {
+                    unsafe { set_error(error, error_len, "no LUT cached for this kind") };
+                    return GC_ERR_INVALID_ARGUMENT;
+                }
+            }
+        };
+        let finish = FujifilmFinish::new(lut, p.strength, p.flags & GC_FUJIFILM_PRESERVE_HUE != 0);
+        let gain = 2f32.powf(p.exposure_ev);
+        let buffer = unsafe { std::slice::from_raw_parts_mut(rgb, len) };
+        for px in buffer.chunks_exact_mut(3) {
+            let scene = [px[0] * gain, px[1] * gain, px[2] * gain];
+            let out = finish.pixel(scene, None);
+            px.copy_from_slice(&out);
+        }
+        GC_OK
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_fujifilm_apply") };
+        GC_ERR_PANIC
+    })
+}
+
+/// The F-Log2 OETF over a caller-owned buffer, in place, for the grid
+/// agreement test against the C# oracle. Negatives clamp to zero and
+/// nothing clamps above one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_flog2_encode(
+    values: *mut f32,
+    len: usize,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if values.is_null() {
+            unsafe { set_error(error, error_len, "buffer is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let buffer = unsafe { std::slice::from_raw_parts_mut(values, len) };
+        for v in buffer.iter_mut() {
+            *v = encode_flog2(*v);
+        }
+        GC_OK
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_flog2_encode") };
+        GC_ERR_PANIC
+    })
+}

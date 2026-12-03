@@ -88,6 +88,12 @@ pub struct Baked {
     /// ([`greycard_edit::Grain::acting`]). The grain itself comes in by
     /// the pixel ([`finish_pixel_with`]).
     pub grain: f32,
+    /// The Fujifilm finish ([`crate::fujifilm`]), when this look takes
+    /// its display transform from F-Log2 through a 3D LUT instead of the
+    /// display curve. Global only, and set by a caller that holds the
+    /// LUT; [`Baked::global`] leaves it out. Off, the finish is
+    /// GreyCard's own.
+    pub fujifilm: Option<std::sync::Arc<crate::fujifilm::FujifilmFinish>>,
 }
 
 /// What the finish is handed. A raw's develop is a scene, which the
@@ -370,6 +376,7 @@ impl Baked {
             output_sharpen: OutputSharpen::default(),
             vignette_shown: false,
             grain: look.grain.acting(),
+            fujifilm: None,
         }
     }
 
@@ -401,6 +408,17 @@ impl Baked {
             profile_tone: profile_tone.map(|p| p.placed(self.source, &self.light)),
             ..self
         }
+    }
+
+    /// This look taking its display transform from the Fujifilm finish
+    /// ([`crate::fujifilm`]) instead of the display curve. The caller
+    /// holds the LUT (user-installed, never bundled) and sets the source
+    /// so the exposure's zero is the anchor the stage expects.
+    pub fn with_fujifilm(
+        self,
+        fujifilm: Option<std::sync::Arc<crate::fujifilm::FujifilmFinish>>,
+    ) -> Self {
+        Self { fujifilm, ..self }
     }
 
     /// The profile's curve, when it renders this look: a scene's only.
@@ -522,6 +540,7 @@ impl Local {
     ) -> Self {
         Self {
             baked: Baked {
+            fujifilm: None,
                 white: white.and_then(|w| w.local(&a.look.white_balance)),
                 ..Baked::of(&a.look)
             },
@@ -1131,18 +1150,28 @@ pub fn finish_pixel_display(
         global.source.headroom(),
         white.stops,
     );
+    // The scene before the tone shifts: the reference the Fujifilm
+    // finish's hue preservation reads, when it renders.
+    let scene_before_tone = c;
     let shaped = shape_at(c, &t, g, span, kept, white.stops);
-    c = match profile {
-        Some(p) => p.apply(shaped),
-        None => global.source.curve_at(shaped, global.display_curve, &white),
+    // The Fujifilm finish takes the display transform's place: the scene
+    // after its tone, through F-Log2 and the official LUT, back into the
+    // working space. Otherwise GreyCard's own curve renders. A profile's
+    // curve can leave the working cube under zero; the lower faces at held
+    // hue take the clamp's place there (`gamut::into_working`).
+    c = if let Some(fujifilm) = &global.fujifilm {
+        fujifilm.pixel(shaped, Some(scene_before_tone))
+    } else {
+        let rendered = match profile {
+            Some(p) => p.apply(shaped),
+            None => global.source.curve_at(shaped, global.display_curve, &white),
+        };
+        if profile.is_some() {
+            crate::gamut::into_working(rendered)
+        } else {
+            rendered
+        }
     };
-    // A profile's curve can leave the working cube under zero; the lower
-    // faces at held hue take the clamp's place there
-    // (`gamut::into_working`). The clamp below is the tables' index, and
-    // every other curve's range is in it already.
-    if profile.is_some() {
-        c = crate::gamut::into_working(c);
-    }
     c = [0, 1, 2].map(|k| {
         let x = encode(c[k].clamp(0.0, 1.0));
         let mut x2 = x;
@@ -3238,6 +3267,7 @@ mod tests {
         m: &[[f32; 3]; 3],
     ) -> [f32; 3] {
         let global = Baked {
+            fujifilm: None,
             light: *light,
             mixer: *mixer,
             color: Color::default(),
@@ -3263,6 +3293,7 @@ mod tests {
     /// look table's tests put a table behind.
     fn plain_look() -> Baked {
         Baked {
+            fujifilm: None,
             light: Light {
                 baseline: None,
                 enabled: true,
@@ -4158,6 +4189,7 @@ mod tests {
     fn a_rendered_picture_takes_no_baseline_and_no_curve() {
         let m = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let picture = |tone: Tone, exposure: f32| Baked {
+            fujifilm: None,
             light: Light {
                 baseline: None,
                 enabled: true,
@@ -4209,6 +4241,7 @@ mod tests {
         assert!(a[1] > encode(MID_GREY * 2.0) + 0.02, "{a:?}");
         // The same scene as a raw is brighter and through the curve.
         let raw = Baked {
+            fujifilm: None,
             source: Source::SCENE,
             ..plain.clone()
         };
@@ -4392,6 +4425,7 @@ mod tests {
                 tone,
             };
             let global = Baked {
+            fujifilm: None,
                 light,
                 mixer: no_mix,
                 color: Color::default(),
@@ -5072,6 +5106,7 @@ mod tests {
     /// reading `guide` where it has one.
     fn at(image: &WorkingImage, guide: Option<&Guide>, tone: Tone, x: usize, y: usize) -> f32 {
         let global = Baked {
+            fujifilm: None,
             light: Light {
                 baseline: None,
                 enabled: true,
@@ -6181,6 +6216,7 @@ mod tests {
         // Through the whole finish, with a curve and a grading over
         // it, the picture is neutral until the color curves tone it.
         let global = Baked {
+            fujifilm: None,
             light: Light::default(),
             mixer,
             color,
@@ -6229,6 +6265,7 @@ mod tests {
         let idle = Tint::new(210.0, 0.0);
         let m = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let plain = Baked {
+            fujifilm: None,
             light: Light::default(),
             mixer: no_mixer,
             color: no_color,
@@ -6248,6 +6285,7 @@ mod tests {
             grain: 0.0,
         };
         let bare = Baked {
+            fujifilm: None,
             tint: idle,
             ..plain.clone()
         };
@@ -6319,6 +6357,7 @@ mod tests {
         // as a vector: half the mask is half the amount.
         let m = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let global = Baked {
+            fujifilm: None,
             light: Light::default(),
             mixer: Mixer::default(),
             color: Color::default(),
@@ -6338,6 +6377,7 @@ mod tests {
             grain: 0.0,
         };
         let local = Baked {
+            fujifilm: None,
             tint,
             ..global.clone()
         };
@@ -6355,15 +6395,18 @@ mod tests {
         );
         // Two masks at half a hue each are one at the hue between them.
         let east = Baked {
+            fujifilm: None,
             tint: Tint::new(0.0, 0.5),
             ..global.clone()
         };
         let north = Baked {
+            fujifilm: None,
             tint: Tint::new(90.0, 0.5),
             ..global.clone()
         };
         let both = finish_pixel(grey, &global, &[(&east, 1.0), (&north, 1.0)], &m);
         let middle = Baked {
+            fujifilm: None,
             tint: Tint::from_vector([0.5, 0.5]),
             ..global.clone()
         };
@@ -6390,6 +6433,7 @@ mod tests {
         let global = plain_look();
         let white = warm_white();
         let local = Baked {
+            fujifilm: None,
             white: Some(white),
             ..Baked::of(&greycard_edit::Look::default())
         };
@@ -6479,6 +6523,7 @@ mod tests {
         assert!(sample(apply3(&darker, grey), None, 0.0).lightness < 0.55);
         let local = Local {
             baked: Baked {
+            fujifilm: None,
                 white: Some(darker),
                 ..Baked::of(&greycard_edit::Look::default())
             },
