@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -48,13 +49,133 @@ namespace Fujify.Services.PhotoEditor
         public int Height => DisplayPixels.Height;
         public ImageMetadata Metadata { get; }
 
+        private readonly object _transformLock = new();
+        private string? _fullTransformKey;
+        private DecodedLinearRaw? _fullTransform;
+        private string? _displayTransformKey;
+        private DecodedLinearRaw? _displayTransform;
+
         internal DecodedLinearRaw PixelsFor(bool roi) =>
             roi && HasFullResolution ? FullPixels : DisplayPixels;
 
-        internal static FujifyOpenImage Wrap(DecodedLinearRaw image)
+        internal DecodedLinearRaw TransformForPreview(
+            RawEditParameters p,
+            bool isFull,
+            bool applyCrop,
+            bool applyStraighten,
+            bool applyLens,
+            CancellationToken ct)
         {
-            var metadata = BuildMetadata(image, image, hasFullResolution: false, sourcePath: null);
-            return new FujifyOpenImage(image, image, hasFullResolution: false, metadata, sourcePath: null);
+            var source = isFull && HasFullResolution ? FullPixels : DisplayPixels;
+            bool hasGeometry = HasGeometry(p, applyCrop, applyStraighten);
+            if (!applyLens && !hasGeometry)
+            {
+                return source;
+            }
+
+            string key = BuildTransformKey(p, isFull, applyCrop, applyStraighten, applyLens, source);
+            lock (_transformLock)
+            {
+                if (isFull && _fullTransform != null && string.Equals(_fullTransformKey, key, StringComparison.Ordinal))
+                {
+                    return _fullTransform;
+                }
+                if (!isFull && _displayTransform != null && string.Equals(_displayTransformKey, key, StringComparison.Ordinal))
+                {
+                    return _displayTransform;
+                }
+            }
+
+            DecodedLinearRaw optical = applyLens
+                ? RenderSupport.ApplyOpticalLensCorrectionIfEnabled(source, p)
+                : source;
+            DecodedLinearRaw transformed = hasGeometry
+                ? ImageGeometryTransform.ApplyTransform(optical, p, applyCrop, ct, applyStraighten)
+                : optical;
+
+            lock (_transformLock)
+            {
+                if (isFull)
+                {
+                    _fullTransform = transformed;
+                    _fullTransformKey = key;
+                }
+                else
+                {
+                    _displayTransform = transformed;
+                    _displayTransformKey = key;
+                }
+            }
+            return transformed;
+        }
+
+        private static bool HasGeometry(RawEditParameters p, bool applyCrop, bool applyStraighten)
+        {
+            int rot = ((p.Rotation90Steps % 4) + 4) % 4;
+            bool hasFlip = p.FlipHorizontal || p.FlipVertical;
+            bool hasPersp = !PerspectiveSolver.IsIdentity(PerspectiveSolver.ComposeEffectiveHomography(p));
+            bool hasStraighten = applyStraighten && MathF.Abs(p.StraightenAngleDeg) > 0.05f;
+            bool hasCrop = applyCrop && p.HasCrop;
+            return rot != 0 || hasFlip || hasPersp || hasStraighten || hasCrop;
+        }
+
+        private static string BuildTransformKey(
+            RawEditParameters p,
+            bool isFull,
+            bool applyCrop,
+            bool applyStraighten,
+            bool applyLens,
+            DecodedLinearRaw source)
+        {
+            double[] homography = PerspectiveSolver.ComposeEffectiveHomography(p);
+            string persp = PerspectiveSolver.IsIdentity(homography)
+                ? "id"
+                : string.Join(',', homography.Select(v => v.ToString("F4")));
+            string crop = applyCrop && p.HasCrop
+                ? $"{p.CropLeft:F4},{p.CropTop:F4},{p.CropWidth:F4},{p.CropHeight:F4}"
+                : "full";
+            return string.Join('|',
+                isFull ? 'F' : 'P',
+                source.Width + "x" + source.Height,
+                applyCrop,
+                applyStraighten,
+                applyLens,
+                p.LensCorrectionMode,
+                p.LensProfileMaker,
+                p.LensProfileModel,
+                p.LensCropFactor.ToString("F3"),
+                p.LensFocalLengthMm.ToString("F2"),
+                p.LensAperture.ToString("F2"),
+                p.LensFixDistortion,
+                p.LensDistortionAmount.ToString("F1"),
+                p.LensFixChromaticAberration,
+                p.LensFixVignetting,
+                p.LensVignetteAmount.ToString("F1"),
+                p.LensManualDistortion.ToString("F1"),
+                p.LensManualCaRed.ToString("F1"),
+                p.LensManualCaBlue.ToString("F1"),
+                p.LensManualVignette.ToString("F1"),
+                p.LensConstrainCrop,
+                p.Rotation90Steps,
+                p.FlipHorizontal,
+                p.FlipVertical,
+                p.StraightenAngleDeg.ToString("F2"),
+                persp,
+                p.PerspectiveConstrainCrop,
+                crop);
+        }
+
+        internal static FujifyOpenImage Wrap(DecodedLinearRaw image) =>
+            Wrap(image, image, hasFullResolution: false, sourcePath: null);
+
+        internal static FujifyOpenImage Wrap(
+            DecodedLinearRaw full,
+            DecodedLinearRaw display,
+            bool hasFullResolution,
+            string? sourcePath)
+        {
+            var metadata = BuildMetadata(full, display, hasFullResolution, sourcePath);
+            return new FujifyOpenImage(full, display, hasFullResolution, metadata, sourcePath);
         }
 
         internal static ImageMetadata BuildMetadata(
@@ -108,6 +229,7 @@ namespace Fujify.Services.PhotoEditor
         private readonly object _operationLock = new();
         private RawEditParameters _edit = new();
         private CancellationTokenSource? _activeOperation;
+        private ulong _activeGeneration;
 
         public FujifyRenderEngineAdapter(RawPhotoRenderEngine engine)
         {
@@ -173,7 +295,7 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        public Task<PreviewFrame> RenderPreviewAsync(
+        public async Task<PreviewFrame> RenderPreviewAsync(
             IOpenImage image,
             RawEditParameters edit,
             float baseLiftEv,
@@ -192,34 +314,110 @@ namespace Fujify.Services.PhotoEditor
                     "The Fujify adapter needs an image opened by the Fujify engine.");
             }
 
-            var raw = fujifyImage.PixelsFor(request.HasRoi);
+            if (request.Generation != 0)
+            {
+                lock (_operationLock)
+                {
+                    if (_activeGeneration != 0 && request.Generation < _activeGeneration)
+                    {
+                        throw new OperationCanceledException("A newer preview generation is active.");
+                    }
+                    _activeGeneration = request.Generation;
+                }
+            }
+
             var operation = BeginOperation(ct);
             try
             {
-                RenderedPhotoResult rendered = request.HasRoi
-                    ? _engine.RenderRegion(
-                        raw, edit,
-                        request.RoiX, request.RoiY, request.RoiW, request.RoiH,
-                        baseLiftEv, asShotKelvin, asShotTint,
-                        request.ForceNeutralCompare, operation.Token,
-                        isCroppedCanvas: request.IsCroppedCanvas,
-                        overlayMaskId: request.OverlayMaskId,
-                        visualizePointColor: request.VisualizePointColor,
-                        overlayStyle: request.OverlayStyle,
-                        visualizeSpots: request.VisualizeSpots,
-                        isInteractiveDraft: request.IsInteractiveDraft)
-                    : _engine.Render(
-                        raw, edit,
-                        baseLiftEv, asShotKelvin, asShotTint,
-                        request.ForceNeutralCompare, operation.Token,
-                        isCroppedCanvas: request.IsCroppedCanvas,
-                        overlayMaskId: request.OverlayMaskId,
-                        visualizePointColor: request.VisualizePointColor,
-                        overlayStyle: request.OverlayStyle,
-                        visualizeSpots: request.VisualizeSpots,
-                        isInteractiveDraft: request.IsInteractiveDraft);
+                return await Task.Run(() =>
+                {
+                    bool useFull = request.UseFullResolution || request.HasRoi;
+                    var raw = request.ImageAlreadyTransformed
+                        ? fujifyImage.PixelsFor(useFull)
+                        : fujifyImage.TransformForPreview(
+                            edit,
+                            useFull,
+                            request.IsCroppedCanvas,
+                            request.ApplyStraighten,
+                            applyLens: !request.ForceNeutralCompare,
+                            operation.Token);
 
-                return Task.FromResult(rendered.ToPreviewFrame(request));
+                    RenderedPhotoResult rendered;
+                    if (request.HasRoi)
+                    {
+                        int x0 = Math.Clamp(request.RoiX, 0, Math.Max(0, raw.Width - 1));
+                        int y0 = Math.Clamp(request.RoiY, 0, Math.Max(0, raw.Height - 1));
+                        int cw = Math.Clamp(request.RoiW, 1, raw.Width - x0);
+                        int ch = Math.Clamp(request.RoiH, 1, raw.Height - y0);
+
+                        int dstW = 0, dstH = 0;
+                        if (request.HasTargetSize && cw >= 8 && ch >= 8)
+                        {
+                            dstW = Math.Clamp(request.TargetWidth, 8, cw);
+                            dstH = Math.Clamp(request.TargetHeight, 8, ch);
+                        }
+                        else
+                        {
+                            int vpW = request.ViewportWidth > 100 ? request.ViewportWidth : 1600;
+                            int vpH = request.ViewportHeight > 100 ? request.ViewportHeight : 1000;
+                            long maxTargetPixels = (long)(vpW * 1.25) * (long)(vpH * 1.25);
+                            if ((long)cw * ch > Math.Max(maxTargetPixels, 1_800_000L) && (cw > vpW || ch > vpH))
+                            {
+                                double s = Math.Min((vpW * 1.20) / cw, (vpH * 1.20) / ch);
+                                if (s < 0.85)
+                                {
+                                    dstW = Math.Max(32, (int)Math.Round(cw * s));
+                                    dstH = Math.Max(32, (int)Math.Round(ch * s));
+                                }
+                            }
+                        }
+
+                        if (dstW > 0 && dstH > 0)
+                        {
+                            var resampled = RenderSupport.ResampleRegionLinearRaw(
+                                raw, x0, y0, cw, ch, dstW, dstH, operation.Token);
+                            rendered = _engine.Render(
+                                resampled, edit,
+                                baseLiftEv, asShotKelvin, asShotTint,
+                                request.ForceNeutralCompare, operation.Token,
+                                isCroppedCanvas: request.IsCroppedCanvas,
+                                overlayMaskId: request.OverlayMaskId,
+                                visualizePointColor: request.VisualizePointColor,
+                                overlayStyle: request.OverlayStyle,
+                                visualizeSpots: request.VisualizeSpots,
+                                isInteractiveDraft: request.IsInteractiveDraft);
+                        }
+                        else
+                        {
+                            rendered = _engine.RenderRegion(
+                                raw, edit,
+                                x0, y0, cw, ch,
+                                baseLiftEv, asShotKelvin, asShotTint,
+                                request.ForceNeutralCompare, operation.Token,
+                                isCroppedCanvas: request.IsCroppedCanvas,
+                                overlayMaskId: request.OverlayMaskId,
+                                visualizePointColor: request.VisualizePointColor,
+                                overlayStyle: request.OverlayStyle,
+                                visualizeSpots: request.VisualizeSpots,
+                                isInteractiveDraft: request.IsInteractiveDraft);
+                        }
+                    }
+                    else
+                    {
+                        rendered = _engine.Render(
+                            raw, edit,
+                            baseLiftEv, asShotKelvin, asShotTint,
+                            request.ForceNeutralCompare, operation.Token,
+                            isCroppedCanvas: request.IsCroppedCanvas,
+                            overlayMaskId: request.OverlayMaskId,
+                            visualizePointColor: request.VisualizePointColor,
+                            overlayStyle: request.OverlayStyle,
+                            visualizeSpots: request.VisualizeSpots,
+                            isInteractiveDraft: request.IsInteractiveDraft);
+                    }
+
+                    return rendered.ToPreviewFrame(request);
+                }, operation.Token).ConfigureAwait(false);
             }
             finally
             {
@@ -330,7 +528,9 @@ namespace Fujify.Services.PhotoEditor
                 roiW,
                 roiH,
                 scale,
-                new HistogramData(rendered.HistLuma, rendered.HistR, rendered.HistG, rendered.HistB));
+                new HistogramData(rendered.HistLuma, rendered.HistR, rendered.HistG, rendered.HistB),
+                Timings: null,
+                Generation: request.Generation);
         }
 
         internal static RenderedPhotoResult ToRenderedPhotoResult(this PreviewFrame frame) =>

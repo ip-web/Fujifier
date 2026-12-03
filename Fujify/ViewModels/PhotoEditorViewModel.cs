@@ -274,6 +274,8 @@ namespace Fujify.ViewModels
         private DecodedLinearRaw? _activePreviewRaw;
         private DecodedLinearRaw? _activeDisplayRaw;
         private DecodedLinearRaw? _activeFullRaw;
+        private IOpenImage? _activeSeamFullImage;
+        private IOpenImage? _activeSeamDisplayImage;
         private string? _activeDecodedPath;
         private int _viewportPhysW;
         private int _viewportPhysH;
@@ -807,6 +809,7 @@ namespace Fujify.ViewModels
                         _activePreviewRaw = null;
                         _activeDisplayRaw = null;
                         _activeFullRaw = null;
+                        RebuildSeamImages();
                         _activeDecodedPath = null;
                         PreviewBitmap = null;
                         RoiPreviewBitmap = null;
@@ -1277,6 +1280,7 @@ namespace Fujify.ViewModels
                     _activeDisplayRaw = Math.Max(_activeFullRaw.Width, _activeFullRaw.Height) <= target
                         ? _activeFullRaw
                         : RenderSupport.DownsampleLinearRaw(_activeFullRaw, maxEdge: target);
+                    RebuildSeamImages();
                     ClearLensRawCaches();
                     ScheduleRender(immediate: true, saveToCatalog: false);
                 }
@@ -1298,6 +1302,30 @@ namespace Fujify.ViewModels
         }
 
         private DecodedLinearRaw? GetEffectiveDisplayRaw() => _activeDisplayRaw ?? _activePreviewRaw ?? _activeDecodedRaw;
+
+        private void RebuildSeamImages()
+        {
+            var oldFull = _activeSeamFullImage;
+            var oldDisplay = _activeSeamDisplayImage;
+            _activeSeamFullImage = null;
+            _activeSeamDisplayImage = null;
+            oldFull?.Dispose();
+            oldDisplay?.Dispose();
+
+            if (_activeDisplayRaw != null)
+            {
+                _activeSeamDisplayImage = FujifyOpenImage.Wrap(
+                    _activeDisplayRaw, _activeDisplayRaw, hasFullResolution: false, sourcePath: null);
+            }
+            if (_activeFullRaw != null)
+            {
+                _activeSeamFullImage = FujifyOpenImage.Wrap(
+                    _activeFullRaw,
+                    _activeDisplayRaw ?? _activeFullRaw,
+                    hasFullResolution: true,
+                    sourcePath: null);
+            }
+        }
 
         private int _referencePixelWidth;
         public int ReferencePixelWidth
@@ -3842,6 +3870,7 @@ namespace Fujify.ViewModels
                     _activePreviewRaw = null;
                     _activeDisplayRaw = null;
                     _activeFullRaw = null;
+                    RebuildSeamImages();
                     PreviewBitmap = null;
                     return;
                 }
@@ -3910,6 +3939,7 @@ namespace Fujify.ViewModels
                 _activeDisplayRaw = decoded;
                 _activeFullRaw = null;
                 _activeDecodedRaw = decoded;
+                RebuildSeamImages();
                 _activeDecodedPath = item.FilePath;
                 RoiPreviewBitmap = null;
                 _cachedCompareBitmap = null;
@@ -4064,6 +4094,7 @@ namespace Fujify.ViewModels
 
                 _activeFullRaw = fullRaw;
                 _activeDisplayRaw = displayRaw;
+                RebuildSeamImages();
                 bool keepLowResCropProxy = IsCropMode && _activePreviewRaw != null;
                 bool deferMobileHeavyWork = (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()) && IsFitZoom && !IsBeforeAfterActive && !IsComparingOriginal;
                 if (IsFullResolutionPreview && !keepLowResCropProxy)
@@ -4525,27 +4556,26 @@ namespace Fujify.ViewModels
                 vpH = _viewportPhysH > 100 ? _viewportPhysH : 1000;
             }
 
-            // Cap zoomed intermediate resolution to ~1.25x physical viewport when zoomed out (< 80%) so panning/scrubbing never processes 15M pixels for a 1.5M screen
-            long maxTargetPixels = (long)(vpW * 1.25) * (long)(vpH * 1.25);
-            if ((long)cw * ch > Math.Max(maxTargetPixels, 1_800_000L) && (cw > vpW || ch > vpH))
-            {
-                double s = Math.Min((vpW * 1.20) / cw, (vpH * 1.20) / ch);
-                if (s < 0.85)
-                {
-                    int dstW = Math.Max(32, (int)Math.Round(cw * s));
-                    int dstH = Math.Max(32, (int)Math.Round(ch * s));
-                    var resampledRoi = RenderSupport.ResampleRegionLinearRaw(effFull, x0, y0, cw, ch, dstW, dstH, ct);
-                    return _renderEngine.Render(
-                        resampledRoi, snapshot, baseLift, asShotK, asShotTint, compare, ct,
-                        isCroppedCanvas: applyCrop, overlayMaskId: overlayMaskId, visualizePointColor: visualizePointColor,
-                        overlayStyle: MaskOverlayStyleMode, visualizeSpots: visualizeSpots, isInteractiveDraft: isInteractiveDraft);
-                }
-            }
-
-            return _renderEngine.RenderRegion(
-                effFull, snapshot, x0, y0, cw, ch, baseLift, asShotK, asShotTint, compare, ct,
-                isCroppedCanvas: applyCrop, overlayMaskId: overlayMaskId, visualizePointColor: visualizePointColor,
-                overlayStyle: MaskOverlayStyleMode, visualizeSpots: visualizeSpots, isInteractiveDraft: isInteractiveDraft);
+            var request = new RenderPreviewRequest(
+                RoiX: x0,
+                RoiY: y0,
+                RoiW: cw,
+                RoiH: ch,
+                ForceNeutralCompare: compare,
+                IsCroppedCanvas: applyCrop,
+                OverlayMaskId: overlayMaskId,
+                VisualizePointColor: visualizePointColor,
+                OverlayStyle: MaskOverlayStyleMode,
+                VisualizeSpots: visualizeSpots,
+                IsInteractiveDraft: isInteractiveDraft,
+                ApplyStraighten: false,
+                ImageAlreadyTransformed: true,
+                ViewportWidth: vpW,
+                ViewportHeight: vpH);
+            var image = FujifyOpenImage.Wrap(effFull);
+            var frame = _renderEngineSeam.RenderPreviewAsync(
+                image, snapshot, baseLift, asShotK, asShotTint, request, ct).GetAwaiter().GetResult();
+            return frame.ToRenderedPhotoResult();
         }
 
         private void RunInteractiveDraftLoop()
@@ -5599,20 +5629,36 @@ namespace Fujify.ViewModels
             try
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
-                var rendered = await Task.Run(() =>
+                bool applyCrop = !IsCropMode;
+                bool applyStraighten = !IsCropMode;
+                int vpW, vpH;
+                lock (_ctsLock)
                 {
-                    bool applyCrop = !IsCropMode;
-                    bool applyStraighten = !IsCropMode;
-                    var effectiveRaw = compare
-                        ? ImageGeometryTransform.ApplyTransform(raw, snapshot, applyCrop, ct, applyStraighten)
-                        : GetOrComputeTransformedRaw(photo, raw, snapshot, isFull: true, applyCrop: applyCrop, applyStraighten: applyStraighten);
-                    int cx = Math.Clamp(x0, 0, Math.Max(0, effectiveRaw.Width - 1));
-                    int cy = Math.Clamp(y0, 0, Math.Max(0, effectiveRaw.Height - 1));
-                    int cw = Math.Clamp(wOut, 1, effectiveRaw.Width - cx);
-                    int ch = Math.Clamp(hOut, 1, effectiveRaw.Height - cy);
-                    return RenderZoomedViewportSmart(effectiveRaw, snapshot, cx, cy, cw, ch, baseLift, asShotK, asShotTint, compare,
-                        applyCrop, overlayMaskId, visualizePointColor, VisualizeSpots && !compare, isInteractiveDraft: false, ct);
-                }).ConfigureAwait(false);
+                    vpW = _viewportPhysW > 100 ? _viewportPhysW : 1600;
+                    vpH = _viewportPhysH > 100 ? _viewportPhysH : 1000;
+                }
+                var seamImage = _activeSeamFullImage
+                    ?? FujifyOpenImage.Wrap(raw, raw, hasFullResolution: false, sourcePath: null);
+                var request = new RenderPreviewRequest(
+                    RoiX: x0,
+                    RoiY: y0,
+                    RoiW: wOut,
+                    RoiH: hOut,
+                    ForceNeutralCompare: compare,
+                    IsCroppedCanvas: applyCrop,
+                    OverlayMaskId: overlayMaskId,
+                    VisualizePointColor: visualizePointColor,
+                    OverlayStyle: MaskOverlayStyleMode,
+                    VisualizeSpots: VisualizeSpots && !compare,
+                    IsInteractiveDraft: false,
+                    ApplyStraighten: applyStraighten,
+                    UseFullResolution: true,
+                    ViewportWidth: vpW,
+                    ViewportHeight: vpH,
+                    Generation: (ulong)gen);
+                var frame = await _renderEngineSeam.RenderPreviewAsync(
+                    seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct).ConfigureAwait(false);
+                var rendered = frame.ToRenderedPhotoResult();
                 sw.Stop();
 
                 if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen) return;
@@ -5734,17 +5780,26 @@ namespace Fujify.ViewModels
             try
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
-                var rendered = await Task.Run(() =>
-                {
-                    bool applyCrop = !IsCropMode;
-                    bool applyStraighten = !IsCropMode;
-                    var effectiveRaw = compare
-                        ? ImageGeometryTransform.ApplyTransform(raw, snapshot, applyCrop, ct, applyStraighten)
-                        : GetOrComputeTransformedRaw(photo, raw, snapshot, isFull: useFullRes, applyCrop: applyCrop, applyStraighten: applyStraighten);
-                    return _renderEngine.Render(effectiveRaw, snapshot, baseLift, asShotK, asShotTint, compare, ct,
-                        isCroppedCanvas: applyCrop, overlayMaskId: overlayMaskId, visualizePointColor: visualizePointColor,
-                        overlayStyle: MaskOverlayStyleMode, visualizeSpots: VisualizeSpots && !compare);
-                }).ConfigureAwait(false);
+                bool applyCrop = !IsCropMode;
+                bool applyStraighten = !IsCropMode;
+                var seamImage = ReferenceEquals(raw, _activeFullRaw)
+                    ? _activeSeamFullImage
+                    : _activeSeamDisplayImage;
+                seamImage ??= FujifyOpenImage.Wrap(raw, raw, hasFullResolution: false, sourcePath: null);
+                var request = new RenderPreviewRequest(
+                    ForceNeutralCompare: compare,
+                    IsCroppedCanvas: applyCrop,
+                    OverlayMaskId: overlayMaskId,
+                    VisualizePointColor: visualizePointColor,
+                    OverlayStyle: MaskOverlayStyleMode,
+                    VisualizeSpots: VisualizeSpots && !compare,
+                    IsInteractiveDraft: false,
+                    ApplyStraighten: applyStraighten,
+                    UseFullResolution: ReferenceEquals(raw, _activeFullRaw),
+                    Generation: (ulong)gen);
+                var frame = await _renderEngineSeam.RenderPreviewAsync(
+                    seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct).ConfigureAwait(false);
+                var rendered = frame.ToRenderedPhotoResult();
                 sw.Stop();
 
                 if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen) return;

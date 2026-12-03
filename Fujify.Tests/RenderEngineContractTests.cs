@@ -318,6 +318,110 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task FujifyAdapter_TransformedPreview_MatchesLegacyPath()
+        {
+            string? root = FindRepoRoot();
+            if (root == null)
+            {
+                return;
+            }
+
+            string[] files =
+            [
+                Path.Combine(root, "test_files", "Fujifilm-X-T4.RAF"),
+                Path.Combine(root, "test_files", "Canon-EOS-D60.CRW")
+            ];
+
+            foreach (string rawPath in files)
+            {
+                if (!File.Exists(rawPath))
+                {
+                    continue;
+                }
+
+                var (ok, full, _) = await DngLabNative.DecodeLinearRgbAsync(rawPath, maxEdge: 800);
+                if (!ok || full == null)
+                {
+                    continue;
+                }
+
+                var display = RenderSupport.DownsampleLinearRaw(full, 400);
+                var image = FujifyOpenImage.Wrap(full, display, hasFullResolution: true, sourcePath: null);
+                var engine = new RawPhotoRenderEngine();
+                await using var adapter = new FujifyRenderEngineAdapter(engine);
+                var edit = new RawEditParameters
+                {
+                    FilmProfile = FilmProfileId.FLog2Flat,
+                    ExposureEv = 0.1f,
+                    Rotation90Steps = 1,
+                    FlipHorizontal = true,
+                    StraightenAngleDeg = 1.5f,
+                    CropLeft = 0.05f,
+                    CropTop = 0.07f,
+                    CropWidth = 0.8f,
+                    CropHeight = 0.7f,
+                    CropAspectPreset = CropAspectRatioPreset.Free
+                };
+
+                var (asShotK, asShotTint) = WhiteBalanceMath.EstimateAsShotTemperatureAndTint(
+                    full.WbCoeffs, full.CamToSrgb);
+
+                var legacyDisplay = ImageGeometryTransform.ApplyTransform(
+                    RenderSupport.ApplyOpticalLensCorrectionIfEnabled(display, edit),
+                    edit, applyCrop: true, CancellationToken.None, applyStraighten: true);
+                var expectedDisplay = engine.Render(
+                    legacyDisplay, edit, 0f, asShotK, asShotTint, false, CancellationToken.None,
+                    isCroppedCanvas: true);
+                var actualDisplay = await adapter.RenderPreviewAsync(
+                    image, edit, 0f, asShotK, asShotTint,
+                    new RenderPreviewRequest(ApplyStraighten: true, UseFullResolution: false));
+                Assert.True(expectedDisplay.BgraBytes.SequenceEqual(actualDisplay.BgraBytes),
+                    $"{Path.GetFileName(rawPath)}: display preview diverged");
+
+                var legacyFull = ImageGeometryTransform.ApplyTransform(
+                    RenderSupport.ApplyOpticalLensCorrectionIfEnabled(full, edit),
+                    edit, applyCrop: true, CancellationToken.None, applyStraighten: true);
+                var expectedFull = engine.Render(
+                    legacyFull, edit, 0f, asShotK, asShotTint, false, CancellationToken.None,
+                    isCroppedCanvas: true);
+                var actualFull = await adapter.RenderPreviewAsync(
+                    image, edit, 0f, asShotK, asShotTint,
+                    new RenderPreviewRequest(ApplyStraighten: true, UseFullResolution: true));
+                Assert.True(expectedFull.BgraBytes.SequenceEqual(actualFull.BgraBytes),
+                    $"{Path.GetFileName(rawPath)}: full preview diverged");
+
+                int cw = Math.Min(160, legacyFull.Width);
+                int ch = Math.Min(120, legacyFull.Height);
+                int x0 = Math.Max(0, (legacyFull.Width - cw) / 3);
+                int y0 = Math.Max(0, (legacyFull.Height - ch) / 3);
+                var expectedRoi = engine.RenderRegion(
+                    legacyFull, edit, x0, y0, cw, ch, 0f, asShotK, asShotTint, false, CancellationToken.None,
+                    isCroppedCanvas: true);
+                var actualRoi = await adapter.RenderPreviewAsync(
+                    image, edit, 0f, asShotK, asShotTint,
+                    new RenderPreviewRequest(RoiX: x0, RoiY: y0, RoiW: cw, RoiH: ch,
+                        ApplyStraighten: true, UseFullResolution: true));
+                Assert.True(expectedRoi.BgraBytes.SequenceEqual(actualRoi.BgraBytes),
+                    $"{Path.GetFileName(rawPath)}: ROI preview diverged");
+
+                int dstW = Math.Max(32, cw / 2);
+                int dstH = Math.Max(32, ch / 2);
+                var resampled = RenderSupport.ResampleRegionLinearRaw(
+                    legacyFull, x0, y0, cw, ch, dstW, dstH);
+                var expectedResampled = engine.Render(
+                    resampled, edit, 0f, asShotK, asShotTint, false, CancellationToken.None,
+                    isCroppedCanvas: true);
+                var actualResampled = await adapter.RenderPreviewAsync(
+                    image, edit, 0f, asShotK, asShotTint,
+                    new RenderPreviewRequest(RoiX: x0, RoiY: y0, RoiW: cw, RoiH: ch,
+                        ApplyStraighten: true, UseFullResolution: true,
+                        TargetWidth: dstW, TargetHeight: dstH));
+                Assert.True(expectedResampled.BgraBytes.SequenceEqual(actualResampled.BgraBytes),
+                    $"{Path.GetFileName(rawPath)}: resampled ROI preview diverged");
+            }
+        }
+
+        [Fact]
         public async Task FujifyAdapter_Cancel_AfterCompletedRender_IsSafe()
         {
             await using var engine = RenderEngineFactory.Create(RenderEngineKind.Fujify);

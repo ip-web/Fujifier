@@ -69,7 +69,8 @@ namespace Fujify.Services.PhotoEditor
         int RoiHeight,
         double Scale,
         HistogramData Histogram,
-        IReadOnlyList<RenderStageTiming>? Timings = null)
+        IReadOnlyList<RenderStageTiming>? Timings = null,
+        ulong Generation = 0)
     {
         public int PixelCount => Width * Height;
     }
@@ -115,7 +116,13 @@ namespace Fujify.Services.PhotoEditor
         bool VisualizeSpots = false,
         bool IsInteractiveDraft = false,
         int TargetWidth = 0,
-        int TargetHeight = 0)
+        int TargetHeight = 0,
+        bool ApplyStraighten = true,
+        bool UseFullResolution = false,
+        bool ImageAlreadyTransformed = false,
+        int ViewportWidth = 0,
+        int ViewportHeight = 0,
+        ulong Generation = 0)
     {
         public bool HasRoi => RoiW > 0 && RoiH > 0;
         public bool HasTargetSize => TargetWidth > 0 && TargetHeight > 0;
