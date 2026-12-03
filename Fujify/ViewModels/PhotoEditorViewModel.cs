@@ -1777,7 +1777,41 @@ namespace Fujify.ViewModels
                     OnPropertyChanged(nameof(IsOutputSharpeningVisible));
                     OnPropertyChanged(nameof(IsOutputSharpeningActive));
                     OnPropertyChanged(nameof(ExportPreviousSummary));
+                    RefreshExportEngineNote();
                 }
+            }
+        }
+
+        private string? _exportEngineNote;
+        /// <summary>
+        /// S26: why this export will use the Fujify rail when the chosen
+        /// engine cannot serve the request, or null when it serves it.
+        /// </summary>
+        public string? ExportEngineNote
+        {
+            get => _exportEngineNote;
+            private set
+            {
+                if (SetProperty(ref _exportEngineNote, value))
+                {
+                    OnPropertyChanged(nameof(HasExportEngineNote));
+                }
+            }
+        }
+
+        public bool HasExportEngineNote => !string.IsNullOrEmpty(_exportEngineNote);
+
+        private void RefreshExportEngineNote()
+        {
+            try
+            {
+                ExportEngineNote = _renderEngineSeam is FallbackRenderEngine fallback
+                    ? fallback.ExportFallbackReason(BuildExportSettings())
+                    : null;
+            }
+            catch
+            {
+                ExportEngineNote = null;
             }
         }
 
@@ -1804,6 +1838,7 @@ namespace Fujify.ViewModels
                     OnPropertyChanged(nameof(IsExportColorSpaceVisible));
                     OnPropertyChanged(nameof(IsOutputSharpeningActive));
                     OnPropertyChanged(nameof(ExportPreviousSummary));
+                    RefreshExportEngineNote();
                 }
             }
         }
@@ -1917,7 +1952,13 @@ namespace Fujify.ViewModels
         public bool IsExportModalOpen
         {
             get => _isExportModalOpen;
-            set => SetProperty(ref _isExportModalOpen, value);
+            set
+            {
+                if (SetProperty(ref _isExportModalOpen, value) && value)
+                {
+                    RefreshExportEngineNote();
+                }
+            }
         }
 
         public enum PhotoExportBatchScope

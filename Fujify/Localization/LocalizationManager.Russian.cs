@@ -335,6 +335,7 @@ namespace Fujify.Localization
                 ["AutoOpenInCaptureOne"] = "Автоматически открывать готовые фото в Capture One",
                 ["AutoOpenInCaptureOneDesc"] = "Автоматически запускает Capture One с обработанными файлами RAF",
             };
+            dict["EditorExportWideGamutNote"] = "Экспорт в широком охвате преобразует пиксели из результата, ограниченного sRGB дисплея; новые цвета вне sRGB не восстанавливаются.";
             _translations["ru"] = dict;
         }
     }

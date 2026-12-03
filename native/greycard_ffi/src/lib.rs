@@ -21,12 +21,17 @@ use greycard_core::image::WorkingImage;
 use greycard_core::raw::{Calibration, Orientation, RawFrame, Samples, SensorLayout};
 use greycard_core::{CameraProfile, TempTint, WhiteBalance, WhitePoint};
 use greycard_edit::Edit;
+use greycard_render::export::{self, Format, Metadata, Sharpen, Space};
 use greycard_render::fujifilm::{FujifilmFinish, Lut3D, encode_flog2};
 
+mod crop;
 mod debug_stage;
 mod preview;
 
-pub const GC_ABI_VERSION: u32 = 1;
+/// S26 bumps the ABI: the export descriptor grew the size, colour-space,
+/// sharpen, dither/profile flags, cancellation generation and the
+/// caller-owned pixel buffer.
+pub const GC_ABI_VERSION: u32 = 2;
 pub const GC_PING: i32 = 0x5049_4E47;
 
 pub const GC_OK: i32 = 0;
@@ -36,6 +41,7 @@ pub const GC_ERR_BUFFER_TOO_SMALL: i32 = 3;
 pub const GC_ERR_PANIC: i32 = 4;
 pub const GC_ERR_IO: i32 = 5;
 pub const GC_ERR_ABI: i32 = 6;
+pub const GC_ERR_CANCELLED: i32 = 7;
 
 pub const GC_PIXEL_BGRA8: u32 = 1;
 /// Diagnostic only (S14): interleaved f32 RGB in the working space,
@@ -142,16 +148,73 @@ pub struct GcDebugImageInfo {
 pub type GcProgressFn =
     Option<unsafe extern "C" fn(stage: *const c_char, fraction: f32, user: *mut c_void)>;
 
+/// S26 export formats. JPEG, PNG, TIFF 16-bit and TIFF 8-bit are written
+/// to `output_path` by GreyCard; RGB16 and RGBA16 are written into the
+/// caller's `dst_pixels` for the C# encoders (HEIC, UltraHDR).
+pub const GC_EXPORT_JPEG: u32 = 0;
+pub const GC_EXPORT_PNG: u32 = 1;
+pub const GC_EXPORT_TIFF16: u32 = 2;
+pub const GC_EXPORT_TIFF8: u32 = 3;
+pub const GC_EXPORT_RGB16: u32 = 100;
+pub const GC_EXPORT_RGBA16: u32 = 101;
+
+/// Output spaces, the five the export offers, in the C# enum's order.
+pub const GC_SPACE_SRGB: u32 = 0;
+pub const GC_SPACE_DISPLAY_P3: u32 = 1;
+pub const GC_SPACE_ADOBE_RGB: u32 = 2;
+pub const GC_SPACE_REC2020: u32 = 3;
+pub const GC_SPACE_PROPHOTO: u32 = 4;
+
+/// Output sharpening levels.
+pub const GC_SHARPEN_OFF: u32 = 0;
+pub const GC_SHARPEN_LOW: u32 = 1;
+pub const GC_SHARPEN_STANDARD: u32 = 2;
+pub const GC_SHARPEN_HIGH: u32 = 3;
+
+/// Bit 0: write the space's ICC profile into the file. Bit 1: allow
+/// eight-bit dither (a JPEG is still only dithered at quality 95 and
+/// above, as GreyCard's own rule).
+pub const GC_EXPORT_EMBED_PROFILE: u32 = 1;
+pub const GC_EXPORT_DITHER: u32 = 2;
+
 #[repr(C)]
 pub struct GcExportDesc {
     pub struct_size: u32,
     pub abi_version: u32,
+    /// Unused when `image` is a full open; kept for a future path-only
+    /// export and for the source name in the file's account of itself.
     pub raw_path: *const c_char,
+    /// The destination in a path format; null in a pixel format.
     pub output_path: *const c_char,
     pub format: u32,
+    /// JPEG quality, 1 to 100.
     pub quality: u32,
+    /// The long side in pixels; zero is the picture's own size.
+    pub long_edge: u32,
+    pub space: u32,
+    pub sharpen: u32,
+    /// [`GC_EXPORT_EMBED_PROFILE`] | [`GC_EXPORT_DITHER`].
+    pub flags: u32,
+    /// The caller's request id. `gc_cancel(engine, g)` stops an export
+    /// whose id is `g` or lower.
+    pub generation: u64,
     pub progress: GcProgressFn,
     pub user: *mut c_void,
+    /// The caller's buffer for a pixel format; null to ask its size.
+    pub dst_pixels: *mut u8,
+    pub dst_len: usize,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+pub struct GcExportInfo {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub required_size: u64,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub format: u32,
 }
 
 pub struct GcEngine {
@@ -170,6 +233,21 @@ pub struct GcEngine {
     /// S22: the most bytes a full open's detail-stage cache may hold.
     /// Zero disables the cache; an entry over the budget is not kept.
     detail_budget: Mutex<u64>,
+    /// S26: exports with an id at or below this are cancelled.
+    cancel_generation: Mutex<u64>,
+    /// S27: whether a full open's uncached ROI render cuts the mosaic.
+    crop_develop: Mutex<bool>,
+    /// Diagnostic (S27): whether the develop runs CA correction and hot
+    /// pixel repair. On by default; the seam study turns them off to
+    /// isolate the crop's border from the global measurements.
+    develop_ca: Mutex<bool>,
+    develop_hot: Mutex<bool>,
+    /// Diagnostic (S27): whether highlight reconstruction runs.
+    develop_highlights: Mutex<bool>,
+    /// Diagnostic (S27): pin the dual demosaic's threshold to zero (the
+    /// detail demosaic alone), so the frame-global threshold of the
+    /// full develop and of a crop cannot differ.
+    develop_dual_fixed: Mutex<bool>,
     generation: Mutex<u64>,
 }
 
@@ -214,6 +292,9 @@ pub struct CachedDevelop {
     pub profile: Option<Arc<CameraProfile>>,
 }
 
+/// S27: the full frame prepared once — levels, white balance, hot
+/// pixels, CA correction, highlight reconstruction, noise — so a crop
+/// demosaics its own region with the whole frame's measurements.
 pub struct GcImage {
     data: GcImageData,
     info: GcImageInfo,
@@ -221,6 +302,8 @@ pub struct GcImage {
     /// S22: the detail-stage result for one edit key on a full open.
     detail_cache: Mutex<Option<preview::DetailCacheEntry>>,
     detail_stats: Mutex<preview::DetailCacheStats>,
+    /// S27: the prepared full frame, when a crop needed it.
+    prepared: Mutex<Option<Arc<greycard_core::develop::Prepared>>>,
 }
 
 unsafe fn set_error(buf: *mut c_char, len: usize, msg: &str) {
@@ -339,6 +422,12 @@ pub unsafe extern "C" fn gc_engine_create(
             base_lift: Mutex::new(0.0),
             profile_override: Mutex::new(None),
             detail_budget: Mutex::new(GC_DEFAULT_DETAIL_CACHE_BUDGET_BYTES),
+            cancel_generation: Mutex::new(0),
+            crop_develop: Mutex::new(true),
+            develop_ca: Mutex::new(true),
+            develop_hot: Mutex::new(true),
+            develop_highlights: Mutex::new(true),
+            develop_dual_fixed: Mutex::new(false),
             generation: Mutex::new(0),
         });
         unsafe { *out_engine = Box::into_raw(engine) };
@@ -502,6 +591,7 @@ pub unsafe extern "C" fn gc_image_open(
                                 developed: Mutex::new(None),
                                 detail_cache: Mutex::new(None),
                                 detail_stats: Mutex::new(preview::DetailCacheStats::default()),
+                                prepared: Mutex::new(None),
                             };
                             unsafe { *out_image = Box::into_raw(Box::new(image)) };
                             return GC_OK;
@@ -523,6 +613,7 @@ pub unsafe extern "C" fn gc_image_open(
                     developed: Mutex::new(None),
                     detail_cache: Mutex::new(None),
                     detail_stats: Mutex::new(preview::DetailCacheStats::default()),
+                                prepared: Mutex::new(None),
                 });
                 unsafe { *out_image = Box::into_raw(image) };
                 GC_OK
@@ -571,16 +662,27 @@ pub unsafe extern "C" fn gc_image_memory(image: *mut GcImage) -> u64 {
         .map_or(0u64, |c| {
             (c.image.data.capacity() * std::mem::size_of::<f32>()) as u64
         });
+    let prepared = image
+        .prepared
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map_or(0u64, |p| {
+            (p.samples.capacity() * std::mem::size_of::<f32>()) as u64
+        });
     match &image.data {
         GcImageData::Full(frame) => {
             let mosaic = match &frame.samples {
                 Samples::U16(v) => (v.capacity() * std::mem::size_of::<u16>()) as u64,
                 Samples::F32(v) => (v.capacity() * std::mem::size_of::<f32>()) as u64,
             };
-            mosaic + cached + cached_detail
+            mosaic + cached + cached_detail + prepared
         }
         GcImageData::Reduced { image, .. } => {
-            (image.data.capacity() * std::mem::size_of::<f32>()) as u64 + cached + cached_detail
+            (image.data.capacity() * std::mem::size_of::<f32>()) as u64
+                + cached
+                + cached_detail
+                + prepared
         }
         GcImageData::Metadata => 0,
     }
@@ -598,6 +700,56 @@ pub unsafe extern "C" fn gc_set_detail_budget(engine: *mut GcEngine, bytes: u64)
         .detail_budget
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = bytes;
+    GC_OK
+}
+
+/// S27: whether a full open's ROI render cuts the mosaic when the
+/// develop or detail cache does not serve it. On by default; the
+/// timing test turns it off for the full-frame comparison.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_set_crop_develop(engine: *mut GcEngine, on: u32) -> i32 {
+    if engine.is_null() {
+        return GC_ERR_INVALID_ARGUMENT;
+    }
+    let engine_ref = unsafe { &*engine };
+    *engine_ref
+        .crop_develop
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = on != 0;
+    GC_OK
+}
+
+/// Diagnostic (S27): turn chromatic-aberration correction and hot-pixel
+/// repair on or off for both develop paths, to isolate a crop's border
+/// from the global measurements. The app never calls this.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_debug_develop_stages(
+    engine: *mut GcEngine,
+    ca: u32,
+    hot: u32,
+    highlights: u32,
+    dual_fixed: u32,
+) -> i32 {
+    if engine.is_null() {
+        return GC_ERR_INVALID_ARGUMENT;
+    }
+    let engine_ref = unsafe { &*engine };
+    *engine_ref
+        .develop_ca
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = ca != 0;
+    *engine_ref
+        .develop_hot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = hot != 0;
+    *engine_ref
+        .develop_highlights
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = highlights != 0;
+    *engine_ref
+        .develop_dual_fixed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = dual_fixed != 0;
     GC_OK
 }
 
@@ -872,6 +1024,89 @@ pub unsafe extern "C" fn gc_preview(
     })
 }
 
+/// Diagnostic only (S27): the crop develop's linear region, in
+/// full-image working coordinates, for the seam check against
+/// `gc_debug_linear`. The app never calls this.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_debug_develop_crop(
+    engine: *mut GcEngine,
+    image: *mut GcImage,
+    roi_x: u32,
+    roi_y: u32,
+    roi_w: u32,
+    roi_h: u32,
+    dst: *mut u8,
+    dst_len: usize,
+    out_info: *mut GcDebugImageInfo,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() || image.is_null() {
+            unsafe { set_error(error, error_len, "engine or image is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        if roi_w == 0 || roi_h == 0 {
+            unsafe { set_error(error, error_len, "ROI size must be non-zero") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let engine_ref = unsafe { &*engine };
+        let image_ref = unsafe { &*image };
+        let (edit, _, _) = preview::current(engine_ref);
+        let region = match crate::crop::develop_crop(
+            engine_ref,
+            image_ref,
+            &edit,
+            roi_x as usize,
+            roi_y as usize,
+            roi_w as usize,
+            roi_h as usize,
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                unsafe { set_error(error, error_len, &e) };
+                return GC_ERR_IO;
+            }
+        };
+        let width = region.width;
+        let height = region.height;
+        let required = (width as u64) * (height as u64) * 3 * 4;
+        if !out_info.is_null() {
+            unsafe {
+                *out_info = GcDebugImageInfo {
+                    struct_size: std::mem::size_of::<GcDebugImageInfo>() as u32,
+                    abi_version: GC_ABI_VERSION,
+                    required_size: required,
+                    width: width as u32,
+                    height: height as u32,
+                    stride: (width as u64 * 3 * 4) as u32,
+                    format: GC_PIXEL_F32_RGB_LINEAR_WORKING,
+                };
+            }
+        }
+        if dst.is_null() {
+            unsafe { set_error(error, error_len, "destination buffer is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        if (dst_len as u64) < required {
+            unsafe { set_error(error, error_len, "destination buffer is too small") };
+            return GC_ERR_BUFFER_TOO_SMALL;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                region.data.as_ptr() as *const u8,
+                dst,
+                region.data.len() * std::mem::size_of::<f32>(),
+            );
+        }
+        GC_OK
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_debug_develop_crop") };
+        GC_ERR_PANIC
+    })
+}
+
 /// Diagnostic only (S14): the developed linear working-space picture
 /// (optionally a crop in full-image coordinates), interleaved f32 RGB.
 /// Not used by the app; it exists so decode isolation can compare the
@@ -1087,14 +1322,454 @@ pub unsafe extern "C" fn gc_debug_stage(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gc_export(
-    _engine: *mut GcEngine,
-    _image: *mut GcImage,
-    _desc: *const GcExportDesc,
+    engine: *mut GcEngine,
+    image: *mut GcImage,
+    desc: *const GcExportDesc,
+    out_info: *mut GcExportInfo,
     error: *mut c_char,
     error_len: usize,
 ) -> i32 {
-    unsafe { set_error(error, error_len, "export is not implemented") };
-    GC_ERR_NOT_IMPLEMENTED
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() || image.is_null() || desc.is_null() {
+            unsafe { set_error(error, error_len, "engine, image or desc is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let d = unsafe { &*desc };
+        if d.abi_version != GC_ABI_VERSION {
+            unsafe { set_error(error, error_len, "unsupported ABI version") };
+            return GC_ERR_ABI;
+        }
+        if d.struct_size < std::mem::size_of::<GcExportDesc>() as u32 {
+            unsafe { set_error(error, error_len, "export desc struct is too small") };
+            return GC_ERR_ABI;
+        }
+        let engine_ref = unsafe { &*engine };
+        let image_ref = unsafe { &*image };
+        if !matches!(image_ref.data, GcImageData::Full(_)) {
+            unsafe { set_error(error, error_len, "export needs a full-resolution open") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+
+        let pixel_format = d.format == GC_EXPORT_RGB16 || d.format == GC_EXPORT_RGBA16;
+        let format = match d.format {
+            GC_EXPORT_JPEG => Format::Jpeg,
+            GC_EXPORT_PNG => Format::Png,
+            GC_EXPORT_TIFF16 => Format::Tiff,
+            GC_EXPORT_TIFF8 => Format::Tiff8,
+            // A pixel export is the 16-bit finish's samples.
+            GC_EXPORT_RGB16 | GC_EXPORT_RGBA16 => Format::Tiff,
+            _ => {
+                unsafe { set_error(error, error_len, "unsupported export format") };
+                return GC_ERR_INVALID_ARGUMENT;
+            }
+        };
+        let space = match d.space {
+            GC_SPACE_SRGB => Space::Srgb,
+            GC_SPACE_DISPLAY_P3 => Space::DisplayP3,
+            GC_SPACE_ADOBE_RGB => Space::AdobeRgb,
+            GC_SPACE_REC2020 => Space::Rec2020,
+            GC_SPACE_PROPHOTO => Space::ProPhotoRgb,
+            _ => {
+                unsafe { set_error(error, error_len, "unsupported colour space") };
+                return GC_ERR_INVALID_ARGUMENT;
+            }
+        };
+        let sharpen = match d.sharpen {
+            GC_SHARPEN_OFF => Sharpen::Off,
+            GC_SHARPEN_LOW => Sharpen::Low,
+            GC_SHARPEN_STANDARD => Sharpen::Standard,
+            GC_SHARPEN_HIGH => Sharpen::High,
+            _ => {
+                unsafe { set_error(error, error_len, "unsupported sharpen level") };
+                return GC_ERR_INVALID_ARGUMENT;
+            }
+        };
+        let output_path = if pixel_format {
+            None
+        } else {
+            match unsafe { c_path(d.output_path) } {
+                Some(p) => Some(p),
+                None => {
+                    unsafe { set_error(error, error_len, "output_path is null or not UTF-8") };
+                    return GC_ERR_INVALID_ARGUMENT;
+                }
+            }
+        };
+
+        let (edit, fujifilm, base_lift) = preview::current(engine_ref);
+        let generation = d.generation;
+
+        let progress = |stage: &str, fraction: f32| {
+            if let Some(f) = d.progress {
+                if let Ok(name) = std::ffi::CString::new(stage) {
+                    unsafe { f(name.as_ptr(), fraction, d.user) };
+                }
+            }
+        };
+        let cancelled = || -> bool {
+            if generation == 0 {
+                return false;
+            }
+            let at = *engine_ref
+                .cancel_generation
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            generation <= at
+        };
+        if cancelled() {
+            return GC_ERR_CANCELLED;
+        }
+        progress("decode", 0.02);
+        let prepared = match preview::prepare_working(engine_ref, image_ref, &edit) {
+            Ok(p) => p,
+            Err(e) => {
+                unsafe { set_error(error, error_len, &e) };
+                return GC_ERR_IO;
+            }
+        };
+        progress("develop", 0.25);
+        if cancelled() {
+            return GC_ERR_CANCELLED;
+        }
+        let baked = match preview::build_baked(engine_ref, &edit, fujifilm, base_lift) {
+            Ok(b) => b,
+            Err(e) => {
+                unsafe { set_error(error, error_len, &e) };
+                return GC_ERR_IO;
+            }
+        };
+        let picture = prepared.image();
+        let frame = preview::frame_closure(&edit, picture.width, picture.height);
+        let settings = export::Settings {
+            format,
+            quality: d.quality.clamp(1, 100) as u8,
+            long_edge: (d.long_edge > 0).then_some(d.long_edge),
+            space: space.into(),
+            embed_profile: d.flags & GC_EXPORT_EMBED_PROFILE != 0,
+            sharpen,
+            metadata: Metadata::None,
+            dither: d.flags & GC_EXPORT_DITHER != 0,
+            ..export::Settings::default()
+        };
+        let mut hook = |stage: &'static str, fraction: f32| -> bool {
+            progress(stage, 0.25 + fraction * 0.70);
+            !cancelled()
+        };
+        let rendered = match export::render_finish_first(picture, &baked, &settings, frame, &mut hook)
+        {
+            Ok(r) => r,
+            Err(e) if e.to_string().contains("cancelled") => return GC_ERR_CANCELLED,
+            Err(e) => {
+                unsafe { set_error(error, error_len, &format!("export: {e}")) };
+                return GC_ERR_IO;
+            }
+        };
+        if cancelled() {
+            return GC_ERR_CANCELLED;
+        }
+
+        if let Some(path) = output_path {
+            let source_name = unsafe { c_path(d.raw_path) }
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+            let origin = export::Origin {
+                source_name,
+                edit: None,
+                said: greycard_core::exif::Rights::default(),
+            };
+            if let Err(e) = export::write(&rendered, &settings, &path, None, &origin) {
+                unsafe { set_error(error, error_len, &format!("write: {e}")) };
+                return GC_ERR_IO;
+            }
+            progress("encode", 1.0);
+            if !out_info.is_null() {
+                unsafe {
+                    *out_info = GcExportInfo {
+                        struct_size: std::mem::size_of::<GcExportInfo>() as u32,
+                        abi_version: GC_ABI_VERSION,
+                        required_size: 0,
+                        width: rendered.width,
+                        height: rendered.height,
+                        stride: 0,
+                        format: d.format,
+                    }
+                };
+            }
+            return GC_OK;
+        }
+
+        // A pixel export: 16-bit RGB or RGBA into the caller's buffer.
+        let export::Pixels::Sixteen(samples) = &rendered.pixels else {
+            unsafe { set_error(error, error_len, "a pixel export must be sixteen bits") };
+            return GC_ERR_IO;
+        };
+        let (w, h) = (rendered.width as usize, rendered.height as usize);
+        let channels = if d.format == GC_EXPORT_RGBA16 { 4 } else { 3 };
+        if samples.len() != w * h * 3 {
+            unsafe { set_error(error, error_len, "a pixel export must be colour") };
+            return GC_ERR_IO;
+        }
+        let required = (w as u64) * (h as u64) * channels as u64 * 2;
+        if !out_info.is_null() {
+            unsafe {
+                *out_info = GcExportInfo {
+                    struct_size: std::mem::size_of::<GcExportInfo>() as u32,
+                    abi_version: GC_ABI_VERSION,
+                    required_size: required,
+                    width: rendered.width,
+                    height: rendered.height,
+                    stride: (rendered.width * channels as u32) * 2,
+                    format: d.format,
+                }
+            };
+        }
+        if d.dst_pixels.is_null() || (d.dst_len as u64) < required {
+            unsafe { set_error(error, error_len, "destination buffer is too small") };
+            return GC_ERR_BUFFER_TOO_SMALL;
+        }
+        let dst = unsafe { std::slice::from_raw_parts_mut(d.dst_pixels, required as usize) };
+        if channels == 3 {
+            for (i, v) in samples.iter().enumerate() {
+                let at = i * 2;
+                dst[at..at + 2].copy_from_slice(&v.to_le_bytes());
+            }
+        } else {
+            for px in 0..w * h {
+                for c in 0..3 {
+                    let at = (px * 4 + c) * 2;
+                    dst[at..at + 2].copy_from_slice(&samples[px * 3 + c].to_le_bytes());
+                }
+                let at = (px * 4 + 3) * 2;
+                dst[at..at + 2].copy_from_slice(&u16::MAX.to_le_bytes());
+            }
+        }
+        progress("encode", 1.0);
+        GC_OK
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_export") };
+        GC_ERR_PANIC
+    })
+}
+
+/// Diagnostic only (S26): the export rail over a caller-owned f32 RGB
+/// picture, so the finish-first order and the post-finish stages can be
+/// measured without a RAW. `linear_srgb` 1 treats the picture as linear
+/// sRGB and runs only the resize/sharpen/convert/quantize half (the
+/// rail both engines share); 0 treats it as the working space and runs
+/// the finish first. The app never calls this.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_debug_export_linear(
+    engine: *mut GcEngine,
+    desc: *const GcExportDesc,
+    width: u32,
+    height: u32,
+    src: *const f32,
+    src_len: usize,
+    linear_srgb: u32,
+    out_info: *mut GcExportInfo,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() || desc.is_null() || src.is_null() {
+            unsafe { set_error(error, error_len, "engine, desc or source is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        if width == 0 || height == 0 {
+            unsafe { set_error(error, error_len, "source size must be non-zero") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let d = unsafe { &*desc };
+        if d.abi_version != GC_ABI_VERSION
+            || d.struct_size < std::mem::size_of::<GcExportDesc>() as u32
+        {
+            unsafe { set_error(error, error_len, "unsupported export desc") };
+            return GC_ERR_ABI;
+        }
+        let required = (width as u64) * (height as u64) * 3;
+        if (src_len as u64) < required {
+            unsafe { set_error(error, error_len, "source buffer is too small") };
+            return GC_ERR_BUFFER_TOO_SMALL;
+        }
+        let pixel_format = d.format == GC_EXPORT_RGB16 || d.format == GC_EXPORT_RGBA16;
+        let format = match d.format {
+            GC_EXPORT_JPEG => Format::Jpeg,
+            GC_EXPORT_PNG => Format::Png,
+            GC_EXPORT_TIFF16 => Format::Tiff,
+            GC_EXPORT_TIFF8 => Format::Tiff8,
+            GC_EXPORT_RGB16 | GC_EXPORT_RGBA16 => Format::Tiff,
+            _ => {
+                unsafe { set_error(error, error_len, "unsupported export format") };
+                return GC_ERR_INVALID_ARGUMENT;
+            }
+        };
+        let space = match d.space {
+            GC_SPACE_SRGB => Space::Srgb,
+            GC_SPACE_DISPLAY_P3 => Space::DisplayP3,
+            GC_SPACE_ADOBE_RGB => Space::AdobeRgb,
+            GC_SPACE_REC2020 => Space::Rec2020,
+            GC_SPACE_PROPHOTO => Space::ProPhotoRgb,
+            _ => {
+                unsafe { set_error(error, error_len, "unsupported colour space") };
+                return GC_ERR_INVALID_ARGUMENT;
+            }
+        };
+        let sharpen = match d.sharpen {
+            GC_SHARPEN_OFF => Sharpen::Off,
+            GC_SHARPEN_LOW => Sharpen::Low,
+            GC_SHARPEN_STANDARD => Sharpen::Standard,
+            GC_SHARPEN_HIGH => Sharpen::High,
+            _ => {
+                unsafe { set_error(error, error_len, "unsupported sharpen level") };
+                return GC_ERR_INVALID_ARGUMENT;
+            }
+        };
+        let output_path = if pixel_format {
+            None
+        } else {
+            match unsafe { c_path(d.output_path) } {
+                Some(p) => Some(p),
+                None => {
+                    unsafe { set_error(error, error_len, "output_path is null or not UTF-8") };
+                    return GC_ERR_INVALID_ARGUMENT;
+                }
+            }
+        };
+        let settings = export::Settings {
+            format,
+            quality: d.quality.clamp(1, 100) as u8,
+            long_edge: (d.long_edge > 0).then_some(d.long_edge),
+            space: space.into(),
+            embed_profile: d.flags & GC_EXPORT_EMBED_PROFILE != 0,
+            sharpen,
+            metadata: Metadata::None,
+            dither: d.flags & GC_EXPORT_DITHER != 0,
+            ..export::Settings::default()
+        };
+        let engine_ref = unsafe { &*engine };
+        let generation = d.generation;
+        let cancelled = || -> bool {
+            if generation == 0 {
+                return false;
+            }
+            let at = *engine_ref
+                .cancel_generation
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            generation <= at
+        };
+        if cancelled() {
+            return GC_ERR_CANCELLED;
+        }
+        let pixels = unsafe { std::slice::from_raw_parts(src, required as usize) };
+        let working = match WorkingImage::from_data(width as usize, height as usize, pixels.to_vec()) {
+            Ok(w) => w,
+            Err(e) => {
+                unsafe { set_error(error, error_len, &e.to_string()) };
+                return GC_ERR_INVALID_ARGUMENT;
+            }
+        };
+        let mut hook = |stage: &'static str, fraction: f32| -> bool {
+            if let Some(f) = d.progress {
+                if let Ok(name) = std::ffi::CString::new(stage) {
+                    unsafe { f(name.as_ptr(), fraction, d.user) };
+                }
+            }
+            !cancelled()
+        };
+        let rendered = if linear_srgb != 0 {
+            export::render_from_linear(working, &settings, &mut hook)
+        } else {
+            let (edit, fujifilm, base_lift) = preview::current(engine_ref);
+            let baked = match preview::build_baked(engine_ref, &edit, fujifilm, base_lift) {
+                Ok(b) => b,
+                Err(e) => {
+                    unsafe { set_error(error, error_len, &e) };
+                    return GC_ERR_IO;
+                }
+            };
+            let frame = preview::frame_closure(&edit, working.width, working.height);
+            export::render_finish_first(&working, &baked, &settings, frame, &mut hook)
+        };
+        let rendered = match rendered {
+            Ok(r) => r,
+            Err(e) if e.to_string().contains("cancelled") => return GC_ERR_CANCELLED,
+            Err(e) => {
+                unsafe { set_error(error, error_len, &format!("export: {e}")) };
+                return GC_ERR_IO;
+            }
+        };
+        if cancelled() {
+            return GC_ERR_CANCELLED;
+        }
+        if let Some(path) = output_path {
+            let origin = export::Origin {
+                source_name: None,
+                edit: None,
+                said: greycard_core::exif::Rights::default(),
+            };
+            if let Err(e) = export::write(&rendered, &settings, &path, None, &origin) {
+                unsafe { set_error(error, error_len, &format!("write: {e}")) };
+                return GC_ERR_IO;
+            }
+            if !out_info.is_null() {
+                unsafe {
+                    *out_info = GcExportInfo {
+                        struct_size: std::mem::size_of::<GcExportInfo>() as u32,
+                        abi_version: GC_ABI_VERSION,
+                        required_size: 0,
+                        width: rendered.width,
+                        height: rendered.height,
+                        stride: 0,
+                        format: d.format,
+                    }
+                };
+            }
+            return GC_OK;
+        }
+        let export::Pixels::Sixteen(samples) = &rendered.pixels else {
+            unsafe { set_error(error, error_len, "a pixel export must be sixteen bits") };
+            return GC_ERR_IO;
+        };
+        let (w, h) = (rendered.width as usize, rendered.height as usize);
+        let channels = if d.format == GC_EXPORT_RGBA16 { 4 } else { 3 };
+        let required = (w as u64) * (h as u64) * channels as u64 * 2;
+        if !out_info.is_null() {
+            unsafe {
+                *out_info = GcExportInfo {
+                    struct_size: std::mem::size_of::<GcExportInfo>() as u32,
+                    abi_version: GC_ABI_VERSION,
+                    required_size: required,
+                    width: rendered.width,
+                    height: rendered.height,
+                    stride: (rendered.width * channels as u32) * 2,
+                    format: d.format,
+                }
+            };
+        }
+        if d.dst_pixels.is_null() || (d.dst_len as u64) < required {
+            unsafe { set_error(error, error_len, "destination buffer is too small") };
+            return GC_ERR_BUFFER_TOO_SMALL;
+        }
+        let dst = unsafe { std::slice::from_raw_parts_mut(d.dst_pixels, required as usize) };
+        for (i, v) in samples.iter().enumerate() {
+            let px = i / 3;
+            let c = i % 3;
+            let at = (px * channels + c) * 2;
+            dst[at..at + 2].copy_from_slice(&v.to_le_bytes());
+        }
+        if channels == 4 {
+            for px in 0..w * h {
+                let at = (px * 4 + 3) * 2;
+                dst[at..at + 2].copy_from_slice(&u16::MAX.to_le_bytes());
+            }
+        }
+        GC_OK
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_debug_export_linear") };
+        GC_ERR_PANIC
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -1117,6 +1792,11 @@ pub unsafe extern "C" fn gc_scopes(
 pub unsafe extern "C" fn gc_cancel(engine: *mut GcEngine, generation: u64) {
     if !engine.is_null() {
         let engine = unsafe { &*engine };
+        let mut at = engine
+            .cancel_generation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *at = (*at).max(generation);
         *engine.generation.lock().unwrap_or_else(|e| e.into_inner()) = generation;
     }
 }

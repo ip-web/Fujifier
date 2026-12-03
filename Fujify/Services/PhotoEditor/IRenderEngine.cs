@@ -171,6 +171,13 @@ namespace Fujify.Services.PhotoEditor
         /// from the capability, never from the platform.
         /// </summary>
         public long InteractiveDetailBudgetBytes { get; init; } = long.MaxValue;
+
+        /// <summary>
+        /// S26: the export formats the engine's own rail writes. Null
+        /// means every format a supporting engine offers; a list means
+        /// exactly those, and a request outside it falls back.
+        /// </summary>
+        public IReadOnlyCollection<PhotoExportFormat>? ExportFormats { get; init; }
     }
 
     public sealed class RenderEngineUnavailableException : InvalidOperationException

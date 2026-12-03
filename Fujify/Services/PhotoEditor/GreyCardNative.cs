@@ -27,7 +27,7 @@ namespace Fujify.Services.PhotoEditor
     internal static class GreyCardNative
     {
         public const string LibraryName = "greycard_ffi";
-        public const uint AbiVersion = 1;
+        public const uint AbiVersion = 2;
         public const int Ok = 0;
         public const int ErrInvalidArgument = 1;
         public const int ErrNotImplemented = 2;
@@ -35,10 +35,34 @@ namespace Fujify.Services.PhotoEditor
         public const int ErrPanic = 4;
         public const int ErrIo = 5;
         public const int ErrAbi = 6;
+        public const int ErrCancelled = 7;
         public const int PingValue = 0x50494E47;
         public const uint FujifilmPreserveHue = 1;
         public const uint PixelF32RgbLinearWorking = 2;
         public const uint PixelF32RgbSrgb = 3;
+
+        // S26 export formats: the four GreyCard writes to a path, and
+        // the two pixel formats the C# encoders consume.
+        public const uint ExportJpeg = 0;
+        public const uint ExportPng = 1;
+        public const uint ExportTiff16 = 2;
+        public const uint ExportTiff8 = 3;
+        public const uint ExportRgb16 = 100;
+        public const uint ExportRgba16 = 101;
+
+        public const uint SpaceSrgb = 0;
+        public const uint SpaceDisplayP3 = 1;
+        public const uint SpaceAdobeRgb = 2;
+        public const uint SpaceRec2020 = 3;
+        public const uint SpaceProPhoto = 4;
+
+        public const uint SharpenOff = 0;
+        public const uint SharpenLow = 1;
+        public const uint SharpenStandard = 2;
+        public const uint SharpenHigh = 3;
+
+        public const uint ExportEmbedProfile = 1;
+        public const uint ExportDither = 2;
 
         private static readonly Lazy<IntPtr> Library = new(() =>
         {
@@ -177,6 +201,29 @@ namespace Fujify.Services.PhotoEditor
         /// the counters are diagnostic.</summary>
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int gc_set_detail_budget(IntPtr engine, ulong bytes);
+
+        /// <summary>S27: whether an uncached ROI render cuts the mosaic.</summary>
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_set_crop_develop(IntPtr engine, uint on);
+
+        /// <summary>Diagnostic only (S27).</summary>
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_debug_develop_stages(IntPtr engine, uint ca, uint hot, uint highlights, uint dualFixed);
+
+        /// <summary>Diagnostic only (S27); the app never calls this.</summary>
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_debug_develop_crop(
+            IntPtr engine,
+            IntPtr image,
+            uint roiX,
+            uint roiY,
+            uint roiW,
+            uint roiH,
+            IntPtr dst,
+            UIntPtr dstLen,
+            ref GcDebugImageInfo info,
+            byte[] error,
+            UIntPtr errorLen);
 
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int gc_image_detail_cache_info(
@@ -323,11 +370,64 @@ namespace Fujify.Services.PhotoEditor
             byte[] error,
             UIntPtr errorLen);
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcExportDesc
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            [MarshalAs(UnmanagedType.LPUTF8Str)]
+            public string? RawPath;
+            [MarshalAs(UnmanagedType.LPUTF8Str)]
+            public string? OutputPath;
+            public uint Format;
+            public uint Quality;
+            public uint LongEdge;
+            public uint Space;
+            public uint Sharpen;
+            public uint Flags;
+            public ulong Generation;
+            public IntPtr Progress;
+            public IntPtr User;
+            public IntPtr DstPixels;
+            public UIntPtr DstLen;
+            public uint Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcExportInfo
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public ulong RequiredSize;
+            public uint Width;
+            public uint Height;
+            public uint Stride;
+            public uint Format;
+        }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        public delegate void GcProgressCallback(IntPtr stage, float fraction, IntPtr user);
+
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int gc_export(
             IntPtr engine,
             IntPtr image,
-            IntPtr desc,
+            ref GcExportDesc desc,
+            ref GcExportInfo info,
+            byte[] error,
+            UIntPtr errorLen);
+
+        /// <summary>Diagnostic only (S26); the app never calls this.</summary>
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_debug_export_linear(
+            IntPtr engine,
+            ref GcExportDesc desc,
+            uint width,
+            uint height,
+            IntPtr src,
+            UIntPtr srcLen,
+            uint linearSrgb,
+            ref GcExportInfo info,
             byte[] error,
             UIntPtr errorLen);
 

@@ -319,6 +319,7 @@ pub struct Bands {
 /// The bands of `image` that are asked for, and the op left undone.
 pub fn bands(image: &WorkingImage, wanted: Wanted) -> Bands {
     let log = wanted.any().then(|| log_of(image));
+    let (texture, clarity) = radii(image.width, image.height);
     run_bands(
         log,
         image.width,
@@ -326,6 +327,7 @@ pub fn bands(image: &WorkingImage, wanted: Wanted) -> Bands {
         None,
         Steps::of(image.width, image.height),
         wanted,
+        (texture, clarity, structure_radius(image.width, image.height)),
     )
 }
 
@@ -349,16 +351,59 @@ fn with_bands_at_steps(
     steps: Steps,
     wanted: Wanted,
 ) -> (LocalContrastStats, Bands) {
+    with_bands_at_frame(
+        image,
+        options,
+        clip_level,
+        steps,
+        wanted,
+        (image.width, image.height),
+    )
+}
+
+/// [`with_bands_at_steps`] with the picture's frame given: the radii,
+/// and so the margins a crop needs, are the whole frame's even when
+/// `image` is a region of it. The filters still read the image's own
+/// pixels; a caller that crops the frame must have kept at least
+/// [`structure_radius`] of margin around the region for the interior
+/// to match the whole frame's.
+pub fn local_contrast_reaching(
+    image: &mut WorkingImage,
+    options: &LocalContrastOptions,
+    clip_level: f32,
+    frame: (usize, usize),
+) -> LocalContrastStats {
+    let steps = Steps::of(frame.0, frame.1);
+    with_bands_at_frame(image, options, clip_level, steps, Wanted::default(), frame).0
+}
+
+fn with_bands_at_frame(
+    image: &mut WorkingImage,
+    options: &LocalContrastOptions,
+    clip_level: f32,
+    steps: Steps,
+    wanted: Wanted,
+    frame: (usize, usize),
+) -> (LocalContrastStats, Bands) {
     let (w, h) = (image.width, image.height);
-    let (texture_radius, clarity_radius) = radii(w, h);
+    let (texture_radius, clarity_radius) = radii(frame.0, frame.1);
+    let structure = structure_radius(frame.0, frame.1);
     let stats = LocalContrastStats {
         texture_radius,
         clarity_radius,
-        structure_radius: structure_radius(w, h),
+        structure_radius: structure,
     };
     let runs = !options.is_identity() || wanted.any();
     let log = runs.then(|| log_of(image));
-    let bands = run_bands(log, w, h, Some((image, options, clip_level)), steps, wanted);
+    let bands = run_bands(
+        log,
+        w,
+        h,
+        Some((image, options, clip_level)),
+        steps,
+        wanted,
+        (texture_radius, clarity_radius, structure),
+    );
     (stats, bands)
 }
 
@@ -384,9 +429,10 @@ fn run_bands(
     mut apply: Option<(&mut WorkingImage, &LocalContrastOptions, f32)>,
     steps: Steps,
     wanted: Wanted,
+    radii: (usize, usize, usize),
 ) -> Bands {
     let mut bands = Bands::default();
-    let (texture_radius, clarity_radius) = radii(w, h);
+    let (texture_radius, clarity_radius, structure_radius) = radii;
     let amounts = apply
         .as_ref()
         .map_or(LocalContrastOptions::default(), |(_, o, _)| **o);
@@ -457,7 +503,7 @@ fn run_bands(
         log.par_iter_mut()
             .zip(scratch.a.par_iter())
             .for_each(|(l, &b)| *l = b);
-        let radius = structure_radius(w, h);
+        let radius = structure_radius;
         scratch.filter(&log, w, h, radius, STRUCTURE_EPSILON, steps.structure);
         if let Some((image, _, clip_level)) = apply.as_mut()
             && amounts.structure != 0.0

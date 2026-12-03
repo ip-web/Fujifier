@@ -19,6 +19,22 @@ vendored tree is the copy's current state with these patches already applied.
   and `gc_debug_camera_profile_json`. The vendored crates need no change;
   this patch is to `native/greycard_ffi` itself and the app never calls the
   exports.
+- `0004-export-finish-first.patch` — S26. Adds `export::render_finish_first`
+  and `export::render_from_linear` to `greycard-render` so an export can
+  finish at full size (through `finish_in_bands`, 256-row output-sharpen
+  bands), decode back to linear light, resize with the Lanczos filter,
+  sharpen only a downsize, then take the output space's primaries and
+  curve and quantize. GreyCard's own `export::render` resizes before the
+  finish; this is the order Fujify's export uses. The diff is against
+  `greycard-master`; `export.rs` was otherwise unchanged by 0001–0003.
+- `0005-local-contrast-at-frame-size.patch` — S27. Adds
+  `local_contrast::local_contrast_reaching`, which takes the whole
+  frame's size for the radii, the structure radius and the coarse grid
+  steps while processing a region of it. A mosaic-crop develop applies
+  the detail stages to its crop with the full frame's radii, so the
+  interior matches the full develop. The diff is against
+  `greycard-master`; the existing `local_contrast` callers are
+  unchanged.
 
 The spike's workspace-member additions are not in this series: the vendored
 workspace lists only the five crates Fujify embeds.

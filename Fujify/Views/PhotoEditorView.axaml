@@ -3731,6 +3731,14 @@
                         </WrapPanel>
                     </StackPanel>
 
+                    <!-- S26: the display-sRGB limit and any engine fallback -->
+                    <TextBlock IsVisible="{Binding IsExportColorSpaceVisible}"
+                               Text="{loc:Loc EditorExportWideGamutNote}"
+                               FontSize="10" Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
+                    <TextBlock IsVisible="{Binding HasExportEngineNote}"
+                               Text="{Binding ExportEngineNote}"
+                               FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}" TextWrapping="Wrap"/>
+
                     <!-- Output Sharpening -->
                     <StackPanel Spacing="6" IsVisible="{Binding IsOutputSharpeningVisible}">
                         <TextBlock Text="{loc:Loc EditorExportOutputSharpeningLabel}" FontWeight="SemiBold" FontSize="11.5" Foreground="{DynamicResource AppTextPrimaryBrush}"/>

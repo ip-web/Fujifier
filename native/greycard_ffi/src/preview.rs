@@ -153,6 +153,10 @@ pub fn develop_working(
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .clone(),
+                    chromatic_aberration: diagnostic_ca(engine),
+                    hot_pixels: diagnostic_hot(engine),
+                    highlights: diagnostic_highlights(engine),
+                    dual_contrast: diagnostic_dual(engine),
                     ..DevelopSettings::default()
                 };
                 // A true full demosaic, not the memory-rule bin: a full
@@ -278,6 +282,17 @@ fn detail_stages_act(edit: &Edit) -> bool {
 }
 
 fn apply_detail_stages(picture: &WorkingImage, edit: &Edit) -> Result<WorkingImage, String> {
+    apply_detail_stages_for_frame(picture, edit, None)
+}
+
+/// S27: the detail stages over `picture`. `frame` is the whole frame's
+/// size when `picture` is a crop of it, so the local-contrast radii are
+/// the full frame's; `None` for a picture of the whole frame.
+pub(crate) fn apply_detail_stages_for_frame(
+    picture: &WorkingImage,
+    edit: &Edit,
+    frame: Option<(usize, usize)>,
+) -> Result<WorkingImage, String> {
     let mut image = picture.clone();
 
     if edit.noise.profiled_runs() {
@@ -299,7 +314,14 @@ fn apply_detail_stages(picture: &WorkingImage, edit: &Edit) -> Result<WorkingIma
     }
 
     if let Some(options) = edit.detail.options() {
-        local_contrast::local_contrast(&mut image, &options, f32::INFINITY);
+        match frame {
+            Some((width, height)) => {
+                let _ = local_contrast::local_contrast_reaching(&mut image, &options, f32::INFINITY, (width, height));
+            }
+            None => {
+                let _ = local_contrast::local_contrast(&mut image, &options, f32::INFINITY);
+            }
+        }
     }
 
     if edit.lens.defringe {
@@ -316,6 +338,18 @@ fn apply_detail_stages(picture: &WorkingImage, edit: &Edit) -> Result<WorkingIma
     }
 
     Ok(image)
+}
+
+/// S27: a rectangle of a working picture, for the crop develop's
+/// diagnostic and its preview path.
+pub(crate) fn crop_region(
+    working: &WorkingImage,
+    x0: usize,
+    y0: usize,
+    w: usize,
+    h: usize,
+) -> WorkingImage {
+    crop(working, x0, y0, w, h)
 }
 
 /// The developed picture with the edit's geometry, borrowing the cached
@@ -426,8 +460,33 @@ pub fn finish_working(
     base_lift: f32,
     working: &WorkingImage,
 ) -> Result<Vec<f32>, String> {
-    // The anchor: the scene white, no body baseline, with Fujify's own
-    // absolute exposure (its base lift) added as the light's.
+    let baked = build_baked(engine, edit, fujifilm, base_lift)?;
+    let to_out = working_to_srgb_rows();
+    Ok(finish_with(
+        working,
+        None,
+        &baked,
+        &[],
+        |x, y| (x as f32, y as f32),
+        frame_closure(edit, working.width, working.height),
+        None,
+        None,
+        None,
+        &to_out,
+        |v| v.clamp(0.0, 1.0),
+    ))
+}
+
+/// The finish's baked tone for `edit`: the anchor is the scene white, no
+/// body baseline, with Fujify's own absolute exposure (its base lift)
+/// added as the light's, and the Fujifilm stage attached when the
+/// edit's extra block asks for it and its LUT is cached.
+pub fn build_baked(
+    engine: &GcEngine,
+    edit: &Edit,
+    fujifilm: FujifilmRequest,
+    base_lift: f32,
+) -> Result<Baked, String> {
     let mut baked = Baked::global(edit, Source::Scene(Baseline::of_stops(0.0)));
     baked.light.exposure += base_lift;
     if fujifilm.active {
@@ -440,39 +499,33 @@ pub fn finish_working(
         let finish = FujifilmFinish::new(lut, fujifilm.strength, fujifilm.preserve_hue);
         baked = baked.with_fujifilm(Some(Arc::new(finish)));
     }
+    Ok(baked)
+}
 
-    let to_out = working_to_srgb_rows();
-    // S21: the vignette and grain are frame effects, read per pixel
-    // after the display curve and the LUT. The vignette's place in the
-    // edit decides whether it acts in the scene or on the shown picture;
-    // the grain is drawn at the frame's proportions.
-    let width = working.width as f32;
-    let height = working.height as f32;
-    let aspect = width / height.max(1.0);
+/// S21/S26: the vignette's exposure stops and the grain sample at a
+/// pixel of a `width` by `height` frame, read after the display curve
+/// and the LUT. The same closure the preview finishes with and the
+/// export's full-resolution finish uses.
+pub fn frame_closure(
+    edit: &Edit,
+    width: usize,
+    height: usize,
+) -> impl Fn(usize, usize) -> (f32, Option<[f32; 3]>) + Sync + 'static {
     let vignette = edit.vignette;
     let grain = (edit.grain.acting() > 0.0).then_some(edit.grain);
-    Ok(finish_with(
-        working,
-        None,
-        &baked,
-        &[],
-        |x, y| (x as f32, y as f32),
-        move |x, y| {
-            let fx = (x as f32 + 0.5) / width;
-            let fy = (y as f32 + 0.5) / height;
-            let stops = if vignette.enabled {
-                vignette.amount * vignette.at(fx, fy, aspect)
-            } else {
-                0.0
-            };
-            (stops, grain.map(|g| g.at(fx, fy, aspect)))
-        },
-        None,
-        None,
-        None,
-        &to_out,
-        |v| v.clamp(0.0, 1.0),
-    ))
+    let width = width as f32;
+    let height = height as f32;
+    let aspect = width / height.max(1.0);
+    move |x, y| {
+        let fx = (x as f32 + 0.5) / width;
+        let fy = (y as f32 + 0.5) / height;
+        let stops = if vignette.enabled {
+            vignette.amount * vignette.at(fx, fy, aspect)
+        } else {
+            0.0
+        };
+        (stops, grain.map(|g| g.at(fx, fy, aspect)))
+    }
 }
 
 /// Develop `image` at the engine's edit, crop the request's ROI, and
@@ -484,17 +537,32 @@ pub fn render(
     roi: (u32, u32, u32, u32),
 ) -> Result<Vec<u8>, String> {
     let (edit, fujifilm, base_lift) = current(engine);
+    let (canvas_w, canvas_h) = canvas_size(image.info.display_width, image.info.display_height, &edit.geometry);
+    let full_w = image.info.display_width as usize;
+    let full_h = image.info.display_height as usize;
+    let (x0, y0, w, h) = roi_region(full_w, full_h, canvas_w, canvas_h, roi);
+
+    // S27: a 100 % view of a full open whose develop cache is absent
+    // (or whose detail result is not kept) cuts the mosaic instead of
+    // developing the whole frame. A cached develop, or a geometry the
+    // crop cannot carry, keeps the full path.
+    if roi.2 > 0
+        && roi.3 > 0
+        && geometry_is_identity(&edit.geometry)
+        && matches!(image.data, GcImageData::Full(_))
+        // A whole-frame request is not a 100 % view: it develops whole,
+        // so the S22 detail cache and the full develop cache stay in
+        // play.
+        && !(x0 == 0 && y0 == 0 && w == full_w && h == full_h)
+        && crop_path_wanted(engine, image, &edit)
+    {
+        if let Ok(region) = crate::crop::develop_crop(engine, image, &edit, x0, y0, w, h) {
+            return encode_finished(engine, &edit, fujifilm, base_lift, &region, target);
+        }
+    }
+
     let prepared = prepare_working(engine, image, &edit)?;
     let working = prepared.image();
-
-    let (canvas_w, canvas_h) = canvas_size(image.info.display_width, image.info.display_height, &edit.geometry);
-    let (x0, y0, w, h) = roi_region(
-        working.width,
-        working.height,
-        canvas_w,
-        canvas_h,
-        roi,
-    );
 
     let cropped;
     let picked: &WorkingImage = if x0 == 0 && y0 == 0 && w == working.width && h == working.height {
@@ -503,7 +571,102 @@ pub fn render(
         cropped = crop(working, x0, y0, w, h);
         &cropped
     };
+    encode_finished(engine, &edit, fujifilm, base_lift, picked, target)
+}
 
+/// S27 diagnostic: the CA correction the develop settings carry, from
+/// the engine's switches. On by default, as `DevelopSettings::default`.
+pub(crate) fn diagnostic_ca(
+    engine: &GcEngine,
+) -> Option<greycard_core::develop::ca::CaOptions> {
+    (*engine
+        .develop_ca
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()))
+    .then(Default::default)
+}
+
+/// S27 diagnostic: the hot-pixel repair, from the engine's switches.
+pub(crate) fn diagnostic_hot(
+    engine: &GcEngine,
+) -> Option<greycard_core::develop::hotpixels::HotPixelOptions> {
+    (*engine
+        .develop_hot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()))
+    .then(Default::default)
+}
+
+/// S27 diagnostic: highlight reconstruction or a plain clip.
+pub(crate) fn diagnostic_highlights(
+    engine: &GcEngine,
+) -> greycard_core::develop::HighlightMode {
+    if *engine
+        .develop_highlights
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+    {
+        greycard_core::develop::HighlightMode::InpaintOpposed
+    } else {
+        greycard_core::develop::HighlightMode::Clip
+    }
+}
+
+/// S27 diagnostic: the dual demosaic's threshold, Auto unless pinned.
+pub(crate) fn diagnostic_dual(engine: &GcEngine) -> greycard_core::develop::dual::DualContrast {
+    if *engine
+        .develop_dual_fixed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+    {
+        greycard_core::develop::dual::DualContrast::Fixed(0.0)
+    } else {
+        greycard_core::develop::dual::DualContrast::Auto
+    }
+}
+
+/// S27: whether the ROI render should cut the mosaic. A cached detail
+/// result for this edit is cheaper than a crop develop; a cached full
+/// develop is cheaper still when no detail stage acts. Otherwise the
+/// crop is the path: this is the "cache does not exist or is over
+/// budget" rule, with the budget already applied when the entry was
+/// stored.
+fn crop_path_wanted(engine: &GcEngine, image: &GcImage, edit: &Edit) -> bool {
+    if !*engine
+        .crop_develop
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+    {
+        return false;
+    }
+    if detail_stages_act(edit) {
+        let key = detail_cache_key(edit);
+        let hit = image
+            .detail_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|entry| entry.key == key);
+        return !hit;
+    }
+    let _ = engine;
+    image
+        .developed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_none()
+}
+
+/// The resize and the finish over a picked region, at full working
+/// resolution: the tail both the full path and the crop path share.
+fn encode_finished(
+    engine: &GcEngine,
+    edit: &Edit,
+    fujifilm: FujifilmRequest,
+    base_lift: f32,
+    picked: &WorkingImage,
+    target: (u32, u32),
+) -> Result<Vec<u8>, String> {
     let (tw, th) = (target.0 as usize, target.1 as usize);
     if tw == 0 || th == 0 {
         return Err("target size must be non-zero".into());
@@ -516,7 +679,7 @@ pub fn render(
     };
     let finished: &WorkingImage = resized.as_ref().unwrap_or(picked);
 
-    let encoded = finish_working(engine, &edit, fujifilm, base_lift, finished)?;
+    let encoded = finish_working(engine, edit, fujifilm, base_lift, finished)?;
 
     let mut bgra = vec![0u8; tw * th * 4];
     for (pixel, px) in encoded.chunks_exact(3).enumerate() {

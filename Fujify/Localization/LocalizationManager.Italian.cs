@@ -335,6 +335,7 @@ namespace Fujify.Localization
                 ["AutoOpenInCaptureOne"] = "Apri automaticamente le foto convertite in Capture One",
                 ["AutoOpenInCaptureOneDesc"] = "Avvia automaticamente Capture One con i file RAF elaborati",
             };
+            dict["EditorExportWideGamutNote"] = "Le esportazioni a gamma ampia convertono pixel da un risultato limitato all'sRGB del display; i nuovi colori fuori dall'sRGB non vengono recuperati.";
             _translations["it"] = dict;
         }
     }

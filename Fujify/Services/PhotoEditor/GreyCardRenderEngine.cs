@@ -25,6 +25,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Fujify.Services;
+using SkiaSharp;
 
 namespace Fujify.Services.PhotoEditor
 {
@@ -79,7 +80,7 @@ namespace Fujify.Services.PhotoEditor
     /// capabilities, so the view model keeps them on the Fujify path or
     /// its fallback.
     /// </summary>
-    public sealed class GreyCardRenderEngine : IRenderEngine
+    public sealed class GreyCardRenderEngine : IRenderEngine, IDisposable
     {
         private readonly object _editLock = new();
         private readonly HashSet<FilmProfileId> _loadedLuts = new();
@@ -88,6 +89,35 @@ namespace Fujify.Services.PhotoEditor
         private IntPtr _engine;
         private readonly string? _initError;
         private readonly long _interactiveDetailBudgetBytes;
+        private long _exportGeneration;
+        private long _activeExportGeneration;
+        private sealed class ExportProgressContext
+        {
+            public IProgress<RenderProgress>? Progress;
+        }
+
+        private static readonly GreyCardNative.GcProgressCallback ExportProgressCallback = OnExportProgress;
+
+        private static void OnExportProgress(IntPtr stage, float fraction, IntPtr user)
+        {
+            if (user == IntPtr.Zero)
+            {
+                return;
+            }
+            if (GCHandle.FromIntPtr(user).Target is not ExportProgressContext context ||
+                context.Progress == null)
+            {
+                return;
+            }
+            string name = Marshal.PtrToStringUTF8(stage) ?? string.Empty;
+            try
+            {
+                context.Progress.Report(new RenderProgress(name, Math.Clamp(fraction, 0f, 1f)));
+            }
+            catch
+            {
+            }
+        }
 
         public GreyCardRenderEngine(long interactiveDetailBudgetBytes = long.MaxValue)
         {
@@ -134,11 +164,21 @@ namespace Fujify.Services.PhotoEditor
             SupportsCompare: false,
             SupportsMaskOverlay: false,
             SupportsScopes: false,
-            SupportsExport: false,
+            // S26: JPEG, PNG, TIFF 16/8-bit are written by GreyCard;
+            // HEIC and UltraHDR come back as RGB16 for the C# encoders.
+            // DNG stays on the Fujify rail and falls back per capability.
+            SupportsExport: _engine != IntPtr.Zero,
             SupportsPreview: _engine != IntPtr.Zero)
         {
             Controls = GreyCardEditControls.Controls,
-            InteractiveDetailBudgetBytes = _interactiveDetailBudgetBytes
+            InteractiveDetailBudgetBytes = _interactiveDetailBudgetBytes,
+            ExportFormats = new[]
+            {
+                PhotoExportFormat.Jpeg,
+                PhotoExportFormat.Png,
+                PhotoExportFormat.Tiff,
+                PhotoExportFormat.Heic
+            }
         };
 
         public static bool IsNativeAvailable => GreyCardNative.IsAvailable;
@@ -233,22 +273,59 @@ namespace Fujify.Services.PhotoEditor
                     throw new InvalidOperationException(GreyCardNative.ErrorText(error));
                 }
 
-                var metadata = new ImageMetadata(
-                    (int)info.FullWidth,
-                    (int)info.FullHeight,
-                    (int)info.DisplayWidth,
-                    (int)info.DisplayHeight,
-                    info.HasFullResolution != 0,
-                    (ushort)info.Orientation,
-                    info.BaselineExposure,
-                    info.AsShotKelvin,
-                    info.AsShotTint,
-                    info.IsMonochrome != 0,
-                    GreyCardNative.Name(info.Make),
-                    GreyCardNative.Name(info.Model));
+                var metadata = ToMetadata(info);
                 return (IOpenImage)new GreyCardOpenImage(image, metadata);
             }, ct);
         }
+
+        private static ImageMetadata ToMetadata(GreyCardNative.GcImageInfo info) =>
+            new(
+                (int)info.FullWidth,
+                (int)info.FullHeight,
+                (int)info.DisplayWidth,
+                (int)info.DisplayHeight,
+                info.HasFullResolution != 0,
+                (ushort)info.Orientation,
+                info.BaselineExposure,
+                info.AsShotKelvin,
+                info.AsShotTint,
+                info.IsMonochrome != 0,
+                GreyCardNative.Name(info.Make),
+                GreyCardNative.Name(info.Model));
+
+        /// <summary>
+        /// S26: a full-resolution open for the export rail. It bypasses
+        /// the interactive detail budget: export is the caller's explicit
+        /// request for the whole frame.
+        /// </summary>
+        private Task<GreyCardOpenImage> OpenFullAsync(string path, CancellationToken ct) =>
+            Task.Run(() =>
+            {
+                ct.ThrowIfCancellationRequested();
+                var open = new GreyCardNative.GcOpenOptions
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcOpenOptions>(),
+                    AbiVersion = GreyCardNative.AbiVersion,
+                    MaxEdge = 0,
+                    DecodeFull = 1
+                };
+                var info = new GreyCardNative.GcImageInfo
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcImageInfo>(),
+                    AbiVersion = GreyCardNative.AbiVersion,
+                    Make = new byte[64],
+                    Model = new byte[64]
+                };
+                byte[] error = new byte[4096];
+                int code = GreyCardNative.gc_image_open(
+                    _engine, path, ref open, out IntPtr image, ref info,
+                    error, (UIntPtr)error.Length);
+                if (code != GreyCardNative.Ok)
+                {
+                    throw new InvalidOperationException(GreyCardNative.ErrorText(error));
+                }
+                return new GreyCardOpenImage(image, ToMetadata(info));
+            }, ct);
 
         public void SetEdit(RawEditParameters edit)
         {
@@ -424,7 +501,7 @@ namespace Fujify.Services.PhotoEditor
             return new LinearPreviewFrame(rgb, frame.Width, frame.Height);
         }
 
-        public Task ExportAsync(
+        public async Task ExportAsync(
             string rawPath,
             string outputPath,
             RawEditParameters edit,
@@ -432,8 +509,308 @@ namespace Fujify.Services.PhotoEditor
             int fujiDevelopmentDr = 100,
             float? overrideBaseLiftEv = null,
             IProgress<RenderProgress>? progress = null,
-            CancellationToken ct = default) =>
-            Task.FromException(NotImplemented());
+            CancellationToken ct = default)
+        {
+            ArgumentNullException.ThrowIfNull(edit);
+            ArgumentNullException.ThrowIfNull(settings);
+            ThrowIfUnavailable();
+            if (settings.Format == PhotoExportFormat.Dng)
+            {
+                throw new NotSupportedException("DNG export stays on the Fujify rail.");
+            }
+
+            bool ultraHdr = settings.UltraHdr && settings.Format == PhotoExportFormat.Jpeg;
+            if (ultraHdr && (settings.LongEdge > 0 || settings.ColorSpace != ExportColorSpace.Srgb))
+            {
+                throw new InvalidOperationException("Ultra HDR export requires full-resolution sRGB output.");
+            }
+
+            ct.ThrowIfCancellationRequested();
+            RawEditParameters mapped = EditControlCatalog.ClearUnsupported(
+                edit, GreyCardEditControls.Controls);
+            float baseLift = overrideBaseLiftEv ?? await ComputeBaseLiftForExportAsync(
+                rawPath, fujiDevelopmentDr, ct).ConfigureAwait(false);
+            SyncEdit(mapped, baseLift);
+
+            ulong generation = (ulong)Interlocked.Increment(ref _exportGeneration);
+            Interlocked.Exchange(ref _activeExportGeneration, (long)generation);
+            using var registration = ct.Register(() =>
+            {
+                try { GreyCardNative.gc_cancel(_engine, generation); }
+                catch { }
+            });
+
+            using GreyCardOpenImage full = await OpenFullAsync(rawPath, ct).ConfigureAwait(false);
+            var context = new ExportProgressContext { Progress = progress };
+            GCHandle contextHandle = GCHandle.Alloc(context);
+            try
+            {
+                var desc = new GreyCardNative.GcExportDesc
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcExportDesc>(),
+                    AbiVersion = GreyCardNative.AbiVersion,
+                    RawPath = rawPath,
+                    OutputPath = outputPath,
+                    Format = MapFormat(settings, ultraHdr),
+                    Quality = (uint)Math.Clamp(settings.Quality, 1, 100),
+                    LongEdge = ultraHdr ? 0u : (uint)Math.Max(0, settings.LongEdge),
+                    Space = MapSpace(ultraHdr || settings.Format == PhotoExportFormat.Heic
+                        ? ExportColorSpace.Srgb
+                        : settings.ColorSpace),
+                    Sharpen = MapSharpen(settings.OutputSharpening),
+                    Flags = (settings.EmbedProfile ? GreyCardNative.ExportEmbedProfile : 0u) |
+                            GreyCardNative.ExportDither,
+                    Generation = generation,
+                    Progress = Marshal.GetFunctionPointerForDelegate(ExportProgressCallback),
+                    User = GCHandle.ToIntPtr(contextHandle)
+                };
+                var info = new GreyCardNative.GcExportInfo
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcExportInfo>(),
+                    AbiVersion = GreyCardNative.AbiVersion
+                };
+                byte[] error = new byte[4096];
+
+                bool pixelFormat = settings.Format is PhotoExportFormat.Heic ||
+                    ultraHdr;
+                if (!pixelFormat)
+                {
+                    int code = GreyCardNative.gc_export(
+                        _engine, full.Handle, ref desc, ref info, error, (UIntPtr)error.Length);
+                    ThrowOnExport(code, error);
+                    await InjectJpegAuthorAsync(outputPath, settings, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                byte[] pixels = RenderPixels(
+                    desc, info, full.Handle, full.Metadata, mapped,
+                    ultraHdr ? 0 : settings.LongEdge, error);
+                byte[] rgba = Rgb16ToRgba8(pixels, (int)info.Width, (int)info.Height);
+                await EncodePixelsAsync(
+                    rgba, (int)info.Width, (int)info.Height, outputPath,
+                    settings, ultraHdr, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                contextHandle.Free();
+                Interlocked.Exchange(ref _activeExportGeneration, 0);
+            }
+        }
+
+        private byte[] RenderPixels(
+            GreyCardNative.GcExportDesc desc,
+            GreyCardNative.GcExportInfo info,
+            IntPtr image,
+            ImageMetadata metadata,
+            RawEditParameters edit,
+            int longEdge,
+            byte[] error)
+        {
+            var (width, height) = PredictExportSize(metadata, edit, longEdge);
+            byte[] pixels = new byte[(long)width * height * 3 * 2];
+            for (int attempt = 0; ; attempt++)
+            {
+                var handle = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+                try
+                {
+                    desc.DstPixels = handle.AddrOfPinnedObject();
+                    desc.DstLen = (UIntPtr)(ulong)pixels.Length;
+                    int code = GreyCardNative.gc_export(
+                        _engine, image, ref desc, ref info, error, (UIntPtr)error.Length);
+                    if (code == GreyCardNative.Ok)
+                    {
+                        return pixels;
+                    }
+                    if (code != GreyCardNative.ErrBufferTooSmall || attempt > 0)
+                    {
+                        ThrowOnExport(code, error);
+                    }
+                }
+                finally
+                {
+                    handle.Free();
+                }
+                pixels = new byte[checked((int)info.RequiredSize)];
+            }
+        }
+
+        private static void ThrowOnExport(int code, byte[] error)
+        {
+            if (code == GreyCardNative.Ok)
+            {
+                return;
+            }
+            if (code == GreyCardNative.ErrCancelled)
+            {
+                throw new OperationCanceledException("GreyCard export was cancelled.");
+            }
+            throw new InvalidOperationException(GreyCardNative.ErrorText(error));
+        }
+
+        private static uint MapFormat(PhotoExportSettings settings, bool ultraHdr)
+        {
+            if (ultraHdr || settings.Format == PhotoExportFormat.Heic)
+            {
+                return GreyCardNative.ExportRgb16;
+            }
+            return settings.Format switch
+            {
+                PhotoExportFormat.Jpeg => GreyCardNative.ExportJpeg,
+                PhotoExportFormat.Png => GreyCardNative.ExportPng,
+                PhotoExportFormat.Tiff => GreyCardNative.ExportTiff16,
+                _ => GreyCardNative.ExportJpeg
+            };
+        }
+
+        private static uint MapSpace(ExportColorSpace space) => space switch
+        {
+            ExportColorSpace.DisplayP3 => GreyCardNative.SpaceDisplayP3,
+            ExportColorSpace.AdobeRgb => GreyCardNative.SpaceAdobeRgb,
+            ExportColorSpace.Rec2020 => GreyCardNative.SpaceRec2020,
+            ExportColorSpace.ProPhoto => GreyCardNative.SpaceProPhoto,
+            _ => GreyCardNative.SpaceSrgb
+        };
+
+        private static uint MapSharpen(OutputSharpeningLevel level) => level switch
+        {
+            OutputSharpeningLevel.Low => GreyCardNative.SharpenLow,
+            OutputSharpeningLevel.Standard => GreyCardNative.SharpenStandard,
+            OutputSharpeningLevel.High => GreyCardNative.SharpenHigh,
+            _ => GreyCardNative.SharpenOff
+        };
+
+        private static (int Width, int Height) PredictExportSize(
+            ImageMetadata metadata, RawEditParameters edit, int longEdge)
+        {
+            int width = Math.Max(1, metadata.Width);
+            int height = Math.Max(1, metadata.Height);
+            if (edit.HasCrop)
+            {
+                width = Math.Max(1, (int)Math.Round(width * Math.Clamp(edit.CropWidth, 0f, 1f)));
+                height = Math.Max(1, (int)Math.Round(height * Math.Clamp(edit.CropHeight, 0f, 1f)));
+            }
+            int steps = ((edit.Rotation90Steps % 4) + 4) % 4;
+            if (steps == 1 || steps == 3)
+            {
+                (width, height) = (height, width);
+            }
+            return longEdge > 0
+                ? ExportResampler.TargetSize(width, height, longEdge)
+                : (width, height);
+        }
+
+        private static byte[] Rgb16ToRgba8(byte[] rgb16, int width, int height)
+        {
+            int pixels = width * height;
+            var rgba = new byte[pixels * 4];
+            for (int i = 0; i < pixels; i++)
+            {
+                int s = i * 6;
+                int d = i * 4;
+                rgba[d] = Scale16(Read16(rgb16, s));
+                rgba[d + 1] = Scale16(Read16(rgb16, s + 2));
+                rgba[d + 2] = Scale16(Read16(rgb16, s + 4));
+                rgba[d + 3] = 255;
+            }
+            return rgba;
+        }
+
+        private static int Read16(byte[] data, int offset) =>
+            data[offset] | (data[offset + 1] << 8);
+
+        private static byte Scale16(int v) => (byte)((v * 255 + 32767) / 65535);
+
+        private async Task EncodePixelsAsync(
+            byte[] rgba, int width, int height, string outputPath,
+            PhotoExportSettings settings, bool ultraHdr, CancellationToken ct)
+        {
+            int quality = Math.Clamp(settings.Quality, 50, 100);
+            string temp = outputPath + $".tmp_{Guid.NewGuid():N}" +
+                (ultraHdr || settings.Format == PhotoExportFormat.Heic ? ".heic" : ".jpg");
+            try
+            {
+                if (settings.Format == PhotoExportFormat.Heic && !ultraHdr)
+                {
+                    await Task.Run(
+                        () => ImageExportEncoders.EncodeHeic(
+                            rgba, width, height, quality, temp, settings.Author), ct)
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    byte[] jpeg = await Task.Run(() =>
+                    {
+                        var imageInfo = new SKImageInfo(
+                            width, height, SKColorType.Rgba8888, SKAlphaType.Opaque,
+                            SKColorSpace.CreateSrgb());
+                        using var data = SKData.CreateCopy(rgba);
+                        using var image = SKImage.FromPixels(imageInfo, data, width * 4);
+                        using var encoded = image.Encode(SKEncodedImageFormat.Jpeg, quality);
+                        byte[] bytes = encoded.ToArray();
+                        return string.IsNullOrWhiteSpace(settings.Author)
+                            ? bytes
+                            : ImageExportEncoders.InjectJpegExifAuthor(bytes, settings.Author);
+                    }, ct).ConfigureAwait(false);
+                    if (ultraHdr)
+                    {
+                        jpeg = await Task.Run(
+                            () => UltraHdrJpegEncoder.EncodeFromSdrBytes(
+                                jpeg, rgba, width, height, 2.2f, Math.Clamp(quality - 5, 78, 95)), ct)
+                            .ConfigureAwait(false);
+                    }
+                    await File.WriteAllBytesAsync(temp, jpeg, ct).ConfigureAwait(false);
+                }
+                File.Move(temp, outputPath, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(temp))
+                {
+                    try { File.Delete(temp); } catch { }
+                }
+            }
+        }
+
+        private static async Task InjectJpegAuthorAsync(
+            string outputPath, PhotoExportSettings settings, CancellationToken ct)
+        {
+            if (settings.Format != PhotoExportFormat.Jpeg ||
+                string.IsNullOrWhiteSpace(settings.Author))
+            {
+                return;
+            }
+            try
+            {
+                byte[] bytes = await File.ReadAllBytesAsync(outputPath, ct).ConfigureAwait(false);
+                byte[] tagged = ImageExportEncoders.InjectJpegExifAuthor(bytes, settings.Author);
+                if (!ReferenceEquals(tagged, bytes))
+                {
+                    await File.WriteAllBytesAsync(outputPath, tagged, ct).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+            }
+        }
+
+        private async Task<float> ComputeBaseLiftForExportAsync(
+            string rawPath, int fujiDevelopmentDr, CancellationToken ct)
+        {
+            var (ok, decoded, _) = await DngLabNative.DecodeLinearRgbAsync(rawPath, 1600, ct)
+                .ConfigureAwait(false);
+            if (!ok || decoded == null)
+            {
+                return 0f;
+            }
+            var renderer = new RawPhotoRenderEngine();
+            return await Task.Run(
+                () => renderer.ComputeNormalizedBaseLiftEv(rawPath, decoded, fujiDevelopmentDr), ct)
+                .ConfigureAwait(false);
+        }
 
         public Task<ScopeData?> ComputeScopesAsync(
             byte[] bgra,
@@ -445,15 +822,25 @@ namespace Fujify.Services.PhotoEditor
             CancellationToken ct = default) =>
             Task.FromException<ScopeData?>(NotImplemented());
 
-        public void Cancel() => GreyCardNative.gc_cancel(_engine, 0);
+        public void Cancel()
+        {
+            long active = Interlocked.Read(ref _activeExportGeneration);
+            GreyCardNative.gc_cancel(_engine, active > 0 ? (ulong)active : 0);
+            Interlocked.Exchange(ref _activeExportGeneration, 0);
+        }
 
-        public ValueTask DisposeAsync()
+        public void Dispose()
         {
             if (_engine != IntPtr.Zero)
             {
                 GreyCardNative.gc_engine_destroy(_engine);
                 _engine = IntPtr.Zero;
             }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
             return ValueTask.CompletedTask;
         }
 

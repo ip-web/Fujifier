@@ -335,6 +335,7 @@ namespace Fujify.Localization
                 ["AutoOpenInCaptureOne"] = "自动在 Capture One 中打开转换后的照片",
                 ["AutoOpenInCaptureOneDesc"] = "处理完成后自动启动 Capture One 并载入处理好的 RAF 文件",
             };
+            dict["EditorExportWideGamutNote"] = "广色域导出会转换来自显示 sRGB 限制结果的像素；sRGB 之外的新颜色不会被恢复。";
             _translations["zh"] = dict;
         }
     }

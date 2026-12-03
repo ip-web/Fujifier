@@ -1,0 +1,222 @@
+diff --git a/greycard-master/crates/greycard-render/src/export.rs b/FujifyNET/native/vendor/greycard/crates/greycard-render/src/export.rs
+index f684df7..f145297 100644
+--- a/greycard-master/crates/greycard-render/src/export.rs
++++ b/FujifyNET/native/vendor/greycard/crates/greycard-render/src/export.rs
+@@ -1791,6 +1791,174 @@ pub const WEBP_MAX_SIDE: u32 = 16383;
+ /// The `Software` tag on what the editor writes.
+ const SOFTWARE: &str = concat!("greycard ", env!("CARGO_PKG_VERSION"));
+ 
++/// S26: a picture finished at full size, then resized in linear light,
++/// sharpened if it was downsized, taken into the output space and
++/// quantized. [`render`] resizes before the finish, which is GreyCard's
++/// own order; this is the order Fujify's export uses, where the
++/// Fujifilm finish, the curves, the vignette and the grain run on the
++/// full-resolution picture and the resize follows them.
++///
++/// The finish runs through [`finish::finish_encoded`], whose output
++/// sharpen works in [`SHARPEN_BAND`]-row bands; the finished picture is
++/// then decoded back to linear light for the Lanczos resize, so the
++/// resize sees linear light as the target order asks. Eight bits are
++/// dithered where the settings ask; sixteen are rounded.
++///
++/// `hook` is called at every stage boundary with the stage's name and
++/// the fraction done, and returns false to stop: the caller maps that
++/// to its own cancellation. Holding the decoded working picture, the
++/// finished f32 picture and, on a resize, the vertical pass's
++/// intermediate, this peaks at two full-resolution f32 RGB pictures
++/// plus that intermediate.
++pub fn render_finish_first(
++    image: &WorkingImage,
++    baked: &finish::Baked,
++    settings: &Settings,
++    frame: impl Fn(usize, usize) -> (f32, Option<[f32; 3]>) + Sync,
++    mut hook: impl FnMut(&'static str, f32) -> bool,
++) -> Result<Rendered> {
++    settings.space.check()?;
++    if !hook("finish", 0.10) {
++        bail!("cancelled");
++    }
++    // The finish at the picture's own size: sRGB-encoded floats in the
++    // sRGB primaries, the anchor every output space is reached from.
++    let to_srgb = crate::fujifilm::working_to_srgb_rows();
++    let srgb = finish::finish_encoded::<f32, 3>(
++        image,
++        1.0,
++        None,
++        baked,
++        &[],
++        |x, y| (x as f32, y as f32),
++        frame,
++        None,
++        None,
++        None,
++        &to_srgb,
++        |px, _, _| px,
++    );
++    if !hook("finish", 0.55) {
++        bail!("cancelled");
++    }
++    // Back to linear light, in place: what the Lanczos resize needs.
++    let mut linear = srgb;
++    for v in linear.iter_mut() {
++        *v = finish::decode(v.clamp(0.0, 1.0));
++    }
++    render_from_linear(
++        WorkingImage {
++            width: image.width,
++            height: image.height,
++            data: linear,
++        },
++        settings,
++        hook,
++    )
++}
++
++/// S26: a linear-sRGB picture — the finish's output decoded back to
++/// light — resized by [`fit_size`] if the settings ask for a smaller
++/// long side, sharpened after the resize (a downsize only), taken into
++/// the output space and quantized. The second half of
++/// [`render_finish_first`], on its own so the rail can be measured
++/// from a picture both rails share.
++pub fn render_from_linear(
++    mut picture: WorkingImage,
++    settings: &Settings,
++    mut hook: impl FnMut(&'static str, f32) -> bool,
++) -> Result<Rendered> {
++    settings.space.check()?;
++    let (w, h) = (picture.width, picture.height);
++    let fitted_size = fit_size(w, h, settings.long_edge);
++    let downscaled = fitted_size.is_some();
++    if let Some((tw, th)) = fitted_size {
++        if !hook("resize", 0.64) {
++            bail!("cancelled");
++        }
++        let data = crate::lanczos::resize(&picture.data, w, h, 3, tw as usize, th as usize);
++        picture = WorkingImage {
++            width: tw as usize,
++            height: th as usize,
++            data,
++        };
++    }
++    if downscaled && let Some(options) = settings.sharpen.options() {
++        if !hook("sharpen", 0.74) {
++            bail!("cancelled");
++        }
++        sharpen::sharpen(&mut picture, &options, None, 1.0);
++    }
++    if !hook("convert", 0.84) {
++        bail!("cancelled");
++    }
++    // Linear sRGB into the output space's primaries, then its curve,
++    // then the samples: dithered at eight bits where the settings ask,
++    // rounded at sixteen.
++    let space = settings.file_space();
++    let grey = space.is_grey();
++    let eight_dither = settings.dither
++        && (settings.format != Format::Jpeg || settings.quality >= DITHER_JPEG_QUALITY);
++    let matrix = space.srgb_to_this();
++    let sample = |px: [f32; 3]| -> [f32; 3] {
++        let lin = match matrix {
++            Some(m) => [0, 1, 2].map(|r| m[r][0] * px[0] + m[r][1] * px[1] + m[r][2] * px[2]),
++            None => px,
++        };
++        if grey {
++            let e = space.recode(0, finish::encode(luma(lin).clamp(0.0, 1.0)));
++            [e, 0.0, 0.0]
++        } else {
++            [0, 1, 2].map(|k| space.recode(k, finish::encode(lin[k].clamp(0.0, 1.0))))
++        }
++    };
++    let (out_w, out_h) = (picture.width, picture.height);
++    let pixels = if settings.format == Format::Tiff {
++        let mut six = Vec::with_capacity(out_w * out_h * if grey { 1 } else { 3 });
++        for y in 0..out_h {
++            for x in 0..out_w {
++                let e = sample(picture.pixel(x, y));
++                if grey {
++                    six.push((e[0] * 65535.0).round() as u16);
++                } else {
++                    six.extend(e.map(|v| (v * 65535.0).round() as u16));
++                }
++            }
++        }
++        Pixels::Sixteen(six)
++    } else {
++        let mut eight = Vec::with_capacity(out_w * out_h * if grey { 1 } else { 3 });
++        for y in 0..out_h {
++            for x in 0..out_w {
++                let e = sample(picture.pixel(x, y));
++                let quant = |v: f32, c: usize| {
++                    if eight_dither {
++                        dithered(v, x, y, c)
++                    } else {
++                        u8::from_f32(v * 255.0)
++                    }
++                };
++                if grey {
++                    eight.push(quant(e[0], 0));
++                } else {
++                    eight.push(quant(e[0], 0));
++                    eight.push(quant(e[1], 1));
++                    eight.push(quant(e[2], 2));
++                }
++            }
++        }
++        Pixels::Eight(eight)
++    };
++    if !hook("encode", 0.94) {
++        bail!("cancelled");
++    }
++    Ok(Rendered {
++        width: out_w as u32,
++        height: out_h as u32,
++        pixels,
++    })
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -4222,6 +4390,42 @@ mod tests {
+         );
+         crate::testing::remove_dir_retry(&dir);
+     }
++
++    /// S26: the finish-first export resizes after the finish, so a
++    /// downsized export's size is the fit's and a full-size one is the
++    /// picture's; eight bits are only dithered where the rule says.
++    #[test]
++    fn a_finish_first_export_resizes_after_the_finish() {
++        let (w, h) = (32, 24);
++        let mut image = WorkingImage::new(w, h);
++        for px in image.pixels_mut() {
++            *px = [0.18, 0.18, 0.18];
++        }
++        let edit = greycard_edit::Edit::default();
++        let baked = finish::Baked::global(&edit, finish::Source::SCENE);
++        let frame = |_: usize, _: usize| (0.0, None);
++        let mut noop = |_: &'static str, _: f32| true;
++
++        let settings = Settings {
++            format: Format::Tiff,
++            long_edge: Some(16),
++            ..Settings::default()
++        };
++        let full = render_finish_first(&image, &baked, &settings, frame, &mut noop).unwrap();
++        assert_eq!((full.width, full.height), (16, 12));
++        assert!(matches!(full.pixels, Pixels::Sixteen(_)));
++
++        let settings = Settings {
++            format: Format::Tiff,
++            ..Settings::default()
++        };
++        let same = render_finish_first(&image, &baked, &settings, frame, &mut noop).unwrap();
++        assert_eq!((same.width, same.height), (w as u32, h as u32));
++
++        // A cancel at the first stage stops before any work.
++        let mut stop = |_: &'static str, _: f32| false;
++        assert!(render_finish_first(&image, &baked, &settings, frame, &mut stop).is_err());
++    }
+ }
+ 
+ #[cfg(test)]

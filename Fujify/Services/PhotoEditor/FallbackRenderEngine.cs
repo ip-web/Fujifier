@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -140,13 +141,51 @@ namespace Fujify.Services.PhotoEditor
             IProgress<RenderProgress>? progress = null,
             CancellationToken ct = default)
         {
-            if (!UsePrimary || !_primary.Capabilities.SupportsExport)
+            if (!CanPrimaryExport(settings))
             {
                 return _fallback.ExportAsync(rawPath, outputPath, edit, settings,
                     fujiDevelopmentDr, overrideBaseLiftEv, progress, ct);
             }
             return _primary.ExportAsync(rawPath, outputPath, edit, settings,
                 fujiDevelopmentDr, overrideBaseLiftEv, progress, ct);
+        }
+
+        /// <summary>
+        /// S26: whether the primary engine's own export rail serves this
+        /// request. A format it does not list falls back per capability.
+        /// </summary>
+        public bool CanPrimaryExport(PhotoExportSettings settings)
+        {
+            if (!UsePrimary || !_primary.Capabilities.SupportsExport)
+            {
+                return false;
+            }
+            var formats = _primary.Capabilities.ExportFormats;
+            return formats == null || formats.Contains(settings.Format);
+        }
+
+        /// <summary>
+        /// S26: why this request will use the Fujify export rail, or null
+        /// when the primary serves it. The view shows this before export.
+        /// </summary>
+        public string? ExportFallbackReason(PhotoExportSettings settings)
+        {
+            if (CanPrimaryExport(settings))
+            {
+                return null;
+            }
+            var primary = _primary.Capabilities;
+            if (!primary.IsAvailable)
+            {
+                return Capabilities.FallbackReason
+                    ?? $"{primary.Kind} is unavailable; using the Fujify export rail.";
+            }
+            if (!primary.SupportsExport)
+            {
+                return $"{primary.Kind} export is not implemented; using the Fujify export rail.";
+            }
+            string request = settings.UltraHdr ? "Ultra HDR JPEG" : settings.Format.ToString();
+            return $"{primary.Kind} cannot serve {request} export; using the Fujify export rail.";
         }
 
         public Task<ScopeData?> ComputeScopesAsync(

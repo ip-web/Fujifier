@@ -619,6 +619,7 @@ namespace Fujify.Localization
                 ["EditorExportColorSpaceLabel"] = "Color Space",
                 ["EditorExportOutputSharpeningLabel"] = "Output Sharpening",
                 ["EditorExportOutputSharpeningHint"] = "Applied after downsizing the export. Flat areas keep their grain.",
+                ["EditorExportWideGamutNote"] = "Wide-gamut exports convert pixels from a display-sRGB-limited result; new colour outside sRGB is not recovered.",
                 ["EditorExportAuthorLabel"] = "Author / Creator",
                 ["EditorExportAuthorPlaceholder"] = "Photographer / Copyright name...",
                 ["EditorExportDestinationLabel"] = "Destination Folder",
@@ -997,6 +998,7 @@ namespace Fujify.Localization
                 ["AutoOpenInCaptureOne"] = "Ouvrir automatiquement dans Capture One",
                 ["AutoOpenInCaptureOneDesc"] = "Lance automatiquement Capture One avec les fichiers RAF traités",
             };
+            fr["EditorExportWideGamutNote"] = "Les exports à gamme étendue convertissent des pixels issus d'un résultat limité au sRGB d'affichage ; les nouvelles couleurs hors sRGB ne sont pas récupérées.";
             _translations["fr"] = fr;
 
             // Spanish (Español)
@@ -1310,6 +1312,7 @@ namespace Fujify.Localization
                 ["AutoOpenInCaptureOne"] = "Abrir fotos automáticamente en Capture One",
                 ["AutoOpenInCaptureOneDesc"] = "Inicia Capture One automáticamente con los archivos RAF procesados",
             };
+            es["EditorExportWideGamutNote"] = "Las exportaciones de gama amplia convierten píxeles de un resultado limitado al sRGB de pantalla; el color nuevo fuera de sRGB no se recupera.";
             _translations["es"] = es;
 
             // German (Deutsch)
@@ -1623,6 +1626,7 @@ namespace Fujify.Localization
                 ["AutoOpenInCaptureOne"] = "Fotos automatisch in Capture One öffnen",
                 ["AutoOpenInCaptureOneDesc"] = "Startet Capture One automatisch mit verarbeiteten RAF-Dateien",
             };
+            de["EditorExportWideGamutNote"] = "Exporte mit großem Farbraum wandeln Pixel aus einem auf Anzeige-sRGB begrenzten Ergebnis um; neue Farben außerhalb von sRGB werden nicht zurückgewonnen.";
             _translations["de"] = de;
 
             RegisterItalian();
