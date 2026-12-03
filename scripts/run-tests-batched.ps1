@@ -50,9 +50,10 @@ $csvDir = Split-Path -Parent $csvFull
 if ($csvDir -and -not (Test-Path $csvDir)) {
     New-Item -ItemType Directory -Path $csvDir | Out-Null
 }
-"Class,ExitCode,ManagedPeakBytes,LohPeakBytes,WorkingSetPeakBytes" | Set-Content $csvFull
+"Class,ExitCode,WallTimeSeconds,ManagedPeakBytes,LohPeakBytes,WorkingSetPeakBytes" | Set-Content $csvFull
 
 $failures = 0
+$suiteWatch = [System.Diagnostics.Stopwatch]::StartNew()
 foreach ($class in $classes) {
     $memFile = Join-Path ([System.IO.Path]::GetTempPath()) "fujify-test-memory-$PID-$class.txt"
     Remove-Item $memFile -ErrorAction SilentlyContinue
@@ -60,37 +61,50 @@ foreach ($class in $classes) {
 
     $filter = "FullyQualifiedName~Fujify.Tests.$class."
     $log = Join-Path ([System.IO.Path]::GetTempPath()) "fujify-test-$PID-$class.log"
+    $classWatch = [System.Diagnostics.Stopwatch]::StartNew()
     dotnet test $testProject -c $Configuration --no-build --filter $filter `
         --blame-hang --blame-hang-timeout "${HangTimeoutSeconds}s" `
         --blame-hang-dump-type none -- xunit.parallelizeTestCollections=false *> $log
     $code = $LASTEXITCODE
+    $classWatch.Stop()
 
+    # MemoryProbe writes on ProcessExit; dotnet test can return before the
+    # test host has finished flushing the file.
     $managed = 0
     $loh = 0
     $ws = 0
-    if (Test-Path $memFile) {
-        $line = Get-Content $memFile -Tail 1
-        $parts = $line -split ','
-        if ($parts.Length -ge 4) {
-            $managed = [int64]$parts[1]
-            $loh = [int64]$parts[2]
-            $ws = [int64]$parts[3]
+    $deadline = [DateTime]::UtcNow.AddSeconds(3)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if (Test-Path $memFile) {
+            $line = Get-Content $memFile -Tail 1 -ErrorAction SilentlyContinue
+            $parts = $line -split ','
+            if ($parts.Length -ge 4) {
+                $managed = [int64]$parts[1]
+                $loh = [int64]$parts[2]
+                $ws = [int64]$parts[3]
+                break
+            }
         }
+        Start-Sleep -Milliseconds 50
     }
 
     if ($code -ne 0) { $failures++ }
+    $seconds = [math]::Round($classWatch.Elapsed.TotalSeconds, 3)
     $managedMb = [math]::Round($managed / 1MB, 1)
     $lohMb = [math]::Round($loh / 1MB, 1)
     $wsMb = [math]::Round($ws / 1MB, 1)
-    Write-Host ("{0,-42} exit={1} managed={2,8} MB loh={3,8} MB ws={4,8} MB" -f $class, $code, $managedMb, $lohMb, $wsMb)
-    "$class,$code,$managed,$loh,$ws" | Add-Content $csvFull
+    Write-Host ("{0,-42} exit={1} time={2,8:F1}s managed={3,8} MB loh={4,8} MB ws={5,8} MB" -f $class, $code, $seconds, $managedMb, $lohMb, $wsMb)
+    $secondsText = $seconds.ToString("F3", [System.Globalization.CultureInfo]::InvariantCulture)
+    "$class,$code,$secondsText,$managed,$loh,$ws" | Add-Content $csvFull
 
     Remove-Item $memFile -ErrorAction SilentlyContinue
     Remove-Item $log -ErrorAction SilentlyContinue
     Remove-Item Env:FUJIFY_TEST_MEMORY_LOG -ErrorAction SilentlyContinue
 }
 
+$suiteWatch.Stop()
 Write-Host ""
+Write-Host ("Total wall time: {0:F1}s across {1} class runs" -f $suiteWatch.Elapsed.TotalSeconds, $classes.Count)
 Write-Host "CSV: $csvFull"
 if ($failures -ne 0) {
     Write-Host "$failures class run(s) failed or aborted."
