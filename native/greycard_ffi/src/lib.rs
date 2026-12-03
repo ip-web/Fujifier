@@ -181,7 +181,7 @@ pub const GC_FUJIFILM_PRESERVE_HUE: u32 = 1;
 pub enum GcImageData {
     Full(RawFrame),
     Reduced {
-        image: WorkingImage,
+        image: Arc<WorkingImage>,
         /// The white balance the stored picture was developed at.
         base: WhiteBalance,
         /// The frame's camera profile, kept so a later white balance can be
@@ -192,9 +192,18 @@ pub enum GcImageData {
     Metadata,
 }
 
+/// The full open's develop, made once and kept: a finish-only edit
+/// reuses it instead of demosaicing again.
+pub struct CachedDevelop {
+    pub image: Arc<WorkingImage>,
+    pub base: WhiteBalance,
+    pub profile: Option<Arc<CameraProfile>>,
+}
+
 pub struct GcImage {
     data: GcImageData,
     info: GcImageInfo,
+    developed: Mutex<Option<CachedDevelop>>,
 }
 
 unsafe fn set_error(buf: *mut c_char, len: usize, msg: &str) {
@@ -457,12 +466,13 @@ pub unsafe extern "C" fn gc_image_open(
                             }
                             let image = GcImage {
                                 data: GcImageData::Reduced {
-                                    image,
+                                    image: Arc::new(image),
                                     base: developed.white_balance,
                                     profile,
                                     as_shot_gains,
                                 },
                                 info,
+                                developed: Mutex::new(None),
                             };
                             unsafe { *out_image = Box::into_raw(Box::new(image)) };
                             return GC_OK;
@@ -478,7 +488,11 @@ pub unsafe extern "C" fn gc_image_open(
                 if !out_info.is_null() {
                     unsafe { *out_info = info };
                 }
-                let image = Box::new(GcImage { data, info });
+                let image = Box::new(GcImage {
+                    data,
+                    info,
+                    developed: Mutex::new(None),
+                });
                 unsafe { *out_image = Box::into_raw(image) };
                 GC_OK
             }
@@ -510,13 +524,24 @@ pub unsafe extern "C" fn gc_image_memory(image: *mut GcImage) -> u64 {
         return 0;
     }
     let image = unsafe { &*image };
+    let cached = image
+        .developed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map_or(0u64, |c| {
+            (c.image.data.capacity() * std::mem::size_of::<f32>()) as u64
+        });
     match &image.data {
-        GcImageData::Full(frame) => match &frame.samples {
-            Samples::U16(v) => (v.capacity() * std::mem::size_of::<u16>()) as u64,
-            Samples::F32(v) => (v.capacity() * std::mem::size_of::<f32>()) as u64,
-        },
+        GcImageData::Full(frame) => {
+            let mosaic = match &frame.samples {
+                Samples::U16(v) => (v.capacity() * std::mem::size_of::<u16>()) as u64,
+                Samples::F32(v) => (v.capacity() * std::mem::size_of::<f32>()) as u64,
+            };
+            mosaic + cached
+        }
         GcImageData::Reduced { image, .. } => {
-            (image.data.capacity() * std::mem::size_of::<f32>()) as u64
+            (image.data.capacity() * std::mem::size_of::<f32>()) as u64 + cached
         }
         GcImageData::Metadata => 0,
     }
@@ -592,7 +617,12 @@ pub unsafe extern "C" fn gc_preview(
         }
         let image_ref = unsafe { &*image };
         let engine_ref = unsafe { &*engine };
-        match preview::render(engine_ref, image_ref, (d.target_width, d.target_height)) {
+        match preview::render(
+            engine_ref,
+            image_ref,
+            (d.target_width, d.target_height),
+            (d.roi_x, d.roi_y, d.roi_width, d.roi_height),
+        ) {
             Ok(bytes) => {
                 debug_assert_eq!(bytes.len() as u64, required);
                 unsafe {

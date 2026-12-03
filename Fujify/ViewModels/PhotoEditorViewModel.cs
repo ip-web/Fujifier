@@ -1383,6 +1383,37 @@ namespace Fujify.ViewModels
             return false;
         }
 
+        /// <summary>
+        /// The Fujify linear decode behind a preview-only engine. The
+        /// decoded arrays outlive the short-lived open image.
+        /// </summary>
+        private async Task<(DecodedLinearRaw Full, DecodedLinearRaw Display)?> DecodeFujifyProxyAsync(
+            string path,
+            int maxEdge,
+            bool full,
+            int displayEdge,
+            CancellationToken ct)
+        {
+            try
+            {
+                using var aux = await _thumbRenderEngineSeam.OpenAsync(
+                    path,
+                    new RenderOpenOptions(MaxEdge: maxEdge, DecodeFullResolution: full, DisplayEdge: displayEdge),
+                    ct).ConfigureAwait(false);
+                return TryGetFujifyPixels(aux, out var fullRaw, out var displayRaw)
+                    ? (fullRaw, displayRaw)
+                    : null;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         private void ReplaceActiveImages(IOpenImage? preview, IOpenImage? full)
         {
             var oldPreview = _activePreviewOpenImage;
@@ -4064,16 +4095,27 @@ namespace Fujify.ViewModels
 
                 if (!TryGetFujifyPixels(openImage, out _, out var decoded))
                 {
-                    openImage.Dispose();
-                    StatusMessage = "The selected render engine cannot provide linear pixels yet.";
-                    _activeDecodedRaw = null;
-                    _activePreviewRaw = null;
-                    _activeDisplayRaw = null;
-                    _activeFullRaw = null;
-                    ReplaceActiveImages(null, null);
-                    RebuildSeamImages();
-                    PreviewBitmap = null;
-                    return;
+                    // A preview-only engine (GreyCard) has no linear
+                    // pixels of its own. The edit, geometry, lens and
+                    // display-linear consumers still need a Fujify
+                    // decode; keep the preview engine's open image and
+                    // take those pixels from the Fujify adapter.
+                    var proxy = await DecodeFujifyProxyAsync(
+                        item.FilePath, displayEdge, full: false, displayEdge, ct).ConfigureAwait(false);
+                    if (proxy == null)
+                    {
+                        openImage.Dispose();
+                        StatusMessage = "The selected render engine cannot provide linear pixels yet.";
+                        _activeDecodedRaw = null;
+                        _activePreviewRaw = null;
+                        _activeDisplayRaw = null;
+                        _activeFullRaw = null;
+                        ReplaceActiveImages(null, null);
+                        RebuildSeamImages();
+                        PreviewBitmap = null;
+                        return;
+                    }
+                    decoded = proxy.Value.Display;
                 }
 
                 int fujiDr = await Task.Run(() => RawMetadataReader.TryGetFujiDevelopmentDynamicRange(item.FilePath), ct);
@@ -4296,15 +4338,26 @@ namespace Fujify.ViewModels
 
             if (!TryGetFujifyPixels(openImage, out var fullRaw, out var displayRaw))
             {
-                openImage.Dispose();
-                Dispatcher.UIThread.Post(() =>
+                // Same split as the preview open: GreyCard keeps the
+                // full-resolution develop, Fujify supplies the linear
+                // pixels the edit, geometry and display-linear consumers
+                // read.
+                var proxy = await DecodeFujifyProxyAsync(
+                    item.FilePath, 0, full: true, displayEdge, ct).ConfigureAwait(false);
+                if (proxy == null)
                 {
-                    if (!ct.IsCancellationRequested && SelectedPhoto == item)
+                    openImage.Dispose();
+                    Dispatcher.UIThread.Post(() =>
                     {
-                        StatusMessage = "The selected render engine cannot provide full-resolution linear pixels yet.";
-                    }
-                });
-                return;
+                        if (!ct.IsCancellationRequested && SelectedPhoto == item)
+                        {
+                            StatusMessage = "The selected render engine cannot provide full-resolution linear pixels yet.";
+                        }
+                    });
+                    return;
+                }
+                fullRaw = proxy.Value.Full;
+                displayRaw = proxy.Value.Display;
             }
 
             sw.Stop();

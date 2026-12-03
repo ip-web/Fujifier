@@ -122,8 +122,8 @@ namespace Fujify.Services.PhotoEditor
         public RenderEngineCapabilities Capabilities => new(
             RenderEngineKind.GreyCard,
             IsAvailable: _engine != IntPtr.Zero,
-            SupportsRoi: false,
-            SupportsDraft: false,
+            SupportsRoi: _engine != IntPtr.Zero,
+            SupportsDraft: _engine != IntPtr.Zero,
             SupportsCompare: false,
             SupportsMaskOverlay: false,
             SupportsScopes: false,
@@ -256,14 +256,17 @@ namespace Fujify.Services.PhotoEditor
                 var (width, height) = ChooseTarget(grey, request);
                 int required = checked(width * height * 4);
                 byte[] bgra = new byte[required];
+                bool hasRoi = request.HasRoi;
                 var desc = new GreyCardNative.GcPreviewDesc
                 {
                     StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcPreviewDesc>(),
                     AbiVersion = GreyCardNative.AbiVersion,
                     TargetWidth = (uint)width,
                     TargetHeight = (uint)height,
-                    RoiWidth = (uint)grey.Metadata.DisplayWidth,
-                    RoiHeight = (uint)grey.Metadata.DisplayHeight,
+                    RoiX = hasRoi ? (uint)Math.Max(0, request.RoiX) : 0u,
+                    RoiY = hasRoi ? (uint)Math.Max(0, request.RoiY) : 0u,
+                    RoiWidth = hasRoi ? (uint)Math.Max(1, request.RoiW) : (uint)grey.Metadata.DisplayWidth,
+                    RoiHeight = hasRoi ? (uint)Math.Max(1, request.RoiH) : (uint)grey.Metadata.DisplayHeight,
                     Format = 1,
                     Generation = request.Generation
                 };
@@ -290,10 +293,14 @@ namespace Fujify.Services.PhotoEditor
                 }
 
                 var histogram = BuildHistogram(bgra);
+                int roiW = hasRoi ? Math.Max(1, request.RoiW) : grey.Metadata.DisplayWidth;
+                int roiH = hasRoi ? Math.Max(1, request.RoiH) : grey.Metadata.DisplayHeight;
                 return new PreviewFrame(
                     bgra, width, height, width * 4,
-                    0, 0, grey.Metadata.DisplayWidth, grey.Metadata.DisplayHeight,
-                    width / (double)Math.Max(1, grey.Metadata.DisplayWidth),
+                    hasRoi ? Math.Max(0, request.RoiX) : 0,
+                    hasRoi ? Math.Max(0, request.RoiY) : 0,
+                    roiW, roiH,
+                    width / (double)roiW,
                     histogram, null, request.Generation);
             }, ct);
         }
@@ -307,25 +314,50 @@ namespace Fujify.Services.PhotoEditor
             CancellationToken ct = default)
         {
             if (image is not GreyCardOpenImage grey) throw new ArgumentException("Expected a GreyCard image.", nameof(image));
-            int width = useFullResolution ? grey.Metadata.Width : grey.Metadata.DisplayWidth;
-            int height = useFullResolution ? grey.Metadata.Height : grey.Metadata.DisplayHeight;
+            bool full = useFullResolution && grey.Metadata.HasFullResolution;
+            int width = full ? grey.Metadata.Width : grey.Metadata.DisplayWidth;
+            int height = full ? grey.Metadata.Height : grey.Metadata.DisplayHeight;
             if (applyCrop && edit.HasCrop)
             {
                 width = Math.Max(1, (int)Math.Round(width * Math.Clamp(edit.CropWidth, 0f, 1f)));
                 height = Math.Max(1, (int)Math.Round(height * Math.Clamp(edit.CropHeight, 0f, 1f)));
             }
+            int steps = ((edit.Rotation90Steps % 4) + 4) % 4;
+            if (steps == 1 || steps == 3)
+            {
+                (width, height) = (height, width);
+            }
             return Task.FromResult((width, height));
         }
 
-        public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
+        public async Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
             IOpenImage image,
             RawEditParameters edit,
             float baseLiftEv,
             float asShotKelvin,
             float asShotTint,
             RenderPreviewRequest request,
-            CancellationToken ct = default) =>
-            Task.FromException<LinearPreviewFrame?>(NotImplemented());
+            CancellationToken ct = default)
+        {
+            // The seam has no separate linear surface: the display-linear
+            // consumers (spot detection, retouch) read sRGB-encoded floats,
+            // which is what the preview already produces. Serving them here
+            // keeps them consistent with the shown picture; they are not
+            // routed to a Fujify decode with different colour.
+            var frame = await RenderPreviewAsync(
+                image, edit, baseLiftEv, asShotKelvin, asShotTint, request, ct)
+                .ConfigureAwait(false);
+            int pixels = frame.Width * frame.Height;
+            var rgb = new float[pixels * 3];
+            byte[] bgra = frame.BgraBytes;
+            for (int p = 0, i = 0, o = 0; p < pixels; p++, i += 4, o += 3)
+            {
+                rgb[o] = bgra[i + 2] / 255f;
+                rgb[o + 1] = bgra[i + 1] / 255f;
+                rgb[o + 2] = bgra[i] / 255f;
+            }
+            return new LinearPreviewFrame(rgb, frame.Width, frame.Height);
+        }
 
         public Task ExportAsync(
             string rawPath,
@@ -420,6 +452,41 @@ namespace Fujify.Services.PhotoEditor
             if (request.TargetWidth > 0 && request.TargetHeight > 0)
             {
                 return (request.TargetWidth, request.TargetHeight);
+            }
+
+            if (request.HasRoi)
+            {
+                int roiW = Math.Max(1, request.RoiW);
+                int roiH = Math.Max(1, request.RoiH);
+                int vpW = request.ViewportWidth > 100 ? request.ViewportWidth : 1600;
+                int vpH = request.ViewportHeight > 100 ? request.ViewportHeight : 1000;
+                int dstW = roiW;
+                int dstH = roiH;
+                long maxTargetPixels = (long)(vpW * 1.25) * (long)(vpH * 1.25);
+                if ((long)roiW * roiH > Math.Max(maxTargetPixels, 1_800_000L) &&
+                    (roiW > vpW || roiH > vpH))
+                {
+                    double s = Math.Min(vpW * 1.20 / roiW, vpH * 1.20 / roiH);
+                    if (s < 0.85)
+                    {
+                        dstW = Math.Max(32, (int)Math.Round(roiW * s));
+                        dstH = Math.Max(32, (int)Math.Round(roiH * s));
+                    }
+                }
+
+                // The ROI is in the opened image's display canvas, which is
+                // also the coordinate space the working picture holds; never
+                // ask for more pixels than the ROI itself.
+                dstW = Math.Min(dstW, roiW);
+                dstH = Math.Min(dstH, roiH);
+                if (request.IsInteractiveDraft)
+                {
+                    int cap = request.DraftMaxEdge > 0 ? request.DraftMaxEdge : 900;
+                    double s = Math.Min(1.0, cap / (double)Math.Max(dstW, dstH));
+                    dstW = Math.Max(1, (int)Math.Round(dstW * s));
+                    dstH = Math.Max(1, (int)Math.Round(dstH * s));
+                }
+                return (Math.Max(1, dstW), Math.Max(1, dstH));
             }
 
             int longEdge;

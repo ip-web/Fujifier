@@ -123,9 +123,12 @@ namespace Fujify.Services.PhotoEditor
             float asShotTint,
             RenderPreviewRequest request,
             CancellationToken ct = default) =>
-            // The seam has no capability bit for this stage; the fallback
-            // (the Fujify adapter) is the one that implements it.
-            _fallback.RenderDisplayLinearAsync(image, edit, baseLiftEv, asShotKelvin, asShotTint, request, ct);
+            // A display-linear consumer reads the shown picture. An
+            // available primary serves it; an unavailable one keeps the
+            // Fujify fallback.
+            UsePrimary
+                ? _primary.RenderDisplayLinearAsync(image, edit, baseLiftEv, asShotKelvin, asShotTint, request, ct)
+                : _fallback.RenderDisplayLinearAsync(image, edit, baseLiftEv, asShotKelvin, asShotTint, request, ct);
 
         public Task ExportAsync(
             string rawPath,

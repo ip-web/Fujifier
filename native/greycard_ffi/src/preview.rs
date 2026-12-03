@@ -1,31 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2024 Fujifier Project / Isidore Paulin
 //
-// The neutral develop behind `gc_preview`: the edit's white balance
-// (in the develop for a full open, as a working-space matrix for a
-// reduced one), the geometry, a resize to the caller's target, and the
-// finish — with the Fujifilm stage attached when the edit's extra
-// block asks for it and its LUT is cached. Nothing here writes outside
-// the caller's buffer.
+// The develop behind `gc_preview`: the edit's white balance (in the
+// develop for the first full open, as a working-space matrix after it),
+// the geometry, an ROI crop, a resize to the caller's target, and the
+// finish — with the Fujifilm stage attached when the edit's extra block
+// asks for it and its LUT is cached. Nothing here writes outside the
+// caller's buffer.
 //
-// The S14 diagnostic exports (`gc_debug_linear`, `gc_debug_finish`) use
-// the same develop and finish helpers, so a measurement cannot drift
-// from what the preview does.
+// A full open's demosaic runs once and is kept, so a finish-only edit
+// reuses it. A reduced open already holds its binned picture and applies
+// only the white shift. The diagnostic exports (`gc_debug_linear`,
+// `gc_debug_finish`) use the same develop and finish helpers.
 
 use std::sync::Arc;
 
-use greycard_core::color::{apply3, matrix_rows, white_balance_at, white_shift};
-use greycard_core::develop::reduced::{develop_reduced, develop_reduced_by};
+use greycard_core::color::{apply3, matrix_rows, profile_from_frame, white_balance_at, white_shift};
+use greycard_core::develop::reduced::develop_reduced_by;
 use greycard_core::develop::DevelopSettings;
 use greycard_core::image::WorkingImage;
 use greycard_core::WhitePoint;
+use greycard_edit::geometry::Geometry;
 use greycard_edit::Edit;
 use greycard_render::finish::{finish_with, Baked, Baseline, Source};
 use greycard_render::fujifilm::{working_to_srgb_rows, FujifilmFinish};
 use greycard_render::geometry;
 use greycard_render::lanczos::resize;
 
-use crate::{GcEngine, GcImage, GcImageData};
+use crate::{CachedDevelop, GcEngine, GcImage, GcImageData};
 
 /// What the edit JSON's `fujifilm` block asks of the finish.
 #[derive(Clone, Copy, Default)]
@@ -93,61 +95,175 @@ pub fn current(engine: &GcEngine) -> (Edit, FujifilmRequest, f32) {
 }
 
 /// Develop `image` at `edit`'s white balance and return the linear
-/// working-space picture before the geometry: a full open develops its
-/// frame once, a reduced open applies the edit's white shift to the
-/// binned picture it holds.
-pub fn develop_working(engine: &GcEngine, image: &GcImage, edit: &Edit) -> Result<WorkingImage, String> {
+/// working-space picture before the geometry. A full open's demosaic is
+/// made once at AsShot and cached; every later call borrows it and only
+/// applies the white shift the edit asks for. A reduced open already
+/// holds its binned picture.
+pub fn develop_working(
+    engine: &GcEngine,
+    image: &GcImage,
+    edit: &Edit,
+) -> Result<Arc<WorkingImage>, String> {
     let _ = engine;
-    match &image.data {
+    let (picture, base, profile) = match &image.data {
         GcImageData::Full(frame) => {
-            let settings = DevelopSettings {
-                white_point: edit.white_balance.white_point(),
-                ..DevelopSettings::default()
-            };
-            let reduced =
-                develop_reduced(frame, &settings, None).map_err(|e| format!("develop: {e}"))?;
-            Ok(reduced.developed.image)
+            let mut cache = image
+                .developed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if cache.is_none() {
+                let settings = DevelopSettings {
+                    white_point: WhitePoint::AsShot,
+                    ..DevelopSettings::default()
+                };
+                // A true full demosaic, not the memory-rule bin: a full
+                // open is the caller's explicit request for the frame.
+                let developed = develop_reduced_by(frame, &settings, None, 1)
+                    .map_err(|e| format!("develop: {e}"))?
+                    .developed;
+                let profile = profile_from_frame(frame).ok().map(Arc::new);
+                *cache = Some(CachedDevelop {
+                    image: Arc::new(developed.image),
+                    base: developed.white_balance,
+                    profile,
+                });
+            }
+            let cached = cache.as_ref().expect("just filled");
+            (
+                Arc::clone(&cached.image),
+                cached.base.clone(),
+                cached.profile.clone(),
+            )
         }
         GcImageData::Reduced {
             image,
             base,
             profile,
             ..
-        } => {
-            let mut picture = image.clone();
-            if let (Some(profile), WhitePoint::TempTint(target_white)) =
-                (profile, edit.white_balance.white_point())
-            {
-                if let Ok(target) = white_balance_at(profile, target_white) {
-                    if let Some(matrix) = white_shift(
-                        base.coefficients_f32(),
-                        matrix_rows(base),
-                        target.coefficients_f32(),
-                        matrix_rows(&target),
-                    ) {
-                        for px in picture.data.chunks_exact_mut(3) {
-                            let out = apply3(&matrix, [px[0], px[1], px[2]]);
-                            px.copy_from_slice(&out);
-                        }
-                    }
-                }
-            }
-            Ok(picture)
-        }
+        } => (Arc::clone(image), base.clone(), profile.clone()),
         GcImageData::Metadata => {
-            Err("metadata-only open has no pixels to preview".into())
+            return Err("metadata-only open has no pixels to preview".into());
         }
+    };
+
+    if let (Some(profile), WhitePoint::TempTint(target_white)) =
+        (profile.as_ref(), edit.white_balance.white_point())
+    {
+        if let Ok(target) = white_balance_at(profile, target_white) {
+            if let Some(matrix) = white_shift(
+                base.coefficients_f32(),
+                matrix_rows(&base),
+                target.coefficients_f32(),
+                matrix_rows(&target),
+            ) {
+                let mut shifted = (*picture).clone();
+                for px in shifted.data.chunks_exact_mut(3) {
+                    let out = apply3(&matrix, [px[0], px[1], px[2]]);
+                    px.copy_from_slice(&out);
+                }
+                return Ok(Arc::new(shifted));
+            }
+        }
+    }
+    Ok(picture)
+}
+
+/// The developed picture with the edit's geometry, borrowing the cached
+/// develop when the geometry does nothing.
+pub struct Prepared {
+    pub source: Arc<WorkingImage>,
+    pub shaped: Option<WorkingImage>,
+}
+
+impl Prepared {
+    #[inline]
+    pub fn image(&self) -> &WorkingImage {
+        self.shaped.as_ref().unwrap_or(&self.source)
     }
 }
 
-/// Develop at the edit's white balance and apply the edit's geometry.
 pub fn prepare_working(
     engine: &GcEngine,
     image: &GcImage,
     edit: &Edit,
-) -> Result<WorkingImage, String> {
-    let working = develop_working(engine, image, edit)?;
-    geometry::apply(&working, &edit.geometry).map_err(|e| format!("geometry: {e}"))
+) -> Result<Prepared, String> {
+    let source = develop_working(engine, image, edit)?;
+    if geometry_is_identity(&edit.geometry) {
+        Ok(Prepared {
+            source,
+            shaped: None,
+        })
+    } else {
+        let shaped = geometry::apply(&source, &edit.geometry)
+            .map_err(|e| format!("geometry: {e}"))?;
+        Ok(Prepared {
+            source,
+            shaped: Some(shaped),
+        })
+    }
+}
+
+fn geometry_is_identity(g: &Geometry) -> bool {
+    g.turns == 0
+        && !g.flip
+        && g.angle.abs() < 1e-6
+        && g.vertical.abs() < 1e-6
+        && g.horizontal.abs() < 1e-6
+        && g.crop.is_none()
+        && !g.frames_by_aspect()
+}
+
+/// The canvas the ROI is measured in: the opened image's display size
+/// (the full frame for a full open, the binned picture for a reduced
+/// one), less the edit's crop, turned as the edit turns it.
+fn canvas_size(full_w: u32, full_h: u32, g: &Geometry) -> (f32, f32) {
+    let (mut w, mut h) = (full_w as f32, full_h as f32);
+    if let Some(c) = g.crop {
+        w *= c.w;
+        h *= c.h;
+    }
+    if g.turns % 2 == 1 {
+        std::mem::swap(&mut w, &mut h);
+    }
+    (w.max(1.0), h.max(1.0))
+}
+
+/// The ROI (full-canvas coordinates) in the working picture's pixels.
+/// A zero width or height means the whole picture.
+fn roi_region(
+    work_w: usize,
+    work_h: usize,
+    canvas_w: f32,
+    canvas_h: f32,
+    roi: (u32, u32, u32, u32),
+) -> (usize, usize, usize, usize) {
+    if roi.2 == 0 || roi.3 == 0 {
+        return (0, 0, work_w, work_h);
+    }
+    let sx = work_w as f32 / canvas_w;
+    let sy = work_h as f32 / canvas_h;
+    let x0 = (roi.0 as f32 * sx).round() as usize;
+    let y0 = (roi.1 as f32 * sy).round() as usize;
+    let x1 = ((roi.0 + roi.2) as f32 * sx).round() as usize;
+    let y1 = ((roi.1 + roi.3) as f32 * sy).round() as usize;
+    let x0 = x0.min(work_w.saturating_sub(1));
+    let y0 = y0.min(work_h.saturating_sub(1));
+    let w = x1.saturating_sub(x0).clamp(1, work_w - x0);
+    let h = y1.saturating_sub(y0).clamp(1, work_h - y0);
+    (x0, y0, w, h)
+}
+
+fn crop(working: &WorkingImage, x0: usize, y0: usize, w: usize, h: usize) -> WorkingImage {
+    let mut data = Vec::with_capacity(w * h * 3);
+    for y in y0..y0 + h {
+        let start = (y * working.width + x0) * 3;
+        data.extend_from_slice(&working.data[start..start + w * 3]);
+    }
+    WorkingImage {
+        width: w,
+        height: h,
+        data,
+    }
 }
 
 /// The finish over a linear working-space picture: the scene placement,
@@ -191,25 +307,48 @@ pub fn finish_working(
     ))
 }
 
-/// Develop `image` at the engine's edit and write sRGB BGRA8 into a
-/// new buffer of `target` pixels.
-pub fn render(engine: &GcEngine, image: &GcImage, target: (u32, u32)) -> Result<Vec<u8>, String> {
+/// Develop `image` at the engine's edit, crop the request's ROI, and
+/// write sRGB BGRA8 of `target` pixels into a new buffer.
+pub fn render(
+    engine: &GcEngine,
+    image: &GcImage,
+    target: (u32, u32),
+    roi: (u32, u32, u32, u32),
+) -> Result<Vec<u8>, String> {
     let (edit, fujifilm, base_lift) = current(engine);
+    let prepared = prepare_working(engine, image, &edit)?;
+    let working = prepared.image();
 
-    let working = prepare_working(engine, image, &edit)?;
+    let (canvas_w, canvas_h) = canvas_size(image.info.display_width, image.info.display_height, &edit.geometry);
+    let (x0, y0, w, h) = roi_region(
+        working.width,
+        working.height,
+        canvas_w,
+        canvas_h,
+        roi,
+    );
+
+    let cropped;
+    let picked: &WorkingImage = if x0 == 0 && y0 == 0 && w == working.width && h == working.height {
+        working
+    } else {
+        cropped = crop(working, x0, y0, w, h);
+        &cropped
+    };
 
     let (tw, th) = (target.0 as usize, target.1 as usize);
     if tw == 0 || th == 0 {
         return Err("target size must be non-zero".into());
     }
-    let working = if (working.width, working.height) != (tw, th) {
-        let data = resize(&working.data, working.width, working.height, 3, tw, th);
-        WorkingImage::from_data(tw, th, data).map_err(|e| e.to_string())?
+    let resized = if (picked.width, picked.height) != (tw, th) {
+        let data = resize(&picked.data, picked.width, picked.height, 3, tw, th);
+        Some(WorkingImage::from_data(tw, th, data).map_err(|e| e.to_string())?)
     } else {
-        working
+        None
     };
+    let finished: &WorkingImage = resized.as_ref().unwrap_or(picked);
 
-    let encoded = finish_working(engine, &edit, fujifilm, base_lift, &working)?;
+    let encoded = finish_working(engine, &edit, fujifilm, base_lift, finished)?;
 
     let mut bgra = vec![0u8; tw * th * 4];
     for (pixel, px) in encoded.chunks_exact(3).enumerate() {
@@ -224,59 +363,24 @@ pub fn render(engine: &GcEngine, image: &GcImage, target: (u32, u32)) -> Result<
 
 /// The developed linear working picture, optionally a crop of it, for
 /// the S14 decode isolation. The ROI is in full-image display
-/// coordinates; a reduced open scales it to the binned picture.
+/// coordinates; the working picture's canvas scales it.
 pub fn debug_linear(
     engine: &GcEngine,
     image: &GcImage,
     roi: (u32, u32, u32, u32),
-    full_demosaic: bool,
+    _full_demosaic: bool,
 ) -> Result<(usize, usize, Vec<f32>), String> {
     let (edit, _, _) = current(engine);
-    let developed = if full_demosaic {
-        match &image.data {
-            GcImageData::Full(frame) => {
-                let settings = DevelopSettings {
-                    white_point: edit.white_balance.white_point(),
-                    ..DevelopSettings::default()
-                };
-                develop_reduced_by(frame, &settings, None, 1)
-                    .map_err(|e| format!("develop: {e}"))?
-                    .developed
-                    .image
-            }
-            _ => develop_working(engine, image, &edit)?,
-        }
-    } else {
-        develop_working(engine, image, &edit)?
-    };
-    let working = geometry::apply(&developed, &edit.geometry)
-        .map_err(|e| format!("geometry: {e}"))?;
-    let full_w = image.info.full_width.max(1) as f32;
-    let full_h = image.info.full_height.max(1) as f32;
-    let scale_x = working.width as f32 / full_w;
-    let scale_y = working.height as f32 / full_h;
+    let prepared = prepare_working(engine, image, &edit)?;
+    let working = prepared.image();
+    let (canvas_w, canvas_h) = canvas_size(image.info.display_width, image.info.display_height, &edit.geometry);
+    let (x0, y0, w, h) = roi_region(working.width, working.height, canvas_w, canvas_h, roi);
 
-    let (rx, ry, rw, rh) = roi;
-    let (x0, y0, w, h) = if rw == 0 || rh == 0 {
-        (0usize, 0usize, working.width, working.height)
-    } else {
-        let x0 = ((rx as f32) * scale_x).round() as usize;
-        let y0 = ((ry as f32) * scale_y).round() as usize;
-        let x1 = (((rx + rw) as f32) * scale_x).round() as usize;
-        let y1 = (((ry + rh) as f32) * scale_y).round() as usize;
-        let x0 = x0.min(working.width.saturating_sub(1));
-        let y0 = y0.min(working.height.saturating_sub(1));
-        let w = x1.saturating_sub(x0).clamp(1, working.width - x0);
-        let h = y1.saturating_sub(y0).clamp(1, working.height - y0);
-        (x0, y0, w, h)
-    };
-
-    let mut out = Vec::with_capacity(w * h * 3);
-    for y in y0..y0 + h {
-        let start = (y * working.width + x0) * 3;
-        out.extend_from_slice(&working.data[start..start + w * 3]);
+    if x0 == 0 && y0 == 0 && w == working.width && h == working.height {
+        return Ok((working.width, working.height, working.data.clone()));
     }
-    Ok((w, h, out))
+    let cropped = crop(working, x0, y0, w, h);
+    Ok((cropped.width, cropped.height, cropped.data))
 }
 
 /// The finish over a caller-owned linear working-space picture, for the

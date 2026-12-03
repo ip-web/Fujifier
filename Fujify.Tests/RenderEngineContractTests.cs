@@ -72,7 +72,8 @@ namespace Fujify.Tests
                     Assert.True(engine.Capabilities.SupportsPreview);
                     Assert.Null(engine.Capabilities.FallbackReason);
                     Assert.False(engine.Capabilities.SupportsExport);
-                    Assert.False(engine.Capabilities.SupportsRoi);
+                    Assert.True(engine.Capabilities.SupportsRoi);
+                    Assert.True(engine.Capabilities.SupportsDraft);
                 }
                 else
                 {
