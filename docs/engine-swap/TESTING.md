@@ -30,12 +30,14 @@ suite exactly.
 | Slow (11) | `GreyCardColorDiagnosticsTests`, `GreyCardCropDevelopTests`, `GreyCardLensTests`, `GreyCardDetailCacheTests`, `GreyCardExportMetadataTests`, `GreyCardExportParityTests`, `GreyCardExportTests`, `GreyCardNativeContractTests`, `GreyCardParityDiagnosticsTests`, `GreyCardParityTests`, `GreyCardS15PreviewTests` |
 | Study (24) | `GreyCardColorFitTests`, `GreyCardCropTimingTests`, `GreyCardDatasetAuditTests`, `GreyCardDetailCacheTimingTests`, `GreyCardDetailSampleTests`, `GreyCardDetailTimingTests`, `GreyCardDynamicRangeStudyTests`, `GreyCardExportTimingTests`, `GreyCardFujifilmFilterStudyTests`, `GreyCardFujifilmStageTimingTests`, `GreyCardLensFramingTests`, `GreyCardLensStudyTests`, `GreyCardGeometrySampleTests`, `GreyCardGeometryTimingTests`, `GreyCardGroundTruthCorpusTests`, `GreyCardGroundTruthTests`, `GreyCardMemoryReportTests`, `GreyCardPostLutSampleTests`, `GreyCardPostLutTimingTests`, `GreyCardSceneSampleTests`, `GreyCardSceneTimingTests`, `GreyCardShoulderStudyTests`, `GreyCardViewportHostTimingTests`, `GreyCardViewportSplitTimingTests` |
 
-Coverage check, 2026-12-04, after the V3 host: 596 Fast + 73 Slow +
-47 Study + 17 Native = 733 tests, no overlap. S-L3 added four Native cases
-(the snapshot contract) and one Study case (the load measurement); S-L4 adds
-one Fast mapper case, seven Slow lens cases and four Study framing cases; the
-V1 viewport adds two Native cases, V2 adds two more plus one Study case, and
-V3 adds 15 Fast, two Native and one Study case.
+Coverage check, 2026-12-04, after the M2 masks (patch 0019, ABI 8):
+605 Fast + 74 Slow + 47 Study + 17 Native = 743 tests, no overlap. S-L3
+added four Native cases (the snapshot contract) and one Study case (the load
+measurement); S-L4 adds one Fast mapper case, seven Slow lens cases and four
+Study framing cases; the V1 viewport adds two Native cases, V2 adds two more
+plus one Study case, and V3 adds 15 Fast, two Native and one Study case. The
+masks add six Fast cases (`GreyCardMaskTests`), three Fast host-fallback
+cases and one Slow geometry case.
 
 The V1 viewport adds `GreyCardViewportTests` to Native: a capability and
 fallback check (live/frozen masks), and 1:1 render parity against the
@@ -66,6 +68,15 @@ and releases the device), and a Study class
 CPU preview at a 1600-wide view and at the full frame, with the
 readback size). The native tests skip with a printed message without a
 usable adapter; the Study also needs the local RAW and LUT.
+
+The M2 masks add `GreyCardMaskTests` to Fast (the model's JSON against
+the Rust schema, the ABI 8 handshake, the wrapper's set/clear and
+`HasMasks`), three Fast cases in `GreyCardViewportHostTests` (masks keep
+the whole view and the zoomed region on the CPU preview, clearing the
+masks restores the host, and never setting them is unchanged), and one
+Slow case in `GreyCardCropDevelopTests` (`MaskedGeometryRoiMatchesTheWholeFrame`:
+an X-T4 masked develop with straighten and keystone, the centre and
+corner ROI against the whole-frame result, and a masked PNG export).
 
 ## Commands
 
@@ -108,12 +119,14 @@ parallelism and the shared fixtures.
 | Study (`Study`) | 13 | 133.9 s | 136.0 s | serial, unchanged |
 | Viewport split Study (1 class) | 1 | — | 20.0 s | serial, research |
 | Fast (`Fast`+`Native`, after the V3 host) | 39 | — | 96.4–112.9 s | 2026-12-04, two runs, all exit=0 |
+| Fast (`Fast`+`Native`, after the masks) | 40 | — | 87.7 s | 2026-12-04, one run, all exit=0 |
 | Full gate (`-All`) | 58 (before S32) | 493.1 s | 451.9 s | -8% |
 | Full gate (`-All`, after S32) | 63 | — | 459.8 s | — |
 | Full gate (`-All`, after S33) | 65 | — | 588.7 s | — |
 | Full gate (`-All`, after L5) | 69 | — | 656.8 s | — |
 | Full gate (`-All`, after the V2 viewport) | 71 | — | 650.7 s | — |
 | Full gate (`-All`, after the V3 host) | 74 | — | 592.1 s | 2026-12-04, 0 failures |
+| Full gate (`-All`, after the masks, ABI 8) | 75 | — | 578.3 s | 2026-12-04, one run, 0 failures |
 
 The fast loop is dominated by the five serial heavy `Fast` classes (~37 s);
 the other 34 classes finish in about 60 s at three-way parallelism instead of
