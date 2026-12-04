@@ -197,8 +197,8 @@ fn patch_0015_viewport_abi_remains() {
     let ffi = read("native/greycard_ffi/src/lib.rs");
     assert!(ffi.contains("pub mod viewport;"), "0015 lost: the module");
     assert!(
-        ffi.contains("pub const GC_ABI_VERSION: u32 = 6;"),
-        "0015 lost: ABI 6"
+        ffi.contains("pub const GC_ABI_VERSION: u32 = 7;"),
+        "0015 lost: the ABI, now 7 with M2's masks"
     );
     assert!(
         read("native/greycard_ffi/src/preview.rs").contains("pub fn fujifilm_finish("),

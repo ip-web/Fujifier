@@ -227,7 +227,7 @@ pub enum Shape {
         high_feather: f32,
     },
     /// A window on the sample's color in Oklch.
-    #[serde(rename = "color", alias = "colour")]
+    #[serde(rename = "color")]
     Color {
         hue: f32,
         #[serde(default = "range::width_default")]

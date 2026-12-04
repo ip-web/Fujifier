@@ -81,7 +81,7 @@ namespace Fujify.Tests
         public void CapabilityIsHonestAndTheCpuPathSurvives()
         {
             if (!GreyCardNative.IsAvailable) return;
-            Assert.Equal(6u, GreyCardNative.gc_abi_version());
+            Assert.Equal(7u, GreyCardNative.gc_abi_version());
             var caps = Capability(0);
             _output.WriteLine(
                 "viewport: adapter {0} ({1}), limits {2}, shader {3}, textures 2D {4} 3D {5}",
