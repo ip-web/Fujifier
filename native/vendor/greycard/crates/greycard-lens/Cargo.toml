@@ -1,0 +1,39 @@
+[package]
+name = "greycard-lens"
+version.workspace = true
+description = "Lens profiles for greycard: the lensfun database read, fetched on first use, and matched to a file's lens"
+license = "GPL-3.0-or-later"
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+log.workspace = true
+greycard-core = { path = "../greycard-core" }
+roxmltree.workspace = true
+# The tarball downloader; Fujify builds this crate with
+# `--no-default-features`, so no networking code or dependency (ureq,
+# rustls, ring, bzip2, tar) reaches the app.
+ureq = { workspace = true, optional = true }
+bzip2 = { version = "0.6", optional = true }
+tar = { workspace = true, optional = true }
+thiserror.workspace = true
+dirs.workspace = true
+
+[dev-dependencies]
+# The scratch folder's removal the tests share.
+greycard-core = { path = "../greycard-core", features = ["testing"] }
+
+[features]
+# The tarball downloader. Off for the application bundle, which ships a
+# verified local snapshot and calls `Database::load_dir`; on for the
+# upstream CLI and editor.
+default = ["download"]
+download = ["dep:ureq", "dep:bzip2", "dep:tar"]
+# The count of body lookups, for a test that a caller looks its body
+# up once. Turned on by greycard-engine's dev-dependency only.
+testing = []

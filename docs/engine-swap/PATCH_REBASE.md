@@ -1,18 +1,18 @@
 # Rebasing the GreyCard patch series
 
 The vendored copy is GreyCard `0.13.0` with patches `0001`, `0002`,
-`0004`, `0005` and `0010` applied. Patches `0003`, `0007`, `0008`,
-`0009` and `0011` are FFI-only and are already in
-`native/greycard_ffi/src`. Patch `0012` is also FFI-only (the S33
-diagnostic stages). `GREYCARD_PIN.md` records the source provenance;
+`0004`, `0005`, `0006`, `0010` and `0013` applied. Patches `0003`,
+`0007`, `0008`, `0009`, `0011` and `0012` are FFI-only and are already
+in `native/greycard_ffi/src`. Patch `0013` also vendors `greycard-lens`
+with its downloader behind a feature the app does not enable. `GREYCARD_PIN.md` records the source provenance;
 `VENDORED_SNAPSHOT.sha256` records every vendored file.
 
 ## Process
 
-1. Put the new GreyCard checkout at a local path. It must have the five
+1. Put the new GreyCard checkout at a local path. It must have the six
    vendored crates (`greycard-core`, `greycard-edit`,
-   `greycard-render`, `greycard-gpu`, `greycard-viewport`) and the same
-   `rawler` fork revision.
+   `greycard-render`, `greycard-gpu`, `greycard-lens`,
+   `greycard-viewport`) and the same `rawler` fork revision.
 
 2. Run the dry run:
 
@@ -29,7 +29,7 @@ diagnostic stages). `GREYCARD_PIN.md` records the source provenance;
    pwsh scripts/rebase-greycard-patches.ps1 -SourcePath D:/Dev/greycard-master
    ```
 
-   It copies the five crates plus `Cargo.toml`, `Cargo.lock` and
+   It copies the six crates plus `Cargo.toml`, `Cargo.lock` and
    `LICENSE`, copies the two fuzz seed fixtures the tests include, and
    applies each patch that is not already present (`--reverse --check`
    detects an applied patch). If a patch conflicts it stops; resolve the

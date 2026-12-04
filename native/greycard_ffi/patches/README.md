@@ -78,11 +78,19 @@ vendored tree is the copy's current state with these patches already applied.
   stages 14 (the ACROS filter, through the develop's own helper) and 15
   (the Color Chrome op) for the 12/24/45 MP measurements. The app never
   calls them.
+- `0013-lens-no-downloader.patch` — S-L2. Vendors `greycard-lens` with
+  the downloader behind a `download` feature (off for the app, which
+  ships a verified local snapshot and calls `Database::load_dir`), so no
+  `ureq`/`rustls`/`ring`/`bzip2`/`tar` reaches the application build. It
+  also compares a body's exact name before the token set: "EOS D60" and
+  "EOS 60D" tokenize alike, and the older body used to win for being
+  listed first. The new FFI exports (`gc_lens_*`, ABI 5) are FFI-only.
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
-0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011 or 0012 loses its marker
-on an upstream bump. 0003, 0007, 0008, 0009, 0011 and 0012 are the FFI
-itself and are covered by their exports and markers.
+0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012 or 0013 loses its
+marker on an upstream bump. 0003, 0007, 0008, 0009, 0011, 0012 and 0013
+are the FFI itself and are covered by their exports and markers.
 
-The spike's workspace-member additions are not in this series: the vendored
-workspace lists only the five crates Fujify embeds.
+The spike's workspace-member additions are not in this series: the
+vendored workspace lists six crates now — the five Fujify embeds plus
+`greycard-lens`.

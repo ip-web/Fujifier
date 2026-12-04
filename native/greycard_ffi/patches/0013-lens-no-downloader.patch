@@ -1,0 +1,195 @@
+diff --git a/greycard-master/crates/greycard-lens/Cargo.toml b/greycard-master/crates/greycard-lens/Cargo.toml
+index d385190..e3a981b 100644
+--- a/greycard-master/crates/greycard-lens/Cargo.toml
++++ b/greycard-master/crates/greycard-lens/Cargo.toml
+@@ -15,9 +15,12 @@ workspace = true
+ log.workspace = true
+ greycard-core = { path = "../greycard-core" }
+ roxmltree.workspace = true
+-ureq.workspace = true
+-bzip2 = "0.6"
+-tar.workspace = true
++# The tarball downloader; Fujify builds this crate with
++# `--no-default-features`, so no networking code or dependency (ureq,
++# rustls, ring, bzip2, tar) reaches the app.
++ureq = { workspace = true, optional = true }
++bzip2 = { version = "0.6", optional = true }
++tar = { workspace = true, optional = true }
+ thiserror.workspace = true
+ dirs.workspace = true
+ 
+@@ -26,6 +29,11 @@ dirs.workspace = true
+ greycard-core = { path = "../greycard-core", features = ["testing"] }
+ 
+ [features]
++# The tarball downloader. Off for the application bundle, which ships a
++# verified local snapshot and calls `Database::load_dir`; on for the
++# upstream CLI and editor.
++default = ["download"]
++download = ["dep:ureq", "dep:bzip2", "dep:tar"]
+ # The count of body lookups, for a test that a caller looks its body
+ # up once. Turned on by greycard-engine's dev-dependency only.
+ testing = []
+diff --git a/greycard-master/crates/greycard-lens/src/matching.rs b/greycard-master/crates/greycard-lens/src/matching.rs
+index b7805f2..fc643bd 100644
+--- a/greycard-master/crates/greycard-lens/src/matching.rs
++++ b/greycard-master/crates/greycard-lens/src/matching.rs
+@@ -159,10 +159,40 @@ pub fn camera_lookups() -> usize {
+ }
+ 
+ impl Database {
++    /// The body whose name is exactly the file's, before any token
++    /// scoring: the maker's tokens dropped, the rest compared in
++    /// order. "EOS D60" and "EOS 60D" are the same bag of tokens, and
++    /// the older body would win the set score just for being listed
++    /// first; the order tells them apart.
++    fn exact_camera(&self, make: &str, model: &str) -> Option<&Camera> {
++        let named = without_maker(tokens(model), make);
++        for c in &self.cameras {
++            if !c.makers().any(|m| same_maker(m, make)) {
++                continue;
++            }
++            let file = without_makers(named.clone(), c.makers());
++            if file.is_empty() {
++                continue;
++            }
++            for m in &c.models {
++                let db = without_makers(tokens(m), c.makers());
++                if db == file {
++                    return Some(c);
++                }
++            }
++        }
++        None
++    }
++
+     /// The camera a file's make and model name, if one does.
+     pub fn camera(&self, make: &str, model: &str) -> Option<&Camera> {
+         #[cfg(feature = "testing")]
+         CAMERA_LOOKUPS.with(|n| n.set(n.get() + 1));
++        // The exact name decides before the token set does: D60 and
++        // 60D are one bag of tokens, and only the order says which.
++        if let Some(c) = self.exact_camera(make, model) {
++            return Some(c);
++        }
+         let named = without_maker(tokens(model), make);
+         let mut best: Option<(f32, &Camera)> = None;
+         for c in &self.cameras {
+@@ -184,7 +214,7 @@ impl Database {
+                 // another camera.
+                 let s = if db == file {
+                     1.0
+-                } else if db.iter().all(|t| file.contains(t)) {
++                } else if db.len() < file.len() && db.iter().all(|t| file.contains(t)) {
+                     db.len() as f32 / file.len().max(1) as f32
+                 } else {
+                     continue;
+@@ -1826,4 +1856,40 @@ mod tests {
+         assert!(db.lenses_off_mount(m11).iter().any(|l| l.name() == tl));
+         assert_eq!(db.lens_named(Some(m11), tl).unwrap().name(), tl);
+     }
++
++    /// S-L2: the two bodies tokenize alike; the exact name decides.
++    const D60_AND_60D: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
++<lensdatabase version="2">
++    <camera>
++        <maker>Canon</maker>
++        <model>Canon EOS 60D</model>
++        <mount>Canon EF-S</mount>
++        <cropfactor>1.6</cropfactor>
++    </camera>
++    <camera>
++        <maker>Canon</maker>
++        <model>Canon EOS D60</model>
++        <mount>Canon EF</mount>
++        <cropfactor>1.6</cropfactor>
++    </camera>
++</lensdatabase>
++"#;
++
++    #[test]
++    fn an_exact_body_name_beats_a_reordered_token_set() {
++        let mut db = Database::default();
++        db.read_xml(D60_AND_60D).unwrap();
++        // The 60D is listed first and shares every token with the D60;
++        // the order of the tokens is what tells them apart.
++        let sixty = db.camera("Canon", "EOS 60D").unwrap();
++        assert_eq!(sixty.models[0], "Canon EOS 60D");
++        let d60 = db.camera("Canon", "EOS D60").unwrap();
++        assert_eq!(d60.models[0], "Canon EOS D60");
++        assert_eq!(d60.mount, "Canon EF");
++        // A maker-prefixed spelling is the same exact name.
++        assert_eq!(
++            db.camera("Canon", "Canon EOS D60").unwrap().models[0],
++            "Canon EOS D60"
++        );
++    }
+ }
+diff --git a/greycard-master/crates/greycard-lens/src/store.rs b/greycard-master/crates/greycard-lens/src/store.rs
+index 5cae12d..2e16202 100644
+--- a/greycard-master/crates/greycard-lens/src/store.rs
++++ b/greycard-master/crates/greycard-lens/src/store.rs
+@@ -2,6 +2,7 @@
+ //! system copy when lensfun is installed, and a download of the
+ //! database's own tarball on first use.
+ 
++#[cfg(feature = "download")]
+ use std::io::Read;
+ use std::path::{Path, PathBuf};
+ 
+@@ -118,6 +119,17 @@ impl Store {
+     /// Fetch the tarball from the first source that answers and
+     /// unpack its XML files into [`Store::dir`], with a note of the
+     /// license beside them.
++    ///
++    /// Without the `download` feature (the application's build) there
++    /// is no networking code to call and this returns
++    /// [`Error::NoSource`]; the app bundles a verified snapshot and
++    /// calls `Database::load_dir` instead.
++    #[cfg(not(feature = "download"))]
++    pub fn fetch(&self, _progress: impl FnMut(Progress)) -> Result<(), Error> {
++        Err(Error::NoSource)
++    }
++
++    #[cfg(feature = "download")]
+     pub fn fetch(&self, mut progress: impl FnMut(Progress)) -> Result<(), Error> {
+         let name = format!("version_{VERSION}.tar.bz2");
+         let mut last = None;
+@@ -137,6 +149,7 @@ impl Store {
+         Err(last.unwrap_or(Error::NoSource))
+     }
+ 
++    #[cfg(feature = "download")]
+     fn unpack(&self, bytes: &[u8], url: &str) -> Result<(), Error> {
+         let dir = self.dir();
+         let part = self.root.join(format!("version_{VERSION}.part"));
+@@ -188,6 +201,7 @@ pub fn license_note(url: &str) -> String {
+     )
+ }
+ 
++#[cfg(feature = "download")]
+ fn fetch_bytes(url: &str, progress: &mut impl FnMut(Progress)) -> Result<Vec<u8>, Error> {
+     let http = |e: String| Error::Http {
+         url: url.to_string(),
+@@ -217,6 +231,7 @@ fn fetch_bytes(url: &str, progress: &mut impl FnMut(Progress)) -> Result<Vec<u8>
+ mod tests {
+     use super::*;
+ 
++    #[cfg(feature = "download")]
+     #[test]
+     fn the_store_is_under_the_cache_and_a_tarball_unpacks() {
+         let s = Store::user().expect("a cache directory in the test environment");
+@@ -273,4 +288,13 @@ mod tests {
+         assert_eq!(db.lenses.len(), 6);
+         greycard_core::testing::remove_dir_retry(&dir);
+     }
++
++    /// S-L2: the app's build has no downloader, so its fetch has no
++    /// network path at all and says so instead of panicking.
++    #[cfg(not(feature = "download"))]
++    #[test]
++    fn without_the_download_feature_fetch_has_no_source() {
++        let store = Store::at(std::env::temp_dir().join("greycard-lens-no-download"));
++        assert!(matches!(store.fetch(|_| {}), Err(Error::NoSource)));
++    }
+ }

@@ -670,6 +670,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "greycard-lens"
+version = "0.13.0"
+dependencies = [
+ "dirs 7.0.0",
+ "greycard-core",
+ "log",
+ "roxmltree",
+ "thiserror",
+]
+
+[[package]]
 name = "greycard-render"
 version = "0.13.0"
 dependencies = [
@@ -711,6 +722,7 @@ dependencies = [
  "greycard-core",
  "greycard-edit",
  "greycard-gpu",
+ "greycard-lens",
  "greycard-render",
  "greycard-viewport",
  "serde_json",

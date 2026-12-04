@@ -20,6 +20,10 @@ use greycard_core::color::{
     apply3, invert3, matrix_rows, profile_from_frame, white_balance_at, white_shift,
 };
 use greycard_core::develop::defringe::{self, DefringeOptions};
+use greycard_core::develop::lens::{self as lens_stage, LensCorrection};
+use greycard_core::raw::{Orientation, RawFrame};
+use greycard_edit::{Edit, LensChoice};
+use greycard_lens::{Database, Pick, Profile, Wanted};
 use greycard_core::develop::dehaze;
 use greycard_core::develop::denoise::{self, DenoiseOptions, Strength};
 use greycard_core::develop::local_contrast;
@@ -29,13 +33,224 @@ use greycard_core::develop::DevelopSettings;
 use greycard_core::image::WorkingImage;
 use greycard_core::WhitePoint;
 use greycard_edit::geometry::Geometry;
-use greycard_edit::Edit;
 use greycard_render::finish::{finish_with, Baked, Baseline, Source};
 use greycard_render::fujifilm::{working_to_srgb_rows, FujifilmFinish};
 use greycard_render::geometry;
 use greycard_render::lanczos::resize;
 
 use crate::{CachedDevelop, GcEngine, GcImage, GcImageData};
+
+/// S-L2: what a lens database is asked of a file. Kept with the open
+/// image, because a reduced open drops the frame that carries it.
+#[derive(Clone)]
+pub struct LensIdentity {
+    pub make: String,
+    pub model: String,
+    pub shot: greycard_core::raw::Shot,
+    pub raw: bool,
+    pub orientation: Orientation,
+}
+
+impl LensIdentity {
+    pub fn of(frame: &RawFrame) -> Self {
+        Self {
+            make: frame.make.clone(),
+            model: frame.model.clone(),
+            shot: frame.shot.clone(),
+            raw: true,
+            orientation: frame.orientation,
+        }
+    }
+
+    pub(crate) fn tuple(&self) -> (&str, &str, &greycard_core::raw::Shot, bool) {
+        (&self.make, &self.model, &self.shot, self.raw)
+    }
+}
+
+/// How a file's lens name met a database entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchQuality {
+    Exact,
+    Approximate,
+    FromBody,
+}
+
+/// What a database made of a file, for the UI and for the automatic
+/// gate: an approximate name is reported but never corrected without
+/// the user's pick.
+pub struct LensReport {
+    pub camera: Option<String>,
+    pub lens: Option<String>,
+    pub quality: MatchQuality,
+    pub offers: (bool, bool, bool),
+}
+
+/// The automatic match for a file: the body, the lens, and how close
+/// the name was. `None` when no database is loaded.
+pub fn resolve_from_file(db: &Database, identity: &LensIdentity) -> LensReport {
+    let (make, model, shot, raw) = identity.tuple();
+    let lookup = db.lookup_shot(make, model, shot, raw);
+    let quality = if lookup.from_body {
+        MatchQuality::FromBody
+    } else if let Some(lens) = lookup.lens {
+        let named = shot.lens_model.as_deref().unwrap_or("");
+        if name_is_exact(named, lens) {
+            MatchQuality::Exact
+        } else {
+            MatchQuality::Approximate
+        }
+    } else {
+        MatchQuality::Approximate
+    };
+    let offers = lookup.lens.map_or((false, false, false), |lens| {
+        (
+            !lens.distortion.is_empty(),
+            !lens.tca.is_empty(),
+            !lens.vignetting.is_empty(),
+        )
+    });
+    LensReport {
+        camera: lookup.camera.map(|c| c.models[0].clone()),
+        lens: lookup.lens.map(|l| l.name().to_string()),
+        quality,
+        offers,
+    }
+}
+
+/// Whether a file's lens name is the database entry's exactly: the
+/// same tokens in the same order, the maker's dropped. The matcher's
+/// score accepts a name sharing a word or two (`DG DN` as `DG HSM`),
+/// which is why the automatic correction does not.
+pub fn name_is_exact(lens_model: &str, lens: &greycard_lens::Lens) -> bool {
+    use greycard_lens::matching::{score, tokens};
+    let mut file = tokens(lens_model);
+    let mut db = tokens(lens.name());
+    let makers: Vec<Vec<String>> = lens.makers().map(tokens).collect();
+    for maker in &makers {
+        file.retain(|t| !maker.contains(t));
+        db.retain(|t| !maker.contains(t));
+    }
+    match score(&file, &db) {
+        Some(s) => s >= 0.999,
+        None => false,
+    }
+}
+
+/// The profile an automatic (from-file) correction may use, or none:
+/// a named lens must be an exact match; a compact's fixed lens taken
+/// from the body is allowed.
+pub(crate) fn automatic_correction(
+    db: &Database,
+    identity: &LensIdentity,
+    size: (usize, usize),
+) -> Option<LensCorrection> {
+    let (make, model, shot, raw) = identity.tuple();
+    let lookup = db.lookup_shot(make, model, shot, raw);
+    let lens = lookup.lens?;
+    if !lookup.from_body {
+        let named = shot.lens_model.as_deref().unwrap_or("");
+        if !name_is_exact(named, lens) {
+            return None;
+        }
+    }
+    let profile = Profile {
+        lens,
+        camera: lookup.camera,
+        from_body: lookup.from_body,
+    };
+    Some(
+        profile
+            .correction(size.0, size.1, shot, Wanted::ALL)
+            .oriented(identity.orientation),
+    )
+}
+
+/// The corrections the edit asks of the lens for a picture `size`,
+/// combining the profile with the manual values. Empty for an edit
+/// that wants none, a missing database, or an approximate automatic
+/// match.
+pub fn corrections_for(
+    engine: &GcEngine,
+    identity: &LensIdentity,
+    edit: &Edit,
+    size: (usize, usize),
+) -> Vec<LensCorrection> {
+    if !edit.lens.enabled {
+        return Vec::new();
+    }
+    let db = engine
+        .database
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let profile_dir = engine
+        .profile_dir
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let profile = match db.as_deref() {
+        None => None,
+        Some(db) => match &edit.lens.chosen {
+            LensChoice::FromFile => automatic_correction(db, identity, size),
+            LensChoice::Database(name) => greycard_lens::picked_correction(
+                Some(db),
+                identity.tuple(),
+                Pick::Named(name),
+                size,
+                identity.orientation,
+            ),
+            LensChoice::Lcp(file) => match profile_dir
+                .as_deref()
+                .and_then(|dir| greycard_lens::lcp::path_in(dir, file))
+            {
+                Some(path) => greycard_lens::picked_correction(
+                    Some(db),
+                    identity.tuple(),
+                    Pick::Adobe(&path),
+                    size,
+                    identity.orientation,
+                ),
+                None => None,
+            },
+        },
+    };
+    edit.lens.corrections(profile)
+}
+
+/// The developed picture with the edit's lens corrections, when it
+/// asks for any.
+pub fn apply_lens(
+    engine: &GcEngine,
+    image: &GcImage,
+    edit: &Edit,
+    picture: &WorkingImage,
+) -> Option<WorkingImage> {
+    let corrections = corrections_for(
+        engine,
+        &image.identity,
+        edit,
+        (picture.width, picture.height),
+    );
+    if corrections.is_empty() {
+        return None;
+    }
+    let mut out = picture.clone();
+    for c in corrections {
+        out = lens_stage::correct(&out, &c).0;
+    }
+    Some(out)
+}
+
+/// Whether the lens section moves or shades a pixel for this image.
+pub fn lens_acts(engine: &GcEngine, image: &GcImage, edit: &Edit) -> bool {
+    if !edit.lens.enabled {
+        return false;
+    }
+    if edit.lens.manual != 0.0 || edit.lens.manual_ca().is_some() {
+        return true;
+    }
+    !corrections_for(engine, &image.identity, edit, (3, 2)).is_empty()
+}
 
 /// What the edit JSON's `fujifilm` block asks of the finish.
 #[derive(Clone, Copy, Default)]
@@ -310,6 +525,15 @@ pub fn develop_working(
     // stages and the LUT then see. Off for every other profile.
     let picture = match apply_mono_filter(&picture, mono_filter) {
         Some(filtered) => Arc::new(filtered),
+        None => picture,
+    };
+
+    // S-L2: the lens profile's distortion, aberration and vignetting,
+    // with the manual values, on the developed picture before the
+    // detail stages and the defringe, as GreyCard's develop order has
+    // them. An approximate automatic match corrects nothing.
+    let picture = match apply_lens(engine, image, edit, &picture) {
+        Some(corrected) => Arc::new(corrected),
         None => picture,
     };
 
@@ -753,6 +977,11 @@ pub(crate) fn diagnostic_dual(engine: &GcEngine) -> greycard_core::develop::dual
 /// budget" rule, with the budget already applied when the entry was
 /// stored.
 fn crop_path_wanted(engine: &GcEngine, image: &GcImage, edit: &Edit) -> bool {
+    // A lens correction resamples the whole frame: a crop cannot see
+    // across its margin, so the whole develop is the path.
+    if lens_acts(engine, image, edit) {
+        return false;
+    }
     if !*engine
         .crop_develop
         .lock()

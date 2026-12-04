@@ -29,7 +29,7 @@ namespace Fujify.Services.PhotoEditor
     internal static class GreyCardNative
     {
         public const string LibraryName = "greycard_ffi";
-        public const uint AbiVersion = 4;
+        public const uint AbiVersion = 5;
         public const int Ok = 0;
         public const int ErrInvalidArgument = 1;
         public const int ErrNotImplemented = 2;
@@ -199,6 +199,97 @@ namespace Fujify.Services.PhotoEditor
             public uint Stride;
             public uint Format;
         }
+
+        /// <summary>S-L2: the counts a loaded lensfun snapshot reports.</summary>
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcLensDbInfo
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public uint Cameras;
+            public uint Lenses;
+            public uint Mounts;
+        }
+
+        /// <summary>S-L2: the lens section's switches and manual values.</summary>
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcLensCorrectionParams
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public uint Enabled;
+            public uint Profile;
+            public uint Distortion;
+            public uint ChromaticAberration;
+            public uint Vignetting;
+            public uint AutoScale;
+            public float Scale;
+            public float Manual;
+            public float CaRed;
+            public float CaBlue;
+            public uint Reserved;
+        }
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_lens_database_set(
+            IntPtr engine,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string directory,
+            out GcLensDbInfo info,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_lens_profile_dir_set(
+            IntPtr engine,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string directory,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_lens_resolve(
+            IntPtr engine,
+            IntPtr image,
+            byte[] buffer,
+            UIntPtr bufferLen,
+            out UIntPtr outLen,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_lens_list(
+            IntPtr engine,
+            IntPtr image,
+            uint scope,
+            byte[] buffer,
+            UIntPtr bufferLen,
+            out UIntPtr outLen,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_lens_set_choice(
+            IntPtr engine,
+            uint kind,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string? name,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_lens_set_correction(
+            IntPtr engine,
+            ref GcLensCorrectionParams parameters,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_lens_import_lcp(
+            IntPtr engine,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string source,
+            byte[] buffer,
+            UIntPtr bufferLen,
+            out UIntPtr outLen,
+            byte[] error,
+            UIntPtr errorLen);
 
         [StructLayout(LayoutKind.Sequential)]
         public struct GcFujifilmParams

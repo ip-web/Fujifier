@@ -5,6 +5,7 @@ members = [
     "crates/greycard-edit",
     "crates/greycard-render",
     "crates/greycard-gpu",
+    "crates/greycard-lens",
     "crates/greycard-viewport",
 ]
 

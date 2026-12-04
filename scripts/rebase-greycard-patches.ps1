@@ -21,7 +21,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $vendor = Join-Path $root "native/vendor/greycard"
 $crates = @(
     "greycard-core", "greycard-edit", "greycard-render",
-    "greycard-gpu", "greycard-viewport"
+    "greycard-gpu", "greycard-lens", "greycard-viewport"
 )
 $source = (Resolve-Path $SourcePath).Path
 foreach ($crate in $crates) {
@@ -61,7 +61,8 @@ $patches = @(
     "0002-gpu-limits.patch",
     "0004-export-finish-first.patch",
     "0005-local-contrast-at-frame-size.patch",
-    "0010-color-chrome-finish.patch"
+    "0010-color-chrome-finish.patch",
+    "0013-lens-no-downloader.patch"
 )
 foreach ($name in $patches) {
     $patch = Join-Path $root "native/greycard_ffi/patches/$name"

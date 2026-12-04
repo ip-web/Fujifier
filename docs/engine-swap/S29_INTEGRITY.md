@@ -11,7 +11,7 @@ The default Fujify engine is unchanged and byte-identical.
 ## Native fingerprint
 
 `native/greycard_ffi/build.rs` walks the FFI sources, the patch series
-and the five vendored crates, normalizes CRLF to LF, and hashes the
+and the six vendored crates, normalizes CRLF to LF, and hashes the
 sorted path/content stream with SHA-256. The same stream is written by
 `scripts/update-greycard-fingerprint.ps1` to
 `native/greycard_ffi/FINGERPRINT.txt`.
@@ -35,11 +35,11 @@ either rebuilt or stops the run.
 
 `native/greycard_ffi/VENDORED_SNAPSHOT.sha256` records a SHA-256 for
 every file in `native/greycard_ffi` and `native/vendor/greycard`:
-704 files at this snapshot. `scripts/check-greycard-snapshot.ps1` fails
+717 files at this snapshot. `scripts/check-greycard-snapshot.ps1` fails
 on an added, removed or changed file; the batch runner calls it.
 
 `scripts/rebase-greycard-patches.ps1` copies a newer GreyCard checkout's
-five crates and workspace files, vendors the test fixtures, and applies
+six crates and workspace files, vendors the test fixtures, and applies
 patches 0001, 0002, 0004 and 0005 (0006 too, when present). It uses
 `git apply --reverse --check` to skip an already applied patch and
 `--ignore-whitespace --recount` for the CRLF patch files. 0003 is the
@@ -89,6 +89,7 @@ tree.
 | 0004 | `render_finish_first`, `render_from_linear`, and the FFI's use of the finish-first rail |
 | 0005 | `local_contrast_reaching` and the crop path's full-frame size |
 | 0006 | the fuzz-manifest guard and all three fixtures |
+| 0013 | the `download` feature gates, the `NoSource` stub, the exact body-name comparison and the `gc_lens_*` exports |
 
 A dropped or conflicting hunk fails this test before the C# suite can
 measure a changed engine.

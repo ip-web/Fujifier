@@ -21,6 +21,7 @@ use greycard_core::image::WorkingImage;
 use greycard_core::raw::{Calibration, Orientation, RawFrame, Samples, SensorLayout};
 use greycard_core::{CameraProfile, TempTint, WhiteBalance, WhitePoint};
 use greycard_edit::Edit;
+use greycard_lens::Database;
 use greycard_render::export::{self, Format, Metadata, Sharpen, Space};
 use greycard_render::fujifilm::{FujifilmFinish, Lut3D, encode_flog2};
 
@@ -30,7 +31,8 @@ mod preview;
 
 /// S28 bumps the ABI: the export descriptor carries the user's author
 /// and copyright and the native writers carry the source's metadata.
-pub const GC_ABI_VERSION: u32 = 4;
+/// S-L2 bumps it again for the lens database and lens controls.
+pub const GC_ABI_VERSION: u32 = 5;
 pub const GC_PING: i32 = 0x5049_4E47;
 
 pub const GC_OK: i32 = 0;
@@ -251,6 +253,10 @@ pub struct GcEngine {
     /// detail demosaic alone), so the frame-global threshold of the
     /// full develop and of a crop cannot differ.
     develop_dual_fixed: Mutex<bool>,
+    /// S-L2: the lensfun database, parsed once from the app's verified
+    /// snapshot directory, and the folder of Adobe `.lcp` profiles.
+    database: Mutex<Option<Arc<Database>>>,
+    profile_dir: Mutex<Option<PathBuf>>,
     generation: Mutex<u64>,
 }
 
@@ -305,6 +311,9 @@ pub struct CachedDevelop {
 pub struct GcImage {
     data: GcImageData,
     info: GcImageInfo,
+    /// S-L2: the body and shot the file records, kept even when a
+    /// reduced open drops the frame, so the lens database can resolve.
+    identity: preview::LensIdentity,
     developed: Mutex<Option<CachedDevelop>>,
     /// S22: the detail-stage result for one edit key on a full open.
     detail_cache: Mutex<Option<preview::DetailCacheEntry>>,
@@ -468,6 +477,8 @@ pub unsafe extern "C" fn gc_engine_create(
             develop_hot: Mutex::new(true),
             develop_highlights: Mutex::new(true),
             develop_dual_fixed: Mutex::new(false),
+            database: Mutex::new(None),
+            profile_dir: Mutex::new(None),
             generation: Mutex::new(0),
         });
         unsafe { *out_engine = Box::into_raw(engine) };
@@ -570,6 +581,7 @@ pub unsafe extern "C" fn gc_image_open(
         match decode_path_with_metadata(&path) {
             Ok((frame, metadata)) => {
                 let metadata = Some(Box::new(metadata));
+                let identity = preview::LensIdentity::of(&frame);
                 let temp_tint = as_shot_temp_tint(&frame);
                 let (full_w, full_h) = display_size(&frame);
                 let long_edge = full_w.max(full_h) as u32;
@@ -629,6 +641,7 @@ pub unsafe extern "C" fn gc_image_open(
                                     as_shot_gains,
                                 },
                                 info,
+                                identity: identity.clone(),
                                 developed: Mutex::new(None),
                                 detail_cache: Mutex::new(None),
                                 detail_stats: Mutex::new(preview::DetailCacheStats::default()),
@@ -653,6 +666,7 @@ pub unsafe extern "C" fn gc_image_open(
                 let image = Box::new(GcImage {
                     data,
                     info,
+                    identity,
                     developed: Mutex::new(None),
                     detail_cache: Mutex::new(None),
                     detail_stats: Mutex::new(preview::DetailCacheStats::default()),
@@ -2107,4 +2121,565 @@ pub unsafe extern "C" fn gc_flog2_encode(
         unsafe { set_error(error, error_len, "panic in gc_flog2_encode") };
         GC_ERR_PANIC
     })
+}/// S-L2: the counts a loaded lensfun snapshot reports, checked against
+/// the app's manifest.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GcLensDbInfo {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub cameras: u32,
+    pub lenses: u32,
+    pub mounts: u32,
+}
+
+/// S-L2: the lens section's controls, as the edit holds them.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GcLensCorrectionParams {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub enabled: u32,
+    pub profile: u32,
+    pub distortion: u32,
+    pub chromatic_aberration: u32,
+    pub vignetting: u32,
+    pub auto_scale: u32,
+    pub scale: f32,
+    /// A `poly3` `k1` set by hand, on top of the profile's.
+    pub manual: f32,
+    /// Red and blue radius fractions set by hand.
+    pub ca_red: f32,
+    pub ca_blue: f32,
+    pub reserved: u32,
+}
+
+/// S-L2: load the verified snapshot directory. A database that does not
+/// parse clears any previous one; a stale database must not correct.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_lens_database_set(
+    engine: *mut GcEngine,
+    dir: *const c_char,
+    out_info: *mut GcLensDbInfo,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() {
+            unsafe { set_error(error, error_len, "engine is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let Some(dir) = (unsafe { c_path(dir) }) else {
+            unsafe { set_error(error, error_len, "database directory is null or not UTF-8") };
+            return GC_ERR_INVALID_ARGUMENT;
+        };
+        match Database::load_dir(&dir) {
+            Ok(db) => {
+                let db = Arc::new(db);
+                if !out_info.is_null() {
+                    unsafe {
+                        *out_info = GcLensDbInfo {
+                            struct_size: std::mem::size_of::<GcLensDbInfo>() as u32,
+                            abi_version: GC_ABI_VERSION,
+                            cameras: db.cameras.len() as u32,
+                            lenses: db.lenses.len() as u32,
+                            mounts: db.mounts.len() as u32,
+                        }
+                    };
+                }
+                let engine = unsafe { &*engine };
+                *engine.database.lock().unwrap_or_else(|e| e.into_inner()) = Some(db);
+                GC_OK
+            }
+            Err(e) => {
+                let engine = unsafe { &*engine };
+                *engine.database.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                unsafe { set_error(error, error_len, &format!("lens database: {e}")) };
+                GC_ERR_IO
+            }
+        }
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_lens_database_set") };
+        GC_ERR_PANIC
+    })
+}
+
+/// S-L2: the folder Adobe `.lcp` profiles are listed from and imported
+/// into.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_lens_profile_dir_set(
+    engine: *mut GcEngine,
+    dir: *const c_char,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() {
+            unsafe { set_error(error, error_len, "engine is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let Some(dir) = (unsafe { c_path(dir) }) else {
+            unsafe { set_error(error, error_len, "profile directory is null or not UTF-8") };
+            return GC_ERR_INVALID_ARGUMENT;
+        };
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            unsafe { set_error(error, error_len, &format!("profile directory: {e}")) };
+            return GC_ERR_IO;
+        }
+        let engine = unsafe { &*engine };
+        *engine.profile_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+        GC_OK
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_lens_profile_dir_set") };
+        GC_ERR_PANIC
+    })
+}
+
+/// Writes a JSON reply, or asks for its size.
+unsafe fn write_json(dst: *mut u8, dst_len: usize, out_len: *mut usize, bytes: &[u8]) -> i32 {
+    if !out_len.is_null() {
+        unsafe { *out_len = bytes.len() };
+    }
+    if dst.is_null() || dst_len < bytes.len() {
+        return GC_ERR_BUFFER_TOO_SMALL;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
+    GC_OK
+}
+
+fn lens_counts(db: Option<&Database>) -> serde_json::Value {
+    match db {
+        Some(db) => serde_json::json!({
+            "cameras": db.cameras.len(),
+            "lenses": db.lenses.len(),
+            "mounts": db.mounts.len(),
+        }),
+        None => serde_json::Value::Null,
+    }
+}
+
+/// S-L2: what the database makes of the image's file: the body, the
+/// lens, the match quality and what the profile carries.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_lens_resolve(
+    engine: *mut GcEngine,
+    image: *mut GcImage,
+    dst: *mut u8,
+    dst_len: usize,
+    out_len: *mut usize,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() || image.is_null() {
+            unsafe { set_error(error, error_len, "engine or image is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let engine = unsafe { &*engine };
+        let image = unsafe { &*image };
+        let db = engine
+            .database
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let value = match db.as_deref() {
+            None => serde_json::json!({
+                "status": "no_database",
+                "camera": null,
+                "lens": null,
+                "from_body": false,
+                "quality": "none",
+                "offers": { "distortion": false, "chromatic_aberration": false, "vignetting": false },
+                "counts": lens_counts(None),
+            }),
+            Some(db) => {
+                let report = preview::resolve_from_file(db, &image.identity);
+                let named = image.identity.shot.lens_model.clone();
+                let status = if report.lens.is_none() {
+                    if named.is_none() { "no_lens_name" } else { "not_matched" }
+                } else {
+                    match report.quality {
+                        preview::MatchQuality::Exact => "matched",
+                        preview::MatchQuality::Approximate => "approximate",
+                        preview::MatchQuality::FromBody => "from_body",
+                    }
+                };
+                serde_json::json!({
+                    "status": status,
+                    "camera": report.camera,
+                    "lens": report.lens,
+                    "lens_from_file": named,
+                    "from_body": report.quality == preview::MatchQuality::FromBody,
+                    "quality": match report.quality {
+                        preview::MatchQuality::Exact => "exact",
+                        preview::MatchQuality::Approximate => "approximate",
+                        preview::MatchQuality::FromBody => "from_body",
+                    },
+                    "offers": {
+                        "distortion": report.offers.0,
+                        "chromatic_aberration": report.offers.1,
+                        "vignetting": report.offers.2,
+                    },
+                    "counts": lens_counts(Some(db)),
+                })
+            }
+        };
+        let bytes = serde_json::to_vec(&value).unwrap_or_default();
+        unsafe { write_json(dst, dst_len, out_len, &bytes) }
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_lens_resolve") };
+        GC_ERR_PANIC
+    })
+}
+
+/// S-L2: the database's lenses for the image's body, scope 0 on its
+/// mounts and 1 for an adapter, plus the Adobe profiles in the profile
+/// folder. A camera the database does not know lists none.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_lens_list(
+    engine: *mut GcEngine,
+    image: *mut GcImage,
+    scope: u32,
+    dst: *mut u8,
+    dst_len: usize,
+    out_len: *mut usize,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() || image.is_null() {
+            unsafe { set_error(error, error_len, "engine or image is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let engine = unsafe { &*engine };
+        let image = unsafe { &*image };
+        let db = engine
+            .database
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let profile_dir = engine
+            .profile_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let (make, model, shot, raw) = image.identity.tuple();
+        let camera = db.as_deref().and_then(|db| db.camera(make, model));
+        let mut lenses = Vec::new();
+        if let (Some(db), Some(camera)) = (db.as_deref(), camera) {
+            let listed = if scope == 1 {
+                db.lenses_off_mount(camera)
+            } else {
+                db.lenses_for(camera)
+            };
+            lenses = listed
+                .into_iter()
+                .map(|l| {
+                    serde_json::json!({
+                        "name": l.name(),
+                        "maker": l.maker_name(),
+                        "off_mount": scope == 1,
+                        "source": "database",
+                        "carries": {
+                            "distortion": !l.distortion.is_empty(),
+                            "chromatic_aberration": !l.tca.is_empty(),
+                            "vignetting": !l.vignetting.is_empty(),
+                        },
+                    })
+                })
+                .collect();
+        }
+        let lcp: Vec<serde_json::Value> = profile_dir
+            .as_deref()
+            .map(|dir| {
+                greycard_lens::lcp::list_in(dir)
+                    .into_iter()
+                    .map(|row| {
+                        serde_json::json!({
+                            "name": row.lens,
+                            "file": row.file,
+                            "source": "lcp",
+                            "made_on_this_body": row.made_on(make, model),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let value = serde_json::json!({
+            "camera": camera.map(|c| c.models[0].clone()),
+            "scope": if scope == 1 { "off_mount" } else { "on_mount" },
+            "lenses": lenses,
+            "lcp": lcp,
+            "counts": lens_counts(db.as_deref()),
+            "shot": {
+                "lens_model": shot.lens_model,
+                "focal_length": shot.focal_length,
+                "f_number": shot.f_number,
+                "raw": raw,
+            },
+        });
+        let bytes = serde_json::to_vec(&value).unwrap_or_default();
+        unsafe { write_json(dst, dst_len, out_len, &bytes) }
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_lens_list") };
+        GC_ERR_PANIC
+    })
+}
+
+/// S-L2: the lens the edit uses: 0 the file's, 1 one of the database's
+/// by name, 2 an Adobe profile by file name in the profile folder.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_lens_set_choice(
+    engine: *mut GcEngine,
+    kind: u32,
+    name: *const c_char,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() {
+            unsafe { set_error(error, error_len, "engine is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let choice = match kind {
+            0 => greycard_edit::LensChoice::FromFile,
+            1 => match unsafe { c_text(name) } {
+                Some(n) if !n.is_empty() => greycard_edit::LensChoice::Database(n),
+                _ => {
+                    unsafe { set_error(error, error_len, "a database lens needs a name") };
+                    return GC_ERR_INVALID_ARGUMENT;
+                }
+            },
+            2 => match unsafe { c_text(name) } {
+                Some(n) if !n.is_empty() => greycard_edit::LensChoice::Lcp(n),
+                _ => {
+                    unsafe { set_error(error, error_len, "an Adobe profile needs a file name") };
+                    return GC_ERR_INVALID_ARGUMENT;
+                }
+            },
+            _ => {
+                unsafe { set_error(error, error_len, "lens choice kind must be 0, 1 or 2") };
+                return GC_ERR_INVALID_ARGUMENT;
+            }
+        };
+        let engine = unsafe { &*engine };
+        let mut slot = engine.edit.lock().unwrap_or_else(|e| e.into_inner());
+        let edit = slot.get_or_insert_with(Edit::default);
+        edit.lens.chosen = choice;
+        GC_OK
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_lens_set_choice") };
+        GC_ERR_PANIC
+    })
+}
+
+/// S-L2: the lens section's switches, manual distortion, aberration,
+/// scale and auto-scale.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_lens_set_correction(
+    engine: *mut GcEngine,
+    params: *const GcLensCorrectionParams,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() || params.is_null() {
+            unsafe { set_error(error, error_len, "engine or params is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let p = unsafe { &*params };
+        if p.struct_size < std::mem::size_of::<GcLensCorrectionParams>() as u32 {
+            unsafe { set_error(error, error_len, "lens params struct is too small") };
+            return GC_ERR_ABI;
+        }
+        // GreyCard's own limits: a poly3 k1 of 0.5 and a radius
+        // fraction of 0.01.
+        const MAX_MANUAL: f32 = 0.5;
+        const MAX_MANUAL_CA: f32 = 0.01;
+        let engine = unsafe { &*engine };
+        let mut slot = engine.edit.lock().unwrap_or_else(|e| e.into_inner());
+        let edit = slot.get_or_insert_with(Edit::default);
+        let lens = &mut edit.lens;
+        lens.enabled = p.enabled != 0;
+        lens.profile = p.profile != 0;
+        lens.distortion = p.distortion != 0;
+        lens.chromatic_aberration = p.chromatic_aberration != 0;
+        lens.vignetting = p.vignetting != 0;
+        lens.auto_scale = p.auto_scale != 0;
+        lens.scale = if p.scale.is_finite() { p.scale.clamp(0.5, 2.0) } else { 1.0 };
+        lens.manual = if p.manual.is_finite() { p.manual.clamp(-MAX_MANUAL, MAX_MANUAL) } else { 0.0 };
+        lens.ca_red = if p.ca_red.is_finite() { p.ca_red.clamp(-MAX_MANUAL_CA, MAX_MANUAL_CA) } else { 0.0 };
+        lens.ca_blue = if p.ca_blue.is_finite() { p.ca_blue.clamp(-MAX_MANUAL_CA, MAX_MANUAL_CA) } else { 0.0 };
+        GC_OK
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_lens_set_correction") };
+        GC_ERR_PANIC
+    })
+}
+
+/// S-L2: copies an Adobe `.lcp` into the profile folder after reading
+/// it once, and returns the file name an edit stores.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_lens_import_lcp(
+    engine: *mut GcEngine,
+    source: *const c_char,
+    dst: *mut u8,
+    dst_len: usize,
+    out_len: *mut usize,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() {
+            unsafe { set_error(error, error_len, "engine is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let Some(source) = (unsafe { c_path(source) }) else {
+            unsafe { set_error(error, error_len, "source path is null or not UTF-8") };
+            return GC_ERR_INVALID_ARGUMENT;
+        };
+        let engine = unsafe { &*engine };
+        let Some(dir) = engine
+            .profile_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            unsafe { set_error(error, error_len, "no profile directory is set") };
+            return GC_ERR_IO;
+        };
+        let Some(file_name) = source.file_name().and_then(|n| n.to_str()) else {
+            unsafe { set_error(error, error_len, "source has no file name") };
+            return GC_ERR_INVALID_ARGUMENT;
+        };
+        if !file_name.to_ascii_lowercase().ends_with(".lcp") {
+            unsafe { set_error(error, error_len, "not an .lcp profile") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        if greycard_lens::lcp::Lcp::read(&source).is_err() {
+            unsafe { set_error(error, error_len, "the file is not a readable Adobe lens profile") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let target = dir.join(file_name);
+        if let Err(e) = std::fs::copy(&source, &target) {
+            unsafe { set_error(error, error_len, &format!("import: {e}")) };
+            return GC_ERR_IO;
+        }
+        unsafe { write_json(dst, dst_len, out_len, file_name.as_bytes()) }
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_lens_import_lcp") };
+        GC_ERR_PANIC
+    })
+}
+#[cfg(test)]
+mod lens_tests {
+    use super::preview::{self, LensIdentity, MatchQuality};
+    use greycard_core::raw::Shot;
+    use greycard_lens::Database;
+
+    fn database() -> Database {
+        let mut db = Database::default();
+        db.read_xml(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<lensdatabase version="2">
+    <camera>
+        <maker>Canon</maker>
+        <model>Canon EOS R5</model>
+        <mount>Canon RF</mount>
+        <cropfactor>1.0</cropfactor>
+    </camera>
+    <lens>
+        <maker>Canon</maker>
+        <model>Canon RF 85mm F2 MACRO IS STM</model>
+        <mount>Canon RF</mount>
+        <cropfactor>1.0</cropfactor>
+        <calibration>
+            <distortion model="poly3" focal="85" k1="-0.001"/>
+            <tca model="poly3" focal="85" br="0.0001" vr="1.0001" bb="0" vb="1.0002"/>
+            <vignetting model="pa" focal="85" aperture="2" distance="10" k1="-0.3" k2="0.1" k3="0"/>
+        </calibration>
+    </lens>
+    <lens>
+        <maker>Sigma</maker>
+        <model>Sigma 35mm f/1.4 DG HSM | A</model>
+        <mount>Canon RF</mount>
+        <cropfactor>1.0</cropfactor>
+        <calibration>
+            <distortion model="poly3" focal="35" k1="-0.01"/>
+        </calibration>
+    </lens>
+    <camera>
+        <maker>Canon</maker>
+        <model>Canon PowerShot SX710 HS</model>
+        <mount>canonSX710HS</mount>
+        <cropfactor>5.6</cropfactor>
+    </camera>
+    <lens>
+        <maker>Canon</maker>
+        <model>Canon PowerShot SX710 HS &amp; compatibles, with CHDK's DNG</model>
+        <mount>canonSX710HS</mount>
+        <cropfactor>5.6</cropfactor>
+        <calibration>
+            <distortion model="ptlens" focal="5" a="0.03" b="-0.11" c="-0.01"/>
+        </calibration>
+    </lens>
+</lensdatabase>
+"#,
+        )
+        .unwrap();
+        db
+    }
+
+    fn identity(model: &str, lens: Option<&str>, focal: f32) -> LensIdentity {
+        LensIdentity {
+            make: "Canon".into(),
+            model: model.into(),
+            shot: Shot {
+                lens_model: lens.map(str::to_string),
+                focal_length: Some(focal),
+                f_number: Some(2.0),
+                ..Default::default()
+            },
+            raw: true,
+            orientation: greycard_core::raw::Orientation::Normal,
+        }
+    }
+
+    #[test]
+    fn a_known_lens_resolves_exactly_and_corrects() {
+        let db = database();
+        let id = identity("EOS R5", Some("RF85mm F2 MACRO IS STM"), 85.0);
+        let report = preview::resolve_from_file(&db, &id);
+        assert_eq!(report.camera.as_deref(), Some("Canon EOS R5"));
+        assert_eq!(report.lens.as_deref(), Some("Canon RF 85mm F2 MACRO IS STM"));
+        assert_eq!(report.quality, MatchQuality::Exact);
+        assert!(preview::automatic_correction(&db, &id, (6000, 4000)).is_some());
+    }
+
+    #[test]
+    fn an_approximate_name_resolves_but_does_not_correct_by_itself() {
+        let db = database();
+        let id = identity("EOS R5", Some("Sigma 35mm F1.4 DG DN | Art"), 35.0);
+        let report = preview::resolve_from_file(&db, &id);
+        assert_eq!(report.quality, MatchQuality::Approximate);
+        assert_eq!(report.lens.as_deref(), Some("Sigma 35mm f/1.4 DG HSM | A"));
+        assert!(preview::automatic_correction(&db, &id, (6000, 4000)).is_none());
+    }
+
+    #[test]
+    fn a_compact_body_gives_its_fixed_lens() {
+        let db = database();
+        let id = identity("PowerShot SX710 HS", None, 5.5);
+        let report = preview::resolve_from_file(&db, &id);
+        assert_eq!(report.quality, MatchQuality::FromBody);
+        assert!(report.lens.is_some());
+        assert!(preview::automatic_correction(&db, &id, (4608, 3456)).is_some());
+    }
 }

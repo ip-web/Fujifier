@@ -231,3 +231,65 @@ fn patch_0012_fujifilm_stage_timing_remains() {
         "0012 patch lost its marker"
     );
 }
+
+#[test]
+fn patch_0013_lens_database_has_no_downloader() {
+    let manifest = read("native/vendor/greycard/crates/greycard-lens/Cargo.toml");
+    for marker in [
+        "default = [\"download\"]",
+        "download = [\"dep:ureq\", \"dep:bzip2\", \"dep:tar\"]",
+        "ureq = { workspace = true, optional = true }",
+    ] {
+        assert!(manifest.contains(marker), "0013 lost: {marker}");
+    }
+    let store = read("native/vendor/greycard/crates/greycard-lens/src/store.rs");
+    for marker in [
+        "#[cfg(not(feature = \"download\"))]",
+        "Err(Error::NoSource)",
+        "#[cfg(feature = \"download\")]",
+    ] {
+        assert!(store.contains(marker), "0013 lost: {marker}");
+    }
+    let matching = read("native/vendor/greycard/crates/greycard-lens/src/matching.rs");
+    assert!(
+        matching.contains("fn exact_camera("),
+        "0013 lost: the exact body-name comparison"
+    );
+    assert!(
+        matching.contains("an_exact_body_name_beats_a_reordered_token_set"),
+        "0013 lost: the D60/60D regression test"
+    );
+    assert!(
+        read("native/greycard_ffi/Cargo.toml")
+            .contains("greycard-lens = { path = \"../vendor/greycard/crates/greycard-lens\", default-features = false }"),
+        "0013 lost: the FFI must build the crate without the downloader"
+    );
+    assert!(
+        patch("0013-lens-no-downloader.patch").contains("dep:ureq"),
+        "0013 patch lost its marker"
+    );
+}
+
+#[test]
+fn patch_0013_lens_ffi_exports_remain() {
+    let lib = read("native/greycard_ffi/src/lib.rs");
+    for marker in [
+        "gc_lens_database_set",
+        "gc_lens_resolve",
+        "gc_lens_list",
+        "gc_lens_set_choice",
+        "gc_lens_set_correction",
+        "gc_lens_import_lcp",
+        "gc_lens_profile_dir_set",
+    ] {
+        assert!(lib.contains(marker), "0013 lost: {marker}");
+    }
+    assert!(
+        read("native/greycard_ffi/src/preview.rs").contains("pub fn name_is_exact("),
+        "0013 lost: name_is_exact"
+    );
+    assert!(
+        read("native/greycard_ffi/src/preview.rs").contains("automatic_correction("),
+        "0013 lost: the automatic match gate"
+    );
+}

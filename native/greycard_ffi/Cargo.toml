@@ -16,6 +16,7 @@ greycard-core = { path = "../vendor/greycard/crates/greycard-core" }
 greycard-edit = { path = "../vendor/greycard/crates/greycard-edit" }
 greycard-render = { path = "../vendor/greycard/crates/greycard-render" }
 greycard-gpu = { path = "../vendor/greycard/crates/greycard-gpu" }
+greycard-lens = { path = "../vendor/greycard/crates/greycard-lens", default-features = false }
 greycard-viewport = { path = "../vendor/greycard/crates/greycard-viewport" }
 serde_json = "1"
 

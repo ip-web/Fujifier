@@ -9,14 +9,15 @@
 - rawler fork: `https://github.com/jessolmstead/dnglab`, rev
   `2d76ad5664d628bb3af8249aad90ae406360a0da`
 - Vendored crates: `greycard-core`, `greycard-edit`, `greycard-render`,
-  `greycard-gpu`, `greycard-viewport`
+  `greycard-gpu`, `greycard-lens`, `greycard-viewport`
 - Excluded: `greycard-engine`, `greycard-ai`, `greycard-library`,
-  `greycard-match`, `greycard-lens`, `greycard-ui`, `greycard-slint`,
+  `greycard-match`, `greycard-ui`, `greycard-slint`,
   `greycard-cli`, `greycard-bench`, `greycard-i18n-probe`, `ort-dylib`,
   `greycard-edit-io`, `greycard-version`
-- Patch series: `patches/0001` through `patches/0008`; 0001, 0002, 0004,
-  0005 and 0006 are applied to the vendored crates, 0003, 0007 and 0008
-  are the FFI's own plumbing.
+- Patch series: `patches/0001` through `patches/0013`; 0001, 0002, 0004,
+  0005, 0006, 0010 and 0013 are applied to the vendored crates, the rest
+  are the FFI's own plumbing. `greycard-lens` is built with the
+  `download` feature off, so no networking dependency is compiled.
 - Integrity: `FINGERPRINT.txt` is the SHA-256 of the FFI and vendored
   source set, embedded by `build.rs` and checked by the C# loader.
   `VENDORED_SNAPSHOT.sha256` records every vendored file.
