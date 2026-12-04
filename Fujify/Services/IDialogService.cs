@@ -42,5 +42,7 @@ namespace Fujify.Services
             => Task.FromResult<IReadOnlyList<string>>(System.Array.Empty<string>());
         Task<IReadOnlyList<string>> ShowOpenPresetFilesDialogAsync(Window? owner, string title)
             => Task.FromResult<IReadOnlyList<string>>(System.Array.Empty<string>());
+        Task<IReadOnlyList<string>> ShowOpenLcpFilesDialogAsync(Window? owner, string title)
+            => Task.FromResult<IReadOnlyList<string>>(System.Array.Empty<string>());
     }
 }

@@ -917,6 +917,51 @@ namespace Fujify.Services
             return result;
         }
 
+        public async Task<IReadOnlyList<string>> ShowOpenLcpFilesDialogAsync(Window? owner, string title)
+        {
+            if (Application.Current == null) return Array.Empty<string>();
+            if (!Dispatcher.UIThread.CheckAccess())
+            {
+                return await Dispatcher.UIThread.InvokeAsync(() => ShowOpenLcpFilesDialogAsync(owner, title));
+            }
+
+            var storage = GetStorageProvider(owner);
+            if (storage == null) return Array.Empty<string>();
+
+            var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = title,
+                AllowMultiple = true,
+                FileTypeFilter = new[]
+                {
+                    new FilePickerFileType("Adobe lens profile (.lcp)") { Patterns = new[] { "*.lcp", "*.LCP" } },
+                    FilePickerFileTypes.All
+                }
+            });
+
+            if (files == null || files.Count == 0) return Array.Empty<string>();
+
+            var result = new List<string>(files.Count);
+            string stagingDir = GetStagingDirectory();
+            foreach (var file in files)
+            {
+                string? local = file.TryGetLocalPath();
+                if (!string.IsNullOrEmpty(local) && File.Exists(local))
+                {
+                    result.Add(local);
+                    continue;
+                }
+
+                string dest = Path.Combine(stagingDir, file.Name ?? $"lens_{Guid.NewGuid():N}.lcp");
+                await using var src = await file.OpenReadAsync();
+                await using var dst = File.Create(dest);
+                await src.CopyToAsync(dst);
+                result.Add(dest);
+            }
+
+            return result;
+        }
+
         public async Task<IReadOnlyList<string>> ShowOpenPresetFilesDialogAsync(Window? owner, string title)
         {
             if (Application.Current == null) return Array.Empty<string>();
