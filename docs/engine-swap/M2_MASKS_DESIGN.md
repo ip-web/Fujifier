@@ -299,7 +299,13 @@ holds analytically and is tested.
    tolerance is 1 ulp in linear f32 / ≤ 1 code at 8 bits. Temperature/
    tint is exact with no detail stage acting and differs by the
    application point relative to detail stages otherwise; the test
-   states that condition.
+   states that condition. One vendored limit is stated rather than
+   patched: the finish builds its highlight span and whites pivot from
+   the **global** contrast before the locals loop
+   (`finish.rs:1142–1152`), so a mask of 1 with a local contrast ≠ 1
+   **and** highlights or whites ≠ 0 follows a slightly different ramp
+   span than the global pair. A local contrast alone, or tone
+   shifts alone, are exact; the exception is documented and tested.
 3. **A mask of 0 everywhere = the unmasked result**, bit-identical.
 4. **Order**: several masks add their parameter contributions
    (`I + Σ wᵢ(Mᵢ − I)`); develop-side deltas add per mask value. Two
@@ -332,9 +338,15 @@ default σ=2, `defringe.rs:292`); allowance +4, cap 1024
 
 A **local detail** control needs the same halo as its global stage:
 the staged picture must be correct out to the stage's radius past the
-mask edge, which the S27 margin already provides; the crop path runs
-the detail stages on the padded crop and the mask delta inside it.
-Two hazards are stated, not hidden:
+mask edge. `develop_crop` widens the S27 margin by the acting masks'
+looks — the local-contrast texture/clarity/structure radii, the
+denoiser's 15 px reach and the defringe's `ceil(σ)+2` — before the
+cell alignment and the 1024 px cap, and the crop path runs the detail
+stages on the padded crop with the mask delta inside it. A detail
+cache hit or an existing full develop must not skip the crop while a
+develop mask acts, so `crop_path_wanted` returns true for a
+develop-side mask before either cache check. Two hazards are stated,
+not hidden:
 
 - **Dehaze** fits its transmission model on the whole picture reduced
   under 1536 px (`dehaze.rs:41`); a crop's fit is its own. A masked
@@ -353,7 +365,11 @@ before the look), the S26 order; masks therefore see the same
 picture in the export as in a full-resolution preview, and the
 downsize happens after, as S26 specifies. The output-sharpen share
 is applied band-wise; the mask position is frame-relative, not
-band-relative.
+band-relative. A mask position is in the **pre-geometry developed
+frame's** width units: the export maps each finish pixel through the
+edit's geometry (`geometry.frame` and `to_source` at the develop's
+own size, as the vendored export does), and the preview maps a picked
+pixel back through the ROI crop and then the same geometry.
 
 ## S22 detail cache
 

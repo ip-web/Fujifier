@@ -57,6 +57,35 @@ pub fn crop_margin(edit: &Edit, width: usize, height: usize, cell: usize) -> usi
     margin.div_ceil(cell) * cell
 }
 
+/// M2: the reach a mask's develop-side controls need beyond its edge,
+/// on a `width` by `height` frame: the local-contrast radii, the
+/// denoiser's, and the defringe's.
+fn mask_reach(view: &super::preview::MaskViewData, edit: &Edit, width: usize, height: usize) -> usize {
+    let mut reach = 0;
+    for a in view
+        .set
+        .masks
+        .iter()
+        .filter(|m| m.enabled && m.strength() > 0.0 && m.look.acts_on_develop())
+    {
+        let look = &a.look;
+        if look.texture != 0.0 || look.clarity != 0.0 || look.structure != 0.0 {
+            let (texture, clarity) =
+                greycard_core::develop::local_contrast::radii(width, height);
+            let structure =
+                greycard_core::develop::local_contrast::structure_radius(width, height);
+            reach = reach.max(texture).max(clarity).max(structure);
+        }
+        if look.noise > 0.0 {
+            reach = reach.max(DENOISE_REACH);
+        }
+        if look.defringe > 0.0 {
+            reach = reach.max(edit.lens.defringe_radius.ceil() as usize + 2);
+        }
+    }
+    reach
+}
+
 /// S30: what the prepared-mosaic cache holds and how it behaved.
 #[derive(Default, Clone, Copy)]
 pub struct PreparedCacheStats {
@@ -177,7 +206,7 @@ pub fn develop_crop(
     y: usize,
     w: usize,
     h: usize,
-) -> Result<WorkingImage, String> {
+) -> Result<(WorkingImage, Option<greycard_edit::WhiteShift>), String> {
     let GcImageData::Full(frame) = &image.data else {
         return Err("crop develop needs a full open".into());
     };
@@ -216,7 +245,15 @@ pub fn develop_crop(
     if x + w > aw || y + h > ah {
         return Err("crop is outside the active area".into());
     }
-    let margin = crop_margin(edit, aw, ah, cell);
+    let view = super::preview::mask_view(engine, aw, ah);
+    let margin = if let Some(view) = &view {
+        let reach = mask_reach(view, edit, aw, ah);
+        let margin = crop_margin(edit, aw, ah, cell).max(reach);
+        let margin = (margin + 4).min(MAX_MARGIN);
+        margin.div_ceil(cell) * cell
+    } else {
+        crop_margin(edit, aw, ah, cell)
+    };
     let x0 = x.saturating_sub(margin);
     let y0 = y.saturating_sub(margin);
     let x0 = x0 - (x0 % cell);
@@ -274,15 +311,28 @@ pub fn develop_crop(
         .unwrap_or_else(|e| e.into_inner())
         .mono_filter;
     let picture = super::preview::apply_mono_filter(&picture, mono_filter).unwrap_or(picture);
+    // M2: the develop-side masks read the frame's own coordinates; the
+    // padded crop carries the stages' reach, and the interior returns.
+    let base_lift = *engine
+        .base_lift
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let picture = super::preview::apply_detail_stages_for_frame(
         &picture,
         edit,
         Some((aw, ah)),
+        view.as_deref(),
+        base_lift,
+        (x0, y0),
+        (aw, ah),
     )?;
     let ox = x - x0;
     let oy = y - y0;
     if ox + w > picture.width || oy + h > picture.height {
         return Err("crop develop produced a short region".into());
     }
-    Ok(super::preview::crop_region(&picture, ox, oy, w, h))
+    let white = profile
+        .as_ref()
+        .map(|p| greycard_edit::WhiteShift::new((**p).clone(), &developed.white_balance));
+    Ok((super::preview::crop_region(&picture, ox, oy, w, h), white))
 }

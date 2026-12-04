@@ -257,6 +257,33 @@ impl Raster {
         }
     }
 
+    /// A raster made elsewhere with both its planes: `data` is the
+    /// paint and `cut` what the strokes take away, each `width` texels
+    /// wide and covering a picture `aspect` tall. The FFI's own stroke
+    /// painter makes it, so a mask's brush joins the vendored law with
+    /// its cut (M2).
+    pub fn from_planes(aspect: f32, width: usize, data: Vec<u8>, cut: Vec<u8>) -> Self {
+        assert!(width > 0 && data.len().is_multiple_of(width), "whole rows");
+        assert!(
+            cut.is_empty() || cut.len() == data.len(),
+            "the cut is the paint's size"
+        );
+        let height = data.len() / width;
+        Self {
+            width,
+            height,
+            aspect,
+            base: data.clone(),
+            cover: vec![0; width * height],
+            cut_base: cut.clone(),
+            cut,
+            data,
+            done: Vec::new(),
+            carry: 0.0,
+            version: 1,
+        }
+    }
+
     /// The strokes painted from nothing.
     pub fn of(strokes: &[Stroke], aspect: f32) -> Self {
         let mut r = Self::new(aspect);

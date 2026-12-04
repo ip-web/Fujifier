@@ -223,6 +223,22 @@ fn patch_0016_golden_fixtures_tolerate_crlf() {
 }
 
 #[test]
+fn patch_0017_brush_planes_remain() {
+    assert!(
+        read("native/vendor/greycard/crates/greycard-edit/src/brush.rs")
+            .contains("pub fn from_planes("),
+        "0017 lost: Raster::from_planes"
+    );
+    assert!(
+        read("native/vendor/greycard/crates/greycard-render/src/finish.rs")
+            .contains("pub fn decode("),
+        "0017 lost: the public finish::decode"
+    );
+    assert!(patch("0017-brush-planes.patch").contains("from_planes"));
+    assert!(patch("0017-brush-planes.patch").contains("pub fn decode("));
+}
+
+#[test]
 fn patch_0008_geometry_stage_remains() {
     let debug = read("native/greycard_ffi/src/debug_stage.rs");
     assert!(

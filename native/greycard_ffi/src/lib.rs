@@ -260,6 +260,38 @@ pub struct GcEngine {
     database: Mutex<Option<Arc<Database>>>,
     profile_dir: Mutex<Option<PathBuf>>,
     generation: Mutex<u64>,
+    /// M2: the local adjustments (masks) at the engine's current edit.
+    /// The default engine ignores them; the GreyCard path reads them.
+    masks: Mutex<Option<mask::MaskSet>>,
+    /// M2: the painted brush rasters, keyed by the mask set's hash and
+    /// the frame's aspect, so a preview drag repaints none.
+    mask_cache: Mutex<Option<(u64, u32, Arc<preview::MaskViewData>)>>,
+}
+
+impl GcEngine {
+    /// A bare engine for the Rust tests: no edit, no LUT, no image.
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self {
+            edit: Mutex::new(None),
+            luts: Mutex::new(HashMap::new()),
+            fujifilm: Mutex::new(preview::FujifilmRequest::default()),
+            base_lift: Mutex::new(0.0),
+            profile_override: Mutex::new(None),
+            detail_budget: Mutex::new(GC_DEFAULT_DETAIL_CACHE_BUDGET_BYTES),
+            cancel_generation: Mutex::new(0),
+            crop_develop: Mutex::new(true),
+            develop_ca: Mutex::new(true),
+            develop_hot: Mutex::new(true),
+            develop_highlights: Mutex::new(true),
+            develop_dual_fixed: Mutex::new(false),
+            database: Mutex::new(None),
+            profile_dir: Mutex::new(None),
+            generation: Mutex::new(0),
+            masks: Mutex::new(None),
+            mask_cache: Mutex::new(None),
+        }
+    }
 }
 
 #[repr(C)]
@@ -482,6 +514,8 @@ pub unsafe extern "C" fn gc_engine_create(
             database: Mutex::new(None),
             profile_dir: Mutex::new(None),
             generation: Mutex::new(0),
+            masks: Mutex::new(None),
+            mask_cache: Mutex::new(None),
         });
         unsafe { *out_engine = Box::into_raw(engine) };
         GC_OK
@@ -1158,7 +1192,7 @@ pub unsafe extern "C" fn gc_debug_develop_crop(
         let engine_ref = unsafe { &*engine };
         let image_ref = unsafe { &*image };
         let (edit, _, _) = preview::current(engine_ref);
-        let region = match crate::crop::develop_crop(
+        let (region, _white) = match crate::crop::develop_crop(
             engine_ref,
             image_ref,
             &edit,
@@ -1618,7 +1652,6 @@ pub unsafe extern "C" fn gc_export(
             }
         };
         let picture = prepared.image();
-        let frame = preview::frame_closure(&edit, picture.width, picture.height);
         let settings = export::Settings {
             format,
             quality: d.quality.clamp(1, 100) as u8,
@@ -1634,8 +1667,29 @@ pub unsafe extern "C" fn gc_export(
             progress(stage, 0.25 + fraction * 0.70);
             !cancelled()
         };
-        let rendered = match export::render_finish_first(picture, &baked, &settings, frame, &mut hook)
-        {
+        // M2: masks ride the finish as locals; the no-mask rail keeps
+        // the vendored `render_finish_first` untouched.
+        let locals = prepared
+            .masks
+            .as_ref()
+            .map(|v| mask::convert::locals(&v.set, prepared.white.as_ref(), &v.rasters))
+            .unwrap_or_default();
+        let rendered = if locals.is_empty() {
+            let frame = preview::frame_closure(&edit, picture.width, picture.height);
+            export::render_finish_first(picture, &baked, &settings, frame, &mut hook)
+                .map_err(|e| e.to_string())
+        } else {
+            preview::export_finish_first_masked(
+                &edit,
+                &baked,
+                picture,
+                (prepared.source.width, prepared.source.height),
+                &locals,
+                &settings,
+                &mut hook,
+            )
+        };
+        let rendered = match rendered {
             Ok(r) => r,
             Err(e) if e.to_string().contains("cancelled") => return GC_ERR_CANCELLED,
             Err(e) => {

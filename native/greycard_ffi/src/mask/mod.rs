@@ -10,6 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod brush;
+pub mod convert;
 pub mod linear;
 pub mod mask;
 pub mod radial;

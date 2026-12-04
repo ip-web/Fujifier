@@ -1,7 +1,8 @@
 # Rebasing the GreyCard patch series
 
 The vendored copy is GreyCard `0.13.0` with patches `0001`, `0002`,
-`0004`, `0005`, `0006`, `0010`, `0013`, `0014` and `0016` applied.
+`0004`, `0005`, `0006`, `0010`, `0013`, `0014`, `0016` and `0017`
+applied.
 Patches `0003`, `0007`, `0008`, `0009`, `0011`, `0012` and `0015` are
 FFI-only and are already in `native/greycard_ffi/src`. Patch `0013` also
 vendors `greycard-lens` with its downloader behind a feature the app
@@ -59,7 +60,8 @@ CRLF normalization (binary files raw), so it is line-ending independent.
 - The patches assert behavior, not line numbers: `blake3`'s `pure`
   feature, the four clamped GPU limits, `render_finish_first` /
   `render_from_linear`, `local_contrast_reaching`, and the ACROS filter
-  matrix / `fujifilm.mono_filter` plumbing.
+  matrix / `fujifilm.mono_filter` plumbing, and the cut-carrying brush
+  raster (`Raster::from_planes`).
   `native/greycard_ffi/tests/patch_regression.rs` fails when any marker
   disappears.
 - The vendored `greycard-core/tests/layering.rs` reads the full fuzz
