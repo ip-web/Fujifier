@@ -152,3 +152,111 @@ The "after" column is the one-time rebuild of the dependency graph at
 `opt-level = 1`; later test builds are incremental. The profile changes only
 dev/test builds: `cargo build --release` still uses `opt-level = 3`, thin LTO
 and one codegen unit for packaging and measurements.
+
+## Local build disk budget
+
+Cargo keeps every artifact it ever produced. Measured 2026-12-04 with
+`du -sm` over every `target` folder under `D:\Users\isisk\Documents\Dev`:
+18 folders, about 116 GB. The main checkout's four folders under `native/`
+are 50 GB (`native/vendor/greycard/target` 29.3 GB, `native/greycard_ffi`
+13.3 GB, `native/dnglab_ffi` 5.8 GB, `native/render_gpu_ffi` 2.7 GB); the
+other checkouts and worktrees are the remaining 65 GB. In the five largest
+folders the space is almost entirely `debug/deps` (48 GB) and
+`debug/incremental` (22 GB); `release/` is 1.5 GB in the main tree and the
+cross-compiled Android/iOS/Windows targets add 3-4 GB.
+
+`scripts/clean-native-targets.ps1` reports every target folder under
+`native/` with its total, `debug` (`deps`, `incremental`, `examples`),
+`release` and cross-compile triples, and with `-Apply` removes them. Sizes
+count a hardlinked file once, as `du` does, so the report is what the
+folder occupies rather than the sum of its file lengths. It never touches
+manifests, the S29 fingerprint, the vendored snapshot manifests or a
+worktree; `tools/Raw2Raf/target` belongs to the separate vendored
+repository and is not scanned.
+
+```powershell
+pwsh scripts/clean-native-targets.ps1                 # report only
+pwsh scripts/clean-native-targets.ps1 -Apply          # remove native/*/target
+pwsh scripts/clean-native-targets.ps1 -Sweep          # prune artifacts older than 30 days
+```
+
+`-Sweep` needs `cargo-sweep` (`cargo install cargo-sweep`) and is skipped by
+`-Apply`, which removes the folders whole.
+
+### User-level cargo config
+
+No `Cargo.toml` in this repository is changed for this: the vendored
+workspace stays byte-identical for the snapshot check. Put the profiles in
+`%USERPROFILE%\.cargo\config.toml` instead, where they apply to every local
+build:
+
+```toml
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+```
+
+`line-tables-only` keeps file and line in a backtrace of this workspace's
+crates and drops locals and types. `debug = false` for every dependency
+drops the dependencies' debug info: a panic inside a dependency then shows
+no line number. Release builds are unaffected. `profile.test` inherits
+`profile.dev`, so the native `cargo test --no-run` builds are covered.
+
+Set `CARGO_INCREMENTAL=0` for test runs; the incremental folder was 8.5 GB
+in the main vendored workspace and 6.4 GB in one worktree's, and a test run
+does not reuse it across branches or checkouts:
+
+```powershell
+$env:CARGO_INCREMENTAL = "0"
+cargo test --no-run                       # in native/greycard_ffi etc.
+pwsh scripts/run-tests-batched.ps1
+```
+
+Unset it (`Remove-Item Env:CARGO_INCREMENTAL`) for a long editing session on
+one crate, where the incremental cache pays for itself.
+
+### Measured effect
+
+One clean rebuild of the vendored workspace's test targets: a scratch copy
+of `native/vendor/greycard` (tracked files only), `cargo test --no-run` at
+the workspace root, rustc 1.99.1, Windows x64, 24 logical cores,
+2026-12-04. "Before" is the Cargo default (full debug info, incremental
+on); "after" is the config above with `CARGO_INCREMENTAL=0`.
+
+| Target tree | Before | After |
+|---|---:|---:|
+| total | 15,583 MB | 3,366 MB |
+| `debug/deps` | 9,572 MB | 2,822 MB |
+| `debug/incremental` | 3,489 MB | 0 MB (not written) |
+| `debug/examples` | 2,439 MB | 460 MB |
+| `debug/build` | 98 MB | 82 MB |
+| wall time | 2 m 10 s | 1 m 21 s |
+
+The tree is 12.2 GB (78%) smaller. The folders are measured separately, so
+a hardlinked test binary appears in both `deps` and `examples`; the total is
+measured once. The "after" build ran second with a warm file cache, so read
+the seconds as indicative and the size as the point of the change.
+
+## Removing finished worktrees
+
+Every `git worktree` is a full checkout with its own `native/*/target` and
+`native/vendor/greycard/target`. On 2026-12-04 the eight linked worktrees in
+`git worktree list` carried about 50 GB in target folders (one alone 28.9 GB;
+`FujifyNET-lens-facts` and `FujifyNET-mobile-spike` had none), and the
+standalone `greycard-mobile-spike` checkout another 9 GB. When a branch is
+merged or abandoned:
+
+1. Run `git status` in the worktree and commit, or move out, anything worth
+   keeping.
+2. From the main checkout, `git worktree remove <path>`. Git refuses a
+   worktree with uncommitted changes; use `--force` only after step 1.
+3. Delete the checkout's leftover target folders if any remain. Git does not
+   remove ignored files, so `git worktree remove` leaves `native/*/target`
+   behind if the checkout was not empty. From that checkout,
+   `pwsh scripts/clean-native-targets.ps1 -Apply` removes them, or remove
+   the paths the report lists.
+
+`git worktree list` is the source of truth for what exists; the cleanup
+script never removes a worktree.
