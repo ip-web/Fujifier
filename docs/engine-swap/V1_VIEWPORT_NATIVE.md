@@ -292,7 +292,7 @@ read back.
 | Run | Result |
 |---|---|
 | `cargo test -p greycard-viewport` | 150 pass, 0 fail, 9 ignored (adapter-sensitive) |
-| `cargo test` (`native/greycard_ffi`) | 15 crate tests + 15 patch-regression tests pass; viewport capability/render pass, WARP shader compile refused as designed |
+| `cargo test` (`native/greycard_ffi`) | 18 crate tests + 17 patch-regression tests pass; viewport capability/render pass, WARP shader compile refused as designed |
 | Targeted C# (`GreyCardViewportTests`, `GreyCardFujifilmTests`, `DefaultEngineByteIdentityTests`) | 10 pass, 0 fail |
 | Fast+Native (`run-tests-batched.ps1 -Category Fast,Native`) | see the rebase section; the full gate is left to the merge |
 
@@ -410,10 +410,10 @@ X-T4, 1040×693 reduced open, official PROVIA 65-grid LUT, viewport at
 
 | Case | mean ΔE00 | max ΔE00 | ch max |
 |---|---:|---:|---:|
-| Color Chrome 1.0 (0.437) | 0.0367 | 1.7757 | 1 |
-| FX Blue 1.0 | 0.0372 | 1.7962 | 1 |
-| Color Chrome 0.5 + FX Blue 0.5 (0.2185 / 0.5) | 0.0371 | 1.7522 | 1 |
-| edited (exposure/contrast/highlights/saturation/vignette) + Color Chrome 1.0 | 0.0344 | 1.6873 | 1 |
+| Color Chrome 1.0 (0.437) | 0.0367 | 1.7541 | 1 |
+| FX Blue 1.0 | 0.0367 | 1.7595 | 1 |
+| Color Chrome 0.5 + FX Blue 0.5 (0.2185 / 0.5) | 0.0367 | 1.9329 | 1 |
+| edited (exposure/contrast/highlights/saturation/vignette) + Color Chrome 1.0 | 0.0340 | 1.7426 | 1 |
 
 Every case is within one 8-bit code per channel. The S33
 `color_chrome_reference_vectors` run through the shader (a constant
@@ -427,10 +427,10 @@ finish on neutral and mixed edits is max 1 code (mean 0.022–0.024).
 | Run | Result |
 |---|---|
 | `cargo test -p greycard-viewport` | 150 pass, 9 ignored, 0 fail |
-| `cargo test` (`native/greycard_ffi`) | 15 crate + 15 patch-regression pass |
+| `cargo test` (`native/greycard_ffi`) | 18 crate + 17 patch-regression pass |
 | `cargo test -p greycard-render fujifilm` | 11 pass |
 | Targeted C# (`GreyCardViewportTests`, `GreyCardFujifilmTests`, `DefaultEngineByteIdentityTests`) | 10 pass |
-| Fast+Native (`run-tests-batched.ps1`) | 82.8 s, 36 classes, 0 failures |
+| Fast+Native (`run-tests-batched.ps1`) | 91.4 s, 37 classes, 0 failures (viewport class 15.1 s) |
 | Debug and Release builds | 0 warnings |
 
 `DefaultEngineByteIdentityTests` reproduced the six S14 hashes above,
