@@ -2297,6 +2297,15 @@ pub unsafe extern "C" fn gc_lens_resolve(
             Some(db) => {
                 let report = preview::resolve_from_file(db, &image.identity);
                 let named = image.identity.shot.lens_model.clone();
+                // The accepted auto-scale magnification, for the UI and
+                // the framing table; none for an approximate name, which
+                // the automatic path does not correct.
+                let size = (
+                    image.info.display_width as usize,
+                    image.info.display_height as usize,
+                );
+                let scale = preview::automatic_correction(db, &image.identity, size)
+                    .map(|c| c.scale_for(size.0 as f32, size.1 as f32));
                 let status = if report.lens.is_none() {
                     if named.is_none() { "no_lens_name" } else { "not_matched" }
                 } else {
@@ -2304,6 +2313,7 @@ pub unsafe extern "C" fn gc_lens_resolve(
                         preview::MatchQuality::Exact => "matched",
                         preview::MatchQuality::Approximate => "approximate",
                         preview::MatchQuality::FromBody => "from_body",
+                        preview::MatchQuality::None => "none",
                     }
                 };
                 serde_json::json!({
@@ -2316,12 +2326,14 @@ pub unsafe extern "C" fn gc_lens_resolve(
                         preview::MatchQuality::Exact => "exact",
                         preview::MatchQuality::Approximate => "approximate",
                         preview::MatchQuality::FromBody => "from_body",
+                        preview::MatchQuality::None => "none",
                     },
                     "offers": {
                         "distortion": report.offers.0,
                         "chromatic_aberration": report.offers.1,
                         "vignetting": report.offers.2,
                     },
+                    "scale": scale,
                     "counts": lens_counts(Some(db)),
                 })
             }

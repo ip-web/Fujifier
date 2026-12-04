@@ -49,7 +49,7 @@ end.
 | Geometry (crop, quarter turns, flips) | supported | fractions; turns; mirror | — |
 | Straighten & keystone | supported (S33) | angle −θ; tilt per the frame shape | centre-scale normalisation folded; row exact |
 | Upright, rotate, aspect, scale, offsets | unmapped | — | no detector or separate fields |
-| Lens correction | unmapped | — | GreyCard applies the file's profile with auto-scale, unchanged |
+| Lens correction | supported (L4) | Off/Auto/Manual, switches, manual k1 ±0.5 and CA ±0.01 | exact and body-derived matches apply; approximate names are offered, not applied; auto scale is GreyCard's framing |
 | Masks, retouch, lens blur | unmapped | — | GreyCard-only in a later step |
 
 ## Mapped in S32.1

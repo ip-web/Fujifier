@@ -180,6 +180,10 @@ namespace Fujify.ViewModels
         public string MatchedLensMaker { get; set; } = string.Empty;
         public string MatchedLensModel { get; set; } = string.Empty;
         public float MatchedCropFactor { get; set; } = 1.0f;
+        /// <summary>S-L4: the GreyCard database's match quality: exact,
+        /// approximate, from_body or none. An approximate name is shown
+        /// and applied only when the user picks it.</summary>
+        public string LensMatchQuality { get; set; } = string.Empty;
         public float DetectedFocalLengthMm { get; set; } = 50f;
         public float DetectedAperture { get; set; } = 2.8f;
         public bool HasMatchedLensProfile => !string.IsNullOrWhiteSpace(MatchedLensMaker) && !string.IsNullOrWhiteSpace(MatchedLensModel);
@@ -551,6 +555,7 @@ namespace Fujify.ViewModels
                 if (Enum.TryParse<LensCorrectionMode>(val, true, out var mode)) LensCorrectionMode = mode;
             });
             UseMatchedLensProfileCommand = new RelayCommand(ExecuteUseMatchedLensProfile, () => SelectedPhoto?.HasMatchedLensProfile == true);
+            ImportLensProfileCommand = new AsyncRelayCommand(ExecuteImportLensProfileAsync);
             ToggleCropModeCommand = new RelayCommand(() => IsCropMode = !IsCropMode, () => SelectedPhoto != null);
             SetCropAspectPresetCommand = new RelayCommand<string>(val =>
             {
@@ -613,6 +618,7 @@ namespace Fujify.ViewModels
         public ICommand ResetCurveCommand { get; }
         public ICommand SetLensCorrectionModeCommand { get; }
         public ICommand UseMatchedLensProfileCommand { get; }
+        public ICommand ImportLensProfileCommand { get; }
         public ICommand ToggleCropModeCommand { get; }
         public ICommand SetCropAspectPresetCommand { get; }
         public ICommand FlipCropAspectCommand { get; }
@@ -3136,11 +3142,32 @@ namespace Fujify.ViewModels
         public bool IsLensEnabled => LensCorrectionMode != LensCorrectionMode.Off;
         public bool HasMatchedLensProfile => SelectedPhoto?.HasMatchedLensProfile == true;
 
-        public string MatchedLensBadgeText => SelectedPhoto?.HasMatchedLensProfile == true
-            ? $"Lensfun EXIF: {SelectedPhoto.MatchedLensModel}"
-            : (!string.IsNullOrWhiteSpace(SelectedPhoto?.DetectedLensRawName)
-                ? $"EXIF: {SelectedPhoto.DetectedLensRawName} (no auto profile)"
-                : "No EXIF lens metadata found");
+        public string MatchedLensBadgeText
+        {
+            get
+            {
+                if (ActiveEngineKind == RenderEngineKind.GreyCard &&
+                    SelectedPhoto?.LensMatchQuality == "approximate" &&
+                    !string.IsNullOrWhiteSpace(SelectedPhoto.MatchedLensModel))
+                {
+                    return $"Approximate: {SelectedPhoto.MatchedLensModel} (pick to apply)";
+                }
+                if (ActiveEngineKind == RenderEngineKind.GreyCard &&
+                    SelectedPhoto?.LensMatchQuality == "from_body" &&
+                    !string.IsNullOrWhiteSpace(SelectedPhoto.MatchedLensModel))
+                {
+                    return $"From body: {SelectedPhoto.MatchedLensModel}";
+                }
+                return SelectedPhoto?.HasMatchedLensProfile == true
+                    ? $"Lensfun EXIF: {SelectedPhoto.MatchedLensModel}"
+                    : (!string.IsNullOrWhiteSpace(SelectedPhoto?.DetectedLensRawName)
+                        ? $"EXIF: {SelectedPhoto.DetectedLensRawName} (no auto profile)"
+                        : "No EXIF lens metadata found");
+            }
+        }
+
+        /// <summary>S-L4: Adobe .lcp import is GreyCard only.</summary>
+        public bool SupportsLcpImport => _renderEngineSeam is GreyCardRenderEngine;
 
         public string ActiveLensProfileDisplay => !string.IsNullOrWhiteSpace(CurrentEdit.LensProfileModel)
             ? $"{CurrentEdit.LensProfileMaker} • {CurrentEdit.LensProfileModel}".Trim(' ', '•')
@@ -3182,6 +3209,8 @@ namespace Fujify.ViewModels
                 RecordUndoBeforeMutation(nameof(SelectedLensProfile), discrete: true);
                 CurrentEdit.LensProfileMaker = value.Maker;
                 CurrentEdit.LensProfileModel = value.Model;
+                // Picking a database lens replaces an imported .lcp.
+                CurrentEdit.LensLcpFile = null;
                 if (CurrentEdit.LensCorrectionMode == LensCorrectionMode.Off)
                 {
                     CurrentEdit.LensCorrectionMode = LensCorrectionMode.Manual;
@@ -3260,6 +3289,46 @@ namespace Fujify.ViewModels
             ScheduleRender(immediate: false, skipDebounce: true);
         }
 
+        private async Task ExecuteImportLensProfileAsync()
+        {
+            if (_renderEngineSeam is not GreyCardRenderEngine greyEngine)
+            {
+                StatusMessage = "Adobe lens profiles are imported on the GreyCard engine.";
+                return;
+            }
+            var owner = OwnerWindowResolver?.Invoke();
+            var files = await _dialogService.ShowOpenLcpFilesDialogAsync(
+                owner, "Import Adobe lens profile (.lcp)");
+            if (files.Count == 0) return;
+            int imported = 0;
+            foreach (string file in files)
+            {
+                string? stored = greyEngine.ImportLcp(file, out string? error);
+                if (stored == null)
+                {
+                    StatusMessage = error ?? "The lens profile could not be imported.";
+                    continue;
+                }
+                imported++;
+                if (CurrentEdit != null)
+                {
+                    CurrentEdit.LensLcpFile = stored;
+                    CurrentEdit.LensProfileMaker = "Adobe";
+                    CurrentEdit.LensProfileModel = null;
+                    CurrentEdit.LensCorrectionMode = LensCorrectionMode.Manual;
+                }
+            }
+            if (imported > 0)
+            {
+                RefreshFilteredLensProfiles();
+                RaiseLensBindings();
+                ScheduleRender(immediate: false, skipDebounce: true);
+                StatusMessage = imported == 1
+                    ? "Imported an Adobe lens profile"
+                    : $"Imported {imported} Adobe lens profiles";
+            }
+        }
+
         private void ExecuteUseMatchedLensProfile()
         {
             if (SelectedPhoto == null || !SelectedPhoto.HasMatchedLensProfile) return;
@@ -3269,7 +3338,14 @@ namespace Fujify.ViewModels
             SelectedPhoto.EditParameters.LensCropFactor = SelectedPhoto.MatchedCropFactor;
             SelectedPhoto.EditParameters.LensFocalLengthMm = SelectedPhoto.DetectedFocalLengthMm;
             SelectedPhoto.EditParameters.LensAperture = SelectedPhoto.DetectedAperture;
-            if (SelectedPhoto.EditParameters.LensCorrectionMode == LensCorrectionMode.Off)
+            if (ActiveEngineKind == RenderEngineKind.GreyCard)
+            {
+                // The acknowledged lens becomes an explicit choice; the
+                // automatic path never applies an approximate name.
+                SelectedPhoto.EditParameters.LensCorrectionMode = LensCorrectionMode.Manual;
+                SelectedPhoto.EditParameters.LensLcpFile = null;
+            }
+            else if (SelectedPhoto.EditParameters.LensCorrectionMode == LensCorrectionMode.Off)
             {
                 SelectedPhoto.EditParameters.LensCorrectionMode = LensCorrectionMode.Auto;
             }
@@ -3280,14 +3356,35 @@ namespace Fujify.ViewModels
 
         public void RefreshFilteredLensProfiles()
         {
-            string? makeHint = string.IsNullOrWhiteSpace(_lensProfileSearchQuery)
-                ? SelectedPhoto?.MatchedLensMaker
-                : null;
-            var results = DngLabNative.SearchLensfunProfiles(_lensProfileSearchQuery, makeHint);
             FilteredLensProfiles.Clear();
-            foreach (var item in results)
+            if (_renderEngineSeam is GreyCardRenderEngine greyEngine &&
+                (_activePreviewOpenImage ?? _activeFullOpenImage) is GreyCardOpenImage greyImage)
             {
-                FilteredLensProfiles.Add(item);
+                // S-L4: the GreyCard database's lenses, on the body's
+                // mounts and off them for an adapter, plus its Adobe
+                // profiles. An off-mount lens is hidden until the search
+                // names it, as GreyCard's picker does.
+                bool searching = !string.IsNullOrWhiteSpace(_lensProfileSearchQuery);
+                foreach (GreyCardLensOption option in greyEngine.ListLenses(greyImage, offMount: true))
+                {
+                    if (option.OffMount && !searching) continue;
+                    if (searching &&
+                        option.Name.IndexOf(_lensProfileSearchQuery, StringComparison.OrdinalIgnoreCase) < 0)
+                        continue;
+                    FilteredLensProfiles.Add(new LensfunProfileItem(
+                        option.Source == "lcp" ? "Adobe" : option.Maker ?? "Lensfun",
+                        option.Name));
+                }
+            }
+            else
+            {
+                string? makeHint = string.IsNullOrWhiteSpace(_lensProfileSearchQuery)
+                    ? SelectedPhoto?.MatchedLensMaker
+                    : null;
+                foreach (var item in DngLabNative.SearchLensfunProfiles(_lensProfileSearchQuery, makeHint))
+                {
+                    FilteredLensProfiles.Add(item);
+                }
             }
             EnsureSelectedProfileVisibleInList();
             OnPropertyChanged(nameof(SelectedLensProfile));
@@ -3317,6 +3414,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(IsLensEnabled));
             OnPropertyChanged(nameof(HasMatchedLensProfile));
             OnPropertyChanged(nameof(MatchedLensBadgeText));
+            OnPropertyChanged(nameof(SupportsLcpImport));
             OnPropertyChanged(nameof(ActiveLensProfileDisplay));
             EnsureSelectedProfileVisibleInList();
             OnPropertyChanged(nameof(SelectedLensProfile));
@@ -4172,7 +4270,28 @@ namespace Fujify.ViewModels
                 float baseLift = await _renderEngineSeam.ComputeBaseLiftAsync(item.FilePath, openImage, fujiDr, ct);
                 if (ct.IsCancellationRequested) { openImage.Dispose(); return; }
                 var (asShotK, asShotTint) = WhiteBalanceMath.EstimateAsShotTemperatureAndTint(decoded.WbCoeffs, decoded.CamToSrgb);
-                var lensMatch = await Task.Run(() => DngLabNative.MatchLensfunProfile(null, camModel, exifData?.Lens), ct);
+                LensfunMatchResult lensMatch;
+                GreyCardLensReport? greyLens = null;
+                if (_renderEngineSeam is GreyCardRenderEngine greyEngine &&
+                    openImage is GreyCardOpenImage greyImage)
+                {
+                    // S-L4: the GreyCard rail asks its own database; it
+                    // never calls Fujify's lensfun code.
+                    greyLens = await Task.Run(() => greyEngine.ResolveLens(greyImage), ct);
+                    bool automatic = greyLens is { Quality: "exact" or "from_body" };
+                    lensMatch = new LensfunMatchResult(
+                        automatic,
+                        automatic ? "Lensfun" : string.Empty,
+                        greyLens?.Camera ?? camModel,
+                        1.0f,
+                        automatic ? "Lensfun" : string.Empty,
+                        automatic ? greyLens?.Lens ?? string.Empty : string.Empty);
+                }
+                else
+                {
+                    lensMatch = await Task.Run(
+                        () => DngLabNative.MatchLensfunProfile(null, camModel, exifData?.Lens), ct);
+                }
                 if (ct.IsCancellationRequested) return;
 
                 float detectedFocal = TryParseFirstFloat(exifData?.FocalLength, 50f);
@@ -4188,6 +4307,16 @@ namespace Fujify.ViewModels
                 item.MatchedLensMaker = lensMatch.Matched ? lensMatch.LensMaker : string.Empty;
                 item.MatchedLensModel = lensMatch.Matched ? lensMatch.LensModel : string.Empty;
                 item.MatchedCropFactor = lensMatch.CropFactor > 0.1f ? lensMatch.CropFactor : 1.0f;
+                if (greyLens != null)
+                {
+                    // Show an approximate match in the picker and badge,
+                    // but give it no automatic correction: accepting it
+                    // is a manual choice.
+                    item.LensMatchQuality = greyLens.Quality;
+                    item.MatchedLensMaker = string.IsNullOrWhiteSpace(greyLens.Lens)
+                        ? string.Empty : "Lensfun";
+                    item.MatchedLensModel = greyLens.Lens ?? string.Empty;
+                }
                 item.DetectedFocalLengthMm = detectedFocal;
                 item.DetectedAperture = detectedAperture;
 

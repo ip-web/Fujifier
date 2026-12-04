@@ -172,6 +172,10 @@ namespace Fujify.ViewModels
 
         public string ActiveRenderEngineName { get; private set; } = "Fujify";
 
+        /// <summary>S-L4: which rail is active, for the lens calls that
+        /// must never cross over (the GreyCard database vs Fujify's).</summary>
+        public RenderEngineKind ActiveEngineKind { get; private set; } = RenderEngineKind.Fujify;
+
         public bool IsRenderEngineLimited => Controls.HasDisabledControls;
 
         /// <summary>The ACROS filter is only meaningful with the ACROS LUT,
@@ -201,6 +205,7 @@ namespace Fujify.ViewModels
             ActiveRenderEngineName = caps.IsAvailable
                 ? seam.Kind.ToString()
                 : $"Fujify (fallback from {seam.Kind})";
+            ActiveEngineKind = caps.IsAvailable ? seam.Kind : RenderEngineKind.Fujify;
             EngineLimitationsSummary = Controls.HasDisabledControls
                 ? $"{LocalizationManager.Tr("EditorControlNotApplied")}: {Controls.DisabledSummary}"
                 : string.Empty;

@@ -47,7 +47,7 @@ turns that into bound properties. Views never inspect the engine kind.
 | Optical effects | `HighlightDiffusion`, `Halation`, `BleachBypass`, `Fade` | **Unmapped** | Post-LUT effects. |
 | Geometry | `Rotation90Steps`, `FlipHorizontal`, `FlipVertical`, `CropLeft`, `CropTop`, `CropWidth`, `CropHeight`, crop aspect fields | **Mapped** | Crop, quarter turns and flips. |
 | Straighten & perspective | `StraightenAngleDeg`, `UprightMode`, `PerspectiveGuides`, `UprightHomography`, `PerspectiveVertical`, `PerspectiveHorizontal`, `PerspectiveRotate`, `PerspectiveAspect`, `PerspectiveScale`, `PerspectiveOffsetX`, `PerspectiveOffsetY`, `PerspectiveConstrainCrop` | **Unmapped** | Not mapped to GreyCard geometry; the straighten slider is disabled. |
-| Lens correction | all `Lens*` fields | **Unmapped** | Fujify's controls are not mapped. GreyCard's own `lens` section is on by default and applies the file's profile with auto-scale, so the preview is corrected but not by these settings. |
+| Lens correction | all `Lens*` fields | **Approximate** | S-L4 maps Off/Auto/Manual, the three switches, manual distortion/CA, and an imported `.lcp`; an exact or body-derived match applies automatically, an approximate one only after the picker accepts it. Auto scale is GreyCard's framing. |
 | Masks | `Masks` | **Unmapped** | Local masks are Fujify-only; the mask tool is disabled. |
 | Retouch | `Spots`, `RedEyes` | **Unmapped** | Healing, clone and red-eye are Fujify-only; the tools are disabled. |
 | Lens blur | `LensBlur` | **Unmapped** | Disc bokeh is Fujify-only. |
@@ -121,9 +121,9 @@ The existing GreyCard mapper, parity, S15 and native-contract tests and
 - The engine's reason strings are English; the localized banner and
   badge use the new `EditorEngine*` keys, and the reason tooltips are
   developer-facing until they are localized.
-- Fujify's lens-correction controls are reported as unsupported even
-  though GreyCard applies its own file-profile correction; the banner
-  makes that difference visible instead of hiding it.
+- Fujify's lens-correction controls are mapped as of L4; the group is
+  approximate because an approximate database name is offered rather
+  than applied silently.
 
 ## Default engine
 

@@ -539,15 +539,39 @@ namespace Fujify.Services.PhotoEditor
         /// </summary>
         private static void WriteLens(Utf8JsonWriter writer, RawEditParameters edit)
         {
+            bool enabled = edit.LensCorrectionMode != LensCorrectionMode.Off;
             float amount = Clamp(edit.Defringe, 0f, 100f) / 100f;
             writer.WriteStartObject("lens");
-            // S-L3: only the off switch is mapped so far; the full lens
-            // section follows in L4. Omitting it while automatic is
-            // selected keeps every earlier edit's JSON byte-identical.
-            if (edit.LensCorrectionMode == LensCorrectionMode.Off)
+            writer.WriteBoolean("enabled", enabled);
+            writer.WriteBoolean("profile", true);
+            // Automatic is the file's own profile (the choice omitted);
+            // a manual pick names a database lens or an Adobe profile.
+            if (edit.LensCorrectionMode == LensCorrectionMode.Manual)
             {
-                writer.WriteBoolean("enabled", false);
+                if (!string.IsNullOrWhiteSpace(edit.LensLcpFile))
+                {
+                    writer.WriteStartObject("chosen");
+                    writer.WriteString("lcp", edit.LensLcpFile);
+                    writer.WriteEndObject();
+                }
+                else if (!string.IsNullOrWhiteSpace(edit.LensProfileModel))
+                {
+                    writer.WriteStartObject("chosen");
+                    writer.WriteString("database", edit.LensProfileModel);
+                    writer.WriteEndObject();
+                }
             }
+            writer.WriteBoolean("distortion", enabled && edit.LensFixDistortion);
+            writer.WriteBoolean("chromatic_aberration", enabled && edit.LensFixChromaticAberration);
+            writer.WriteBoolean("vignetting", enabled && edit.LensFixVignetting);
+            // Fujify's manual amount ±100 is GreyCard's poly3 k1 ±0.5; a
+            // manual channel radius ±100 is its radius fraction ±0.01.
+            writer.WriteNumber("manual", Clamp(edit.LensManualDistortion, -100f, 100f) / 200f);
+            writer.WriteNumber("ca_red", Clamp(edit.LensManualCaRed, -100f, 100f) / 10000f);
+            writer.WriteNumber("ca_blue", Clamp(edit.LensManualCaBlue, -100f, 100f) / 10000f);
+            // GreyCard's auto scale is the framing we accept; Fujify's
+            // constrain-crop switch has no separate GreyCard field.
+            writer.WriteBoolean("auto_scale", true);
             writer.WriteBoolean("defringe", amount > 0.005f);
             writer.WriteNumber("defringe_purple_amount", amount);
             writer.WriteNumber("defringe_green_amount", amount);
@@ -849,13 +873,37 @@ namespace Fujify.Services.PhotoEditor
             {
                 return;
             }
+            bool enabled = !lens.TryGetProperty("enabled", out JsonElement e) ||
+                           e.ValueKind != JsonValueKind.False;
+            edit.LensCorrectionMode = enabled ? LensCorrectionMode.Auto : LensCorrectionMode.Off;
+            edit.LensLcpFile = null;
+            if (lens.TryGetProperty("chosen", out JsonElement chosen) &&
+                chosen.ValueKind == JsonValueKind.Object)
+            {
+                edit.LensCorrectionMode = LensCorrectionMode.Manual;
+                if (chosen.TryGetProperty("database", out JsonElement db) &&
+                    db.ValueKind == JsonValueKind.String)
+                {
+                    edit.LensProfileModel = db.GetString();
+                }
+                else if (chosen.TryGetProperty("lcp", out JsonElement lcp) &&
+                         lcp.ValueKind == JsonValueKind.String)
+                {
+                    edit.LensLcpFile = lcp.GetString();
+                    edit.LensProfileModel = null;
+                }
+            }
+            if (lens.TryGetProperty("distortion", out JsonElement distortion))
+                edit.LensFixDistortion = distortion.ValueKind == JsonValueKind.True;
+            if (lens.TryGetProperty("chromatic_aberration", out JsonElement ca))
+                edit.LensFixChromaticAberration = ca.ValueKind == JsonValueKind.True;
+            if (lens.TryGetProperty("vignetting", out JsonElement vignette))
+                edit.LensFixVignetting = vignette.ValueKind == JsonValueKind.True;
+            edit.LensManualDistortion = Clamp(ReadFloat(lens, "manual", 0f) * 200f, -100f, 100f);
+            edit.LensManualCaRed = Clamp(ReadFloat(lens, "ca_red", 0f) * 10000f, -100f, 100f);
+            edit.LensManualCaBlue = Clamp(ReadFloat(lens, "ca_blue", 0f) * 10000f, -100f, 100f);
             bool defringe = lens.TryGetProperty("defringe", out JsonElement d) &&
                             d.ValueKind == JsonValueKind.True;
-            if (lens.TryGetProperty("enabled", out JsonElement enabled) &&
-                enabled.ValueKind == JsonValueKind.False)
-            {
-                edit.LensCorrectionMode = LensCorrectionMode.Off;
-            }
             if (!defringe)
             {
                 edit.Defringe = 0f;

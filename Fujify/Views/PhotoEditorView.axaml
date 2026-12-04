@@ -3304,6 +3304,7 @@
                                     <TextBlock Grid.Column="0" Text="{Binding MatchedLensBadgeText}" FontSize="9.5" Foreground="{DynamicResource AppTextSecondaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip.Tip="{Binding MatchedLensBadgeText}"/>
                                     <Button Grid.Column="1" Classes="hyperlink" Command="{Binding UseMatchedLensProfileCommand}" IsVisible="{Binding HasMatchedLensProfile}" Content="Use EXIF" FontSize="9.5" Margin="6,0,0,0"/>
                                 </Grid>
+                                <Button Classes="hyperlink" Command="{Binding ImportLensProfileCommand}" IsVisible="{Binding SupportsLcpImport}" Content="Import Adobe .lcp" FontSize="9.5" HorizontalAlignment="Left" Margin="0,2,0,0"/>
 
                                 <StackPanel IsVisible="{Binding IsLensManual}" Classes="editor-sub">
                                     <TextBox Classes="editor-search" Text="{Binding LensProfileSearchQuery, Mode=TwoWay}"

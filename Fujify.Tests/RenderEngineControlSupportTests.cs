@@ -87,6 +87,7 @@ namespace Fujify.Tests
             Assert.True(controls.IsApproximate(EditControlGroup.Grain));
             Assert.True(controls.IsApproximate(EditControlGroup.MonoFilter));
             Assert.True(controls.IsApproximate(EditControlGroup.ColorChrome));
+            Assert.True(controls.IsApproximate(EditControlGroup.LensCorrection));
 
             foreach (EditControlGroup group in new[]
                      {
@@ -101,7 +102,6 @@ namespace Fujify.Tests
                          EditControlGroup.CustomLut,
                          EditControlGroup.OpticalEffects,
                          EditControlGroup.GeometryFine,
-                         EditControlGroup.LensCorrection,
                          EditControlGroup.Masks,
                          EditControlGroup.Retouch,
                          EditControlGroup.LensBlur
@@ -184,7 +184,8 @@ namespace Fujify.Tests
                          EditControlGroup.Vignette,
                          EditControlGroup.Grain,
                          EditControlGroup.MonoFilter,
-                         EditControlGroup.ColorChrome
+                         EditControlGroup.ColorChrome,
+                         EditControlGroup.LensCorrection
                      })
             {
                 Assert.True(grey.IsEnabled(group), $"{group} should be enabled.");

@@ -481,7 +481,7 @@ namespace Fujify.Services.PhotoEditor
             new(EditControlGroup.LensCorrection, "Lens correction",
                 "Lensfun correction is not implemented on GreyCard.",
                 [
-                    "LensCorrectionMode", "LensProfileMaker", "LensProfileModel",
+                    "LensCorrectionMode", "LensProfileMaker", "LensProfileModel", "LensLcpFile",
                     "LensCropFactor", "LensFocalLengthMm", "LensAperture",
                     "LensFixDistortion", "LensDistortionAmount",
                     "LensFixChromaticAberration", "LensFixVignetting",
@@ -494,6 +494,7 @@ namespace Fujify.Services.PhotoEditor
                     e.LensCorrectionMode = LensCorrectionMode.Auto;
                     e.LensProfileMaker = null;
                     e.LensProfileModel = null;
+                    e.LensLcpFile = null;
                     e.LensCropFactor = 1f;
                     e.LensFocalLengthMm = 35f;
                     e.LensAperture = 4f;

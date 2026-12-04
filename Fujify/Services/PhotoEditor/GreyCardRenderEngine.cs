@@ -23,6 +23,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Fujify.Services;
@@ -30,6 +31,31 @@ using SkiaSharp;
 
 namespace Fujify.Services.PhotoEditor
 {
+    /// <summary>S-L4: the database's automatic answer for a file.</summary>
+    public sealed record GreyCardLensReport(
+        string Status,
+        string? Camera,
+        string? Lens,
+        string? LensFromFile,
+        bool FromBody,
+        string Quality,
+        bool OffersDistortion,
+        bool OffersChromaticAberration,
+        bool OffersVignetting,
+        double? Scale);
+
+    /// <summary>S-L4: one row of the lens picker.</summary>
+    public sealed record GreyCardLensOption(
+        string Name,
+        string? Maker,
+        bool OffMount,
+        string Source,
+        string? File,
+        bool MadeOnThisBody,
+        bool CarriesDistortion,
+        bool CarriesChromaticAberration,
+        bool CarriesVignetting);
+
     internal sealed class GreyCardOpenImage : IOpenImage
     {
         private readonly object _lock = new();
@@ -209,6 +235,146 @@ namespace Fujify.Services.PhotoEditor
         }
 
         public RenderEngineKind Kind => RenderEngineKind.GreyCard;
+
+        /// <summary>S-L4: what the database makes of the image's file.</summary>
+        public GreyCardLensReport? ResolveLens(IOpenImage image)
+        {
+            if (_engine == IntPtr.Zero || image is not GreyCardOpenImage open) return null;
+            byte[] error = new byte[1024];
+            int code = GreyCardNative.gc_lens_resolve(
+                _engine, open.Handle, Array.Empty<byte>(), UIntPtr.Zero,
+                out UIntPtr required, error, (UIntPtr)error.Length);
+            if (code == GreyCardNative.ErrBufferTooSmall && required != UIntPtr.Zero)
+            {
+                byte[] buffer = new byte[(int)required];
+                code = GreyCardNative.gc_lens_resolve(
+                    _engine, open.Handle, buffer, (UIntPtr)buffer.Length,
+                    out required, error, (UIntPtr)error.Length);
+                if (code == GreyCardNative.Ok)
+                    return ParseLensReport(buffer, (int)required);
+            }
+            Debug.WriteLine($"[GreyCard] lens resolve: {GreyCardNative.ErrorText(error)}");
+            return null;
+        }
+
+        /// <summary>S-L4: the picker's rows: the database's lenses for
+        /// the body's mounts, or the off-mount lenses for an adapter,
+        /// plus the Adobe profiles in the profile folder.</summary>
+        public IReadOnlyList<GreyCardLensOption> ListLenses(IOpenImage image, bool offMount)
+        {
+            if (_engine == IntPtr.Zero || image is not GreyCardOpenImage open)
+                return Array.Empty<GreyCardLensOption>();
+            byte[] error = new byte[1024];
+            uint scope = offMount ? 1u : 0u;
+            int code = GreyCardNative.gc_lens_list(
+                _engine, open.Handle, scope, Array.Empty<byte>(), UIntPtr.Zero,
+                out UIntPtr required, error, (UIntPtr)error.Length);
+            if (code == GreyCardNative.ErrBufferTooSmall && required != UIntPtr.Zero)
+            {
+                byte[] buffer = new byte[(int)required];
+                code = GreyCardNative.gc_lens_list(
+                    _engine, open.Handle, scope, buffer, (UIntPtr)buffer.Length,
+                    out required, error, (UIntPtr)error.Length);
+                if (code == GreyCardNative.Ok)
+                    return ParseLensList(buffer, (int)required);
+            }
+            Debug.WriteLine($"[GreyCard] lens list: {GreyCardNative.ErrorText(error)}");
+            return Array.Empty<GreyCardLensOption>();
+        }
+
+        /// <summary>S-L4: copies an Adobe .lcp into the profile folder.</summary>
+        public string? ImportLcp(string path, out string? errorText)
+        {
+            errorText = null;
+            if (_engine == IntPtr.Zero) { errorText = "The GreyCard engine is not available."; return null; }
+            byte[] error = new byte[1024];
+            int code = GreyCardNative.gc_lens_import_lcp(
+                _engine, path, Array.Empty<byte>(), UIntPtr.Zero,
+                out UIntPtr required, error, (UIntPtr)error.Length);
+            if (code == GreyCardNative.ErrBufferTooSmall && required != UIntPtr.Zero)
+            {
+                byte[] buffer = new byte[(int)required];
+                code = GreyCardNative.gc_lens_import_lcp(
+                    _engine, path, buffer, (UIntPtr)buffer.Length,
+                    out required, error, (UIntPtr)error.Length);
+                if (code == GreyCardNative.Ok)
+                    return Encoding.UTF8.GetString(buffer, 0, (int)required);
+            }
+            errorText = GreyCardNative.ErrorText(error);
+            return null;
+        }
+
+        private static GreyCardLensReport ParseLensReport(byte[] buffer, int length)
+        {
+            using var document = JsonDocument.Parse(buffer.AsMemory(0, length));
+            JsonElement root = document.RootElement;
+            JsonElement offers = root.TryGetProperty("offers", out JsonElement o) ? o : default;
+            return new GreyCardLensReport(
+                Text(root, "status") ?? "no_database",
+                Text(root, "camera"),
+                Text(root, "lens"),
+                Text(root, "lens_from_file"),
+                root.TryGetProperty("from_body", out JsonElement fromBody) && fromBody.ValueKind == JsonValueKind.True,
+                Text(root, "quality") ?? "none",
+                Flag(offers, "distortion"),
+                Flag(offers, "chromatic_aberration"),
+                Flag(offers, "vignetting"),
+                root.TryGetProperty("scale", out JsonElement scale) && scale.ValueKind == JsonValueKind.Number
+                    ? scale.GetDouble() : null);
+        }
+
+        private static IReadOnlyList<GreyCardLensOption> ParseLensList(byte[] buffer, int length)
+        {
+            using var document = JsonDocument.Parse(buffer.AsMemory(0, length));
+            var rows = new List<GreyCardLensOption>();
+            if (document.RootElement.TryGetProperty("lenses", out JsonElement lenses) &&
+                lenses.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement lens in lenses.EnumerateArray())
+                {
+                    JsonElement carries = lens.TryGetProperty("carries", out JsonElement c) ? c : default;
+                    rows.Add(new GreyCardLensOption(
+                        Text(lens, "name") ?? string.Empty,
+                        Text(lens, "maker"),
+                        lens.TryGetProperty("off_mount", out JsonElement off) && off.ValueKind == JsonValueKind.True,
+                        Text(lens, "source") ?? "database",
+                        null,
+                        true,
+                        Flag(carries, "distortion"),
+                        Flag(carries, "chromatic_aberration"),
+                        Flag(carries, "vignetting")));
+                }
+            }
+            if (document.RootElement.TryGetProperty("lcp", out JsonElement lcp) &&
+                lcp.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement profile in lcp.EnumerateArray())
+                {
+                    rows.Add(new GreyCardLensOption(
+                        Text(profile, "name") ?? string.Empty,
+                        "Adobe",
+                        false,
+                        "lcp",
+                        Text(profile, "file"),
+                        profile.TryGetProperty("made_on_this_body", out JsonElement made) &&
+                            made.ValueKind == JsonValueKind.True,
+                        true, true, true));
+                }
+            }
+            return rows;
+        }
+
+        private static string? Text(JsonElement element, string name) =>
+            element.ValueKind == JsonValueKind.Object &&
+            element.TryGetProperty(name, out JsonElement value) &&
+            value.ValueKind == JsonValueKind.String
+                ? value.GetString()
+                : null;
+
+        private static bool Flag(JsonElement element, string name) =>
+            element.ValueKind == JsonValueKind.Object &&
+            element.TryGetProperty(name, out JsonElement value) &&
+            value.ValueKind == JsonValueKind.True;
 
         public RenderEngineCapabilities Capabilities => new(
             RenderEngineKind.GreyCard,

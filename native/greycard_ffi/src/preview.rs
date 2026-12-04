@@ -73,6 +73,7 @@ pub enum MatchQuality {
     Exact,
     Approximate,
     FromBody,
+    None,
 }
 
 /// What a database made of a file, for the UI and for the automatic
@@ -90,17 +91,17 @@ pub struct LensReport {
 pub fn resolve_from_file(db: &Database, identity: &LensIdentity) -> LensReport {
     let (make, model, shot, raw) = identity.tuple();
     let lookup = db.lookup_shot(make, model, shot, raw);
-    let quality = if lookup.from_body {
-        MatchQuality::FromBody
-    } else if let Some(lens) = lookup.lens {
-        let named = shot.lens_model.as_deref().unwrap_or("");
-        if name_is_exact(named, lens) {
-            MatchQuality::Exact
-        } else {
-            MatchQuality::Approximate
+    let quality = match (lookup.lens, lookup.from_body) {
+        (Some(_), true) => MatchQuality::FromBody,
+        (Some(lens), false) => {
+            let named = shot.lens_model.as_deref().unwrap_or("");
+            if name_is_exact(named, lens) {
+                MatchQuality::Exact
+            } else {
+                MatchQuality::Approximate
+            }
         }
-    } else {
-        MatchQuality::Approximate
+        (None, _) => MatchQuality::None,
     };
     let offers = lookup.lens.map_or((false, false, false), |lens| {
         (

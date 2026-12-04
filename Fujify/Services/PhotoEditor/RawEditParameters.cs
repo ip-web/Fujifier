@@ -409,6 +409,9 @@ namespace Fujify.Services.PhotoEditor
         public LensCorrectionMode LensCorrectionMode { get; set; } = LensCorrectionMode.Auto;
         public string? LensProfileMaker { get; set; }
         public string? LensProfileModel { get; set; }
+        /// <summary>S-L4: an imported Adobe .lcp profile file name; when
+        /// set, a manual lens choice uses it instead of the database.</summary>
+        public string? LensLcpFile { get; set; }
         public float LensCropFactor { get; set; } = 1.0f;
         public float LensFocalLengthMm { get; set; } = 35.0f;
         public float LensAperture { get; set; } = 4.0f;

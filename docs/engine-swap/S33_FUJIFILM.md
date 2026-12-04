@@ -335,7 +335,7 @@ are removed:
 | Perspective rotate/aspect/scale/offset | unmapped (no separate fields) |
 | Perspective constrain crop | unmapped (always fitted) |
 | Optical effects (diffusion/halation/bleach/fade) | unmapped |
-| Lens correction | unmapped (file's profile) |
+| Lens correction | supported (L4: exact/body auto, approximate by pick) |
 | Masks, retouch, lens blur | unmapped (GreyCard-only later) |
 
 ## Tests
