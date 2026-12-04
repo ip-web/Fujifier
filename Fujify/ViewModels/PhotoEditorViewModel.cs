@@ -324,6 +324,8 @@ namespace Fujify.ViewModels
         public ObservableCollection<EditorPhotoItem> Photos { get; } = new();
         public ObservableCollection<EditorFilmOption> FilmOptions { get; } = new();
         public ObservableCollection<LensfunProfileItem> FilteredLensProfiles { get; } = new();
+        /// <summary>S-L4: picker rows that are Adobe profiles, by file name.</summary>
+        private readonly Dictionary<LensfunProfileItem, string> _lcpFiles = new();
         public ObservableCollection<SavedFilmRecipeItem> SavedRecipes { get; } = new();
         public ObservableCollection<SavedFilmRecipeItem> FilmRecipesList { get; } = new();
         public ObservableCollection<SavedFilmRecipeItem> EditorPresetsList { get; } = new();
@@ -3169,9 +3171,12 @@ namespace Fujify.ViewModels
         /// <summary>S-L4: Adobe .lcp import is GreyCard only.</summary>
         public bool SupportsLcpImport => _renderEngineSeam is GreyCardRenderEngine;
 
-        public string ActiveLensProfileDisplay => !string.IsNullOrWhiteSpace(CurrentEdit.LensProfileModel)
-            ? $"{CurrentEdit.LensProfileMaker} • {CurrentEdit.LensProfileModel}".Trim(' ', '•')
-            : "None selected";
+        public string ActiveLensProfileDisplay =>
+            !string.IsNullOrWhiteSpace(CurrentEdit.LensLcpFile)
+                ? $"Adobe • {CurrentEdit.LensLcpFile}"
+                : (!string.IsNullOrWhiteSpace(CurrentEdit.LensProfileModel)
+                    ? $"{CurrentEdit.LensProfileMaker} • {CurrentEdit.LensProfileModel}".Trim(' ', '•')
+                    : "None selected");
 
         private string _lensProfileSearchQuery = string.Empty;
         public string LensProfileSearchQuery
@@ -3190,9 +3195,16 @@ namespace Fujify.ViewModels
         {
             get
             {
+                if (!string.IsNullOrWhiteSpace(CurrentEdit.LensLcpFile))
+                {
+                    return FilteredLensProfiles.FirstOrDefault(x =>
+                        _lcpFiles.TryGetValue(x, out string? file) &&
+                        string.Equals(file, CurrentEdit.LensLcpFile, StringComparison.OrdinalIgnoreCase));
+                }
                 string? m = CurrentEdit.LensProfileModel;
                 if (string.IsNullOrWhiteSpace(m)) return null;
                 return FilteredLensProfiles.FirstOrDefault(x =>
+                    !_lcpFiles.ContainsKey(x) &&
                     string.Equals(x.Model, m, StringComparison.OrdinalIgnoreCase) &&
                     (string.IsNullOrWhiteSpace(CurrentEdit.LensProfileMaker) ||
                      string.Equals(x.Maker, CurrentEdit.LensProfileMaker, StringComparison.OrdinalIgnoreCase)));
@@ -3201,16 +3213,26 @@ namespace Fujify.ViewModels
             {
                 if (value == null || SelectedPhoto == null) return;
                 if (string.Equals(CurrentEdit.LensProfileMaker, value.Maker, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(CurrentEdit.LensProfileModel, value.Model, StringComparison.OrdinalIgnoreCase))
+                    string.Equals(CurrentEdit.LensProfileModel, value.Model, StringComparison.OrdinalIgnoreCase) &&
+                    (!_lcpFiles.TryGetValue(value, out string? sameFile) ||
+                     string.Equals(sameFile, CurrentEdit.LensLcpFile, StringComparison.OrdinalIgnoreCase)))
                 {
                     return;
                 }
 
                 RecordUndoBeforeMutation(nameof(SelectedLensProfile), discrete: true);
                 CurrentEdit.LensProfileMaker = value.Maker;
-                CurrentEdit.LensProfileModel = value.Model;
-                // Picking a database lens replaces an imported .lcp.
-                CurrentEdit.LensLcpFile = null;
+                if (_lcpFiles.TryGetValue(value, out string? lcpFile))
+                {
+                    CurrentEdit.LensLcpFile = lcpFile;
+                    CurrentEdit.LensProfileModel = null;
+                }
+                else
+                {
+                    CurrentEdit.LensProfileModel = value.Model;
+                    // Picking a database lens replaces an imported .lcp.
+                    CurrentEdit.LensLcpFile = null;
+                }
                 if (CurrentEdit.LensCorrectionMode == LensCorrectionMode.Off)
                 {
                     CurrentEdit.LensCorrectionMode = LensCorrectionMode.Manual;
@@ -3357,6 +3379,7 @@ namespace Fujify.ViewModels
         public void RefreshFilteredLensProfiles()
         {
             FilteredLensProfiles.Clear();
+            _lcpFiles.Clear();
             if (_renderEngineSeam is GreyCardRenderEngine greyEngine &&
                 (_activePreviewOpenImage ?? _activeFullOpenImage) is GreyCardOpenImage greyImage)
             {
@@ -3371,9 +3394,12 @@ namespace Fujify.ViewModels
                     if (searching &&
                         option.Name.IndexOf(_lensProfileSearchQuery, StringComparison.OrdinalIgnoreCase) < 0)
                         continue;
-                    FilteredLensProfiles.Add(new LensfunProfileItem(
+                    var row = new LensfunProfileItem(
                         option.Source == "lcp" ? "Adobe" : option.Maker ?? "Lensfun",
-                        option.Name));
+                        option.Name);
+                    FilteredLensProfiles.Add(row);
+                    if (option.Source == "lcp" && option.File != null)
+                        _lcpFiles[row] = option.File;
                 }
             }
             else
