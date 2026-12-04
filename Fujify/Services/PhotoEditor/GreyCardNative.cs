@@ -29,7 +29,7 @@ namespace Fujify.Services.PhotoEditor
     internal static class GreyCardNative
     {
         public const string LibraryName = "greycard_ffi";
-        public const uint AbiVersion = 7;
+        public const uint AbiVersion = 8;
         public const int Ok = 0;
         public const int ErrInvalidArgument = 1;
         public const int ErrNotImplemented = 2;
@@ -396,6 +396,19 @@ namespace Fujify.Services.PhotoEditor
             UIntPtr jsonLen,
             byte[] error,
             UIntPtr errorLen);
+
+        /// <summary>M2: the serialized mask set, one JSON document.</summary>
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_masks_set_json(
+            IntPtr engine,
+            byte[] json,
+            UIntPtr jsonLen,
+            byte[] error,
+            UIntPtr errorLen);
+
+        /// <summary>M2: clear the masks, the no-mask path.</summary>
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_masks_clear(IntPtr engine);
 
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int gc_preview(

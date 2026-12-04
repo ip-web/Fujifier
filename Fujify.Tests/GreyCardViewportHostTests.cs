@@ -60,6 +60,7 @@ namespace Fujify.Tests
             public bool SourceOk = true;
             public bool ViewOk = true;
 
+            public int PlanCalls;
             public int CreateCalls;
             public int DestroyCalls;
             public int SetSourceCalls;
@@ -81,8 +82,11 @@ namespace Fujify.Tests
             private int _nextHandle = 100;
 
             public GreyCardNative.GreyCardViewportPlan? PlanViewport(
-                uint sourceWidth, uint sourceHeight, uint maxEdge, uint flags) =>
-                Plan(sourceWidth, sourceHeight, maxEdge);
+                uint sourceWidth, uint sourceHeight, uint maxEdge, uint flags)
+            {
+                PlanCalls++;
+                return Plan(sourceWidth, sourceHeight, maxEdge);
+            }
 
             public int Create(IntPtr engine, uint mode, out IntPtr viewport, out string error)
             {
@@ -150,6 +154,7 @@ namespace Fujify.Tests
         private sealed class FakeEngine : IViewportHostEngine
         {
             public IntPtr Handle => (IntPtr)7;
+            public bool HasMasks { get; set; }
             public int PrepareCalls;
             public int ReadCalls;
             public Exception? PrepareException;
@@ -525,6 +530,78 @@ namespace Fujify.Tests
                 new RawEditParameters { StraightenAngleDeg = 2f }));
             Assert.False(GreyCardViewportHost.GeometryIsIdentity(
                 new RawEditParameters { CropWidth = 0.8f, CropHeight = 0.8f }));
+        }
+
+        [Fact]
+        public async Task MasksKeepTheWholeViewAndTheRegionOnTheCpuPreview()
+        {
+            var (host, api, engine) = Create();
+            engine.HasMasks = true;
+            try
+            {
+                // Whole view (1:1-ish target) and a zoomed region (2:1,
+                // its own centre): both must refuse before any allocation.
+                ViewportHostResult whole = await host.RenderAsync(
+                    Request(targetWidth: 100, targetHeight: 80, zoom: 1f),
+                    CancellationToken.None);
+                ViewportHostResult region = await host.RenderAsync(
+                    Request(targetWidth: 50, targetHeight: 40, zoom: 2f),
+                    CancellationToken.None);
+
+                foreach (ViewportHostResult result in new[] { whole, region })
+                {
+                    Assert.Null(result.Frame);
+                    Assert.False(result.Superseded);
+                    Assert.Equal(GreyCardNative.GreyCardViewportMode.Cpu, result.Mode);
+                    Assert.Contains("masks", result.FallbackReason ?? string.Empty);
+                    Assert.Contains("CPU", result.FallbackReason ?? string.Empty);
+                }
+                Assert.Equal(0, api.RenderCalls);
+                Assert.Equal(0, api.CreateCalls);
+                Assert.Equal(0, api.PlanCalls);
+                Assert.Equal(0, engine.PrepareCalls);
+                Assert.Equal(0, engine.ReadCalls);
+                Assert.Null(host.FailedReason);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task ClearingMasksUsesTheHostAgain()
+        {
+            var (host, api, engine) = Create();
+            try
+            {
+                engine.HasMasks = true;
+                ViewportHostResult masked = await host.RenderAsync(Request(), CancellationToken.None);
+                Assert.Null(masked.Frame);
+                Assert.Contains("masks", masked.FallbackReason ?? string.Empty);
+                Assert.Equal(0, api.RenderCalls);
+
+                engine.HasMasks = false;
+                ViewportHostResult cleared = await host.RenderAsync(Request(), CancellationToken.None);
+                Assert.NotNull(cleared.Frame);
+                Assert.Null(cleared.FallbackReason);
+                Assert.Equal(1, api.RenderCalls);
+                Assert.Null(host.FailedReason);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task MasksNeverSetLeaveTheHostUnchanged()
+        {
+            var (host, api, engine) = Create();
+            try
+            {
+                Assert.False(engine.HasMasks);
+                ViewportHostResult result = await host.RenderAsync(Request(), CancellationToken.None);
+                Assert.NotNull(result.Frame);
+                Assert.Null(result.FallbackReason);
+                Assert.Equal(1, api.RenderCalls);
+                Assert.Equal(1, api.CreateCalls);
+            }
+            finally { host.Dispose(); }
         }
     }
 }

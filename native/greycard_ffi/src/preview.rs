@@ -22,7 +22,7 @@ use greycard_core::color::{
 use greycard_core::develop::defringe::{self, DefringeOptions};
 use greycard_core::develop::lens::{self as lens_stage, LensCorrection};
 use greycard_core::raw::{Orientation, RawFrame};
-use greycard_edit::{Edit, LensChoice};
+use greycard_edit::{Edit, LensChoice, WhiteShift};
 use greycard_lens::{Database, Pick, Profile, Wanted};
 use greycard_core::develop::dehaze;
 use greycard_core::develop::denoise::{self, DenoiseOptions, Strength};
@@ -33,7 +33,10 @@ use greycard_core::develop::DevelopSettings;
 use greycard_core::image::WorkingImage;
 use greycard_core::WhitePoint;
 use greycard_edit::geometry::Geometry;
-use greycard_render::finish::{finish_with, Baked, Baseline, Source};
+use greycard_render::finish::{
+    finish_with, local_ab as finish_local_ab, sample as finish_sample, Baked, Baseline, Local,
+    Source,
+};
 use greycard_render::fujifilm::{working_to_srgb_rows, FujifilmFinish};
 use greycard_render::geometry;
 use greycard_render::lanczos::resize;
@@ -396,6 +399,74 @@ pub fn current(engine: &GcEngine) -> (Edit, FujifilmRequest, f32) {
     (edit, fujifilm, base_lift)
 }
 
+/// M2: the mask set with its painted brush bitmaps at a frame's
+/// aspect, built once per (set, aspect) and shared by the develop and
+/// the finish.
+pub struct MaskViewData {
+    pub set: crate::mask::MaskSet,
+    /// One entry per mask, one per component: the brush bitmaps.
+    pub rasters: Vec<Vec<Option<crate::mask::Bitmap>>>,
+}
+
+impl MaskViewData {
+    fn of(set: crate::mask::MaskSet, width: usize, height: usize) -> Self {
+        let aspect = height as f32 / width.max(1) as f32;
+        let rasters = set
+            .masks
+            .iter()
+            .map(|m| m.mask.rasterize_brushes(aspect))
+            .collect();
+        Self { set, rasters }
+    }
+
+    pub fn acts_on_develop(&self) -> bool {
+        self.set.acts_on_develop()
+    }
+}
+
+fn mask_set_hash(set: &crate::mask::MaskSet) -> Option<u64> {
+    let bytes = serde_json::to_vec(set).ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
+/// The engine's masks at a `width` by `height` frame, the brushes
+/// painted once per set and aspect. `None` when no entry is live, so
+/// the no-mask path stays the current one.
+pub fn mask_view(engine: &GcEngine, width: usize, height: usize) -> Option<Arc<MaskViewData>> {
+    let set = engine
+        .masks
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()?;
+    if !set.masks.iter().any(|m| m.enabled && m.strength() > 0.0) {
+        return None;
+    }
+    let Some(hash) = mask_set_hash(&set) else {
+        return Some(Arc::new(MaskViewData::of(set, width, height)));
+    };
+    let aspect = height as f32 / width.max(1) as f32;
+    let key = aspect.to_bits();
+    {
+        let cache = engine
+            .mask_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((h, a, view)) = cache.as_ref() {
+            if *h == hash && *a == key {
+                return Some(Arc::clone(view));
+            }
+        }
+    }
+    let view = Arc::new(MaskViewData::of(set, width, height));
+    *engine
+        .mask_cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some((hash, key, Arc::clone(&view)));
+    Some(view)
+}
+
 /// S22: one full open's detail-stage result. The key covers the white
 /// balance the stages ran after and every parameter they read; geometry
 /// comes later and is not part of it.
@@ -429,11 +500,20 @@ pub fn detail_cache_key(edit: &Edit, mono_filter: u32) -> u64 {
 /// made once at AsShot and cached; every later call borrows it and only
 /// applies the white shift the edit asks for. A reduced open already
 /// holds its binned picture.
+/// What `develop_working` made: the picture, and the develop's white
+/// balance resolved as a mask's own white balance is made a matrix
+/// from.
+pub struct Developed {
+    pub picture: Arc<WorkingImage>,
+    pub white: Option<WhiteShift>,
+}
+
 pub fn develop_working(
     engine: &GcEngine,
     image: &GcImage,
     edit: &Edit,
-) -> Result<Arc<WorkingImage>, String> {
+    view: Option<&MaskViewData>,
+) -> Result<Developed, String> {
     let mono_filter = engine
         .fujifilm
         .lock()
@@ -494,6 +574,12 @@ pub fn develop_working(
         }
     };
 
+    // M2: the develop's white, which a mask's LocalWhite is resolved
+    // through at the finish.
+    let white = profile
+        .as_ref()
+        .map(|p| WhiteShift::new((**p).clone(), &base));
+
     let picture = if let (Some(profile), WhitePoint::TempTint(target_white)) =
         (profile.as_ref(), edit.white_balance.white_point())
     {
@@ -539,17 +625,27 @@ pub fn develop_working(
     };
 
     // Noise, local contrast and defringe are develop stages; the edit's
-    // own settings are applied to the working picture here. A preview
-    // that asks for none of them keeps borrowing the cached develop.
-    // GreyCard's capture sharpen is left to the engine's own pipeline
-    // and is not part of this preview seam.
-    if detail_stages_act(edit) {
-        // S22: only a full open keeps a detail result. A reduced open's
-        // picture is already the interactive one and is small enough to
-        // stage directly.
-        if !matches!(image.data, crate::GcImageData::Full(_)) {
-            let staged = apply_detail_stages(&picture, edit)?;
-            return Ok(Arc::new(staged));
+    // own settings are applied to the working picture here, and M2's
+    // mask deltas after them. A preview that asks for none of them
+    // keeps borrowing the cached develop. GreyCard's capture sharpen is
+    // left to the engine's own pipeline and is not part of this seam.
+    let mask_develop = view.map_or(false, |v| v.acts_on_develop());
+    let base_lift = *engine
+        .base_lift
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if detail_stages_act(edit) || mask_develop {
+        let frame = (picture.width, picture.height);
+        // A develop-side mask changes the developed picture, so the S22
+        // result can never serve it: no read and no write.
+        if mask_develop || !matches!(image.data, crate::GcImageData::Full(_)) {
+            let staged = apply_detail_stages_for_frame(
+                &picture, edit, None, view, base_lift, (0, 0), frame,
+            )?;
+            return Ok(Developed {
+                picture: Arc::new(staged),
+                white,
+            });
         }
         // A full-resolution drag reuses the last detail result for
         // the same white balance and stage settings instead of running
@@ -568,14 +664,19 @@ pub fn develop_working(
             if let Some(entry) = cache.as_ref() {
                 if entry.key == key {
                     stats.hits += 1;
-                    return Ok(Arc::clone(&entry.image));
+                    return Ok(Developed {
+                        picture: Arc::clone(&entry.image),
+                        white,
+                    });
                 }
             }
         }
         stats.misses += 1;
         drop(stats);
 
-        let staged = apply_detail_stages(&picture, edit)?;
+        let staged = apply_detail_stages_for_frame(
+            &picture, edit, None, view, base_lift, (0, 0), frame,
+        )?;
         let bytes = (staged.data.len() * std::mem::size_of::<f32>()) as u64;
         let budget = *engine
             .detail_budget
@@ -595,9 +696,12 @@ pub fn develop_working(
             // Evict: an entry over budget, or the cache disabled.
             *cache = None;
         }
-        return Ok(staged);
+        return Ok(Developed {
+            picture: staged,
+            white,
+        });
     }
-    Ok(picture)
+    Ok(Developed { picture, white })
 }
 
 fn detail_stages_act(edit: &Edit) -> bool {
@@ -607,17 +711,20 @@ fn detail_stages_act(edit: &Edit) -> bool {
         || edit.lens.defringe
 }
 
-fn apply_detail_stages(picture: &WorkingImage, edit: &Edit) -> Result<WorkingImage, String> {
-    apply_detail_stages_for_frame(picture, edit, None)
-}
-
 /// S27: the detail stages over `picture`. `frame` is the whole frame's
 /// size when `picture` is a crop of it, so the local-contrast radii are
-/// the full frame's; `None` for a picture of the whole frame.
+/// the full frame's; `None` for a picture of the whole frame. `view`
+/// carries M2's masks: their develop-side controls are a delta blend
+/// over the picture the global stages made, `origin` the crop's place
+/// in `mask_frame` so a mask reads the frame's own coordinates.
 pub(crate) fn apply_detail_stages_for_frame(
     picture: &WorkingImage,
     edit: &Edit,
     frame: Option<(usize, usize)>,
+    view: Option<&MaskViewData>,
+    base_lift: f32,
+    origin: (usize, usize),
+    mask_frame: (usize, usize),
 ) -> Result<WorkingImage, String> {
     let mut image = picture.clone();
 
@@ -671,7 +778,151 @@ pub(crate) fn apply_detail_stages_for_frame(
         defringe::defringe(&mut image, &options);
     }
 
+    // M2: a mask's develop-side controls, a delta blend over the
+    // picture the global stages made: a mask of one is the stage run
+    // at the mask's values, exactly.
+    if let Some(view) = view.filter(|v| v.acts_on_develop()) {
+        image = apply_local_develop(view, &image, edit, base_lift, origin, mask_frame)?;
+    }
+
     Ok(image)
+}
+
+/// M2: every acting mask's develop-side delta over `base` (the picture
+/// after the global stages). Each mask's stage run is its own values on
+/// `base`; the deltas add by the mask's weight, the same law the
+/// finish's parameter blend uses, so mask order does not change the
+/// result and a mask of one equals the global stage.
+fn apply_local_develop(
+    view: &MaskViewData,
+    base: &WorkingImage,
+    edit: &Edit,
+    base_lift: f32,
+    origin: (usize, usize),
+    frame: (usize, usize),
+) -> Result<WorkingImage, String> {
+    let acting: Vec<usize> = view
+        .set
+        .masks
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.enabled && m.strength() > 0.0 && m.look.acts_on_develop())
+        .map(|(i, _)| i)
+        .collect();
+    if acting.is_empty() {
+        return Ok(base.clone());
+    }
+    let (w, h) = (base.width, base.height);
+    let reads_color = acting.iter().any(|i| {
+        view.set.masks[*i]
+            .mask
+            .components
+            .iter()
+            .any(|c| c.enabled && c.shape.is_color())
+    });
+    let ab = reads_color.then(|| finish_local_ab(base));
+    // The finish samples at the engine's base lift added to the edit's
+    // exposure (`build_baked` adds it); a range component must gate the
+    // same pixels here.
+    let exposure = edit.light.exposure + base_lift;
+    let known = vec![false; w * h];
+    let mut out = base.clone();
+    let mut staged = base.clone();
+
+    for i in acting {
+        let entry = &view.set.masks[i];
+        let look = &entry.look;
+        staged.data.copy_from_slice(&base.data);
+        if look.noise > 0.0 {
+            let strength = 0.1 + 2.9 * look.noise.clamp(0.0, 1.0);
+            let denoise_options = DenoiseOptions {
+                strength: Strength::Fixed(strength),
+                ..Default::default()
+            };
+            let noise = estimate_picture_noise(&staged.data, w, h, &known);
+            denoise::denoise_picture(
+                &mut staged.data,
+                w,
+                h,
+                &noise.axes,
+                &denoise_options,
+                false,
+            )
+            .map_err(|e| format!("local denoise: {e}"))?;
+        }
+        let detail = greycard_edit::Detail {
+            enabled: true,
+            texture: look.texture,
+            clarity: look.clarity,
+            structure: look.structure,
+            ..Default::default()
+        };
+        if let Some(options) = detail.options() {
+            let _ = local_contrast::local_contrast_reaching(
+                &mut staged,
+                &options,
+                f32::INFINITY,
+                frame,
+            );
+        }
+        if look.dehaze != 0.0 {
+            dehaze::dehaze(
+                &mut staged,
+                &dehaze::DehazeOptions {
+                    amount: look.dehaze.clamp(-1.0, 1.0),
+                },
+            );
+        }
+        if look.defringe > 0.0 {
+            let mut local = DefringeOptions::default();
+            local.radius = edit.lens.defringe_radius;
+            local.threshold = edit.lens.defringe_threshold;
+            local.purple.center = edit.lens.defringe_purple_center;
+            local.purple.width = edit.lens.defringe_purple_width;
+            local.green.center = edit.lens.defringe_green_center;
+            local.green.width = edit.lens.defringe_green_width;
+            let amount = look.defringe.clamp(0.0, 1.0);
+            local.purple.amount = amount;
+            local.green.amount = amount;
+            defringe::defringe(&mut staged, &local);
+        }
+
+        let strength = entry.strength();
+        let rasters = &view.rasters[i];
+        let reads = entry
+            .mask
+            .components
+            .iter()
+            .any(|c| c.enabled && c.shape.is_range());
+        for y in 0..h {
+            let v = (origin.1 + y) as f32 + 0.5;
+            let v = v / frame.0 as f32;
+            for x in 0..w {
+                let weight = {
+                    let u = ((origin.0 + x) as f32 + 0.5) / frame.0 as f32;
+                    let sample = reads.then(|| {
+                        let at = y * w + x;
+                        let px = [base.data[at * 3], base.data[at * 3 + 1], base.data[at * 3 + 2]];
+                        let s = finish_sample(px, ab.as_ref().map(|a| a[at]), exposure);
+                        crate::mask::Sample {
+                            lightness: s.lightness,
+                            a: s.a,
+                            b: s.b,
+                        }
+                    });
+                    entry.mask.weight(u, v, sample, rasters) * strength
+                };
+                if weight <= 0.0 {
+                    continue;
+                }
+                let at = (y * w + x) * 3;
+                for c in 0..3 {
+                    out.data[at + c] += weight * (staged.data[at + c] - base.data[at + c]);
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// S27: a rectangle of a working picture, for the crop develop's
@@ -691,6 +942,10 @@ pub(crate) fn crop_region(
 pub struct Prepared {
     pub source: Arc<WorkingImage>,
     pub shaped: Option<WorkingImage>,
+    /// M2: the develop's white, for a mask's own white balance.
+    pub white: Option<WhiteShift>,
+    /// M2: the masks with their brushes, when any is live.
+    pub masks: Option<Arc<MaskViewData>>,
 }
 
 impl Prepared {
@@ -705,11 +960,20 @@ pub fn prepare_working(
     image: &GcImage,
     edit: &Edit,
 ) -> Result<Prepared, String> {
-    let source = develop_working(engine, image, edit)?;
+    let view = mask_view(
+        engine,
+        image.info.display_width as usize,
+        image.info.display_height as usize,
+    );
+    let developed = develop_working(engine, image, edit, view.as_deref())?;
+    let source = developed.picture;
+    let white = developed.white;
     if geometry_is_identity(&edit.geometry) {
         Ok(Prepared {
             source,
             shaped: None,
+            white,
+            masks: view,
         })
     } else {
         let shaped = geometry::apply(&source, &edit.geometry)
@@ -717,6 +981,8 @@ pub fn prepare_working(
         Ok(Prepared {
             source,
             shaped: Some(shaped),
+            white,
+            masks: view,
         })
     }
 }
@@ -793,6 +1059,8 @@ pub fn finish_working(
     fujifilm: FujifilmRequest,
     base_lift: f32,
     working: &WorkingImage,
+    locals: &[Local],
+    position: &(dyn Fn(usize, usize) -> (f32, f32) + Sync),
 ) -> Result<Vec<f32>, String> {
     let baked = build_baked(engine, edit, fujifilm, base_lift)?;
     let to_out = working_to_srgb_rows();
@@ -800,8 +1068,8 @@ pub fn finish_working(
         working,
         None,
         &baked,
-        &[],
-        |x, y| (x as f32, y as f32),
+        locals,
+        position,
         frame_closure(edit, working.width, working.height),
         None,
         None,
@@ -911,8 +1179,19 @@ pub fn render(
         && !(x0 == 0 && y0 == 0 && w == full_w && h == full_h)
         && crop_path_wanted(engine, image, &edit)
     {
-        if let Ok(region) = crate::crop::develop_crop(engine, image, &edit, x0, y0, w, h) {
-            return encode_finished(engine, &edit, fujifilm, base_lift, &region, target);
+        if let Ok((region, white)) =
+            crate::crop::develop_crop(engine, image, &edit, x0, y0, w, h)
+        {
+            let view = mask_view(engine, full_w, full_h);
+            let locals = view
+                .as_ref()
+                .map(|v| crate::mask::convert::locals(&v.set, white.as_ref(), &v.rasters))
+                .unwrap_or_default();
+            let position =
+                mask_position(&edit, full_w as f32, full_h as f32, x0, y0, w, h, target);
+            return encode_finished(
+                engine, &edit, fujifilm, base_lift, &region, target, &locals, &position,
+            );
         }
     }
 
@@ -936,7 +1215,121 @@ pub fn render(
         cropped = crop(working, x0, y0, w, h);
         &cropped
     };
-    encode_finished(engine, &edit, fujifilm, base_lift, picked, target)
+    let locals = prepared
+        .masks
+        .as_ref()
+        .map(|v| crate::mask::convert::locals(&v.set, prepared.white.as_ref(), &v.rasters))
+        .unwrap_or_default();
+    let position = mask_position(
+        &edit,
+        prepared.source.width as f32,
+        prepared.source.height as f32,
+        x0,
+        y0,
+        w,
+        h,
+        target,
+    );
+    encode_finished(
+        engine, &edit, fujifilm, base_lift, picked, target, &locals, &position,
+    )
+}
+
+/// M2: a finish pixel's place in the masks' units (the developed
+/// picture's width), through the ROI crop and then the edit's geometry,
+/// as the vendored export maps an output pixel back to the source.
+fn mask_position(
+    edit: &Edit,
+    source_w: f32,
+    source_h: f32,
+    x0: usize,
+    y0: usize,
+    w: usize,
+    h: usize,
+    target: (u32, u32),
+) -> Box<dyn Fn(usize, usize) -> (f32, f32) + Sync> {
+    let (tw, th) = (target.0.max(1) as f32, target.1.max(1) as f32);
+    if geometry_is_identity(&edit.geometry) {
+        Box::new(move |x, y| {
+            let px = x0 as f32 + (x as f32 + 0.5) * w as f32 / tw;
+            let py = y0 as f32 + (y as f32 + 0.5) * h as f32 / th;
+            (px / source_w, py / source_w)
+        })
+    } else {
+        let frame = edit.geometry.frame(source_w, source_h, None);
+        let geom = edit.geometry.clone();
+        Box::new(move |x, y| {
+            let r = (
+                frame.origin.0 + x0 as f32 + (x as f32 + 0.5) * w as f32 / tw,
+                frame.origin.1 + y0 as f32 + (y as f32 + 0.5) * h as f32 / th,
+            );
+            let s = geom.to_source(r, source_w, source_h);
+            (s.0 / source_w, s.1 / source_w)
+        })
+    }
+}
+
+/// M2: the S26 finish-first export rail with the masks' finish locals.
+/// The finish runs at the picture's own size (`finish_encoded`), its
+/// sRGB result decodes to linear light, and the shared post-finish half
+/// (Lanczos, output sharpen, output space, encode) is the vendored one.
+/// The no-mask rail keeps `export::render_finish_first`, to the byte.
+pub fn export_finish_first_masked(
+    edit: &Edit,
+    baked: &Baked,
+    picture: &WorkingImage,
+    source: (usize, usize),
+    locals: &[Local],
+    settings: &greycard_render::export::Settings,
+    mut hook: impl FnMut(&'static str, f32) -> bool,
+) -> Result<greycard_render::export::Rendered, String> {
+    use greycard_render::export::render_from_linear;
+    settings.space.check().map_err(|e| e.to_string())?;
+    if !hook("finish", 0.10) {
+        return Err("cancelled".into());
+    }
+    let to_srgb = working_to_srgb_rows();
+    let (sw, sh) = (source.0 as f32, source.1 as f32);
+    let frame = edit.geometry.frame(sw, sh, None);
+    let geom = edit.geometry.clone();
+    let position = move |x: usize, y: usize| {
+        let r = (
+            frame.origin.0 + x as f32 + 0.5,
+            frame.origin.1 + y as f32 + 0.5,
+        );
+        let s = geom.to_source(r, sw, sh);
+        (s.0 / sw, s.1 / sw)
+    };
+    let mut srgb = greycard_render::finish::finish_encoded::<f32, 3>(
+        picture,
+        1.0,
+        None,
+        baked,
+        locals,
+        position,
+        frame_closure(edit, picture.width, picture.height),
+        None,
+        None,
+        None,
+        &to_srgb,
+        |px, _, _| px,
+    );
+    if !hook("finish", 0.55) {
+        return Err("cancelled".into());
+    }
+    for v in srgb.iter_mut() {
+        *v = greycard_render::finish::decode(v.clamp(0.0, 1.0));
+    }
+    render_from_linear(
+        WorkingImage {
+            width: picture.width,
+            height: picture.height,
+            data: srgb,
+        },
+        settings,
+        &mut hook,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// S27 diagnostic: the CA correction the develop settings carry, from
@@ -1009,6 +1402,18 @@ fn crop_path_wanted(engine: &GcEngine, image: &GcImage, edit: &Edit) -> bool {
     {
         return false;
     }
+    // A develop-side mask bypasses the S22 cache (its key has no mask
+    // term), so a cached develop would silently develop whole and
+    // re-run the masked stages full-frame on every ROI: take the crop.
+    let mask_develop = mask_view(
+        engine,
+        image.info.display_width as usize,
+        image.info.display_height as usize,
+    )
+    .map_or(false, |v| v.acts_on_develop());
+    if mask_develop {
+        return true;
+    }
     if detail_stages_act(edit) {
         let mono_filter = engine
             .fujifilm
@@ -1040,6 +1445,8 @@ fn encode_finished(
     base_lift: f32,
     picked: &WorkingImage,
     target: (u32, u32),
+    locals: &[Local],
+    position: &(dyn Fn(usize, usize) -> (f32, f32) + Sync),
 ) -> Result<Vec<u8>, String> {
     let (tw, th) = (target.0 as usize, target.1 as usize);
     if tw == 0 || th == 0 {
@@ -1053,7 +1460,7 @@ fn encode_finished(
     };
     let finished: &WorkingImage = resized.as_ref().unwrap_or(picked);
 
-    let encoded = finish_working(engine, edit, fujifilm, base_lift, finished)?;
+    let encoded = finish_working(engine, edit, fujifilm, base_lift, finished, locals, position)?;
 
     let mut bgra = vec![0u8; tw * th * 4];
     for (pixel, px) in encoded.chunks_exact(3).enumerate() {
@@ -1098,7 +1505,13 @@ pub fn debug_finish(
 ) -> Result<Vec<f32>, String> {
     let (edit, fujifilm, base_lift) = current(engine);
     let working = WorkingImage::from_data(width, height, rgb.to_vec()).map_err(|e| e.to_string())?;
-    finish_working(engine, &edit, fujifilm, base_lift, &working)
+    let position = |x: usize, y: usize| {
+        (
+            (x as f32 + 0.5) / width.max(1) as f32,
+            (y as f32 + 0.5) / width.max(1) as f32,
+        )
+    };
+    finish_working(engine, &edit, fujifilm, base_lift, &working, &[], &position)
 }
 
 #[inline]
@@ -1192,5 +1605,491 @@ mod tests {
         let request = parse_fujifilm(&off).0;
         assert_eq!(request.color_chrome, 0.0);
         assert_eq!(request.fx_blue, 0.0);
+    }
+
+    // ---- M2 masks: the hard invariants ----
+
+    use crate::mask::{Component, LocalLook, Mask, MaskEntry, MaskSet, Shape};
+
+    fn all_one(radius: f32) -> Mask {
+        Mask {
+            components: vec![Component {
+                shape: Shape::Radial {
+                    center: [0.5, 0.5],
+                    radius: [radius, radius],
+                    angle: 0.0,
+                    feather: 0.0,
+                },
+                ..Default::default()
+            }],
+            invert: false,
+        }
+    }
+
+    fn set_of(entries: Vec<MaskEntry>) -> MaskSet {
+        MaskSet {
+            version: crate::mask::MASK_SET_VERSION,
+            masks: entries,
+        }
+    }
+
+    fn entry(look: LocalLook, mask: Mask) -> MaskEntry {
+        MaskEntry {
+            id: 1,
+            name: "m".into(),
+            enabled: true,
+            opacity: 1.0,
+            mask,
+            look,
+        }
+    }
+
+    fn picture(w: usize, h: usize) -> WorkingImage {
+        let mut data = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            for x in 0..w {
+                let fx = x as f32 / w as f32;
+                let fy = y as f32 / h as f32;
+                let grating = if (x / 3 + y / 3) % 2 == 0 { 0.08 } else { -0.08 };
+                data.push(0.18 + 0.2 * fx + grating);
+                data.push(0.2 + 0.15 * fy - grating);
+                data.push(0.16 + 0.1 * (fx + fy) + 0.5 * grating);
+            }
+        }
+        WorkingImage::from_data(w, h, data).expect("a working picture")
+    }
+
+    fn bits(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+    }
+
+    fn max_diff(a: &[f32], b: &[f32]) -> f32 {
+        assert_eq!(a.len(), b.len());
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f32, f32::max)
+    }
+
+    fn finish_with_locals(
+        engine: &GcEngine,
+        edit: &Edit,
+        working: &WorkingImage,
+        set: Option<&MaskSet>,
+    ) -> Vec<f32> {
+        if let Some(set) = set {
+            *engine.masks.lock().unwrap() = Some(set.clone());
+        }
+        let view = mask_view(engine, working.width, working.height);
+        let locals = view
+            .as_ref()
+            .map(|v| crate::mask::convert::locals(&v.set, None, &v.rasters))
+            .unwrap_or_default();
+        let width = working.width as f32;
+        let position = move |x: usize, y: usize| {
+            ((x as f32 + 0.5) / width, (y as f32 + 0.5) / width)
+        };
+        finish_working(
+            engine,
+            edit,
+            FujifilmRequest::default(),
+            0.0,
+            working,
+            &locals,
+            &position,
+        )
+        .expect("the finish")
+    }
+
+    #[test]
+    fn an_empty_mask_list_is_the_no_mask_path() {
+        let engine = GcEngine::for_test();
+        let edit = Edit::default();
+        let pic = picture(8, 6);
+        let plain = finish_with_locals(&engine, &edit, &pic, None);
+        let empty = finish_with_locals(&engine, &edit, &pic, Some(&set_of(Vec::new())));
+        assert!(bits(&plain, &empty));
+    }
+
+    #[test]
+    fn a_mask_of_one_equals_the_global_adjustment() {
+        let engine = GcEngine::for_test();
+        let pic = picture(8, 6);
+        let mut global = Edit::default();
+        global.light.exposure = 0.35;
+        global.light.tone.contrast = 1.1;
+        let mut local = Edit::default();
+        local.light.exposure = 0.0;
+        let set = set_of(vec![entry(
+            LocalLook {
+                exposure: 0.35,
+                contrast: 1.1,
+                ..Default::default()
+            },
+            all_one(10.0),
+        )]);
+        let a = finish_with_locals(&engine, &global, &pic, None);
+        let b = finish_with_locals(&engine, &local, &pic, Some(&set));
+        // One 8-bit code is 3.9e-3; the blend's f32 rounding shows at
+        // 2.9e-6 through the tone curve, far inside one code.
+        assert!(max_diff(&a, &b) < 1e-4, "max {}", max_diff(&a, &b));
+    }
+
+    #[test]
+    fn a_mask_of_zero_is_the_unmasked_result() {
+        let engine = GcEngine::for_test();
+        let edit = Edit::default();
+        let pic = picture(8, 6);
+        let plain = finish_with_locals(&engine, &edit, &pic, None);
+        let zero = Component {
+            shape: Shape::Linear {
+                from: [0.0, 0.0],
+                to: [0.0, 0.0],
+            },
+            ..Default::default()
+        };
+        let set = set_of(vec![entry(
+            LocalLook {
+                exposure: 1.0,
+                ..Default::default()
+            },
+            Mask {
+                components: vec![zero],
+                invert: false,
+            },
+        )]);
+        let masked = finish_with_locals(&engine, &edit, &pic, Some(&set));
+        assert!(bits(&plain, &masked));
+    }
+
+    #[test]
+    fn two_masks_of_a_parameter_add_up_like_one() {
+        let engine = GcEngine::for_test();
+        let pic = picture(8, 6);
+        let edit = Edit::default();
+        let two = set_of(vec![
+            entry(
+                LocalLook {
+                    exposure: 0.25,
+                    ..Default::default()
+                },
+                all_one(10.0),
+            ),
+            MaskEntry {
+                id: 2,
+                look: LocalLook {
+                    exposure: 0.25,
+                    ..Default::default()
+                },
+                ..entry(LocalLook::default(), all_one(10.0))
+            },
+        ]);
+        let one = set_of(vec![entry(
+            LocalLook {
+                exposure: 0.5,
+                ..Default::default()
+            },
+            all_one(10.0),
+        )]);
+        let a = finish_with_locals(&engine, &edit, &pic, Some(&one));
+        let b = finish_with_locals(&engine, &edit, &pic, Some(&two));
+        assert!(max_diff(&a, &b) <= 1e-6);
+    }
+
+    fn view_of(set: &MaskSet, w: usize, h: usize) -> MaskViewData {
+        MaskViewData::of(set.clone(), w, h)
+    }
+
+    #[test]
+    fn a_develop_mask_of_one_equals_the_global_stage() {
+        let pic = picture(32, 24);
+        let frame = (32, 24);
+        let mut global = Edit::default();
+        global.detail.texture = 0.6;
+        global.detail.dehaze = 0.4;
+        let a = apply_detail_stages_for_frame(&pic, &global, None, None, 0.0, (0, 0), frame)
+            .expect("global stages");
+        let mut local = Edit::default();
+        local.detail.texture = 0.0;
+        local.detail.dehaze = 0.0;
+        let set = set_of(vec![entry(
+            LocalLook {
+                texture: 0.6,
+                dehaze: 0.4,
+                ..Default::default()
+            },
+            all_one(10.0),
+        )]);
+        let view = view_of(&set, frame.0, frame.1);
+        let b = apply_detail_stages_for_frame(&pic, &local, None, Some(&view), 0.0, (0, 0), frame)
+            .expect("local stages");
+        let delta = max_diff(&a.data, &b.data);
+        assert!(delta < 1e-6, "local texture differs from global by {delta}");
+    }
+
+    #[test]
+    fn a_develop_mask_of_zero_leaves_the_picture() {
+        let pic = picture(32, 24);
+        let edit = Edit::default();
+        let mask = Mask {
+            components: vec![Component {
+                shape: Shape::Linear {
+                    from: [1.0, 1.0],
+                    to: [1.0, 1.0],
+                },
+                ..Default::default()
+            }],
+            invert: false,
+        };
+        let set = set_of(vec![entry(
+            LocalLook {
+                texture: 0.6,
+                ..Default::default()
+            },
+            mask,
+        )]);
+        let view = view_of(&set, 32, 24);
+        let out = apply_detail_stages_for_frame(
+            &pic,
+            &edit,
+            None,
+            Some(&view),
+            0.0,
+            (0, 0),
+            (32, 24),
+        )
+        .expect("local stages");
+        assert!(bits(&pic.data, &out.data));
+    }
+
+    #[test]
+    fn a_crop_with_a_mask_matches_the_full_develop_inside() {
+        let (w, h) = (240usize, 180usize);
+        let pic = picture(w, h);
+        let frame = (w, h);
+        let edit = Edit::default();
+        let mask = Mask {
+            components: vec![Component {
+                shape: Shape::Radial {
+                    center: [0.5, 0.5],
+                    radius: [0.3, 0.3],
+                    angle: 0.0,
+                    feather: 0.5,
+                },
+                ..Default::default()
+            }],
+            invert: false,
+        };
+        let set = set_of(vec![entry(
+            LocalLook {
+                clarity: 0.4,
+                structure: 0.4,
+                ..Default::default()
+            },
+            mask,
+        )]);
+        let view = view_of(&set, frame.0, frame.1);
+        let full = apply_detail_stages_for_frame(&pic, &edit, None, Some(&view), 0.0, (0, 0), frame)
+            .expect("full");
+        // The mask must move the picture, or the seam proves nothing.
+        let moved = max_diff(&full.data, &pic.data);
+        assert!(moved > 1e-3, "the mask barely moved the picture: {moved}");
+        // A 48x36 region at (96,72). The clarity/structure radii on a
+        // 240 px long edge are 8 and 20 px; a 28 px margin covers them.
+        let (x0, y0, margin) = (96usize, 72usize, 28usize);
+        let (rw, rh) = (48usize, 36usize);
+        let (cx0, cy0) = (x0 - margin, y0 - margin);
+        let (cw, ch) = (rw + 2 * margin, rh + 2 * margin);
+        let crop = crop_region(&pic, cx0, cy0, cw, ch);
+        let staged = apply_detail_stages_for_frame(
+            &crop,
+            &edit,
+            Some(frame),
+            Some(&view),
+            0.0,
+            (cx0, cy0),
+            frame,
+        )
+        .expect("crop");
+        let mut worst = 0.0f32;
+        for y in 0..rh {
+            for x in 0..rw {
+                for c in 0..3 {
+                    let f = full.data[((y0 + y) * w + x0 + x) * 3 + c];
+                    let g = staged.data[((margin + y) * cw + margin + x) * 3 + c];
+                    worst = worst.max((f - g).abs());
+                }
+            }
+        }
+        assert!(worst < 2e-2, "seam of {worst} in the interior");
+    }
+
+    // ---- M2 measurement (Study): release, alone, FUJIFY_M2_MEASURE=1 ----
+
+    #[cfg(windows)]
+    fn working_set_bytes() -> u64 {
+        use std::ffi::c_void;
+        #[repr(C)]
+        #[allow(dead_code)]
+        struct Counters {
+            cb: u32,
+            page_fault_count: u32,
+            peak_working_set_size: usize,
+            working_set_size: usize,
+            quota_peak_paged_pool_usage: usize,
+            quota_paged_pool_usage: usize,
+            quota_peak_non_paged_pool_usage: usize,
+            quota_non_paged_pool_usage: usize,
+            pagefile_usage: usize,
+            peak_pagefile_usage: usize,
+        }
+        #[link(name = "Kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut c_void;
+        }
+        #[link(name = "psapi")]
+        unsafe extern "system" {
+            fn K32GetProcessMemoryInfo(
+                process: *mut c_void,
+                counters: *mut Counters,
+                cb: u32,
+            ) -> i32;
+        }
+        unsafe {
+            let mut c: Counters = std::mem::zeroed();
+            let cb = std::mem::size_of::<Counters>() as u32;
+            K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, cb);
+            c.working_set_size as u64
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn working_set_bytes() -> u64 {
+        0
+    }
+
+    fn timing_picture(w: usize, h: usize) -> WorkingImage {
+        let mut data = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            for x in 0..w {
+                let fx = x as f32 / w as f32;
+                let fy = y as f32 / h as f32;
+                let grating = if (x / 3 + y / 3) % 2 == 0 { 0.06 } else { -0.06 };
+                data.push(0.18 + 0.2 * fx + grating);
+                data.push(0.2 + 0.15 * fy - grating);
+                data.push(0.16 + 0.1 * (fx + fy) + 0.5 * grating);
+            }
+        }
+        WorkingImage::from_data(w, h, data).expect("a working picture")
+    }
+
+    fn measurement_set(count: usize) -> MaskSet {
+        let masks = (0..count)
+            .map(|i| MaskEntry {
+                id: i as u64 + 1,
+                name: format!("m{i}"),
+                enabled: true,
+                opacity: 1.0,
+                mask: Mask {
+                    components: vec![Component {
+                        shape: Shape::Radial {
+                            center: [0.2 + 0.6 * (i as f32 / count.max(1) as f32), 0.4],
+                            radius: [0.18, 0.22],
+                            angle: 15.0,
+                            feather: 0.5,
+                        },
+                        ..Default::default()
+                    }],
+                    invert: false,
+                },
+                look: LocalLook {
+                    exposure: 0.2,
+                    texture: 0.3,
+                    clarity: 0.2,
+                    structure: 0.1,
+                    dehaze: 0.2,
+                    defringe: 0.3,
+                    noise: 0.2,
+                    ..Default::default()
+                },
+            })
+            .collect();
+        set_of(masks)
+    }
+
+    #[test]
+    #[ignore]
+    fn mask_time_and_memory_at_26_and_61_megapixels() {
+        if std::env::var("FUJIFY_M2_MEASURE").is_err() {
+            return;
+        }
+        let sizes = [("26 MP", 6240usize, 4160usize), ("61 MP", 9504, 6336)];
+        for (label, w, h) in sizes {
+            for masks in [0usize, 1, 4, 8] {
+                let pic = timing_picture(w, h);
+                let set = measurement_set(masks);
+                let view = MaskViewData::of(set.clone(), w, h);
+                let edit = Edit::default();
+                let engine = GcEngine::for_test();
+                *engine.masks.lock().unwrap() = Some(set.clone());
+                let locals = crate::mask::convert::locals(&set, None, &view.rasters);
+                let width = w as f32;
+                let position = move |x: usize, y: usize| {
+                    ((x as f32 + 0.5) / width, (y as f32 + 0.5) / width)
+                };
+                let baseline = working_set_bytes();
+                let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let peak = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+                let watcher = {
+                    let stop = stop.clone();
+                    let peak = peak.clone();
+                    std::thread::spawn(move || {
+                        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            let now = working_set_bytes();
+                            peak.fetch_max(now, std::sync::atomic::Ordering::Relaxed);
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                        }
+                    })
+                };
+                let t0 = std::time::Instant::now();
+                let developed =
+                    apply_detail_stages_for_frame(
+                        &pic,
+                        &edit,
+                        None,
+                        Some(&view),
+                        0.0,
+                        (0, 0),
+                        (w, h),
+                    )
+                        .expect("develop");
+                let t_develop = t0.elapsed();
+                let t1 = std::time::Instant::now();
+                let _ = finish_working(
+                    &engine,
+                    &edit,
+                    FujifilmRequest::default(),
+                    0.0,
+                    &developed,
+                    &locals,
+                    &position,
+                )
+                .expect("finish");
+                let t_finish = t1.elapsed();
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                watcher.join().unwrap();
+                let peak = peak.load(std::sync::atomic::Ordering::Relaxed);
+                let delta = peak.saturating_sub(baseline);
+                println!(
+                    "M2 {label} {masks} masks: develop {} ms, finish {} ms, peak delta {} MB",
+                    t_develop.as_millis(),
+                    t_finish.as_millis(),
+                    delta / (1024 * 1024)
+                );
+                drop(developed);
+                drop(pic);
+                drop(view);
+            }
+        }
     }
 }

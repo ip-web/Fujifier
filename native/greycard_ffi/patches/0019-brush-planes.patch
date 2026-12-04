@@ -1,0 +1,76 @@
+Vendored patch 0019 — a brush raster with its cut plane, and the public sRGB decode (M2)
+
+Why: M2 hosts masks in the vendored local-adjustment machinery. A
+brush component that paints on the mask before it joins as
+`acc + p(1−acc) − c·acc`, so the finish needs the paint plane and
+the cut plane the FFI's own stroke painter keeps. `Raster::from_data`
+makes a paint-only raster; a mask with subtract strokes would lose
+its cut against earlier components. The masked export composes the
+finish-first rail (`finish::finish_encoded` + `export::render_from_linear`)
+to pass locals, and it must decode the finish's sRGB result to linear
+as `render_finish_first` does; `finish::decode` is that step.
+
+This patch:
+
+  * adds `Raster::from_planes`, which takes both the paint and the
+    cut, the same layout `Raster` already keeps for its own stamps,
+    so a caller-made raster samples exactly as its stroke painter
+    would have drawn it. No change to any existing constructor or
+    to the viewport's use of it.
+  * makes `finish::decode` public instead of crate-private, so the
+    FFI can compose the same rail. No arithmetic changes.
+
+Markers: `from_planes`, `pub fn decode` (tests/patch_regression.rs).
+
+--- diff ---
+diff --git a/greycard-master/crates/greycard-edit/src/brush.rs b/greycard-master/crates/greycard-edit/src/brush.rs
+index 0933602..b612aca 100644
+--- a/greycard-master/crates/greycard-edit/src/brush.rs
++++ b/greycard-master/crates/greycard-edit/src/brush.rs
+@@ -257,6 +257,33 @@ impl Raster {
+         }
+     }
+ 
++    /// A raster made elsewhere with both its planes: `data` is the
++    /// paint and `cut` what the strokes take away, each `width` texels
++    /// wide and covering a picture `aspect` tall. The FFI's own stroke
++    /// painter makes it, so a mask's brush joins the vendored law with
++    /// its cut (M2).
++    pub fn from_planes(aspect: f32, width: usize, data: Vec<u8>, cut: Vec<u8>) -> Self {
++        assert!(width > 0 && data.len().is_multiple_of(width), "whole rows");
++        assert!(
++            cut.is_empty() || cut.len() == data.len(),
++            "the cut is the paint's size"
++        );
++        let height = data.len() / width;
++        Self {
++            width,
++            height,
++            aspect,
++            base: data.clone(),
++            cover: vec![0; width * height],
++            cut_base: cut.clone(),
++            cut,
++            data,
++            done: Vec::new(),
++            carry: 0.0,
++            version: 1,
++        }
++    }
++
+     /// The strokes painted from nothing.
+     pub fn of(strokes: &[Stroke], aspect: f32) -> Self {
+         let mut r = Self::new(aspect);
+diff --git a/greycard-master/crates/greycard-render/src/finish.rs b/greycard-master/crates/greycard-render/src/finish.rs
+index a250ea7..6a06722 100644
+--- a/greycard-master/crates/greycard-render/src/finish.rs
++++ b/greycard-master/crates/greycard-render/src/finish.rs
+@@ -2358,7 +2358,7 @@ pub fn encode(v: f32) -> f32 {
+     }
+ }
+ 
+-pub(crate) fn decode(v: f32) -> f32 {
++pub fn decode(v: f32) -> f32 {
+     if v <= 0.04045 {
+         v / 12.92
+     } else {

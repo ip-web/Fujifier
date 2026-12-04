@@ -113,6 +113,8 @@ namespace Fujify.Services.PhotoEditor
         private readonly HashSet<FilmProfileId> _loadedLuts = new();
         private readonly OfficialLutService _lutService = new();
         private RawEditParameters _edit = new();
+        private readonly object _maskLock = new();
+        private int _maskCount;
         private IntPtr _engine;
         private readonly string? _initError;
         private readonly long _interactiveDetailBudgetBytes;
@@ -658,6 +660,59 @@ namespace Fujify.Services.PhotoEditor
             lock (_editLock)
             {
                 return _edit.Clone();
+            }
+        }
+
+        /// <summary>
+        /// M2: the mask set, sent as one JSON document. The native
+        /// engine holds it per engine, across images, until it is
+        /// cleared; a new engine starts with none. An unavailable
+        /// engine throws as every other call does.
+        /// </summary>
+        public void SetMasks(GreyCardMaskSet set)
+        {
+            ArgumentNullException.ThrowIfNull(set);
+            lock (_maskLock)
+            {
+                ThrowIfUnavailable();
+                byte[] json = Encoding.UTF8.GetBytes(set.ToJson());
+                byte[] error = new byte[4096];
+                int code = GreyCardNative.gc_masks_set_json(
+                    _engine, json, (UIntPtr)json.Length, error, (UIntPtr)error.Length);
+                if (code != GreyCardNative.Ok)
+                {
+                    throw new InvalidOperationException(GreyCardNative.ErrorText(error));
+                }
+                _maskCount = set.Masks.Count;
+            }
+        }
+
+        /// <summary>M2: drop the masks, the no-mask path.</summary>
+        public void ClearMasks()
+        {
+            lock (_maskLock)
+            {
+                if (_engine == IntPtr.Zero) return;
+                int code = GreyCardNative.gc_masks_clear(_engine);
+                if (code != GreyCardNative.Ok)
+                {
+                    throw new InvalidOperationException("The GreyCard masks could not be cleared.");
+                }
+                _maskCount = 0;
+            }
+        }
+
+        /// <summary>M2: whether the engine's native mask list is
+        /// non-empty, so the GPU viewport host stays on the CPU preview
+        /// (the viewport does not render masks).</summary>
+        public bool HasMasks
+        {
+            get
+            {
+                lock (_maskLock)
+                {
+                    return _maskCount > 0;
+                }
             }
         }
 

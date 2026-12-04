@@ -144,13 +144,23 @@ vendored tree is the copy's current state with these patches already applied.
   views where the composition order differs. FFI: ABI 7's viewport
   create takes a mode (auto/single/two), the view takes a blocks flag,
   and the memory report carries the intermediate.
+- `0019-brush-planes.patch` — M2, renumbered from `0017` after the
+  viewport series landed (ABI 8). A brush component paints on the mask
+  before it joins as `acc + p(1−acc) − c·acc`, so the finish needs the
+  paint plane and the cut plane the FFI's own stroke painter keeps.
+  Adds `Raster::from_planes`, which takes both planes in the same
+  layout `Raster` keeps for its own stamps, so a caller-made raster
+  samples exactly as its stroke painter would have drawn it; and makes
+  `finish::decode` public so the masked export can compose the same
+  finish-first rail (`finish_encoded` + `render_from_linear`). No
+  arithmetic changes to any existing path.
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013, 0014, 0015,
-0016, 0017 or 0018 loses its marker on an upstream bump. 0003, 0007,
-0008, 0009, 0011, 0012, 0015 and 0017 are the FFI itself and are covered
-by their exports and markers; 0013, 0014 and 0018 carry both
-vendored-crate and FFI changes.
+0016, 0017, 0018 or 0019 loses its marker on an upstream bump. 0003,
+0007, 0008, 0009, 0011, 0012, 0015 and 0017 are the FFI itself and are
+covered by their exports and markers; 0013, 0014, 0018 and 0019 carry
+both vendored-crate and FFI changes.
 
 The spike's workspace-member additions are not in this series: the
 vendored workspace lists six crates now — the five Fujify embeds plus

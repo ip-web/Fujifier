@@ -246,6 +246,11 @@ namespace Fujify.Services.PhotoEditor
     {
         IntPtr Handle { get; }
 
+        /// <summary>M2: the viewport does not render masks, so a
+        /// non-empty engine mask list keeps every frame on the CPU
+        /// preview (whole view and zoomed region alike).</summary>
+        bool HasMasks { get; }
+
         void PrepareEdit(RawEditParameters edit, float baseLiftEv, float frameAspect);
 
         float[]? ReadDevelopedWorkingPicture(
@@ -260,6 +265,8 @@ namespace Fujify.Services.PhotoEditor
         public GreyCardViewportEngine(GreyCardRenderEngine engine) => _engine = engine;
 
         public IntPtr Handle => _engine.NativeHandle;
+
+        public bool HasMasks => _engine.HasMasks;
 
         public void PrepareEdit(RawEditParameters edit, float baseLiftEv, float frameAspect) =>
             _engine.PrepareViewportEdit(edit, baseLiftEv, frameAspect);
@@ -404,6 +411,18 @@ namespace Fujify.Services.PhotoEditor
                 {
                     return Task.FromResult(ViewportHostResult.Fallback(_failedReason));
                 }
+                if (_engine.HasMasks)
+                {
+                    if (_pendingTcs != null)
+                    {
+                        _pending = null;
+                        _pendingTcs.TrySetResult(ViewportHostResult.SupersededResult);
+                        _pendingTcs = null;
+                        Interlocked.Increment(ref _coalesced);
+                    }
+                    return Task.FromResult(ViewportHostResult.Fallback(
+                        "masks are active; the CPU preview renders them"));
+                }
 
                 if (_pendingTcs != null)
                 {
@@ -492,12 +511,22 @@ namespace Fujify.Services.PhotoEditor
             {
                 return Fail("the GreyCard engine is not initialized");
             }
+            if (_engine.HasMasks)
+            {
+                return ViewportHostResult.Fallback(
+                    "masks are active; the CPU preview renders them");
+            }
 
             lock (_renderLock)
             {
                 if (_disposed || _failedReason != null)
                 {
                     return ViewportHostResult.Skipped(_disposed ? "the viewport host is disposed" : _failedReason!);
+                }
+                if (_engine.HasMasks)
+                {
+                    return ViewportHostResult.Fallback(
+                        "masks are active; the CPU preview renders them");
                 }
 
                 try

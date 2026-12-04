@@ -27,13 +27,15 @@ use greycard_render::fujifilm::{FujifilmFinish, Lut3D, encode_flog2};
 
 mod crop;
 mod debug_stage;
+pub mod mask;
 mod preview;
 pub mod viewport;
 
 /// S28 added the export descriptor's author and copyright; S-L2 added
 /// the lens database and controls (ABI 5); the GPU viewport adds its
-/// six exports as ABI 6.
-pub const GC_ABI_VERSION: u32 = 7;
+/// six exports as ABI 6 and the V2 plan (ABI 7); M2 adds the mask
+/// list (ABI 8).
+pub const GC_ABI_VERSION: u32 = 8;
 pub const GC_PING: i32 = 0x5049_4E47;
 
 pub const GC_OK: i32 = 0;
@@ -259,6 +261,38 @@ pub struct GcEngine {
     database: Mutex<Option<Arc<Database>>>,
     profile_dir: Mutex<Option<PathBuf>>,
     generation: Mutex<u64>,
+    /// M2: the local adjustments (masks) at the engine's current edit.
+    /// The default engine ignores them; the GreyCard path reads them.
+    masks: Mutex<Option<mask::MaskSet>>,
+    /// M2: the painted brush rasters, keyed by the mask set's hash and
+    /// the frame's aspect, so a preview drag repaints none.
+    mask_cache: Mutex<Option<(u64, u32, Arc<preview::MaskViewData>)>>,
+}
+
+impl GcEngine {
+    /// A bare engine for the Rust tests: no edit, no LUT, no image.
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        Self {
+            edit: Mutex::new(None),
+            luts: Mutex::new(HashMap::new()),
+            fujifilm: Mutex::new(preview::FujifilmRequest::default()),
+            base_lift: Mutex::new(0.0),
+            profile_override: Mutex::new(None),
+            detail_budget: Mutex::new(GC_DEFAULT_DETAIL_CACHE_BUDGET_BYTES),
+            cancel_generation: Mutex::new(0),
+            crop_develop: Mutex::new(true),
+            develop_ca: Mutex::new(true),
+            develop_hot: Mutex::new(true),
+            develop_highlights: Mutex::new(true),
+            develop_dual_fixed: Mutex::new(false),
+            database: Mutex::new(None),
+            profile_dir: Mutex::new(None),
+            generation: Mutex::new(0),
+            masks: Mutex::new(None),
+            mask_cache: Mutex::new(None),
+        }
+    }
 }
 
 #[repr(C)]
@@ -481,6 +515,8 @@ pub unsafe extern "C" fn gc_engine_create(
             database: Mutex::new(None),
             profile_dir: Mutex::new(None),
             generation: Mutex::new(0),
+            masks: Mutex::new(None),
+            mask_cache: Mutex::new(None),
         });
         unsafe { *out_engine = Box::into_raw(engine) };
         GC_OK
@@ -541,6 +577,64 @@ pub unsafe extern "C" fn gc_edit_set_json(
         unsafe { set_error(error, error_len, "panic in gc_edit_set_json") };
         GC_ERR_PANIC
     })
+}
+
+/// M2: set the engine's local adjustments (masks) from a serialized
+/// mask set (version 1, the design's schema). Invalid JSON, an
+/// unsupported version or an unknown shape kind is rejected with a
+/// message; the default engine ignores the set.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_masks_set_json(
+    engine: *mut GcEngine,
+    json: *const c_char,
+    json_len: usize,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() || json.is_null() {
+            unsafe { set_error(error, error_len, "engine or json is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(json as *const u8, json_len) };
+        let text = match std::str::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => {
+                unsafe { set_error(error, error_len, "mask JSON is not UTF-8") };
+                return GC_ERR_INVALID_ARGUMENT;
+            }
+        };
+        match mask::MaskSet::from_json(text) {
+            Ok(set) => {
+                let engine = unsafe { &*engine };
+                *engine.masks.lock().unwrap_or_else(|e| e.into_inner()) = Some(set);
+                // The painted rasters are keyed by the set's hash; drop
+                // the old view rather than hold a set no one reads.
+                *engine.mask_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                GC_OK
+            }
+            Err(e) => {
+                unsafe { set_error(error, error_len, &e) };
+                GC_ERR_INVALID_ARGUMENT
+            }
+        }
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_masks_set_json") };
+        GC_ERR_PANIC
+    })
+}
+
+/// M2: clear the masks, the no-mask path.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_masks_clear(engine: *mut GcEngine) -> i32 {
+    if engine.is_null() {
+        return GC_ERR_INVALID_ARGUMENT;
+    }
+    let engine = unsafe { &*engine };
+    *engine.masks.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *engine.mask_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    GC_OK
 }
 
 #[unsafe(no_mangle)]
@@ -1157,7 +1251,7 @@ pub unsafe extern "C" fn gc_debug_develop_crop(
         let engine_ref = unsafe { &*engine };
         let image_ref = unsafe { &*image };
         let (edit, _, _) = preview::current(engine_ref);
-        let region = match crate::crop::develop_crop(
+        let (region, _white) = match crate::crop::develop_crop(
             engine_ref,
             image_ref,
             &edit,
@@ -1617,7 +1711,6 @@ pub unsafe extern "C" fn gc_export(
             }
         };
         let picture = prepared.image();
-        let frame = preview::frame_closure(&edit, picture.width, picture.height);
         let settings = export::Settings {
             format,
             quality: d.quality.clamp(1, 100) as u8,
@@ -1633,8 +1726,29 @@ pub unsafe extern "C" fn gc_export(
             progress(stage, 0.25 + fraction * 0.70);
             !cancelled()
         };
-        let rendered = match export::render_finish_first(picture, &baked, &settings, frame, &mut hook)
-        {
+        // M2: masks ride the finish as locals; the no-mask rail keeps
+        // the vendored `render_finish_first` untouched.
+        let locals = prepared
+            .masks
+            .as_ref()
+            .map(|v| mask::convert::locals(&v.set, prepared.white.as_ref(), &v.rasters))
+            .unwrap_or_default();
+        let rendered = if locals.is_empty() {
+            let frame = preview::frame_closure(&edit, picture.width, picture.height);
+            export::render_finish_first(picture, &baked, &settings, frame, &mut hook)
+                .map_err(|e| e.to_string())
+        } else {
+            preview::export_finish_first_masked(
+                &edit,
+                &baked,
+                picture,
+                (prepared.source.width, prepared.source.height),
+                &locals,
+                &settings,
+                &mut hook,
+            )
+        };
+        let rendered = match rendered {
             Ok(r) => r,
             Err(e) if e.to_string().contains("cancelled") => return GC_ERR_CANCELLED,
             Err(e) => {
@@ -2694,5 +2808,84 @@ mod lens_tests {
         assert_eq!(report.quality, MatchQuality::FromBody);
         assert!(report.lens.is_some());
         assert!(preview::automatic_correction(&db, &id, (4608, 3456)).is_some());
+    }
+}
+
+#[cfg(test)]
+mod mask_abi_tests {
+    use super::*;
+    use std::ffi::CString;
+
+    fn set_json() -> CString {
+        CString::new(
+            r#"{"version":1,"masks":[{"id":1,"mask":{"components":[{"shape":{"kind":"linear","from":[0.0,0.1],"to":[1.0,0.1]}}]},"look":{"exposure":0.3}}]}"#,
+        )
+        .unwrap()
+    }
+
+    fn call(engine: &mut GcEngine, json: &CStr, error: &mut [u8]) -> i32 {
+        unsafe {
+            gc_masks_set_json(
+                engine,
+                json.as_ptr(),
+                0,
+                error.as_mut_ptr().cast(),
+                error.len(),
+            )
+        }
+    }
+
+    #[test]
+    fn the_mask_abi_sets_and_clears() {
+        let mut engine = GcEngine::for_test();
+        let json = set_json();
+        let mut error = [0u8; 256];
+        // A CString's length without the terminator is what the ABI
+        // counts; pass it explicitly.
+        let code = unsafe {
+            gc_masks_set_json(
+                &mut engine,
+                json.as_ptr(),
+                json.as_bytes().len(),
+                error.as_mut_ptr().cast(),
+                error.len(),
+            )
+        };
+        assert_eq!(code, GC_OK);
+        assert!(engine.masks.lock().unwrap().is_some());
+        assert_eq!(unsafe { gc_masks_clear(&mut engine) }, GC_OK);
+        assert!(engine.masks.lock().unwrap().is_none());
+        // A zero length reads no bytes and is invalid JSON.
+        let code = call(&mut engine, &json, &mut error);
+        assert_eq!(code, GC_ERR_INVALID_ARGUMENT);
+        assert!(!set_error_text(&error).is_empty());
+    }
+
+    #[test]
+    fn the_mask_abi_rejects_a_bad_version_and_a_bad_shape() {
+        let mut engine = GcEngine::for_test();
+        let mut error = [0u8; 256];
+        for bad in [
+            r#"{"version":2,"masks":[]}"#,
+            r#"{"version":1,"masks":[{"mask":{"components":[{"shape":{"kind":"spiral"}}]}}]}"#,
+        ] {
+            let json = CString::new(bad).unwrap();
+            let code = unsafe {
+                gc_masks_set_json(
+                    &mut engine,
+                    json.as_ptr(),
+                    json.as_bytes().len(),
+                    error.as_mut_ptr().cast(),
+                    error.len(),
+                )
+            };
+            assert_eq!(code, GC_ERR_INVALID_ARGUMENT, "{bad}");
+            assert!(!set_error_text(&error).is_empty(), "{bad}");
+        }
+    }
+
+    fn set_error_text(error: &[u8]) -> String {
+        let len = error.iter().position(|b| *b == 0).unwrap_or(error.len());
+        String::from_utf8_lossy(&error[..len]).into_owned()
     }
 }

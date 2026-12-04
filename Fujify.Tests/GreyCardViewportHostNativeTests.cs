@@ -109,6 +109,8 @@ namespace Fujify.Tests
 
             public IntPtr Handle { get; set; }
 
+            public bool HasMasks { get; set; }
+
             public void PrepareEdit(RawEditParameters edit, float baseLiftEv, float frameAspect)
             {
             }

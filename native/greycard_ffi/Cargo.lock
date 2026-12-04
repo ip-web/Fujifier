@@ -727,6 +727,7 @@ dependencies = [
  "greycard-viewport",
  "half",
  "pollster",
+ "serde",
  "serde_json",
 ]
 

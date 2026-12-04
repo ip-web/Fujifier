@@ -197,8 +197,8 @@ fn patch_0015_viewport_abi_remains() {
     let ffi = read("native/greycard_ffi/src/lib.rs");
     assert!(ffi.contains("pub mod viewport;"), "0015 lost: the module");
     assert!(
-        ffi.contains("pub const GC_ABI_VERSION: u32 = 7;"),
-        "0015 lost: ABI 7"
+        ffi.contains("pub const GC_ABI_VERSION: u32 = 8;"),
+        "0015 lost: the ABI, now 8 with the viewport plan and M2's masks"
     );
     assert!(
         read("native/greycard_ffi/src/preview.rs").contains("pub fn fujifilm_finish("),
@@ -220,6 +220,22 @@ fn patch_0016_golden_fixtures_tolerate_crlf() {
         "0016 lost: the defaults fixture's CRLF normalization"
     );
     assert!(patch("0016-vendored-golden-crlf.patch").contains("replace"));
+}
+
+#[test]
+fn patch_0019_brush_planes_remain() {
+    assert!(
+        read("native/vendor/greycard/crates/greycard-edit/src/brush.rs")
+            .contains("pub fn from_planes("),
+        "0019 lost: Raster::from_planes"
+    );
+    assert!(
+        read("native/vendor/greycard/crates/greycard-render/src/finish.rs")
+            .contains("pub fn decode("),
+        "0019 lost: the public finish::decode"
+    );
+    assert!(patch("0019-brush-planes.patch").contains("from_planes"));
+    assert!(patch("0019-brush-planes.patch").contains("pub fn decode("));
 }
 
 #[test]
@@ -387,8 +403,8 @@ fn patch_0017_viewport_plan_remains() {
         assert!(viewport.contains(marker), "0017 lost: {marker}");
     }
     assert!(
-        read("native/greycard_ffi/src/lib.rs").contains("pub const GC_ABI_VERSION: u32 = 7;"),
-        "0017 lost: ABI 7"
+        read("native/greycard_ffi/src/lib.rs").contains("pub const GC_ABI_VERSION: u32 = 8;"),
+        "0017 lost: ABI 8"
     );
     assert!(patch("0017-viewport-plan.patch").contains("gc_viewport_plan"));
 }
