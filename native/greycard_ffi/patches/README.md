@@ -170,13 +170,31 @@ vendored tree is the copy's current state with these patches already applied.
   answers the reason instead of drawing. Output is the existing
   two-pass path, within one code of the single pass and the CPU
   finish (measured on the S22: max 1, mean 0.06).
+- `0021-viewport-strips-deadline.patch` — the 24 MP stall (S22U run).
+  One pass-A render covering a large frame left the Adreno 730's
+  queue waiting with no error (`device.poll(wait)` never returned; the
+  callers saw neither a device loss nor a timeout). The develop now
+  draws in `PASS_A_STRIP`-row strips, one submission each, through the
+  existing `Part` rect (with the strip's own view size and no tile
+  origin), and the upload is flushed so its staging buffer is freed
+  before the first frame. Output is the untitled pass's arithmetic
+  within one code. Adds `lost::WaitError` and `lost::wait` with a
+  deadline, and `Renderer::read_back_within`. FFI: a frame past
+  `GC_VIEWPORT_FRAME_DEADLINE` (10 s) returns `GC_ERR_VIEWPORT_TIMEOUT`
+  and a device lost while waiting `GC_ERR_VIEWPORT_DEVICE_LOST`; the
+  viewport is failed and every later render returns the same status.
+  A device-lost callback is installed so a loss reaches the frame's
+  wait. The plan caps integrated adapters at
+  `GC_VIEWPORT_SAFE_INTEGRATED_PIXELS` (26 MP, measured 26 MP in 2.7 s
+  against the 10 s deadline) with a CPU reason; discrete adapters keep
+  the uncapped plan.
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013, 0014, 0015,
-0016, 0017, 0018, 0019 or 0020 loses its marker on an upstream bump. 0003,
+0016, 0017, 0018, 0019, 0020 or 0021 loses its marker on an upstream bump. 0003,
 0007, 0008, 0009, 0011, 0012, 0015 and 0017 are the FFI itself and are
-covered by their exports and markers; 0013, 0014, 0018, 0019 and 0020
-carry both vendored-crate and FFI changes.
+covered by their exports and markers; 0013, 0014, 0018, 0019, 0020 and
+0021 carry both vendored-crate and FFI changes.
 
 The spike's workspace-member additions are not in this series: the
 vendored workspace lists six crates now — the five Fujify embeds plus

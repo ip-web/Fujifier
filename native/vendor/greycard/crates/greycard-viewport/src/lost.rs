@@ -34,3 +34,52 @@ pub fn poll(device: &wgpu::Device, poll_type: wgpu::PollType) -> Result<(), Stri
         }
     }
 }
+
+/// Why a frame's wait ended without the work done.
+#[derive(Debug, Clone)]
+pub enum WaitError {
+    /// The frame's work did not finish within the deadline.
+    Timeout,
+    /// The device was lost while waiting.
+    Lost(String),
+    /// Another wait or read-back failure.
+    Other(String),
+}
+
+impl std::fmt::Display for WaitError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WaitError::Timeout => f.write_str("the viewport frame deadline was reached"),
+            WaitError::Lost(why) => write!(f, "{why}"),
+            WaitError::Other(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for WaitError {}
+
+/// [`poll`] with a deadline: the frame's own wait, so a stalled GPU
+/// command stream is a timeout rather than a wait that never returns.
+pub fn wait(device: &wgpu::Device, deadline: std::time::Duration) -> Result<(), WaitError> {
+    if lost() {
+        return Err(WaitError::Lost("the GPU device was lost".into()));
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(deadline),
+        })
+    }));
+    match result {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(wgpu::PollError::Timeout)) => Err(WaitError::Timeout),
+        Ok(Err(e)) => Err(WaitError::Other(e.to_string())),
+        Err(payload) => {
+            LOST.store(true, Ordering::SeqCst);
+            Err(WaitError::Lost(format!(
+                "the GPU device was lost: {}",
+                panic_message(payload.as_ref())
+            )))
+        }
+    }
+}

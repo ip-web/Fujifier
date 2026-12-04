@@ -320,3 +320,31 @@ fn the_split_only_shader_module_drops_the_single_pass_entry() {
     assert!(split.contains("fn vs_main"), "the split module keeps the vertex stage");
     assert!(split.contains("return vec4<f32>(c, t4.a);"), "pass A returns the develop");
 }
+
+/// A frame taller than one pass-A strip: the strips are the same
+/// arithmetic as the single pass over the whole frame.
+#[test]
+fn the_strips_of_a_tall_frame_are_the_single_pass() {
+    let Some((device, queue)) = crate::testing::device("the pass-A strips' GPU check") else {
+        return;
+    };
+    let image = half_rounded(&scene(300, 1100));
+    let (w, h) = (image.width, image.height);
+    let fujifilm = Arc::new(
+        FujifilmFinish::new(synthetic_table(17), 0.85, true).with_color_chrome(0.437, 0.5),
+    );
+    let edit = look_edit();
+    let view = view_of(&image, &edit, fujifilm);
+    let mut single = Renderer::new(&device, &queue);
+    let mut split = Renderer::new(&device, &queue);
+    single.upload(&Halves::from_image(&image, None));
+    split.upload(&Halves::from_image(&image, None));
+    let (st, _) = single.render(w as u32, h as u32, &view);
+    let (sp, _) = split
+        .render_split(w as u32, h as u32, &view)
+        .expect("the split draws a tall frame");
+    assert_eq!(split.split_a_draws(), 1);
+    let (max, mean) = worst(&read(&single, &st), &read(&split, &sp));
+    eprintln!("tall frame in strips: max {max} codes, mean {mean:.4}");
+    assert!(max <= 1, "the strips differ by {max} codes (mean {mean:.4})");
+}

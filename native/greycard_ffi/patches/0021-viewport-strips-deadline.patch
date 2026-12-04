@@ -1,0 +1,423 @@
+diff --git a/a/crates/greycard-viewport/src/lost.rs b/b/crates/greycard-viewport/src/lost.rs
+index bde5136..7ff76a8 100644
+--- a/a/crates/greycard-viewport/src/lost.rs
++++ b/b/crates/greycard-viewport/src/lost.rs
+@@ -34,3 +34,52 @@ pub fn poll(device: &wgpu::Device, poll_type: wgpu::PollType) -> Result<(), Stri
+         }
+     }
+ }
++
++/// Why a frame's wait ended without the work done.
++#[derive(Debug, Clone)]
++pub enum WaitError {
++    /// The frame's work did not finish within the deadline.
++    Timeout,
++    /// The device was lost while waiting.
++    Lost(String),
++    /// Another wait or read-back failure.
++    Other(String),
++}
++
++impl std::fmt::Display for WaitError {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        match self {
++            WaitError::Timeout => f.write_str("the viewport frame deadline was reached"),
++            WaitError::Lost(why) => write!(f, "{why}"),
++            WaitError::Other(why) => f.write_str(why),
++        }
++    }
++}
++
++impl std::error::Error for WaitError {}
++
++/// [`poll`] with a deadline: the frame's own wait, so a stalled GPU
++/// command stream is a timeout rather than a wait that never returns.
++pub fn wait(device: &wgpu::Device, deadline: std::time::Duration) -> Result<(), WaitError> {
++    if lost() {
++        return Err(WaitError::Lost("the GPU device was lost".into()));
++    }
++    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++        device.poll(wgpu::PollType::Wait {
++            submission_index: None,
++            timeout: Some(deadline),
++        })
++    }));
++    match result {
++        Ok(Ok(_)) => Ok(()),
++        Ok(Err(wgpu::PollError::Timeout)) => Err(WaitError::Timeout),
++        Ok(Err(e)) => Err(WaitError::Other(e.to_string())),
++        Err(payload) => {
++            LOST.store(true, Ordering::SeqCst);
++            Err(WaitError::Lost(format!(
++                "the GPU device was lost: {}",
++                panic_message(payload.as_ref())
++            )))
++        }
++    }
++}
+diff --git a/a/crates/greycard-viewport/src/render/draw.rs b/b/crates/greycard-viewport/src/render/draw.rs
+index 5e1f0f5..93086d0 100644
+--- a/a/crates/greycard-viewport/src/render/draw.rs
++++ b/b/crates/greycard-viewport/src/render/draw.rs
+@@ -1,5 +1,10 @@
+ use super::*;
+ 
++/// Rows of the source a pass-A submission draws. One render over a
++/// whole large frame can leave a mobile driver's queue waiting with no
++/// error; the strips are the same arithmetic, one submission each.
++const PASS_A_STRIP: u32 = 512;
++
+ #[repr(C)]
+ #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+ struct Params {
+@@ -206,12 +211,21 @@ pub(super) enum Layer {
+ struct Part {
+     rect: Option<(u32, u32, u32, u32)>,
+     layer: Layer,
++    /// The coordinate origin the shader maps frame pixels from: the
++    /// rect's for a window tile drawn with its own view, (0, 0) for a
++    /// strip of one whole-frame pass.
++    tile: (u32, u32),
++    /// The target size the shader's coordinates are in, where it is
++    /// not the rect's: a whole-frame pass drawn in strips.
++    view: Option<(u32, u32)>,
+ }
+ 
+ impl Part {
+     const WHOLE: Part = Part {
+         rect: None,
+         layer: Layer::Both,
++        tile: (0, 0),
++        view: None,
+     };
+ }
+ 
+@@ -325,7 +339,12 @@ impl Renderer {
+             v,
+             self.shown(),
+             through,
+-            Part { rect: None, layer },
++            Part {
++                rect: None,
++                layer,
++                tile: (0, 0),
++                view: None,
++            },
+             DrawMode::Single,
+         );
+     }
+@@ -376,7 +395,7 @@ impl Renderer {
+         part: Part,
+         mode: DrawMode,
+     ) {
+-        let Part { rect, layer } = part;
++        let Part { rect, layer, tile, view: part_view } = part;
+         let encoded = through == Through::Encoded;
+         let pipeline = match mode {
+             DrawMode::Single => self
+@@ -463,7 +482,10 @@ impl Renderer {
+             }
+         };
+         let params = Params {
+-            view: [tw as f32, th as f32],
++            view: {
++                let (vw, vh) = part_view.unwrap_or((tw, th));
++                [vw as f32, vh as f32]
++            },
+             image,
+             center: [v.center.0, v.center.1],
+             frame_origin: [v.frame_origin.0, v.frame_origin.1],
+@@ -569,8 +591,8 @@ impl Renderer {
+                 0.0,
+             ],
+             tile: [
+-                ox as f32,
+-                oy as f32,
++                tile.0 as f32,
++                tile.1 as f32,
+                 if layer == Layer::Bare { 1.0 } else { 0.0 },
+                 if layer == Layer::Overlays { 1.0 } else { 0.0 },
+             ],
+@@ -1039,9 +1061,11 @@ impl Renderer {
+                 Some((tile.texture, tile.full)),
+                 Through::Encoded,
+                 Part {
+-                    rect: Some(tile.rect),
+-                    layer: Layer::Both,
+-                },
++                        rect: Some(tile.rect),
++                        layer: Layer::Both,
++                        tile: (tile.rect.0, tile.rect.1),
++                        view: None,
++                    },
+                 DrawMode::Single,
+             );
+         }
+@@ -1087,6 +1111,19 @@ impl Renderer {
+         self.put_up(image, Some(image));
+     }
+ 
++    /// Submit what is pending and wait for the device: the uploads'
++    /// staging buffers are consumed and freed before the frame's own
++    /// allocations, which one device's GPU memory cannot hold at once.
++    pub fn flush(&self) {
++        let encoder = self
++            .device
++            .create_command_encoder(&gpu::CommandEncoderDescriptor {
++                label: Some("viewport flush"),
++            });
++        self.queue.submit(Some(encoder.finish()));
++        let _ = crate::lost::poll(&self.device, gpu::PollType::wait_indefinitely());
++    }
++
+     fn put_up(&mut self, image: &Halves, shared: Option<&Arc<Halves>>) {
+         self.redraw = true;
+         let full = (image.width, image.height);
+@@ -1161,6 +1198,10 @@ impl Renderer {
+                 depth_or_array_layers: 1,
+             },
+         );
++        // Finish the upload now: its staging buffer is released before
++        // the first frame allocates the intermediate, so a device tight
++        // on GPU memory never holds both of the two large buffers.
++        self.flush();
+         self.source = Some(texture);
+         self.full = full;
+         self.encoded = false;
+@@ -1294,8 +1335,37 @@ impl Renderer {
+         (target, true)
+     }
+ 
+-    /// The target as an 8-bit sRGB image, for a screenshot.
++    /// The target as an 8-bit sRGB image, for a screenshot: waits for the
++    /// frame's work as long as it takes.
+     pub fn read_back(&self, texture: &gpu::Texture) -> Result<image::RgbaImage> {
++        self.read_back_waiting(texture, |device| {
++            crate::lost::poll(device, gpu::PollType::wait_indefinitely())
++                .map_err(crate::lost::WaitError::Other)
++        })
++        .map_err(|e| anyhow::anyhow!(e.to_string()))
++    }
++
++    /// [`Self::read_back`] with a deadline: a frame whose work has not
++    /// completed within it is [`crate::lost::WaitError::Timeout`], and
++    /// a device lost while waiting is [`crate::lost::WaitError::Lost`],
++    /// so a host can stop a stalled frame and take the CPU path.
++    pub fn read_back_within(
++        &self,
++        texture: &gpu::Texture,
++        deadline: std::time::Duration,
++    ) -> std::result::Result<image::RgbaImage, crate::lost::WaitError> {
++        self.read_back_waiting(texture, |device| crate::lost::wait(device, deadline))
++    }
++
++    fn read_back_waiting<W>(
++        &self,
++        texture: &gpu::Texture,
++        wait: W,
++    ) -> std::result::Result<image::RgbaImage, crate::lost::WaitError>
++    where
++        W: FnOnce(&gpu::Device) -> std::result::Result<(), crate::lost::WaitError>,
++    {
++        use crate::lost::WaitError;
+         let (w, h) = (texture.width(), texture.height());
+         let row = (w * 4).div_ceil(256) * 256;
+         let buffer = self.device.create_buffer(&gpu::BufferDescriptor {
+@@ -1336,22 +1406,21 @@ impl Renderer {
+         slice.map_async(gpu::MapMode::Read, move |r| {
+             let _ = tx.send(r);
+         });
+-        crate::lost::poll(&self.device, gpu::PollType::wait_indefinitely())
+-            .map_err(anyhow::Error::msg)
+-            .context("waiting for the read back")?;
++        wait(&self.device)?;
+         rx.recv()
+-            .context("map callback")?
+-            .context("mapping the read back buffer")?;
++            .map_err(|e| WaitError::Other(format!("map callback: {e}")))?
++            .map_err(|e| WaitError::Other(format!("mapping the read back buffer: {e}")))?;
+         let data = slice
+             .get_mapped_range()
+-            .context("reading the read back buffer")?;
++            .map_err(|e| WaitError::Other(format!("reading the read back buffer: {e}")))?;
+         let mut out = Vec::with_capacity((w * h * 4) as usize);
+         for y in 0..h {
+             out.extend_from_slice(&data[(y * row) as usize..(y * row + w * 4) as usize]);
+         }
+         drop(data);
+         buffer.unmap();
+-        image::RgbaImage::from_raw(w, h, out).context("read back size")
++        image::RgbaImage::from_raw(w, h, out)
++            .ok_or_else(|| WaitError::Other("read back size".into()))
+     }
+     /// V2: whether this view can run in two passes here. The first
+     /// pass works at the source's own pixels with no view: it needs an
+@@ -1444,21 +1513,36 @@ impl Renderer {
+         });
+         {
+             let source = self.source.as_ref()?;
+-            let mut encoder =
+-                self.device
+-                    .create_command_encoder(&gpu::CommandEncoderDescriptor {
+-                        label: Some("viewport pass a"),
+-                    });
+-            self.draw_source(
+-                &mut encoder,
+-                &texture,
+-                &look,
+-                Some((source, (w, h))),
+-                Through::AfterDisplay,
+-                Part::WHOLE,
+-                DrawMode::PassA,
+-            );
+-            self.queue.submit(Some(encoder.finish()));
++            // The develop at the source's pixels, a strip of rows a
++            // submission: one render covering the whole of a large
++            // frame can stall a mobile driver's queue with no error,
++            // and every strip is the same arithmetic over its rows.
++            let strip = PASS_A_STRIP.min(h.max(1));
++            let mut y = 0;
++            while y < h {
++                let rows = strip.min(h - y);
++                let mut encoder =
++                    self.device
++                        .create_command_encoder(&gpu::CommandEncoderDescriptor {
++                            label: Some("viewport pass a"),
++                        });
++                self.draw_source(
++                    &mut encoder,
++                    &texture,
++                    &look,
++                    Some((source, (w, h))),
++                    Through::AfterDisplay,
++                    Part {
++                        rect: Some((0, y, w, rows)),
++                        layer: Layer::Both,
++                        tile: (0, 0),
++                        view: Some((w, h)),
++                    },
++                    DrawMode::PassA,
++                );
++                self.queue.submit(Some(encoder.finish()));
++                y += rows;
++            }
+         }
+         self.split_a_draws += 1;
+         self.split_tex = Some(texture.clone());
+@@ -1537,6 +1621,8 @@ impl Renderer {
+                 Part {
+                     rect: None,
+                     layer: Layer::Bare,
++                    tile: (0, 0),
++                    view: None,
+                 },
+                 DrawMode::Split,
+             );
+@@ -1556,6 +1642,8 @@ impl Renderer {
+                     Part {
+                         rect: None,
+                         layer: Layer::Overlays,
++                        tile: (0, 0),
++                        view: None,
+                     },
+                     DrawMode::Split,
+                 );
+@@ -1570,6 +1658,8 @@ impl Renderer {
+                 Part {
+                     rect: None,
+                     layer: Layer::Both,
++                    tile: (0, 0),
++                    view: None,
+                 },
+                 DrawMode::Split,
+             );
+@@ -1579,3 +1669,53 @@ impl Renderer {
+     }
+ 
+ }
++
++#[cfg(test)]
++mod wait_tests {
++    use super::*;
++
++    fn renderer_and_texture(what: &str) -> Option<(Renderer, gpu::Texture)> {
++        let (device, queue) = crate::testing::device(what)?;
++        let renderer = Renderer::new(&device, &queue);
++        let texture = device.create_texture(&gpu::TextureDescriptor {
++            label: Some("deadline test"),
++            size: gpu::Extent3d {
++                width: 8,
++                height: 8,
++                depth_or_array_layers: 1,
++            },
++            mip_level_count: 1,
++            sample_count: 1,
++            dimension: gpu::TextureDimension::D2,
++            format: gpu::TextureFormat::Rgba8Unorm,
++            usage: gpu::TextureUsages::COPY_SRC | gpu::TextureUsages::RENDER_ATTACHMENT,
++            view_formats: &[],
++        });
++        Some((renderer, texture))
++    }
++
++    /// The mock of a wait that would not return: the deadline path
++    /// reports the timeout the FFI turns into its status.
++    #[test]
++    fn a_wait_without_a_deadline_left_is_a_timeout() {
++        let Some((renderer, texture)) = renderer_and_texture("the read back's timeout") else {
++            return;
++        };
++        let result = renderer.read_back_waiting(&texture, |_| {
++            Err(crate::lost::WaitError::Timeout)
++        });
++        assert!(matches!(result, Err(crate::lost::WaitError::Timeout)));
++    }
++
++    /// The mock of a device lost while waiting.
++    #[test]
++    fn a_lost_device_while_waiting_is_a_loss() {
++        let Some((renderer, texture)) = renderer_and_texture("the read back's loss") else {
++            return;
++        };
++        let result = renderer.read_back_waiting(&texture, |_| {
++            Err(crate::lost::WaitError::Lost("the GPU device was lost".into()))
++        });
++        assert!(matches!(result, Err(crate::lost::WaitError::Lost(_))));
++    }
++}
+diff --git a/a/crates/greycard-viewport/src/render/split_tests.rs b/b/crates/greycard-viewport/src/render/split_tests.rs
+index 5176960..fb9d120 100644
+--- a/a/crates/greycard-viewport/src/render/split_tests.rs
++++ b/b/crates/greycard-viewport/src/render/split_tests.rs
+@@ -320,3 +320,31 @@ fn the_split_only_shader_module_drops_the_single_pass_entry() {
+     assert!(split.contains("fn vs_main"), "the split module keeps the vertex stage");
+     assert!(split.contains("return vec4<f32>(c, t4.a);"), "pass A returns the develop");
+ }
++
++/// A frame taller than one pass-A strip: the strips are the same
++/// arithmetic as the single pass over the whole frame.
++#[test]
++fn the_strips_of_a_tall_frame_are_the_single_pass() {
++    let Some((device, queue)) = crate::testing::device("the pass-A strips' GPU check") else {
++        return;
++    };
++    let image = half_rounded(&scene(300, 1100));
++    let (w, h) = (image.width, image.height);
++    let fujifilm = Arc::new(
++        FujifilmFinish::new(synthetic_table(17), 0.85, true).with_color_chrome(0.437, 0.5),
++    );
++    let edit = look_edit();
++    let view = view_of(&image, &edit, fujifilm);
++    let mut single = Renderer::new(&device, &queue);
++    let mut split = Renderer::new(&device, &queue);
++    single.upload(&Halves::from_image(&image, None));
++    split.upload(&Halves::from_image(&image, None));
++    let (st, _) = single.render(w as u32, h as u32, &view);
++    let (sp, _) = split
++        .render_split(w as u32, h as u32, &view)
++        .expect("the split draws a tall frame");
++    assert_eq!(split.split_a_draws(), 1);
++    let (max, mean) = worst(&read(&single, &st), &read(&split, &sp));
++    eprintln!("tall frame in strips: max {max} codes, mean {mean:.4}");
++    assert!(max <= 1, "the strips differ by {max} codes (mean {mean:.4})");
++}

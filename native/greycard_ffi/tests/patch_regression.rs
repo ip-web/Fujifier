@@ -457,3 +457,25 @@ fn patch_0020_split_only_viewport_remains() {
     );
     assert!(patch("0020-viewport-split-only.patch").contains("split_module"));
 }
+
+#[test]
+fn patch_0021_strips_deadline_and_cap_remain() {
+    let draw = read("native/vendor/greycard/crates/greycard-viewport/src/render/draw.rs");
+    for marker in ["const PASS_A_STRIP", "pub fn read_back_within(", "WaitError::Timeout"] {
+        assert!(draw.contains(marker), "0021 lost: {marker}");
+    }
+    let lost = read("native/vendor/greycard/crates/greycard-viewport/src/lost.rs");
+    assert!(lost.contains("pub enum WaitError"), "0021 lost: WaitError");
+    assert!(lost.contains("pub fn wait("), "0021 lost: the wait with a deadline");
+    let ffi = read("native/greycard_ffi/src/viewport.rs");
+    for marker in [
+        "GC_ERR_VIEWPORT_TIMEOUT",
+        "GC_ERR_VIEWPORT_DEVICE_LOST",
+        "GC_VIEWPORT_FRAME_DEADLINE",
+        "GC_VIEWPORT_SAFE_INTEGRATED_PIXELS",
+        "source_cap_for",
+    ] {
+        assert!(ffi.contains(marker), "0021 lost: {marker}");
+    }
+    assert!(patch("0021-viewport-strips-deadline.patch").contains("PASS_A_STRIP"));
+}

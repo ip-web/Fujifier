@@ -25,6 +25,44 @@ use crate::{set_error, GcEngine, GC_ABI_VERSION, GC_ERR_INVALID_ARGUMENT, GC_ERR
 /// `GC_ERR_NOT_IMPLEMENTED`: no adapter, or the shader did not compile.
 pub const GC_ERR_VIEWPORT_UNAVAILABLE: i32 = 2;
 
+/// The frame's work did not finish within `GC_VIEWPORT_FRAME_DEADLINE`:
+/// the viewport is failed and the host takes the CPU path.
+pub const GC_ERR_VIEWPORT_TIMEOUT: i32 = 8;
+
+/// The GPU device was lost while the frame waited: the viewport is
+/// failed and the host takes the CPU path.
+pub const GC_ERR_VIEWPORT_DEVICE_LOST: i32 = 9;
+
+/// How long a frame's work may take before it is a timeout.
+pub const GC_VIEWPORT_FRAME_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The largest source an integrated adapter's two-pass plan reports,
+/// in pixels. Measured on the Adreno 730 (S22 Ultra, Vulkan,
+/// integrated) at the 24 MP stage: 6000x4000 completes in 2.6 s with
+/// the develop tiled; the 10 s frame deadline leaves about 3.8x
+/// margin. Discrete desktop adapters are not capped.
+pub const GC_VIEWPORT_SAFE_INTEGRATED_PIXELS: u64 = 26_000_000;
+
+/// The two-pass source cap for an adapter type, `None` where the plan
+/// keeps its limit-free answer (a discrete GPU).
+fn source_cap_for(adapter_type: u32) -> Option<u64> {
+    (adapter_type == GC_VIEWPORT_ADAPTER_INTEGRATED)
+        .then_some(GC_VIEWPORT_SAFE_INTEGRATED_PIXELS)
+}
+
+/// The device lost callback's message for the last loss, for the
+/// viewport's error text.
+static LOST_REASON: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// A frame failure as a status, for a [`greycard_viewport::lost::WaitError`].
+fn frame_failure_status(error: &greycard_viewport::lost::WaitError) -> i32 {
+    match error {
+        greycard_viewport::lost::WaitError::Timeout => GC_ERR_VIEWPORT_TIMEOUT,
+        greycard_viewport::lost::WaitError::Lost(_) => GC_ERR_VIEWPORT_DEVICE_LOST,
+        greycard_viewport::lost::WaitError::Other(_) => GC_ERR_IO,
+    }
+}
+
 /// `GcViewportCapsRequest::flags`: ask for the software adapter, so a
 /// test can hold the fallback to what a device without a working GPU
 /// says.
@@ -375,6 +413,7 @@ fn probe(force_fallback: bool) -> Result<Probe, String> {
                 ..Default::default()
             }))
             .map_err(|e| format!("request device: {e:?}"))?;
+            greycard_viewport::lost::LOST.store(false, std::sync::atomic::Ordering::SeqCst);
             match renderer_of_split(&d2, &q2) {
                 Ok(_) => (true, String::new()),
                 Err(two) => (false, format!("{single}\n{two}")),
@@ -456,6 +495,10 @@ pub struct GcViewport {
     lut_nodes: u32,
     /// V2: `GC_VIEWPORT_MODE_SINGLE_PASS` or `GC_VIEWPORT_MODE_TWO_PASS`.
     mode: u32,
+    /// The frame that failed, and why: a timed-out or device-lost
+    /// viewport hands that status to every later render until it is
+    /// destroyed, so the host takes the CPU path with the reason.
+    failed: Option<(i32, String)>,
 }
 
 fn write_name<const N: usize>(dst: &mut [u8; N], value: &str) {
@@ -479,6 +522,18 @@ fn device_of(force_fallback: bool) -> Result<(gpu::Device, gpu::Queue, String, S
         ..Default::default()
     }))
     .map_err(|e| format!("request device: {e:?}"))?;
+    // A fresh device: the flag and reason are the last device's, not
+    // this one's. The callback then makes a loss this device's own.
+    greycard_viewport::lost::LOST.store(false, std::sync::atomic::Ordering::SeqCst);
+    if let Ok(mut reason) = LOST_REASON.lock() {
+        *reason = None;
+    }
+    device.set_device_lost_callback(|kind, message| {
+        greycard_viewport::lost::LOST.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Ok(mut reason) = LOST_REASON.lock() {
+            *reason = Some(format!("{kind:?}: {message}"));
+        }
+    });
     Ok((device, queue, info.name, format!("{:?}", info.backend)))
 }
 
@@ -778,6 +833,7 @@ pub unsafe extern "C" fn gc_viewport_create(
             blocks: false,
             lut_nodes: 0,
             mode,
+            failed: None,
         });
         unsafe { *out = Box::into_raw(viewport) };
         crate::GC_OK
@@ -911,6 +967,10 @@ pub unsafe extern "C" fn gc_viewport_render(
             return GC_ERR_INVALID_ARGUMENT;
         }
         let viewport = unsafe { &mut *viewport };
+        if let Some((code, why)) = viewport.failed.clone() {
+            unsafe { set_error(error, error_len, &why) };
+            return code;
+        }
         let Some((sw, sh)) = viewport.source else {
             unsafe { set_error(error, error_len, "no source has been set") };
             return GC_ERR_INVALID_ARGUMENT;
@@ -967,11 +1027,22 @@ pub unsafe extern "C" fn gc_viewport_render(
                 return GC_ERR_VIEWPORT_UNAVAILABLE;
             }
         };
-        let frame = match viewport.renderer.read_back(&target) {
+        let frame = match viewport
+            .renderer
+            .read_back_within(&target, GC_VIEWPORT_FRAME_DEADLINE)
+        {
             Ok(f) => f,
             Err(e) => {
-                unsafe { set_error(error, error_len, &format!("viewport read back: {e}")) };
-                return GC_ERR_IO;
+                let code = frame_failure_status(&e);
+                let mut why = format!("viewport frame: {e}");
+                if let Ok(reason) = LOST_REASON.lock() {
+                    if let Some(reason) = reason.as_ref() {
+                        why.push_str(&format!(" ({reason})"));
+                    }
+                }
+                viewport.failed = Some((code, why.clone()));
+                unsafe { set_error(error, error_len, &why) };
+                return code;
             }
         };
         let bytes = frame.as_raw();
@@ -1183,6 +1254,13 @@ pub unsafe extern "C" fn gc_viewport_plan(
                             p.max_storage_buffers,
                             p.max_uniform_binding
                         ),
+                    );
+                } else if source_cap_for(p.adapter_type).is_some_and(|cap| {
+                    req.source_width as u64 * req.source_height as u64 > cap
+                }) {
+                    cpu(
+                        &mut plan,
+                        "exceeds the safe GPU source size for this adapter; the CPU path is used",
                     );
                 } else if dw > p.max_texture_2d || dh > p.max_texture_2d {
                     cpu(
@@ -1802,3 +1880,35 @@ mod tests {
     }
 }
 
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    #[test]
+    fn the_integrated_source_cap_is_26_megapixels() {
+        assert_eq!(
+            source_cap_for(GC_VIEWPORT_ADAPTER_INTEGRATED),
+            Some(26_000_000)
+        );
+        assert_eq!(source_cap_for(GC_VIEWPORT_ADAPTER_DISCRETE), None);
+        assert_eq!(source_cap_for(GC_VIEWPORT_ADAPTER_CPU), None);
+    }
+
+    #[test]
+    fn frame_failures_map_to_their_statuses() {
+        use greycard_viewport::lost::WaitError;
+        assert_eq!(
+            frame_failure_status(&WaitError::Timeout),
+            GC_ERR_VIEWPORT_TIMEOUT
+        );
+        assert_eq!(
+            frame_failure_status(&WaitError::Lost("lost".into())),
+            GC_ERR_VIEWPORT_DEVICE_LOST
+        );
+        assert_eq!(
+            frame_failure_status(&WaitError::Other("other".into())),
+            crate::GC_ERR_IO
+        );
+    }
+}
