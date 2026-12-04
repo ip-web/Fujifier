@@ -1,0 +1,958 @@
+diff --git a/a/crates/greycard-viewport/src/render/draw.rs b/b/crates/greycard-viewport/src/render/draw.rs
+index b4188d7..4798f5f 100644
+--- a/a/crates/greycard-viewport/src/render/draw.rs
++++ b/b/crates/greycard-viewport/src/render/draw.rs
+@@ -230,6 +230,21 @@ enum Through {
+     /// The developed picture stopped where the curves take it in: the
+     /// encoded working-space values `tap` names, through no table.
+     Tap(Tap),
++    /// V2: stopped after the develop and the display transform, at the
++    /// color the point curves take in: the two-pass viewport's first
++    /// pass, written at the source's own pixels.
++    AfterDisplay,
++}
++
++/// Which pipeline a draw runs: the single pass, the two-pass
++/// viewport's second pass (the view and the final look on the
++/// intermediate), or the first pass (the develop, at the source's
++/// pixels, stopped after the display transform).
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum DrawMode {
++    Single,
++    Split,
++    PassA,
+ }
+ 
+ impl Renderer {
+@@ -279,7 +294,15 @@ impl Renderer {
+         } else {
+             Through::Tap(tap)
+         };
+-        self.draw_source(encoder, target, v, self.shown(), through, Part::WHOLE);
++        self.draw_source(
++            encoder,
++            target,
++            v,
++            self.shown(),
++            through,
++            Part::WHOLE,
++            DrawMode::Single,
++        );
+     }
+ 
+     /// [`Self::draw`], of `layer` alone.
+@@ -303,6 +326,7 @@ impl Renderer {
+             self.shown(),
+             through,
+             Part { rect: None, layer },
++            DrawMode::Single,
+         );
+     }
+ 
+@@ -350,9 +374,15 @@ impl Renderer {
+         source: Option<(&gpu::Texture, (u32, u32))>,
+         through: Through,
+         part: Part,
++        mode: DrawMode,
+     ) {
+         let Part { rect, layer } = part;
+         let encoded = through == Through::Encoded;
++        let pipeline = match mode {
++            DrawMode::Single => &self.pipeline,
++            DrawMode::Split => &self.pipeline_split,
++            DrawMode::PassA => &self.pipeline_a,
++        };
+         // The source the view is in: its full size, stood on end by
+         // an odd turn the texture has not caught up with.
+         let k = source.map_or(1, |(s, full)| self.factor_of(s, full));
+@@ -448,6 +478,7 @@ impl Renderer {
+                     Through::Tap(Tap::BeforeCurves) => 2.0,
+                     Through::Tap(Tap::BeforeGlobalCurves) => 3.0,
+                     Through::Tap(Tap::AfterCurves) => 4.0,
++                    Through::AfterDisplay => 5.0,
+                     Through::Monitor | Through::Encoded => 0.0,
+                 },
+             ],
+@@ -610,7 +641,7 @@ impl Renderer {
+         // on the camera's JPEG, nor a compare view's tile.
+         let source = source.map(|(s, _)| s);
+         let taps = source
+-            .filter(|_| !encoded && rect.is_none())
++            .filter(|_| mode != DrawMode::PassA && !encoded && rect.is_none())
+             .and_then(|_| osharp::Taps::of(v));
+         // Off, its targets are let go of; not by a tapped analysis,
+         // whose view has it off only because it stops before it.
+@@ -793,7 +824,7 @@ impl Renderer {
+             None => shade(
+                 encoder,
+                 &params,
+-                &self.pipeline,
++                pipeline,
+                 target,
+                 load,
+                 &self.osharp.none,
+@@ -801,6 +832,11 @@ impl Renderer {
+             // The luminance, its blur across, then the picture with
+             // the blur down read from that.
+             Some(t) => {
++                let lum_pipeline = if mode == DrawMode::Split {
++                    &self.osharp.lum_pipeline_split
++                } else {
++                    &self.osharp.lum_pipeline
++                };
+                 // The luminance with a margin of the blur's reach past
+                 // each side of the target: drawn as the target's own
+                 // pixels are, moved in by the margin.
+@@ -824,7 +860,7 @@ impl Renderer {
+                 shade(
+                     encoder,
+                     &first,
+-                    &self.osharp.lum_pipeline,
++                    lum_pipeline,
+                     &lum,
+                     gpu::LoadOp::Clear(gpu::Color {
+                         r: -1.0,
+@@ -839,7 +875,7 @@ impl Renderer {
+                     tile: params.tile,
+                     ..first
+                 };
+-                shade(encoder, &last, &self.pipeline, target, load, &across);
++                shade(encoder, &last, pipeline, target, load, &across);
+             }
+         }
+     }
+@@ -987,6 +1023,7 @@ impl Renderer {
+             None,
+             Through::Encoded,
+             Part::WHOLE,
++            DrawMode::Single,
+         );
+         for tile in tiles {
+             self.draw_source(
+@@ -999,6 +1036,7 @@ impl Renderer {
+                     rect: Some(tile.rect),
+                     layer: Layer::Both,
+                 },
++                DrawMode::Single,
+             );
+         }
+         if let Some(color) = peaking {
+@@ -1300,4 +1338,217 @@ impl Renderer {
+         buffer.unmap();
+         image::RgbaImage::from_raw(w, h, out).context("read back size")
+     }
++    /// V2: whether this view can run in two passes here. The first
++    /// pass works at the source's own pixels with no view: it needs an
++    /// unturned, unreduced source whose frame is the whole picture, no
++    /// local adjustments (their masks and per-local tables belong to
++    /// the develop, which pass A holds), and no mask overlay.
++    /// Everything else stays on the single pass, which the plan names.
++    fn splittable(&self, v: &View) -> bool {
++        let Some(source) = &self.source else { return false };
++        if self.encoded || self.lent.is_some() {
++            return false;
++        }
++        if !v.locals.is_empty() || v.show_mask.is_some() || v.source_turn != 0 {
++            return false;
++        }
++        let (w, h) = (source.width(), source.height());
++        if self.full != (w, h) || w == 0 || h == 0 {
++            return false;
++        }
++        let (fw, fh) = (w as f32, h as f32);
++        v.matrix == [[1.0, 0.0], [0.0, 1.0]]
++            && v.persp == [0.0, 0.0]
++            && v.plane == (fw, fh)
++            && v.frame_origin == (0.0, 0.0)
++            && v.frame_size == (fw, fh)
++    }
++
++    /// The look pass A draws: the view with its geometry set to the
++    /// identity and the fields only the final look reads cleared, so a
++    /// pan, a zoom, a curve, a grain amount or the display table does
++    /// not draw it again.
++    fn pass_a_view(v: &View, w: u32, h: u32) -> View {
++        View {
++            zoom: 1.0,
++            pixel: 1.0,
++            blocks: false,
++            center: (w as f32 / 2.0, h as f32 / 2.0),
++            matrix: [[1.0, 0.0], [0.0, 1.0]],
++            persp: [0.0, 0.0],
++            plane: (w as f32, h as f32),
++            cubic: false,
++            frame_origin: (0.0, 0.0),
++            frame_size: (w as f32, h as f32),
++            curves: greycard_edit::Curves::default().bake(),
++            grain: greycard_edit::Grain::default(),
++            output_sharpen: greycard_edit::OutputSharpen::default(),
++            warn: Warn::default(),
++            peaking: None,
++            canvas: [0.0; 3],
++            show_mask: None,
++            show_sharpen: false,
++            mask_alone: false,
++            weigh_by: None,
++            source_turn: 0,
++            ..v.clone()
++        }
++    }
++
++    /// Draw pass A when the develop changed, and hand back the
++    /// intermediate: the develop and the display transform at the
++    /// source's own pixels, in `INTERMEDIATE_FORMAT`.
++    fn pass_a(&mut self, v: &View) -> Option<gpu::Texture> {
++        let (w, h) = {
++            let source = self.source.as_ref()?;
++            (source.width(), source.height())
++        };
++        let look = Self::pass_a_view(v, w, h);
++        if let (Some((kw, kh, k)), Some(tex)) = (&self.split_key, &self.split_tex)
++            && *kw == w
++            && *kh == h
++            && k == &look
++        {
++            return Some(tex.clone());
++        }
++        let texture = self.device.create_texture(&gpu::TextureDescriptor {
++            label: Some("viewport developed"),
++            size: gpu::Extent3d {
++                width: w,
++                height: h,
++                depth_or_array_layers: 1,
++            },
++            mip_level_count: 1,
++            sample_count: 1,
++            dimension: gpu::TextureDimension::D2,
++            format: INTERMEDIATE_FORMAT,
++            usage: gpu::TextureUsages::RENDER_ATTACHMENT
++                | gpu::TextureUsages::TEXTURE_BINDING
++                | gpu::TextureUsages::COPY_SRC,
++            view_formats: &[],
++        });
++        {
++            let source = self.source.as_ref()?;
++            let mut encoder =
++                self.device
++                    .create_command_encoder(&gpu::CommandEncoderDescriptor {
++                        label: Some("viewport pass a"),
++                    });
++            self.draw_source(
++                &mut encoder,
++                &texture,
++                &look,
++                Some((source, (w, h))),
++                Through::AfterDisplay,
++                Part::WHOLE,
++                DrawMode::PassA,
++            );
++            self.queue.submit(Some(encoder.finish()));
++        }
++        self.split_a_draws += 1;
++        self.split_tex = Some(texture.clone());
++        self.split_key = Some((w, h, look));
++        Some(texture)
++    }
++
++    /// How many times pass A has drawn, over this renderer's life.
++    pub fn split_a_draws(&self) -> u64 {
++        self.split_a_draws
++    }
++
++    /// V2: draw the view in two passes and hand back the display
++    /// target and whether it was drawn. `None` when this view cannot
++    /// run in two passes here; the caller draws the single pass then.
++    /// Pass A runs only when the develop changed; a pan or a zoom
++    /// draws pass B alone, over the intermediate it left.
++    pub fn render_split(
++        &mut self,
++        width: u32,
++        height: u32,
++        v: &View,
++    ) -> Option<(gpu::Texture, bool)> {
++        if !self.splittable(v) {
++            return None;
++        }
++        self.sync_fujifilm(v);
++        let invalidated = self.redraw;
++        let same = !self.redraw
++            && self
++                .drawn
++                .as_ref()
++                .is_some_and(|(w, h, d)| *w == width && *h == height && d == v);
++        if same && let Some(t) = &self.target {
++            return Some((t.clone(), false));
++        }
++        self.redraw = false;
++        self.drawn = Some((width, height, v.clone()));
++        if invalidated {
++            self.split_key = None;
++        }
++        let target = match &self.target {
++            Some(t) if t.width() == width && t.height() == height => t.clone(),
++            _ => {
++                let t = self.make_target("viewport target", width, height);
++                self.target = Some(t.clone());
++                t
++            }
++        };
++        let intermediate = self.pass_a(v)?;
++        let full = (intermediate.width(), intermediate.height());
++        let mut encoder = self
++            .device
++            .create_command_encoder(&gpu::CommandEncoderDescriptor {
++                label: Some("viewport split"),
++            });
++        if let Some(color) = v.peaking {
++            self.draw_source(
++                &mut encoder,
++                &target,
++                v,
++                Some((&intermediate, full)),
++                Through::Monitor,
++                Part {
++                    rect: None,
++                    layer: Layer::Bare,
++                },
++                DrawMode::Split,
++            );
++            let rects: Vec<_> = shown_rect(v, (0, 0, width, height)).into_iter().collect();
++            self.peak(&mut encoder, &target, &rects, color);
++            let overlays = v.warn != Warn::default()
++                || v.show_mask.is_some()
++                || v.show_sharpen
++                || self.gamut_marks;
++            if overlays {
++                self.draw_source(
++                    &mut encoder,
++                    &target,
++                    v,
++                    Some((&intermediate, full)),
++                    Through::Monitor,
++                    Part {
++                        rect: None,
++                        layer: Layer::Overlays,
++                    },
++                    DrawMode::Split,
++                );
++            }
++        } else {
++            self.draw_source(
++                &mut encoder,
++                &target,
++                v,
++                Some((&intermediate, full)),
++                Through::Monitor,
++                Part {
++                    rect: None,
++                    layer: Layer::Both,
++                },
++                DrawMode::Split,
++            );
++        }
++        self.queue.submit(Some(encoder.finish()));
++        Some((target, true))
++    }
++
+ }
+diff --git a/a/crates/greycard-viewport/src/render/mod.rs b/b/crates/greycard-viewport/src/render/mod.rs
+index 75c0f78..717cae0 100644
+--- a/a/crates/greycard-viewport/src/render/mod.rs
++++ b/b/crates/greycard-viewport/src/render/mod.rs
+@@ -37,6 +37,8 @@ mod peaking;
+ pub mod reduce;
+ #[cfg(test)]
+ mod reduced_tests;
++#[cfg(test)]
++mod split_tests;
+ mod sample;
+ mod scopes;
+ #[cfg(test)]
+@@ -322,6 +324,19 @@ pub struct Renderer {
+     device: gpu::Device,
+     queue: gpu::Queue,
+     pipeline: gpu::RenderPipeline,
++    /// V2: the two-pass viewport. Pass A draws the develop and the
++    /// display transform at the source's own pixels into a
++    /// `Rgba16Float` texture (the same `fs_main`, stopped at its tap);
++    /// pass B resamples that and draws the final look and the view.
++    pipeline_a: gpu::RenderPipeline,
++    pipeline_split: gpu::RenderPipeline,
++    split_tex: Option<gpu::Texture>,
++    /// The look the pass A texture holds and its size, to know when the
++    /// develop changed and the view did not.
++    split_key: Option<(u32, u32, View)>,
++    /// How many times pass A has drawn: a pan or a zoom leaves it, a
++    /// develop re-runs it. Read by the tests and the timing study.
++    split_a_draws: u64,
+     layout: gpu::BindGroupLayout,
+     sampler: gpu::Sampler,
+     source: Option<gpu::Texture>,
+@@ -712,6 +727,51 @@ impl Renderer {
+             multiview_mask: None,
+             cache: None,
+         });
++        // Pass A: the same `fs_main`, stopped at its "the develop is
++        // done" tap, into the half-float intermediate.
++        let pipeline_a = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
++            label: Some("viewport pass a"),
++            layout: Some(&pipeline_layout),
++            vertex: gpu::VertexState {
++                module: &shader,
++                entry_point: Some("vs_main"),
++                buffers: &[],
++                compilation_options: Default::default(),
++            },
++            fragment: Some(gpu::FragmentState {
++                module: &shader,
++                entry_point: Some("fs_main"),
++                compilation_options: Default::default(),
++                targets: &[Some(INTERMEDIATE_FORMAT.into())],
++            }),
++            primitive: gpu::PrimitiveState::default(),
++            depth_stencil: None,
++            multisample: gpu::MultisampleState::default(),
++            multiview_mask: None,
++            cache: None,
++        });
++        // Pass B: the view and the final look on the intermediate.
++        let pipeline_split = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
++            label: Some("viewport pass b"),
++            layout: Some(&pipeline_layout),
++            vertex: gpu::VertexState {
++                module: &shader,
++                entry_point: Some("vs_main"),
++                buffers: &[],
++                compilation_options: Default::default(),
++            },
++            fragment: Some(gpu::FragmentState {
++                module: &shader,
++                entry_point: Some("fs_split"),
++                compilation_options: Default::default(),
++                targets: &[Some(TARGET_FORMAT.into())],
++            }),
++            primitive: gpu::PrimitiveState::default(),
++            depth_stencil: None,
++            multisample: gpu::MultisampleState::default(),
++            multiview_mask: None,
++            cache: None,
++        });
+         let osharp = osharp::OutputSharpen::new(device, &shader, &pipeline_layout);
+         let sampler = device.create_sampler(&gpu::SamplerDescriptor {
+             label: Some("viewport"),
+@@ -781,6 +841,11 @@ impl Renderer {
+             device: device.clone(),
+             queue: queue.clone(),
+             pipeline,
++            pipeline_a,
++            pipeline_split,
++            split_tex: None,
++            split_key: None,
++            split_a_draws: 0,
+             layout,
+             sampler,
+             source: None,
+@@ -825,3 +890,8 @@ type HeldPlanes = (
+ /// The display texture's format: plain bytes, encoded by the shader,
+ /// because Slint's renderer shows every texture's bytes as they are.
+ const TARGET_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba8Unorm;
++
++/// The two-pass intermediate: half floats keep the develop's linear
++/// color to well under an 8-bit code, and every WebGPU adapter can
++/// render and filter it. The format the capability plan reports.
++pub const INTERMEDIATE_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba16Float;
+diff --git a/a/crates/greycard-viewport/src/render/osharp.rs b/b/crates/greycard-viewport/src/render/osharp.rs
+index a270b95..864e477 100644
+--- a/a/crates/greycard-viewport/src/render/osharp.rs
++++ b/b/crates/greycard-viewport/src/render/osharp.rs
+@@ -133,6 +133,9 @@ impl Taps {
+ pub(super) struct OutputSharpen {
+     /// The viewport's shader into the luminance's target.
+     pub lum_pipeline: gpu::RenderPipeline,
++    /// The same for the two-pass viewport's second pass, which draws
++    /// the luminance from the intermediate.
++    pub lum_pipeline_split: gpu::RenderPipeline,
+     across_pipeline: gpu::RenderPipeline,
+     across_layout: gpu::BindGroupLayout,
+     /// The luminance and its blur across, by size, the last used
+@@ -170,6 +173,29 @@ impl OutputSharpen {
+             multiview_mask: None,
+             cache: None,
+         });
++        // The two-pass viewport's luminance: the same draw, from the
++        // intermediate, through the split entry.
++        let lum_pipeline_split = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
++            label: Some("output sharpen luminance split"),
++            layout: Some(layout),
++            vertex: gpu::VertexState {
++                module: shader,
++                entry_point: Some("vs_main"),
++                buffers: &[],
++                compilation_options: Default::default(),
++            },
++            fragment: Some(gpu::FragmentState {
++                module: shader,
++                entry_point: Some("fs_split"),
++                compilation_options: Default::default(),
++                targets: &[Some(FORMAT.into())],
++            }),
++            primitive: gpu::PrimitiveState::default(),
++            depth_stencil: None,
++            multisample: gpu::MultisampleState::default(),
++            multiview_mask: None,
++            cache: None,
++        });
+         let across_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
+             label: Some("output sharpen across"),
+             source: gpu::ShaderSource::Wgsl(include_str!("../osharp.wgsl").into()),
+@@ -228,6 +254,7 @@ impl OutputSharpen {
+         });
+         Self {
+             lum_pipeline,
++            lum_pipeline_split,
+             across_pipeline,
+             across_layout,
+             targets: std::sync::Mutex::new(Vec::new()),
+diff --git a/a/crates/greycard-viewport/src/render/split_tests.rs b/b/crates/greycard-viewport/src/render/split_tests.rs
+new file mode 100644
+index 0000000..839ce52
+--- /dev/null
++++ b/b/crates/greycard-viewport/src/render/split_tests.rs
+@@ -0,0 +1,251 @@
++// V2: the two-pass viewport against the single pass on the same
++// device and picture. Pass A holds the develop and the display
++// transform at the source's pixels; pass B resamples it and takes the
++// rest. At a view whose sampling is exact (1:1, a whole-pixel pan, a
++// magnified block) the two are the same arithmetic and must agree to
++// the read back's rounding; at a minified or subpixel view the
++// composition order differs (the single pass resamples the source
++// before the look, the two pass resamples the look after it), so the
++// measured worst there is printed and held to a wider bound than the
++// parity gate's one code.
++
++use super::*;
++use greycard_core::image::WorkingImage;
++use greycard_edit::Edit;
++use greycard_render::finish::{Baseline, Source};
++use greycard_render::fujifilm::{FujifilmFinish, Lut3D};
++
++fn synthetic_table(n: usize) -> Arc<Lut3D> {
++    let max = (n - 1) as f32;
++    let mut data = Vec::with_capacity(n * n * n * 3);
++    for b in 0..n {
++        for g in 0..n {
++            for r in 0..n {
++                let (r, g, b) = (r as f32 / max, g as f32 / max, b as f32 / max);
++                data.extend_from_slice(&[
++                    0.15 + 0.80 * (0.7 * r + 0.2 * g + 0.1 * b),
++                    0.10 + 0.85 * (0.2 * r + 0.6 * g + 0.2 * b),
++                    0.05 + 0.90 * (0.1 * r + 0.3 * g + 0.6 * b),
++                ]);
++            }
++        }
++    }
++    Arc::new(Lut3D { size: n, data })
++}
++
++fn scene(w: usize, h: usize) -> WorkingImage {
++    let mut data = Vec::with_capacity(w * h * 3);
++    for y in 0..h {
++        for x in 0..w {
++            let u = (x as f32 + 0.5) / w as f32;
++            let v = (y as f32 + 0.5) / h as f32;
++            let t = u * std::f32::consts::TAU;
++            let base = 0.02 + 0.85 * v;
++            data.extend_from_slice(&[
++                base * (0.55 + 0.45 * t.cos()),
++                base * (0.55 + 0.45 * (t + 2.1).cos()),
++                base * (0.55 + 0.45 * (t + 4.2).cos()),
++            ]);
++        }
++    }
++    WorkingImage::from_data(w, h, data).expect("scene size")
++}
++
++fn half_rounded(image: &WorkingImage) -> WorkingImage {
++    WorkingImage::from_data(
++        image.width,
++        image.height,
++        image
++            .data
++            .iter()
++            .map(|v| half::f16::from_f32(*v).to_f32())
++            .collect(),
++    )
++    .expect("rounded size")
++}
++
++fn look_edit() -> Edit {
++    let mut edit = Edit::default();
++    edit.light.exposure = 0.3;
++    edit.light.tone.contrast = 1.12;
++    edit.light.tone.highlights = -0.3;
++    edit.light.tone.shadows = 0.2;
++    edit.color.saturation = 0.2;
++    edit.color.vibrance = 0.1;
++    edit.curves.rgb = vec![[0.0, 0.0], [0.3, 0.24], [0.6, 0.64], [1.0, 1.0]];
++    edit.vignette.amount = -0.5;
++    edit.grain.amount = 0.35;
++    edit.output_sharpen.enabled = true;
++    edit.output_sharpen.amount = 0.5;
++    edit
++}
++
++fn view_of(image: &WorkingImage, edit: &Edit, fujifilm: Arc<FujifilmFinish>) -> View {
++    let (w, h) = (image.width as f32, image.height as f32);
++    let mut view = View::with_look(edit);
++    view.source = Source::Scene(Baseline::of_stops(0.0));
++    view.center = (w / 2.0, h / 2.0);
++    view.plane = (w, h);
++    view.frame_size = (w, h);
++    view.pixel = 1.0;
++    view.fujifilm = Some(fujifilm);
++    view
++}
++
++fn read(renderer: &Renderer, target: &gpu::Texture) -> Vec<[u8; 3]> {
++    renderer
++        .read_back(target)
++        .expect("read back")
++        .pixels()
++        .map(|p| [p[0], p[1], p[2]])
++        .collect()
++}
++
++fn worst(a: &[[u8; 3]], b: &[[u8; 3]]) -> (i32, f64) {
++    let mut max = 0i32;
++    let mut sum = 0i64;
++    for (p, q) in a.iter().zip(b.iter()) {
++        for k in 0..3 {
++            let d = (p[k] as i32 - q[k] as i32).abs();
++            max = max.max(d);
++            sum += d as i64;
++        }
++    }
++    (max, sum as f64 / (a.len().max(1) * 3) as f64)
++}
++
++/// The two passes against the single pass over the same look, on view
++/// changes that resample exactly and on ones that do not. Pass A draws
++/// once for every view here; a develop change draws it again.
++#[test]
++fn the_two_pass_viewport_is_the_single_pass_over_the_view() {
++    let Some((device, queue)) = crate::testing::device("the two-pass viewport's GPU check") else {
++        return;
++    };
++    let image = half_rounded(&scene(193, 129));
++    let (w, h) = (image.width, image.height);
++    let lut = synthetic_table(17);
++    let fujifilm = Arc::new(
++        FujifilmFinish::new(lut, 0.85, true).with_color_chrome(0.437, 0.5),
++    );
++    let edit = look_edit();
++    let base = view_of(&image, &edit, Arc::clone(&fujifilm));
++
++    let mut single = Renderer::new(&device, &queue);
++    let mut split = Renderer::new(&device, &queue);
++    single.upload(&Halves::from_image(&image, None));
++    split.upload(&Halves::from_image(&image, None));
++
++    let exact = |single: &mut Renderer, split: &mut Renderer, name: &str, view: &View| {
++        let (st, _) = single.render(w as u32, h as u32, view);
++        let some = split.render_split(w as u32, h as u32, view);
++        let (sp, _) = some.unwrap_or_else(|| panic!("{name}: the split refused the view"));
++        let (max, mean) = worst(&read(single, &st), &read(split, &sp));
++        eprintln!("{name}: max {max} codes, mean {mean:.4}");
++        assert!(max <= 1, "{name}: two pass differs by {max} codes (mean {mean:.4})");
++    };
++
++    exact(&mut single, &mut split, "1:1", &base);
++    assert_eq!(split.split_a_draws(), 1, "pass A drew once");
++
++    let panned = View {
++        center: (base.center.0 + 7.0, base.center.1 - 5.0),
++        ..base.clone()
++    };
++    exact(&mut single, &mut split, "whole-pixel pan", &panned);
++    assert_eq!(split.split_a_draws(), 1, "a pan leaves pass A");
++
++    let zoomed = View {
++        zoom: 2.0,
++        pixel: 1.0,
++        blocks: true,
++        center: (base.center.0 + 3.0, base.center.1 + 1.0),
++        ..base.clone()
++    };
++    exact(&mut single, &mut split, "2:1 magnified block", &zoomed);
++    assert_eq!(split.split_a_draws(), 1, "a zoom leaves pass A");
++
++    // The views whose sampling is not exact: the order of resampling
++    // and of the look differs, so the measured worst is printed and
++    // held to a wider bound. They are not the parity gate.
++    let loose = |single: &mut Renderer, split: &mut Renderer, name: &str, view: &View, bound: i32| {
++        let (st, _) = single.render(w as u32, h as u32, view);
++        let some = split.render_split(w as u32, h as u32, view);
++        let (sp, _) = some.unwrap_or_else(|| panic!("{name}: the split refused the view"));
++        let (max, mean) = worst(&read(single, &st), &read(split, &sp));
++        eprintln!("{name}: max {max} codes, mean {mean:.4}");
++        assert!(max <= bound, "{name}: two pass differs by {max} codes");
++    };
++    loose(
++        &mut single,
++        &mut split,
++        "half-pixel pan",
++        &View {
++            center: (base.center.0 + 0.5, base.center.1 + 0.25),
++            ..base.clone()
++        },
++        6,
++    );
++    loose(
++        &mut single,
++        &mut split,
++        "2:1 bilinear",
++        &View {
++            zoom: 2.0,
++            pixel: 1.0,
++            ..base.clone()
++        },
++        6,
++    );
++    loose(
++        &mut single,
++        &mut split,
++        "0.75:1 minified",
++        &View {
++            zoom: 0.75,
++            pixel: 1.0,
++            ..base.clone()
++        },
++        12,
++    );
++    assert_eq!(split.split_a_draws(), 1, "no view draws pass A again");
++
++    // A develop change draws pass A again and both passes, and still
++    // agrees with the single pass to the read back's rounding.
++    let mut changed = edit;
++    changed.light.exposure += 0.25;
++    let next = view_of(&image, &changed, fujifilm);
++    exact(&mut single, &mut split, "exposure +0.25", &next);
++    assert_eq!(split.split_a_draws(), 2, "a develop change draws pass A");
++}
++
++/// A masked, cropped or turned view stays on the single pass: the
++/// split refuses it, and the caller's fallback is the one-pass draw.
++#[test]
++fn a_view_the_split_cannot_take_falls_back() {
++    let Some((device, queue)) = crate::testing::device("the two-pass fallback check") else {
++        return;
++    };
++    let image = half_rounded(&scene(65, 49));
++    let (w, h) = (image.width, image.height);
++    let fujifilm = Arc::new(FujifilmFinish::new(synthetic_table(17), 1.0, false));
++    let base = view_of(&image, &Edit::default(), fujifilm);
++    let mut split = Renderer::new(&device, &queue);
++    split.upload(&Halves::from_image(&image, None));
++
++    let cropped = View {
++        frame_origin: (4.0, 3.0),
++        frame_size: (40.0, 30.0),
++        ..base.clone()
++    };
++    assert!(split.render_split(w as u32, h as u32, &cropped).is_none());
++    let turned = View {
++        source_turn: 1,
++        ..base.clone()
++    };
++    assert!(split.render_split(w as u32, h as u32, &turned).is_none());
++    // The single pass still draws the same renderer.
++    let (target, drawn) = split.render(w as u32, h as u32, &base);
++    assert!(drawn);
++    assert_eq!(split.read_back(&target).expect("read back").width(), w as u32);
++}
+\ No newline at end of file
+diff --git a/a/crates/greycard-viewport/src/viewport.wgsl b/b/crates/greycard-viewport/src/viewport.wgsl
+index 586a13c..e20c1cc 100644
+--- a/a/crates/greycard-viewport/src/viewport.wgsl
++++ b/b/crates/greycard-viewport/src/viewport.wgsl
+@@ -1124,6 +1124,13 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+     if (p.curve > 2.5) {
+         c = gamut_into_working(c);
+     }
++    // The two-pass viewport's first pass stops here, at the color the
++    // point curves take in: everything before this depends on the
++    // develop and is written at the source's own pixels (tap 5). The
++    // alpha carries the sharpen's blend mask through for the overlay.
++    if (p.cubic.w > 4.5 && p.cubic.w < 5.5) {
++        return vec4<f32>(c, t4.a);
++    }
+     // The point curves, on the encoded working-space value, before the
+     // matrix, as `finish.rs` does; then the color curves.
+     let curves_in = encode(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)));
+@@ -1313,6 +1320,166 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+     return vec4<f32>(d, scope_weight(count, weights));
+ }
+ 
++// The two-pass viewport's second pass: the view and the final look on
++// the first pass's texture. It reads the color the point curves take in
++// at the target pixel, with the same view, minify and magnify sampling
++// the single pass gives the source, then takes everything from the
++// curves to the display table. No local adjustment reaches it (the
++// first pass holds their masks), so the weights are the global ones
++// alone and the grain and sharpen are the picture's.
++@fragment
++fn fs_split(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    // Frame pixel under this target pixel, then the source pixel under
++    // that through the turn, as `fs_main` reads them.
++    var q = frame_at(pos.xy);
++    if (q.x < 0.0 || q.y < 0.0 || q.x >= p.frame_size.x || q.y >= p.frame_size.y) {
++        return canvas_out();
++    }
++    var at = source_of(q);
++    let taps = u32(p.minify.x + 0.5);
++    let minified = taps > 1u;
++    if (at.x < 0.0 || at.y < 0.0 || at.x >= p.image.x || at.y >= p.image.y) {
++        return canvas_out();
++    }
++    var here = pos.xy;
++    let side = p.minify.z;
++    if (side > 0.0) {
++        q = (floor(q / side) + 0.5) * side;
++        at = source_of(q);
++        if (p.cubic.x < 0.5) {
++            at = (floor(at / side) + 0.5) * side;
++        }
++        here = floor((q - p.center) * p.zoom + p.view * 0.5 + p.tile.xy) + 0.5;
++    }
++    // The intermediate is in the source's own pixels and unturned, so
++    // `texel_at`/`to_texture` are the identity here.
++    let tex_at = at;
++    var t4: vec4<f32>;
++    if (minified) {
++        t4 = footprint_mean(src, pos.xy, taps);
++    } else if (p.cubic.x < 0.5) {
++        t4 = textureSampleLevel(src, samp, tex_at / vec2<f32>(textureDimensions(src)), 0.0);
++    } else {
++        t4 = sample_cubic(src, tex_at);
++    }
++    var c = t4.rgb;
++    // The point curves, on the encoded working-space value, then the
++    // color curves, as `fs_main` takes them. The first pass held the
++    // zeros of every local's table, so `count` is zero.
++    let count = 0u;
++    var weights: array<f32, 16>;
++    for (var k = 0u; k < 16u; k = k + 1u) {
++        weights[k] = 0.0;
++    }
++    let curves_in = encode(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)));
++    let curved = curve(curves_in, count, weights);
++    c = decode(curved);
++    if (p.shaded > 0.5) {
++        c = shade(c, count, weights);
++    }
++    // The look table, last before the output transform.
++    if (p.look.x > 0.0) {
++        if (p.curve > 1.5 && p.curve < 2.5) {
++            c = look_at(c);
++        } else {
++            c = look_kept(c);
++        }
++    }
++    // The vignette on the picture as shown, as `finish_pixel_display`
++    // puts it on: after the look table, before the output sharpen. The
++    // exposure-placed half is in the first pass, with the look.
++    if (p.vignette_place.x > 0.5 && p.vignette.x != 0.0) {
++        let stops = p.vignette.x * vignette_at(q / p.frame_size, p.frame_size.x / p.frame_size.y);
++        c = vignette_shown(c, stops);
++    }
++    // The output sharpen on the developed picture drawn whole, its
++    // amounts the picture's alone (no local's takes).
++    if (p.osharp.w > 0.5) {
++        let l = osharp_luminance(c);
++        if (p.osharp.w < 1.5) {
++            return vec4<f32>(l, l, l, 1.0);
++        }
++        let pt = here + vec2<f32>(p.osharp_taps.z);
++        let centre = vec2<i32>(floor(pt));
++        if (!osharp_past(osharp_load(centre, 0))) {
++            let reach = i32(p.osharp_taps.z + 0.5);
++            let lo = pt.y - osharp_edge(centre, vec2<i32>(0, -1), reach);
++            let hi = pt.y + osharp_edge(centre, vec2<i32>(0, 1), reach);
++            var blurred = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
++            let blurs = i32(p.osharp_taps.y + 0.5);
++            for (var b = 0; b < blurs; b = b + 1) {
++                blurred[b] = osharp_down(pt, lo, hi, b);
++            }
++            let terms = i32(p.osharp_taps.w + 0.5);
++            var amounts = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
++            amounts[0] = clamp(p.osharp.x, 0.0, OSHARP_AMOUNT_MAX);
++            var amount = 0.0;
++            var delta = 0.0;
++            for (var t = 0; t < terms; t = t + 1) {
++                let a = amounts[t];
++                if (a > 0.0 && p.osharp_reads[t] > -0.5) {
++                    let reads = i32(p.osharp_reads[t] + 0.5);
++                    amount = amount + a;
++                    delta = delta + a * osharp_soft(l - blurred[reads], p.osharp_threshold[t]);
++                }
++            }
++            if (amount > 0.0) {
++                c = osharp_apply(c, l, delta, amount);
++            }
++        }
++    }
++    // The proof's gamut mark at the working-space color, then the
++    // output matrix and the guard rail, as `fs_main` takes them.
++    let wide = encode(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)));
++    var s = vec3<f32>(dot(p.m0.xyz, c), dot(p.m1.xyz, c), dot(p.m2.xyz, c));
++    if (p.curve > 1.5 && p.curve < 2.5) {
++        s = agx_output_rail(s, vec3<f32>(p.m0.w, p.m1.w, p.m2.w));
++    } else {
++        s = gamut_unclamped(gamut_output(), c);
++    }
++    var e = encode(clamp(s, vec3<f32>(0.0), vec3<f32>(1.0)));
++    if (p.grain0.x > 0.0) {
++        let noise = grain_at(q / p.frame_size, p.frame_size.x / p.frame_size.y);
++        e = grain_apply(noise, e);
++    }
++    var d = e;
++    let bare = p.tile.z > 0.5;
++    var overlaid = false;
++    if (p.cubic.w < 0.5) {
++        let n = f32(textureDimensions(lut).x);
++        let shown = textureSampleLevel(lut, lut_samp, e * (n - 1.0) / n + 0.5 / n, 0.0);
++        d = shown.rgb;
++        let mark = textureSampleLevel(lut, lut_samp, wide * (n - 1.0) / n + 0.5 / n, 0.0);
++        if (mark.a > 0.5 && !bare) {
++            d = vec3<f32>(0.5, 0.5, 0.5);
++            overlaid = true;
++        }
++    }
++    // The sharpen's mask on show, the first pass's alpha.
++    if (p.cubic.y > 0.5 && !bare) {
++        d = mix(d, vec3<f32>(1.0, 0.15, 0.15), 0.6 * clamp(t4.a, 0.0, 1.0));
++        overlaid = overlaid || t4.a > 0.0;
++    }
++    let clip = u32(p.clip.x);
++    if (clip != 0u && !bare) {
++        let level = floor(e * 255.0 + 0.5);
++        let lo = min(min(level.r, level.g), level.b) <= 0.0
++            && max(max(level.r, level.g), level.b) <= 2.0;
++        let hi = max(max(level.r, level.g), level.b) >= 255.0;
++        if ((clip & 2u) != 0u && hi) {
++            d = vec3<f32>(1.0, 0.15, 0.15);
++            overlaid = true;
++        } else if ((clip & 1u) != 0u && lo) {
++            d = vec3<f32>(0.2, 0.4, 1.0);
++            overlaid = true;
++        }
++    }
++    if (p.tile.w > 0.5 && !overlaid) {
++        discard;
++    }
++    return vec4<f32>(d, 1.0);
++}
++
+ // The scopes weighed by a mask: its coverage in the alpha, which the
+ // analysis texture holds in eight bits and `scope.wgsl` reads; one
+ // otherwise.

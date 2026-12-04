@@ -126,13 +126,31 @@ vendored tree is the copy's current state with these patches already applied.
   run this source at this preview edge, and in which mode — CPU, single
   pass or two pass — with a reason"). The probe is cached per adapter.
   The vendored crates are unchanged.
+- `0018-viewport-two-pass.patch` — V2, step 2. Vendored:
+  `viewport.wgsl` gains a stop after the develop and the display
+  transform (tap 5, returning the color the point curves take in and
+  the source's alpha) and `fs_split`, the second pass: the view's
+  sampling of that intermediate at the target, then the curves, the
+  colour curves, the look table, the vignette on the display, the
+  output sharpen, the output matrix, grain, the display table and the
+  overlays. `Renderer` gains the pass A and split pipelines, the
+  `Rgba16Float` intermediate, a pass A cache keyed on the develop, and
+  `render_split` (which refuses a crop, a turn, a reduced source, a
+  local adjustment or a mask overlay, so those stay on the single
+  pass); the output sharpen's luminance draws from the intermediate
+  through a split pipeline. `split_tests.rs` holds the two passes to
+  the single pass at 1:1, a whole-pixel pan and a magnified block to
+  one code, and prints (with a wider bound) the subpixel and minified
+  views where the composition order differs. FFI: ABI 7's viewport
+  create takes a mode (auto/single/two), the view takes a blocks flag,
+  and the memory report carries the intermediate.
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013, 0014, 0015,
-0016 or 0017 loses its marker on an upstream bump. 0003, 0007, 0008,
-0009, 0011, 0012, 0015 and 0017 are the FFI itself and are covered by
-their exports and markers; 0013 and 0014 carry both vendored-crate and
-FFI changes.
+0016, 0017 or 0018 loses its marker on an upstream bump. 0003, 0007,
+0008, 0009, 0011, 0012, 0015 and 0017 are the FFI itself and are covered
+by their exports and markers; 0013, 0014 and 0018 carry both
+vendored-crate and FFI changes.
 
 The spike's workspace-member additions are not in this series: the
 vendored workspace lists six crates now — the five Fujify embeds plus

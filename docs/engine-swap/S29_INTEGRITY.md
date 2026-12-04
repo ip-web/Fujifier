@@ -45,10 +45,10 @@ manifest with `scripts/update-greycard-snapshot.ps1`; both scripts use
 
 `scripts/rebase-greycard-patches.ps1` copies a newer GreyCard checkout's
 six crates and workspace files, vendors the test fixtures, and applies
-patches 0001, 0002, 0004, 0005, 0010, 0013, 0014 and 0016 (0006 too,
-when present). It uses `git apply --reverse --check` to skip an already
+patches 0001, 0002, 0004, 0005, 0010, 0013, 0014, 0016 and 0018
+(0006 too, when present). It uses `git apply --reverse --check` to skip an already
 applied patch and `--ignore-whitespace --recount` for the CRLF patch
-files. Patches 0003, 0007, 0008, 0009, 0011, 0012 and 0015 are the
+files. Patches 0003, 0007, 0008, 0009, 0011, 0012, 0015 and 0017 are the
 FFI's own plumbing and are not applied to the crates.
 `docs/engine-swap/PATCH_REBASE.md` is the documented procedure. The
 viewport ABI is 7; `verify-greycard-ffi.ps1` expects `7:<fingerprint>`.
@@ -107,6 +107,7 @@ tree.
 | 0015 | the seven viewport exports, the capability bits and ABI 6 |
 | 0016 | the CRLF-normalized golden fixtures |
 | 0017 | `gc_viewport_adapter_info`, `gc_viewport_plan`, the cached probe and ABI 7 |
+| 0018 | `fs_split`, tap 5, `render_split`, `DrawMode`, the split tests |
 
 A dropped or conflicting hunk fails this test before the C# suite can
 measure a changed engine.

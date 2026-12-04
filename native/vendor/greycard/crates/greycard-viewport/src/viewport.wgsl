@@ -1124,6 +1124,13 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (p.curve > 2.5) {
         c = gamut_into_working(c);
     }
+    // The two-pass viewport's first pass stops here, at the color the
+    // point curves take in: everything before this depends on the
+    // develop and is written at the source's own pixels (tap 5). The
+    // alpha carries the sharpen's blend mask through for the overlay.
+    if (p.cubic.w > 4.5 && p.cubic.w < 5.5) {
+        return vec4<f32>(c, t4.a);
+    }
     // The point curves, on the encoded working-space value, before the
     // matrix, as `finish.rs` does; then the color curves.
     let curves_in = encode(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)));
@@ -1311,6 +1318,166 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         discard;
     }
     return vec4<f32>(d, scope_weight(count, weights));
+}
+
+// The two-pass viewport's second pass: the view and the final look on
+// the first pass's texture. It reads the color the point curves take in
+// at the target pixel, with the same view, minify and magnify sampling
+// the single pass gives the source, then takes everything from the
+// curves to the display table. No local adjustment reaches it (the
+// first pass holds their masks), so the weights are the global ones
+// alone and the grain and sharpen are the picture's.
+@fragment
+fn fs_split(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    // Frame pixel under this target pixel, then the source pixel under
+    // that through the turn, as `fs_main` reads them.
+    var q = frame_at(pos.xy);
+    if (q.x < 0.0 || q.y < 0.0 || q.x >= p.frame_size.x || q.y >= p.frame_size.y) {
+        return canvas_out();
+    }
+    var at = source_of(q);
+    let taps = u32(p.minify.x + 0.5);
+    let minified = taps > 1u;
+    if (at.x < 0.0 || at.y < 0.0 || at.x >= p.image.x || at.y >= p.image.y) {
+        return canvas_out();
+    }
+    var here = pos.xy;
+    let side = p.minify.z;
+    if (side > 0.0) {
+        q = (floor(q / side) + 0.5) * side;
+        at = source_of(q);
+        if (p.cubic.x < 0.5) {
+            at = (floor(at / side) + 0.5) * side;
+        }
+        here = floor((q - p.center) * p.zoom + p.view * 0.5 + p.tile.xy) + 0.5;
+    }
+    // The intermediate is in the source's own pixels and unturned, so
+    // `texel_at`/`to_texture` are the identity here.
+    let tex_at = at;
+    var t4: vec4<f32>;
+    if (minified) {
+        t4 = footprint_mean(src, pos.xy, taps);
+    } else if (p.cubic.x < 0.5) {
+        t4 = textureSampleLevel(src, samp, tex_at / vec2<f32>(textureDimensions(src)), 0.0);
+    } else {
+        t4 = sample_cubic(src, tex_at);
+    }
+    var c = t4.rgb;
+    // The point curves, on the encoded working-space value, then the
+    // color curves, as `fs_main` takes them. The first pass held the
+    // zeros of every local's table, so `count` is zero.
+    let count = 0u;
+    var weights: array<f32, 16>;
+    for (var k = 0u; k < 16u; k = k + 1u) {
+        weights[k] = 0.0;
+    }
+    let curves_in = encode(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)));
+    let curved = curve(curves_in, count, weights);
+    c = decode(curved);
+    if (p.shaded > 0.5) {
+        c = shade(c, count, weights);
+    }
+    // The look table, last before the output transform.
+    if (p.look.x > 0.0) {
+        if (p.curve > 1.5 && p.curve < 2.5) {
+            c = look_at(c);
+        } else {
+            c = look_kept(c);
+        }
+    }
+    // The vignette on the picture as shown, as `finish_pixel_display`
+    // puts it on: after the look table, before the output sharpen. The
+    // exposure-placed half is in the first pass, with the look.
+    if (p.vignette_place.x > 0.5 && p.vignette.x != 0.0) {
+        let stops = p.vignette.x * vignette_at(q / p.frame_size, p.frame_size.x / p.frame_size.y);
+        c = vignette_shown(c, stops);
+    }
+    // The output sharpen on the developed picture drawn whole, its
+    // amounts the picture's alone (no local's takes).
+    if (p.osharp.w > 0.5) {
+        let l = osharp_luminance(c);
+        if (p.osharp.w < 1.5) {
+            return vec4<f32>(l, l, l, 1.0);
+        }
+        let pt = here + vec2<f32>(p.osharp_taps.z);
+        let centre = vec2<i32>(floor(pt));
+        if (!osharp_past(osharp_load(centre, 0))) {
+            let reach = i32(p.osharp_taps.z + 0.5);
+            let lo = pt.y - osharp_edge(centre, vec2<i32>(0, -1), reach);
+            let hi = pt.y + osharp_edge(centre, vec2<i32>(0, 1), reach);
+            var blurred = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
+            let blurs = i32(p.osharp_taps.y + 0.5);
+            for (var b = 0; b < blurs; b = b + 1) {
+                blurred[b] = osharp_down(pt, lo, hi, b);
+            }
+            let terms = i32(p.osharp_taps.w + 0.5);
+            var amounts = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
+            amounts[0] = clamp(p.osharp.x, 0.0, OSHARP_AMOUNT_MAX);
+            var amount = 0.0;
+            var delta = 0.0;
+            for (var t = 0; t < terms; t = t + 1) {
+                let a = amounts[t];
+                if (a > 0.0 && p.osharp_reads[t] > -0.5) {
+                    let reads = i32(p.osharp_reads[t] + 0.5);
+                    amount = amount + a;
+                    delta = delta + a * osharp_soft(l - blurred[reads], p.osharp_threshold[t]);
+                }
+            }
+            if (amount > 0.0) {
+                c = osharp_apply(c, l, delta, amount);
+            }
+        }
+    }
+    // The proof's gamut mark at the working-space color, then the
+    // output matrix and the guard rail, as `fs_main` takes them.
+    let wide = encode(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)));
+    var s = vec3<f32>(dot(p.m0.xyz, c), dot(p.m1.xyz, c), dot(p.m2.xyz, c));
+    if (p.curve > 1.5 && p.curve < 2.5) {
+        s = agx_output_rail(s, vec3<f32>(p.m0.w, p.m1.w, p.m2.w));
+    } else {
+        s = gamut_unclamped(gamut_output(), c);
+    }
+    var e = encode(clamp(s, vec3<f32>(0.0), vec3<f32>(1.0)));
+    if (p.grain0.x > 0.0) {
+        let noise = grain_at(q / p.frame_size, p.frame_size.x / p.frame_size.y);
+        e = grain_apply(noise, e);
+    }
+    var d = e;
+    let bare = p.tile.z > 0.5;
+    var overlaid = false;
+    if (p.cubic.w < 0.5) {
+        let n = f32(textureDimensions(lut).x);
+        let shown = textureSampleLevel(lut, lut_samp, e * (n - 1.0) / n + 0.5 / n, 0.0);
+        d = shown.rgb;
+        let mark = textureSampleLevel(lut, lut_samp, wide * (n - 1.0) / n + 0.5 / n, 0.0);
+        if (mark.a > 0.5 && !bare) {
+            d = vec3<f32>(0.5, 0.5, 0.5);
+            overlaid = true;
+        }
+    }
+    // The sharpen's mask on show, the first pass's alpha.
+    if (p.cubic.y > 0.5 && !bare) {
+        d = mix(d, vec3<f32>(1.0, 0.15, 0.15), 0.6 * clamp(t4.a, 0.0, 1.0));
+        overlaid = overlaid || t4.a > 0.0;
+    }
+    let clip = u32(p.clip.x);
+    if (clip != 0u && !bare) {
+        let level = floor(e * 255.0 + 0.5);
+        let lo = min(min(level.r, level.g), level.b) <= 0.0
+            && max(max(level.r, level.g), level.b) <= 2.0;
+        let hi = max(max(level.r, level.g), level.b) >= 255.0;
+        if ((clip & 2u) != 0u && hi) {
+            d = vec3<f32>(1.0, 0.15, 0.15);
+            overlaid = true;
+        } else if ((clip & 1u) != 0u && lo) {
+            d = vec3<f32>(0.2, 0.4, 1.0);
+            overlaid = true;
+        }
+    }
+    if (p.tile.w > 0.5 && !overlaid) {
+        discard;
+    }
+    return vec4<f32>(d, 1.0);
 }
 
 // The scopes weighed by a mask: its coverage in the alpha, which the

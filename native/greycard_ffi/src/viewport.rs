@@ -30,6 +30,10 @@ pub const GC_ERR_VIEWPORT_UNAVAILABLE: i32 = 2;
 /// says.
 pub const GC_VIEWPORT_FORCE_SOFTWARE: u32 = 1;
 
+/// `GcViewportView::flags`: draw past 1:1 as whole picture pixels (the
+/// editor's pixel-peeping blocks), so the two-pass view reads exact
+/// pixel centers there as the single pass does.
+pub const GC_VIEWPORT_VIEW_BLOCKS: u32 = 1;
 
 /// The control groups the viewport draws live while a slider moves.
 pub const GC_VIEWPORT_LIVE_EXPOSURE: u32 = 1 << 0;
@@ -123,6 +127,17 @@ pub struct GcViewportCaps {
     pub backend: [u8; 32],
 }
 
+/// V2: how a viewport is made. `mode` 0 asks for the best this adapter
+/// can do (the plan's two pass, else the single pass), 1 forces the
+/// single pass, 2 the two pass (refused with a reason when the adapter
+/// cannot hold the intermediate).
+#[repr(C)]
+pub struct GcViewportCreate {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub mode: u32,
+    pub reserved: u32,
+}
 
 #[repr(C)]
 pub struct GcViewportSource {
@@ -146,7 +161,9 @@ pub struct GcViewportView {
     /// Target pixels of the frame's center.
     pub center_x: f32,
     pub center_y: f32,
-    pub reserved: u32,
+    /// `GC_VIEWPORT_VIEW_BLOCKS` draws past 1:1 as whole picture
+    /// pixels, as the editor's pixel setting does.
+    pub flags: u32,
 }
 
 #[repr(C)]
@@ -168,6 +185,8 @@ pub struct GcViewportMemory {
     pub target_bytes: u64,
     pub lut_bytes: u64,
     pub transfer_bytes: u64,
+    /// V2: the two-pass intermediate, 0 for a single-pass viewport.
+    pub intermediate_bytes: u64,
     pub total_bytes: u64,
 }
 
@@ -421,8 +440,11 @@ pub struct GcViewport {
     target: (u32, u32),
     zoom: f32,
     center: (f32, f32),
+    blocks: bool,
     /// The Fujifilm table's nodes in the last draw, 0 when it named none.
     lut_nodes: u32,
+    /// V2: `GC_VIEWPORT_MODE_SINGLE_PASS` or `GC_VIEWPORT_MODE_TWO_PASS`.
+    mode: u32,
 }
 
 fn write_name<const N: usize>(dst: &mut [u8; N], value: &str) {
@@ -487,7 +509,12 @@ fn view_of(viewport: &GcViewport, engine: &GcEngine) -> View {
     view.frame_size = (sw as f32, sh as f32);
     view.frame_origin = (0.0, 0.0);
     view.zoom = viewport.zoom;
-    view.pixel = 1.0 / viewport.zoom.max(1e-6);
+    // The editor's own picture is the source at its own size: one
+    // picture pixel is one frame pixel, and the zoom multiplies from
+    // there. (The loupe's smaller copy is the one that sets `pixel`
+    // below one.)
+    view.pixel = 1.0;
+    view.blocks = viewport.blocks;
     view.display_curve = greycard_edit::DisplayCurve::Channels;
     view.fujifilm = crate::preview::fujifilm_finish(engine, fujifilm);
     view
@@ -564,9 +591,15 @@ pub unsafe extern "C" fn gc_viewport_capability(
     })
 }
 
+/// V2, ABI 7: make a viewport. `create` names the mode: 0 the best
+/// this adapter can do (the plan's two pass when it is supported, else
+/// the single pass), 1 the single pass, 2 the two pass. A two-pass
+/// request the adapter cannot hold is refused with the reason; 0 never
+/// fails for want of the intermediate.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gc_viewport_create(
     engine: *mut GcEngine,
+    create: *const GcViewportCreate,
     out: *mut *mut GcViewport,
     error: *mut c_char,
     error_len: usize,
@@ -574,6 +607,20 @@ pub unsafe extern "C" fn gc_viewport_create(
     let result = catch_unwind(AssertUnwindSafe(|| {
         if out.is_null() {
             unsafe { set_error(error, error_len, "out is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let (requested, abi_ok) = if create.is_null() {
+            (0u32, true)
+        } else {
+            let c = unsafe { &*create };
+            (c.mode, c.abi_version == GC_ABI_VERSION)
+        };
+        if !abi_ok {
+            unsafe { set_error(error, error_len, "unsupported ABI version") };
+            return crate::GC_ERR_ABI;
+        }
+        if requested > GC_VIEWPORT_MODE_TWO_PASS {
+            unsafe { set_error(error, error_len, "unknown viewport mode") };
             return GC_ERR_INVALID_ARGUMENT;
         }
         let _ = engine;
@@ -591,13 +638,39 @@ pub unsafe extern "C" fn gc_viewport_create(
                 return GC_ERR_VIEWPORT_UNAVAILABLE;
             }
         };
+        let p = match probe_cached(false) {
+            Ok(p) => p,
+            Err(e) => {
+                unsafe { set_error(error, error_len, &e) };
+                return GC_ERR_VIEWPORT_UNAVAILABLE;
+            }
+        };
+        let can_split = intermediate_of(&p).is_some();
+        let mode = match requested {
+            GC_VIEWPORT_MODE_TWO_PASS if !can_split => {
+                unsafe {
+                    set_error(
+                        error,
+                        error_len,
+                        "the adapter has no renderable, filterable 16-bit float intermediate",
+                    )
+                };
+                return GC_ERR_VIEWPORT_UNAVAILABLE;
+            }
+            GC_VIEWPORT_MODE_TWO_PASS => GC_VIEWPORT_MODE_TWO_PASS,
+            GC_VIEWPORT_MODE_SINGLE_PASS => GC_VIEWPORT_MODE_SINGLE_PASS,
+            _ if can_split => GC_VIEWPORT_MODE_TWO_PASS,
+            _ => GC_VIEWPORT_MODE_SINGLE_PASS,
+        };
         let viewport = Box::new(GcViewport {
             renderer,
             source: None,
             target: (1, 1),
             zoom: 1.0,
             center: (0.0, 0.0),
+            blocks: false,
             lut_nodes: 0,
+            mode,
         });
         unsafe { *out = Box::into_raw(viewport) };
         crate::GC_OK
@@ -694,6 +767,7 @@ pub unsafe extern "C" fn gc_viewport_set_view(
         } else {
             1.0
         };
+        viewport.blocks = d.flags & GC_VIEWPORT_VIEW_BLOCKS != 0;
         viewport.center = (
             if d.center_x.is_finite() {
                 d.center_x
@@ -763,7 +837,16 @@ pub unsafe extern "C" fn gc_viewport_render(
             .as_ref()
             .map_or(0, |f| f.lut().size as u32);
         let _ = (sw, sh);
-        let (target, _) = viewport.renderer.render(tw, th, &view);
+        let (target, _) = if viewport.mode == GC_VIEWPORT_MODE_TWO_PASS {
+            match viewport.renderer.render_split(tw, th, &view) {
+                Some(r) => r,
+                // A view the split cannot take (a crop, a turn, a mask)
+                // draws the single pass, as the plan's fallback says.
+                None => viewport.renderer.render(tw, th, &view),
+            }
+        } else {
+            viewport.renderer.render(tw, th, &view)
+        };
         let frame = match viewport.renderer.read_back(&target) {
             Ok(f) => f,
             Err(e) => {
@@ -805,6 +888,11 @@ pub unsafe extern "C" fn gc_viewport_memory(
         };
         let transfer_bytes =
             3 * (greycard_render::fujifilm::TRANSFER_TABLE_SIZE as u64 + 1) * 4;
+        let intermediate_bytes = if viewport.mode == GC_VIEWPORT_MODE_TWO_PASS {
+            viewport.source.map_or(0, |(w, h)| w as u64 * h as u64 * 8)
+        } else {
+            0
+        };
         unsafe {
             *out = GcViewportMemory {
                 struct_size: std::mem::size_of::<GcViewportMemory>() as u32,
@@ -813,7 +901,12 @@ pub unsafe extern "C" fn gc_viewport_memory(
                 target_bytes,
                 lut_bytes,
                 transfer_bytes,
-                total_bytes: source_bytes + target_bytes + lut_bytes + transfer_bytes,
+                intermediate_bytes,
+                total_bytes: source_bytes
+                    + target_bytes
+                    + lut_bytes
+                    + transfer_bytes
+                    + intermediate_bytes,
             }
         };
         crate::GC_OK
@@ -1181,9 +1274,16 @@ mod tests {
         );
         let mut viewport: *mut GcViewport = std::ptr::null_mut();
         let mut error = [0u8; 512];
+        let create = GcViewportCreate {
+            struct_size: std::mem::size_of::<GcViewportCreate>() as u32,
+            abi_version: GC_ABI_VERSION,
+            mode: 0,
+            reserved: 0,
+        };
         let code = unsafe {
             gc_viewport_create(
                 std::ptr::null_mut(),
+                &create,
                 &mut viewport,
                 error.as_mut_ptr().cast(),
                 error.len(),
@@ -1484,8 +1584,20 @@ mod tests {
         assert_eq!(code, crate::GC_OK, "finish: {}", error_text(&error));
 
         let mut viewport: *mut GcViewport = std::ptr::null_mut();
+        let create = GcViewportCreate {
+            struct_size: std::mem::size_of::<GcViewportCreate>() as u32,
+            abi_version: GC_ABI_VERSION,
+            mode: GC_VIEWPORT_MODE_TWO_PASS,
+            reserved: 0,
+        };
         let code = unsafe {
-            gc_viewport_create(engine, &mut viewport, error.as_mut_ptr().cast(), error.len())
+            gc_viewport_create(
+                engine,
+                &create,
+                &mut viewport,
+                error.as_mut_ptr().cast(),
+                error.len(),
+            )
         };
         assert_eq!(code, crate::GC_OK, "create: {}", error_text(&error));
         let src = GcViewportSource {
@@ -1538,6 +1650,7 @@ mod tests {
             target_bytes: 0,
             lut_bytes: 0,
             transfer_bytes: 0,
+            intermediate_bytes: 0,
             total_bytes: 0,
         };
         assert_eq!(unsafe { gc_viewport_memory(viewport, &mut memory) }, crate::GC_OK);

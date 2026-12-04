@@ -648,6 +648,9 @@ namespace Fujify.Services.PhotoEditor
         /// adapter, so a test can hold a device with no usable viewport.
         /// </summary>
         public const uint ViewportForceSoftware = 1;
+        /// <summary>GcViewportView.Flags: draw past 1:1 as whole
+        /// picture pixels.</summary>
+        public const uint ViewportViewBlocks = 1;
 
         [StructLayout(LayoutKind.Sequential)]
         public struct GcViewportCapsRequest
@@ -680,6 +683,17 @@ namespace Fujify.Services.PhotoEditor
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        public struct GcViewportCreate
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            /// <summary>0 the best this adapter can do, 1 the single
+            /// pass, 2 the two pass.</summary>
+            public uint Mode;
+            public uint Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         public struct GcViewportSource
         {
             public uint StructSize;
@@ -700,7 +714,7 @@ namespace Fujify.Services.PhotoEditor
             public float Zoom;
             public float CenterX;
             public float CenterY;
-            public uint Reserved;
+            public uint Flags;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -724,6 +738,7 @@ namespace Fujify.Services.PhotoEditor
             public ulong TargetBytes;
             public ulong LutBytes;
             public ulong TransferBytes;
+            public ulong IntermediateBytes;
             public ulong TotalBytes;
         }
 
@@ -737,6 +752,7 @@ namespace Fujify.Services.PhotoEditor
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int gc_viewport_create(
             IntPtr engine,
+            ref GcViewportCreate create,
             out IntPtr viewport,
             byte[] error,
             UIntPtr errorLen);

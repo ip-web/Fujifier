@@ -393,3 +393,34 @@ fn patch_0017_viewport_plan_remains() {
     assert!(patch("0017-viewport-plan.patch").contains("gc_viewport_plan"));
 }
 
+#[test]
+fn patch_0018_viewport_two_pass_remains() {
+    let shader = read("native/vendor/greycard/crates/greycard-viewport/src/viewport.wgsl");
+    for marker in [
+        "fn fs_split(",
+        "p.cubic.w > 4.5 && p.cubic.w < 5.5",
+    ] {
+        assert!(shader.contains(marker), "0018 lost: {marker}");
+    }
+    let draw = read("native/vendor/greycard/crates/greycard-viewport/src/render/draw.rs");
+    for marker in [
+        "pub fn render_split(",
+        "DrawMode::PassA",
+        "Through::AfterDisplay",
+        "fn splittable(",
+        "pub fn split_a_draws(",
+    ] {
+        assert!(draw.contains(marker), "0018 lost: {marker}");
+    }
+    assert!(
+        read("native/vendor/greycard/crates/greycard-viewport/src/render/mod.rs")
+            .contains("pub const INTERMEDIATE_FORMAT"),
+        "0018 lost: the intermediate format"
+    );
+    assert!(
+        read("native/vendor/greycard/crates/greycard-viewport/src/render/split_tests.rs")
+            .contains("fn the_two_pass_viewport_is_the_single_pass_over_the_view("),
+        "0018 lost: the split regression test"
+    );
+    assert!(patch("0018-viewport-two-pass.patch").contains("fs_split"));
+}

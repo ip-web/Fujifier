@@ -230,6 +230,21 @@ enum Through {
     /// The developed picture stopped where the curves take it in: the
     /// encoded working-space values `tap` names, through no table.
     Tap(Tap),
+    /// V2: stopped after the develop and the display transform, at the
+    /// color the point curves take in: the two-pass viewport's first
+    /// pass, written at the source's own pixels.
+    AfterDisplay,
+}
+
+/// Which pipeline a draw runs: the single pass, the two-pass
+/// viewport's second pass (the view and the final look on the
+/// intermediate), or the first pass (the develop, at the source's
+/// pixels, stopped after the display transform).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrawMode {
+    Single,
+    Split,
+    PassA,
 }
 
 impl Renderer {
@@ -279,7 +294,15 @@ impl Renderer {
         } else {
             Through::Tap(tap)
         };
-        self.draw_source(encoder, target, v, self.shown(), through, Part::WHOLE);
+        self.draw_source(
+            encoder,
+            target,
+            v,
+            self.shown(),
+            through,
+            Part::WHOLE,
+            DrawMode::Single,
+        );
     }
 
     /// [`Self::draw`], of `layer` alone.
@@ -303,6 +326,7 @@ impl Renderer {
             self.shown(),
             through,
             Part { rect: None, layer },
+            DrawMode::Single,
         );
     }
 
@@ -350,9 +374,15 @@ impl Renderer {
         source: Option<(&gpu::Texture, (u32, u32))>,
         through: Through,
         part: Part,
+        mode: DrawMode,
     ) {
         let Part { rect, layer } = part;
         let encoded = through == Through::Encoded;
+        let pipeline = match mode {
+            DrawMode::Single => &self.pipeline,
+            DrawMode::Split => &self.pipeline_split,
+            DrawMode::PassA => &self.pipeline_a,
+        };
         // The source the view is in: its full size, stood on end by
         // an odd turn the texture has not caught up with.
         let k = source.map_or(1, |(s, full)| self.factor_of(s, full));
@@ -448,6 +478,7 @@ impl Renderer {
                     Through::Tap(Tap::BeforeCurves) => 2.0,
                     Through::Tap(Tap::BeforeGlobalCurves) => 3.0,
                     Through::Tap(Tap::AfterCurves) => 4.0,
+                    Through::AfterDisplay => 5.0,
                     Through::Monitor | Through::Encoded => 0.0,
                 },
             ],
@@ -610,7 +641,7 @@ impl Renderer {
         // on the camera's JPEG, nor a compare view's tile.
         let source = source.map(|(s, _)| s);
         let taps = source
-            .filter(|_| !encoded && rect.is_none())
+            .filter(|_| mode != DrawMode::PassA && !encoded && rect.is_none())
             .and_then(|_| osharp::Taps::of(v));
         // Off, its targets are let go of; not by a tapped analysis,
         // whose view has it off only because it stops before it.
@@ -793,7 +824,7 @@ impl Renderer {
             None => shade(
                 encoder,
                 &params,
-                &self.pipeline,
+                pipeline,
                 target,
                 load,
                 &self.osharp.none,
@@ -801,6 +832,11 @@ impl Renderer {
             // The luminance, its blur across, then the picture with
             // the blur down read from that.
             Some(t) => {
+                let lum_pipeline = if mode == DrawMode::Split {
+                    &self.osharp.lum_pipeline_split
+                } else {
+                    &self.osharp.lum_pipeline
+                };
                 // The luminance with a margin of the blur's reach past
                 // each side of the target: drawn as the target's own
                 // pixels are, moved in by the margin.
@@ -824,7 +860,7 @@ impl Renderer {
                 shade(
                     encoder,
                     &first,
-                    &self.osharp.lum_pipeline,
+                    lum_pipeline,
                     &lum,
                     gpu::LoadOp::Clear(gpu::Color {
                         r: -1.0,
@@ -839,7 +875,7 @@ impl Renderer {
                     tile: params.tile,
                     ..first
                 };
-                shade(encoder, &last, &self.pipeline, target, load, &across);
+                shade(encoder, &last, pipeline, target, load, &across);
             }
         }
     }
@@ -987,6 +1023,7 @@ impl Renderer {
             None,
             Through::Encoded,
             Part::WHOLE,
+            DrawMode::Single,
         );
         for tile in tiles {
             self.draw_source(
@@ -999,6 +1036,7 @@ impl Renderer {
                     rect: Some(tile.rect),
                     layer: Layer::Both,
                 },
+                DrawMode::Single,
             );
         }
         if let Some(color) = peaking {
@@ -1300,4 +1338,217 @@ impl Renderer {
         buffer.unmap();
         image::RgbaImage::from_raw(w, h, out).context("read back size")
     }
+    /// V2: whether this view can run in two passes here. The first
+    /// pass works at the source's own pixels with no view: it needs an
+    /// unturned, unreduced source whose frame is the whole picture, no
+    /// local adjustments (their masks and per-local tables belong to
+    /// the develop, which pass A holds), and no mask overlay.
+    /// Everything else stays on the single pass, which the plan names.
+    fn splittable(&self, v: &View) -> bool {
+        let Some(source) = &self.source else { return false };
+        if self.encoded || self.lent.is_some() {
+            return false;
+        }
+        if !v.locals.is_empty() || v.show_mask.is_some() || v.source_turn != 0 {
+            return false;
+        }
+        let (w, h) = (source.width(), source.height());
+        if self.full != (w, h) || w == 0 || h == 0 {
+            return false;
+        }
+        let (fw, fh) = (w as f32, h as f32);
+        v.matrix == [[1.0, 0.0], [0.0, 1.0]]
+            && v.persp == [0.0, 0.0]
+            && v.plane == (fw, fh)
+            && v.frame_origin == (0.0, 0.0)
+            && v.frame_size == (fw, fh)
+    }
+
+    /// The look pass A draws: the view with its geometry set to the
+    /// identity and the fields only the final look reads cleared, so a
+    /// pan, a zoom, a curve, a grain amount or the display table does
+    /// not draw it again.
+    fn pass_a_view(v: &View, w: u32, h: u32) -> View {
+        View {
+            zoom: 1.0,
+            pixel: 1.0,
+            blocks: false,
+            center: (w as f32 / 2.0, h as f32 / 2.0),
+            matrix: [[1.0, 0.0], [0.0, 1.0]],
+            persp: [0.0, 0.0],
+            plane: (w as f32, h as f32),
+            cubic: false,
+            frame_origin: (0.0, 0.0),
+            frame_size: (w as f32, h as f32),
+            curves: greycard_edit::Curves::default().bake(),
+            grain: greycard_edit::Grain::default(),
+            output_sharpen: greycard_edit::OutputSharpen::default(),
+            warn: Warn::default(),
+            peaking: None,
+            canvas: [0.0; 3],
+            show_mask: None,
+            show_sharpen: false,
+            mask_alone: false,
+            weigh_by: None,
+            source_turn: 0,
+            ..v.clone()
+        }
+    }
+
+    /// Draw pass A when the develop changed, and hand back the
+    /// intermediate: the develop and the display transform at the
+    /// source's own pixels, in `INTERMEDIATE_FORMAT`.
+    fn pass_a(&mut self, v: &View) -> Option<gpu::Texture> {
+        let (w, h) = {
+            let source = self.source.as_ref()?;
+            (source.width(), source.height())
+        };
+        let look = Self::pass_a_view(v, w, h);
+        if let (Some((kw, kh, k)), Some(tex)) = (&self.split_key, &self.split_tex)
+            && *kw == w
+            && *kh == h
+            && k == &look
+        {
+            return Some(tex.clone());
+        }
+        let texture = self.device.create_texture(&gpu::TextureDescriptor {
+            label: Some("viewport developed"),
+            size: gpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: gpu::TextureDimension::D2,
+            format: INTERMEDIATE_FORMAT,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT
+                | gpu::TextureUsages::TEXTURE_BINDING
+                | gpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        {
+            let source = self.source.as_ref()?;
+            let mut encoder =
+                self.device
+                    .create_command_encoder(&gpu::CommandEncoderDescriptor {
+                        label: Some("viewport pass a"),
+                    });
+            self.draw_source(
+                &mut encoder,
+                &texture,
+                &look,
+                Some((source, (w, h))),
+                Through::AfterDisplay,
+                Part::WHOLE,
+                DrawMode::PassA,
+            );
+            self.queue.submit(Some(encoder.finish()));
+        }
+        self.split_a_draws += 1;
+        self.split_tex = Some(texture.clone());
+        self.split_key = Some((w, h, look));
+        Some(texture)
+    }
+
+    /// How many times pass A has drawn, over this renderer's life.
+    pub fn split_a_draws(&self) -> u64 {
+        self.split_a_draws
+    }
+
+    /// V2: draw the view in two passes and hand back the display
+    /// target and whether it was drawn. `None` when this view cannot
+    /// run in two passes here; the caller draws the single pass then.
+    /// Pass A runs only when the develop changed; a pan or a zoom
+    /// draws pass B alone, over the intermediate it left.
+    pub fn render_split(
+        &mut self,
+        width: u32,
+        height: u32,
+        v: &View,
+    ) -> Option<(gpu::Texture, bool)> {
+        if !self.splittable(v) {
+            return None;
+        }
+        self.sync_fujifilm(v);
+        let invalidated = self.redraw;
+        let same = !self.redraw
+            && self
+                .drawn
+                .as_ref()
+                .is_some_and(|(w, h, d)| *w == width && *h == height && d == v);
+        if same && let Some(t) = &self.target {
+            return Some((t.clone(), false));
+        }
+        self.redraw = false;
+        self.drawn = Some((width, height, v.clone()));
+        if invalidated {
+            self.split_key = None;
+        }
+        let target = match &self.target {
+            Some(t) if t.width() == width && t.height() == height => t.clone(),
+            _ => {
+                let t = self.make_target("viewport target", width, height);
+                self.target = Some(t.clone());
+                t
+            }
+        };
+        let intermediate = self.pass_a(v)?;
+        let full = (intermediate.width(), intermediate.height());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&gpu::CommandEncoderDescriptor {
+                label: Some("viewport split"),
+            });
+        if let Some(color) = v.peaking {
+            self.draw_source(
+                &mut encoder,
+                &target,
+                v,
+                Some((&intermediate, full)),
+                Through::Monitor,
+                Part {
+                    rect: None,
+                    layer: Layer::Bare,
+                },
+                DrawMode::Split,
+            );
+            let rects: Vec<_> = shown_rect(v, (0, 0, width, height)).into_iter().collect();
+            self.peak(&mut encoder, &target, &rects, color);
+            let overlays = v.warn != Warn::default()
+                || v.show_mask.is_some()
+                || v.show_sharpen
+                || self.gamut_marks;
+            if overlays {
+                self.draw_source(
+                    &mut encoder,
+                    &target,
+                    v,
+                    Some((&intermediate, full)),
+                    Through::Monitor,
+                    Part {
+                        rect: None,
+                        layer: Layer::Overlays,
+                    },
+                    DrawMode::Split,
+                );
+            }
+        } else {
+            self.draw_source(
+                &mut encoder,
+                &target,
+                v,
+                Some((&intermediate, full)),
+                Through::Monitor,
+                Part {
+                    rect: None,
+                    layer: Layer::Both,
+                },
+                DrawMode::Split,
+            );
+        }
+        self.queue.submit(Some(encoder.finish()));
+        Some((target, true))
+    }
+
 }
