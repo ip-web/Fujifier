@@ -1,0 +1,218 @@
+/*
+ * This file is part of Fujify.
+ *
+ * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System;
+using System.Globalization;
+using System.Threading;
+using System.Threading.Tasks;
+using Avalonia.Threading;
+using Fujify.Services.PhotoEditor;
+using static Fujify.Services.PhotoEditor.GreyCardNative;
+
+namespace Fujify.ViewModels
+{
+    /// <summary>
+    /// V3: the developer-only GPU viewport host in the editor preview.
+    /// With the setting off nothing here runs and the editor is master's.
+    /// With it on the whole view and the zoomed ROI ask the host first;
+    /// a plan that says CPU, a refused create, a lost device or any
+    /// render error returns no frame, the CPU preview draws the same
+    /// generation and the status strip says why.
+    /// </summary>
+    public sealed partial class PhotoEditorViewModel
+    {
+        private GreyCardViewportHost? _viewportHost;
+        private bool _viewportHostResolved;
+        private string _viewportHostStatus = string.Empty;
+
+        /// <summary>The host's path and its fallback, shown in the
+        /// timing strip. Empty when the developer setting is off.</summary>
+        public string ViewportHostStatus
+        {
+            get => _viewportHostStatus;
+            private set
+            {
+                if (SetProperty(ref _viewportHostStatus, value))
+                {
+                    OnPropertyChanged(nameof(HasViewportHostStatus));
+                }
+            }
+        }
+
+        public bool HasViewportHostStatus => !string.IsNullOrEmpty(_viewportHostStatus);
+
+        internal GreyCardViewportHost? ViewportHostForTests => _viewportHost;
+
+        private bool EnsureViewportHost()
+        {
+            if (_viewportHostResolved) return _viewportHost != null;
+            _viewportHostResolved = true;
+
+            ViewportHostOptions options = ViewportHostOptions.Resolve(_settingsService?.Settings);
+            if (!options.Enabled)
+            {
+                return false;
+            }
+
+            GreyCardViewportHost? host = GreyCardViewportHost.TryCreate(
+                _renderEngineSeam, _settingsService?.Settings);
+            if (host == null)
+            {
+                SetViewportHostStatus(
+                    "GPU viewport needs the available GreyCard engine; using the CPU preview");
+                return false;
+            }
+
+            _viewportHost = host;
+            SetViewportHostStatus(options.TwoPass
+                ? "GPU viewport (two-pass)"
+                : "GPU viewport (single-pass)");
+            return true;
+        }
+
+        private void SetViewportHostStatus(string text)
+        {
+            if (Dispatcher.UIThread.CheckAccess())
+            {
+                ViewportHostStatus = text;
+            }
+            else
+            {
+                Dispatcher.UIThread.Post(() => ViewportHostStatus = text);
+            }
+        }
+
+        /// <summary>Release the native device deterministically: the
+        /// editor closed, the image changed or the mode switched.</summary>
+        public void DisposeViewportHost()
+        {
+            GreyCardViewportHost? host = _viewportHost;
+            _viewportHost = null;
+            _viewportHostResolved = false;
+            host?.Dispose();
+        }
+
+        private readonly record struct ViewportHostAttempt(
+            PreviewFrame? Frame, bool Superseded, string? Fallback);
+
+        /// <summary>The whole view is the editing picture scaled to the
+        /// preview's own target edge (1600, as the CPU whole-image
+        /// target is), drawn 1:1 at the centre.</summary>
+        private static void WholeHostView(
+            int sourceWidth, int sourceHeight,
+            out int targetWidth, out int targetHeight, out float zoom)
+        {
+            int longEdge = Math.Min(1600, Math.Max(sourceWidth, sourceHeight));
+            double scale = longEdge / (double)Math.Max(1, Math.Max(sourceWidth, sourceHeight));
+            targetWidth = Math.Max(1, (int)Math.Round(sourceWidth * scale));
+            targetHeight = Math.Max(1, (int)Math.Round(sourceHeight * scale));
+            zoom = (float)(targetWidth / (double)Math.Max(1, sourceWidth));
+        }
+
+        /// <summary>The zoomed view is the ROI the CPU region render
+        /// would ask for, at the viewport's pixel cap, with the source
+        /// centre at the ROI's centre.</summary>
+        private void RoiHostView(
+            int roiWidth, int roiHeight,
+            out int targetWidth, out int targetHeight, out float zoom)
+        {
+            int viewportWidth, viewportHeight;
+            lock (_ctsLock)
+            {
+                viewportWidth = _viewportPhysW > 100 ? _viewportPhysW : 1600;
+                viewportHeight = _viewportPhysH > 100 ? _viewportPhysH : 1000;
+            }
+
+            int dstWidth = Math.Max(1, roiWidth);
+            int dstHeight = Math.Max(1, roiHeight);
+            long maxTargetPixels = (long)(viewportWidth * 1.25) * (long)(viewportHeight * 1.25);
+            if ((long)roiWidth * roiHeight > Math.Max(maxTargetPixels, 1_800_000L) &&
+                (roiWidth > viewportWidth || roiHeight > viewportHeight))
+            {
+                double scale = Math.Min(viewportWidth * 1.20 / roiWidth, viewportHeight * 1.20 / roiHeight);
+                if (scale < 0.85)
+                {
+                    dstWidth = Math.Max(32, (int)Math.Round(roiWidth * scale));
+                    dstHeight = Math.Max(32, (int)Math.Round(roiHeight * scale));
+                }
+            }
+            dstWidth = Math.Min(dstWidth, Math.Max(1, roiWidth));
+            dstHeight = Math.Min(dstHeight, Math.Max(1, roiHeight));
+
+            targetWidth = dstWidth;
+            targetHeight = dstHeight;
+            zoom = dstWidth / (float)Math.Max(1, roiWidth);
+        }
+
+        private bool CanUseViewportHost(
+            IOpenImage? image,
+            RawEditParameters edit,
+            bool compare,
+            string? overlayMaskId,
+            PointColorTarget? visualizePointColor,
+            bool visualizeSpots)
+        {
+            if (_viewportHost == null) return false;
+            if (image is not GreyCardOpenImage) return false;
+            if (compare || IsCropMode) return false;
+            if (overlayMaskId != null || visualizePointColor != null || visualizeSpots) return false;
+            if (!GreyCardViewportHost.GeometryIsIdentity(edit)) return false;
+            if (edit.HasAnyMaskModifications) return false;
+            if (edit.HasRetouchOrLensBlurModifications) return false;
+            return true;
+        }
+
+        private async Task<ViewportHostAttempt> RenderViewportHostAsync(
+            GreyCardOpenImage image,
+            RawEditParameters edit,
+            float baseLiftEv,
+            int targetWidth,
+            int targetHeight,
+            float zoom,
+            float centerX,
+            float centerY,
+            ulong generation,
+            CancellationToken ct)
+        {
+            GreyCardViewportHost host = _viewportHost!;
+            string identity = string.Create(
+                CultureInfo.InvariantCulture,
+                $"{_activeDecodedPath}|{image.Handle.ToInt64()}");
+            var request = new ViewportHostRequest(
+                image.Handle, identity,
+                image.Metadata.DisplayWidth, image.Metadata.DisplayHeight,
+                edit, baseLiftEv, targetWidth, targetHeight, zoom, centerX, centerY,
+                generation);
+            ViewportHostResult result = await host.RenderAsync(request, ct).ConfigureAwait(false);
+            if (result.Superseded)
+            {
+                return new ViewportHostAttempt(null, true, null);
+            }
+            if (result.Frame != null)
+            {
+                string mode = result.Mode == GreyCardViewportMode.TwoPass ? "two-pass" : "single-pass";
+                SetViewportHostStatus($"GPU viewport ({mode})");
+                return new ViewportHostAttempt(result.Frame, false, null);
+            }
+            string reason = result.FallbackReason ?? "the viewport is unavailable";
+            SetViewportHostStatus($"GPU viewport: {reason}; using the CPU preview");
+            return new ViewportHostAttempt(null, false, reason);
+        }
+    }
+}

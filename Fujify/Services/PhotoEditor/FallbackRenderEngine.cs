@@ -47,6 +47,10 @@ namespace Fujify.Services.PhotoEditor
         public bool IsFallbackActive => !_primary.Capabilities.IsAvailable;
         public string? FallbackReason => Capabilities.FallbackReason;
 
+        /// <summary>V3: the wrapped engine, so the viewport host can reach
+        /// the GreyCard engine the seam advertises.</summary>
+        internal IRenderEngine PrimaryEngine => _primary;
+
         private bool UsePrimary => _primary.Capabilities.IsAvailable && _primary.Capabilities.SupportsPreview;
 
         private RenderEngineCapabilities BuildCapabilities()

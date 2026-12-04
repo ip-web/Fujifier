@@ -404,6 +404,78 @@ namespace Fujify.Services.PhotoEditor
         public static bool IsNativeAvailable => GreyCardNative.IsAvailable;
         internal IntPtr HandleForTests => _engine;
 
+        /// <summary>V3: the native engine a viewport host creates its
+        /// device from and renders against.</summary>
+        internal IntPtr NativeHandle => _engine;
+
+        /// <summary>V3: put the host's edit on the engine exactly as a
+        /// preview does (capability mapping and LUT upload included).</summary>
+        internal void PrepareViewportEdit(
+            RawEditParameters edit, float baseLiftEv, float frameAspect) =>
+            SyncEdit(edit, baseLiftEv, frameAspect);
+
+        /// <summary>V3: the developed linear working picture the viewport
+        /// source is (the same picture `gc_preview` finishes), at the
+        /// open image's size. ABI 7 has no dedicated export for it; this
+        /// is the diagnostic linear export the V1/V2 gates used.</summary>
+        internal float[]? ReadDevelopedWorkingPicture(
+            IntPtr imageHandle, int displayWidth, int displayHeight,
+            out int width, out int height, out string? error)
+        {
+            width = Math.Max(1, displayWidth);
+            height = Math.Max(1, displayHeight);
+            error = null;
+            try
+            {
+                var desc = new GreyCardNative.GcDebugImageDesc
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcDebugImageDesc>(),
+                    AbiVersion = GreyCardNative.AbiVersion,
+                    Width = (uint)width,
+                    Height = (uint)height,
+                    Format = GreyCardNative.PixelF32RgbLinearWorking
+                };
+                var info = new GreyCardNative.GcDebugImageInfo
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcDebugImageInfo>(),
+                    AbiVersion = GreyCardNative.AbiVersion
+                };
+                var pixels = new float[width * height * 3];
+                byte[] errorBytes = new byte[4096];
+                var pin = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+                try
+                {
+                    int code = GreyCardNative.gc_debug_linear(
+                        _engine, imageHandle, ref desc, pin.AddrOfPinnedObject(),
+                        (UIntPtr)(pixels.Length * 4), ref info, errorBytes,
+                        (UIntPtr)errorBytes.Length);
+                    if (code != GreyCardNative.Ok)
+                    {
+                        error = GreyCardNative.ErrorText(errorBytes);
+                        return null;
+                    }
+                }
+                finally
+                {
+                    pin.Free();
+                }
+                width = (int)info.Width;
+                height = (int)info.Height;
+                if (pixels.Length != width * height * 3)
+                {
+                    var exact = new float[width * height * 3];
+                    Array.Copy(pixels, exact, Math.Min(pixels.Length, exact.Length));
+                    return exact;
+                }
+                return pixels;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return null;
+            }
+        }
+
         internal (ulong Bytes, ulong Hits, ulong Misses, ulong Evictions, ulong Budget)
             GetPreparedCacheInfo(IOpenImage image)
         {
@@ -1244,7 +1316,7 @@ namespace Fujify.Services.PhotoEditor
                     Math.Max(1, (int)Math.Round(sourceH * scale)));
         }
 
-        private static HistogramData BuildHistogram(byte[] bgra)
+        internal static HistogramData BuildHistogram(byte[] bgra)
         {
             var luma = new int[256];
             var r = new int[256];

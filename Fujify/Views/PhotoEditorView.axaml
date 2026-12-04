@@ -1045,12 +1045,15 @@
                         <!-- Desktop EXIF Strip -->
                         <Border IsVisible="{Binding IsDesktopLayout}"
                                 Background="#14161D" BorderBrush="#1AFFFFFF" BorderThickness="0,1,0,0" Padding="12,5">
-                            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                            <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="10">
                                 <TextBlock Grid.Column="0" Text="{Binding ExifSummaryText}" FontSize="10"
                                            Foreground="{DynamicResource AppTextPrimaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                                <TextBlock Grid.Column="1" Text="{Binding ImageDimensionsText}" FontSize="10"
+                                <TextBlock Grid.Column="1" Text="{Binding ViewportHostStatus}" FontSize="10"
+                                           Foreground="{DynamicResource AppTextSecondaryBrush}" VerticalAlignment="Center"
+                                           IsVisible="{Binding HasViewportHostStatus}"/>
+                                <TextBlock Grid.Column="2" Text="{Binding ImageDimensionsText}" FontSize="10"
                                            Foreground="{DynamicResource AppTextSecondaryBrush}" VerticalAlignment="Center"/>
-                                <TextBlock Grid.Column="2" Text="{Binding RenderTimingText}" FontSize="10"
+                                <TextBlock Grid.Column="3" Text="{Binding RenderTimingText}" FontSize="10"
                                            Foreground="{DynamicResource AppAccentBrush}" VerticalAlignment="Center"/>
                             </Grid>
                         </Border>

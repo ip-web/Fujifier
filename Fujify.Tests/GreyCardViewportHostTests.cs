@@ -1,0 +1,530 @@
+/*
+ * This file is part of Fujify.
+ *
+ * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Fujify.Services;
+using Fujify.Services.PhotoEditor;
+using Xunit;
+
+namespace Fujify.Tests
+{
+    /// <summary>
+    /// V3: the viewport host's rules without a GPU. The fake ABI and
+    /// engine stand in for ABI 7, so the path choice, coalescing,
+    /// dispose/recreate and forced-failure cases run headless and
+    /// deterministically.
+    /// </summary>
+    [Trait("Category", "Fast")]
+    public class GreyCardViewportHostTests
+    {
+        private static GreyCardNative.GreyCardViewportPlan Plan(
+            GreyCardNative.GreyCardViewportMode mode, string reason = "test reason")
+        {
+            return new GreyCardNative.GreyCardViewportPlan(
+                mode, 100, 80, 1600, 1280,
+                mode == GreyCardNative.GreyCardViewportMode.TwoPass
+                    ? GreyCardNative.GreyCardViewportIntermediate.Rgba16Float
+                    : GreyCardNative.GreyCardViewportIntermediate.None,
+                mode == GreyCardNative.GreyCardViewportMode.TwoPass ? 1_024_000UL : 0UL,
+                reason);
+        }
+
+        private sealed class FakeApi : IGreyCardViewportApi
+        {
+            public Func<uint, uint, uint, GreyCardNative.GreyCardViewportPlan?> Plan =
+                (_, _, _) => GreyCardViewportHostTests.Plan(
+                    GreyCardNative.GreyCardViewportMode.TwoPass);
+
+            public int CreateCode = GreyCardNative.Ok;
+            public string CreateErrorText = string.Empty;
+            public int RenderCode = GreyCardNative.Ok;
+            public bool SourceOk = true;
+            public bool ViewOk = true;
+
+            public int CreateCalls;
+            public int DestroyCalls;
+            public int SetSourceCalls;
+            public int SetViewCalls;
+            public int RenderCalls;
+            public uint LastCreateMode;
+            public uint LastSourceWidth;
+            public uint LastSourceHeight;
+            public int LastTargetWidth;
+            public int LastTargetHeight;
+            public float LastZoom;
+            public float LastCenterX;
+            public float LastCenterY;
+
+            public readonly HashSet<IntPtr> Live = new();
+            public ManualResetEventSlim? RenderEntered;
+            public ManualResetEventSlim? RenderGate;
+
+            private int _nextHandle = 100;
+
+            public GreyCardNative.GreyCardViewportPlan? PlanViewport(
+                uint sourceWidth, uint sourceHeight, uint maxEdge, uint flags) =>
+                Plan(sourceWidth, sourceHeight, maxEdge);
+
+            public int Create(IntPtr engine, uint mode, out IntPtr viewport, out string error)
+            {
+                CreateCalls++;
+                LastCreateMode = mode;
+                error = CreateErrorText;
+                if (CreateCode != GreyCardNative.Ok)
+                {
+                    viewport = IntPtr.Zero;
+                    return CreateCode;
+                }
+                viewport = (IntPtr)Interlocked.Increment(ref _nextHandle);
+                Live.Add(viewport);
+                return GreyCardNative.Ok;
+            }
+
+            public void Destroy(IntPtr viewport)
+            {
+                DestroyCalls++;
+                Live.Remove(viewport);
+            }
+
+            public bool SetSource(IntPtr viewport, float[] rgb, int width, int height, out string error)
+            {
+                SetSourceCalls++;
+                LastSourceWidth = (uint)width;
+                LastSourceHeight = (uint)height;
+                error = string.Empty;
+                return SourceOk;
+            }
+
+            public bool SetView(IntPtr viewport, int targetWidth, int targetHeight, float zoom,
+                float centerX, float centerY, out string error)
+            {
+                SetViewCalls++;
+                LastTargetWidth = targetWidth;
+                LastTargetHeight = targetHeight;
+                LastZoom = zoom;
+                LastCenterX = centerX;
+                LastCenterY = centerY;
+                error = string.Empty;
+                return ViewOk;
+            }
+
+            public int Render(IntPtr viewport, IntPtr engine, byte[] rgba, out int width, out int height,
+                long readbackBytes, out string error)
+            {
+                RenderCalls++;
+                RenderEntered?.Set();
+                RenderGate?.Wait(5000);
+                width = LastTargetWidth;
+                height = LastTargetHeight;
+                for (int i = 0; i < rgba.Length; i += 4)
+                {
+                    rgba[i] = (byte)(i & 0xFF);
+                    rgba[i + 1] = 64;
+                    rgba[i + 2] = 32;
+                    rgba[i + 3] = 255;
+                }
+                error = string.Empty;
+                return RenderCode;
+            }
+        }
+
+        private sealed class FakeEngine : IViewportHostEngine
+        {
+            public IntPtr Handle => (IntPtr)7;
+            public int PrepareCalls;
+            public int ReadCalls;
+            public Exception? PrepareException;
+
+            public void PrepareEdit(RawEditParameters edit, float baseLiftEv, float frameAspect)
+            {
+                PrepareCalls++;
+                if (PrepareException != null) throw PrepareException;
+            }
+
+            public float[]? ReadDevelopedWorkingPicture(
+                IntPtr imageHandle, int displayWidth, int displayHeight,
+                out int width, out int height, out string? error)
+            {
+                ReadCalls++;
+                width = displayWidth;
+                height = displayHeight;
+                error = null;
+                var rgb = new float[displayWidth * displayHeight * 3];
+                for (int i = 0; i < rgb.Length; i++) rgb[i] = 0.25f;
+                return rgb;
+            }
+        }
+
+        private static ViewportHostRequest Request(
+            string identity = "a",
+            RawEditParameters? edit = null,
+            int targetWidth = 50,
+            int targetHeight = 40,
+            float zoom = 0.5f,
+            float centerX = 50f,
+            float centerY = 40f,
+            ulong generation = 1)
+        {
+            return new ViewportHostRequest(
+                (IntPtr)1, identity, 100, 80, edit ?? new RawEditParameters(),
+                0f, targetWidth, targetHeight, zoom, centerX, centerY, generation);
+        }
+
+        private static (GreyCardViewportHost Host, FakeApi Api, FakeEngine Engine) Create(
+            bool twoPass = false)
+        {
+            var api = new FakeApi();
+            var engine = new FakeEngine();
+            return (new GreyCardViewportHost(api, engine, twoPass), api, engine);
+        }
+
+        [Fact]
+        public async Task TheDefaultIsASinglePassAndTheSettingSelectsTwoPass()
+        {
+            var (single, api, _) = Create(twoPass: false);
+            try
+            {
+                ViewportHostResult result = await single.RenderAsync(Request(), CancellationToken.None);
+                Assert.NotNull(result.Frame);
+                Assert.Equal((uint)1, api.LastCreateMode);
+                Assert.Equal(GreyCardNative.GreyCardViewportMode.SinglePass, single.LastMode);
+            }
+            finally { single.Dispose(); }
+
+            var (two, api2, _) = Create(twoPass: true);
+            try
+            {
+                ViewportHostResult result = await two.RenderAsync(Request(), CancellationToken.None);
+                Assert.NotNull(result.Frame);
+                Assert.Equal((uint)2, api2.LastCreateMode);
+                Assert.Equal(GreyCardNative.GreyCardViewportMode.TwoPass, two.LastMode);
+            }
+            finally { two.Dispose(); }
+        }
+
+        [Fact]
+        public async Task ACpuPlanFallsBackAndNeverCreatesAViewport()
+        {
+            var (host, api, engine) = Create();
+            api.Plan = (_, _, _) => Plan(
+                GreyCardNative.GreyCardViewportMode.Cpu, "shader did not compile");
+            try
+            {
+                ViewportHostResult result = await host.RenderAsync(Request(), CancellationToken.None);
+                Assert.Null(result.Frame);
+                Assert.False(result.Superseded);
+                Assert.Contains("shader did not compile", result.FallbackReason);
+                Assert.Equal(0, api.CreateCalls);
+                Assert.Equal(0, engine.ReadCalls);
+
+                ViewportHostResult again = await host.RenderAsync(Request(), CancellationToken.None);
+                Assert.Null(again.Frame);
+                Assert.Equal(0, api.CreateCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task TheSoftwareAdapterPlanIsTheCpuFallback()
+        {
+            var (host, api, _) = Create();
+            api.Plan = (_, _, _) => Plan(
+                GreyCardNative.GreyCardViewportMode.Cpu,
+                "software adapter: the shader did not compile");
+            ViewportHostChoice choice = host.ChoosePath(api.PlanViewport(100, 80, 50, 0));
+            Assert.False(choice.CanRun);
+            Assert.Equal(GreyCardNative.GreyCardViewportMode.Cpu, choice.Mode);
+            Assert.Contains("software adapter", choice.Reason);
+
+            ViewportHostResult result = await host.RenderAsync(Request(), CancellationToken.None);
+            Assert.Null(result.Frame);
+            Assert.Contains("software adapter", result.FallbackReason);
+            host.Dispose();
+        }
+
+        [Fact]
+        public async Task AForcedCreationErrorFallsBackWithoutRetryingForever()
+        {
+            var (host, api, _) = Create();
+            api.CreateCode = GreyCardNative.ErrNotImplemented;
+            api.CreateErrorText = "the viewport is not implemented on this adapter";
+            try
+            {
+                ViewportHostResult result = await host.RenderAsync(Request(), CancellationToken.None);
+                Assert.Null(result.Frame);
+                Assert.Contains("not implemented", result.FallbackReason);
+                Assert.Equal(1, api.CreateCalls);
+                Assert.Empty(api.Live);
+
+                ViewportHostResult again = await host.RenderAsync(Request(), CancellationToken.None);
+                Assert.Null(again.Frame);
+                Assert.Equal(1, api.CreateCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task ARefusedRenderFallsBackAndReleasesTheDevice()
+        {
+            var (host, api, _) = Create();
+            api.RenderCode = GreyCardNative.ErrPanic;
+            try
+            {
+                ViewportHostResult result = await host.RenderAsync(Request(), CancellationToken.None);
+                Assert.Null(result.Frame);
+                Assert.Contains("render failed", result.FallbackReason);
+                Assert.Equal(1, api.CreateCalls);
+                Assert.Equal(1, api.DestroyCalls);
+                Assert.Empty(api.Live);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task AMissingLutKeepsTheHostEnabledForTheNextFrame()
+        {
+            var (host, api, engine) = Create();
+            engine.PrepareException = new InvalidOperationException("LUT not installed");
+            try
+            {
+                ViewportHostResult failed = await host.RenderAsync(Request(), CancellationToken.None);
+                Assert.Null(failed.Frame);
+                Assert.Contains("LUT not installed", failed.FallbackReason);
+                Assert.Equal(0, api.CreateCalls);
+                Assert.Null(host.FailedReason);
+
+                engine.PrepareException = null;
+                ViewportHostResult recovered = await host.RenderAsync(Request(), CancellationToken.None);
+                Assert.NotNull(recovered.Frame);
+                Assert.Equal(1, api.CreateCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task AViewChangeRedrawsWithoutRecreatingOrReuploading()
+        {
+            var (host, api, engine) = Create();
+            try
+            {
+                ViewportHostResult first = await host.RenderAsync(Request(), CancellationToken.None);
+                Assert.NotNull(first.Frame);
+                ViewportHostResult second = await host.RenderAsync(
+                    Request(zoom: 1.25f, centerX: 20f, centerY: 30f, generation: 2),
+                    CancellationToken.None);
+                Assert.NotNull(second.Frame);
+                Assert.Equal(1, api.CreateCalls);
+                Assert.Equal(1, api.SetSourceCalls);
+                Assert.Equal(2, api.RenderCalls);
+                Assert.Equal(1.25f, api.LastZoom);
+                Assert.Equal(20f, api.LastCenterX);
+                Assert.Equal(30f, api.LastCenterY);
+                Assert.Equal(1, engine.ReadCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task AFinishOnlyEditKeepsTheUploadedSource()
+        {
+            var (host, api, engine) = Create();
+            var edit = new RawEditParameters { ExposureEv = 0f, Contrast = 0f };
+            try
+            {
+                await host.RenderAsync(Request(edit: edit), CancellationToken.None);
+                edit.ExposureEv = 0.75f;
+                edit.Contrast = 12f;
+                await host.RenderAsync(Request(edit: edit, generation: 2), CancellationToken.None);
+                Assert.Equal(1, engine.ReadCalls);
+                Assert.Equal(1, api.SetSourceCalls);
+            }
+            finally { host.Dispose(); }
+
+            var (host2, _, engine2) = Create();
+            var detailEdit = new RawEditParameters { Clarity = 0f };
+            try
+            {
+                await host2.RenderAsync(Request(edit: detailEdit), CancellationToken.None);
+                detailEdit.Clarity = 30f;
+                await host2.RenderAsync(Request(edit: detailEdit, generation: 2), CancellationToken.None);
+                Assert.Equal(2, engine2.ReadCalls);
+            }
+            finally { host2.Dispose(); }
+        }
+
+        [Fact]
+        public async Task OnlyTheNewestRequestRenders()
+        {
+            var (host, api, _) = Create();
+            api.RenderEntered = new ManualResetEventSlim(false);
+            api.RenderGate = new ManualResetEventSlim(false);
+            try
+            {
+                Task<ViewportHostResult> first = host.RenderAsync(
+                    Request(generation: 1), CancellationToken.None);
+                Assert.True(api.RenderEntered.Wait(5000), "the first render did not start");
+
+                Task<ViewportHostResult> second = host.RenderAsync(
+                    Request(generation: 2), CancellationToken.None);
+                Task<ViewportHostResult> third = host.RenderAsync(
+                    Request(generation: 3), CancellationToken.None);
+                api.RenderGate.Set();
+
+                ViewportHostResult firstResult = await first;
+                ViewportHostResult secondResult = await second;
+                ViewportHostResult thirdResult = await third;
+
+                Assert.NotNull(firstResult.Frame);
+                Assert.True(secondResult.Superseded);
+                Assert.NotNull(thirdResult.Frame);
+                Assert.Equal(2, api.RenderCalls);
+                Assert.Equal(2, host.Rendered);
+                Assert.True(host.Coalesced >= 1);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task DisposeReleasesTheNativeHandleAndRecreateCyclesDoNotLeak()
+        {
+            var api = new FakeApi();
+            var engine = new FakeEngine();
+            for (int i = 0; i < 20; i++)
+            {
+                var host = new GreyCardViewportHost(api, engine, preferTwoPass: i % 2 == 1);
+                ViewportHostResult result = await host.RenderAsync(
+                    Request(identity: $"cycle-{i}"), CancellationToken.None);
+                Assert.NotNull(result.Frame);
+                host.Dispose();
+                Assert.Empty(api.Live);
+            }
+            Assert.Equal(20, api.CreateCalls);
+            Assert.Equal(20, api.DestroyCalls);
+        }
+
+        [Fact]
+        public async Task ADisposedHostCompletesPendingRequestsWithoutAFrame()
+        {
+            var (host, api, _) = Create();
+            api.RenderEntered = new ManualResetEventSlim(false);
+            api.RenderGate = new ManualResetEventSlim(false);
+            Task<ViewportHostResult> running = host.RenderAsync(Request(), CancellationToken.None);
+            Assert.True(api.RenderEntered.Wait(5000));
+            Task<ViewportHostResult> pending = host.RenderAsync(
+                Request(generation: 2), CancellationToken.None);
+
+            Task dispose = Task.Run(host.Dispose);
+            api.RenderGate.Set();
+            await running;
+            ViewportHostResult pendingResult = await pending;
+            await dispose;
+
+            Assert.True(pendingResult.Superseded);
+            Assert.Empty(api.Live);
+        }
+
+        [Fact]
+        public void TheDeveloperSettingIsOffByDefaultAndOptionallyTwoPass()
+        {
+            string? saved = Environment.GetEnvironmentVariable(
+                ViewportHostOptions.EnvironmentVariable);
+            try
+            {
+                Environment.SetEnvironmentVariable(ViewportHostOptions.EnvironmentVariable, null);
+                ViewportHostOptions off = ViewportHostOptions.Resolve(new AppSettings());
+                Assert.False(off.Enabled);
+                Assert.False(off.TwoPass);
+
+                var settings = new AppSettings { EditorViewportHost = true };
+                ViewportHostOptions single = ViewportHostOptions.Resolve(settings);
+                Assert.True(single.Enabled);
+                Assert.False(single.TwoPass);
+
+                settings.EditorViewportHostTwoPass = true;
+                ViewportHostOptions two = ViewportHostOptions.Resolve(settings);
+                Assert.True(two.Enabled);
+                Assert.True(two.TwoPass);
+
+                Environment.SetEnvironmentVariable(
+                    ViewportHostOptions.EnvironmentVariable, "two-pass");
+                ViewportHostOptions fromEnvironment = ViewportHostOptions.Resolve(new AppSettings());
+                Assert.True(fromEnvironment.Enabled);
+                Assert.True(fromEnvironment.TwoPass);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(
+                    ViewportHostOptions.EnvironmentVariable, saved);
+            }
+        }
+
+        [Fact]
+        public async Task TheSettingOffNeverCreatesAHost()
+        {
+            string? saved = Environment.GetEnvironmentVariable(
+                ViewportHostOptions.EnvironmentVariable);
+            try
+            {
+                Environment.SetEnvironmentVariable(ViewportHostOptions.EnvironmentVariable, null);
+                IRenderEngine fujify = RenderEngineFactory.Create(RenderEngineKind.Fujify);
+                Assert.Null(GreyCardViewportHost.TryCreate(fujify, new AppSettings()));
+                Assert.Null(GreyCardViewportHost.TryCreate(
+                    fujify, new AppSettings { EditorViewportHost = true }));
+                await fujify.DisposeAsync();
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(
+                    ViewportHostOptions.EnvironmentVariable, saved);
+            }
+        }
+
+        [Fact]
+        public void TheDevelopKeyFollowsDetailButNotFinishChanges()
+        {
+            var edit = new RawEditParameters();
+            string baseline = GreyCardViewportHost.DevelopKey(Request(edit: edit));
+
+            var finish = new RawEditParameters { ExposureEv = 0.9f, Contrast = 20f, Saturation = 10f };
+            Assert.Equal(baseline, GreyCardViewportHost.DevelopKey(Request(edit: finish)));
+
+            var detail = new RawEditParameters { Clarity = 25f };
+            Assert.NotEqual(baseline, GreyCardViewportHost.DevelopKey(Request(edit: detail)));
+
+            var whiteBalance = new RawEditParameters { TemperatureKelvin = 4800f };
+            Assert.NotEqual(baseline, GreyCardViewportHost.DevelopKey(Request(edit: whiteBalance)));
+        }
+
+        [Fact]
+        public void GeometryBearingEditsStayOnTheCpuPath()
+        {
+            Assert.True(GreyCardViewportHost.GeometryIsIdentity(new RawEditParameters()));
+
+            Assert.False(GreyCardViewportHost.GeometryIsIdentity(
+                new RawEditParameters { Rotation90Steps = 1 }));
+            Assert.False(GreyCardViewportHost.GeometryIsIdentity(
+                new RawEditParameters { StraightenAngleDeg = 2f }));
+            Assert.False(GreyCardViewportHost.GeometryIsIdentity(
+                new RawEditParameters { CropWidth = 0.8f, CropHeight = 0.8f }));
+        }
+    }
+}
