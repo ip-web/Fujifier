@@ -41,6 +41,71 @@ nearest search for the round trip.
 | Colour NR | `DenoiseOptions.chroma` exists but is an engine option, not an edit field, and runs only with the profiled denoiser. The edit's `Noise` has no chroma. | unmapped |
 | Calibration | GreyCard's camera profile is the file's own DCP/calibration (`DevelopSettings.profile`); there is no Lightroom-style per-primary hue/saturation stage. | unmapped |
 | Point colour | No targeted-range stage in the edit or finish. | unmapped |
+| Dynamic range (100/200/400) | See the section below: Fujify couples a +0/+1/+2 stop base lift with a pre-LUT rational highlight shoulder above middle grey; GreyCard has only the frame's `lift`, read from EXIF, and no edit control or shoulder. | unmapped |
+
+## Dynamic range — what it is, and why GreyCard has no faithful control
+
+Fujify's `DynamicRange` (100/200/400) acts in two coupled places, both
+visible in the code:
+
+1. **Exposure.** `RenderSupport.ComputeBaseLiftEv(raw, dr)` adds
+   `log2(dr / 100)` to the file's `BaselineExposureEv` (0, +1 or +2
+   stops). The caller passes that lift into the render, so raising DR
+   opens the frame brighter as well as compressing its highlights.
+2. **A scene-linear highlight shoulder.** `RawPhotoRenderEngine`
+   (and, identically, `GpuPhotoRenderPipeline`) computes
+   `drK = (dr/100 − 1) / ((dr/100 − 0.18)(1 − 0.18))` and, for every
+   pixel whose luminance is above middle grey (0.18), replaces it by
+   `0.18 + (L − 0.18) / (1 + drK·(L − 0.18))`. This runs after camera
+   calibration and the scene tone, and before F-Gamut → F-Log2 → the
+   LUT. Nothing below middle grey is touched. DR100 sends `drK = 0`.
+
+`GreyCardDynamicRangeStudyTests` renders the default engine at DR100,
+200 and 400 with the base lift held at the DR100 value, so the numbers
+below are the shoulder alone. `shadow`, `midtone`, `highlight` are the
+means of the darkest quarter, the 45–55 % band and the brightest
+quarter of the central 80 %; `top1%` is the brightest 1 %.
+
+| Camera | DR | mean | shadow | midtone | highlight | top 1 % |
+|---|---|---:|---:|---:|---:|---:|
+| D60 | 100 | 0.5276 | 0.3215 | 0.5415 | 0.7252 | 0.9878 |
+| D60 | 200 | 0.5156 | 0.3215 | 0.5375 | 0.6876 | 0.8857 |
+| D60 | 400 | 0.5112 | 0.3215 | 0.5359 | 0.6743 | 0.8416 |
+| X-T4 | 100 | 0.3726 | 0.1964 | 0.3611 | 0.5790 | 0.9918 |
+| X-T4 | 200 | 0.3682 | 0.1964 | 0.3611 | 0.5614 | 0.9068 |
+| X-T4 | 400 | 0.3665 | 0.1964 | 0.3611 | 0.5547 | 0.8592 |
+| Z6 | 100 | 0.4706 | 0.2334 | 0.4872 | 0.7008 | 0.8920 |
+| Z6 | 200 | 0.4607 | 0.2334 | 0.4865 | 0.6660 | 0.8061 |
+| Z6 | 400 | 0.4572 | 0.2334 | 0.4862 | 0.6542 | 0.7773 |
+
+The shadows are byte-for-byte unchanged on all three cameras, the
+45–55 % mid-band moves by at most 0.006 (D60, code value), and only the
+bright end moves: DR400 takes the brightest quarter down by 4–7 % and
+the top 1 % by 13–15 %. That is a highlight-only, exposure-independent
+compression about middle grey.
+
+GreyCard's model:
+
+- `Edit.lift` is the **frame's** DR fact, read from the RAF's EXIF by
+  `decode::style::exposure_lift_path` (DR200 +1 stop, DR400 +2). It is
+  not an edit control, and it is set before the edit exists; it is the
+  faithful equivalent of Fujify's *exposure* coupling, not of the
+  slider.
+- There is no highlight-shoulder stage. `Tone.highlights` is a
+  region-based stops shift over the span from the frame's median to its
+  top (1.6–3.5 stops), and `Tone.whites` is a display white-point
+  compression after the LUT. Neither is a per-pixel rational curve
+  above middle grey before the Fujifilm stage, and both depend on the
+  frame's statistics rather than on the luminance alone.
+
+The same test renders the GreyCard preview at DR100/200/400: the BGRA
+bytes are identical, because the capability table resets the field
+before the edit is sent. So there is no faithful equivalent today, and
+Dynamic Range stays **unmapped**. Mapping it would need either a new
+GreyCard edit field for the rational shoulder (a vendored patch and a
+schema bump) or a documented approximation to `light.tone.whites`
+whose place in the pipeline and frame dependence differ; neither is
+part of S32.
 
 ## Tests
 
@@ -67,6 +132,12 @@ that haze in lifts a dark field, that black and white lifts red above
 blue and leaves the picture neutral, and that grading tints a grey
 working pixel. `preview.rs` checks that dehaze is in the detail stage
 list and follows the Detail section's switch.
+
+`GreyCardDynamicRangeStudyTests` renders the default engine at DR100,
+200 and 400 as the table above reports, asserts that the shadows do not
+move, that the mid-band moves by less than 0.01 and that the highlights
+fall monotonically, and asserts that the GreyCard preview's bytes are
+identical at all three values.
 
 `GreyCardSceneSampleTests` (Study), reduced 1600 px opens at 1024 px,
 Neutral/AsShot. `chroma` is the mean max−min channel, `shadow warmth`
