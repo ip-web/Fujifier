@@ -25,16 +25,17 @@ suite exactly.
 
 | Category | Classes |
 |---|---|
-| Fast (32) | `AuditImprovementsTests`, `BackNavigationTests`, `BackupAndTrashOptionTests`, `CameraModeFixTests`, `CaptureOneIntegrationTests`, `ContextMenuAndCommandLineTests`, `DefaultEngineByteIdentityTests`, `ExportPipelineTests`, `FeatureEnhancementsTests`, `FileIntegrityTests`, `GreyCardEditMapperTests`, `LicensingAndTierGatingTests`, `LightroomPresetServiceTests`, `LocExtensionLiveBindingTests`, `LocalContrastAndDefringeTests`, `MacOsDngLabPathResolutionTests`, `MacQuickActionTests`, `MetadataAndConversionTests`, `MultilingualLocalizationTests`, `ObsidianGlassMobileUiTests`, `PhotoEditorTests`, `RenderEngineContractTests`, `RenderEngineControlSupportTests`, `RightSidebarScrollTests`, `ScopeRendererTests`, `ScreenshotVerificationTests`, `SettingsPersistenceTests`, `SingleInstanceIpcTests`, `SubfolderAndLightroomOptionsTests`, `ThumbnailExtractionTests`, `UpdateServiceTests`, `WindowDecorationsTests` |
-| Native (5) | `GreyCardFujifilmTests`, `GreyCardLensSnapshotTests`, `GreyCardPreparedCacheTests`, `GreyCardScopesTests`, `GreyCardViewportTests` |
+| Fast (33) | `AuditImprovementsTests`, `BackNavigationTests`, `BackupAndTrashOptionTests`, `CameraModeFixTests`, `CaptureOneIntegrationTests`, `ContextMenuAndCommandLineTests`, `DefaultEngineByteIdentityTests`, `ExportPipelineTests`, `FeatureEnhancementsTests`, `FileIntegrityTests`, `GreyCardEditMapperTests`, `GreyCardViewportHostTests`, `LicensingAndTierGatingTests`, `LightroomPresetServiceTests`, `LocExtensionLiveBindingTests`, `LocalContrastAndDefringeTests`, `MacOsDngLabPathResolutionTests`, `MacQuickActionTests`, `MetadataAndConversionTests`, `MultilingualLocalizationTests`, `ObsidianGlassMobileUiTests`, `PhotoEditorTests`, `RenderEngineContractTests`, `RenderEngineControlSupportTests`, `RightSidebarScrollTests`, `ScopeRendererTests`, `ScreenshotVerificationTests`, `SettingsPersistenceTests`, `SingleInstanceIpcTests`, `SubfolderAndLightroomOptionsTests`, `ThumbnailExtractionTests`, `UpdateServiceTests`, `WindowDecorationsTests` |
+| Native (6) | `GreyCardFujifilmTests`, `GreyCardLensSnapshotTests`, `GreyCardPreparedCacheTests`, `GreyCardScopesTests`, `GreyCardViewportHostNativeTests`, `GreyCardViewportTests` |
 | Slow (11) | `GreyCardColorDiagnosticsTests`, `GreyCardCropDevelopTests`, `GreyCardLensTests`, `GreyCardDetailCacheTests`, `GreyCardExportMetadataTests`, `GreyCardExportParityTests`, `GreyCardExportTests`, `GreyCardNativeContractTests`, `GreyCardParityDiagnosticsTests`, `GreyCardParityTests`, `GreyCardS15PreviewTests` |
-| Study (23) | `GreyCardColorFitTests`, `GreyCardCropTimingTests`, `GreyCardDatasetAuditTests`, `GreyCardDetailCacheTimingTests`, `GreyCardDetailSampleTests`, `GreyCardDetailTimingTests`, `GreyCardDynamicRangeStudyTests`, `GreyCardExportTimingTests`, `GreyCardFujifilmFilterStudyTests`, `GreyCardFujifilmStageTimingTests`, `GreyCardLensFramingTests`, `GreyCardLensStudyTests`, `GreyCardGeometrySampleTests`, `GreyCardGeometryTimingTests`, `GreyCardGroundTruthCorpusTests`, `GreyCardGroundTruthTests`, `GreyCardMemoryReportTests`, `GreyCardPostLutSampleTests`, `GreyCardPostLutTimingTests`, `GreyCardSceneSampleTests`, `GreyCardSceneTimingTests`, `GreyCardShoulderStudyTests`, `GreyCardViewportSplitTimingTests` |
+| Study (24) | `GreyCardColorFitTests`, `GreyCardCropTimingTests`, `GreyCardDatasetAuditTests`, `GreyCardDetailCacheTimingTests`, `GreyCardDetailSampleTests`, `GreyCardDetailTimingTests`, `GreyCardDynamicRangeStudyTests`, `GreyCardExportTimingTests`, `GreyCardFujifilmFilterStudyTests`, `GreyCardFujifilmStageTimingTests`, `GreyCardLensFramingTests`, `GreyCardLensStudyTests`, `GreyCardGeometrySampleTests`, `GreyCardGeometryTimingTests`, `GreyCardGroundTruthCorpusTests`, `GreyCardGroundTruthTests`, `GreyCardMemoryReportTests`, `GreyCardPostLutSampleTests`, `GreyCardPostLutTimingTests`, `GreyCardSceneSampleTests`, `GreyCardSceneTimingTests`, `GreyCardShoulderStudyTests`, `GreyCardViewportHostTimingTests`, `GreyCardViewportSplitTimingTests` |
 
-Coverage check, 2026-12-04, after S-L4 and the V2 viewport: 581 Fast + 73 Slow +
-46 Study + 15 Native = 715 tests, no overlap. S-L3 added four Native cases (the
-snapshot contract) and one Study case (the load measurement); S-L4 adds one
-Fast mapper case, seven Slow lens cases and four Study framing cases; the
-V1 viewport adds two Native cases and V2 adds two more plus one Study case.
+Coverage check, 2026-12-04, after the V3 host: 596 Fast + 73 Slow +
+47 Study + 17 Native = 733 tests, no overlap. S-L3 added four Native cases
+(the snapshot contract) and one Study case (the load measurement); S-L4 adds
+one Fast mapper case, seven Slow lens cases and four Study framing cases; the
+V1 viewport adds two Native cases, V2 adds two more plus one Study case, and
+V3 adds 15 Fast, two Native and one Study case.
 
 The V1 viewport adds `GreyCardViewportTests` to Native: a capability and
 fallback check (live/frozen masks), and 1:1 render parity against the
@@ -52,6 +53,19 @@ Study class `GreyCardViewportSplitTimingTests` for the desktop timings
 (1600×1067, 26 MP and 61 MP; time to first frame, view-only and develop
 frames for both modes, and the GPU memory). The timings are research
 numbers, not a gate.
+
+The V3 host adds `GreyCardViewportHostTests` to Fast (the path choice
+including the software-adapter plan, the forced creation error, the
+refused render, coalescing under a blocked render, dispose/recreate
+cycles, the missing-LUT retry and the setting-off rule; fake ABI and
+engine, no GPU), `GreyCardViewportHostNativeTests` to Native (the real
+software-adapter plan falls back to CPU; the hardware adapter plans
+two-pass and the host creates the single pass, draws a synthetic source
+and releases the device), and a Study class
+`GreyCardViewportHostTimingTests` (26 MP, host single pass against the
+CPU preview at a 1600-wide view and at the full frame, with the
+readback size). The native tests skip with a printed message without a
+usable adapter; the Study also needs the local RAW and LUT.
 
 ## Commands
 
@@ -93,6 +107,7 @@ parallelism and the shared fixtures.
 | Pre-merge (`Fast`+`Native`+`Slow`) | 45 | 334.1 s | 301.2 s | -10% |
 | Study (`Study`) | 13 | 133.9 s | 136.0 s | serial, unchanged |
 | Viewport split Study (1 class) | 1 | — | 20.0 s | serial, research |
+| Fast (`Fast`+`Native`, after the V3 host) | 39 | — | 96.4–112.9 s | 2026-12-04, two runs, all exit=0 |
 | Full gate (`-All`) | 58 (before S32) | 493.1 s | 451.9 s | -8% |
 | Full gate (`-All`, after S32) | 63 | — | 459.8 s | — |
 | Full gate (`-All`, after S33) | 65 | — | 588.7 s | — |
@@ -100,7 +115,7 @@ parallelism and the shared fixtures.
 | Full gate (`-All`, after the V2 viewport) | 71 | — | 650.7 s | — |
 
 The fast loop is dominated by the five serial heavy `Fast` classes (~37 s);
-the other 30 classes finish in about 50 s at three-way parallelism instead of
+the other 34 classes finish in about 60 s at three-way parallelism instead of
 about 80 s serially.
 
 The full gate passed once at 451.9 s / 0 failures (2026-12-04) before S32,
