@@ -28,11 +28,11 @@ suite exactly.
 | Fast (32) | `AuditImprovementsTests`, `BackNavigationTests`, `BackupAndTrashOptionTests`, `CameraModeFixTests`, `CaptureOneIntegrationTests`, `ContextMenuAndCommandLineTests`, `DefaultEngineByteIdentityTests`, `ExportPipelineTests`, `FeatureEnhancementsTests`, `FileIntegrityTests`, `GreyCardEditMapperTests`, `LicensingAndTierGatingTests`, `LightroomPresetServiceTests`, `LocExtensionLiveBindingTests`, `LocalContrastAndDefringeTests`, `MacOsDngLabPathResolutionTests`, `MacQuickActionTests`, `MetadataAndConversionTests`, `MultilingualLocalizationTests`, `ObsidianGlassMobileUiTests`, `PhotoEditorTests`, `RenderEngineContractTests`, `RenderEngineControlSupportTests`, `RightSidebarScrollTests`, `ScopeRendererTests`, `ScreenshotVerificationTests`, `SettingsPersistenceTests`, `SingleInstanceIpcTests`, `SubfolderAndLightroomOptionsTests`, `ThumbnailExtractionTests`, `UpdateServiceTests`, `WindowDecorationsTests` |
 | Native (3) | `GreyCardFujifilmTests`, `GreyCardPreparedCacheTests`, `GreyCardScopesTests` |
 | Slow (10) | `GreyCardColorDiagnosticsTests`, `GreyCardCropDevelopTests`, `GreyCardDetailCacheTests`, `GreyCardExportMetadataTests`, `GreyCardExportParityTests`, `GreyCardExportTests`, `GreyCardNativeContractTests`, `GreyCardParityDiagnosticsTests`, `GreyCardParityTests`, `GreyCardS15PreviewTests` |
-| Study (13) | `GreyCardColorFitTests`, `GreyCardCropTimingTests`, `GreyCardDatasetAuditTests`, `GreyCardDetailCacheTimingTests`, `GreyCardDetailSampleTests`, `GreyCardDetailTimingTests`, `GreyCardExportTimingTests`, `GreyCardGroundTruthCorpusTests`, `GreyCardGroundTruthTests`, `GreyCardMemoryReportTests`, `GreyCardPostLutSampleTests`, `GreyCardPostLutTimingTests`, `GreyCardShoulderStudyTests` |
+| Study (18) | `GreyCardColorFitTests`, `GreyCardCropTimingTests`, `GreyCardDatasetAuditTests`, `GreyCardDetailCacheTimingTests`, `GreyCardDetailSampleTests`, `GreyCardDetailTimingTests`, `GreyCardDynamicRangeStudyTests`, `GreyCardExportTimingTests`, `GreyCardGeometrySampleTests`, `GreyCardGeometryTimingTests`, `GreyCardGroundTruthCorpusTests`, `GreyCardGroundTruthTests`, `GreyCardMemoryReportTests`, `GreyCardPostLutSampleTests`, `GreyCardPostLutTimingTests`, `GreyCardSceneSampleTests`, `GreyCardSceneTimingTests`, `GreyCardShoulderStudyTests` |
 
-Coverage check (`dotnet test --list-tests`, 2026-12-04): 555 Fast + 66 Slow +
-19 Study + 5 Native = 645 tests, no overlap, and the union equals the 645-test
-pre-trait suite.
+Coverage check (`dotnet test --list-tests`, 2026-12-04, after S32): 566 Fast +
+66 Slow + 33 Study + 5 Native = 670 tests, no overlap. The pre-S32 suite was
+645 tests; S32 adds 11 Fast and 14 Study cases.
 
 ## Commands
 
@@ -73,15 +73,16 @@ parallelism and the shared fixtures.
 | Fast (`Fast`+`Native`) | 35 | 117.7 s | 94.0 s | -20% |
 | Pre-merge (`Fast`+`Native`+`Slow`) | 45 | 334.1 s | 301.2 s | -10% |
 | Study (`Study`) | 13 | 133.9 s | 136.0 s | serial, unchanged |
-| Full gate (`-All`) | 58 | 493.1 s | 451.9 s | -8% |
+| Full gate (`-All`) | 58 (before S32) | 493.1 s | 451.9 s | -8% |
+| Full gate (`-All`, after S32) | 63 | — | 459.8 s | — |
 
 The fast loop is dominated by the five serial heavy `Fast` classes (~37 s);
 the other 30 classes finish in about 50 s at three-way parallelism instead of
 about 80 s serially.
 
-The full gate passed once at 451.9 s / 0 failures (2026-12-04). The second
-ceremonial pass was skipped at the operator's request while wrapping up; run
-it again before a release merge.
+The full gate passed once at 451.9 s / 0 failures (2026-12-04) before S32, and
+once at 459.8 s / 0 failures across 63 classes after S32. The second
+ceremonial pass is still required before a release merge.
 
 ### Slowest classes before
 

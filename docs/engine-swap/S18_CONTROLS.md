@@ -1,5 +1,9 @@
 # S18 — Honest controls
 
+> This is the S18 snapshot. S19–S32 have since mapped more groups
+> (dehaze, grading, black and white, straighten and keystone); see
+> `S32_CONTROLS.md` for the current control table.
+
 GreyCard now reports which editor controls it honors, and every control
 it does not honor is disabled or visibly marked. The edit object keeps
 its values so switching back to Fujify restores them; the GreyCard

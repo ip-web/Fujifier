@@ -1,15 +1,53 @@
 # S32 — Remaining scene controls
 
-This step maps the three scene-wide controls GreyCard already models —
-dehaze, the three grading wheels and black and white — and records why
-the remaining ones stay unmapped. Straighten, perspective, dynamic
-range, ACROS and Color Chrome follow in the later S32 steps and are
-listed at the bottom with their status at this point.
+This step maps the scene-wide controls GreyCard models — dehaze, the
+three grading wheels, black and white, straighten and the vertical and
+horizontal keystone — and records why every other remaining control
+stays unmapped. Dynamic range is investigated and left unmapped with
+its evidence; ACROS and Color Chrome are investigated read-only with a
+proposal, not implemented.
 
 The default Fujify engine is byte-identical; the S14 hashes are at the
 end.
 
-## Mapped in this step
+## Control table (S32 final)
+
+| Control | GreyCard status | Units / conversion | Approximation |
+|---|---|---|---|
+| Film simulation | supported | official profile and LUT strength | LUT verified by SHA-256 |
+| Custom LUT | unmapped | — | no GreyCard input space; preview degrades to Neutral and says so |
+| ACROS filter | unmapped (proposed) | — | needs a scene-linear pre-LUT gain; proposal below |
+| White balance | supported | as-shot or temperature/tint (Duv) | — |
+| WB fine shift | unmapped | — | raw edits have no R/B shift; the as-shot offset is a picture's |
+| Light (exposure, contrast, highlights, shadows, whites, blacks) | supported | stops; contrast slope 1 ± 0.20; blacks ±0.3 | — |
+| Dynamic range | unmapped | — | see the evidence below; only the frame's EXIF lift exists |
+| Color (saturation, vibrance) | supported | /100 | — |
+| HSL mixer | approximate | hue ±0.5 rad→degrees, sat/100, luminance ±1 stop | band luminance is a stop approximation of Oklab L |
+| Texture / Clarity / Structure | supported | /100 | GreyCard's guided-filter bands, not Fujify's pixels |
+| Defringe | approximate | /100 to both hue windows | radius/threshold/windows fixed |
+| Sharpening | approximate | amount /50, radius px, masking /1000 | display-referred unsharp mask |
+| Sharpen detail | unmapped | — | no detail/level control |
+| Luminance NR | approximate | `0.1 + 2.9·N/100` | one profiled strength |
+| NR detail & contrast | unmapped | — | no separate detail/contrast |
+| Colour NR | unmapped | — | fixed engine chroma multiplier |
+| Hot pixels | unmapped | — | develop-time switch, not an edit field |
+| Dehaze | approximate | /100 | scene develop before the LUT, not after |
+| Color Chrome / FX Blue | unmapped (proposed) | — | needs a post-LUT display op; proposal below |
+| Tone curve (parametric + points) | approximate | /100; points 0…1 | master/channel order differs |
+| Point colour | unmapped | — | no targeted ranges |
+| Color grading | approximate | wheel hue sRGB→Oklab; sat·0.475; balance /100 | three wheels + balance only; no global/luminance/blend |
+| Calibration | unmapped | — | no per-primary calibration stage |
+| Black & white | approximate | `bw.enabled`; weights /100 | band gain in stops, not Oklab L steps |
+| Vignette | approximate | amount→stops; midpoint/feather /√2 | one display falloff; no style or highlights |
+| Grain | approximate | amount/100; size 0.1+1.9·s/100; roughness/100 | cubic crystals, not Fujify's law |
+| Optical effects | unmapped | — | no diffusion/halation/bleach/fade |
+| Geometry (crop, quarter turns, flips) | supported | fractions; turns; mirror | — |
+| Straighten & keystone | approximate | angle −θ; tilt per the frame shape | centre-scale normalisation not reproduced |
+| Upright, rotate, aspect, scale, offsets | unmapped | — | no detector or separate fields |
+| Lens correction | unmapped | — | GreyCard applies the file's profile with auto-scale, unchanged |
+| Masks, retouch, lens blur | unmapped | — | GreyCard-only in a later step |
+
+## Mapped in S32.1
 
 | Fujify control | Fujify range | GreyCard field | GreyCard unit/range | Conversion | Kind |
 |---|---|---|---|---|---|
@@ -385,6 +423,15 @@ The binding mobile constraint is unchanged: a reduced interactive open
 stays at 1.0–1.5 MP. Dehaze at 1.5 MP is a few tens of milliseconds and
 a few megabytes; black and white and grading scale with pixels and are
 cheap there.
+
+## Verification
+
+The pre-merge loop (`Fast,Native,Slow`, 45 classes) passed at the end of
+each step. The full gate (`-All`) ran once after the last step: 63
+classes, 670 tests, 459.8 s, 0 failures (Windows x64, .NET 10, release,
+2026-12-04). The timing studies are opt-in: `FUJIFY_S32_TIMING=1` for
+dehaze/grading/BW and `FUJIFY_S32_GEOMETRY_TIMING=1` for the geometry
+stage.
 
 ## Default engine
 
