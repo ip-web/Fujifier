@@ -30,11 +30,11 @@ suite exactly.
 | Slow (11) | `GreyCardColorDiagnosticsTests`, `GreyCardCropDevelopTests`, `GreyCardLensTests`, `GreyCardDetailCacheTests`, `GreyCardExportMetadataTests`, `GreyCardExportParityTests`, `GreyCardExportTests`, `GreyCardNativeContractTests`, `GreyCardParityDiagnosticsTests`, `GreyCardParityTests`, `GreyCardS15PreviewTests` |
 | Study (23) | `GreyCardColorFitTests`, `GreyCardCropTimingTests`, `GreyCardDatasetAuditTests`, `GreyCardDetailCacheTimingTests`, `GreyCardDetailSampleTests`, `GreyCardDetailTimingTests`, `GreyCardDynamicRangeStudyTests`, `GreyCardExportTimingTests`, `GreyCardFujifilmFilterStudyTests`, `GreyCardFujifilmStageTimingTests`, `GreyCardLensFramingTests`, `GreyCardLensStudyTests`, `GreyCardGeometrySampleTests`, `GreyCardGeometryTimingTests`, `GreyCardGroundTruthCorpusTests`, `GreyCardGroundTruthTests`, `GreyCardMemoryReportTests`, `GreyCardPostLutSampleTests`, `GreyCardPostLutTimingTests`, `GreyCardSceneSampleTests`, `GreyCardSceneTimingTests`, `GreyCardShoulderStudyTests`, `GreyCardViewportSplitTimingTests` |
 
-Coverage check, 2026-12-04, after S-L4 and the viewport: 581 Fast + 73 Slow +
-45 Study + 13 Native = 712 tests, no overlap. S-L3 added four Native cases (the
+Coverage check, 2026-12-04, after S-L4 and the V2 viewport: 581 Fast + 73 Slow +
+46 Study + 15 Native = 715 tests, no overlap. S-L3 added four Native cases (the
 snapshot contract) and one Study case (the load measurement); S-L4 adds one
 Fast mapper case, seven Slow lens cases and four Study framing cases; the
-viewport adds two Native cases.
+V1 viewport adds two Native cases and V2 adds two more plus one Study case.
 
 The V1 viewport adds `GreyCardViewportTests` to Native: a capability and
 fallback check (live/frozen masks), and 1:1 render parity against the
@@ -97,15 +97,17 @@ parallelism and the shared fixtures.
 | Full gate (`-All`, after S32) | 63 | — | 459.8 s | — |
 | Full gate (`-All`, after S33) | 65 | — | 588.7 s | — |
 | Full gate (`-All`, after L5) | 69 | — | 656.8 s | — |
+| Full gate (`-All`, after the V2 viewport) | 71 | — | 650.7 s | — |
 
 The fast loop is dominated by the five serial heavy `Fast` classes (~37 s);
 the other 30 classes finish in about 50 s at three-way parallelism instead of
 about 80 s serially.
 
 The full gate passed once at 451.9 s / 0 failures (2026-12-04) before S32,
-once at 459.8 s / 0 failures across 63 classes after S32, and once at
-588.7 s / 0 failures across 65 classes after S33. The second ceremonial
-pass is still required before a release merge.
+once at 459.8 s / 0 failures across 63 classes after S32, once at
+588.7 s / 0 failures across 65 classes after S33, and once at 650.7 s /
+0 failures across 71 classes (715 tests) for the V2 viewport merge. The
+second ceremonial pass is still required before a release merge.
 
 ### Slowest classes before
 
