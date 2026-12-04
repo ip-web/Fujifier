@@ -59,6 +59,7 @@ namespace Fujify.Services.PhotoEditor
         OpticalEffects,
         Geometry,
         GeometryFine,
+        GeometryKeystone,
         LensCorrection,
         Masks,
         Retouch,
@@ -437,19 +438,16 @@ namespace Fujify.Services.PhotoEditor
                     e.CropAspectPortrait = false;
                 }),
             new(EditControlGroup.GeometryFine, "Straighten & perspective",
-                "Straighten, upright and perspective are not mapped.",
+                "Upright detection, guided lines, rotate, aspect, scale and offset are not mapped.",
                 [
-                    "StraightenAngleDeg", "UprightMode", "PerspectiveGuides",
-                    "UprightHomography", "PerspectiveVertical", "PerspectiveHorizontal",
-                    "PerspectiveRotate", "PerspectiveAspect", "PerspectiveScale",
-                    "PerspectiveOffsetX", "PerspectiveOffsetY", "PerspectiveConstrainCrop"
+                    "UprightMode", "PerspectiveGuides",
+                    "UprightHomography", "PerspectiveRotate", "PerspectiveAspect",
+                    "PerspectiveScale", "PerspectiveOffsetX", "PerspectiveOffsetY",
+                    "PerspectiveConstrainCrop"
                 ],
-                e => MathF.Abs(e.StraightenAngleDeg) > 0.05f ||
-                     e.UprightMode != UprightMode.Off ||
+                e => e.UprightMode != UprightMode.Off ||
                      e.PerspectiveGuides.Count > 0 ||
                      e.UprightHomography != null ||
-                     MathF.Abs(e.PerspectiveVertical) > 0.05f ||
-                     MathF.Abs(e.PerspectiveHorizontal) > 0.05f ||
                      MathF.Abs(e.PerspectiveRotate) > 0.05f ||
                      MathF.Abs(e.PerspectiveAspect) > 0.05f ||
                      MathF.Abs(e.PerspectiveScale - 100f) > 0.1f ||
@@ -457,18 +455,27 @@ namespace Fujify.Services.PhotoEditor
                      MathF.Abs(e.PerspectiveOffsetY) > 0.05f,
                 e =>
                 {
-                    e.StraightenAngleDeg = 0f;
                     e.UprightMode = UprightMode.Off;
                     e.PerspectiveGuides.Clear();
                     e.UprightHomography = null;
-                    e.PerspectiveVertical = 0f;
-                    e.PerspectiveHorizontal = 0f;
                     e.PerspectiveRotate = 0f;
                     e.PerspectiveAspect = 0f;
                     e.PerspectiveScale = 100f;
                     e.PerspectiveOffsetX = 0f;
                     e.PerspectiveOffsetY = 0f;
                     e.PerspectiveConstrainCrop = true;
+                }),
+            new(EditControlGroup.GeometryKeystone, "Straighten & keystone",
+                "Fine rotation and the vertical/horizontal keystone.",
+                ["StraightenAngleDeg", "PerspectiveVertical", "PerspectiveHorizontal"],
+                e => MathF.Abs(e.StraightenAngleDeg) > 0.05f ||
+                     MathF.Abs(e.PerspectiveVertical) > 0.05f ||
+                     MathF.Abs(e.PerspectiveHorizontal) > 0.05f,
+                e =>
+                {
+                    e.StraightenAngleDeg = 0f;
+                    e.PerspectiveVertical = 0f;
+                    e.PerspectiveHorizontal = 0f;
                 }),
             new(EditControlGroup.LensCorrection, "Lens correction",
                 "Lensfun correction is not implemented on GreyCard.",

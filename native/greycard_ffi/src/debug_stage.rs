@@ -16,12 +16,14 @@ use greycard_core::image::WorkingImage;
 use greycard_edit::bw::{BlackWhite, Filter};
 use greycard_edit::color::Color;
 use greycard_edit::curve::{self, color_shift, Curves};
+use greycard_edit::geometry::Geometry;
 use greycard_edit::grain::{Grain, Kind};
 use greycard_edit::grading::{Grading, Wheel};
 use greycard_edit::mixer::Mixer;
 use greycard_edit::tint::Tint;
 use greycard_edit::vignette::{Place, Vignette};
 use greycard_render::finish::{mix_with, shade_by};
+use greycard_render::geometry;
 use greycard_render::output_sharpen::{self, Params};
 
 pub const STAGE_COPY: u32 = 0;
@@ -41,6 +43,8 @@ pub const STAGE_GRAIN: u32 = 9;
 pub const STAGE_DEHAZE: u32 = 10;
 pub const STAGE_OKLAB_BW: u32 = 11;
 pub const STAGE_GRADING: u32 = 12;
+/// S32.4: straighten and keystone through the render's own geometry.
+pub const STAGE_GEOMETRY: u32 = 13;
 
 #[repr(C)]
 pub struct GcDebugStageDesc {
@@ -219,6 +223,24 @@ pub fn apply_stage(desc: &GcDebugStageDesc, buffer: &mut [f32]) -> Result<(), St
                 px.copy_from_slice(&graded);
             }
         }
+        STAGE_GEOMETRY => {
+            // The render's own straighten/keystone, including its fit to
+            // the turned source. The fitted frame can be smaller than the
+            // caller's buffer; the leading pixels are the result, and the
+            // rest of the buffer is left as it was.
+            let image = WorkingImage::from_data(width, height, buffer.to_vec())
+                .map_err(|e| e.to_string())?;
+            let shaped = {
+                let g = Geometry {
+                    angle: amount.clamp(-45.0, 45.0),
+                    vertical: desc.radius.clamp(-40.0, 40.0),
+                    ..Geometry::default()
+                };
+                geometry::apply(&image, &g).map_err(|e| e.to_string())?
+            };
+            let n = buffer.len().min(shaped.data.len());
+            buffer[..n].copy_from_slice(&shaped.data[..n]);
+        }
         _ => return Err(format!("unknown stage {}", desc.stage)),
     }
     Ok(())
@@ -342,5 +364,23 @@ mod tests {
             spread = spread.max(hi - lo);
         }
         assert!(spread > 0.002, "grading left the grey neutral: {spread}");
+    }
+
+    #[test]
+    fn geometry_resamples_and_copies_the_fitted_frame() {
+        let (w, h) = (64usize, 48usize);
+        let before: Vec<f32> = (0..w * h * 3)
+            .map(|i| (i % 97) as f32 / 97.0)
+            .collect();
+        let mut buffer = before.clone();
+        let mut d = desc(w as u32, h as u32, STAGE_GEOMETRY, 10.0);
+        d.radius = 12.0;
+        apply_stage(&d, &mut buffer).unwrap();
+        let changed = buffer
+            .iter()
+            .zip(before.iter())
+            .filter(|(a, b)| (*a - *b).abs() > 1e-6)
+            .count();
+        assert!(changed > buffer.len() / 4, "geometry changed {changed} values");
     }
 }

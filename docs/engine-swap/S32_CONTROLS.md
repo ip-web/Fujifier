@@ -30,6 +30,80 @@ The grading hue is a real conversion, not a units identity: sRGB red
 the wheel on the wrong colour. `OklabDegreesToSrgbHue` inverts it by
 nearest search for the round trip.
 
+## Straighten and keystone
+
+Straighten and Fujify's manual vertical/horizontal perspective are now a
+separate control group, `GeometryKeystone`, from the automatic upright
+and the rest of the transform. The UI enables the straighten slider and
+the Vertical/Horizontal sliders; the Upright buttons, guided lines,
+Rotate, Aspect, Scale, Offsets and Constrain Crop stay disabled with
+their own reason.
+
+| Fujify control | Fujify range | GreyCard field | GreyCard unit/range | Conversion | Kind |
+|---|---|---|---|---|---|
+| Straighten | −45…45° | `geometry.angle` | degrees, ±45 | `−StraightenAngleDeg` | sign-exact; GreyCard fits the turned source rather than zooming to the original frame |
+| Perspective vertical | −100…100 | `geometry.vertical` | camera tilt, ±40° | `atan(−cos(ay)·sin(ax)·ph/(3L))`, `ax = −v/100·0.5`, `L = max(pw,ph)/2` | approximate: Fujify's centre-scale normalisation is not reproduced (about 3–6 % weaker at the slider's end) |
+| Perspective horizontal | −100…100 | `geometry.horizontal` | camera tilt, ±40° | `atan(−sin(ay)·pw/(3L))`, `ay = h/100·0.5` | as above |
+| Upright auto/level/vertical/full/guided | enum | — | — | not sent | **no equivalent**: GreyCard has no scene-line detector |
+| Guided lines, upright homography | points / 3×3 | — | — | not sent | **no equivalent** |
+| Rotate | −45…45° | — | — | not sent | no separate field; straighten owns the one fine angle |
+| Aspect, scale, X/Y offset | various | — | — | not sent | **no equivalent** (crop can approximate a scale/offset by hand) |
+| Constrain crop | bool | — | — | always constrained | GreyCard always fits the frame to the source; the switch is not sent |
+
+The sign and scale come from Fujify's own math. `StraightenBilinear`
+samples the source at `R(−θ)` of an output point, so the picture turns
+clockwise by a positive angle; GreyCard's `to_source` applies
+`R(a)`, so `a = −θ`. The keystone is Fujify's out-of-plane rotation of
+`ax = −v/100·0.5` and `ay = h/100·0.5` rad through a focal length of
+1.5 half-long-edges; equating its perspective row with GreyCard's
+`[tan(h)/(pw/2), −tan(v)/(ph/2)]` gives the two formulas above. The
+conversion uses the plane's actual shape (the frame's aspect, swapped
+by a quarter turn), so a portrait frame and a 4:3 frame get the tilt
+for their own geometry. Fujify's `Recentre` scales the homography back
+to unit centre scale; GreyCard has no such normalisation, and that is
+the 3–6 % difference the mapper states.
+
+The geometry tests:
+
+- `GeometryKeystoneUnitsAndRoundTrip` checks the negated angle, the two
+  tilt conversions on a turned (portrait-plane) frame, the canonical
+  turns/flip and the crop, and recovers every value through
+  `FromJson`.
+- `PerspectiveTiltMatchesFujifyHomographyRow` compares the converted
+  row with `PerspectiveSolver.BuildManualHomography`'s row for five
+  settings and three shapes, within 10 %.
+- `GeometryControlsAreMonotonic` and `GeometrySymmetriesShareOneCanonicalEdit`
+  check the response and that two Fujify slider sets naming the same
+  transform (180° + horizontal flip vs vertical flip) produce the same
+  JSON.
+- `GreyCardGeometrySampleTests` (Study) renders a straighten, a
+  keystone and a combined crop + 180° turn + flip + straighten +
+  keystone on D60, X-T4 and Z6. Both canonical slider sets render
+  byte-identically; the fitted frame holds no blank border (0.00 %,
+  0.02 % and 0.08 % pure black); and each control moves the picture by
+  0.07–0.31 mean absolute code values.
+
+## Straighten and keystone time and peak memory
+
+`gc_debug_stage` stage 13, release, Windows x64, one run, one angle of
+5° and a vertical tilt of 10°. Peak working-set delta is sampled every
+2 ms after the caller buffer is allocated. The stage copies the caller
+buffer into a `WorkingImage` (as the texture/clarity stages do) and
+allocates the fitted output; the copy-only baseline from the S19/S32
+tables is 40.2/96.4/181.7 ms and 137/275/513 MB.
+
+| Size | Geometry time | Peak WS delta | Incremental over the copy |
+|---|---:|---:|---:|
+| 12 MP (4000×3000) | 70.8 ms | 226.3 MB | 30.6 ms / 89.3 MB |
+| 24 MP (6000×4000) | 134.3 ms | 450.2 MB | 37.9 ms / 175.5 MB |
+| 45 MP (8192×5472) | 243.1 ms | 839.6 MB | 61.4 ms / 326.6 MB |
+
+The incremental memory is the fitted frame plus the Catmull-Rom taps;
+the frame is slightly smaller than the source at these settings. The
+real preview already holds the working picture, so the output frame is
+the cost it adds. On the reduced mobile open (1.0–1.5 MP) that is a
+few megabytes and a few milliseconds.
+
 ## Still unmapped, with the evidence
 
 | Fujify control | GreyCard evidence | Status |
@@ -41,9 +115,12 @@ nearest search for the round trip.
 | Colour NR | `DenoiseOptions.chroma` exists but is an engine option, not an edit field, and runs only with the profiled denoiser. The edit's `Noise` has no chroma. | unmapped |
 | Calibration | GreyCard's camera profile is the file's own DCP/calibration (`DevelopSettings.profile`); there is no Lightroom-style per-primary hue/saturation stage. | unmapped |
 | Point colour | No targeted-range stage in the edit or finish. | unmapped |
+| Automatic upright / guided lines / homography | GreyCard has no scene-line detector; a homography is a fixed 3×3, not an edit field. | unmapped |
+| Perspective rotate / aspect / scale / X,Y offset | No separate fields; the one fine angle is the straighten control, and crop can approximate a scale or offset by hand. | unmapped |
+| Perspective constrain crop | GreyCard always fits the frame to the source, so the preview behaves as constrained whether or not the switch is on. | unmapped |
 | Dynamic range (100/200/400) | See the section below: Fujify couples a +0/+1/+2 stop base lift with a pre-LUT rational highlight shoulder above middle grey; GreyCard has only the frame's `lift`, read from EXIF, and no edit control or shoulder. | unmapped |
-| ACROS filter (`MonoFilter`) | No filter field; the ACROS LUT renders monochrome. Proposal in the next section: a scene-linear 3×3 gain after WB and before the develop stages. | unmapped, proposed |
-| Color Chrome / FX Blue | No chroma-density stage. Proposal: a display-encoded op immediately after the Fujifilm LUT and before the curves. | unmapped, proposed |
+| ACROS filter (`MonoFilter`) | No filter field; the ACROS LUT renders monochrome. Proposal below: a scene-linear 3×3 gain after WB and before the develop stages. | unmapped, proposed |
+| Color Chrome / FX Blue | No chroma-density stage. Proposal below: a display-encoded op immediately after the Fujifilm LUT and before the curves. | unmapped, proposed |
 
 ## Dynamic range — what it is, and why GreyCard has no faithful control
 

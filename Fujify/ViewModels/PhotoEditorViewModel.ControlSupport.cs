@@ -141,6 +141,9 @@ namespace Fujify.ViewModels
         public bool GeometryFineEnabled => IsEnabled(EditControlGroup.GeometryFine);
         public string GeometryFineReason => Reason(EditControlGroup.GeometryFine);
 
+        public bool GeometryKeystoneEnabled => IsEnabled(EditControlGroup.GeometryKeystone);
+        public string GeometryKeystoneReason => Reason(EditControlGroup.GeometryKeystone);
+
         public bool LensCorrectionEnabled => IsEnabled(EditControlGroup.LensCorrection);
         public string LensCorrectionReason => Reason(EditControlGroup.LensCorrection);
 

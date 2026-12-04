@@ -52,10 +52,17 @@ vendored tree is the copy's current state with these patches already applied.
   defringe), and `gc_debug_stage` gains stages 10–12: dehaze, the scene
   Oklab pass with black and white, and the grading colour shift. The
   vendored crates and the edit schema are unchanged.
+- `0008-geometry-stage.patch` — S32.4. `gc_debug_stage` gains stage 13:
+  the render's own straighten/keystone over a caller's working picture,
+  for the 12/24/45 MP measurements; and `render` maps the ROI against
+  the fitted picture when the geometry resamples, instead of the
+  pre-fit canvas that could reach past the last row. The vendored crates
+  are unchanged.
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
-0004, 0005, 0006 or 0007 loses its marker on an upstream bump. 0003 and
-0007 are the FFI itself and are covered by their exports and markers.
+0004, 0005, 0006, 0007 or 0008 loses its marker on an upstream bump. 0003,
+0007 and 0008 are the FFI itself and are covered by their exports and
+markers.
 
 The spike's workspace-member additions are not in this series: the vendored
 workspace lists only the five crates Fujify embeds.

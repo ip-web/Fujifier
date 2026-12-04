@@ -1360,7 +1360,7 @@
                                     <TextBlock Grid.Column="1" Text="{Binding CropAngleDisplay}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
                                 <Slider Classes="editor-slider" Minimum="-45" Maximum="45" Value="{Binding StraightenAngleDeg}" Tag="0"
-                                        IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}"/>
+                                        IsEnabled="{Binding Controls.GeometryKeystoneEnabled}" ToolTip.Tip="{Binding Controls.GeometryKeystoneReason}"/>
 
                                 <!-- Common Aspect Ratio Pills + Custom -->
                                 <TextBlock Text="{loc:Loc EditorCropRatioLabel}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
@@ -3394,10 +3394,10 @@
                                     <Button Grid.Column="1" Command="{Binding ResetPerspectiveCommand}" Classes="hyperlink" Content="{loc:Loc EditorReset}" FontSize="10"/>
                                 </Grid>
 
-                                <StackPanel Spacing="6" IsVisible="{Binding IsTransformSectionExpanded}"
-                                    IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}">
+                                <StackPanel Spacing="6" IsVisible="{Binding IsTransformSectionExpanded}">
 
-                                <Border Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8">
+                                <Border Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8"
+                                        IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}">
                                     <UniformGrid Columns="3">
                                         <Button Classes="seg-btn" CornerRadius="6" Margin="1" Classes.active="{Binding IsUprightOff}" Command="{Binding SetUprightModeCommand}" CommandParameter="Off" Content="Off"/>
                                         <Button Classes="seg-btn" CornerRadius="6" Margin="1" Classes.active="{Binding IsUprightAuto}" Command="{Binding SetUprightModeCommand}" CommandParameter="Auto" Content="Auto"/>
@@ -3408,26 +3408,35 @@
                                     </UniformGrid>
                                 </Border>
 
-                                <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding IsUprightGuided}">
+                                <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding IsUprightGuided}"
+                                      IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}">
                                     <TextBlock Text="{Binding PerspectiveGuidesCount, StringFormat='Guides drawn: {0}/4 (enable Crop to draw)'}" FontSize="10" Foreground="{DynamicResource AppTextSecondaryBrush}" VerticalAlignment="Center"/>
                                     <Button Grid.Column="1" Command="{Binding ClearPerspectiveGuidesCommand}" Classes="hyperlink" Content="Clear Guides" FontSize="10"/>
                                 </Grid>
 
                                 <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Vertical" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding PerspectiveVertical, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
-                                <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding PerspectiveVertical}"/>
+                                <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding PerspectiveVertical}"
+                                        IsEnabled="{Binding Controls.GeometryKeystoneEnabled}" ToolTip.Tip="{Binding Controls.GeometryKeystoneReason}"/>
                                 <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Horizontal" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding PerspectiveHorizontal, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
-                                <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding PerspectiveHorizontal}"/>
+                                <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding PerspectiveHorizontal}"
+                                        IsEnabled="{Binding Controls.GeometryKeystoneEnabled}" ToolTip.Tip="{Binding Controls.GeometryKeystoneReason}"/>
                                 <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Rotate" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding PerspectiveRotate, StringFormat='{}{0:+0.0;-0.0;0.0}°'}" Classes="editor-value"/></Grid>
-                                <Slider Classes="editor-slider" Minimum="-45" Maximum="45" Value="{Binding PerspectiveRotate}"/>
+                                <Slider Classes="editor-slider" Minimum="-45" Maximum="45" Value="{Binding PerspectiveRotate}"
+                                        IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}"/>
                                 <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Aspect" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding PerspectiveAspect, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
-                                <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding PerspectiveAspect}"/>
+                                <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding PerspectiveAspect}"
+                                        IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}"/>
                                 <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Scale" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding PerspectiveScale, StringFormat='{}{0:F0}%'}" Classes="editor-value"/></Grid>
-                                <Slider Classes="editor-slider" Minimum="50" Maximum="200" Value="{Binding PerspectiveScale}" Tag="100"/>
+                                <Slider Classes="editor-slider" Minimum="50" Maximum="200" Value="{Binding PerspectiveScale}" Tag="100"
+                                        IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}"/>
                                 <Grid ColumnDefinitions="*,Auto"><TextBlock Text="X Offset" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding PerspectiveOffsetX, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
-                                <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding PerspectiveOffsetX}"/>
+                                <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding PerspectiveOffsetX}"
+                                        IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}"/>
                                 <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Y Offset" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding PerspectiveOffsetY, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
-                                <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding PerspectiveOffsetY}"/>
-                                <CheckBox Classes="editor-check" IsChecked="{Binding PerspectiveConstrainCrop}" Content="Constrain Crop to Valid Frame"/>
+                                <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding PerspectiveOffsetY}"
+                                        IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}"/>
+                                <CheckBox Classes="editor-check" IsChecked="{Binding PerspectiveConstrainCrop}" Content="Constrain Crop to Valid Frame"
+                                          IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}"/>
                                 </StackPanel>
                             </StackPanel>
 

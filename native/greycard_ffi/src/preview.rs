@@ -555,7 +555,8 @@ pub fn render(
     let (canvas_w, canvas_h) = canvas_size(image.info.display_width, image.info.display_height, &edit.geometry);
     let full_w = image.info.display_width as usize;
     let full_h = image.info.display_height as usize;
-    let (x0, y0, w, h) = roi_region(full_w, full_h, canvas_w, canvas_h, roi);
+    let initial = roi_region(full_w, full_h, canvas_w, canvas_h, roi);
+    let (x0, y0, w, h) = initial;
 
     // S27: a 100 % view of a full open whose develop cache is absent
     // (or whose detail result is not kept) cuts the mosaic instead of
@@ -578,6 +579,16 @@ pub fn render(
 
     let prepared = prepare_working(engine, image, &edit)?;
     let working = prepared.image();
+
+    // S32: a straighten or a keystone fits a frame smaller than the
+    // display canvas. Map the ROI against the picture the renderer
+    // actually made, not the pre-fit canvas, or a whole-frame request
+    // reaches past the last row.
+    let (x0, y0, w, h) = if geometry_is_identity(&edit.geometry) {
+        initial
+    } else {
+        roi_region(working.width, working.height, canvas_w, canvas_h, roi)
+    };
 
     let cropped;
     let picked: &WorkingImage = if x0 == 0 && y0 == 0 && w == working.width && h == working.height {

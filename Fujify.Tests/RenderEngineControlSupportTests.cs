@@ -81,6 +81,7 @@ namespace Fujify.Tests
             Assert.True(controls.IsApproximate(EditControlGroup.Dehaze));
             Assert.True(controls.IsApproximate(EditControlGroup.ColorGrading));
             Assert.True(controls.IsApproximate(EditControlGroup.Grayscale));
+            Assert.True(controls.IsApproximate(EditControlGroup.GeometryKeystone));
             Assert.True(controls.IsApproximate(EditControlGroup.ToneCurve));
             Assert.True(controls.IsApproximate(EditControlGroup.Vignette));
             Assert.True(controls.IsApproximate(EditControlGroup.Grain));
@@ -178,6 +179,7 @@ namespace Fujify.Tests
                          EditControlGroup.Dehaze,
                          EditControlGroup.ColorGrading,
                          EditControlGroup.Grayscale,
+                         EditControlGroup.GeometryKeystone,
                          EditControlGroup.ToneCurve,
                          EditControlGroup.Vignette,
                          EditControlGroup.Grain
@@ -268,6 +270,8 @@ namespace Fujify.Tests
                 Assert.True(greyVm.Controls.DehazeEnabled);
                 Assert.True(greyVm.Controls.ColorGradingEnabled);
                 Assert.True(greyVm.Controls.GrayscaleEnabled);
+                Assert.True(greyVm.Controls.GeometryKeystoneEnabled);
+                Assert.False(greyVm.Controls.GeometryFineEnabled);
                 Assert.True(greyVm.Controls.GrainEnabled);
                 Assert.True(greyVm.Controls.IsApproximate(EditControlGroup.ToneCurve));
                 Assert.True(greyVm.Controls.IsApproximate(EditControlGroup.Vignette));
@@ -375,7 +379,8 @@ namespace Fujify.Tests
                     edit.GrainAmount = 50f;
                     break;
                 case EditControlGroup.OpticalEffects: edit.Halation = 50f; break;
-                case EditControlGroup.GeometryFine: edit.StraightenAngleDeg = 5f; break;
+                case EditControlGroup.GeometryFine: edit.PerspectiveRotate = 5f; break;
+                case EditControlGroup.GeometryKeystone: edit.StraightenAngleDeg = 5f; break;
                 case EditControlGroup.LensCorrection:
                     edit.LensCorrectionMode = LensCorrectionMode.Manual;
                     edit.LensManualDistortion = 20f;

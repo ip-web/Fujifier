@@ -494,6 +494,142 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void GeometryKeystoneUnitsAndRoundTrip()
+        {
+            // A 3:2 landscape frame after a quarter turn: the plane is
+            // portrait, so the vertical tilt is converted for 2:3.
+            float frameAspect = 1.5f;
+            float planeAspect = 1f / frameAspect;
+            var edit = new RawEditParameters
+            {
+                StraightenAngleDeg = 5f,
+                PerspectiveVertical = 50f,
+                PerspectiveHorizontal = -40f,
+                Rotation90Steps = 1,
+                FlipHorizontal = true,
+                CropLeft = 0.1f,
+                CropTop = 0.2f,
+                CropWidth = 0.5f,
+                CropHeight = 0.4f
+            };
+            var (gv, gh) = GreyCardEditMapper.PerspectiveTilt(50f, -40f, planeAspect);
+
+            using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(edit, 0f, frameAspect));
+            JsonElement geometry = doc.RootElement.GetProperty("geometry");
+            Assert.Equal(-5f, geometry.GetProperty("angle").GetSingle(), 4);
+            Assert.Equal(gv, geometry.GetProperty("vertical").GetSingle(), 4);
+            Assert.Equal(gh, geometry.GetProperty("horizontal").GetSingle(), 4);
+            Assert.Equal(3, geometry.GetProperty("turns").GetInt32());
+            Assert.True(geometry.GetProperty("flip").GetBoolean());
+            JsonElement crop = geometry.GetProperty("crop");
+            Assert.Equal(0.1f, crop.GetProperty("x").GetSingle(), 4);
+            Assert.Equal(0.4f, crop.GetProperty("h").GetSingle(), 4);
+
+            var back = GreyCardEditMapper.FromJson(
+                GreyCardEditMapper.ToJson(edit, 0f, frameAspect), frameAspect);
+            Assert.NotNull(back);
+            Assert.Equal(5f, back!.Edit.StraightenAngleDeg, 2);
+            Assert.Equal(50f, back.Edit.PerspectiveVertical, 1);
+            Assert.Equal(-40f, back.Edit.PerspectiveHorizontal, 1);
+            Assert.Equal(1, back.Edit.Rotation90Steps);
+            Assert.True(back.Edit.FlipHorizontal);
+        }
+
+        [Theory]
+        [InlineData(50f, 0f, 1.5f)]
+        [InlineData(0f, 50f, 1.5f)]
+        [InlineData(-30f, -40f, 1.5f)]
+        [InlineData(70f, 30f, 4f / 3f)]
+        [InlineData(40f, -60f, 2f / 3f)]
+        public void PerspectiveTiltMatchesFujifyHomographyRow(float v, float h, float aspect)
+        {
+            var edit = new RawEditParameters
+            {
+                PerspectiveVertical = v,
+                PerspectiveHorizontal = h
+            };
+            double[] homography = PerspectiveSolver.BuildManualHomography(edit);
+            double pw = aspect >= 1f ? aspect : 1f;
+            double ph = aspect >= 1f ? 1f : 1f / aspect;
+            double halfLong = Math.Max(pw, ph) / 2.0;
+
+            var (gv, gh) = GreyCardEditMapper.PerspectiveTilt(v, h, aspect);
+            double kx = Math.Tan(gh * Math.PI / 180.0) * halfLong / (pw / 2.0);
+            double ky = -Math.Tan(gv * Math.PI / 180.0) * halfLong / (ph / 2.0);
+
+            // Fujify recoordinates the homography about its centre and scales it
+            // back to unit centre scale; GreyCard has no such normalisation,
+            // so the row agrees to about a tenth, not to the float's last bit.
+            double expectedX = homography[6] / homography[8];
+            double expectedY = homography[7] / homography[8];
+            Assert.True(Math.Abs(kx - expectedX) < 0.10 * Math.Max(0.02, Math.Abs(expectedX)),
+                $"v {v} h {h} aspect {aspect}: x {kx} vs {expectedX}");
+            Assert.True(Math.Abs(ky - expectedY) < 0.10 * Math.Max(0.02, Math.Abs(expectedY)),
+                $"v {v} h {h} aspect {aspect}: y {ky} vs {expectedY}");
+        }
+
+        [Fact]
+        public void GeometryControlsAreMonotonic()
+        {
+            float[] angles = { -45f, -20f, 0f, 20f, 45f };
+            AssertMonotonic(angles, v =>
+            {
+                var e = new RawEditParameters { StraightenAngleDeg = v };
+                return -GeometryField(e, "angle");
+            });
+
+            float[] sliders = { -100f, -50f, -25f, 25f, 50f, 100f };
+            AssertMonotonic(sliders, v =>
+            {
+                var e = new RawEditParameters { PerspectiveVertical = v };
+                return GeometryField(e, "vertical");
+            });
+            AssertMonotonic(sliders, v =>
+            {
+                var e = new RawEditParameters { PerspectiveHorizontal = v };
+                return -GeometryField(e, "horizontal");
+            });
+        }
+
+        [Fact]
+        public void GeometrySymmetriesShareOneCanonicalEdit()
+        {
+            var a = new RawEditParameters
+            {
+                Rotation90Steps = 2,
+                FlipHorizontal = true,
+                FlipVertical = false,
+                CropLeft = 0.1f,
+                CropTop = 0.1f,
+                CropWidth = 0.4f,
+                CropHeight = 0.3f,
+                StraightenAngleDeg = 4f,
+                PerspectiveVertical = 25f,
+                PerspectiveHorizontal = -15f
+            };
+            var b = new RawEditParameters
+            {
+                Rotation90Steps = 0,
+                FlipHorizontal = false,
+                FlipVertical = true,
+                CropLeft = 0.1f,
+                CropTop = 0.1f,
+                CropWidth = 0.4f,
+                CropHeight = 0.3f,
+                StraightenAngleDeg = 4f,
+                PerspectiveVertical = 25f,
+                PerspectiveHorizontal = -15f
+            };
+            Assert.Equal(GreyCardEditMapper.ToJson(a), GreyCardEditMapper.ToJson(b));
+        }
+
+        private static float GeometryField(RawEditParameters edit, string name)
+        {
+            using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(edit));
+            return doc.RootElement.GetProperty("geometry").GetProperty(name).GetSingle();
+        }
+
+        [Fact]
         public void SceneControlUnitsAndRoundTrip()
         {
             var edit = new RawEditParameters
@@ -602,6 +738,9 @@ namespace Fujify.Tests
                 CropTop = 0.1f,
                 CropWidth = 0.6f,
                 CropHeight = 0.5f,
+                StraightenAngleDeg = 3f,
+                PerspectiveVertical = 20f,
+                PerspectiveHorizontal = -10f,
                 FilmProfile = FilmProfileId.Eterna,
                 Contrast = 25f,
                 Highlights = -30f,

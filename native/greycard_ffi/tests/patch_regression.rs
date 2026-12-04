@@ -143,3 +143,22 @@ fn patch_0007_scene_controls_remain() {
     }
     assert!(patch("0007-scene-controls.patch").contains("STAGE_DEHAZE"));
 }
+
+#[test]
+fn patch_0008_geometry_stage_remains() {
+    let debug = read("native/greycard_ffi/src/debug_stage.rs");
+    assert!(
+        debug.contains("STAGE_GEOMETRY"),
+        "0008 lost: the geometry diagnostic stage"
+    );
+    assert!(
+        debug.contains("geometry::apply(&image, &g)"),
+        "0008 lost: the stage must run the render's own geometry"
+    );
+    assert!(
+        read("native/greycard_ffi/src/preview.rs")
+            .contains("roi_region(working.width, working.height, canvas_w, canvas_h, roi)"),
+        "0008 lost: the ROI must map against the fitted picture"
+    );
+    assert!(patch("0008-geometry-stage.patch").contains("STAGE_GEOMETRY"));
+}

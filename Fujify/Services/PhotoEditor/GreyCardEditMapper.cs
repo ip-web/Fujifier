@@ -66,10 +66,20 @@ namespace Fujify.Services.PhotoEditor
         /// saturation 100; GreyCard's shift by ±0.2 at saturation 1, so
         /// the wheel saturation is scaled to keep the shift the same.</summary>
         public const float GradingSaturationScale = 0.095f / 0.2f;
+        /// <summary>Fujify's keystone is an out-of-plane rotation of up
+        /// to 0.5 rad at the slider's end, through a focal length of
+        /// 1.5 in centred coordinates normalised to half the long edge.</summary>
+        public const float PerspectiveMaxRotationRad = 0.50f;
+        public const float PerspectiveReferenceFocal = 1.5f;
+        /// <summary>The frame aspect used when a caller does not pass the
+        /// open frame's; 3:2 is the common camera frame and the three
+        /// sample cameras' shape.</summary>
+        public const float DefaultFrameAspect = 1.5f;
 
         public sealed record Mapped(RawEditParameters Edit, float BaseLiftEv);
 
-        public static string ToJson(RawEditParameters edit, float baseLiftEv = 0f)
+        public static string ToJson(
+            RawEditParameters edit, float baseLiftEv = 0f, float frameAspect = DefaultFrameAspect)
         {
             ArgumentNullException.ThrowIfNull(edit);
 
@@ -96,7 +106,7 @@ namespace Fujify.Services.PhotoEditor
                 WriteMixer(writer, edit);
 
                 writer.WriteStartObject("geometry");
-                WriteGeometry(writer, edit);
+                WriteGeometry(writer, edit, frameAspect);
                 writer.WriteEndObject();
 
                 WriteDetail(writer, edit);
@@ -122,7 +132,7 @@ namespace Fujify.Services.PhotoEditor
             return Encoding.UTF8.GetString(buffer.WrittenSpan);
         }
 
-        public static Mapped? FromJson(string json)
+        public static Mapped? FromJson(string json, float frameAspect = DefaultFrameAspect)
         {
             if (string.IsNullOrWhiteSpace(json)) return null;
             try
@@ -164,7 +174,7 @@ namespace Fujify.Services.PhotoEditor
                 if (root.TryGetProperty("geometry", out JsonElement geometry) &&
                     geometry.ValueKind == JsonValueKind.Object)
                 {
-                    ReadGeometry(geometry, edit);
+                    ReadGeometry(geometry, edit, frameAspect);
                 }
                 if (root.TryGetProperty("fujifilm", out JsonElement film) &&
                     film.ValueKind == JsonValueKind.Object)
@@ -325,7 +335,7 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        private static void WriteGeometry(Utf8JsonWriter writer, RawEditParameters edit)
+        private static void WriteGeometry(Utf8JsonWriter writer, RawEditParameters edit, float frameAspect)
         {
             int steps = ((edit.Rotation90Steps % 4) + 4) % 4;
             int turns = (4 - steps) % 4;
@@ -345,6 +355,19 @@ namespace Fujify.Services.PhotoEditor
             }
             writer.WriteNumber("turns", turns);
             writer.WriteBoolean("flip", flip);
+
+            // Fujify turns the picture clockwise by a positive straighten
+            // angle; GreyCard's angle turns it counter-clockwise, so the
+            // value is negated. The keystone tilt is the Fujify
+            // homography's perspective row, expressed in GreyCard's
+            // per-half-side tilt for the plane's actual shape.
+            float planeAspect = steps % 2 == 1 ? 1f / SafeAspect(frameAspect) : SafeAspect(frameAspect);
+            (float vertical, float horizontal) = PerspectiveTilt(
+                edit.PerspectiveVertical, edit.PerspectiveHorizontal, planeAspect);
+            writer.WriteNumber("angle", -Clamp(edit.StraightenAngleDeg, -45f, 45f));
+            writer.WriteNumber("vertical", vertical);
+            writer.WriteNumber("horizontal", horizontal);
+
             if (edit.HasCrop)
             {
                 writer.WriteStartObject("crop");
@@ -359,6 +382,61 @@ namespace Fujify.Services.PhotoEditor
                 writer.WriteNull("crop");
             }
         }
+
+        private static float SafeAspect(float frameAspect) =>
+            float.IsFinite(frameAspect) && frameAspect > 0.01f
+                ? Math.Clamp(frameAspect, 0.01f, 100f)
+                : DefaultFrameAspect;
+
+        /// <summary>
+        /// Fujify's manual keystone as GreyCard's camera tilt, in degrees.
+        /// Fujify rotates the camera by ax = −v/100·0.5 rad about the
+        /// horizontal axis and ay = +h/100·0.5 about the vertical one,
+        /// through a focal length of 1.5 half-long-edges. GreyCard's
+        /// perspective row is tan(tilt) per half side. Equating the two
+        /// rows in half-long-edge coordinates gives
+        /// tan(v) = −cos(ay)·sin(ax)·ph/(3L) and
+        /// tan(h) = −sin(ay)·pw/(3L), with L = max(pw, ph)/2.
+        /// The recentring translation and scale cancel out of the row, so
+        /// this matches Fujify's homography at the centre exactly; the
+        /// two differ only in where the centre lands under a strong
+        /// keystone.
+        /// </summary>
+        public static (float Vertical, float Horizontal) PerspectiveTilt(
+            float perspectiveVertical, float perspectiveHorizontal, float planeAspect)
+        {
+            float aspect = SafeAspect(planeAspect);
+            float pw = aspect >= 1f ? aspect : 1f;
+            float ph = aspect >= 1f ? 1f : 1f / aspect;
+            float halfLong = MathF.Max(pw, ph) / 2f;
+            float ax = -Clamp(perspectiveVertical, -100f, 100f) / 100f * PerspectiveMaxRotationRad;
+            float ay = Clamp(perspectiveHorizontal, -100f, 100f) / 100f * PerspectiveMaxRotationRad;
+            float tanVertical = -MathF.Cos(ay) * MathF.Sin(ax) * ph / (3f * halfLong);
+            float tanHorizontal = -MathF.Sin(ay) * pw / (3f * halfLong);
+            return (RadiansToDegrees(MathF.Atan(tanVertical)),
+                RadiansToDegrees(MathF.Atan(tanHorizontal)));
+        }
+
+        /// <summary>The inverse of <see cref="PerspectiveTilt"/>.</summary>
+        public static (float Vertical, float Horizontal) PerspectiveSliders(
+            float vertical, float horizontal, float planeAspect)
+        {
+            float aspect = SafeAspect(planeAspect);
+            float pw = aspect >= 1f ? aspect : 1f;
+            float ph = aspect >= 1f ? 1f : 1f / aspect;
+            float halfLong = MathF.Max(pw, ph) / 2f;
+            float sinAx = -MathF.Tan(DegreesToRadians(vertical)) * 3f * halfLong / ph;
+            float ay = MathF.Asin(Math.Clamp(
+                -MathF.Tan(DegreesToRadians(horizontal)) * 3f * halfLong / pw, -1f, 1f));
+            sinAx /= MathF.Max(0.01f, MathF.Cos(ay));
+            float ax = MathF.Asin(Math.Clamp(sinAx, -1f, 1f));
+            return (Clamp(-ax / PerspectiveMaxRotationRad * 100f, -100f, 100f),
+                Clamp(ay / PerspectiveMaxRotationRad * 100f, -100f, 100f));
+        }
+
+        private static float RadiansToDegrees(float radians) => radians * (180f / MathF.PI);
+
+        private static float DegreesToRadians(float degrees) => degrees * (MathF.PI / 180f);
 
         /// <summary>
         /// Texture, Clarity and Structure are the same -1..1 scene-linear
@@ -894,10 +972,11 @@ namespace Fujify.Services.PhotoEditor
         private static float NoiseStrength(float amount) =>
             0.1f + 2.9f * amount / 100f;
 
-        private static void ReadGeometry(JsonElement geometry, RawEditParameters edit)
+        private static void ReadGeometry(JsonElement geometry, RawEditParameters edit, float frameAspect)
         {
             int turns = (int)ReadFloat(geometry, "turns", 0f);
-            edit.Rotation90Steps = (4 - ((turns % 4) + 4) % 4) % 4;
+            int steps = (4 - ((turns % 4) + 4) % 4) % 4;
+            edit.Rotation90Steps = steps;
             // The canonical decomposition: a horizontal mirror, then the
             // quarter turns. Every combination of Fujify's two flips has
             // one of these, and the JSON keeps the transform, not which
@@ -905,6 +984,19 @@ namespace Fujify.Services.PhotoEditor
             edit.FlipHorizontal = geometry.TryGetProperty("flip", out JsonElement f) &&
                 f.ValueKind == JsonValueKind.True;
             edit.FlipVertical = false;
+
+            edit.StraightenAngleDeg = Clamp(
+                -ReadFloat(geometry, "angle", 0f), -45f, 45f);
+            float planeAspect = steps % 2 == 1
+                ? 1f / SafeAspect(frameAspect)
+                : SafeAspect(frameAspect);
+            (float vertical, float horizontal) = PerspectiveSliders(
+                ReadFloat(geometry, "vertical", 0f),
+                ReadFloat(geometry, "horizontal", 0f),
+                planeAspect);
+            edit.PerspectiveVertical = vertical;
+            edit.PerspectiveHorizontal = horizontal;
+
             if (geometry.TryGetProperty("crop", out JsonElement crop) &&
                 crop.ValueKind == JsonValueKind.Object)
             {

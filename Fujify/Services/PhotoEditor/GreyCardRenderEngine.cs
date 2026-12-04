@@ -414,7 +414,7 @@ namespace Fujify.Services.PhotoEditor
                 RawEditParameters previewEdit = request.ForceNeutralCompare
                     ? NeutralOf(edit)
                     : edit;
-                SyncEdit(previewEdit, baseLiftEv);
+                SyncEdit(previewEdit, baseLiftEv, (float)grey.Width / Math.Max(1, grey.Height));
 
                 var (width, height) = ChooseTarget(grey, request);
                 int required = checked(width * height * 4);
@@ -551,7 +551,6 @@ namespace Fujify.Services.PhotoEditor
                 edit, GreyCardEditControls.Controls);
             float baseLift = overrideBaseLiftEv ?? await ComputeBaseLiftForExportAsync(
                 rawPath, fujiDevelopmentDr, ct).ConfigureAwait(false);
-            SyncEdit(mapped, baseLift);
 
             ulong generation = (ulong)Interlocked.Increment(ref _exportGeneration);
             Interlocked.Exchange(ref _activeExportGeneration, (long)generation);
@@ -562,6 +561,7 @@ namespace Fujify.Services.PhotoEditor
             });
 
             using GreyCardOpenImage full = await OpenFullAsync(rawPath, ct).ConfigureAwait(false);
+            SyncEdit(mapped, baseLift, (float)full.Width / Math.Max(1, full.Height));
             var context = new ExportProgressContext { Progress = progress };
             GCHandle contextHandle = GCHandle.Alloc(context);
             try
@@ -904,7 +904,10 @@ namespace Fujify.Services.PhotoEditor
             return ValueTask.CompletedTask;
         }
 
-        private void SyncEdit(RawEditParameters edit, float baseLiftEv)
+        private void SyncEdit(
+            RawEditParameters edit,
+            float baseLiftEv,
+            float frameAspect = GreyCardEditMapper.DefaultFrameAspect)
         {
             // The engine never sees a control it cannot honor: unsupported
             // groups are returned to their defaults on a copy, while the
@@ -917,7 +920,7 @@ namespace Fujify.Services.PhotoEditor
                 EnsureLut(mapped.FilmProfile);
             }
 
-            byte[] json = Encoding.UTF8.GetBytes(GreyCardEditMapper.ToJson(mapped, baseLiftEv));
+            byte[] json = Encoding.UTF8.GetBytes(GreyCardEditMapper.ToJson(mapped, baseLiftEv, frameAspect));
             byte[] error = new byte[4096];
             int code = GreyCardNative.gc_edit_set_json(
                 _engine, json, (UIntPtr)json.Length, error, (UIntPtr)error.Length);
