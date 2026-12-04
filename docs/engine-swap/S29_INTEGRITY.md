@@ -35,8 +35,13 @@ either rebuilt or stops the run.
 
 `native/greycard_ffi/VENDORED_SNAPSHOT.sha256` records a SHA-256 for
 every file in `native/greycard_ffi` and `native/vendor/greycard`:
-722 files at this snapshot. `scripts/check-greycard-snapshot.ps1` fails
-on an added, removed or changed file; the batch runner calls it.
+722 files at this snapshot. Each file is hashed after normalizing CRLF
+to LF, and binary files (a NUL in the first 8000 bytes, git's own test)
+are hashed raw, so the manifest does not depend on the checkout's line
+endings. `scripts/check-greycard-snapshot.ps1` fails on an added,
+removed or changed file; the batch runner calls it. Regenerate the
+manifest with `scripts/update-greycard-snapshot.ps1`; both scripts use
+`Get-GreyCardSnapshotHash` from `scripts/greycard-hash.ps1`.
 
 `scripts/rebase-greycard-patches.ps1` copies a newer GreyCard checkout's
 six crates and workspace files, vendors the test fixtures, and applies

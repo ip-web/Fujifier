@@ -6,7 +6,8 @@ Patches `0003`, `0007`, `0008`, `0009`, `0011`, `0012` and `0015` are
 FFI-only and are already in `native/greycard_ffi/src`. Patch `0013` also
 vendors `greycard-lens` with its downloader behind a feature the app
 does not enable. `GREYCARD_PIN.md` records the source provenance;
-`VENDORED_SNAPSHOT.sha256` records every vendored file.
+`VENDORED_SNAPSHOT.sha256` records every vendored file, hashed after
+CRLF normalization (binary files raw), so it is line-ending independent.
 
 ## Process
 

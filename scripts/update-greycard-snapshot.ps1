@@ -8,7 +8,7 @@ $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "greycard-hash.ps1")
 $root = Get-GreyCardRepoRoot
 $lines = foreach ($rel in (Get-GreyCardSnapshotFiles $root)) {
-    $hash = (Get-FileHash (Join-Path $root $rel) -Algorithm SHA256).Hash.ToLowerInvariant()
+    $hash = Get-GreyCardSnapshotHash (Join-Path $root $rel)
     "$hash  $rel"
 }
 $out = Join-Path $root "native/greycard_ffi/VENDORED_SNAPSHOT.sha256"

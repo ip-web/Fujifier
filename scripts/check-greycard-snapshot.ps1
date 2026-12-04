@@ -20,7 +20,7 @@ foreach ($line in Get-Content $manifest) {
 $actualFiles = @(Get-GreyCardSnapshotFiles $root)
 $failures = [System.Collections.Generic.List[string]]::new()
 foreach ($rel in $actualFiles) {
-    $hash = (Get-FileHash (Join-Path $root $rel) -Algorithm SHA256).Hash.ToLowerInvariant()
+    $hash = Get-GreyCardSnapshotHash (Join-Path $root $rel)
     if (-not $expected.ContainsKey($rel)) {
         $failures.Add("added: $rel")
     }

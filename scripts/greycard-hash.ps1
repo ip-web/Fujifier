@@ -1,6 +1,8 @@
 # Shared hashing for the GreyCard FFI and its vendored snapshot.
 # The fingerprint is SHA-256 over the sorted relative paths and their
-# LF-normalized contents; build.rs computes the same stream.
+# LF-normalized contents; build.rs computes the same stream. The
+# snapshot hashes each file on its own after the same normalization,
+# and hashes binary files raw.
 
 function Get-GreyCardRepoRoot {
     return (Split-Path -Parent $PSScriptRoot)
@@ -42,6 +44,32 @@ function Write-GreyCardNormalized([System.IO.Stream]$Stream, [byte[]]$Bytes) {
     $text = [System.Text.Encoding]::Latin1.GetString($Bytes).Replace("`r`n", "`n")
     $normalized = [System.Text.Encoding]::Latin1.GetBytes($text)
     $Stream.Write($normalized, 0, $normalized.Length)
+}
+
+function Get-GreyCardBytesHash([byte[]]$Bytes) {
+    # Git's own text test: a NUL in the first 8000 bytes means binary.
+    $head = [Math]::Min(8000, $Bytes.Length)
+    $binary = $false
+    for ($i = 0; $i -lt $head; $i++) {
+        if ($Bytes[$i] -eq 0) { $binary = $true; break }
+    }
+    if (-not $binary) {
+        $stream = [System.IO.MemoryStream]::new()
+        try {
+            Write-GreyCardNormalized $stream $Bytes
+            $Bytes = $stream.ToArray()
+        }
+        finally { $stream.Dispose() }
+    }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        return (([BitConverter]::ToString($sha.ComputeHash($Bytes))).Replace("-", "")).ToLowerInvariant()
+    }
+    finally { $sha.Dispose() }
+}
+
+function Get-GreyCardSnapshotHash([string]$Path) {
+    return (Get-GreyCardBytesHash ([System.IO.File]::ReadAllBytes($Path)))
 }
 
 function Get-GreyCardSourceFingerprint([string]$Root) {
