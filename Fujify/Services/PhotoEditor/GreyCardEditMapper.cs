@@ -541,6 +541,13 @@ namespace Fujify.Services.PhotoEditor
         {
             float amount = Clamp(edit.Defringe, 0f, 100f) / 100f;
             writer.WriteStartObject("lens");
+            // S-L3: only the off switch is mapped so far; the full lens
+            // section follows in L4. Omitting it while automatic is
+            // selected keeps every earlier edit's JSON byte-identical.
+            if (edit.LensCorrectionMode == LensCorrectionMode.Off)
+            {
+                writer.WriteBoolean("enabled", false);
+            }
             writer.WriteBoolean("defringe", amount > 0.005f);
             writer.WriteNumber("defringe_purple_amount", amount);
             writer.WriteNumber("defringe_green_amount", amount);
@@ -844,6 +851,11 @@ namespace Fujify.Services.PhotoEditor
             }
             bool defringe = lens.TryGetProperty("defringe", out JsonElement d) &&
                             d.ValueKind == JsonValueKind.True;
+            if (lens.TryGetProperty("enabled", out JsonElement enabled) &&
+                enabled.ValueKind == JsonValueKind.False)
+            {
+                edit.LensCorrectionMode = LensCorrectionMode.Off;
+            }
             if (!defringe)
             {
                 edit.Defringe = 0f;

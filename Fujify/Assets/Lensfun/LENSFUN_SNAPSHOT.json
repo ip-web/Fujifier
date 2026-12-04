@@ -1,0 +1,13 @@
+{
+  "database": "lensfun version_2",
+  "source": "https://lensfun.github.io/db/version_2.tar.bz2",
+  "commit": "0fff48cc3845d178a0e03a294cfc638c834f5180",
+  "commit_date": "2026-12-03",
+  "fetched": "2026-12-04",
+  "sha256": "d48de54e61c83c2e49cd0eb1686049b783e7c25da13396f27b096f4e9488fab7",
+  "asset_sha256": "8606e25e7d5bd3bbbbd967e8890dc350d7ab13331b2e18e28a74b2db2d428823",
+  "files": 56,
+  "cameras": 1062,
+  "lenses": 1580,
+  "mounts": 52
+}

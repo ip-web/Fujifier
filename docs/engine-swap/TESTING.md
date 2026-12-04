@@ -26,13 +26,13 @@ suite exactly.
 | Category | Classes |
 |---|---|
 | Fast (32) | `AuditImprovementsTests`, `BackNavigationTests`, `BackupAndTrashOptionTests`, `CameraModeFixTests`, `CaptureOneIntegrationTests`, `ContextMenuAndCommandLineTests`, `DefaultEngineByteIdentityTests`, `ExportPipelineTests`, `FeatureEnhancementsTests`, `FileIntegrityTests`, `GreyCardEditMapperTests`, `LicensingAndTierGatingTests`, `LightroomPresetServiceTests`, `LocExtensionLiveBindingTests`, `LocalContrastAndDefringeTests`, `MacOsDngLabPathResolutionTests`, `MacQuickActionTests`, `MetadataAndConversionTests`, `MultilingualLocalizationTests`, `ObsidianGlassMobileUiTests`, `PhotoEditorTests`, `RenderEngineContractTests`, `RenderEngineControlSupportTests`, `RightSidebarScrollTests`, `ScopeRendererTests`, `ScreenshotVerificationTests`, `SettingsPersistenceTests`, `SingleInstanceIpcTests`, `SubfolderAndLightroomOptionsTests`, `ThumbnailExtractionTests`, `UpdateServiceTests`, `WindowDecorationsTests` |
-| Native (3) | `GreyCardFujifilmTests`, `GreyCardPreparedCacheTests`, `GreyCardScopesTests` |
+| Native (4) | `GreyCardFujifilmTests`, `GreyCardLensSnapshotTests`, `GreyCardPreparedCacheTests`, `GreyCardScopesTests` |
 | Slow (10) | `GreyCardColorDiagnosticsTests`, `GreyCardCropDevelopTests`, `GreyCardDetailCacheTests`, `GreyCardExportMetadataTests`, `GreyCardExportParityTests`, `GreyCardExportTests`, `GreyCardNativeContractTests`, `GreyCardParityDiagnosticsTests`, `GreyCardParityTests`, `GreyCardS15PreviewTests` |
-| Study (20) | `GreyCardColorFitTests`, `GreyCardCropTimingTests`, `GreyCardDatasetAuditTests`, `GreyCardDetailCacheTimingTests`, `GreyCardDetailSampleTests`, `GreyCardDetailTimingTests`, `GreyCardDynamicRangeStudyTests`, `GreyCardExportTimingTests`, `GreyCardFujifilmFilterStudyTests`, `GreyCardFujifilmStageTimingTests`, `GreyCardGeometrySampleTests`, `GreyCardGeometryTimingTests`, `GreyCardGroundTruthCorpusTests`, `GreyCardGroundTruthTests`, `GreyCardMemoryReportTests`, `GreyCardPostLutSampleTests`, `GreyCardPostLutTimingTests`, `GreyCardSceneSampleTests`, `GreyCardSceneTimingTests`, `GreyCardShoulderStudyTests` |
+| Study (21) | `GreyCardColorFitTests`, `GreyCardCropTimingTests`, `GreyCardDatasetAuditTests`, `GreyCardDetailCacheTimingTests`, `GreyCardDetailSampleTests`, `GreyCardDetailTimingTests`, `GreyCardDynamicRangeStudyTests`, `GreyCardExportTimingTests`, `GreyCardFujifilmFilterStudyTests`, `GreyCardFujifilmStageTimingTests`, `GreyCardLensStudyTests`, `GreyCardGeometrySampleTests`, `GreyCardGeometryTimingTests`, `GreyCardGroundTruthCorpusTests`, `GreyCardGroundTruthTests`, `GreyCardMemoryReportTests`, `GreyCardPostLutSampleTests`, `GreyCardPostLutTimingTests`, `GreyCardSceneSampleTests`, `GreyCardSceneTimingTests`, `GreyCardShoulderStudyTests` |
 
-Coverage check (`dotnet test --list-tests`, 2026-12-04, after S33): 580 Fast +
-66 Slow + 40 Study + 7 Native = 693 tests, no overlap. The pre-S33 suite was
-670 tests; S33 adds 14 Fast, 2 Native and 7 Study cases and two Study classes.
+Coverage check (`dotnet test --list-tests`, 2026-12-04, after S-L3): 580 Fast +
+66 Slow + 41 Study + 11 Native = 698 tests, no overlap. S-L3 adds four Native
+cases (the snapshot contract) and one Study case (the load measurement).
 
 ## Commands
 

@@ -26,11 +26,20 @@
     <EmbeddedResource Include="..\native\greycard_ffi\FINGERPRINT.txt"
                       LogicalName="Fujifier.GreyCardFingerprint.txt"
                       Condition="Exists('..\native\greycard_ffi\FINGERPRINT.txt')" />
+    <!-- S-L3: the lensfun snapshot travels as embedded resources so a
+         head or a test reads it without an Avalonia asset loader. -->
+    <EmbeddedResource Include="Assets\Lensfun\version_2.zip"
+                      LogicalName="Fujifier.Lensfun.version_2.zip" />
+    <EmbeddedResource Include="Assets\Lensfun\LENSFUN_SNAPSHOT.json"
+                      LogicalName="Fujifier.Lensfun.LENSFUN_SNAPSHOT.json" />
+    <EmbeddedResource Include="Assets\Lensfun\CC-BY-SA-3.0.txt"
+                      LogicalName="Fujifier.Lensfun.CC-BY-SA-3.0.txt" />
   </ItemGroup>
 
   <ItemGroup>
     <Folder Include="Models\" />
     <AvaloniaResource Include="Assets\**" />
+    <AvaloniaResource Remove="Assets\Lensfun\**" />
     <!-- Include all platform libs when building without a specific RID (e.g. IDE/tests); otherwise bundle only the target RID -->
     <Content Include="libs\**" Condition="'$(TargetPlatformIdentifier)' == '' and '$(RuntimeIdentifier)' == ''">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

@@ -20,6 +20,7 @@
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading.Tasks;
 using Fujify.Services.PhotoEditor;
 using Xunit;
@@ -62,7 +63,11 @@ namespace Fujify.Tests
             var edit = new RawEditParameters
             {
                 FilmProfile = FilmProfileId.Neutral,
-                WhiteBalance = WhiteBalancePreset.AsShot
+                WhiteBalance = WhiteBalancePreset.AsShot,
+                // This measures the mosaic-crop develop seam. A lens
+                // profile resamples the whole frame, so the crop path is
+                // deliberately not taken when one acts; turn it off here.
+                LensCorrectionMode = LensCorrectionMode.Off
             };
             if (detailEdit)
             {
@@ -72,7 +77,10 @@ namespace Fujify.Tests
                 edit.NoiseReduction = 50f;
                 edit.Defringe = 40f;
             }
-            engine.SetEdit(edit);
+            // The capability sanitizer resets the unsupported lens group
+            // to auto until L4 maps it; the native state is set directly
+            // here so this diagnostic measures the crop seam.
+            ApplyEditWithoutLens(engine, edit);
 
             int w = image.Metadata.DisplayWidth;
             int h = image.Metadata.DisplayHeight;
@@ -244,6 +252,17 @@ namespace Fujify.Tests
             outW = (int)info.Width;
             outH = (int)info.Height;
             return buffer;
+        }
+
+        private static void ApplyEditWithoutLens(
+            GreyCardRenderEngine engine, RawEditParameters edit)
+        {
+            byte[] json = Encoding.UTF8.GetBytes(GreyCardEditMapper.ToJson(edit));
+            byte[] error = new byte[2048];
+            int code = GreyCardNative.gc_edit_set_json(
+                engine.HandleForTests, json, (UIntPtr)json.Length,
+                error, (UIntPtr)error.Length);
+            Assert.True(code == GreyCardNative.Ok, GreyCardNative.ErrorText(error));
         }
 
         private static float[] DebugCrop(

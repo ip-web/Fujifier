@@ -19,6 +19,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -155,10 +156,55 @@ namespace Fujify.Services.PhotoEditor
                 _initError = GreyCardNative.ErrorText(error);
                 _engine = IntPtr.Zero;
             }
-            else if (_interactiveDetailBudgetBytes < long.MaxValue)
+            else
             {
-                GreyCardNative.gc_set_detail_budget(
-                    _engine, (ulong)_interactiveDetailBudgetBytes);
+                InitializeLens();
+                if (_interactiveDetailBudgetBytes < long.MaxValue)
+                {
+                    GreyCardNative.gc_set_detail_budget(
+                        _engine, (ulong)_interactiveDetailBudgetBytes);
+                }
+            }
+        }
+
+        /// <summary>
+        /// S-L3: installs the verified lensfun snapshot and gives the
+        /// native engine its directory and the Adobe profile folder.
+        /// A missing snapshot leaves lens correction off; it never
+        /// blocks the engine.
+        /// </summary>
+        private void InitializeLens()
+        {
+            string? directory = LensfunDataService.EnsureInstalled();
+            if (directory == null)
+            {
+                Debug.WriteLine("[GreyCard] no verified lensfun snapshot; lens correction off");
+                return;
+            }
+            byte[] error = new byte[1024];
+            int code = GreyCardNative.gc_lens_database_set(
+                _engine, directory, out GreyCardNative.GcLensDbInfo info,
+                error, (UIntPtr)error.Length);
+            if (code != GreyCardNative.Ok)
+            {
+                Debug.WriteLine($"[GreyCard] lens database: {GreyCardNative.ErrorText(error)}");
+                return;
+            }
+            LensfunDataService.Snapshot? manifest = LensfunDataService.ReadManifest();
+            if (manifest != null &&
+                (info.Cameras != manifest.Cameras ||
+                 info.Lenses != manifest.Lenses ||
+                 info.Mounts != manifest.Mounts))
+            {
+                Debug.WriteLine(
+                    $"[GreyCard] lens snapshot counts {info.Cameras}/{info.Lenses}/{info.Mounts} " +
+                    $"differ from the manifest {manifest.Cameras}/{manifest.Lenses}/{manifest.Mounts}");
+            }
+            string? profiles = LensfunDataService.ProfileDirectory;
+            if (profiles != null)
+            {
+                GreyCardNative.gc_lens_profile_dir_set(
+                    _engine, profiles, error, (UIntPtr)error.Length);
             }
         }
 

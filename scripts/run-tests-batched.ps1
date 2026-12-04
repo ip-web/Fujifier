@@ -41,6 +41,11 @@ $Class = @($Class | ForEach-Object { $_ -split ',' } |
 $LASTEXITCODE = 0
 & (Join-Path $PSScriptRoot "check-greycard-snapshot.ps1")
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+# S-L3: the bundled lensfun snapshot must match its manifest, or the
+# lens contract test would load a different database than the app ships.
+$LASTEXITCODE = 0
+& (Join-Path $PSScriptRoot "check-lensfun-snapshot.ps1")
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $LASTEXITCODE = 0
 if ($NoBuild) {
     & (Join-Path $PSScriptRoot "verify-greycard-ffi.ps1") -NoRebuild
