@@ -284,3 +284,16 @@ size: 1.25 s at 12 MP and 2.69 s at 26 MP, slower than the CPU
 develop+finish at the display size (~0.4–0.9 s in the S22 report), so
 slider moves should stay on the CPU path. The plan cap keeps sources
 past 26 MP on the CPU.
+
+### Desktop verification
+
+Patch 0021's tests: the strips of a 300×1100 frame are within 1 code of
+the single pass (mean 0.03); the split, split-only and tall-frame tests
+pass; the finish tests (Color Chrome, FX Blue) pass; the 22 patch
+markers are present; the fingerprint test matches the rebuilt library;
+`GreyCardViewportStatusTests` passes. `Fast,Native` ran 41 classes with
+no failures, and the six default-engine hashes are untouched. The full
+viewport crate suite has one pre-existing failure on this desktop —
+`the_gamut_op_on_the_gpu_is_the_cpus_on_any_color` reads 2 codes where
+it allows 1 on the RTX 4080 — and fails identically at the commit
+before 0021; it is not caused by this change.
