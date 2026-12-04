@@ -315,7 +315,7 @@ namespace Fujify.Services.PhotoEditor
                 e => MathF.Abs(e.Dehaze) > 0.01f,
                 e => e.Dehaze = 0f),
             new(EditControlGroup.ColorChrome, "Color Chrome",
-                "Color Chrome and FX Blue are effects, not scene tone.",
+                "Color Chrome and FX Blue are a chroma-density op on the display-encoded LUT output.",
                 ["ColorChrome", "ColorChromeBlue"],
                 e => e.ColorChrome != EffectStrength.Off ||
                      e.ColorChromeBlue != EffectStrength.Off,

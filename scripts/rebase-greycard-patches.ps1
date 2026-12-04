@@ -1,6 +1,7 @@
 # Rebases the vendored GreyCard copy onto a newer source checkout and
-# re-applies patches 0001, 0002, 0004 and 0005. Patches 0003 and 0007
-# are the FFI's own plumbing and are not applied to the vendored crates.
+# re-applies patches 0001, 0002, 0004, 0005 and 0010. Patches 0003, 0007,
+# 0008, 0009 and 0011 are the FFI's own plumbing and are not applied to
+# the vendored crates.
 #
 # The new tree must be a full GreyCard checkout with the same five
 # crates. The script copies only those crates and the workspace files,
@@ -59,7 +60,8 @@ $patches = @(
     "0001-blake3-pure.patch",
     "0002-gpu-limits.patch",
     "0004-export-finish-first.patch",
-    "0005-local-contrast-at-frame-size.patch"
+    "0005-local-contrast-at-frame-size.patch",
+    "0010-color-chrome-finish.patch"
 )
 foreach ($name in $patches) {
     $patch = Join-Path $root "native/greycard_ffi/patches/$name"

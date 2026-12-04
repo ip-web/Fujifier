@@ -29,7 +29,7 @@ namespace Fujify.Services.PhotoEditor
     internal static class GreyCardNative
     {
         public const string LibraryName = "greycard_ffi";
-        public const uint AbiVersion = 3;
+        public const uint AbiVersion = 4;
         public const int Ok = 0;
         public const int ErrInvalidArgument = 1;
         public const int ErrNotImplemented = 2;
@@ -208,6 +208,8 @@ namespace Fujify.Services.PhotoEditor
             public float Strength;
             public uint Flags;
             public float ExposureEv;
+            public float ColorChrome;
+            public float FxBlue;
             public uint Reserved;
         }
 

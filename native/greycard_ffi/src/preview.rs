@@ -48,6 +48,11 @@ pub struct FujifilmRequest {
     /// Fujify's linear-sRGB gain, hosted as a scene-linear matrix; zero
     /// for every profile but ACROS.
     pub mono_filter: u32,
+    /// Color Chrome strength (Weak 0.5 × 0.437, Strong 0.437), applied
+    /// on the display-encoded LUT output after the strength blend.
+    pub color_chrome: f32,
+    /// FX Blue strength (Weak 0.5, Strong 1.0), after Color Chrome.
+    pub fx_blue: f32,
 }
 
 /// The official ACROS LUT kind (`FilmProfileId.Acros` in the app).
@@ -132,6 +137,16 @@ pub fn parse_fujifilm(value: &serde_json::Value) -> (FujifilmRequest, f32) {
     } else {
         0
     };
+    let (color_chrome, fx_blue) = film
+        .get("color_chrome")
+        .filter(|v| v.is_object())
+        .map(|v| {
+            (
+                v.get("strength").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+                v.get("fx_blue").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+            )
+        })
+        .unwrap_or((0.0, 0.0));
     (
         FujifilmRequest {
             active,
@@ -139,6 +154,8 @@ pub fn parse_fujifilm(value: &serde_json::Value) -> (FujifilmRequest, f32) {
             strength: strength.clamp(0.0, 1.0),
             preserve_hue,
             mono_filter,
+            color_chrome: color_chrome.clamp(0.0, 1.0),
+            fx_blue: fx_blue.clamp(0.0, 1.0),
         },
         base_lift,
     )
@@ -588,7 +605,8 @@ pub fn build_baked(
                 .cloned()
                 .ok_or_else(|| "no LUT cached for the edit's profile".to_string())?
         };
-        let finish = FujifilmFinish::new(lut, fujifilm.strength, fujifilm.preserve_hue);
+        let finish = FujifilmFinish::new(lut, fujifilm.strength, fujifilm.preserve_hue)
+            .with_color_chrome(fujifilm.color_chrome, fujifilm.fx_blue);
         baked = baked.with_fujifilm(Some(Arc::new(finish)));
     }
     Ok(baked)
@@ -907,5 +925,23 @@ mod tests {
             "fujifilm": {"lut_kind": 11, "strength": 1.0}
         });
         assert_eq!(parse_fujifilm(&off).0.mono_filter, 0);
+    }
+
+    #[test]
+    fn color_chrome_is_read_and_clamped() {
+        let value = serde_json::json!({
+            "fujifilm": {
+                "lut_kind": 2, "strength": 1.0,
+                "color_chrome": {"strength": 0.437, "fx_blue": 0.5}
+            }
+        });
+        let request = parse_fujifilm(&value).0;
+        assert!((request.color_chrome - 0.437).abs() < 1e-6);
+        assert!((request.fx_blue - 0.5).abs() < 1e-6);
+
+        let off = serde_json::json!({"fujifilm": {"lut_kind": 2, "strength": 1.0}});
+        let request = parse_fujifilm(&off).0;
+        assert_eq!(request.color_chrome, 0.0);
+        assert_eq!(request.fx_blue, 0.0);
     }
 }

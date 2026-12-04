@@ -788,6 +788,45 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void ColorChromeUnitsAndRoundTrip()
+        {
+            var cases = new[]
+            {
+                (EffectStrength.Weak, EffectStrength.Weak,
+                    0.5f * GreyCardEditMapper.ColorChromeScale, 0.5f),
+                (EffectStrength.Strong, EffectStrength.Strong,
+                    GreyCardEditMapper.ColorChromeScale, 1f),
+                (EffectStrength.Strong, EffectStrength.Off,
+                    GreyCardEditMapper.ColorChromeScale, 0f),
+                (EffectStrength.Off, EffectStrength.Weak, 0f, 0.5f)
+            };
+            foreach (var (chrome, blue, expectedChrome, expectedBlue) in cases)
+            {
+                var edit = new RawEditParameters
+                {
+                    ColorChrome = chrome,
+                    ColorChromeBlue = blue
+                };
+                using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(edit));
+                JsonElement block = doc.RootElement.GetProperty("fujifilm")
+                    .GetProperty("color_chrome");
+                Assert.Equal(expectedChrome, block.GetProperty("strength").GetSingle(), 5);
+                Assert.Equal(expectedBlue, block.GetProperty("fx_blue").GetSingle(), 5);
+
+                var back = GreyCardEditMapper.FromJson(GreyCardEditMapper.ToJson(edit));
+                Assert.NotNull(back);
+                Assert.Equal(chrome, back!.Edit.ColorChrome);
+                Assert.Equal(blue, back.Edit.ColorChromeBlue);
+            }
+
+            // Both off: no block, so the fujifilm JSON is unchanged.
+            using var offDoc = JsonDocument.Parse(GreyCardEditMapper.ToJson(new RawEditParameters()));
+            JsonElement film = offDoc.RootElement.GetProperty("fujifilm");
+            Assert.False(film.TryGetProperty("color_chrome", out _));
+            Assert.Equal(4, film.EnumerateObject().Count());
+        }
+
+        [Fact]
         public async System.Threading.Tasks.Task JsonIsAcceptedByGreyCardItself()
         {
             if (!GreyCardNative.IsAvailable) return;

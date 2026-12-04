@@ -180,3 +180,42 @@ fn patch_0009_acros_filter_remains() {
     );
     assert!(patch("0009-acros-filter.patch").contains("mono_filter_matrix"));
 }
+
+#[test]
+fn patch_0010_color_chrome_finish_remains() {
+    let fujifilm = read("native/vendor/greycard/crates/greycard-render/src/fujifilm.rs");
+    for marker in [
+        "pub fn apply_color_chrome(",
+        "0.153_686",
+        "0.691",
+        "pub fn with_color_chrome(",
+        "apply_color_chrome(out, self.color_chrome, self.fx_blue)",
+    ] {
+        assert!(fujifilm.contains(marker), "0010 lost: {marker}");
+    }
+    assert!(
+        patch("0010-color-chrome-finish.patch").contains("apply_color_chrome"),
+        "0010 patch lost its marker"
+    );
+}
+
+#[test]
+fn patch_0011_color_chrome_ffi_remains() {
+    let preview = read("native/greycard_ffi/src/preview.rs");
+    for marker in [
+        "pub color_chrome: f32",
+        "pub fx_blue: f32",
+        ".with_color_chrome(fujifilm.color_chrome, fujifilm.fx_blue)",
+    ] {
+        assert!(preview.contains(marker), "0011 lost: {marker}");
+    }
+    let lib = read("native/greycard_ffi/src/lib.rs");
+    assert!(
+        lib.contains(".with_color_chrome(p.color_chrome, p.fx_blue)"),
+        "0011 lost: the standalone stage must carry Color Chrome"
+    );
+    assert!(
+        patch("0011-color-chrome-ffi.patch").contains("with_color_chrome"),
+        "0011 patch lost its marker"
+    );
+}

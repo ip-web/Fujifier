@@ -61,7 +61,9 @@ namespace Fujify.Services.PhotoEditor
             bool preserveHue,
             float exposureEv,
             float[] linearRec2020,
-            out string? error)
+            out string? error,
+            float colorChrome = 0f,
+            float fxBlue = 0f)
         {
             error = null;
             if (linearRec2020.Length % 3 != 0)
@@ -76,7 +78,9 @@ namespace Fujify.Services.PhotoEditor
                 AbiVersion = GreyCardNative.AbiVersion,
                 Strength = Math.Clamp(strength, 0f, 1f),
                 Flags = preserveHue ? GreyCardNative.FujifilmPreserveHue : 0u,
-                ExposureEv = exposureEv
+                ExposureEv = exposureEv,
+                ColorChrome = Math.Clamp(colorChrome, 0f, 1f),
+                FxBlue = Math.Clamp(fxBlue, 0f, 1f)
             };
 
             var handle = GCHandle.Alloc(linearRec2020, GCHandleType.Pinned);

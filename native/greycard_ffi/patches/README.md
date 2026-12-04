@@ -65,11 +65,20 @@ vendored tree is the copy's current state with these patches already applied.
   LUT kind and carried in `fujifilm.mono_filter`. The crop develop
   applies it too, and the detail-cache key includes it. The vendored
   crates and the edit schema are unchanged.
+- `0010-color-chrome-finish.patch` — S33. Vendored: `FujifilmFinish`
+  gains Fujify's Color Chrome / FX Blue chroma-density op, applied to
+  the display-encoded LUT output after the LUT-strength blend and
+  before the curves, and a `with_color_chrome` builder. Zero for both
+  is a no-op.
+- `0011-color-chrome-ffi.patch` — S33. FFI: reads
+  `fujifilm.color_chrome` from the edit JSON, adds it to the preview's
+  baked finish, and extends `GcFujifilmParams` (ABI 4) so the standalone
+  stage can be driven with numeric vectors.
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
-0004, 0005, 0006, 0007, 0008 or 0009 loses its marker on an upstream bump.
-0003, 0007, 0008 and 0009 are the FFI itself and are covered by their
-exports and markers.
+0004, 0005, 0006, 0007, 0008, 0009, 0010 or 0011 loses its marker on an
+upstream bump. 0003, 0007, 0008, 0009 and 0011 are the FFI itself and
+are covered by their exports and markers.
 
 The spike's workspace-member additions are not in this series: the vendored
 workspace lists only the five crates Fujify embeds.

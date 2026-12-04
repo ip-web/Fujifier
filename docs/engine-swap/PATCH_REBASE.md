@@ -1,10 +1,10 @@
 # Rebasing the GreyCard patch series
 
 The vendored copy is GreyCard `0.13.0` with patches `0001`, `0002`,
-`0004` and `0005` applied. Patches `0003`, `0007`, `0008` and `0009` are
-FFI-only and are already in `native/greycard_ffi/src`. `GREYCARD_PIN.md`
-records the source provenance; `VENDORED_SNAPSHOT.sha256` records every
-vendored file.
+`0004`, `0005` and `0010` applied. Patches `0003`, `0007`, `0008`,
+`0009` and `0011` are FFI-only and are already in
+`native/greycard_ffi/src`. `GREYCARD_PIN.md` records the source
+provenance; `VENDORED_SNAPSHOT.sha256` records every vendored file.
 
 ## Process
 

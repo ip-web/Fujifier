@@ -86,6 +86,7 @@ namespace Fujify.Tests
             Assert.True(controls.IsApproximate(EditControlGroup.Vignette));
             Assert.True(controls.IsApproximate(EditControlGroup.Grain));
             Assert.True(controls.IsApproximate(EditControlGroup.MonoFilter));
+            Assert.True(controls.IsApproximate(EditControlGroup.ColorChrome));
 
             foreach (EditControlGroup group in new[]
                      {
@@ -95,7 +96,6 @@ namespace Fujify.Tests
                          EditControlGroup.NoiseDetail,
                          EditControlGroup.ColorNoise,
                          EditControlGroup.HotPixels,
-                         EditControlGroup.ColorChrome,
                          EditControlGroup.PointColor,
                          EditControlGroup.Calibration,
                          EditControlGroup.CustomLut,
@@ -183,7 +183,8 @@ namespace Fujify.Tests
                          EditControlGroup.ToneCurve,
                          EditControlGroup.Vignette,
                          EditControlGroup.Grain,
-                         EditControlGroup.MonoFilter
+                         EditControlGroup.MonoFilter,
+                         EditControlGroup.ColorChrome
                      })
             {
                 Assert.True(grey.IsEnabled(group), $"{group} should be enabled.");
@@ -198,7 +199,6 @@ namespace Fujify.Tests
         public void UnsupportedFieldsAreClearedOnACopyAndKeptInTheOriginal()
         {
             var edit = NeutralEdit();
-            edit.ColorChrome = EffectStrength.Weak;
             edit.Calibration.RedSaturation = 20f;
             edit.WbShiftRed = 4;
             edit.DynamicRange = 400;
@@ -212,7 +212,6 @@ namespace Fujify.Tests
 
             // The caller's edit keeps every value for a switch back.
             Assert.Equal(400, edit.DynamicRange);
-            Assert.Equal(EffectStrength.Weak, edit.ColorChrome);
             Assert.Equal(20f, edit.Calibration.RedSaturation);
             Assert.Equal(4, edit.WbShiftRed);
 
@@ -231,6 +230,8 @@ namespace Fujify.Tests
             edit.ConvertToGrayscale = true;
             edit.GrayscaleMix.Blue = 40f;
             edit.ColorGrading.Shadows = new GradingWheel(30f, 40f, 0f);
+            edit.ColorChrome = EffectStrength.Strong;
+            edit.ColorChromeBlue = EffectStrength.Weak;
 
             RawEditParameters cleared = EditControlCatalog.ClearUnsupported(
                 edit, GreyCardEditControls.Controls);
@@ -239,6 +240,8 @@ namespace Fujify.Tests
             Assert.True(cleared.ConvertToGrayscale);
             Assert.Equal(40f, cleared.GrayscaleMix.Blue);
             Assert.Equal(40f, cleared.ColorGrading.Shadows.Saturation);
+            Assert.Equal(EffectStrength.Strong, cleared.ColorChrome);
+            Assert.Equal(EffectStrength.Weak, cleared.ColorChromeBlue);
         }
 
         [Fact]
@@ -290,6 +293,7 @@ namespace Fujify.Tests
                 Assert.True(greyVm.Controls.GrayscaleEnabled);
                 Assert.True(greyVm.Controls.GeometryKeystoneEnabled);
                 Assert.True(greyVm.Controls.MonoFilterEnabled);
+                Assert.True(greyVm.Controls.ColorChromeEnabled);
                 Assert.False(greyVm.Controls.GeometryFineEnabled);
                 Assert.True(greyVm.Controls.GrainEnabled);
                 Assert.True(greyVm.Controls.IsApproximate(EditControlGroup.ToneCurve));
@@ -304,6 +308,7 @@ namespace Fujify.Tests
                 Assert.DoesNotContain("Dehaze", greyVm.EngineLimitationsSummary, StringComparison.Ordinal);
                 Assert.DoesNotContain("Color grading", greyVm.EngineLimitationsSummary, StringComparison.Ordinal);
                 Assert.DoesNotContain("Black & white", greyVm.EngineLimitationsSummary, StringComparison.Ordinal);
+                Assert.DoesNotContain("Color Chrome", greyVm.EngineLimitationsSummary, StringComparison.Ordinal);
 
                 string raw = Path.Combine(dir, "shot.ARW");
                 File.WriteAllBytes(raw, Array.Empty<byte>());

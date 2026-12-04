@@ -1,0 +1,213 @@
+Vendored patch 0010 — Color Chrome and FX Blue in the Fujifilm finish (S33)
+
+Why: S33 maps Fujify's Color Chrome and Color Chrome FX Blue. Both are
+a display-encoded chroma-density op that Fujify runs after the LUT and
+before its curves (Stage C). GreyCard's finish is the only place that
+sees the LUT's gamma-2.2 output while it is already sRGB-encoded and
+before the finish's own curves, so the op lives in `FujifilmFinish`.
+
+This patch:
+
+  * adds `apply_color_chrome`, the exact port of Fujify's op: encoded
+    max/min, `sat = (max-min)/max`, a hue mask, a density of
+    0.153686*mask, and a gain clipped to the min/max channels; FX Blue
+    then subtracts `blue*0.691*maskB*lum` from all three channels;
+  * makes `FujifilmFinish::pixel` run it on the blended LUT output,
+    after the LUT-strength blend and before the sRGB decode, i.e. before
+    the curves — the same order as Fujify;
+  * adds `with_color_chrome(strength, fx_blue)`; both zero is a no-op.
+
+The numeric reference vectors live in the tests and in
+docs/engine-swap/S33_FUJIFILM.md.
+
+Against: greycard-master/crates/greycard-render/src/fujifilm.rs
+Built and tested with cargo test -p greycard-render in native/vendor/greycard.
+
+--- diff ---
+diff --git a/greycard-master/crates/greycard-render/src/fujifilm.rs b/greycard-master/crates/greycard-render/src/fujifilm.rs
+index ecae5f7..38b5c7b 100644
+--- a/greycard-master/crates/greycard-render/src/fujifilm.rs
++++ b/greycard-master/crates/greycard-render/src/fujifilm.rs
+@@ -357,6 +357,66 @@ fn parse_triple(raw: &str, out: &mut [f32; 3]) {
+ /// with.
+ const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
+ 
++/// Fujify's Color Chrome / FX Blue chroma-density op
++/// (`RawPhotoRenderEngine` Stage C), on one display-encoded sRGB pixel.
++/// `chrome` is the already-scaled Color Chrome strength (Weak 0.5 ×
++/// 0.437, Strong 0.437) and `blue` the FX Blue strength (Weak 0.5,
++/// Strong 1.0). It is not a tint and not scene-linear: it reads the
++/// encoded channel max/min and pulls the pixel toward its luminance,
++/// clipping the gain to the min/max channels. A neutral pixel is
++/// untouched. The two loops are sequential, as Fujify's are: FX Blue
++/// sees the Color Chrome result.
++#[inline]
++pub fn apply_color_chrome(
++    px: [f32; 3],
++    chrome: f32,
++    blue: f32,
++) -> [f32; 3] {
++    let (mut r, mut g, mut b) = (px[0], px[1], px[2]);
++    let hi = r.max(g).max(b);
++    let lo = r.min(g).min(b);
++    let chroma = hi - lo;
++    let sat = if hi > 1e-6 { (chroma / hi).clamp(0.0, 1.0) } else { 0.0 };
++    let lum = LUMA[0] * r + LUMA[1] * g + LUMA[2] * b;
++
++    if chrome > 0.0 && chroma > 1e-6 {
++        let hue = ((r.max(g) - b) / chroma).clamp(0.0, 1.0);
++        let mask = sat.powf(1.094_37) * hue;
++        let density = 0.153_686 * mask;
++        let target = lum * (1.0 - density);
++        let mut gain = 1.0 - density + mask * (1.0 - sat);
++        if lum - lo > 1e-6 {
++            gain = gain.min(target / (lum - lo));
++        }
++        if hi - lum > 1e-6 {
++            gain = gain.min((1.0 - target) / (hi - lum));
++        }
++        let sr = target + gain * (r - lum);
++        let sg = target + gain * (g - lum);
++        let sb = target + gain * (b - lum);
++        r = (r + chrome * (sr - r)).clamp(0.0, 1.0);
++        g = (g + chrome * (sg - g)).clamp(0.0, 1.0);
++        b = (b + chrome * (sb - b)).clamp(0.0, 1.0);
++    }
++
++    if blue > 0.0 && chroma > 1e-6 {
++        let hi2 = r.max(g).max(b);
++        let lo2 = r.min(g).min(b);
++        let ch2 = hi2 - lo2;
++        if ch2 > 1e-6 {
++            let sat2 = if hi2 > 1e-6 { (ch2 / hi2).clamp(0.0, 1.0) } else { 0.0 };
++            let hue_blue = ((b - r.max(g)) / ch2).clamp(0.0, 1.0);
++            let mask = sat2.powf(1.324) * hue_blue.powf(0.370);
++            let lum2 = LUMA[0] * r + LUMA[1] * g + LUMA[2] * b;
++            let sub = blue * 0.691 * mask * lum2;
++            r = (r - sub).clamp(0.0, 1.0);
++            g = (g - sub).clamp(0.0, 1.0);
++            b = (b - sub).clamp(0.0, 1.0);
++        }
++    }
++    [r, g, b]
++}
++
+ #[inline]
+ fn smoothstep(v: f32) -> f32 {
+     let t = v.clamp(0.0, 1.0);
+@@ -394,6 +454,11 @@ pub struct FujifilmFinish {
+     lut: Arc<Lut3D>,
+     strength: f32,
+     preserve_hue: bool,
++    /// Color Chrome strength (already × 0.437), after the strength blend
++    /// and before the rest of the finish.
++    color_chrome: f32,
++    /// FX Blue strength, applied after Color Chrome in the same op.
++    fx_blue: f32,
+     to_srgb: [[f32; 3]; 3],
+     from_srgb: [[f32; 3]; 3],
+ }
+@@ -403,6 +468,8 @@ impl PartialEq for FujifilmFinish {
+         Arc::ptr_eq(&self.lut, &other.lut)
+             && self.strength == other.strength
+             && self.preserve_hue == other.preserve_hue
++            && self.color_chrome == other.color_chrome
++            && self.fx_blue == other.fx_blue
+     }
+ }
+ 
+@@ -428,11 +495,23 @@ impl FujifilmFinish {
+             lut,
+             strength: strength.clamp(0.0, 1.0),
+             preserve_hue,
++            color_chrome: 0.0,
++            fx_blue: 0.0,
+             to_srgb,
+             from_srgb,
+         }
+     }
+ 
++    /// This finish with Fujify's Color Chrome and FX Blue densities. Both
++    /// act on the display-encoded LUT output after the strength blend,
++    /// before the curves and the rest of the finish, as Fujify's Stage C
++    /// does. Zero for both leaves the pixel untouched.
++    pub fn with_color_chrome(mut self, color_chrome: f32, fx_blue: f32) -> Self {
++        self.color_chrome = color_chrome.clamp(0.0, 1.0);
++        self.fx_blue = fx_blue.clamp(0.0, 1.0);
++        self
++    }
++
+     pub fn lut(&self) -> &Lut3D {
+         &self.lut
+     }
+@@ -456,6 +535,14 @@ impl FujifilmFinish {
+         } else {
+             mapped
+         };
++        // Fujify's Color Chrome/FX Blue sit after the LUT-strength blend
++        // and before the curves; the finish's own curves run later, so
++        // the encoded value is the right seam.
++        let out = if self.color_chrome > 0.0 || self.fx_blue > 0.0 {
++            apply_color_chrome(out, self.color_chrome, self.fx_blue)
++        } else {
++            out
++        };
+         let linear_srgb = out.map(srgb_to_linear);
+         [
+             self.from_srgb[0][0] * linear_srgb[0]
+@@ -618,4 +705,54 @@ mod tests {
+             assert!(close(out[k], scene[k], 1e-3), "{out:?}");
+         }
+     }
++
++    #[test]
++    fn color_chrome_reference_vectors() {
++        // (input, chrome, fx blue, expected) — the constants the GPU
++        // viewport must reproduce; see docs/engine-swap/S33_FUJIFILM.md.
++        let vectors = [
++            ([0.8, 0.2, 0.1], 0.437, 0.0, [0.776_215, 0.182_714, 0.083_797]),
++            ([0.2, 0.4, 0.8], 0.437, 0.0, [0.2, 0.4, 0.8]),
++            ([0.2, 0.4, 0.8], 0.0, 1.0, [0.043_001, 0.243_001, 0.643_001]),
++            ([0.6, 0.3, 0.9], 0.218_5, 0.5, [0.536_376, 0.236_376, 0.836_376]),
++            ([0.5, 0.5, 0.5], 1.0, 1.0, [0.5, 0.5, 0.5]),
++            ([0.9, 0.6, 0.2], 0.218_5, 0.0, [0.886_822, 0.583_409, 0.178_860]),
++        ];
++        for (input, chrome, blue, expected) in vectors {
++            let out = apply_color_chrome(input, chrome, blue);
++            for k in 0..3 {
++                assert!(
++                    close(out[k], expected[k], 2e-5),
++                    "{input:?} chrome {chrome} blue {blue}: {out:?} != {expected:?}"
++                );
++            }
++        }
++    }
++
++    #[test]
++    fn color_chrome_is_monotonic_and_leaves_neutrals() {
++        let red = [0.85, 0.25, 0.12];
++        let weak = apply_color_chrome(red, 0.5 * 0.437, 0.0);
++        let strong = apply_color_chrome(red, 0.437, 0.0);
++        let saturation = |p: [f32; 3]| {
++            p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2])
++        };
++        assert!(saturation(strong) < saturation(weak), "{weak:?} {strong:?}");
++        assert!(saturation(weak) < saturation(red), "{weak:?} {red:?}");
++
++        let blue = apply_color_chrome([0.2, 0.4, 0.8], 0.0, 1.0);
++        assert!(blue[2] < 0.8 && blue[0] < 0.2, "{blue:?}");
++
++        let grey = apply_color_chrome([0.42, 0.42, 0.42], 1.0, 1.0);
++        assert_eq!(grey, [0.42, 0.42, 0.42]);
++    }
++
++    #[test]
++    fn color_chrome_off_is_the_previous_pixel() {
++        let finish = FujifilmFinish::new(Arc::new(identity_cube(17)), 1.0, false);
++        let scene = [0.3f32, 0.2, 0.1];
++        let plain = finish.pixel(scene, None);
++        let off = finish.with_color_chrome(0.0, 0.0).pixel(scene, None);
++        assert_eq!(plain, off);
++    }
+ }
+\ No newline at end of file

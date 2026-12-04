@@ -119,6 +119,76 @@ namespace Fujify.Tests
             }
         }
 
+        [Theory]
+        [InlineData("Canon-EOS-D60.CRW")]
+        [InlineData("Fujifilm-X-T4.RAF")]
+        [InlineData("Nikon-Z6.NEF")]
+        public async Task ColorChromeAgainstTheDefaultEngine(string name)
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            var service = new OfficialLutService();
+            if (service.ResolveLutFilePath(FilmProfileId.Provia) == null) return; // local-only
+
+            string? root = GreyCardGroundTruthSupport.FindRepoRoot();
+            if (root == null) return;
+            string raw = Path.Combine(root, "test_files", name);
+            if (!File.Exists(raw)) return;
+
+            if (!_preview.Grey.Capabilities.IsAvailable ||
+                !_preview.Grey.Capabilities.SupportsPreview) return;
+            var opened = await _preview.GetAsync(raw);
+            var fuji = opened.Fujify;
+            var grey = opened.Grey;
+            var fujiImage = opened.FujifyImage;
+            var greyImage = opened.GreyImage;
+            float lift = opened.BaseLift;
+
+            var (tw, th) = TargetOf(fujiImage.Width, fujiImage.Height, 512);
+            var fujiRequest = new RenderPreviewRequest(
+                RoiW: fujiImage.Width, RoiH: fujiImage.Height,
+                TargetWidth: tw, TargetHeight: th);
+            var greyRequest = new RenderPreviewRequest(
+                RoiW: greyImage.Width, RoiH: greyImage.Height,
+                TargetWidth: tw, TargetHeight: th);
+
+            var cases = new (string Label, EffectStrength Chrome, EffectStrength Blue)[]
+            {
+                ("off", EffectStrength.Off, EffectStrength.Off),
+                ("chrome 0.5", EffectStrength.Weak, EffectStrength.Off),
+                ("chrome 1.0", EffectStrength.Strong, EffectStrength.Off),
+                ("fx blue 0.5", EffectStrength.Off, EffectStrength.Weak),
+                ("fx blue 1.0", EffectStrength.Off, EffectStrength.Strong)
+            };
+            foreach (var (label, chrome, blue) in cases)
+            {
+                var edit = new RawEditParameters
+                {
+                    FilmProfile = FilmProfileId.Provia,
+                    WhiteBalance = WhiteBalancePreset.AsShot,
+                    ExposureEv = 0f,
+                    LutStrength = 100f,
+                    ColorChrome = chrome,
+                    ColorChromeBlue = blue
+                };
+                var a = await fuji.RenderPreviewAsync(
+                    fujiImage, edit, lift,
+                    fujiImage.Metadata.AsShotKelvin, fujiImage.Metadata.AsShotTint, fujiRequest);
+                var b = await grey.RenderPreviewAsync(
+                    greyImage, edit, lift,
+                    greyImage.Metadata.AsShotKelvin, greyImage.Metadata.AsShotTint, greyRequest);
+                if (a.Width != b.Width || a.Height != b.Height) continue;
+
+                var de = ImageMetrics.DeltaE2000WithMax(
+                    a.BgraBytes, b.BgraBytes, a.Width, a.Height);
+                double gcChroma = Chroma(b.BgraBytes, a.Width, a.Height).Chroma;
+                double fujiChroma = Chroma(a.BgraBytes, a.Width, a.Height).Chroma;
+                _output.WriteLine(
+                    "S33 Color Chrome {0} {1}: dE2000 mean {2:F2} p95 {3:F2} max {4:F2}; " +
+                    "GreyCard chroma {5:F4}, Fujify chroma {6:F4}",
+                    name, label, de.Mean, de.P95, de.Max, gcChroma, fujiChroma);
+            }
+        }
+
         private static (double Luma, double Chroma) Chroma(
             byte[] bgra, int width, int height)
         {

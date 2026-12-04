@@ -30,7 +30,7 @@ mod preview;
 
 /// S28 bumps the ABI: the export descriptor carries the user's author
 /// and copyright and the native writers carry the source's metadata.
-pub const GC_ABI_VERSION: u32 = 3;
+pub const GC_ABI_VERSION: u32 = 4;
 pub const GC_PING: i32 = 0x5049_4E47;
 
 pub const GC_OK: i32 = 0;
@@ -264,6 +264,10 @@ pub struct GcFujifilmParams {
     pub flags: u32,
     /// Stops added before F-Log2; zero is the S12 anchor.
     pub exposure_ev: f32,
+    /// Color Chrome strength (already × 0.437), after the LUT blend.
+    pub color_chrome: f32,
+    /// FX Blue strength, after Color Chrome.
+    pub fx_blue: f32,
     pub reserved: u32,
 }
 
@@ -2061,7 +2065,8 @@ pub unsafe extern "C" fn gc_fujifilm_apply(
                 }
             }
         };
-        let finish = FujifilmFinish::new(lut, p.strength, p.flags & GC_FUJIFILM_PRESERVE_HUE != 0);
+        let finish = FujifilmFinish::new(lut, p.strength, p.flags & GC_FUJIFILM_PRESERVE_HUE != 0)
+            .with_color_chrome(p.color_chrome, p.fx_blue);
         let gain = 2f32.powf(p.exposure_ev);
         let buffer = unsafe { std::slice::from_raw_parts_mut(rgb, len) };
         for px in buffer.chunks_exact_mut(3) {

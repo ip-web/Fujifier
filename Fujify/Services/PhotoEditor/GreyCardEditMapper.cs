@@ -74,6 +74,9 @@ namespace Fujify.Services.PhotoEditor
         /// <summary>GreyCard's official ACROS LUT kind
         /// (<see cref="FilmProfileId.Acros"/>).</summary>
         public const int AcrosLutKind = (int)FilmProfileId.Acros;
+        /// <summary>Fujify's Color Chrome density at Strong: Weak is half
+        /// of it. It is a display-encoded chroma op after the LUT.</summary>
+        public const float ColorChromeScale = 0.437f;
         /// <summary>The frame aspect used when a caller does not pass the
         /// open frame's; 3:2 is the common camera frame and the three
         /// sample cameras' shape.</summary>
@@ -135,6 +138,15 @@ namespace Fujify.Services.PhotoEditor
                     edit.MonoFilter != MonoColorFilter.None)
                 {
                     writer.WriteNumber("mono_filter", MonoFilterCode(edit.MonoFilter));
+                }
+                float chrome = ColorChromeStrength(edit.ColorChrome);
+                float fxBlue = FxBlueStrength(edit.ColorChromeBlue);
+                if (chrome > 0f || fxBlue > 0f)
+                {
+                    writer.WriteStartObject("color_chrome");
+                    writer.WriteNumber("strength", chrome);
+                    writer.WriteNumber("fx_blue", fxBlue);
+                    writer.WriteEndObject();
                 }
                 writer.WriteEndObject();
 
@@ -201,6 +213,14 @@ namespace Fujify.Services.PhotoEditor
                     edit.MonoFilter = edit.FilmProfile == FilmProfileId.Acros
                         ? MonoFilterFromCode((int)ReadFloat(film, "mono_filter", 0f))
                         : MonoColorFilter.None;
+                    if (film.TryGetProperty("color_chrome", out JsonElement chrome) &&
+                        chrome.ValueKind == JsonValueKind.Object)
+                    {
+                        edit.ColorChrome = ColorChromeFromStrength(
+                            ReadFloat(chrome, "strength", 0f));
+                        edit.ColorChromeBlue = FxBlueFromStrength(
+                            ReadFloat(chrome, "fx_blue", 0f));
+                    }
                 }
                 return new Mapped(edit, baseLift);
             }
@@ -1065,6 +1085,39 @@ namespace Fujify.Services.PhotoEditor
             3 => MonoColorFilter.Green,
             _ => MonoColorFilter.None
         };
+
+        /// <summary>Fujify's Color Chrome strength: Weak 0.5 × 0.437,
+        /// Strong 0.437, Off zero. It multiplies the density op's output,
+        /// after the LUT and outside the LUT-strength blend.</summary>
+        public static float ColorChromeStrength(EffectStrength strength) => strength switch
+        {
+            EffectStrength.Weak => 0.5f * ColorChromeScale,
+            EffectStrength.Strong => ColorChromeScale,
+            _ => 0f
+        };
+
+        /// <summary>Fujify's Color Chrome FX Blue strength: Weak 0.5,
+        /// Strong 1.0, Off zero.</summary>
+        public static float FxBlueStrength(EffectStrength strength) => strength switch
+        {
+            EffectStrength.Weak => 0.5f,
+            EffectStrength.Strong => 1f,
+            _ => 0f
+        };
+
+        public static EffectStrength ColorChromeFromStrength(float strength) =>
+            strength <= 1e-4f
+                ? EffectStrength.Off
+                : strength >= ColorChromeScale * 0.75f
+                    ? EffectStrength.Strong
+                    : EffectStrength.Weak;
+
+        public static EffectStrength FxBlueFromStrength(float strength) =>
+            strength <= 1e-4f
+                ? EffectStrength.Off
+                : strength >= 0.75f
+                    ? EffectStrength.Strong
+                    : EffectStrength.Weak;
 
         private static bool PreservesHue(RawEditParameters edit) =>
             edit.FilmProfile != FilmProfileId.Neutral &&

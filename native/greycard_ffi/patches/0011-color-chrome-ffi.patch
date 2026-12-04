@@ -1,0 +1,128 @@
+FFI patch 0011 — Color Chrome plumbing (S33)
+
+Why: the vendored patch 0010 adds the op; this patch carries Fujify's
+values to it.
+
+  * `fujifilm.color_chrome` ({strength, fx_blue}) is read from the edit
+    JSON and clamped to 0..1; the preview's bake adds it to the finish.
+  * `GcFujifilmParams` gains `color_chrome` and `fx_blue` fields and
+    `gc_fujifilm_apply` uses them, so the standalone stage can be tested
+    with numeric vectors on a caller-owned buffer. `GC_ABI_VERSION`
+    becomes 4; the C# mirror changes in the same commit.
+
+Both zero is a no-op: no JSON field is written, and the finish skips
+the op, so the output stays bit-identical.
+
+Against: native/greycard_ffi/src/lib.rs, native/greycard_ffi/src/preview.rs
+Built and tested with cargo test in native/greycard_ffi.
+
+--- diff ---
+diff --git a/native/greycard_ffi/src/lib.rs b/native/greycard_ffi/src/lib.rs
+index 0e530a4..44d018f 100644
+--- a/native/greycard_ffi/src/lib.rs
++++ b/native/greycard_ffi/src/lib.rs
+@@ -30,7 +30,7 @@ mod preview;
+ 
+ /// S28 bumps the ABI: the export descriptor carries the user's author
+ /// and copyright and the native writers carry the source's metadata.
+-pub const GC_ABI_VERSION: u32 = 3;
++pub const GC_ABI_VERSION: u32 = 4;
+ pub const GC_PING: i32 = 0x5049_4E47;
+ 
+ pub const GC_OK: i32 = 0;
+@@ -264,6 +264,10 @@ pub struct GcFujifilmParams {
+     pub flags: u32,
+     /// Stops added before F-Log2; zero is the S12 anchor.
+     pub exposure_ev: f32,
++    /// Color Chrome strength (already × 0.437), after the LUT blend.
++    pub color_chrome: f32,
++    /// FX Blue strength, after Color Chrome.
++    pub fx_blue: f32,
+     pub reserved: u32,
+ }
+ 
+@@ -2061,7 +2065,8 @@ pub unsafe extern "C" fn gc_fujifilm_apply(
+                 }
+             }
+         };
+-        let finish = FujifilmFinish::new(lut, p.strength, p.flags & GC_FUJIFILM_PRESERVE_HUE != 0);
++        let finish = FujifilmFinish::new(lut, p.strength, p.flags & GC_FUJIFILM_PRESERVE_HUE != 0)
++            .with_color_chrome(p.color_chrome, p.fx_blue);
+         let gain = 2f32.powf(p.exposure_ev);
+         let buffer = unsafe { std::slice::from_raw_parts_mut(rgb, len) };
+         for px in buffer.chunks_exact_mut(3) {
+diff --git a/native/greycard_ffi/src/preview.rs b/native/greycard_ffi/src/preview.rs
+index 5aba364..d95c269 100644
+--- a/native/greycard_ffi/src/preview.rs
++++ b/native/greycard_ffi/src/preview.rs
+@@ -48,6 +48,11 @@ pub struct FujifilmRequest {
+     /// Fujify's linear-sRGB gain, hosted as a scene-linear matrix; zero
+     /// for every profile but ACROS.
+     pub mono_filter: u32,
++    /// Color Chrome strength (Weak 0.5 × 0.437, Strong 0.437), applied
++    /// on the display-encoded LUT output after the strength blend.
++    pub color_chrome: f32,
++    /// FX Blue strength (Weak 0.5, Strong 1.0), after Color Chrome.
++    pub fx_blue: f32,
+ }
+ 
+ /// The official ACROS LUT kind (`FilmProfileId.Acros` in the app).
+@@ -132,6 +137,16 @@ pub fn parse_fujifilm(value: &serde_json::Value) -> (FujifilmRequest, f32) {
+     } else {
+         0
+     };
++    let (color_chrome, fx_blue) = film
++        .get("color_chrome")
++        .filter(|v| v.is_object())
++        .map(|v| {
++            (
++                v.get("strength").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
++                v.get("fx_blue").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
++            )
++        })
++        .unwrap_or((0.0, 0.0));
+     (
+         FujifilmRequest {
+             active,
+@@ -139,6 +154,8 @@ pub fn parse_fujifilm(value: &serde_json::Value) -> (FujifilmRequest, f32) {
+             strength: strength.clamp(0.0, 1.0),
+             preserve_hue,
+             mono_filter,
++            color_chrome: color_chrome.clamp(0.0, 1.0),
++            fx_blue: fx_blue.clamp(0.0, 1.0),
+         },
+         base_lift,
+     )
+@@ -588,7 +605,8 @@ pub fn build_baked(
+                 .cloned()
+                 .ok_or_else(|| "no LUT cached for the edit's profile".to_string())?
+         };
+-        let finish = FujifilmFinish::new(lut, fujifilm.strength, fujifilm.preserve_hue);
++        let finish = FujifilmFinish::new(lut, fujifilm.strength, fujifilm.preserve_hue)
++            .with_color_chrome(fujifilm.color_chrome, fujifilm.fx_blue);
+         baked = baked.with_fujifilm(Some(Arc::new(finish)));
+     }
+     Ok(baked)
+@@ -908,4 +926,22 @@ mod tests {
+         });
+         assert_eq!(parse_fujifilm(&off).0.mono_filter, 0);
+     }
++
++    #[test]
++    fn color_chrome_is_read_and_clamped() {
++        let value = serde_json::json!({
++            "fujifilm": {
++                "lut_kind": 2, "strength": 1.0,
++                "color_chrome": {"strength": 0.437, "fx_blue": 0.5}
++            }
++        });
++        let request = parse_fujifilm(&value).0;
++        assert!((request.color_chrome - 0.437).abs() < 1e-6);
++        assert!((request.fx_blue - 0.5).abs() < 1e-6);
++
++        let off = serde_json::json!({"fujifilm": {"lut_kind": 2, "strength": 1.0}});
++        let request = parse_fujifilm(&off).0;
++        assert_eq!(request.color_chrome, 0.0);
++        assert_eq!(request.fx_blue, 0.0);
++    }
+ }
