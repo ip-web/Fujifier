@@ -42,8 +42,8 @@ the CPU finish on X-T4 + the local official PROVIA LUT for Color Chrome
 1.0, FX Blue 1.0, both at 0.5 and an edited case, each within one 8-bit
 code. The render test skips with a printed message without a usable
 adapter or the local-only LUT; it never fails for want of a GPU. The
-rebased Fast+Native loop measured 91.4 s across 37 class runs (the
-viewport class 15.1 s on the RTX 4080).
+rebased Fast+Native loop measured 101.6 s across 37 class runs (the
+viewport class 15.3 s on the RTX 4080).
 
 ## Commands
 

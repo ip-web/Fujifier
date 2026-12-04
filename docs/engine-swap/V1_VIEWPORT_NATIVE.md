@@ -2,9 +2,9 @@
 
 Status: implemented on `feature/gpu-viewport` (worktree
 `D:/Users/isisk/Documents/Dev/FujifyNET-viewport-native`), then rebased
-onto master at `4b3229f` as `feature/gpu-viewport-rebased`. The rebased
-implementation is commit `2496101` (this report's append is the commit
-after it). No Avalonia control, no native window handle, no change to
+onto master at `229716c` as `feature/gpu-viewport-rebased`. The rebased
+implementation is commit `cf052a7` (the report and patch-path fix are the
+commits after it). No Avalonia control, no native window handle, no change to
 the default Fujify engine or the F-Log2 look. Android and iOS are
 future targets.
 
@@ -22,12 +22,12 @@ rustc or dotnet build was running during the timing runs.
 | `0015-viewport-abi.patch` (was `0010`) | FFI only | ABI 6: capability, create/destroy, source, view, render-to-RGBA8, memory; no window handle |
 | `0016-vendored-golden-crlf.patch` (was `0011`) | vendored test harness | the sidecar golden and sparse-defaults fixtures are normalized to LF, so the byte-for-byte tests pass on a Windows CRLF checkout (no product bytes change) |
 
-Commit: the rebased implementation is `2496101` on
+Commit: the rebased implementation is `cf052a7` on
 `feature/gpu-viewport-rebased`; the original branch commits were
 `2d75640` (implementation) and `506603f` (report).
 `scripts/rebase-greycard-patches.ps1` applies `0014` and `0016`;
 `0015` is the FFI's own source. The fingerprint is
-`b78e55a8…bcd2`, the snapshot 722 vendored files.
+`3ffb1cac…33c3`, the snapshot 722 vendored files.
 
 ## Default engine
 
@@ -363,8 +363,9 @@ Avalonia control, native surface or mask/retouch overlay is part of V1.
 
 The branch was cut from `379760c`; master has since added ACROS
 (`0009`), Color Chrome and FX Blue (`0010`, `0011`), the timing stages
-(`0012`), and then the lens work (`0013`, ABI 5). The viewport work is
-re-applied on master `8694d9f` as `feature/gpu-viewport-rebased`:
+(`0012`), then the lens work (`0013`, ABI 5), and the lens controls and
+`.lcp` picker (L4, no new patch or ABI). The viewport work is
+re-applied on master `229716c` as `feature/gpu-viewport-rebased`:
 
 - Viewport patches: `0009-fujifilm-viewport` → **`0014`**,
   `0010-viewport-abi` → **`0015`**, `0011-vendored-golden-crlf` →
@@ -382,7 +383,7 @@ re-applied on master `8694d9f` as `feature/gpu-viewport-rebased`:
   the lens `0013` ones; the rebase script, `PATCH_REBASE.md`,
   `GREYCARD_PIN.md`, the patch README and the S29 notes carry the new
   numbers.
-- Fingerprint `b78e55a8…bcd2`; snapshot **722** vendored files. The
+- Fingerprint `3ffb1cac…33c3`; snapshot **722** vendored files. The
   release DLL is rebuilt; `verify-greycard-ffi.ps1` passes at ABI 6.
 - The research probe (`native/greycard_viewport_probe`) is **not**
   ported: master never had it, and `2d75640`'s probe diff depends on
@@ -430,7 +431,7 @@ finish on neutral and mixed edits is max 1 code (mean 0.022–0.024).
 | `cargo test` (`native/greycard_ffi`) | 18 crate + 17 patch-regression pass |
 | `cargo test -p greycard-render fujifilm` | 11 pass |
 | Targeted C# (`GreyCardViewportTests`, `GreyCardFujifilmTests`, `DefaultEngineByteIdentityTests`) | 10 pass |
-| Fast+Native (`run-tests-batched.ps1`) | 91.4 s, 37 classes, 0 failures (viewport class 15.1 s) |
+| Fast+Native (`run-tests-batched.ps1`) | 101.6 s, 37 classes, 0 failures (viewport class 15.3 s) |
 | Debug and Release builds | 0 warnings |
 
 `DefaultEngineByteIdentityTests` reproduced the six S14 hashes above,
