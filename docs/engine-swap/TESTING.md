@@ -183,6 +183,16 @@ pwsh scripts/clean-native-targets.ps1 -Sweep          # prune artifacts older th
 `-Sweep` needs `cargo-sweep` (`cargo install cargo-sweep`) and is skipped by
 `-Apply`, which removes the folders whole.
 
+### Disk hygiene
+
+On 2026-12-04 the finished worktrees and the remaining target folders were
+removed: 14 folders, about 96 GB, across the five clean worktrees, the three
+folders of the one dirty worktree, `FujifyNET-device-test`,
+`greycard-mobile-spike`, `greycard-lens-scratch` and the main tree's four.
+Free space on `D:` went from 60.8 GB to 157.8 GB. The next
+`run-tests-batched.ps1` found the checked-in DLL already matching the source
+fingerprint and skipped the cargo rebuild, so no target folder was recreated.
+
 ### User-level cargo config
 
 No `Cargo.toml` in this repository is changed for this: the vendored
@@ -196,6 +206,9 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+[build]
+incremental = false
 ```
 
 `line-tables-only` keeps file and line in a backtrace of this workspace's
@@ -204,18 +217,11 @@ drops the dependencies' debug info: a panic inside a dependency then shows
 no line number. Release builds are unaffected. `profile.test` inherits
 `profile.dev`, so the native `cargo test --no-run` builds are covered.
 
-Set `CARGO_INCREMENTAL=0` for test runs; the incremental folder was 8.5 GB
+`incremental = false` keeps the incremental cache unwritten; it was 8.5 GB
 in the main vendored workspace and 6.4 GB in one worktree's, and a test run
-does not reuse it across branches or checkouts:
-
-```powershell
-$env:CARGO_INCREMENTAL = "0"
-cargo test --no-run                       # in native/greycard_ffi etc.
-pwsh scripts/run-tests-batched.ps1
-```
-
-Unset it (`Remove-Item Env:CARGO_INCREMENTAL`) for a long editing session on
-one crate, where the incremental cache pays for itself.
+does not reuse it across branches or checkouts. Set `CARGO_INCREMENTAL=1` in
+one shell for a long editing session on a single crate, where the cache pays
+for itself.
 
 ### Measured effect
 
@@ -223,7 +229,7 @@ One clean rebuild of the vendored workspace's test targets: a scratch copy
 of `native/vendor/greycard` (tracked files only), `cargo test --no-run` at
 the workspace root, rustc 1.99.1, Windows x64, 24 logical cores,
 2026-12-04. "Before" is the Cargo default (full debug info, incremental
-on); "after" is the config above with `CARGO_INCREMENTAL=0`.
+on); "after" is the config above with `incremental = false`.
 
 | Target tree | Before | After |
 |---|---:|---:|
@@ -252,11 +258,10 @@ merged or abandoned:
    keeping.
 2. From the main checkout, `git worktree remove <path>`. Git refuses a
    worktree with uncommitted changes; use `--force` only after step 1.
-3. Delete the checkout's leftover target folders if any remain. Git does not
-   remove ignored files, so `git worktree remove` leaves `native/*/target`
-   behind if the checkout was not empty. From that checkout,
-   `pwsh scripts/clean-native-targets.ps1 -Apply` removes them, or remove
-   the paths the report lists.
+3. `git worktree remove` deletes ignored files with the checkout, target
+   folders included. If it fails or leaves the folder behind, run
+   `pwsh scripts/clean-native-targets.ps1 -Apply` from that checkout, or
+   remove the paths the report lists.
 
 `git worktree list` is the source of truth for what exists; the cleanup
 script never removes a worktree.
