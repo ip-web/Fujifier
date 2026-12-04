@@ -427,15 +427,16 @@ namespace Fujify.Services.PhotoEditor
         /// Fujify's manual keystone as GreyCard's camera tilt, in degrees.
         /// Fujify rotates the camera by ax = −v/100·0.5 rad about the
         /// horizontal axis and ay = +h/100·0.5 about the vertical one,
-        /// through a focal length of 1.5 half-long-edges. GreyCard's
-        /// perspective row is tan(tilt) per half side. Equating the two
-        /// rows in half-long-edge coordinates gives
-        /// tan(v) = −cos(ay)·sin(ax)·ph/(3L) and
-        /// tan(h) = −sin(ay)·pw/(3L), with L = max(pw, ph)/2.
-        /// The recentring translation and scale cancel out of the row, so
-        /// this matches Fujify's homography at the centre exactly; the
-        /// two differ only in where the centre lands under a strong
-        /// keystone.
+        /// through a focal length of 1.5 half-long-edges. Its homography
+        /// is then recentred and scaled to unit centre scale; the row the
+        /// centre-scale normalisation leaves is
+        /// <c>[−tan(ay)/(f·cos ax), tan(ax)/f]</c>, not
+        /// <c>[−sin ay/f, cos ay·sin ax/f]</c>. GreyCard's perspective row
+        /// is tan(tilt) per half side in plane pixels, so equating them
+        /// gives <c>tan(vertical) = −tan(ax)·ph/(3L)</c> and
+        /// <c>tan(horizontal) = −tan(ay)·pw/(3L)/cos(ax)</c>, with
+        /// L = max(pw, ph)/2. This reproduces the recentred row exactly;
+        /// the earlier sine forms were 3–12 % weak at the slider's ends.
         /// </summary>
         public static (float Vertical, float Horizontal) PerspectiveTilt(
             float perspectiveVertical, float perspectiveHorizontal, float planeAspect)
@@ -446,8 +447,8 @@ namespace Fujify.Services.PhotoEditor
             float halfLong = MathF.Max(pw, ph) / 2f;
             float ax = -Clamp(perspectiveVertical, -100f, 100f) / 100f * PerspectiveMaxRotationRad;
             float ay = Clamp(perspectiveHorizontal, -100f, 100f) / 100f * PerspectiveMaxRotationRad;
-            float tanVertical = -MathF.Cos(ay) * MathF.Sin(ax) * ph / (3f * halfLong);
-            float tanHorizontal = -MathF.Sin(ay) * pw / (3f * halfLong);
+            float tanVertical = -MathF.Tan(ax) * ph / (3f * halfLong);
+            float tanHorizontal = -MathF.Tan(ay) * pw / (3f * halfLong) / MathF.Cos(ax);
             return (RadiansToDegrees(MathF.Atan(tanVertical)),
                 RadiansToDegrees(MathF.Atan(tanHorizontal)));
         }
@@ -460,11 +461,11 @@ namespace Fujify.Services.PhotoEditor
             float pw = aspect >= 1f ? aspect : 1f;
             float ph = aspect >= 1f ? 1f : 1f / aspect;
             float halfLong = MathF.Max(pw, ph) / 2f;
-            float sinAx = -MathF.Tan(DegreesToRadians(vertical)) * 3f * halfLong / ph;
-            float ay = MathF.Asin(Math.Clamp(
-                -MathF.Tan(DegreesToRadians(horizontal)) * 3f * halfLong / pw, -1f, 1f));
-            sinAx /= MathF.Max(0.01f, MathF.Cos(ay));
-            float ax = MathF.Asin(Math.Clamp(sinAx, -1f, 1f));
+            float tanAx = -MathF.Tan(DegreesToRadians(vertical)) * 3f * halfLong / ph;
+            float ax = MathF.Atan(tanAx);
+            float tanAy = -MathF.Tan(DegreesToRadians(horizontal)) * 3f * halfLong
+                * MathF.Cos(ax) / pw;
+            float ay = MathF.Atan(tanAy);
             return (Clamp(-ax / PerspectiveMaxRotationRad * 100f, -100f, 100f),
                 Clamp(ay / PerspectiveMaxRotationRad * 100f, -100f, 100f));
         }

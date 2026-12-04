@@ -541,6 +541,11 @@ namespace Fujify.Tests
         [InlineData(-30f, -40f, 1.5f)]
         [InlineData(70f, 30f, 4f / 3f)]
         [InlineData(40f, -60f, 2f / 3f)]
+        [InlineData(100f, 0f, 1.5f)]
+        [InlineData(0f, 100f, 1.5f)]
+        [InlineData(100f, 100f, 1.5f)]
+        [InlineData(-100f, 100f, 1.5f)]
+        [InlineData(100f, -100f, 1.5f)]
         public void PerspectiveTiltMatchesFujifyHomographyRow(float v, float h, float aspect)
         {
             var edit = new RawEditParameters
@@ -557,15 +562,31 @@ namespace Fujify.Tests
             double kx = Math.Tan(gh * Math.PI / 180.0) * halfLong / (pw / 2.0);
             double ky = -Math.Tan(gv * Math.PI / 180.0) * halfLong / (ph / 2.0);
 
-            // Fujify recoordinates the homography about its centre and scales it
-            // back to unit centre scale; GreyCard has no such normalisation,
-            // so the row agrees to about a tenth, not to the float's last bit.
+            // Fujify recoordinates the homography about its centre and
+            // scales it to unit centre scale; the mapper folds that
+            // centre-scale normalisation into the tilt, so the row now
+            // agrees to the float's precision, not to a tenth.
             double expectedX = homography[6] / homography[8];
             double expectedY = homography[7] / homography[8];
-            Assert.True(Math.Abs(kx - expectedX) < 0.10 * Math.Max(0.02, Math.Abs(expectedX)),
+            Assert.True(Math.Abs(kx - expectedX) < 2e-5,
                 $"v {v} h {h} aspect {aspect}: x {kx} vs {expectedX}");
-            Assert.True(Math.Abs(ky - expectedY) < 0.10 * Math.Max(0.02, Math.Abs(expectedY)),
+            Assert.True(Math.Abs(ky - expectedY) < 2e-5,
                 $"v {v} h {h} aspect {aspect}: y {ky} vs {expectedY}");
+        }
+
+        [Theory]
+        [InlineData(100f, 0f, 1.5f)]
+        [InlineData(0f, -100f, 1.5f)]
+        [InlineData(100f, 100f, 1.5f)]
+        [InlineData(-80f, 45f, 4f / 3f)]
+        [InlineData(25f, -70f, 2f / 3f)]
+        public void PerspectiveTiltRoundTripsThroughTheSliders(
+            float v, float h, float aspect)
+        {
+            var (gv, gh) = GreyCardEditMapper.PerspectiveTilt(v, h, aspect);
+            var (backV, backH) = GreyCardEditMapper.PerspectiveSliders(gv, gh, aspect);
+            Assert.Equal(v, backV, 2);
+            Assert.Equal(h, backH, 2);
         }
 
         [Fact]
