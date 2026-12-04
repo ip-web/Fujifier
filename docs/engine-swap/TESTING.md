@@ -77,6 +77,7 @@ parallelism and the shared fixtures.
 | Full gate (`-All`) | 58 (before S32) | 493.1 s | 451.9 s | -8% |
 | Full gate (`-All`, after S32) | 63 | — | 459.8 s | — |
 | Full gate (`-All`, after S33) | 65 | — | 588.7 s | — |
+| Full gate (`-All`, after L5) | 69 | — | 656.8 s | — |
 
 The fast loop is dominated by the five serial heavy `Fast` classes (~37 s);
 the other 30 classes finish in about 50 s at three-way parallelism instead of

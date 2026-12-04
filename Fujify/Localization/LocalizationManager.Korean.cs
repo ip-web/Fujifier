@@ -234,6 +234,7 @@ namespace Fujify.Localization
                 ["AboutSubheader"] = "모든 카메라를 위한 후지필름 필름 시뮬레이션",
                 ["AboutDescription"] = "카메라 RAW 이미지를 후지필름 카메라 프로필과 메타데이터가 내장된 DNG로 변환하여 Adobe Lightroom 및 Camera Raw(ACR)에서 고유의 후지필름 시뮬레이션을 적용할 수 있도록 합니다.",
                 ["LicenseGpl"] = "GNU General Public License v3 조건에 따라 배포됩니다",
+                ["LensfunNotice"] = "렌즈 프로필: Lensfun 데이터베이스 (CC BY-SA 3.0). 내용은 변경되지 않았습니다. 타사 고지를 참조하세요.",
                 ["PoweredBy"] = "기반 기술: DNGLab, Avalonia UI",
                 ["CameraCompatibility"] = "카메라 호환성",
                 ["CameraCompatDesc"] = "Canon, Nikon, Sony, Fujifilm, Olympus/OM, Panasonic, Leica, Pentax 등의 직접 RAW 변환을 지원합니다. 사전에 DNG로 변환된 RAW 파일도 완벽하게 지원합니다.",

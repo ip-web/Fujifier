@@ -234,6 +234,7 @@ namespace Fujify.Localization
                 ["AboutSubheader"] = "Fujifilm filmsimulatieprofielen voor alle camera's",
                 ["AboutDescription"] = "Converteert RAW-camerabeelden naar DNG met ingesloten Fujifilm-cameraprofielen en metagegevens, zodat Adobe Lightroom en Camera Raw (ACR) authentieke Fujifilm-filmsimulaties kunnen toepassen.",
                 ["LicenseGpl"] = "Gelicentieerd onder GNU General Public License v3",
+                ["LensfunNotice"] = "Lensprofielen: Lensfun-database (CC BY-SA 3.0). Inhoud ongewijzigd; zie de kennisgevingen van derden.",
                 ["PoweredBy"] = "Mogelijk gemaakt door: DNGLab, Avalonia UI",
                 ["CameraCompatibility"] = "Cameracompatibiliteit",
                 ["CameraCompatDesc"] = "Ondersteunt directe RAW-conversie voor Canon, Nikon, Sony, Fujifilm, Olympus/OM, Panasonic, Leica, Pentax en meer. Elk RAW-bestand dat vooraf naar DNG is geconverteerd is ook compatibel.",

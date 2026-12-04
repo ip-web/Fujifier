@@ -234,6 +234,7 @@ namespace Fujify.Localization
                 ["AboutSubheader"] = "让所有相机均可使用原汁原味的富士胶片模拟色彩",
                 ["AboutDescription"] = "将各相机品牌的 RAW 照片无损转换为内嵌富士相机配置和色彩元数据的 DNG 文件，使 Adobe Lightroom 和 Camera Raw (ACR) 可以直接应用地道的富士胶片模拟风格。",
                 ["LicenseGpl"] = "基于 GNU 通用公共许可证 v3 (GPLv3) 开源发布",
+                ["LensfunNotice"] = "镜头配置文件：Lensfun 数据库（CC BY-SA 3.0）。内容未修改；请参阅第三方声明。",
                 ["PoweredBy"] = "核心驱动：DNGLab、Avalonia UI",
                 ["CameraCompatibility"] = "相机兼容性",
                 ["CameraCompatDesc"] = "支持佳能、尼康、索尼、富士、奥林巴斯/OM、松下、徕卡、宾得等主流品牌的 RAW 文件直接转换。任何已预先转换为 DNG 的 RAW 照片亦完全兼容。",

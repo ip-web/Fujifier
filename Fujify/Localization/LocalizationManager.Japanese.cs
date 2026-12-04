@@ -234,6 +234,7 @@ namespace Fujify.Localization
                 ["AboutSubheader"] = "あらゆるカメラで富士フイルムのフィルムシミュレーションを実現",
                 ["AboutDescription"] = "カメラのRAW画像を富士フイルムのカメラプロファイルとメタデータを埋め込んだDNGに変換し、Adobe LightroomやCamera Raw (ACR) で本格的な富士フイルムフィルムシミュレーションを適用できるようにします。",
                 ["LicenseGpl"] = "GNU General Public License v3 に基づいてライセンス供与されています",
+                ["LensfunNotice"] = "レンズプロファイル: Lensfun データベース (CC BY-SA 3.0)。内容は未変更です。サードパーティ通知を参照してください。",
                 ["PoweredBy"] = "提供技術: DNGLab, Avalonia UI",
                 ["CameraCompatibility"] = "対応カメラ",
                 ["CameraCompatDesc"] = "Canon、Nikon、Sony、Fujifilm、Olympus/OM、Panasonic、Leica、Pentaxなどの直接RAW変換をサポートします。あらかじめDNGに変換されたRAWファイルにも完全対応しています。",

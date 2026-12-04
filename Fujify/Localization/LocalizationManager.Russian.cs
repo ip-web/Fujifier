@@ -234,6 +234,7 @@ namespace Fujify.Localization
                 ["AboutSubheader"] = "Профили имитации пленки Fujifilm для любых камер",
                 ["AboutDescription"] = "Конвертирует RAW-снимки в формат DNG с внедрением фирменных профилей камер и метаданных Fujifilm, позволяя применять аутентичные пленочные имитации в Adobe Lightroom и Camera Raw (ACR).",
                 ["LicenseGpl"] = "Лицензировано под GNU General Public License v3",
+                ["LensfunNotice"] = "Профили объективов: база Lensfun (CC BY-SA 3.0). Содержимое не изменено; см. уведомления третьих сторон.",
                 ["PoweredBy"] = "На базе технологий: DNGLab, Avalonia UI",
                 ["CameraCompatibility"] = "Совместимость с камерами",
                 ["CameraCompatDesc"] = "Поддерживает прямую конвертацию RAW для Canon, Nikon, Sony, Fujifilm, Olympus/OM, Panasonic, Leica, Pentax и др. Также полностью совместим с любыми RAW-файлами, предварительно преобразованными в DNG.",

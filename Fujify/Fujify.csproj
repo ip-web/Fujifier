@@ -34,6 +34,13 @@
                       LogicalName="Fujifier.Lensfun.LENSFUN_SNAPSHOT.json" />
     <EmbeddedResource Include="Assets\Lensfun\CC-BY-SA-3.0.txt"
                       LogicalName="Fujifier.Lensfun.CC-BY-SA-3.0.txt" />
+    <!-- S-L5: the notice files ship beside the application. -->
+    <Content Include="..\THIRD_PARTY_NOTICES.md"
+             Link="THIRD_PARTY_NOTICES.md"
+             CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\LICENSES\CC-BY-SA-3.0.txt"
+             Link="LICENSES\CC-BY-SA-3.0.txt"
+             CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

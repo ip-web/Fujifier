@@ -3296,6 +3296,7 @@
                                 <TextBlock Text="{loc:Loc DevelopedBy}" FontSize="10" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 <TextBlock Text="{loc:Loc PoweredBy}" FontSize="10" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 <TextBlock Text="{loc:Loc LicenseGpl}" FontSize="10" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                <TextBlock Text="{loc:Loc LensfunNotice}" FontSize="10" Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap" LineHeight="14"/>
                             </StackPanel>
                         </Border>
 
