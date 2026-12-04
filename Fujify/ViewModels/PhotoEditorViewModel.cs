@@ -1428,6 +1428,15 @@ namespace Fujify.ViewModels
 
         private void ReplaceActiveImages(IOpenImage? preview, IOpenImage? full)
         {
+            if (_viewportHost != null &&
+                (!ReferenceEquals(_activePreviewOpenImage, preview) ||
+                 !ReferenceEquals(_activeFullOpenImage, full)))
+            {
+                // The source the host uploaded is about to be released:
+                // destroy its device before the image goes away.
+                DisposeViewportHost();
+            }
+
             var oldPreview = _activePreviewOpenImage;
             var oldFull = _activeFullOpenImage;
             _activePreviewOpenImage = preview;
@@ -6139,8 +6148,34 @@ namespace Fujify.ViewModels
                     ViewportWidth: vpW,
                     ViewportHeight: vpH,
                     Generation: (ulong)gen));
-                var frame = await _renderEngineSeam.RenderPreviewAsync(
-                    seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct).ConfigureAwait(false);
+
+                EnsureViewportHost();
+                PreviewFrame frame;
+                bool hosted = false;
+                if (seamImage is GreyCardOpenImage greyImage &&
+                    greyImage.Width == raw.Width && greyImage.Height == raw.Height &&
+                    CanUseViewportHost(
+                        seamImage, snapshot, compare, overlayMaskId,
+                        visualizePointColor, VisualizeSpots && !compare))
+                {
+                    RoiHostView(
+                        wOut, hOut, out int hostWidth, out int hostHeight, out float hostZoom);
+                    ViewportHostAttempt attempt = await RenderViewportHostAsync(
+                        greyImage, snapshot, baseLift, hostWidth, hostHeight, hostZoom,
+                        x0 + wOut / 2f, y0 + hOut / 2f,
+                        (ulong)gen, ct).ConfigureAwait(false);
+                    if (attempt.Superseded) return;
+                    hosted = attempt.Frame != null;
+                    frame = attempt.Frame ?? await _renderEngineSeam.RenderPreviewAsync(
+                        seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct)
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    frame = await _renderEngineSeam.RenderPreviewAsync(
+                        seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct)
+                        .ConfigureAwait(false);
+                }
                 var rendered = frame.ToRenderedPhotoResult();
                 sw.Stop();
 
@@ -6168,7 +6203,9 @@ namespace Fujify.ViewModels
                     UpdateScopeSource(rendered);
                     RenderTimingText = compare
                         ? $"Original Crop • {sw.ElapsedMilliseconds} ms"
-                        : $"{ActiveFilmName} (Viewport) • {sw.ElapsedMilliseconds} ms";
+                        : hosted
+                            ? $"{ActiveFilmName} (GPU viewport) • {sw.ElapsedMilliseconds} ms"
+                            : $"{ActiveFilmName} (Viewport) • {sw.ElapsedMilliseconds} ms";
                 });
             }
             catch (OperationCanceledException) { }
@@ -6280,8 +6317,36 @@ namespace Fujify.ViewModels
                     ApplyStraighten: applyStraighten,
                     UseFullResolution: ReferenceEquals(raw, _activeFullRaw),
                     Generation: (ulong)gen));
-                var frame = await _renderEngineSeam.RenderPreviewAsync(
-                    seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct).ConfigureAwait(false);
+
+                EnsureViewportHost();
+                PreviewFrame frame;
+                bool hosted = false;
+                if (!ReferenceEquals(raw, _activeFullRaw) &&
+                    CanUseViewportHost(
+                        seamImage, snapshot, compare, overlayMaskId,
+                        visualizePointColor, VisualizeSpots && !compare) &&
+                    seamImage is GreyCardOpenImage greyImage)
+                {
+                    WholeHostView(
+                        greyImage.Metadata.DisplayWidth, greyImage.Metadata.DisplayHeight,
+                        out int hostWidth, out int hostHeight, out float hostZoom);
+                    ViewportHostAttempt attempt = await RenderViewportHostAsync(
+                        greyImage, snapshot, baseLift, hostWidth, hostHeight, hostZoom,
+                        greyImage.Metadata.DisplayWidth / 2f,
+                        greyImage.Metadata.DisplayHeight / 2f,
+                        (ulong)gen, ct).ConfigureAwait(false);
+                    if (attempt.Superseded) return;
+                    hosted = attempt.Frame != null;
+                    frame = attempt.Frame ?? await _renderEngineSeam.RenderPreviewAsync(
+                        seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct)
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    frame = await _renderEngineSeam.RenderPreviewAsync(
+                        seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct)
+                        .ConfigureAwait(false);
+                }
                 var rendered = frame.ToRenderedPhotoResult();
                 sw.Stop();
 
@@ -6323,7 +6388,11 @@ namespace Fujify.ViewModels
                     UpdateScopeSource(rendered);
                     if (!IsGpuOverlayActive)
                     {
-                        RenderTimingText = compare ? $"Original Reference • {sw.ElapsedMilliseconds} ms" : $"{ActiveFilmName} • {sw.ElapsedMilliseconds} ms";
+                        RenderTimingText = compare
+                            ? $"Original Reference • {sw.ElapsedMilliseconds} ms"
+                            : hosted
+                                ? $"{ActiveFilmName} • GPU viewport {sw.ElapsedMilliseconds} ms"
+                                : $"{ActiveFilmName} • {sw.ElapsedMilliseconds} ms";
                     }
                     if (!compare && CanUseGpuInteractivePreview(snapshot, out var gpuRawAfter, out bool gpuFullAfter, out bool gpuZoomedAfter) && gpuRawAfter != null)
                     {

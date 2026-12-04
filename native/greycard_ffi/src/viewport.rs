@@ -30,6 +30,11 @@ pub const GC_ERR_VIEWPORT_UNAVAILABLE: i32 = 2;
 /// says.
 pub const GC_VIEWPORT_FORCE_SOFTWARE: u32 = 1;
 
+/// `GcViewportView::flags`: draw past 1:1 as whole picture pixels (the
+/// editor's pixel-peeping blocks), so the two-pass view reads exact
+/// pixel centers there as the single pass does.
+pub const GC_VIEWPORT_VIEW_BLOCKS: u32 = 1;
+
 /// The control groups the viewport draws live while a slider moves.
 pub const GC_VIEWPORT_LIVE_EXPOSURE: u32 = 1 << 0;
 pub const GC_VIEWPORT_LIVE_TONE: u32 = 1 << 1;
@@ -122,6 +127,18 @@ pub struct GcViewportCaps {
     pub backend: [u8; 32],
 }
 
+/// V2: how a viewport is made. `mode` 0 asks for the best this adapter
+/// can do (the plan's two pass, else the single pass), 1 forces the
+/// single pass, 2 the two pass (refused with a reason when the adapter
+/// cannot hold the intermediate).
+#[repr(C)]
+pub struct GcViewportCreate {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub mode: u32,
+    pub reserved: u32,
+}
+
 #[repr(C)]
 pub struct GcViewportSource {
     pub struct_size: u32,
@@ -144,7 +161,9 @@ pub struct GcViewportView {
     /// Target pixels of the frame's center.
     pub center_x: f32,
     pub center_y: f32,
-    pub reserved: u32,
+    /// `GC_VIEWPORT_VIEW_BLOCKS` draws past 1:1 as whole picture
+    /// pixels, as the editor's pixel setting does.
+    pub flags: u32,
 }
 
 #[repr(C)]
@@ -166,7 +185,250 @@ pub struct GcViewportMemory {
     pub target_bytes: u64,
     pub lut_bytes: u64,
     pub transfer_bytes: u64,
+    /// V2: the two-pass intermediate, 0 for a single-pass viewport.
+    pub intermediate_bytes: u64,
     pub total_bytes: u64,
+}
+
+/// V2: how a host runs the viewport, in fallback order. The plan
+/// answers with one of these before a viewport is created.
+pub const GC_VIEWPORT_MODE_CPU: u32 = 0;
+pub const GC_VIEWPORT_MODE_SINGLE_PASS: u32 = 1;
+pub const GC_VIEWPORT_MODE_TWO_PASS: u32 = 2;
+
+pub const GC_VIEWPORT_BACKEND_UNKNOWN: u32 = 0;
+pub const GC_VIEWPORT_BACKEND_VULKAN: u32 = 1;
+pub const GC_VIEWPORT_BACKEND_METAL: u32 = 2;
+pub const GC_VIEWPORT_BACKEND_DX12: u32 = 3;
+pub const GC_VIEWPORT_BACKEND_GL: u32 = 4;
+pub const GC_VIEWPORT_BACKEND_BROWSER_WEBGPU: u32 = 5;
+
+pub const GC_VIEWPORT_ADAPTER_OTHER: u32 = 0;
+pub const GC_VIEWPORT_ADAPTER_INTEGRATED: u32 = 1;
+pub const GC_VIEWPORT_ADAPTER_DISCRETE: u32 = 2;
+pub const GC_VIEWPORT_ADAPTER_VIRTUAL: u32 = 3;
+pub const GC_VIEWPORT_ADAPTER_CPU: u32 = 4;
+
+/// The two-pass intermediate's format: 0 none, 1 `Rgba16Float`, 2
+/// `Rgba32Float`.
+pub const GC_VIEWPORT_FORMAT_NONE: u32 = 0;
+pub const GC_VIEWPORT_FORMAT_RGBA16FLOAT: u32 = 1;
+pub const GC_VIEWPORT_FORMAT_RGBA32FLOAT: u32 = 2;
+
+/// The adapter a capability query made, without rendering: what the
+/// host binds its path choice to. `flags` carries
+/// `GC_VIEWPORT_FORCE_SOFTWARE` as the capability request does.
+#[repr(C)]
+pub struct GcViewportAdapterRequest {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub flags: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+pub struct GcViewportAdapterInfo {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub adapter_present: u32,
+    pub backend: u32,
+    pub adapter_type: u32,
+    pub reserved: u32,
+    pub max_texture_2d: u32,
+    pub max_texture_3d: u32,
+    pub max_buffer_size: u64,
+    pub max_bind_group_bindings: u32,
+    pub max_storage_buffers: u32,
+    pub max_uniform_binding: u64,
+    /// `Rgba32Float` filterable and renderable, `Rgba16Float`
+    /// renderable and filterable: what the two-pass intermediate and
+    /// the float pipelines depend on.
+    pub float32_filterable: u32,
+    pub float32_renderable: u32,
+    pub float16_renderable: u32,
+    pub float16_filterable: u32,
+    /// The viewport's own limits: 2D source, 65-node 3D LUT, five
+    /// storage buffers, the 16 KiB curve table.
+    pub limits_adequate: u32,
+    /// `viewport.wgsl` and the pipelines compiled on this adapter.
+    pub shader_compiled: u32,
+    pub adapter_name: [u8; 128],
+}
+
+/// "Can this adapter run the viewport for a `width` × `height` source
+/// at `max_edge`, and in which mode?" `max_edge` 0 keeps the source
+/// size; otherwise the source is taken at its display size, its long
+/// edge at `max_edge`, as the CPU develop hands it over.
+#[repr(C)]
+pub struct GcViewportPlanRequest {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    pub source_width: u32,
+    pub source_height: u32,
+    pub max_edge: u32,
+    pub flags: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+pub struct GcViewportPlan {
+    pub struct_size: u32,
+    pub abi_version: u32,
+    /// `GC_VIEWPORT_MODE_CPU`, `_SINGLE_PASS` or `_TWO_PASS`.
+    pub mode: u32,
+    pub reserved: u32,
+    pub source_width: u32,
+    pub source_height: u32,
+    /// The size the CPU develop would hand the viewport.
+    pub display_width: u32,
+    pub display_height: u32,
+    /// `GC_VIEWPORT_FORMAT_*`: the intermediate a two-pass run holds.
+    pub intermediate_format: u32,
+    pub intermediate_bytes: u64,
+    /// Why this mode: empty when the best one was chosen.
+    pub reason: [u8; 256],
+}
+
+/// What a probe found, held once per adapter kind so a plan query does
+/// not compile the shader again.
+#[derive(Clone)]
+struct Probe {
+    name: String,
+    backend: u32,
+    adapter_type: u32,
+    max_texture_2d: u32,
+    max_texture_3d: u32,
+    max_buffer_size: u64,
+    max_bind_group_bindings: u32,
+    max_storage_buffers: u32,
+    max_uniform_binding: u64,
+    float32_filterable: bool,
+    float32_renderable: bool,
+    float16_renderable: bool,
+    float16_filterable: bool,
+    shader_compiled: bool,
+    shader_error: String,
+}
+
+fn backend_code(backend: gpu::Backend) -> u32 {
+    match backend {
+        gpu::Backend::Vulkan => GC_VIEWPORT_BACKEND_VULKAN,
+        gpu::Backend::Metal => GC_VIEWPORT_BACKEND_METAL,
+        gpu::Backend::Dx12 => GC_VIEWPORT_BACKEND_DX12,
+        gpu::Backend::Gl => GC_VIEWPORT_BACKEND_GL,
+        gpu::Backend::BrowserWebGpu => GC_VIEWPORT_BACKEND_BROWSER_WEBGPU,
+        _ => GC_VIEWPORT_BACKEND_UNKNOWN,
+    }
+}
+
+fn adapter_type_code(kind: gpu::DeviceType) -> u32 {
+    match kind {
+        gpu::DeviceType::IntegratedGpu => GC_VIEWPORT_ADAPTER_INTEGRATED,
+        gpu::DeviceType::DiscreteGpu => GC_VIEWPORT_ADAPTER_DISCRETE,
+        gpu::DeviceType::VirtualGpu => GC_VIEWPORT_ADAPTER_VIRTUAL,
+        gpu::DeviceType::Cpu => GC_VIEWPORT_ADAPTER_CPU,
+        gpu::DeviceType::Other => GC_VIEWPORT_ADAPTER_OTHER,
+    }
+}
+
+fn format_features(adapter: &gpu::Adapter, format: gpu::TextureFormat)
+    -> (bool, bool) {
+    let features = adapter.get_texture_format_features(format);
+    let filterable = features.flags.contains(gpu::TextureFormatFeatureFlags::FILTERABLE);
+    let renderable = features.allowed_usages.contains(gpu::TextureUsages::RENDER_ATTACHMENT);
+    (filterable, renderable)
+}
+
+/// Initialize an adapter and the renderer's pipelines without drawing:
+/// what the path choice and the C# host read before anything is
+/// allocated for a picture.
+fn probe(force_fallback: bool) -> Result<Probe, String> {
+    let instance = greycard_gpu::instance();
+    let adapter = pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
+        power_preference: gpu::PowerPreference::HighPerformance,
+        force_fallback_adapter: force_fallback,
+        ..Default::default()
+    }))
+    .map_err(|e| format!("no GPU adapter: {e}"))?;
+    let info = adapter.get_info();
+    let (f32_filterable, f32_renderable) =
+        format_features(&adapter, gpu::TextureFormat::Rgba32Float);
+    let (f16_filterable, f16_renderable) =
+        format_features(&adapter, gpu::TextureFormat::Rgba16Float);
+    let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
+        label: Some("fujify viewport probe"),
+        ..Default::default()
+    }))
+    .map_err(|e| format!("request device: {e}"))?;
+    // The device's limits are what the viewport's textures and buffers
+    // are made under; the adapter's may be wider than the default set.
+    let limits = device.limits();
+    let (shader_compiled, shader_error) = match renderer_of(&device, &queue) {
+        Ok(_) => (true, String::new()),
+        Err(e) => (
+            false,
+            e.lines().next().unwrap_or("shader did not compile").to_string(),
+        ),
+    };
+    Ok(Probe {
+        name: info.name,
+        backend: backend_code(info.backend),
+        adapter_type: adapter_type_code(info.device_type),
+        max_texture_2d: limits.max_texture_dimension_2d,
+        max_texture_3d: limits.max_texture_dimension_3d,
+        max_buffer_size: limits.max_buffer_size,
+        max_bind_group_bindings: limits.max_bindings_per_bind_group,
+        max_storage_buffers: limits.max_storage_buffers_per_shader_stage,
+        max_uniform_binding: limits.max_uniform_buffer_binding_size,
+        float32_filterable: f32_filterable,
+        float32_renderable: f32_renderable,
+        float16_renderable: f16_renderable,
+        float16_filterable: f16_filterable,
+        shader_compiled,
+        shader_error,
+    })
+}
+
+fn probe_cached(force_software: bool) -> Result<Probe, String> {
+    use std::sync::OnceLock;
+    static DEFAULT: OnceLock<Result<Probe, String>> = OnceLock::new();
+    static SOFTWARE: OnceLock<Result<Probe, String>> = OnceLock::new();
+    let slot = if force_software { &SOFTWARE } else { &DEFAULT };
+    slot.get_or_init(|| probe(force_software)).clone()
+}
+
+fn adequate(p: &Probe) -> bool {
+    p.max_texture_2d >= 2048
+        && p.max_texture_3d >= 65
+        && p.max_storage_buffers >= 5
+        && p.max_uniform_binding >= 16384
+}
+
+/// The display size the CPU develop hands over for a source and a
+/// preview edge, as `preview` scales it: the long edge at `max_edge`,
+/// 0 keeping the source size.
+fn display_size(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
+    let long = width.max(height);
+    if max_edge == 0 || max_edge >= long {
+        return (width.max(1), height.max(1));
+    }
+    let scale = max_edge as f64 / long as f64;
+    (
+        ((width as f64 * scale).round() as u32).max(1),
+        ((height as f64 * scale).round() as u32).max(1),
+    )
+}
+
+/// The intermediate a two-pass run can hold on this probe: the
+/// 16-bit float target. 32-bit float would need an extra device
+/// feature and twice the bytes; where 16-bit float does not render,
+/// the single pass stays.
+fn intermediate_of(p: &Probe) -> Option<(u32, u64)> {
+    if p.float16_renderable && p.float16_filterable {
+        Some((GC_VIEWPORT_FORMAT_RGBA16FLOAT, 8))
+    } else {
+        None
+    }
 }
 
 /// What a viewport holds: its own device, the renderer with the picture
@@ -178,8 +440,11 @@ pub struct GcViewport {
     target: (u32, u32),
     zoom: f32,
     center: (f32, f32),
+    blocks: bool,
     /// The Fujifilm table's nodes in the last draw, 0 when it named none.
     lut_nodes: u32,
+    /// V2: `GC_VIEWPORT_MODE_SINGLE_PASS` or `GC_VIEWPORT_MODE_TWO_PASS`.
+    mode: u32,
 }
 
 fn write_name<const N: usize>(dst: &mut [u8; N], value: &str) {
@@ -244,7 +509,12 @@ fn view_of(viewport: &GcViewport, engine: &GcEngine) -> View {
     view.frame_size = (sw as f32, sh as f32);
     view.frame_origin = (0.0, 0.0);
     view.zoom = viewport.zoom;
-    view.pixel = 1.0 / viewport.zoom.max(1e-6);
+    // The editor's own picture is the source at its own size: one
+    // picture pixel is one frame pixel, and the zoom multiplies from
+    // there. (The loupe's smaller copy is the one that sets `pixel`
+    // below one.)
+    view.pixel = 1.0;
+    view.blocks = viewport.blocks;
     view.display_curve = greycard_edit::DisplayCurve::Channels;
     view.fujifilm = crate::preview::fujifilm_finish(engine, fujifilm);
     view
@@ -321,9 +591,15 @@ pub unsafe extern "C" fn gc_viewport_capability(
     })
 }
 
+/// V2, ABI 7: make a viewport. `create` names the mode: 0 the best
+/// this adapter can do (the plan's two pass when it is supported, else
+/// the single pass), 1 the single pass, 2 the two pass. A two-pass
+/// request the adapter cannot hold is refused with the reason; 0 never
+/// fails for want of the intermediate.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gc_viewport_create(
     engine: *mut GcEngine,
+    create: *const GcViewportCreate,
     out: *mut *mut GcViewport,
     error: *mut c_char,
     error_len: usize,
@@ -331,6 +607,20 @@ pub unsafe extern "C" fn gc_viewport_create(
     let result = catch_unwind(AssertUnwindSafe(|| {
         if out.is_null() {
             unsafe { set_error(error, error_len, "out is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let (requested, abi_ok) = if create.is_null() {
+            (0u32, true)
+        } else {
+            let c = unsafe { &*create };
+            (c.mode, c.abi_version == GC_ABI_VERSION)
+        };
+        if !abi_ok {
+            unsafe { set_error(error, error_len, "unsupported ABI version") };
+            return crate::GC_ERR_ABI;
+        }
+        if requested > GC_VIEWPORT_MODE_TWO_PASS {
+            unsafe { set_error(error, error_len, "unknown viewport mode") };
             return GC_ERR_INVALID_ARGUMENT;
         }
         let _ = engine;
@@ -348,13 +638,39 @@ pub unsafe extern "C" fn gc_viewport_create(
                 return GC_ERR_VIEWPORT_UNAVAILABLE;
             }
         };
+        let p = match probe_cached(false) {
+            Ok(p) => p,
+            Err(e) => {
+                unsafe { set_error(error, error_len, &e) };
+                return GC_ERR_VIEWPORT_UNAVAILABLE;
+            }
+        };
+        let can_split = intermediate_of(&p).is_some();
+        let mode = match requested {
+            GC_VIEWPORT_MODE_TWO_PASS if !can_split => {
+                unsafe {
+                    set_error(
+                        error,
+                        error_len,
+                        "the adapter has no renderable, filterable 16-bit float intermediate",
+                    )
+                };
+                return GC_ERR_VIEWPORT_UNAVAILABLE;
+            }
+            GC_VIEWPORT_MODE_TWO_PASS => GC_VIEWPORT_MODE_TWO_PASS,
+            GC_VIEWPORT_MODE_SINGLE_PASS => GC_VIEWPORT_MODE_SINGLE_PASS,
+            _ if can_split => GC_VIEWPORT_MODE_TWO_PASS,
+            _ => GC_VIEWPORT_MODE_SINGLE_PASS,
+        };
         let viewport = Box::new(GcViewport {
             renderer,
             source: None,
             target: (1, 1),
             zoom: 1.0,
             center: (0.0, 0.0),
+            blocks: false,
             lut_nodes: 0,
+            mode,
         });
         unsafe { *out = Box::into_raw(viewport) };
         crate::GC_OK
@@ -451,6 +767,7 @@ pub unsafe extern "C" fn gc_viewport_set_view(
         } else {
             1.0
         };
+        viewport.blocks = d.flags & GC_VIEWPORT_VIEW_BLOCKS != 0;
         viewport.center = (
             if d.center_x.is_finite() {
                 d.center_x
@@ -520,7 +837,16 @@ pub unsafe extern "C" fn gc_viewport_render(
             .as_ref()
             .map_or(0, |f| f.lut().size as u32);
         let _ = (sw, sh);
-        let (target, _) = viewport.renderer.render(tw, th, &view);
+        let (target, _) = if viewport.mode == GC_VIEWPORT_MODE_TWO_PASS {
+            match viewport.renderer.render_split(tw, th, &view) {
+                Some(r) => r,
+                // A view the split cannot take (a crop, a turn, a mask)
+                // draws the single pass, as the plan's fallback says.
+                None => viewport.renderer.render(tw, th, &view),
+            }
+        } else {
+            viewport.renderer.render(tw, th, &view)
+        };
         let frame = match viewport.renderer.read_back(&target) {
             Ok(f) => f,
             Err(e) => {
@@ -562,6 +888,11 @@ pub unsafe extern "C" fn gc_viewport_memory(
         };
         let transfer_bytes =
             3 * (greycard_render::fujifilm::TRANSFER_TABLE_SIZE as u64 + 1) * 4;
+        let intermediate_bytes = if viewport.mode == GC_VIEWPORT_MODE_TWO_PASS {
+            viewport.source.map_or(0, |(w, h)| w as u64 * h as u64 * 8)
+        } else {
+            0
+        };
         unsafe {
             *out = GcViewportMemory {
                 struct_size: std::mem::size_of::<GcViewportMemory>() as u32,
@@ -570,12 +901,214 @@ pub unsafe extern "C" fn gc_viewport_memory(
                 target_bytes,
                 lut_bytes,
                 transfer_bytes,
-                total_bytes: source_bytes + target_bytes + lut_bytes + transfer_bytes,
+                intermediate_bytes,
+                total_bytes: source_bytes
+                    + target_bytes
+                    + lut_bytes
+                    + transfer_bytes
+                    + intermediate_bytes,
             }
         };
         crate::GC_OK
     }));
     result.unwrap_or(crate::GC_ERR_PANIC)
+}
+
+/// V2, ABI 7: initialize an adapter and the viewport's pipelines
+/// without drawing, and report what the host needs to choose a path.
+/// The software flag asks for the fallback adapter, as the capability
+/// query does. An adapter that cannot compile the shader is reported
+/// with `shader_compiled = 0` and the compile error, not a crash.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_viewport_adapter_info(
+    request: *const GcViewportAdapterRequest,
+    out: *mut GcViewportAdapterInfo,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if out.is_null() {
+            unsafe { set_error(error, error_len, "out is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let (flags, abi_ok) = if request.is_null() {
+            (0u32, true)
+        } else {
+            let r = unsafe { &*request };
+            (r.flags, r.abi_version == GC_ABI_VERSION)
+        };
+        if !abi_ok {
+            unsafe { set_error(error, error_len, "unsupported ABI version") };
+            return crate::GC_ERR_ABI;
+        }
+        let mut info = GcViewportAdapterInfo {
+            struct_size: std::mem::size_of::<GcViewportAdapterInfo>() as u32,
+            abi_version: GC_ABI_VERSION,
+            adapter_present: 0,
+            backend: GC_VIEWPORT_BACKEND_UNKNOWN,
+            adapter_type: GC_VIEWPORT_ADAPTER_OTHER,
+            reserved: 0,
+            max_texture_2d: 0,
+            max_texture_3d: 0,
+            max_buffer_size: 0,
+            max_bind_group_bindings: 0,
+            max_storage_buffers: 0,
+            max_uniform_binding: 0,
+            float32_filterable: 0,
+            float32_renderable: 0,
+            float16_renderable: 0,
+            float16_filterable: 0,
+            limits_adequate: 0,
+            shader_compiled: 0,
+            adapter_name: [0; 128],
+        };
+        write_name(&mut info.adapter_name, "none");
+        match probe_cached(flags & GC_VIEWPORT_FORCE_SOFTWARE != 0) {
+            Ok(p) => {
+                info.adapter_present = 1;
+                info.backend = p.backend;
+                info.adapter_type = p.adapter_type;
+                info.max_texture_2d = p.max_texture_2d;
+                info.max_texture_3d = p.max_texture_3d;
+                info.max_buffer_size = p.max_buffer_size;
+                info.max_bind_group_bindings = p.max_bind_group_bindings;
+                info.max_storage_buffers = p.max_storage_buffers;
+                info.max_uniform_binding = p.max_uniform_binding;
+                info.float32_filterable = u32::from(p.float32_filterable);
+                info.float32_renderable = u32::from(p.float32_renderable);
+                info.float16_renderable = u32::from(p.float16_renderable);
+                info.float16_filterable = u32::from(p.float16_filterable);
+                info.limits_adequate = u32::from(adequate(&p));
+                info.shader_compiled = u32::from(p.shader_compiled);
+                write_name(&mut info.adapter_name, &p.name);
+                if !p.shader_compiled {
+                    unsafe { set_error(error, error_len, &p.shader_error) };
+                }
+            }
+            Err(e) => unsafe { set_error(error, error_len, &e) },
+        }
+        unsafe { *out = info };
+        crate::GC_OK
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_viewport_adapter_info") };
+        crate::GC_ERR_PANIC
+    })
+}
+
+/// V2, ABI 7: can this adapter run the viewport for a source of this
+/// size at this preview edge, and in which mode? The answer is one of
+/// CPU (the existing finish stays), single pass, or two pass, with a
+/// reason when the best path is not available. Nothing is rendered and
+/// nothing is allocated for a picture; the adapter probe is cached.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_viewport_plan(
+    request: *const GcViewportPlanRequest,
+    out: *mut GcViewportPlan,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if request.is_null() || out.is_null() {
+            unsafe { set_error(error, error_len, "request or out is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let req = unsafe { &*request };
+        if req.abi_version != GC_ABI_VERSION {
+            unsafe { set_error(error, error_len, "unsupported ABI version") };
+            return crate::GC_ERR_ABI;
+        }
+        if req.source_width == 0 || req.source_height == 0 {
+            unsafe { set_error(error, error_len, "source size must be non-zero") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let (dw, dh) = display_size(req.source_width, req.source_height, req.max_edge);
+        let mut plan = GcViewportPlan {
+            struct_size: std::mem::size_of::<GcViewportPlan>() as u32,
+            abi_version: GC_ABI_VERSION,
+            mode: GC_VIEWPORT_MODE_CPU,
+            reserved: 0,
+            source_width: req.source_width,
+            source_height: req.source_height,
+            display_width: dw,
+            display_height: dh,
+            intermediate_format: GC_VIEWPORT_FORMAT_NONE,
+            intermediate_bytes: 0,
+            reason: [0; 256],
+        };
+        let cpu = |plan: &mut GcViewportPlan, reason: &str| {
+            plan.mode = GC_VIEWPORT_MODE_CPU;
+            plan.intermediate_format = GC_VIEWPORT_FORMAT_NONE;
+            plan.intermediate_bytes = 0;
+            write_name(&mut plan.reason, reason);
+        };
+        match probe_cached(req.flags & GC_VIEWPORT_FORCE_SOFTWARE != 0) {
+            Err(e) => cpu(&mut plan, &e),
+            Ok(p) => {
+                if !p.shader_compiled {
+                    let reason = if p.shader_error.is_empty() {
+                        "the viewport shader did not compile".to_string()
+                    } else {
+                        p.shader_error.clone()
+                    };
+                    cpu(&mut plan, &format!("shader not compiled: {reason}"));
+                } else if !adequate(&p) {
+                    cpu(
+                        &mut plan,
+                        &format!(
+                            "adapter limits are short: 2D {} (need 2048), 3D {} (need 65), \
+                             storage buffers {} (need 5), uniform binding {} (need 16384)",
+                            p.max_texture_2d,
+                            p.max_texture_3d,
+                            p.max_storage_buffers,
+                            p.max_uniform_binding
+                        ),
+                    );
+                } else if dw > p.max_texture_2d || dh > p.max_texture_2d {
+                    cpu(
+                        &mut plan,
+                        &format!(
+                            "the {dw}x{dh} display source is past the adapter's {} 2D texture side",
+                            p.max_texture_2d
+                        ),
+                    );
+                } else if dw as u64 * dh as u64 * 4 > p.max_buffer_size {
+                    cpu(
+                        &mut plan,
+                        &format!(
+                            "the {dw}x{dh} RGBA8 read back is past the adapter's {} byte buffer",
+                            p.max_buffer_size
+                        ),
+                    );
+                } else {
+                    match intermediate_of(&p) {
+                        Some((format, bytes_per_pixel)) => {
+                            plan.mode = GC_VIEWPORT_MODE_TWO_PASS;
+                            plan.intermediate_format = format;
+                            plan.intermediate_bytes =
+                                dw as u64 * dh as u64 * bytes_per_pixel;
+                            write_name(&mut plan.reason, "");
+                        }
+                        None => {
+                            plan.mode = GC_VIEWPORT_MODE_SINGLE_PASS;
+                            plan.intermediate_format = GC_VIEWPORT_FORMAT_NONE;
+                            write_name(
+                                &mut plan.reason,
+                                "neither 16-bit nor 32-bit float is a renderable, filterable \
+                                 intermediate; the single pass stays",
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        unsafe { *out = plan };
+        crate::GC_OK
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_viewport_plan") };
+        crate::GC_ERR_PANIC
+    })
 }
 
 #[cfg(test)]
@@ -741,9 +1274,16 @@ mod tests {
         );
         let mut viewport: *mut GcViewport = std::ptr::null_mut();
         let mut error = [0u8; 512];
+        let create = GcViewportCreate {
+            struct_size: std::mem::size_of::<GcViewportCreate>() as u32,
+            abi_version: GC_ABI_VERSION,
+            mode: 0,
+            reserved: 0,
+        };
         let code = unsafe {
             gc_viewport_create(
                 std::ptr::null_mut(),
+                &create,
                 &mut viewport,
                 error.as_mut_ptr().cast(),
                 error.len(),
@@ -763,6 +1303,193 @@ mod tests {
             if !viewport.is_null() {
                 unsafe { gc_viewport_destroy(viewport) };
             }
+        }
+    }
+
+    fn adapter_info(force_software: bool) -> GcViewportAdapterInfo {
+        let request = GcViewportAdapterRequest {
+            struct_size: std::mem::size_of::<GcViewportAdapterRequest>() as u32,
+            abi_version: GC_ABI_VERSION,
+            flags: if force_software { GC_VIEWPORT_FORCE_SOFTWARE } else { 0 },
+            reserved: 0,
+        };
+        let mut info = GcViewportAdapterInfo {
+            struct_size: 0,
+            abi_version: 0,
+            adapter_present: 0,
+            backend: GC_VIEWPORT_BACKEND_UNKNOWN,
+            adapter_type: GC_VIEWPORT_ADAPTER_OTHER,
+            reserved: 0,
+            max_texture_2d: 0,
+            max_texture_3d: 0,
+            max_buffer_size: 0,
+            max_bind_group_bindings: 0,
+            max_storage_buffers: 0,
+            max_uniform_binding: 0,
+            float32_filterable: 0,
+            float32_renderable: 0,
+            float16_renderable: 0,
+            float16_filterable: 0,
+            limits_adequate: 0,
+            shader_compiled: 0,
+            adapter_name: [0; 128],
+        };
+        let mut error = [0u8; 512];
+        let code = unsafe {
+            gc_viewport_adapter_info(&request, &mut info, error.as_mut_ptr().cast(), error.len())
+        };
+        assert_eq!(code, crate::GC_OK, "adapter info: {}", error_text(&error));
+        assert_eq!(
+            info.struct_size,
+            std::mem::size_of::<GcViewportAdapterInfo>() as u32
+        );
+        info
+    }
+
+    fn plan(width: u32, height: u32, max_edge: u32, force_software: bool) -> GcViewportPlan {
+        let request = GcViewportPlanRequest {
+            struct_size: std::mem::size_of::<GcViewportPlanRequest>() as u32,
+            abi_version: GC_ABI_VERSION,
+            source_width: width,
+            source_height: height,
+            max_edge,
+            flags: if force_software { GC_VIEWPORT_FORCE_SOFTWARE } else { 0 },
+            reserved: 0,
+        };
+        let mut out = GcViewportPlan {
+            struct_size: 0,
+            abi_version: 0,
+            mode: u32::MAX,
+            reserved: 0,
+            source_width: 0,
+            source_height: 0,
+            display_width: 0,
+            display_height: 0,
+            intermediate_format: GC_VIEWPORT_FORMAT_NONE,
+            intermediate_bytes: 0,
+            reason: [0; 256],
+        };
+        let mut error = [0u8; 512];
+        let code =
+            unsafe { gc_viewport_plan(&request, &mut out, error.as_mut_ptr().cast(), error.len()) };
+        assert_eq!(code, crate::GC_OK, "plan: {}", error_text(&error));
+        assert_eq!(out.abi_version, GC_ABI_VERSION);
+        out
+    }
+
+    /// The adapter query touches no picture and reports the device the
+    /// host will bind to; the software query reports the fallback the
+    /// CPU finish answers instead of.
+    #[test]
+    fn the_adapter_is_reported_before_any_render() {
+        assert_eq!(gc_abi_version(), 7);
+        let info = adapter_info(false);
+        let name = {
+            let end = info.adapter_name.iter().position(|b| *b == 0).unwrap_or(128);
+            String::from_utf8_lossy(&info.adapter_name[..end]).into_owned()
+        };
+        eprintln!(
+            "adapter: present {} {name}, backend {}, type {}, 2D {} 3D {}, buffer {} B, \
+             uniform binding {} B, storage {}, f32 filterable/renderable {}/{}, \
+             f16 renderable/filterable {}/{}, limits {}, shader {}",
+            info.adapter_present,
+            info.backend,
+            info.adapter_type,
+            info.max_texture_2d,
+            info.max_texture_3d,
+            info.max_buffer_size,
+            info.max_uniform_binding,
+            info.max_storage_buffers,
+            info.float32_filterable,
+            info.float32_renderable,
+            info.float16_renderable,
+            info.float16_filterable,
+            info.limits_adequate,
+            info.shader_compiled
+        );
+        if info.adapter_present == 0 {
+            eprintln!("SKIPPED: no GPU adapter; the CPU finish is the viewport");
+            return;
+        }
+        assert_ne!(info.backend, GC_VIEWPORT_BACKEND_UNKNOWN, "backend named");
+        assert!(info.max_texture_2d >= 2048);
+        assert!(info.max_buffer_size >= 1 << 20);
+        // 16-bit float renderability is the two-pass intermediate's
+        // premise; the flag must agree with the plan below.
+        assert!(info.float16_renderable == 0 || info.float16_filterable == 1);
+
+        let software = adapter_info(true);
+        let sw_name = {
+            let end = software.adapter_name.iter().position(|b| *b == 0).unwrap_or(128);
+            String::from_utf8_lossy(&software.adapter_name[..end]).into_owned()
+        };
+        eprintln!(
+            "software adapter: present {} {sw_name}, type {}, shader {}",
+            software.adapter_present, software.adapter_type, software.shader_compiled
+        );
+        if software.adapter_present == 1 {
+            assert_eq!(software.adapter_type, GC_VIEWPORT_ADAPTER_CPU);
+        }
+    }
+
+    /// The plan is the host's path choice: the largest source at a
+    /// preview edge, the full-resolution source, and the software
+    /// adapter that must fall back to the CPU finish.
+    #[test]
+    fn the_plan_chooses_the_path_for_sizes() {
+        let info = adapter_info(false);
+        let cases = [
+            (1029u32, 685u32, 1600u32),
+            (6000, 4000, 1600),
+            (8192, 5464, 1600),
+            (8192, 5464, 0),
+            (12000, 8000, 3000),
+        ];
+        for (w, h, edge) in cases {
+            let p = plan(w, h, edge, false);
+            let reason = {
+                let end = p.reason.iter().position(|b| *b == 0).unwrap_or(256);
+                String::from_utf8_lossy(&p.reason[..end]).into_owned()
+            };
+            let expect_display = display_size(w, h, edge);
+            eprintln!(
+                "{w}x{h} at edge {edge}: mode {}, display {}x{}, intermediate {} ({} B), {reason}",
+                p.mode,
+                p.display_width,
+                p.display_height,
+                p.intermediate_format,
+                p.intermediate_bytes
+            );
+            assert_eq!((p.display_width, p.display_height), expect_display);
+            assert!(p.display_width <= w.max(1) && p.display_height <= h.max(1));
+            if info.adapter_present == 1
+                && info.shader_compiled == 1
+                && info.limits_adequate == 1
+                && p.display_width <= info.max_texture_2d
+                && p.display_height <= info.max_texture_2d
+            {
+                assert_eq!(p.mode, GC_VIEWPORT_MODE_TWO_PASS, "{w}x{h} at {edge}");
+                assert_ne!(p.intermediate_format, GC_VIEWPORT_FORMAT_NONE);
+                assert!(p.intermediate_bytes >= p.display_width as u64 * p.display_height as u64 * 8);
+            } else {
+                assert_eq!(p.mode, GC_VIEWPORT_MODE_CPU, "{w}x{h} at {edge}");
+            }
+        }
+        let software = plan(1029, 685, 1600, true);
+        let reason = {
+            let end = software.reason.iter().position(|b| *b == 0).unwrap_or(256);
+            String::from_utf8_lossy(&software.reason[..end]).into_owned()
+        };
+        eprintln!("software plan: mode {}, reason '{reason}'", software.mode);
+        let sw = adapter_info(true);
+        if sw.adapter_present == 1 && sw.shader_compiled == 1 {
+            // A software adapter that can run the shader is allowed a
+            // GPU path; WARP does not compile it, which is the common
+            // answer.
+            assert_ne!(software.mode, GC_VIEWPORT_MODE_CPU);
+        } else {
+            assert_eq!(software.mode, GC_VIEWPORT_MODE_CPU);
+            assert!(!reason.is_empty(), "the CPU fallback names its reason");
         }
     }
 
@@ -857,8 +1584,20 @@ mod tests {
         assert_eq!(code, crate::GC_OK, "finish: {}", error_text(&error));
 
         let mut viewport: *mut GcViewport = std::ptr::null_mut();
+        let create = GcViewportCreate {
+            struct_size: std::mem::size_of::<GcViewportCreate>() as u32,
+            abi_version: GC_ABI_VERSION,
+            mode: GC_VIEWPORT_MODE_TWO_PASS,
+            reserved: 0,
+        };
         let code = unsafe {
-            gc_viewport_create(engine, &mut viewport, error.as_mut_ptr().cast(), error.len())
+            gc_viewport_create(
+                engine,
+                &create,
+                &mut viewport,
+                error.as_mut_ptr().cast(),
+                error.len(),
+            )
         };
         assert_eq!(code, crate::GC_OK, "create: {}", error_text(&error));
         let src = GcViewportSource {
@@ -911,6 +1650,7 @@ mod tests {
             target_bytes: 0,
             lut_bytes: 0,
             transfer_bytes: 0,
+            intermediate_bytes: 0,
             total_bytes: 0,
         };
         assert_eq!(unsafe { gc_viewport_memory(viewport, &mut memory) }, crate::GC_OK);

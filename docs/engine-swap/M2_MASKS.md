@@ -16,16 +16,17 @@ wrapper `c507849`.
 
 | Item | Value |
 |---|---|
-| Vendored patch | `0017-brush-planes.patch` (Rust: `Raster::from_planes`, public `finish::decode`) |
-| ABI | 6 → **7** (`gc_masks_set_json`, `gc_masks_clear`) |
+| Vendored patch | `0019-brush-planes.patch` (Rust: `Raster::from_planes`, public `finish::decode`) |
+| ABI | 7 → **8** (`gc_masks_set_json`, `gc_masks_clear`; the viewport plan keeps ABI 7's exports) |
 | Default-engine hashes | all six unchanged (S14 values) |
 | Fast+Native loop | 37 classes (Steps 1–3), 38 (Step 4), 0 failures, 67–85 s per run (Windows x64) |
 | Rust tests | 63 unit (1 ignored measurement) + 18 patch regression, 0 failures |
 | C# mask tests | 6, all pass (`GreyCardMaskTests`, Category Fast) |
 
-No other task's patches merged in this branch, so 0017/ABI 7 keep
-their numbers; the parallel viewport two-pass task also expects 0017+,
-and whichever merges second renumbers.
+The parallel viewport task landed first (patches 0017 and 0018, ABI 7),
+so this branch merged master and renumbered its patch to 0019 and the
+ABI to 8. The masks are additive to the viewport: both sets of exports
+remain, and the GPU viewport still does not draw masks.
 
 ## Which controls are local
 
@@ -157,8 +158,8 @@ interactively.
   weight, opacity), brush rasters as an R8 2D texture array, the same
   analytic shape evaluation in WGSL, the local parameter blend before
   the Fujifilm stage, and an ABI handshake. That is a capability of its
-  own; the parallel viewport two-pass task also takes patch numbers
-  0017+ and ABI 7, so whichever merges second renumbers.
+  own. The viewport series landed first (0017/0018, ABI 7), so this
+  branch is patch 0019 and ABI 8.
 - No masks UI, no AI subject/sky/depth masks, no retouch; five shapes
   only.
 - Range masks read the post-detail picture when detail stages act (no
@@ -172,7 +173,11 @@ interactively.
   fit is the S27 residual, inherited by a masked dehaze/denoise.
 - Geometry + masks map positions through `geometry.frame`/`to_source`
   as the vendored export does, which assumes the fitted picture’s
-  pixels are the frame’s; verify at the merge with the viewport.
+  pixels are the frame’s. Verified on the X-T4 with straighten 2° and
+  keystone 10/4: the masked whole develop (fitted 5883×3922) and the
+  ROI at the centre and at a corner are byte-identical in the shared
+  region (ΔE00 mean/p95 0.000, versus 27.4 mean against the unmasked
+  develop, so the mask acts), and the masked PNG export succeeds.
 - Masks are engine-level and persist across images until cleared; a
   new engine starts with none. The C# wrapper throws when the native
   engine is unavailable rather than storing a set no one will send.
@@ -190,15 +195,17 @@ interactively.
 - The finish builds its span/pivot from the global contrast, so the
   contrast+highlights combination above is the one stated exception to
   “mask 1 = global”.
-- ABI 7 collides with the parallel viewport task’s expected ABI 7;
-  renumber on merge.
-- Masks are CPU-only in M2; a user-visible viewport path does not
-  exist yet.
+- ABI 8 follows the viewport plan (ABI 7) so the two additions do not
+  share a version; the mask exports and the viewport exports coexist.
+- Masks are CPU-only in M2. The V3 GPU viewport host now exists; it
+  falls back to the CPU preview (whole view and zoomed region) whenever
+  the engine's mask list is non-empty, with the status naming the
+  masks, and returns to the host once the masks are cleared.
 
 ## Recommended next step
 
-Land the GPU viewport’s mask pass once the parallel viewport task
-merges (renumber 0017+ and the ABI as needed), reusing the vendored
+Land the GPU viewport’s mask pass now that the viewport series has
+merged, reusing the vendored
 `greycard-viewport` locals loop; add a real-RAW `Slow` parity test
 (masked Neutral, a mask inside an S27 crop, and an export) to the
 pre-merge gate; and, if interactive local detail on a full 61 MP frame

@@ -29,7 +29,7 @@ namespace Fujify.Services.PhotoEditor
     internal static class GreyCardNative
     {
         public const string LibraryName = "greycard_ffi";
-        public const uint AbiVersion = 7;
+        public const uint AbiVersion = 8;
         public const int Ok = 0;
         public const int ErrInvalidArgument = 1;
         public const int ErrNotImplemented = 2;
@@ -661,6 +661,9 @@ namespace Fujify.Services.PhotoEditor
         /// adapter, so a test can hold a device with no usable viewport.
         /// </summary>
         public const uint ViewportForceSoftware = 1;
+        /// <summary>GcViewportView.Flags: draw past 1:1 as whole
+        /// picture pixels.</summary>
+        public const uint ViewportViewBlocks = 1;
 
         [StructLayout(LayoutKind.Sequential)]
         public struct GcViewportCapsRequest
@@ -693,6 +696,17 @@ namespace Fujify.Services.PhotoEditor
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        public struct GcViewportCreate
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            /// <summary>0 the best this adapter can do, 1 the single
+            /// pass, 2 the two pass.</summary>
+            public uint Mode;
+            public uint Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         public struct GcViewportSource
         {
             public uint StructSize;
@@ -713,7 +727,7 @@ namespace Fujify.Services.PhotoEditor
             public float Zoom;
             public float CenterX;
             public float CenterY;
-            public uint Reserved;
+            public uint Flags;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -737,6 +751,7 @@ namespace Fujify.Services.PhotoEditor
             public ulong TargetBytes;
             public ulong LutBytes;
             public ulong TransferBytes;
+            public ulong IntermediateBytes;
             public ulong TotalBytes;
         }
 
@@ -750,6 +765,7 @@ namespace Fujify.Services.PhotoEditor
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int gc_viewport_create(
             IntPtr engine,
+            ref GcViewportCreate create,
             out IntPtr viewport,
             byte[] error,
             UIntPtr errorLen);
@@ -787,6 +803,230 @@ namespace Fujify.Services.PhotoEditor
         public static extern int gc_viewport_memory(
             IntPtr viewport,
             ref GcViewportMemory memory);
+
+        /// <summary>V2: how a host runs the viewport, in fallback order.</summary>
+        public enum GreyCardViewportMode
+        {
+            Cpu = 0,
+            SinglePass = 1,
+            TwoPass = 2
+        }
+
+        public enum GreyCardViewportBackend
+        {
+            Unknown = 0,
+            Vulkan = 1,
+            Metal = 2,
+            Dx12 = 3,
+            Gl = 4,
+            BrowserWebGpu = 5
+        }
+
+        public enum GreyCardViewportAdapterType
+        {
+            Other = 0,
+            Integrated = 1,
+            Discrete = 2,
+            Virtual = 3,
+            Cpu = 4
+        }
+
+        public enum GreyCardViewportIntermediate
+        {
+            None = 0,
+            Rgba16Float = 1,
+            Rgba32Float = 2
+        }
+
+        /// <summary>The adapter a capability query initialized without
+        /// rendering: what the host chooses its path from.</summary>
+        public sealed record GreyCardViewportAdapter(
+            bool Present,
+            string Name,
+            GreyCardViewportBackend Backend,
+            GreyCardViewportAdapterType Type,
+            uint MaxTexture2d,
+            uint MaxTexture3d,
+            ulong MaxBufferSize,
+            uint MaxBindGroupBindings,
+            uint MaxStorageBuffers,
+            ulong MaxUniformBinding,
+            bool Float32Filterable,
+            bool Float32Renderable,
+            bool Float16Renderable,
+            bool Float16Filterable,
+            bool LimitsAdequate,
+            bool ShaderCompiled);
+
+        /// <summary>"Can the viewport run here, in which mode, and why
+        /// not?" — answered before a viewport is created.</summary>
+        public sealed record GreyCardViewportPlan(
+            GreyCardViewportMode Mode,
+            uint SourceWidth,
+            uint SourceHeight,
+            uint DisplayWidth,
+            uint DisplayHeight,
+            GreyCardViewportIntermediate Intermediate,
+            ulong IntermediateBytes,
+            string Reason);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcViewportAdapterRequest
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public uint Flags;
+            public uint Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcViewportAdapterInfo
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public uint AdapterPresent;
+            public uint Backend;
+            public uint AdapterType;
+            public uint Reserved;
+            public uint MaxTexture2d;
+            public uint MaxTexture3d;
+            public ulong MaxBufferSize;
+            public uint MaxBindGroupBindings;
+            public uint MaxStorageBuffers;
+            public ulong MaxUniformBinding;
+            public uint Float32Filterable;
+            public uint Float32Renderable;
+            public uint Float16Renderable;
+            public uint Float16Filterable;
+            public uint LimitsAdequate;
+            public uint ShaderCompiled;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 128)]
+            public byte[] AdapterName;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcViewportPlanRequest
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public uint SourceWidth;
+            public uint SourceHeight;
+            public uint MaxEdge;
+            public uint Flags;
+            public uint Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcViewportPlan
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public uint Mode;
+            public uint Reserved;
+            public uint SourceWidth;
+            public uint SourceHeight;
+            public uint DisplayWidth;
+            public uint DisplayHeight;
+            public uint IntermediateFormat;
+            public ulong IntermediateBytes;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 256)]
+            public byte[] Reason;
+        }
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_viewport_adapter_info(
+            ref GcViewportAdapterRequest request,
+            ref GcViewportAdapterInfo info,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_viewport_plan(
+            ref GcViewportPlanRequest request,
+            ref GcViewportPlan plan,
+            byte[] error,
+            UIntPtr errorLen);
+
+        /// <summary>Initialize an adapter without rendering and report
+        /// it; null when the library is unavailable or the query fails.
+        /// <paramref name="flags"/> may ask for the software adapter.
+        /// </summary>
+        public static GreyCardViewportAdapter? QueryViewportAdapter(uint flags = 0)
+        {
+            if (!IsAvailable) return null;
+            var request = new GcViewportAdapterRequest
+            {
+                StructSize = (uint)Marshal.SizeOf<GcViewportAdapterRequest>(),
+                AbiVersion = AbiVersion,
+                Flags = flags
+            };
+            var info = new GcViewportAdapterInfo
+            {
+                StructSize = (uint)Marshal.SizeOf<GcViewportAdapterInfo>(),
+                AbiVersion = AbiVersion,
+                AdapterName = new byte[128]
+            };
+            byte[] error = new byte[1024];
+            int code = gc_viewport_adapter_info(ref request, ref info, error, (UIntPtr)error.Length);
+            if (code != Ok) return null;
+            int end = Array.IndexOf(info.AdapterName, (byte)0);
+            if (end < 0) end = info.AdapterName.Length;
+            return new GreyCardViewportAdapter(
+                info.AdapterPresent != 0,
+                Encoding.UTF8.GetString(info.AdapterName, 0, end),
+                (GreyCardViewportBackend)info.Backend,
+                (GreyCardViewportAdapterType)info.AdapterType,
+                info.MaxTexture2d,
+                info.MaxTexture3d,
+                info.MaxBufferSize,
+                info.MaxBindGroupBindings,
+                info.MaxStorageBuffers,
+                info.MaxUniformBinding,
+                info.Float32Filterable != 0,
+                info.Float32Renderable != 0,
+                info.Float16Renderable != 0,
+                info.Float16Filterable != 0,
+                info.LimitsAdequate != 0,
+                info.ShaderCompiled != 0);
+        }
+
+        /// <summary>Choose the viewport's path for a source of this size
+        /// at this preview edge, before creating a viewport. Null when
+        /// the library is unavailable or the query fails.</summary>
+        public static GreyCardViewportPlan? PlanViewport(
+            uint sourceWidth, uint sourceHeight, uint maxEdge, uint flags = 0)
+        {
+            if (!IsAvailable) return null;
+            var request = new GcViewportPlanRequest
+            {
+                StructSize = (uint)Marshal.SizeOf<GcViewportPlanRequest>(),
+                AbiVersion = AbiVersion,
+                SourceWidth = sourceWidth,
+                SourceHeight = sourceHeight,
+                MaxEdge = maxEdge,
+                Flags = flags
+            };
+            var plan = new GcViewportPlan
+            {
+                StructSize = (uint)Marshal.SizeOf<GcViewportPlan>(),
+                AbiVersion = AbiVersion,
+                Reason = new byte[256]
+            };
+            byte[] error = new byte[1024];
+            int code = gc_viewport_plan(ref request, ref plan, error, (UIntPtr)error.Length);
+            if (code != Ok) return null;
+            int end = Array.IndexOf(plan.Reason, (byte)0);
+            if (end < 0) end = plan.Reason.Length;
+            return new GreyCardViewportPlan(
+                (GreyCardViewportMode)plan.Mode,
+                plan.SourceWidth,
+                plan.SourceHeight,
+                plan.DisplayWidth,
+                plan.DisplayHeight,
+                (GreyCardViewportIntermediate)plan.IntermediateFormat,
+                plan.IntermediateBytes,
+                Encoding.UTF8.GetString(plan.Reason, 0, end));
+        }
 
         public static string ErrorText(byte[] buffer)
         {

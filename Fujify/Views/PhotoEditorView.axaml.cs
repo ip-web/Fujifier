@@ -462,6 +462,9 @@ namespace Fujify.Views
                 _hookedTopLevel = null;
             }
             _isAltEraseHeld = false;
+            // V3: the editor is leaving the tree; destroy the viewport
+            // device now rather than with the process.
+            _boundVm?.DisposeViewportHost();
         }
 
         private void TopLevel_Deactivated(object? sender, EventArgs e)

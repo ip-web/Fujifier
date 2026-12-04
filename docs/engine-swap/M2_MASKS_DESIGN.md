@@ -420,28 +420,27 @@ mask.
 
 - New exports: `gc_masks_set_json(engine, json, json_len, error,
   error_len)` and `gc_masks_clear(engine)`, in the style of
-  `gc_edit_set_json` (`lib.rs:502`). `GC_ABI_VERSION` 6 → **7**; the
-  engine holds the parsed mask set beside the edit. The default
-  engine ignores masks entirely.
+  `gc_edit_set_json` (`lib.rs:502`). `GC_ABI_VERSION` 7 → **8** after
+  the viewport plan took ABI 7; the engine holds the parsed mask set
+  beside the edit. The default engine ignores masks entirely.
 - Prefer **no vendored patch** for the blend point: `Local::of`,
   `finish::finish_encoded` and `export::render_from_linear` are
   public, and `Raster::from_data` lets the FFI inject its own brush
   bitmap. If the integration shows a needed seam that is private, a
-  patch `0017` adds it; then the fingerprint, snapshot and rebase
+  patch `0019` adds it; then the fingerprint, snapshot and rebase
   script are refreshed per S29 and `PATCH_REBASE.md`.
-- ABI version checks: the C# wrapper compares `AbiVersion` (7) and
+- ABI version checks: the C# wrapper compares `AbiVersion` (8) and
   refuses older; invalid mask JSON returns `GC_ERR_INVALID_ARGUMENT`
   with a message; the round trip and invalid-input tests are Step 4.
 
 ## Limitations
 
-- **The GPU viewport does not render masks.** The viewport (ABI 6)
-  draws the global look; a masked preview today is the CPU finish.
-  Rendering masks in the viewport needs the mask weights in the
-  shader (the vendored `greycard-viewport` already carries a mask
-  loop for its own panel, `MAX_LOCALS`), a brush-texel upload and a
-  local-adjustment uniform block; that is a separate step (it also
-  owns ABI 7 if it lands first).
+- **The GPU viewport does not render masks.** The viewport (ABI 7 at
+  the plan, ABI 8 with masks) draws the global look; a masked preview
+  today is the CPU finish. Rendering masks in the viewport needs the
+  mask weights in the shader (the vendored `greycard-viewport` already
+  carries a mask loop for its own panel, `MAX_LOCALS`), a brush-texel
+  upload and a local-adjustment uniform block; that is a separate step.
 - **Local detail changes the develop**, so a full-resolution masked
   detail edit re-runs its stages; the S22 cache is off while such a
   mask acts.
@@ -471,7 +470,7 @@ mask.
   same strokes.
 - The export rail's locals must be composed with the public
   `finish_encoded` + `render_from_linear`; if a vendored signature
-  changes at rebase, patch 0017 is the fallback.
+  changes at rebase, patch 0019 is the fallback.
 
 ## Step plan
 
@@ -485,6 +484,6 @@ mask.
    develop delta blending for detail locals; invariant tests (empty,
    all-1, all-0, order), S27 crop seam with a mask, S26 export;
    timing and memory at 1/4/8 masks × 26/61 MP, all detail on.
-4. ABI 7 + C# wrapper, typed model and tests; wired to the GreyCard
+4. ABI 8 + C# wrapper, typed model and tests; wired to the GreyCard
    engine only.
 5. `M2_MASKS.md` report and the TESTING.md table update.

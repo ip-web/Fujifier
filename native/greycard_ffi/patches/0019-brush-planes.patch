@@ -1,4 +1,4 @@
-Vendored patch 0017 — a brush raster with its cut plane, and the public sRGB decode (M2)
+Vendored patch 0019 — a brush raster with its cut plane, and the public sRGB decode (M2)
 
 Why: M2 hosts masks in the vendored local-adjustment machinery. A
 brush component that paints on the mask before it joins as

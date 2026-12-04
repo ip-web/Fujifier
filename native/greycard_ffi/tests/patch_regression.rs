@@ -197,8 +197,8 @@ fn patch_0015_viewport_abi_remains() {
     let ffi = read("native/greycard_ffi/src/lib.rs");
     assert!(ffi.contains("pub mod viewport;"), "0015 lost: the module");
     assert!(
-        ffi.contains("pub const GC_ABI_VERSION: u32 = 7;"),
-        "0015 lost: the ABI, now 7 with M2's masks"
+        ffi.contains("pub const GC_ABI_VERSION: u32 = 8;"),
+        "0015 lost: the ABI, now 8 with the viewport plan and M2's masks"
     );
     assert!(
         read("native/greycard_ffi/src/preview.rs").contains("pub fn fujifilm_finish("),
@@ -223,19 +223,19 @@ fn patch_0016_golden_fixtures_tolerate_crlf() {
 }
 
 #[test]
-fn patch_0017_brush_planes_remain() {
+fn patch_0019_brush_planes_remain() {
     assert!(
         read("native/vendor/greycard/crates/greycard-edit/src/brush.rs")
             .contains("pub fn from_planes("),
-        "0017 lost: Raster::from_planes"
+        "0019 lost: Raster::from_planes"
     );
     assert!(
         read("native/vendor/greycard/crates/greycard-render/src/finish.rs")
             .contains("pub fn decode("),
-        "0017 lost: the public finish::decode"
+        "0019 lost: the public finish::decode"
     );
-    assert!(patch("0017-brush-planes.patch").contains("from_planes"));
-    assert!(patch("0017-brush-planes.patch").contains("pub fn decode("));
+    assert!(patch("0019-brush-planes.patch").contains("from_planes"));
+    assert!(patch("0019-brush-planes.patch").contains("pub fn decode("));
 }
 
 #[test]
@@ -386,4 +386,57 @@ fn patch_0013_lens_ffi_exports_remain() {
         read("native/greycard_ffi/src/preview.rs").contains("automatic_correction("),
         "0013 lost: the automatic match gate"
     );
+}
+
+#[test]
+fn patch_0017_viewport_plan_remains() {
+    let viewport = read("native/greycard_ffi/src/viewport.rs");
+    for marker in [
+        "gc_viewport_adapter_info",
+        "gc_viewport_plan",
+        "GC_VIEWPORT_MODE_TWO_PASS",
+        "GC_VIEWPORT_MODE_SINGLE_PASS",
+        "GC_VIEWPORT_VIEW_BLOCKS",
+        "fn probe(",
+        "fn display_size(",
+    ] {
+        assert!(viewport.contains(marker), "0017 lost: {marker}");
+    }
+    assert!(
+        read("native/greycard_ffi/src/lib.rs").contains("pub const GC_ABI_VERSION: u32 = 8;"),
+        "0017 lost: ABI 8"
+    );
+    assert!(patch("0017-viewport-plan.patch").contains("gc_viewport_plan"));
+}
+
+#[test]
+fn patch_0018_viewport_two_pass_remains() {
+    let shader = read("native/vendor/greycard/crates/greycard-viewport/src/viewport.wgsl");
+    for marker in [
+        "fn fs_split(",
+        "p.cubic.w > 4.5 && p.cubic.w < 5.5",
+    ] {
+        assert!(shader.contains(marker), "0018 lost: {marker}");
+    }
+    let draw = read("native/vendor/greycard/crates/greycard-viewport/src/render/draw.rs");
+    for marker in [
+        "pub fn render_split(",
+        "DrawMode::PassA",
+        "Through::AfterDisplay",
+        "fn splittable(",
+        "pub fn split_a_draws(",
+    ] {
+        assert!(draw.contains(marker), "0018 lost: {marker}");
+    }
+    assert!(
+        read("native/vendor/greycard/crates/greycard-viewport/src/render/mod.rs")
+            .contains("pub const INTERMEDIATE_FORMAT"),
+        "0018 lost: the intermediate format"
+    );
+    assert!(
+        read("native/vendor/greycard/crates/greycard-viewport/src/render/split_tests.rs")
+            .contains("fn the_two_pass_viewport_is_the_single_pass_over_the_view("),
+        "0018 lost: the split regression test"
+    );
+    assert!(patch("0018-viewport-two-pass.patch").contains("fs_split"));
 }

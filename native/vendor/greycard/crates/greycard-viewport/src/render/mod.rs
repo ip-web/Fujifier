@@ -37,6 +37,8 @@ mod peaking;
 pub mod reduce;
 #[cfg(test)]
 mod reduced_tests;
+#[cfg(test)]
+mod split_tests;
 mod sample;
 mod scopes;
 #[cfg(test)]
@@ -322,6 +324,19 @@ pub struct Renderer {
     device: gpu::Device,
     queue: gpu::Queue,
     pipeline: gpu::RenderPipeline,
+    /// V2: the two-pass viewport. Pass A draws the develop and the
+    /// display transform at the source's own pixels into a
+    /// `Rgba16Float` texture (the same `fs_main`, stopped at its tap);
+    /// pass B resamples that and draws the final look and the view.
+    pipeline_a: gpu::RenderPipeline,
+    pipeline_split: gpu::RenderPipeline,
+    split_tex: Option<gpu::Texture>,
+    /// The look the pass A texture holds and its size, to know when the
+    /// develop changed and the view did not.
+    split_key: Option<(u32, u32, View)>,
+    /// How many times pass A has drawn: a pan or a zoom leaves it, a
+    /// develop re-runs it. Read by the tests and the timing study.
+    split_a_draws: u64,
     layout: gpu::BindGroupLayout,
     sampler: gpu::Sampler,
     source: Option<gpu::Texture>,
@@ -712,6 +727,51 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        // Pass A: the same `fs_main`, stopped at its "the develop is
+        // done" tap, into the half-float intermediate.
+        let pipeline_a = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+            label: Some("viewport pass a"),
+            layout: Some(&pipeline_layout),
+            vertex: gpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(gpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(INTERMEDIATE_FORMAT.into())],
+            }),
+            primitive: gpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: gpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        // Pass B: the view and the final look on the intermediate.
+        let pipeline_split = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+            label: Some("viewport pass b"),
+            layout: Some(&pipeline_layout),
+            vertex: gpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(gpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_split"),
+                compilation_options: Default::default(),
+                targets: &[Some(TARGET_FORMAT.into())],
+            }),
+            primitive: gpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: gpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let osharp = osharp::OutputSharpen::new(device, &shader, &pipeline_layout);
         let sampler = device.create_sampler(&gpu::SamplerDescriptor {
             label: Some("viewport"),
@@ -781,6 +841,11 @@ impl Renderer {
             device: device.clone(),
             queue: queue.clone(),
             pipeline,
+            pipeline_a,
+            pipeline_split,
+            split_tex: None,
+            split_key: None,
+            split_a_draws: 0,
             layout,
             sampler,
             source: None,
@@ -825,3 +890,8 @@ type HeldPlanes = (
 /// The display texture's format: plain bytes, encoded by the shader,
 /// because Slint's renderer shows every texture's bytes as they are.
 const TARGET_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba8Unorm;
+
+/// The two-pass intermediate: half floats keep the develop's linear
+/// color to well under an 8-bit code, and every WebGPU adapter can
+/// render and filter it. The format the capability plan reports.
+pub const INTERMEDIATE_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba16Float;

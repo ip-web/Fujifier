@@ -133,6 +133,9 @@ impl Taps {
 pub(super) struct OutputSharpen {
     /// The viewport's shader into the luminance's target.
     pub lum_pipeline: gpu::RenderPipeline,
+    /// The same for the two-pass viewport's second pass, which draws
+    /// the luminance from the intermediate.
+    pub lum_pipeline_split: gpu::RenderPipeline,
     across_pipeline: gpu::RenderPipeline,
     across_layout: gpu::BindGroupLayout,
     /// The luminance and its blur across, by size, the last used
@@ -161,6 +164,29 @@ impl OutputSharpen {
             fragment: Some(gpu::FragmentState {
                 module: shader,
                 entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(FORMAT.into())],
+            }),
+            primitive: gpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: gpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        // The two-pass viewport's luminance: the same draw, from the
+        // intermediate, through the split entry.
+        let lum_pipeline_split = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+            label: Some("output sharpen luminance split"),
+            layout: Some(layout),
+            vertex: gpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(gpu::FragmentState {
+                module: shader,
+                entry_point: Some("fs_split"),
                 compilation_options: Default::default(),
                 targets: &[Some(FORMAT.into())],
             }),
@@ -228,6 +254,7 @@ impl OutputSharpen {
         });
         Self {
             lum_pipeline,
+            lum_pipeline_split,
             across_pipeline,
             across_layout,
             targets: std::sync::Mutex::new(Vec::new()),

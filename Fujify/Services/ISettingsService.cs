@@ -93,6 +93,12 @@ namespace Fujify.Services
 
         // Photo Editor Preferences
         public string EditorRenderEngine { get; set; } = "Fujify"; // "Fujify" or "GreyCard"
+        // Developer setting, no UI: the GreyCard GPU viewport host in
+        // the editor preview. Off keeps master's behavior exactly.
+        public bool EditorViewportHost { get; set; } = false;
+        // Developer setting: run the host's viewport two-pass. Off is
+        // the single pass, the measured default.
+        public bool EditorViewportHostTwoPass { get; set; } = false;
         public bool EditorCompactView { get; set; } = false;
         public string LastWorkspaceMode { get; set; } = "Batch"; // "Batch" or "Editor"
         public System.Collections.Generic.List<PhotoEditor.SavedFilmRecipe> SavedRecipes { get; set; } = new();

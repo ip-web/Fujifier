@@ -81,7 +81,7 @@ namespace Fujify.Tests
         public void CapabilityIsHonestAndTheCpuPathSurvives()
         {
             if (!GreyCardNative.IsAvailable) return;
-            Assert.Equal(7u, GreyCardNative.gc_abi_version());
+            Assert.Equal(8u, GreyCardNative.gc_abi_version());
             var caps = Capability(0);
             _output.WriteLine(
                 "viewport: adapter {0} ({1}), limits {2}, shader {3}, textures 2D {4} 3D {5}",
@@ -100,8 +100,14 @@ namespace Fujify.Tests
 
             IntPtr viewport = IntPtr.Zero;
             byte[] error = new byte[1024];
+            var create = new GreyCardNative.GcViewportCreate
+            {
+                StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportCreate>(),
+                AbiVersion = GreyCardNative.AbiVersion,
+                Mode = 0
+            };
             int code = GreyCardNative.gc_viewport_create(
-                IntPtr.Zero, out viewport, error, (UIntPtr)error.Length);
+                IntPtr.Zero, ref create, out viewport, error, (UIntPtr)error.Length);
             if (caps.AdapterPresent == 0 || caps.ShaderCompiled == 0)
             {
                 Assert.Equal(GreyCardNative.ErrNotImplemented, code);
@@ -117,6 +123,90 @@ namespace Fujify.Tests
                 Assert.Equal(GreyCardNative.Ok, code);
                 Assert.NotEqual(IntPtr.Zero, viewport);
                 GreyCardNative.gc_viewport_destroy(viewport);
+            }
+        }
+
+        /// <summary>V2: the adapter query initializes the device without
+        /// drawing and reports what the host chooses from; the plan picks
+        /// the two-pass viewport, the single pass or the CPU finish for
+        /// several source sizes, and the software adapter falls back with
+        /// a reason instead of failing.</summary>
+        [Fact]
+        public void TheAdapterAndThePlanChooseThePathBeforeAnyViewport()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            Assert.Equal(8u, GreyCardNative.gc_abi_version());
+            var queried = GreyCardNative.QueryViewportAdapter();
+            Assert.NotNull(queried);
+            var adapter = queried!;
+            _output.WriteLine(
+                "adapter: present {0} '{1}', {2} / {3}, 2D {4} 3D {5}, buffer {6} B, " +
+                "uniform binding {7} B, storage {8}, f32 filterable/renderable {9}/{10}, " +
+                "f16 renderable/filterable {11}/{12}, limits {13}, shader {14}",
+                adapter.Present, adapter.Name, adapter.Backend, adapter.Type,
+                adapter.MaxTexture2d, adapter.MaxTexture3d, adapter.MaxBufferSize,
+                adapter.MaxUniformBinding, adapter.MaxStorageBuffers,
+                adapter.Float32Filterable, adapter.Float32Renderable,
+                adapter.Float16Renderable, adapter.Float16Filterable,
+                adapter.LimitsAdequate, adapter.ShaderCompiled);
+            var swQueried = GreyCardNative.QueryViewportAdapter(GreyCardNative.ViewportForceSoftware);
+            Assert.NotNull(swQueried);
+            var software = swQueried!;
+            _output.WriteLine(
+                "software adapter: present {0} '{1}', type {2}, shader {3}",
+                software.Present, software.Name, software.Type, software.ShaderCompiled);
+
+            var cases = new (uint Width, uint Height, uint Edge)[]
+            {
+                (1029, 685, 1600),
+                (6000, 4000, 1600),
+                (8192, 5464, 1600),
+                (8192, 5464, 0),
+                (12000, 8000, 3000),
+            };
+            foreach (var c in cases)
+            {
+                var planned = GreyCardNative.PlanViewport(c.Width, c.Height, c.Edge);
+                Assert.NotNull(planned);
+                var plan = planned!;
+                _output.WriteLine(
+                    "{0}x{1} at edge {2}: mode {3}, display {4}x{5}, intermediate {6} " +
+                    "({7} B), reason '{8}'",
+                    c.Width, c.Height, c.Edge, plan.Mode, plan.DisplayWidth,
+                    plan.DisplayHeight, plan.Intermediate, plan.IntermediateBytes,
+                    plan.Reason);
+                bool canRun = adapter.Present && adapter.ShaderCompiled &&
+                    adapter.LimitsAdequate &&
+                    plan.DisplayWidth <= adapter.MaxTexture2d &&
+                    plan.DisplayHeight <= adapter.MaxTexture2d;
+                Assert.Equal(
+                    canRun ? GreyCardNative.GreyCardViewportMode.TwoPass
+                        : GreyCardNative.GreyCardViewportMode.Cpu,
+                    plan.Mode);
+                if (canRun)
+                {
+                    Assert.NotEqual(
+                        GreyCardNative.GreyCardViewportIntermediate.None, plan.Intermediate);
+                    Assert.True(
+                        plan.IntermediateBytes >=
+                            (ulong)plan.DisplayWidth * plan.DisplayHeight * 8);
+                }
+            }
+
+            var cpuPlanned = GreyCardNative.PlanViewport(
+                1029, 685, 1600, GreyCardNative.ViewportForceSoftware);
+            Assert.NotNull(cpuPlanned);
+            var onCpu = cpuPlanned!;
+            _output.WriteLine(
+                "software plan: mode {0}, reason '{1}'", onCpu.Mode, onCpu.Reason);
+            if (software.Present && software.ShaderCompiled)
+            {
+                Assert.NotEqual(GreyCardNative.GreyCardViewportMode.Cpu, onCpu.Mode);
+            }
+            else
+            {
+                Assert.Equal(GreyCardNative.GreyCardViewportMode.Cpu, onCpu.Mode);
+                Assert.False(string.IsNullOrWhiteSpace(onCpu.Reason));
             }
         }
 
@@ -252,8 +342,14 @@ namespace Fujify.Tests
                 "X-T4 reduced {0}x{1}, LUT {2}", width, height, Path.GetFileName(lutPath));
 
             IntPtr viewport = IntPtr.Zero;
+            var create = new GreyCardNative.GcViewportCreate
+            {
+                StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportCreate>(),
+                AbiVersion = GreyCardNative.AbiVersion,
+                Mode = 2
+            };
             code = GreyCardNative.gc_viewport_create(
-                engine.HandleForTests, out viewport, error, (UIntPtr)error.Length);
+                engine.HandleForTests, ref create, out viewport, error, (UIntPtr)error.Length);
             Assert.Equal(GreyCardNative.Ok, code);
             try
             {
@@ -330,9 +426,14 @@ namespace Fujify.Tests
                 };
                 Assert.Equal(GreyCardNative.Ok, GreyCardNative.gc_viewport_memory(viewport, ref memory));
                 _output.WriteLine(
-                    "viewport memory: source {0} B, target {1} B, LUT {2} B, tables {3} B",
-                    memory.SourceBytes, memory.TargetBytes, memory.LutBytes, memory.TransferBytes);
+                    "two-pass viewport memory: source {0} B, intermediate {1} B, target {2} B, " +
+                    "LUT {3} B, tables {4} B, total {5} B",
+                    memory.SourceBytes, memory.IntermediateBytes, memory.TargetBytes,
+                    memory.LutBytes, memory.TransferBytes, memory.TotalBytes);
                 Assert.True(memory.LutBytes > 0);
+                Assert.True(memory.IntermediateBytes >= memory.SourceBytes);
+                Assert.True(memory.TotalBytes >=
+                    memory.SourceBytes + memory.IntermediateBytes + memory.TargetBytes);
 
                 Assert.Equal(GreyCardNative.Ok, SetEdit(EditOf(cases[0])));
                 byte[] cpuAfter = RenderCpu(engine.HandleForTests, image, width, height);
@@ -341,6 +442,230 @@ namespace Fujify.Tests
             finally
             {
                 GreyCardNative.gc_viewport_destroy(viewport);
+            }
+        }
+
+        /// <summary>V2: the two-pass viewport against the single pass over
+        /// view changes and a develop change, with both modes selectable.
+        /// The exact-sampling views (a whole-pixel pan, a 2:1 magnified
+        /// block) and the develop move agree to one 8-bit code.</summary>
+        [Fact]
+        public async Task TheTwoPassViewportMatchesTheSinglePassOverTheView()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            var caps = Capability(0);
+            if (caps.AdapterPresent == 0 || caps.ShaderCompiled == 0)
+            {
+                _output.WriteLine("SKIPPED: no usable viewport adapter");
+                return;
+            }
+            var adapter = GreyCardNative.QueryViewportAdapter();
+            if (adapter == null || !adapter.Float16Renderable || !adapter.Float16Filterable)
+            {
+                _output.WriteLine("SKIPPED: no renderable, filterable 16-bit float intermediate");
+                return;
+            }
+            string? root = Environment.GetEnvironmentVariable("FUJIFY_ASSET_ROOT");
+            if (string.IsNullOrWhiteSpace(root) ||
+                !Directory.Exists(Path.Combine(root, "test_files")))
+            {
+                root = FindRepoRoot();
+            }
+            if (root == null) return;
+            string raw = Path.Combine(root, "test_files", "Fujifilm-X-T4.RAF");
+            if (!File.Exists(raw)) return;
+            string? lutPath = Environment.GetEnvironmentVariable("FUJIFY_LUT_PATH");
+            if (string.IsNullOrWhiteSpace(lutPath) || !File.Exists(lutPath))
+            {
+                lutPath = new OfficialLutService().ResolveLutFilePath(FilmProfileId.Provia);
+            }
+            if (lutPath == null || !File.Exists(lutPath))
+            {
+                _output.WriteLine("SKIPPED: the official LUT is local-only and absent");
+                return;
+            }
+
+            await using var engine = new GreyCardRenderEngine();
+            using var opened = await engine.OpenAsync(
+                raw, new RenderOpenOptions(MaxEdge: 1600, DecodeFullResolution: false));
+            var image = Assert.IsType<GreyCardOpenImage>(opened);
+            int width = image.Width;
+            int height = image.Height;
+            byte[] error = new byte[2048];
+            byte[] lutBytes = File.ReadAllBytes(lutPath);
+            Assert.Equal(
+                GreyCardNative.Ok,
+                GreyCardNative.gc_lut_set(
+                    engine.HandleForTests, (uint)FilmProfileId.Provia, lutBytes,
+                    (UIntPtr)lutBytes.Length, error, (UIntPtr)error.Length));
+
+            var edit = new RawEditParameters
+            {
+                FilmProfile = FilmProfileId.Provia,
+                LutStrength = 100f,
+                ColorChrome = EffectStrength.Strong,
+                ColorChromeBlue = EffectStrength.Weak
+            };
+            int SetEdit(RawEditParameters e)
+            {
+                string json = GreyCardEditMapper.ToJson(
+                    e, baseLiftEv: 0f, frameAspect: (float)width / height);
+                byte[] jsonBytes = Encoding.UTF8.GetBytes(json);
+                return GreyCardNative.gc_edit_set_json(
+                    engine.HandleForTests, jsonBytes, (UIntPtr)jsonBytes.Length,
+                    error, (UIntPtr)error.Length);
+            }
+            Assert.Equal(GreyCardNative.Ok, SetEdit(edit));
+            float[] linear = ReadLinear(engine.HandleForTests, image, width, height);
+
+            IntPtr Create(uint mode)
+            {
+                var create = new GreyCardNative.GcViewportCreate
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportCreate>(),
+                    AbiVersion = GreyCardNative.AbiVersion,
+                    Mode = mode
+                };
+                int code = GreyCardNative.gc_viewport_create(
+                    engine.HandleForTests, ref create, out IntPtr viewport,
+                    error, (UIntPtr)error.Length);
+                Assert.Equal(GreyCardNative.Ok, code);
+                Assert.NotEqual(IntPtr.Zero, viewport);
+                var source = new GreyCardNative.GcViewportSource
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportSource>(),
+                    AbiVersion = GreyCardNative.AbiVersion,
+                    Width = (uint)width,
+                    Height = (uint)height,
+                    Role = 0
+                };
+                var pin = GCHandle.Alloc(linear, GCHandleType.Pinned);
+                try
+                {
+                    code = GreyCardNative.gc_viewport_set_source(
+                        viewport, ref source, pin.AddrOfPinnedObject(),
+                        (UIntPtr)(linear.Length * 4), error, (UIntPtr)error.Length);
+                }
+                finally
+                {
+                    pin.Free();
+                }
+                Assert.Equal(GreyCardNative.Ok, code);
+                return viewport;
+            }
+
+            byte[] Render(IntPtr viewport)
+            {
+                var info = new GreyCardNative.GcViewportInfo
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportInfo>(),
+                    AbiVersion = GreyCardNative.AbiVersion
+                };
+                var pixels = new byte[width * height * 4];
+                var pin = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+                try
+                {
+                    int code = GreyCardNative.gc_viewport_render(
+                        viewport, engine.HandleForTests, pin.AddrOfPinnedObject(),
+                        (UIntPtr)pixels.Length, ref info, error, (UIntPtr)error.Length);
+                    Assert.Equal(GreyCardNative.Ok, code);
+                }
+                finally
+                {
+                    pin.Free();
+                }
+                return pixels;
+            }
+
+            void SetView(IntPtr viewport, float zoom, float cx, float cy, uint flags)
+            {
+                var view = new GreyCardNative.GcViewportView
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportView>(),
+                    AbiVersion = GreyCardNative.AbiVersion,
+                    TargetWidth = (uint)width,
+                    TargetHeight = (uint)height,
+                    Zoom = zoom,
+                    CenterX = cx,
+                    CenterY = cy,
+                    Flags = flags
+                };
+                int code = GreyCardNative.gc_viewport_set_view(
+                    viewport, ref view, error, (UIntPtr)error.Length);
+                Assert.Equal(GreyCardNative.Ok, code);
+            }
+
+            int MaxCode(byte[] a, byte[] b)
+            {
+                int max = 0;
+                for (int i = 0; i < a.Length; i += 4)
+                {
+                    for (int k = 0; k < 3; k++)
+                    {
+                        max = Math.Max(max, Math.Abs(a[i + k] - b[i + k]));
+                    }
+                }
+                return max;
+            }
+
+            IntPtr single = Create(1);
+            IntPtr two = Create(2);
+            try
+            {
+                var singleMemory = new GreyCardNative.GcViewportMemory
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportMemory>(),
+                    AbiVersion = GreyCardNative.AbiVersion
+                };
+                var twoMemory = new GreyCardNative.GcViewportMemory
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportMemory>(),
+                    AbiVersion = GreyCardNative.AbiVersion
+                };
+                Assert.Equal(GreyCardNative.Ok,
+                    GreyCardNative.gc_viewport_memory(single, ref singleMemory));
+                Assert.Equal(GreyCardNative.Ok,
+                    GreyCardNative.gc_viewport_memory(two, ref twoMemory));
+                _output.WriteLine(
+                    "single memory: total {0} B (intermediate {1} B)",
+                    singleMemory.TotalBytes, singleMemory.IntermediateBytes);
+                _output.WriteLine(
+                    "two-pass memory: total {0} B (intermediate {1} B)",
+                    twoMemory.TotalBytes, twoMemory.IntermediateBytes);
+                Assert.Equal(0UL, singleMemory.IntermediateBytes);
+                Assert.True(twoMemory.IntermediateBytes >= twoMemory.SourceBytes);
+                Assert.True(twoMemory.TotalBytes > singleMemory.TotalBytes);
+
+                int max = MaxCode(Render(single), Render(two));
+                _output.WriteLine("base view: two-pass vs single-pass max {0} codes", max);
+                Assert.True(max <= 1, $"base view differs by {max} codes");
+
+                SetView(single, 1f, width / 2f + 16f, height / 2f - 12f, 0);
+                SetView(two, 1f, width / 2f + 16f, height / 2f - 12f, 0);
+                max = MaxCode(Render(single), Render(two));
+                _output.WriteLine("whole-pixel pan: two-pass vs single-pass max {0} codes", max);
+                Assert.True(max <= 1, $"pan differs by {max} codes");
+
+                SetView(single, 2f, width / 2f + 5f, height / 2f + 3f,
+                    GreyCardNative.ViewportViewBlocks);
+                SetView(two, 2f, width / 2f + 5f, height / 2f + 3f,
+                    GreyCardNative.ViewportViewBlocks);
+                max = MaxCode(Render(single), Render(two));
+                _output.WriteLine("2:1 magnified block: two-pass vs single-pass max {0} codes", max);
+                Assert.True(max <= 1, $"zoom differs by {max} codes");
+
+                SetView(single, 1f, width / 2f, height / 2f, 0);
+                SetView(two, 1f, width / 2f, height / 2f, 0);
+                edit.ExposureEv += 0.4f;
+                Assert.Equal(GreyCardNative.Ok, SetEdit(edit));
+                max = MaxCode(Render(single), Render(two));
+                _output.WriteLine("exposure +0.4: two-pass vs single-pass max {0} codes", max);
+                Assert.True(max <= 1, $"develop change differs by {max} codes");
+            }
+            finally
+            {
+                GreyCardNative.gc_viewport_destroy(single);
+                GreyCardNative.gc_viewport_destroy(two);
             }
         }
 
