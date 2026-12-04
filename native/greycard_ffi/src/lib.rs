@@ -27,6 +27,7 @@ use greycard_render::fujifilm::{FujifilmFinish, Lut3D, encode_flog2};
 
 mod crop;
 mod debug_stage;
+pub mod mask;
 mod preview;
 pub mod viewport;
 
