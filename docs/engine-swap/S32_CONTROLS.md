@@ -42,6 +42,8 @@ nearest search for the round trip.
 | Calibration | GreyCard's camera profile is the file's own DCP/calibration (`DevelopSettings.profile`); there is no Lightroom-style per-primary hue/saturation stage. | unmapped |
 | Point colour | No targeted-range stage in the edit or finish. | unmapped |
 | Dynamic range (100/200/400) | See the section below: Fujify couples a +0/+1/+2 stop base lift with a pre-LUT rational highlight shoulder above middle grey; GreyCard has only the frame's `lift`, read from EXIF, and no edit control or shoulder. | unmapped |
+| ACROS filter (`MonoFilter`) | No filter field; the ACROS LUT renders monochrome. Proposal in the next section: a scene-linear 3×3 gain after WB and before the develop stages. | unmapped, proposed |
+| Color Chrome / FX Blue | No chroma-density stage. Proposal: a display-encoded op immediately after the Fujifilm LUT and before the curves. | unmapped, proposed |
 
 ## Dynamic range — what it is, and why GreyCard has no faithful control
 
@@ -106,6 +108,103 @@ GreyCard edit field for the rational shoulder (a vendored patch and a
 schema bump) or a documented approximation to `light.tone.whites`
 whose place in the pipeline and frame dependence differ; neither is
 part of S32.
+
+## ACROS filter and Color Chrome — how Fujify places them, and a proposal
+
+Both are Fujifilm-specific and neither is implemented in GreyCard. They
+sit on opposite sides of the F-Log2 LUT, which decides how each could
+be hosted.
+
+### ACROS filter (the R/Ye/G contrast filter)
+
+Fujify applies the filter **before** the LUT, as three scene-linear
+channel gains. In `RawPhotoRenderEngine`'s Stage A.1 (after white
+balance and exposure, before noise reduction, local contrast,
+calibration, the scene tone and F-Gamut):
+
+| Filter | R gain | G gain | B gain |
+|---|---:|---:|---:|
+| None | 1.00 | 1.00 | 1.00 |
+| Red | 1.50 | 0.80 | 0.40 |
+| Yellow | 1.20 | 1.10 | 0.50 |
+| Green | 0.70 | 1.25 | 0.70 |
+
+The official ACROS LUT then renders the (now filtered) scene as
+monochrome. The filter is applied only when `FilmProfile == Acros`
+and `MonoFilter != None`; it is also part of the stage-cache key.
+
+GreyCard's finish already takes the developed working picture as
+F-Gamut (the working space is linear Rec.2020, the same primaries),
+encodes F-Log2 and samples the LUT. So the LUT side needs nothing.
+
+**Proposal.** Host the filter as a scene-linear 3×3 gain at the start
+of the develop, immediately after the white-balance shift and before
+the noise/local-contrast/dehaze stages, so the filtered picture is
+what the rest of the develop and the LUT see, as in Fujify. The gains
+are Fujify's linear-sRGB gains; because the working space is linear
+Rec.2020, the exact host is
+`M(2020→sRGB) · diag(gR, gG, gB) · M(sRGB→2020)` (one matrix per
+pixel), not the same diagonal in Rec.2020. Carry the choice in the
+FFI's existing `fujifilm` JSON block (`mono_filter`: 0 none, 1 red,
+2 yellow, 3 green) gated on `lut_kind == Acros`; no change to the
+vendored edit schema or the LUT. The mapper sends it only when the
+film profile is ACROS, and `MonoFilter` becomes supported for that
+profile (for any other profile Fujify ignores it too).
+
+Why not fold the gains into the white balance: Fujify's filter is
+applied after WB in sRGB, not in camera space, so folding it into the
+raw's WB gains would change the white balance's meaning and the
+demosaic's highlight reconstruction would see the wrong channels.
+
+Tests to add with the implementation: a red filter lifts a red patch
+over a blue one (the `Band::Red`/`Band::Blue` direction already used by
+GreyCard's own B&W tests), the neutral filter is byte-identical to the
+ACROS LUT alone, and the filter is a no-op for every other profile.
+
+Cost: one 3×3 multiply per pixel before the detail stages; the same
+order of magnitude as the WB shift already applied for a custom white.
+No new allocation.
+
+### Color Chrome / Color Chrome FX Blue
+
+Fujify applies Color Chrome **after** the LUT, in its display-referred
+Stage C, before saturation, vibrance, the HSL mixer, point colour and
+grading. The code is a chroma-density op on encoded sRGB values: for
+`EffectStrength.Weak/Strong` it scales Color Chrome by 0.5/1.0 ×
+0.437 and FX Blue by 0.5/1.0, then, per pixel, computes
+`sat = (max−min)/max`, a hue mask, a density `0.153686 · mask`, and a
+gain that pulls the pixel toward its luminance while clipping to the
+min/max channels. It is not a scene-linear operation and not a tint.
+
+GreyCard's finish has the right seam: after the Fujifilm LUT is
+sampled and before the curves and the display Oklab pass. The LUT
+output is gamma-2.2 display values; the finish already converts them
+to sRGB and back to linear Rec.2020 for the rest of the pipeline. The
+faithful place is therefore inside the Fujifilm finish, on the
+display-encoded LUT output, before that conversion — not a post-finish
+8-bit pass in the FFI, which would run after GreyCard's curves,
+vignette and grain and in the wrong order.
+
+**Proposal.** Add an optional `color_chrome` block to the FFI's
+`fujifilm` extension (strength 0…2 and a blue flag, from the two
+enums), and port the density op into the finish immediately after the
+LUT sample. This needs a vendored patch (or an FFI-owned wrapper around
+the LUT sample that reproduces the exact constants). It applies with
+any film profile, as in Fujify.
+
+Tests: a saturated red patch gains chroma more than a pale one; a grey
+ramp is bit-identical; Weak < Strong; FX Blue moves blue patches more
+than red ones; and the op is a no-op when both switches are off.
+
+Risks: the exact constants live in `RawPhotoRenderEngine`; porting them
+without the LUT requires care (the op reads encoded max/min, not linear
+light). The finish's neutral-blend path must decide whether Chrome is
+inside or outside the LUT-strength blend; Fujify applies it after the
+blend, so it should sit outside. Both controls are per-pixel
+display-space work and are cheap on the reduced mobile preview.
+
+Neither is implemented in S32; this section is the proposal for a
+later step.
 
 ## Tests
 
