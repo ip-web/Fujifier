@@ -2290,7 +2290,7 @@
 
                             <!-- ACROS Color Filter -->
                             <StackPanel IsVisible="{Binding IsAcrosSelected}" Classes="editor-sub"
-                                    IsEnabled="{Binding Controls.MonoFilterEnabled}" ToolTip.Tip="{Binding Controls.MonoFilterReason}">
+                                    IsEnabled="{Binding MonoFilterAvailable}" ToolTip.Tip="{Binding Controls.MonoFilterReason}">
                                 <TextBlock Text="{loc:Loc EditorAcrosFilter}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 <Border Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8">
                                     <Grid ColumnDefinitions="*,*,*,*">

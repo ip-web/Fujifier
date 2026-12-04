@@ -85,6 +85,7 @@ namespace Fujify.Tests
             Assert.True(controls.IsApproximate(EditControlGroup.ToneCurve));
             Assert.True(controls.IsApproximate(EditControlGroup.Vignette));
             Assert.True(controls.IsApproximate(EditControlGroup.Grain));
+            Assert.True(controls.IsApproximate(EditControlGroup.MonoFilter));
 
             foreach (EditControlGroup group in new[]
                      {
@@ -98,7 +99,6 @@ namespace Fujify.Tests
                          EditControlGroup.PointColor,
                          EditControlGroup.Calibration,
                          EditControlGroup.CustomLut,
-                         EditControlGroup.MonoFilter,
                          EditControlGroup.OpticalEffects,
                          EditControlGroup.GeometryFine,
                          EditControlGroup.LensCorrection,
@@ -182,7 +182,8 @@ namespace Fujify.Tests
                          EditControlGroup.GeometryKeystone,
                          EditControlGroup.ToneCurve,
                          EditControlGroup.Vignette,
-                         EditControlGroup.Grain
+                         EditControlGroup.Grain,
+                         EditControlGroup.MonoFilter
                      })
             {
                 Assert.True(grey.IsEnabled(group), $"{group} should be enabled.");
@@ -241,6 +242,23 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void AcrosFilterOnlyChangesTheEditWithTheAcrosProfile()
+        {
+            var acros = NeutralEdit();
+            acros.FilmProfile = FilmProfileId.Acros;
+            acros.MonoFilter = MonoColorFilter.Red;
+            Assert.Contains("\"mono_filter\":1", GreyCardEditMapper.ToJson(acros), StringComparison.Ordinal);
+
+            var acrosNoFilter = NeutralEdit();
+            acrosNoFilter.FilmProfile = FilmProfileId.Acros;
+            Assert.DoesNotContain("mono_filter", GreyCardEditMapper.ToJson(acrosNoFilter), StringComparison.Ordinal);
+
+            var provia = NeutralEdit();
+            provia.MonoFilter = MonoColorFilter.Red;
+            Assert.DoesNotContain("mono_filter", GreyCardEditMapper.ToJson(provia), StringComparison.Ordinal);
+        }
+
+        [Fact]
         public async Task ViewModel_DisablesUnsupportedControlsAndReportsUnappliedValues()
         {
             if (!GreyCardNative.IsAvailable) return;
@@ -271,6 +289,7 @@ namespace Fujify.Tests
                 Assert.True(greyVm.Controls.ColorGradingEnabled);
                 Assert.True(greyVm.Controls.GrayscaleEnabled);
                 Assert.True(greyVm.Controls.GeometryKeystoneEnabled);
+                Assert.True(greyVm.Controls.MonoFilterEnabled);
                 Assert.False(greyVm.Controls.GeometryFineEnabled);
                 Assert.True(greyVm.Controls.GrainEnabled);
                 Assert.True(greyVm.Controls.IsApproximate(EditControlGroup.ToneCurve));
@@ -294,6 +313,11 @@ namespace Fujify.Tests
                 greyVm.SelectedPhoto.EditParameters.SharpenDetail = 70f;
                 greyVm.SelectedPhoto.EditParameters.Halation = 30f;
                 greyVm.RefreshUnappliedControls();
+
+                greyVm.SelectedPhoto.EditParameters.FilmProfile = FilmProfileId.Acros;
+                Assert.True(greyVm.MonoFilterAvailable);
+                greyVm.SelectedPhoto.EditParameters.FilmProfile = FilmProfileId.Provia;
+                Assert.False(greyVm.MonoFilterAvailable);
 
                 Assert.True(greyVm.HasUnappliedControls);
                 Assert.DoesNotContain("Texture, clarity & structure", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
@@ -372,7 +396,10 @@ namespace Fujify.Tests
                     edit.FilmProfile = FilmProfileId.CustomLut;
                     edit.CustomLutId = "test";
                     break;
-                case EditControlGroup.MonoFilter: edit.MonoFilter = MonoColorFilter.Red; break;
+                case EditControlGroup.MonoFilter:
+                    edit.FilmProfile = FilmProfileId.Acros;
+                    edit.MonoFilter = MonoColorFilter.Red;
+                    break;
                 case EditControlGroup.Vignette: edit.Vignette = -50f; break;
                 case EditControlGroup.Grain:
                     edit.Grain = EffectStrength.Weak;

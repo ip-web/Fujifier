@@ -722,6 +722,72 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void AcrosFilterUnitsAndRoundTrip()
+        {
+            var cases = new[]
+            {
+                (MonoColorFilter.Red, 1, 1.50f, 0.80f, 0.40f),
+                (MonoColorFilter.Yellow, 2, 1.20f, 1.10f, 0.50f),
+                (MonoColorFilter.Green, 3, 0.70f, 1.25f, 0.70f)
+            };
+            foreach (var (filter, code, r, g, b) in cases)
+            {
+                var edit = new RawEditParameters
+                {
+                    FilmProfile = FilmProfileId.Acros,
+                    MonoFilter = filter
+                };
+                using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(edit));
+                JsonElement film = doc.RootElement.GetProperty("fujifilm");
+                Assert.Equal(code, film.GetProperty("mono_filter").GetInt32());
+
+                var gains = GreyCardEditMapper.AcrosFilterGains(filter);
+                Assert.Equal(r, gains.R, 4);
+                Assert.Equal(g, gains.G, 4);
+                Assert.Equal(b, gains.B, 4);
+                Assert.Equal(filter, GreyCardEditMapper.MonoFilterFromCode(code));
+
+                var back = GreyCardEditMapper.FromJson(GreyCardEditMapper.ToJson(edit));
+                Assert.NotNull(back);
+                Assert.Equal(FilmProfileId.Acros, back!.Edit.FilmProfile);
+                Assert.Equal(filter, back.Edit.MonoFilter);
+            }
+        }
+
+        [Fact]
+        public void AcrosFilterIsAbsentWithoutAcrosOrAFilter()
+        {
+            // No filter chosen: the field is absent, so an ACROS edit's
+            // JSON is byte-identical to the one before the filter existed.
+            using (var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(new RawEditParameters
+                   {
+                       FilmProfile = FilmProfileId.Acros,
+                       MonoFilter = MonoColorFilter.None
+                   })))
+            {
+                JsonElement film = doc.RootElement.GetProperty("fujifilm");
+                Assert.False(film.TryGetProperty("mono_filter", out _));
+                Assert.Equal(4, film.EnumerateObject().Count());
+            }
+
+            // Any other profile ignores the filter, as Fujify does.
+            foreach (FilmProfileId profile in new[]
+                     {
+                         FilmProfileId.Neutral, FilmProfileId.Provia,
+                         FilmProfileId.Velvia, FilmProfileId.FLog2Flat
+                     })
+            {
+                using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(new RawEditParameters
+                {
+                    FilmProfile = profile,
+                    MonoFilter = MonoColorFilter.Red
+                }));
+                Assert.False(doc.RootElement.GetProperty("fujifilm")
+                    .TryGetProperty("mono_filter", out _));
+            }
+        }
+
+        [Fact]
         public async System.Threading.Tasks.Task JsonIsAcceptedByGreyCardItself()
         {
             if (!GreyCardNative.IsAvailable) return;

@@ -174,6 +174,11 @@ namespace Fujify.ViewModels
 
         public bool IsRenderEngineLimited => Controls.HasDisabledControls;
 
+        /// <summary>The ACROS filter is only meaningful with the ACROS LUT,
+        /// so the control is enabled only when that LUT is the active
+        /// one, exactly as Fujify applies it.</summary>
+        public bool MonoFilterAvailable => Controls.MonoFilterEnabled && IsAcrosSelected;
+
         public string EngineLimitationsSummary { get; private set; } = string.Empty;
 
         public string EngineBadgeTooltip => IsRenderEngineLimited
@@ -200,6 +205,7 @@ namespace Fujify.ViewModels
                 ? $"{LocalizationManager.Tr("EditorControlNotApplied")}: {Controls.DisabledSummary}"
                 : string.Empty;
             OnPropertyChanged(nameof(Controls));
+            OnPropertyChanged(nameof(MonoFilterAvailable));
             OnPropertyChanged(nameof(ActiveRenderEngineName));
             OnPropertyChanged(nameof(IsRenderEngineLimited));
             OnPropertyChanged(nameof(EngineLimitationsSummary));

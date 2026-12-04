@@ -178,9 +178,10 @@ namespace Fujify.Services.PhotoEditor
                     e.CustomLutId = null;
                 }),
             new(EditControlGroup.MonoFilter, "ACROS filter",
-                "ACROS colour filter is not mapped.",
+                "The ACROS colour filter is applied as a scene-linear gain before F-Log2, only with the ACROS LUT.",
                 ["MonoFilter"],
-                e => e.MonoFilter != MonoColorFilter.None,
+                e => e.FilmProfile == FilmProfileId.Acros &&
+                     e.MonoFilter != MonoColorFilter.None,
                 e => e.MonoFilter = MonoColorFilter.None),
             new(EditControlGroup.WhiteBalance, "White balance",
                 "As-shot and custom temperature/tint.",

@@ -266,6 +266,14 @@ pub fn develop_crop(
         },
         profile.as_ref(),
     );
+    // S33: the crop develop shares the whole develop's ACROS filter, so
+    // a 100 % view of an ACROS frame carries the same scene-linear gain.
+    let mono_filter = engine
+        .fujifilm
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .mono_filter;
+    let picture = super::preview::apply_mono_filter(&picture, mono_filter).unwrap_or(picture);
     let picture = super::preview::apply_detail_stages_for_frame(
         &picture,
         edit,

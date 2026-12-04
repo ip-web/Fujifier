@@ -162,3 +162,21 @@ fn patch_0008_geometry_stage_remains() {
     );
     assert!(patch("0008-geometry-stage.patch").contains("STAGE_GEOMETRY"));
 }
+
+#[test]
+fn patch_0009_acros_filter_remains() {
+    let preview = read("native/greycard_ffi/src/preview.rs");
+    for marker in [
+        "pub mono_filter: u32",
+        "pub fn mono_filter_matrix(",
+        "apply_mono_filter(&picture, mono_filter)",
+        "detail_cache_key(edit, mono_filter)",
+    ] {
+        assert!(preview.contains(marker), "0009 lost: {marker}");
+    }
+    assert!(
+        read("native/greycard_ffi/src/crop.rs").contains("apply_mono_filter(&picture, mono_filter)"),
+        "0009 lost: the crop develop must carry the ACROS filter"
+    );
+    assert!(patch("0009-acros-filter.patch").contains("mono_filter_matrix"));
+}

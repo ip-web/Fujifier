@@ -71,6 +71,9 @@ namespace Fujify.Services.PhotoEditor
         /// 1.5 in centred coordinates normalised to half the long edge.</summary>
         public const float PerspectiveMaxRotationRad = 0.50f;
         public const float PerspectiveReferenceFocal = 1.5f;
+        /// <summary>GreyCard's official ACROS LUT kind
+        /// (<see cref="FilmProfileId.Acros"/>).</summary>
+        public const int AcrosLutKind = (int)FilmProfileId.Acros;
         /// <summary>The frame aspect used when a caller does not pass the
         /// open frame's; 3:2 is the common camera frame and the three
         /// sample cameras' shape.</summary>
@@ -124,6 +127,15 @@ namespace Fujify.Services.PhotoEditor
                 writer.WriteNumber("lut_kind", (int)edit.FilmProfile);
                 writer.WriteNumber("strength", Clamp(edit.LutStrength / 100f, 0f, 1f));
                 writer.WriteBoolean("preserve_hue", PreservesHue(edit));
+                // The ACROS colour filter is Fujify's, applied only with the
+                // ACROS LUT; every other profile ignores it, as Fujify does.
+                // Omitting the field when no filter is chosen keeps every
+                // earlier edit's JSON byte-identical.
+                if (edit.FilmProfile == FilmProfileId.Acros &&
+                    edit.MonoFilter != MonoColorFilter.None)
+                {
+                    writer.WriteNumber("mono_filter", MonoFilterCode(edit.MonoFilter));
+                }
                 writer.WriteEndObject();
 
                 writer.WriteNumber("base_lift_ev", baseLiftEv);
@@ -186,6 +198,9 @@ namespace Fujify.Services.PhotoEditor
                         edit.FilmProfile = id;
                     }
                     edit.LutStrength = Clamp(ReadFloat(film, "strength", 1f), 0f, 1f) * 100f;
+                    edit.MonoFilter = edit.FilmProfile == FilmProfileId.Acros
+                        ? MonoFilterFromCode((int)ReadFloat(film, "mono_filter", 0f))
+                        : MonoColorFilter.None;
                 }
                 return new Mapped(edit, baseLift);
             }
@@ -1013,6 +1028,43 @@ namespace Fujify.Services.PhotoEditor
                 edit.CropHeight = 1f;
             }
         }
+
+        /// <summary>
+        /// The ACROS R/Ye/G colour filters' linear-sRGB gains, exactly as
+        /// <c>RawPhotoRenderEngine</c> Stage A.1 applies them (after white
+        /// balance and exposure, before noise reduction and the LUT). The
+        /// values are in linear sRGB; GreyCard's working space is linear
+        /// Rec.2020, so the host applies
+        /// <c>M(2020→sRGB) · diag(g) · M(sRGB→2020)</c>, not the same
+        /// diagonal.
+        /// </summary>
+        public static (float R, float G, float B) AcrosFilterGains(MonoColorFilter filter) =>
+            filter switch
+            {
+                MonoColorFilter.Red => (1.50f, 0.80f, 0.40f),
+                MonoColorFilter.Yellow => (1.20f, 1.10f, 0.50f),
+                MonoColorFilter.Green => (0.70f, 1.25f, 0.70f),
+                _ => (1f, 1f, 1f)
+            };
+
+        /// <summary>The FFI's <c>mono_filter</c> code: 0 none, 1 red,
+        /// 2 yellow, 3 green. It is not the enum's order.</summary>
+        public static int MonoFilterCode(MonoColorFilter filter) => filter switch
+        {
+            MonoColorFilter.Red => 1,
+            MonoColorFilter.Yellow => 2,
+            MonoColorFilter.Green => 3,
+            _ => 0
+        };
+
+        /// <summary>The inverse of <see cref="MonoFilterCode"/>.</summary>
+        public static MonoColorFilter MonoFilterFromCode(int code) => code switch
+        {
+            1 => MonoColorFilter.Red,
+            2 => MonoColorFilter.Yellow,
+            3 => MonoColorFilter.Green,
+            _ => MonoColorFilter.None
+        };
 
         private static bool PreservesHue(RawEditParameters edit) =>
             edit.FilmProfile != FilmProfileId.Neutral &&

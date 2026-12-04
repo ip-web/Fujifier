@@ -1,9 +1,10 @@
 # Rebasing the GreyCard patch series
 
 The vendored copy is GreyCard `0.13.0` with patches `0001`, `0002`,
-`0004` and `0005` applied. Patches `0003`, `0007` and `0008` are FFI-only
-and are already in `native/greycard_ffi/src`. `GREYCARD_PIN.md` records the source
-provenance; `VENDORED_SNAPSHOT.sha256` records every vendored file.
+`0004` and `0005` applied. Patches `0003`, `0007`, `0008` and `0009` are
+FFI-only and are already in `native/greycard_ffi/src`. `GREYCARD_PIN.md`
+records the source provenance; `VENDORED_SNAPSHOT.sha256` records every
+vendored file.
 
 ## Process
 
@@ -54,7 +55,8 @@ provenance; `VENDORED_SNAPSHOT.sha256` records every vendored file.
 
 - The patches assert behavior, not line numbers: `blake3`'s `pure`
   feature, the four clamped GPU limits, `render_finish_first` /
-  `render_from_linear`, and `local_contrast_reaching`.
+  `render_from_linear`, `local_contrast_reaching`, and the ACROS filter
+  matrix / `fujifilm.mono_filter` plumbing.
   `native/greycard_ffi/tests/patch_regression.rs` fails when any marker
   disappears.
 - The vendored `greycard-core/tests/layering.rs` reads the full fuzz

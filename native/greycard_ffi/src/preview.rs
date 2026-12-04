@@ -16,7 +16,9 @@
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use greycard_core::color::{apply3, matrix_rows, profile_from_frame, white_balance_at, white_shift};
+use greycard_core::color::{
+    apply3, invert3, matrix_rows, profile_from_frame, white_balance_at, white_shift,
+};
 use greycard_core::develop::defringe::{self, DefringeOptions};
 use greycard_core::develop::dehaze;
 use greycard_core::develop::denoise::{self, DenoiseOptions, Strength};
@@ -42,6 +44,56 @@ pub struct FujifilmRequest {
     pub kind: u32,
     pub strength: f32,
     pub preserve_hue: bool,
+    /// The ACROS colour filter: 0 none, 1 red, 2 yellow, 3 green. It is
+    /// Fujify's linear-sRGB gain, hosted as a scene-linear matrix; zero
+    /// for every profile but ACROS.
+    pub mono_filter: u32,
+}
+
+/// The official ACROS LUT kind (`FilmProfileId.Acros` in the app).
+pub const ACROS_KIND: u32 = 11;
+
+/// Linear-sRGB gains of Fujify's ACROS filters
+/// (`RawPhotoRenderEngine` Stage A.1).
+pub fn mono_filter_gains(mono_filter: u32) -> Option<[f32; 3]> {
+    match mono_filter {
+        1 => Some([1.50, 0.80, 0.40]),
+        2 => Some([1.20, 1.10, 0.50]),
+        3 => Some([0.70, 1.25, 0.70]),
+        _ => None,
+    }
+}
+
+/// The filter in GreyCard's working space: the working space is linear
+/// Rec.2020 while Fujify's gains are linear sRGB, so the exact host is
+/// `M(2020→sRGB) · diag(g) · M(sRGB→2020)`, one matrix per filter.
+pub fn mono_filter_matrix(mono_filter: u32) -> Option<[[f32; 3]; 3]> {
+    let gains = mono_filter_gains(mono_filter)?;
+    let to_srgb = working_to_srgb_rows();
+    let from_srgb = invert3(to_srgb)?;
+    let mut matrix = [[0.0f32; 3]; 3];
+    for (i, row) in matrix.iter_mut().enumerate() {
+        for (j, slot) in row.iter_mut().enumerate() {
+            let mut sum = 0.0;
+            for k in 0..3 {
+                sum += from_srgb[i][k] * gains[k] * to_srgb[k][j];
+            }
+            *slot = sum;
+        }
+    }
+    Some(matrix)
+}
+
+/// The developed picture with the ACROS filter's gain, or a borrow of
+/// the caller's picture when the filter is off.
+pub(crate) fn apply_mono_filter(image: &WorkingImage, mono_filter: u32) -> Option<WorkingImage> {
+    let matrix = mono_filter_matrix(mono_filter)?;
+    let mut out = image.clone();
+    for px in out.data.chunks_exact_mut(3) {
+        let v = apply3(&matrix, [px[0], px[1], px[2]]);
+        px.copy_from_slice(&v);
+    }
+    Some(out)
 }
 
 /// Read the extra fields of the edit JSON the mapper writes beside
@@ -67,15 +119,26 @@ pub fn parse_fujifilm(value: &serde_json::Value) -> (FujifilmRequest, f32) {
         .get("preserve_hue")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let mono_filter = film
+        .get("mono_filter")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as u32;
     // Neutral (0) and F-Log2 Flat (1) carry no table; the official
-    // profiles are 2 through 11.
+    // profiles are 2 through 11. The ACROS filter is only Fujify's with
+    // the ACROS LUT; every other kind ignores it.
     let active = strength > 0.0 && (2..=11).contains(&kind);
+    let mono_filter = if kind == ACROS_KIND && (1..=3).contains(&mono_filter) {
+        mono_filter
+    } else {
+        0
+    };
     (
         FujifilmRequest {
             active,
             kind,
             strength: strength.clamp(0.0, 1.0),
             preserve_hue,
+            mono_filter,
         },
         base_lift,
     )
@@ -114,12 +177,13 @@ pub struct DetailCacheStats {
     pub misses: u64,
 }
 
-pub fn detail_cache_key(edit: &Edit) -> u64 {
+pub fn detail_cache_key(edit: &Edit, mono_filter: u32) -> u64 {
     let value = serde_json::json!({
         "white_balance": edit.white_balance,
         "noise": edit.noise,
         "detail": edit.detail,
         "lens": edit.lens,
+        "mono_filter": mono_filter,
     });
     let bytes = serde_json::to_vec(&value).unwrap_or_default();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -137,7 +201,11 @@ pub fn develop_working(
     image: &GcImage,
     edit: &Edit,
 ) -> Result<Arc<WorkingImage>, String> {
-    let _ = engine;
+    let mono_filter = engine
+        .fujifilm
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .mono_filter;
     let (picture, base, profile) = match &image.data {
         GcImageData::Full(frame) => {
             let mut cache = image
@@ -219,6 +287,15 @@ pub fn develop_working(
         picture
     };
 
+    // S33: the ACROS R/Ye/G filter, immediately after the white-balance
+    // shift and before the noise/local-contrast/dehaze stages, where
+    // Fujify's Stage A.1 applies it. It filters the picture the detail
+    // stages and the LUT then see. Off for every other profile.
+    let picture = match apply_mono_filter(&picture, mono_filter) {
+        Some(filtered) => Arc::new(filtered),
+        None => picture,
+    };
+
     // Noise, local contrast and defringe are develop stages; the edit's
     // own settings are applied to the working picture here. A preview
     // that asks for none of them keeps borrowing the cached develop.
@@ -236,7 +313,7 @@ pub fn develop_working(
         // the same white balance and stage settings instead of running
         // noise, local contrast and defringe every tick. The entry is
         // bounded by the engine's budget: over it, nothing is kept.
-        let key = detail_cache_key(edit);
+        let key = detail_cache_key(edit, mono_filter);
         let mut stats = image
             .detail_stats
             .lock()
@@ -666,7 +743,12 @@ fn crop_path_wanted(engine: &GcEngine, image: &GcImage, edit: &Edit) -> bool {
         return false;
     }
     if detail_stages_act(edit) {
-        let key = detail_cache_key(edit);
+        let mono_filter = engine
+            .fujifilm
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mono_filter;
+        let key = detail_cache_key(edit, mono_filter);
         let hit = image
             .detail_cache
             .lock()
@@ -675,7 +757,6 @@ fn crop_path_wanted(engine: &GcEngine, image: &GcImage, edit: &Edit) -> bool {
             .is_some_and(|entry| entry.key == key);
         return !hit;
     }
-    let _ = engine;
     image
         .developed
         .lock()
@@ -771,5 +852,60 @@ mod tests {
         edit.detail.enabled = false;
         assert!(!detail_stages_act(&edit));
         assert!(edit.detail.dehaze_options().is_none());
+    }
+
+    #[test]
+    fn mono_filter_matrix_is_the_srgb_gain_in_the_working_space() {
+        let to_srgb = working_to_srgb_rows();
+        let from_srgb = invert3(to_srgb).expect("the sRGB matrix inverts");
+        let filters = [
+            (1u32, [1.50f32, 0.80, 0.40]),
+            (2, [1.20, 1.10, 0.50]),
+            (3, [0.70, 1.25, 0.70]),
+        ];
+        for (filter, gains) in filters {
+            let matrix = mono_filter_matrix(filter).expect("an active filter");
+            for srgb in [
+                [0.05f32, 0.40, 0.80],
+                [0.60, 0.60, 0.60],
+                [0.90, 0.20, 0.10],
+                [0.00, 0.50, 1.00],
+            ] {
+                let working = apply3(&from_srgb, srgb);
+                let filtered = apply3(&matrix, working);
+                let back = apply3(&to_srgb, filtered);
+                for k in 0..3 {
+                    assert!(
+                        (back[k] - gains[k] * srgb[k]).abs() < 5e-5,
+                        "filter {filter}: {srgb:?} through the working matrix gave {back:?}"
+                    );
+                }
+            }
+        }
+        assert!(mono_filter_matrix(0).is_none());
+        let image = WorkingImage::from_data(2, 1, vec![0.2, 0.3, 0.4, 0.5, 0.6, 0.7])
+            .expect("a working picture");
+        assert!(
+            apply_mono_filter(&image, 0).is_none(),
+            "no filter means no new picture, so the develop stays byte-identical"
+        );
+    }
+
+    #[test]
+    fn mono_filter_is_only_the_acros_lut() {
+        let acros = serde_json::json!({
+            "fujifilm": {"lut_kind": 11, "strength": 1.0, "mono_filter": 1}
+        });
+        assert_eq!(parse_fujifilm(&acros).0.mono_filter, 1);
+
+        let provia = serde_json::json!({
+            "fujifilm": {"lut_kind": 2, "strength": 1.0, "mono_filter": 1}
+        });
+        assert_eq!(parse_fujifilm(&provia).0.mono_filter, 0);
+
+        let off = serde_json::json!({
+            "fujifilm": {"lut_kind": 11, "strength": 1.0}
+        });
+        assert_eq!(parse_fujifilm(&off).0.mono_filter, 0);
     }
 }

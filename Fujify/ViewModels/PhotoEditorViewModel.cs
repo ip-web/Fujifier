@@ -3941,6 +3941,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(SelectedFilmOption));
             OnPropertyChanged(nameof(ActiveFilmName));
             OnPropertyChanged(nameof(IsAcrosSelected));
+            OnPropertyChanged(nameof(MonoFilterAvailable));
             OnPropertyChanged(nameof(IsLutFilmSelected));
             ScheduleRender(immediate: false, skipDebounce: true);
         }

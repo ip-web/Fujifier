@@ -58,11 +58,18 @@ vendored tree is the copy's current state with these patches already applied.
   the fitted picture when the geometry resamples, instead of the
   pre-fit canvas that could reach past the last row. The vendored crates
   are unchanged.
+- `0009-acros-filter.patch` — S33. The preview's develop applies the
+  ACROS R/Ye/G filter as the working-space matrix
+  `M(2020→sRGB)·diag(g)·M(sRGB→2020)`, immediately after the
+  white-balance shift and before the detail stages, gated on the ACROS
+  LUT kind and carried in `fujifilm.mono_filter`. The crop develop
+  applies it too, and the detail-cache key includes it. The vendored
+  crates and the edit schema are unchanged.
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
-0004, 0005, 0006, 0007 or 0008 loses its marker on an upstream bump. 0003,
-0007 and 0008 are the FFI itself and are covered by their exports and
-markers.
+0004, 0005, 0006, 0007, 0008 or 0009 loses its marker on an upstream bump.
+0003, 0007, 0008 and 0009 are the FFI itself and are covered by their
+exports and markers.
 
 The spike's workspace-member additions are not in this series: the vendored
 workspace lists only the five crates Fujify embeds.

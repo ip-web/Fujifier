@@ -47,6 +47,27 @@ namespace Fujify.Tests
             return (mean, Quantile(values, 0.95), Quantile(values, 0.99));
         }
 
+        /// <summary>The same measure with the worst pixel instead of the
+        /// 99th percentile, for the S33 filter tables.</summary>
+        public static (double Mean, double P95, double Max) DeltaE2000WithMax(
+            byte[] a, byte[] b, int width, int height)
+        {
+            var values = new double[width * height];
+            int n = 0;
+            for (int p = 0; p < width * height; p++)
+            {
+                int i = p * 4;
+                Lab labA = ToLab(a[i + 2], a[i + 1], a[i]);
+                Lab labB = ToLab(b[i + 2], b[i + 1], b[i]);
+                values[n++] = DeltaE(labA, labB);
+            }
+            Array.Sort(values);
+            double mean = 0;
+            foreach (double v in values) mean += v;
+            mean /= values.Length;
+            return (mean, Quantile(values, 0.95), values[^1]);
+        }
+
         public static double Ssim(byte[] a, byte[] b, int width, int height)
         {
             const int window = 8;
