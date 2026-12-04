@@ -837,6 +837,25 @@ pub fn build_baked(
     Ok(baked)
 }
 
+/// The Fujifilm finish for `request`, when the edit asks for one and
+/// its table is cached: what the viewport's `View` names to draw the
+/// stage, and what `build_baked` attaches on the CPU.
+pub fn fujifilm_finish(engine: &GcEngine, request: FujifilmRequest) -> Option<Arc<FujifilmFinish>> {
+    if !request.active {
+        return None;
+    }
+    let lut = engine
+        .luts
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&request.kind)
+        .cloned()?;
+    Some(Arc::new(
+        FujifilmFinish::new(lut, request.strength, request.preserve_hue)
+            .with_color_chrome(request.color_chrome, request.fx_blue),
+    ))
+}
+
 /// S21/S26: the vignette's exposure stops and the grain sample at a
 /// pixel of a `width` by `height` frame, read after the display curve
 /// and the LUT. The same closure the preview finishes with and the

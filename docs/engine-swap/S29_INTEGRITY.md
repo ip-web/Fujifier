@@ -35,16 +35,18 @@ either rebuilt or stops the run.
 
 `native/greycard_ffi/VENDORED_SNAPSHOT.sha256` records a SHA-256 for
 every file in `native/greycard_ffi` and `native/vendor/greycard`:
-717 files at this snapshot. `scripts/check-greycard-snapshot.ps1` fails
+722 files at this snapshot. `scripts/check-greycard-snapshot.ps1` fails
 on an added, removed or changed file; the batch runner calls it.
 
 `scripts/rebase-greycard-patches.ps1` copies a newer GreyCard checkout's
 six crates and workspace files, vendors the test fixtures, and applies
-patches 0001, 0002, 0004 and 0005 (0006 too, when present). It uses
-`git apply --reverse --check` to skip an already applied patch and
-`--ignore-whitespace --recount` for the CRLF patch files. 0003 is the
-FFI's own plumbing and is not applied to the crates.
-`docs/engine-swap/PATCH_REBASE.md` is the documented procedure.
+patches 0001, 0002, 0004, 0005, 0010, 0013, 0014 and 0016 (0006 too,
+when present). It uses `git apply --reverse --check` to skip an already
+applied patch and `--ignore-whitespace --recount` for the CRLF patch
+files. Patches 0003, 0007, 0008, 0009, 0011, 0012 and 0015 are the
+FFI's own plumbing and are not applied to the crates.
+`docs/engine-swap/PATCH_REBASE.md` is the documented procedure. The
+viewport ABI is 6; `verify-greycard-ffi.ps1` expects `6:<fingerprint>`.
 
 ## Vendored tests
 
@@ -89,7 +91,16 @@ tree.
 | 0004 | `render_finish_first`, `render_from_linear`, and the FFI's use of the finish-first rail |
 | 0005 | `local_contrast_reaching` and the crop path's full-frame size |
 | 0006 | the fuzz-manifest guard and all three fixtures |
+| 0007 | the dehaze stage and `STAGE_DEHAZE`/`STAGE_OKLAB_BW`/`STAGE_GRADING` |
+| 0008 | `STAGE_GEOMETRY` and the fitted-ROI mapping |
+| 0009 | the ACROS filter matrix and its develop/crop/cache plumbing |
+| 0010 | `apply_color_chrome`, `with_color_chrome` and the density constants |
+| 0011 | the preview's Color Chrome fields and the standalone stage's use |
+| 0012 | `STAGE_MONO_FILTER` and `STAGE_COLOR_CHROME` |
 | 0013 | the `download` feature gates, the `NoSource` stub, the exact body-name comparison and the `gc_lens_*` exports |
+| 0014 | `fuji_pixel`/`fuji_apply_color_chrome`, the transfer tables and accessors |
+| 0015 | the seven viewport exports, the capability bits and ABI 6 |
+| 0016 | the CRLF-normalized golden fixtures |
 
 A dropped or conflicting hunk fails this test before the C# suite can
 measure a changed engine.

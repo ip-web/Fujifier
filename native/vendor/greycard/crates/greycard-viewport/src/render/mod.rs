@@ -23,6 +23,8 @@ mod draw;
 mod inputs;
 mod lend;
 #[cfg(test)]
+mod fujifilm_tests;
+#[cfg(test)]
 mod lend_tests;
 mod locals;
 #[cfg(test)]
@@ -186,6 +188,12 @@ pub struct View {
     /// a frame turned shows turned at once, masks and all, while its
     /// develop is still on the way.
     pub source_turn: u8,
+    /// Fujifilm's finish ([`greycard_render::fujifilm`]) in the display
+    /// curve's place: F-Log2 through the official LUT and back to the
+    /// working space. The table is held by the renderer and uploaded
+    /// only when the allocation changes; the finish carries the strength
+    /// and the hue preservation. `None` is GreyCard's own curve.
+    pub fujifilm: Option<Arc<greycard_render::fujifilm::FujifilmFinish>>,
 }
 
 /// The look table on the GPU, and what the shader needs beside it.
@@ -205,6 +213,34 @@ struct LookTable {
     max: [f32; 4],
     to_lut: [[f32; 4]; 3],
     from_lut: [[f32; 4]; 3],
+}
+
+/// Fujifilm's official LUT on the GPU, held by the allocation it came
+/// from so a slider move reuses it, as the look table is.
+struct FujifilmTable {
+    texture: gpu::Texture,
+    of: Option<Arc<greycard_render::fujifilm::Lut3D>>,
+}
+
+/// A `nodes`-a-side identity table of the Fujifilm finish's type.
+fn identity_lut(nodes: usize) -> greycard_render::fujifilm::Lut3D {
+    let max = (nodes - 1) as f32;
+    let mut data = Vec::with_capacity(nodes * nodes * nodes * 3);
+    for b in 0..nodes {
+        for g in 0..nodes {
+            for r in 0..nodes {
+                data.extend_from_slice(&[
+                    r as f32 / max,
+                    g as f32 / max,
+                    b as f32 / max,
+                ]);
+            }
+        }
+    }
+    greycard_render::fujifilm::Lut3D {
+        size: nodes,
+        data,
+    }
 }
 
 /// One picture of the compare view: an encoded texture, the view of
@@ -256,6 +292,7 @@ impl View {
             display_curve: greycard_edit::DisplayCurve::Channels,
             profile_tone: None,
             source_turn: 0,
+            fujifilm: None,
         }
     }
 
@@ -353,6 +390,12 @@ pub struct Renderer {
     frame_range: [f32; 4],
     /// The look table the picture finishes through.
     look: LookTable,
+    /// Fujifilm's LUT, held by its allocation so a strength move on the
+    /// slider does not send the table again; the identity placeholder
+    /// while no view asks for one; and the three transfer tables the
+    /// stage reads, once for the renderer.
+    fuji: FujifilmTable,
+    fuji_tables: gpu::Buffer,
     /// Working space to the output's, rows: the export's space, so
     /// the viewport shows what the export will hold.
     output: [[f32; 3]; 3],
@@ -618,6 +661,29 @@ impl Renderer {
                     },
                     count: None,
                 },
+                // Fujifilm's official LUT, read by node too, in f32:
+                // the CPU's table is f32 and the walk is tetrahedral.
+                gpu::BindGroupLayoutEntry {
+                    binding: 18,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: gpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                // The stage's three transfer tables, the CPU's own.
+                gpu::BindGroupLayoutEntry {
+                    binding: 19,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
@@ -683,6 +749,22 @@ impl Renderer {
                 [0.0, 0.0, 1.0, 0.0],
             ],
         };
+        // Two nodes an axis of identity, so the binding always has a
+        // texture; a view naming no Fujifilm finish draws the curve.
+        let fuji = FujifilmTable {
+            texture: Self::fujifilm_texture(device, queue, &identity_lut(2)),
+            of: None,
+        };
+        // The stage's transfer curves, the CPU's own tables: 3 x 4097
+        // f32, read by index with the CPU's interpolation.
+        let tables = greycard_render::fujifilm::transfer_tables();
+        let fuji_tables = device.create_buffer(&gpu::BufferDescriptor {
+            label: Some("fujifilm transfer tables"),
+            size: std::mem::size_of_val(tables.as_slice()) as u64,
+            usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&fuji_tables, 0, bytemuck::cast_slice(&tables));
         let guide = Self::guide_texture(device, 1, 1);
         let detail = Self::detail_texture(device, 1, 1);
         let sharpen = Self::sharpen_texture(device, 1, 1);
@@ -724,6 +806,8 @@ impl Renderer {
             detail_clip: [-1.0, 0.0, 0.0, 0.0],
             frame_range: Self::TYPICAL_RANGE,
             look,
+            fuji,
+            fuji_tables,
             output,
             oklab: greycard_render::finish::Oklab::for_working_space(),
         }

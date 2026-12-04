@@ -383,7 +383,9 @@ fn a_tall_frames_raster_goes_up_within_every_devices_textures() {
 /// pictures past the device could be shown. A picture that fits must
 /// draw through the real shader byte for byte as through this one.
 fn mapping_free_shader() -> String {
-    let shader = include_str!("../viewport.wgsl");
+    // A checkout on Windows may hold the shader with CRLF; the edit
+    // below is about its text, not its line endings.
+    let shader = include_str!("../viewport.wgsl").replace("\r\n", "\n");
     let start = shader.find("fn to_texture(").expect("to_texture");
     let end = start + shader[start..].find("\n}\n").expect("its end") + 3;
     format!(

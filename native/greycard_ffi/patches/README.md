@@ -72,8 +72,9 @@ vendored tree is the copy's current state with these patches already applied.
   is a no-op.
 - `0011-color-chrome-ffi.patch` — S33. FFI: reads
   `fujifilm.color_chrome` from the edit JSON, adds it to the preview's
-  baked finish, and extends `GcFujifilmParams` (ABI 4) so the standalone
-  stage can be driven with numeric vectors.
+  baked finish, and extends `GcFujifilmParams` (ABI 4 at the time; ABI 5
+  after the viewport rebase) so the standalone stage can be driven with
+  numeric vectors.
 - `0012-fujifilm-stage-timing.patch` — S33. `gc_debug_stage` gains
   stages 14 (the ACROS filter, through the develop's own helper) and 15
   (the Color Chrome op) for the 12/24/45 MP measurements. The app never
@@ -86,10 +87,43 @@ vendored tree is the copy's current state with these patches already applied.
   "EOS 60D" tokenize alike, and the older body used to win for being
   listed first. The new FFI exports (`gc_lens_*`, ABI 5) are FFI-only.
 
+- `0014-fujifilm-viewport.patch` — V1.1, renumbered from the original
+  `0009` in the rebase. `greycard-viewport`'s `viewport.wgsl` gains
+  Fujifilm's finish in the display curve's place: the F-Log2 OETF, the
+  official 65-grid LUT sampled tetrahedrally by node from an f32 3D
+  texture, its gamma-2.2 output through the CPU's own 4097-step table to
+  sRGB, the strength blend, hue preservation, Color Chrome / FX Blue on
+  the encoded LUT output (after the strength blend, before the decode),
+  and the way back to linear Rec.2020. `View` carries an optional
+  `FujifilmFinish`; the renderer re-uploads the table only when the
+  allocation changes. `greycard-render::fujifilm` exposes the table run,
+  the matrices, the strength/preserve/Color Chrome accessors. The tests
+  hold the stage and a finish with tone, curves, colour, vignette and
+  grain to the CPU to one 8-bit code on the test GPU, and skip with a
+  printed message without one; they also run the S33 Color Chrome
+  reference vectors through the shader. It also normalizes the shader's
+  line endings in `reduced_tests.rs`, whose structural edit assumed LF.
+- `0015-viewport-abi.patch` — V1.4, renumbered from the original `0010`.
+  ABI 6 adds the viewport's capability query, create/destroy, source,
+  view, render-to-caller-RGBA8 and memory exports, all returning errors
+  rather than panicking; no window handle is involved. The view is the
+  engine edit's own derivation, the same one the CPU preview takes, so
+  the two paths share one parameter set and the same Color Chrome / FX
+  Blue values. The FFI's tests compare a synthetic scene through the ABI
+  with `gc_debug_finish` to one code, and hold the software adapter's
+  fallback to a clear refusal and a working CPU finish.
+- `0016-vendored-golden-crlf.patch` — renumbered from the original
+  `0011`. Test-harness only: the sidecar golden file and the sparse
+  defaults fixture are read with CRLF normalized to LF, so the
+  byte-for-byte golden tests pass on a Windows checkout whose fixture
+  has CRLF. The writer's bytes are LF everywhere and the snapshot hashes
+  normalize CRLF, so no product bytes change.
+
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
-0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012 or 0013 loses its
-marker on an upstream bump. 0003, 0007, 0008, 0009, 0011, 0012 and 0013
-are the FFI itself and are covered by their exports and markers.
+0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013, 0014, 0015
+or 0016 loses its marker on an upstream bump. 0003, 0007, 0008, 0009,
+0011, 0012 and 0015 are the FFI itself and are covered by their exports
+and markers; 0013 and 0014 carry both vendored-crate and FFI changes.
 
 The spike's workspace-member additions are not in this series: the
 vendored workspace lists six crates now — the five Fujify embeds plus

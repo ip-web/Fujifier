@@ -144,6 +144,87 @@ impl Renderer {
         texture
     }
 
+    /// Fujifilm's official table as a 3D texture, unrounded: the shader
+    /// reads it by node with `textureLoad`, as the CPU's `Lut3D` does,
+    /// so its values stay f32 and no sampler's rounding enters the walk.
+    pub(super) fn fujifilm_texture(
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        table: &greycard_render::fujifilm::Lut3D,
+    ) -> gpu::Texture {
+        let n = table.size as u32;
+        let texture = device.create_texture(&gpu::TextureDescriptor {
+            label: Some("fujifilm lut"),
+            size: gpu::Extent3d {
+                width: n,
+                height: n,
+                depth_or_array_layers: n,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: gpu::TextureDimension::D3,
+            format: gpu::TextureFormat::Rgba32Float,
+            usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let rgba: Vec<[f32; 4]> = table
+            .data
+            .chunks_exact(3)
+            .map(|px| [px[0], px[1], px[2], 1.0])
+            .collect();
+        queue.write_texture(
+            gpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: gpu::Origin3d::ZERO,
+                aspect: gpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice(&rgba),
+            gpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(n * 16),
+                rows_per_image: Some(n),
+            },
+            gpu::Extent3d {
+                width: n,
+                height: n,
+                depth_or_array_layers: n,
+            },
+        );
+        texture
+    }
+
+    /// Put the view's Fujifilm table on the GPU, or take it down: the
+    /// texture is re-sent only when the view names another table, so a
+    /// strength or hue-preservation move costs a uniform write.
+    pub(super) fn sync_fujifilm(&mut self, v: &View) {
+        let wanted = v.fujifilm.as_ref().map(|f| f.shared_lut());
+        let same = match (&self.fuji.of, &wanted) {
+            (Some(held), Some(table)) => Arc::ptr_eq(held, table),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        match wanted {
+            Some(table) => {
+                self.fuji.texture =
+                    Self::fujifilm_texture(&self.device, &self.queue, &table);
+                self.fuji.of = Some(table);
+            }
+            None => {
+                if self.fuji.of.is_some() {
+                    self.fuji.texture =
+                        Self::fujifilm_texture(&self.device, &self.queue, &identity_lut(2));
+                    self.fuji.of = None;
+                }
+            }
+        }
+        self.scopes.output_changed();
+        self.redraw = true;
+    }
+
     /// The look the viewport finishes through from now on.
     ///
     /// The table is uploaded only when it is another table: the

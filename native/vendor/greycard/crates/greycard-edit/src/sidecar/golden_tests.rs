@@ -100,10 +100,13 @@ fn golden_made() -> Sidecar {
 /// The golden file read and written again is the same bytes.
 #[test]
 fn states_written_at_schema_10_s_cut_write_back_byte_for_byte() {
-    let read = Sidecar::from_json(GOLDEN, &Edit::default()).unwrap();
+    // A Windows checkout may hold the fixture with CRLF; the writer's
+    // bytes are LF everywhere, so the golden is read normalized.
+    let golden = GOLDEN.replace("\r\n", "\n");
+    let read = Sidecar::from_json(&golden, &Edit::default()).unwrap();
     assert_eq!(
         read.to_json(),
-        GOLDEN,
+        golden,
         "an earlier build's states are written back as they were (see the module's notes)"
     );
 }

@@ -29,7 +29,7 @@ namespace Fujify.Services.PhotoEditor
     internal static class GreyCardNative
     {
         public const string LibraryName = "greycard_ffi";
-        public const uint AbiVersion = 5;
+        public const uint AbiVersion = 6;
         public const int Ok = 0;
         public const int ErrInvalidArgument = 1;
         public const int ErrNotImplemented = 2;
@@ -643,6 +643,137 @@ namespace Fujify.Services.PhotoEditor
             UIntPtr len,
             byte[] error,
             UIntPtr errorLen);
+
+        /// <summary>V1.4: ask the capability query for the software
+        /// adapter, so a test can hold a device with no usable viewport.
+        /// </summary>
+        public const uint ViewportForceSoftware = 1;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcViewportCapsRequest
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public uint Flags;
+            public uint Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcViewportCaps
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public uint AdapterPresent;
+            public uint LimitsAdequate;
+            public uint ShaderCompiled;
+            public uint Reserved;
+            public uint MaxTexture2d;
+            public uint MaxTexture3d;
+            public uint MaxBindGroupBindings;
+            public uint MaxStorageBuffers;
+            public uint LiveControls;
+            public uint FrozenControls;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 128)]
+            public byte[] AdapterName;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
+            public byte[] Backend;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcViewportSource
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public uint Width;
+            public uint Height;
+            public uint Role;
+            public uint Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcViewportView
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public uint TargetWidth;
+            public uint TargetHeight;
+            public float Zoom;
+            public float CenterX;
+            public float CenterY;
+            public uint Reserved;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcViewportInfo
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public ulong RequiredSize;
+            public uint Width;
+            public uint Height;
+            public uint Stride;
+            public uint Format;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct GcViewportMemory
+        {
+            public uint StructSize;
+            public uint AbiVersion;
+            public ulong SourceBytes;
+            public ulong TargetBytes;
+            public ulong LutBytes;
+            public ulong TransferBytes;
+            public ulong TotalBytes;
+        }
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_viewport_capability(
+            ref GcViewportCapsRequest request,
+            ref GcViewportCaps caps,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_viewport_create(
+            IntPtr engine,
+            out IntPtr viewport,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern void gc_viewport_destroy(IntPtr viewport);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_viewport_set_source(
+            IntPtr viewport,
+            ref GcViewportSource desc,
+            IntPtr rgb,
+            UIntPtr len,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_viewport_set_view(
+            IntPtr viewport,
+            ref GcViewportView desc,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_viewport_render(
+            IntPtr viewport,
+            IntPtr engine,
+            IntPtr dst,
+            UIntPtr dstLen,
+            ref GcViewportInfo info,
+            byte[] error,
+            UIntPtr errorLen);
+
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_viewport_memory(
+            IntPtr viewport,
+            ref GcViewportMemory memory);
 
         public static string ErrorText(byte[] buffer)
         {
