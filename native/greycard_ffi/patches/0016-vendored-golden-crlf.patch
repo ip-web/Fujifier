@@ -1,7 +1,7 @@
-diff --git a/a/native/vendor/greycard/crates/greycard-edit/src/sidecar/golden_tests.rs b/b/native/vendor/greycard/crates/greycard-edit/src/sidecar/golden_tests.rs
+diff --git a/a/crates/greycard-edit/src/sidecar/golden_tests.rs b/b/crates/greycard-edit/src/sidecar/golden_tests.rs
 index c37647c..3dfc3d8 100644
---- a/a/native/vendor/greycard/crates/greycard-edit/src/sidecar/golden_tests.rs
-+++ b/b/native/vendor/greycard/crates/greycard-edit/src/sidecar/golden_tests.rs
+--- a/a/crates/greycard-edit/src/sidecar/golden_tests.rs
++++ b/b/crates/greycard-edit/src/sidecar/golden_tests.rs
 @@ -100,10 +100,13 @@ fn golden_made() -> Sidecar {
  /// The golden file read and written again is the same bytes.
  #[test]
@@ -18,10 +18,10 @@ index c37647c..3dfc3d8 100644
          "an earlier build's states are written back as they were (see the module's notes)"
      );
  }
-diff --git a/a/native/vendor/greycard/crates/greycard-edit/src/sparse/tests.rs b/b/native/vendor/greycard/crates/greycard-edit/src/sparse/tests.rs
+diff --git a/a/crates/greycard-edit/src/sparse/tests.rs b/b/crates/greycard-edit/src/sparse/tests.rs
 index 4826a3e..05cfb7d 100644
---- a/a/native/vendor/greycard/crates/greycard-edit/src/sparse/tests.rs
-+++ b/b/native/vendor/greycard/crates/greycard-edit/src/sparse/tests.rs
+--- a/a/crates/greycard-edit/src/sparse/tests.rs
++++ b/b/crates/greycard-edit/src/sparse/tests.rs
 @@ -1294,8 +1294,11 @@ fn defaults_now() -> String {
  /// earlier build wrote, and what an earlier build shows of this one's.
  #[test]

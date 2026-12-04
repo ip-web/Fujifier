@@ -1,7 +1,7 @@
-diff --git a/a/native/vendor/greycard/crates/greycard-render/src/fujifilm.rs b/b/native/vendor/greycard/crates/greycard-render/src/fujifilm.rs
+diff --git a/a/crates/greycard-render/src/fujifilm.rs b/b/crates/greycard-render/src/fujifilm.rs
 index 38b5c7b..2ceab2c 100644
---- a/a/native/vendor/greycard/crates/greycard-render/src/fujifilm.rs
-+++ b/b/native/vendor/greycard/crates/greycard-render/src/fujifilm.rs
+--- a/a/crates/greycard-render/src/fujifilm.rs
++++ b/b/crates/greycard-render/src/fujifilm.rs
 @@ -33,6 +33,9 @@ pub const FLOG2_D: f32 = 0.384_316;
  pub const LUT_DISPLAY_GAMMA: f32 = 2.2;
  
@@ -72,10 +72,10 @@ index 38b5c7b..2ceab2c 100644
      /// One scene-linear working-space pixel (linear Rec.2020, the
      /// F-Gamut) through F-Log2, the LUT and back to linear Rec.2020;
      /// `reference` is the same pixel before the tone stage, for the hue
-diff --git a/a/native/vendor/greycard/crates/greycard-viewport/src/render/draw.rs b/b/native/vendor/greycard/crates/greycard-viewport/src/render/draw.rs
+diff --git a/a/crates/greycard-viewport/src/render/draw.rs b/b/crates/greycard-viewport/src/render/draw.rs
 index 19d891a..b4188d7 100644
---- a/a/native/vendor/greycard/crates/greycard-viewport/src/render/draw.rs
-+++ b/b/native/vendor/greycard/crates/greycard-viewport/src/render/draw.rs
+--- a/a/crates/greycard-viewport/src/render/draw.rs
++++ b/b/crates/greycard-viewport/src/render/draw.rs
 @@ -175,6 +175,16 @@ struct Params {
      g_from: [[f32; 4]; 3],
      g_lms: [[f32; 4]; 3],
@@ -167,11 +167,11 @@ index 19d891a..b4188d7 100644
          self.sync_sample(v);
          let same = !self.redraw
              && self
-diff --git a/a/native/vendor/greycard/crates/greycard-viewport/src/render/fujifilm_tests.rs b/b/native/vendor/greycard/crates/greycard-viewport/src/render/fujifilm_tests.rs
+diff --git a/a/crates/greycard-viewport/src/render/fujifilm_tests.rs b/b/crates/greycard-viewport/src/render/fujifilm_tests.rs
 new file mode 100644
 index 0000000..cdce848
 --- /dev/null
-+++ b/b/native/vendor/greycard/crates/greycard-viewport/src/render/fujifilm_tests.rs
++++ b/b/crates/greycard-viewport/src/render/fujifilm_tests.rs
 @@ -0,0 +1,408 @@
 +// The Fujifilm finish in the shader against the CPU's own
 +// (`greycard_render::fujifilm`): the same developed picture, one code
@@ -581,10 +581,10 @@ index 0000000..cdce848
 +    }
 +    assert!(failed.is_empty(), "{}", failed.join("; "));
 +}
-diff --git a/a/native/vendor/greycard/crates/greycard-viewport/src/render/inputs.rs b/b/native/vendor/greycard/crates/greycard-viewport/src/render/inputs.rs
+diff --git a/a/crates/greycard-viewport/src/render/inputs.rs b/b/crates/greycard-viewport/src/render/inputs.rs
 index 808d09a..6c46431 100644
---- a/a/native/vendor/greycard/crates/greycard-viewport/src/render/inputs.rs
-+++ b/b/native/vendor/greycard/crates/greycard-viewport/src/render/inputs.rs
+--- a/a/crates/greycard-viewport/src/render/inputs.rs
++++ b/b/crates/greycard-viewport/src/render/inputs.rs
 @@ -144,6 +144,87 @@ impl Renderer {
          texture
      }
@@ -673,10 +673,10 @@ index 808d09a..6c46431 100644
      /// The look the viewport finishes through from now on.
      ///
      /// The table is uploaded only when it is another table: the
-diff --git a/a/native/vendor/greycard/crates/greycard-viewport/src/render/mod.rs b/b/native/vendor/greycard/crates/greycard-viewport/src/render/mod.rs
+diff --git a/a/crates/greycard-viewport/src/render/mod.rs b/b/crates/greycard-viewport/src/render/mod.rs
 index 5d9d365..75c0f78 100644
---- a/a/native/vendor/greycard/crates/greycard-viewport/src/render/mod.rs
-+++ b/b/native/vendor/greycard/crates/greycard-viewport/src/render/mod.rs
+--- a/a/crates/greycard-viewport/src/render/mod.rs
++++ b/b/crates/greycard-viewport/src/render/mod.rs
 @@ -23,6 +23,8 @@ mod draw;
  mod inputs;
  mod lend;
@@ -817,10 +817,10 @@ index 5d9d365..75c0f78 100644
              output,
              oklab: greycard_render::finish::Oklab::for_working_space(),
          }
-diff --git a/a/native/vendor/greycard/crates/greycard-viewport/src/render/reduced_tests.rs b/b/native/vendor/greycard/crates/greycard-viewport/src/render/reduced_tests.rs
+diff --git a/a/crates/greycard-viewport/src/render/reduced_tests.rs b/b/crates/greycard-viewport/src/render/reduced_tests.rs
 index 2ecb8e3..6008402 100644
---- a/a/native/vendor/greycard/crates/greycard-viewport/src/render/reduced_tests.rs
-+++ b/b/native/vendor/greycard/crates/greycard-viewport/src/render/reduced_tests.rs
+--- a/a/crates/greycard-viewport/src/render/reduced_tests.rs
++++ b/b/crates/greycard-viewport/src/render/reduced_tests.rs
 @@ -383,7 +383,9 @@ fn a_tall_frames_raster_goes_up_within_every_devices_textures() {
  /// pictures past the device could be shown. A picture that fits must
  /// draw through the real shader byte for byte as through this one.
@@ -832,10 +832,10 @@ index 2ecb8e3..6008402 100644
      let start = shader.find("fn to_texture(").expect("to_texture");
      let end = start + shader[start..].find("\n}\n").expect("its end") + 3;
      format!(
-diff --git a/a/native/vendor/greycard/crates/greycard-viewport/src/viewport.wgsl b/b/native/vendor/greycard/crates/greycard-viewport/src/viewport.wgsl
+diff --git a/a/crates/greycard-viewport/src/viewport.wgsl b/b/crates/greycard-viewport/src/viewport.wgsl
 index 2356528..586a13c 100644
---- a/a/native/vendor/greycard/crates/greycard-viewport/src/viewport.wgsl
-+++ b/b/native/vendor/greycard/crates/greycard-viewport/src/viewport.wgsl
+--- a/a/crates/greycard-viewport/src/viewport.wgsl
++++ b/b/crates/greycard-viewport/src/viewport.wgsl
 @@ -273,6 +273,21 @@ struct Params {
      g_cube0: vec4<f32>,
      g_cube1: vec4<f32>,

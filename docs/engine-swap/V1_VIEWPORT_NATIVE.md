@@ -27,7 +27,7 @@ Commit: the rebased implementation is `2496101` on
 `2d75640` (implementation) and `506603f` (report).
 `scripts/rebase-greycard-patches.ps1` applies `0014` and `0016`;
 `0015` is the FFI's own source. The fingerprint is
-`123a2346…d80b`, the snapshot 722 vendored files.
+`b78e55a8…bcd2`, the snapshot 722 vendored files.
 
 ## Default engine
 
@@ -382,7 +382,7 @@ re-applied on master `8694d9f` as `feature/gpu-viewport-rebased`:
   the lens `0013` ones; the rebase script, `PATCH_REBASE.md`,
   `GREYCARD_PIN.md`, the patch README and the S29 notes carry the new
   numbers.
-- Fingerprint `123a2346…d80b`; snapshot **722** vendored files. The
+- Fingerprint `b78e55a8…bcd2`; snapshot **722** vendored files. The
   release DLL is rebuilt; `verify-greycard-ffi.ps1` passes at ABI 6.
 - The research probe (`native/greycard_viewport_probe`) is **not**
   ported: master never had it, and `2d75640`'s probe diff depends on
