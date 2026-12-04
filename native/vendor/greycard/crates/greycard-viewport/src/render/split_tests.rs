@@ -249,3 +249,74 @@ fn a_view_the_split_cannot_take_falls_back() {
     assert!(drawn);
     assert_eq!(split.read_back(&target).expect("read back").width(), w as u32);
 }
+/// A renderer built for the two passes alone — the path an Adreno 730
+/// takes, whose compiler refuses to link the single-pass stage — draws
+/// the same frame as the full renderer, under the limits that device's
+/// default device requests (8192 2D, 2048 3D, 8 storage buffers, a
+/// 64 KiB uniform binding, a 256 MiB buffer).
+#[test]
+fn the_split_only_renderer_is_the_full_renderer_s_split() {
+    let Some((device, queue)) = crate::testing::device_with(
+        "the split-only renderer's GPU check",
+        gpu::Limits {
+            max_texture_dimension_2d: 8192,
+            max_texture_dimension_3d: 2048,
+            max_storage_buffers_per_shader_stage: 8,
+            max_uniform_buffer_binding_size: 65_536,
+            max_buffer_size: 256 << 20,
+            ..gpu::Limits::default()
+        },
+    ) else {
+        return;
+    };
+    let image = half_rounded(&scene(193, 129));
+    let (w, h) = (image.width, image.height);
+    let fujifilm = Arc::new(
+        FujifilmFinish::new(synthetic_table(17), 0.85, true).with_color_chrome(0.437, 0.5),
+    );
+    let edit = look_edit();
+    let view = view_of(&image, &edit, fujifilm);
+
+    let mut full = Renderer::new(&device, &queue);
+    let mut only = Renderer::new_split(&device, &queue);
+    assert!(full.has_single_pass(), "the full renderer keeps its single pass");
+    assert!(!only.has_single_pass(), "the split-only renderer has none");
+    full.upload(&Halves::from_image(&image, None));
+    only.upload(&Halves::from_image(&image, None));
+
+    let (single, _) = full.render(w as u32, h as u32, &view);
+    let (split, _) = full
+        .render_split(w as u32, h as u32, &view)
+        .expect("the full renderer splits this view");
+    let (max, mean) = worst(&read(&full, &single), &read(&full, &split));
+    eprintln!("split-only device limits: full single vs split max {max}, mean {mean:.4}");
+    assert!(max <= 1, "the split differs by {max} codes");
+
+    let (a, _) = only
+        .render_split(w as u32, h as u32, &view)
+        .expect("the split-only renderer draws the two passes");
+    let (max, mean) = worst(&read(&full, &split), &read(&only, &a));
+    eprintln!("split-only vs full split: max {max}, mean {mean:.4}");
+    assert!(max <= 1, "the split-only renderer differs by {max} codes");
+
+    // `render` falls back to the two passes on a renderer without the
+    // single pass: the same frame is handed back, drawn or cached.
+    let (b, _) = only.render(w as u32, h as u32, &view);
+    let (max, _) = worst(&read(&full, &split), &read(&only, &b));
+    assert!(max <= 1, "the fallback render differs by {max} codes");
+}
+
+/// The split-only shader module is the viewport's with `fs_main` cut
+/// at its develop marker and renamed: the entry a driver fails to link
+/// is never handed over, and the two passes' entries stay.
+#[test]
+fn the_split_only_shader_module_drops_the_single_pass_entry() {
+    let full = include_str!("../viewport.wgsl");
+    let split = Renderer::split_module(full);
+    assert!(full.contains("fn fs_main"), "the single pass entry is in the source");
+    assert!(!split.contains("fn fs_main"), "the split module has no fs_main");
+    assert!(split.contains("fn fs_develop"), "the split module cuts pass A");
+    assert!(split.contains("fn fs_split"), "the split module keeps pass B");
+    assert!(split.contains("fn vs_main"), "the split module keeps the vertex stage");
+    assert!(split.contains("return vec4<f32>(c, t4.a);"), "pass A returns the develop");
+}

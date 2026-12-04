@@ -154,13 +154,29 @@ vendored tree is the copy's current state with these patches already applied.
   `finish::decode` public so the masked export can compose the same
   finish-first rail (`finish_encoded` + `render_from_linear`). No
   arithmetic changes to any existing path.
+- `0020-viewport-split-only.patch` — the Adreno 730 viewport fix (S22U
+  device run). That driver's compiler refuses to link `fs_main` — the
+  develop and the finish in one fragment stage — with
+  `VK_ERROR_UNKNOWN` ("Failed to link shaders"), and wgpu loses the
+  device, so every later buffer reads invalid. The viewport source now
+  marks the single-pass entry and the point where its develop ends;
+  `Renderer::new_split` cuts the entry there, renames it `fs_develop`
+  and returns the develop's color, so the two-pass pipelines build from
+  a module without `fs_main`. The full renderer keeps the single pass.
+  `OutputSharpen` builds its plain luminance pipeline only when the
+  single pass exists. FFI: the capability probe, the plan and
+  `gc_viewport_create` fall back to the two passes on a fresh device
+  when the single-pass build is refused; a requested single pass then
+  answers the reason instead of drawing. Output is the existing
+  two-pass path, within one code of the single pass and the CPU
+  finish (measured on the S22: max 1, mean 0.06).
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013, 0014, 0015,
-0016, 0017, 0018 or 0019 loses its marker on an upstream bump. 0003,
+0016, 0017, 0018, 0019 or 0020 loses its marker on an upstream bump. 0003,
 0007, 0008, 0009, 0011, 0012, 0015 and 0017 are the FFI itself and are
-covered by their exports and markers; 0013, 0014, 0018 and 0019 carry
-both vendored-crate and FFI changes.
+covered by their exports and markers; 0013, 0014, 0018, 0019 and 0020
+carry both vendored-crate and FFI changes.
 
 The spike's workspace-member additions are not in this series: the
 vendored workspace lists six crates now — the five Fujify embeds plus

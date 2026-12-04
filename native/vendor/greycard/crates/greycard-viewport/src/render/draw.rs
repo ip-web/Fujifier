@@ -379,7 +379,10 @@ impl Renderer {
         let Part { rect, layer } = part;
         let encoded = through == Through::Encoded;
         let pipeline = match mode {
-            DrawMode::Single => &self.pipeline,
+            DrawMode::Single => self
+                .pipeline
+                .as_ref()
+                .expect("a single-pass draw on a renderer built for the two passes"),
             DrawMode::Split => &self.pipeline_split,
             DrawMode::PassA => &self.pipeline_a,
         };
@@ -835,7 +838,10 @@ impl Renderer {
                 let lum_pipeline = if mode == DrawMode::Split {
                     &self.osharp.lum_pipeline_split
                 } else {
-                    &self.osharp.lum_pipeline
+                    self.osharp
+                        .lum_pipeline
+                        .as_ref()
+                        .expect("a single-pass luminance draw on a two-pass renderer")
                 };
                 // The luminance with a margin of the blur's reach past
                 // each side of the target: drawn as the target's own
@@ -1178,6 +1184,15 @@ impl Renderer {
     /// Draw the view: `width` by `height` display pixels, `zoom` display
     /// pixels per image pixel, the image pixel `center` in the middle.
     pub fn render(&mut self, width: u32, height: u32, v: &View) -> (gpu::Texture, bool) {
+        // A renderer built for the two passes alone has no single-pass
+        // stage: a view it can split draws in two, and one it cannot
+        // has no path here.
+        if self.pipeline.is_none() {
+            if let Some((texture, drawn)) = self.render_split(width, height, v) {
+                return (texture, drawn);
+            }
+            panic!("a view the two passes cannot take on a renderer built for them alone");
+        }
         self.sync_fujifilm(v);
         self.sync_sample(v);
         let same = !self.redraw
@@ -1454,6 +1469,18 @@ impl Renderer {
     /// How many times pass A has drawn, over this renderer's life.
     pub fn split_a_draws(&self) -> u64 {
         self.split_a_draws
+    }
+
+    /// Whether the single-pass stage was built: false for
+    /// [`Renderer::new_split`], whose only path is the two passes.
+    pub fn has_single_pass(&self) -> bool {
+        self.pipeline.is_some()
+    }
+
+    /// Whether `v` can run in the two passes on this renderer, as
+    /// [`Self::render_split`] decides it.
+    pub fn can_split(&self, v: &View) -> bool {
+        self.splittable(v)
     }
 
     /// V2: draw the view in two passes and hand back the display

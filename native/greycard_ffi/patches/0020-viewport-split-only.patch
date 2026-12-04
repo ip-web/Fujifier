@@ -1,0 +1,378 @@
+diff --git a/a/crates/greycard-viewport/src/render/draw.rs b/b/crates/greycard-viewport/src/render/draw.rs
+index 4798f5f..5e1f0f5 100644
+--- a/a/crates/greycard-viewport/src/render/draw.rs
++++ b/b/crates/greycard-viewport/src/render/draw.rs
+@@ -379,7 +379,10 @@ impl Renderer {
+         let Part { rect, layer } = part;
+         let encoded = through == Through::Encoded;
+         let pipeline = match mode {
+-            DrawMode::Single => &self.pipeline,
++            DrawMode::Single => self
++                .pipeline
++                .as_ref()
++                .expect("a single-pass draw on a renderer built for the two passes"),
+             DrawMode::Split => &self.pipeline_split,
+             DrawMode::PassA => &self.pipeline_a,
+         };
+@@ -835,7 +838,10 @@ impl Renderer {
+                 let lum_pipeline = if mode == DrawMode::Split {
+                     &self.osharp.lum_pipeline_split
+                 } else {
+-                    &self.osharp.lum_pipeline
++                    self.osharp
++                        .lum_pipeline
++                        .as_ref()
++                        .expect("a single-pass luminance draw on a two-pass renderer")
+                 };
+                 // The luminance with a margin of the blur's reach past
+                 // each side of the target: drawn as the target's own
+@@ -1178,6 +1184,15 @@ impl Renderer {
+     /// Draw the view: `width` by `height` display pixels, `zoom` display
+     /// pixels per image pixel, the image pixel `center` in the middle.
+     pub fn render(&mut self, width: u32, height: u32, v: &View) -> (gpu::Texture, bool) {
++        // A renderer built for the two passes alone has no single-pass
++        // stage: a view it can split draws in two, and one it cannot
++        // has no path here.
++        if self.pipeline.is_none() {
++            if let Some((texture, drawn)) = self.render_split(width, height, v) {
++                return (texture, drawn);
++            }
++            panic!("a view the two passes cannot take on a renderer built for them alone");
++        }
+         self.sync_fujifilm(v);
+         self.sync_sample(v);
+         let same = !self.redraw
+@@ -1456,6 +1471,18 @@ impl Renderer {
+         self.split_a_draws
+     }
+ 
++    /// Whether the single-pass stage was built: false for
++    /// [`Renderer::new_split`], whose only path is the two passes.
++    pub fn has_single_pass(&self) -> bool {
++        self.pipeline.is_some()
++    }
++
++    /// Whether `v` can run in the two passes on this renderer, as
++    /// [`Self::render_split`] decides it.
++    pub fn can_split(&self, v: &View) -> bool {
++        self.splittable(v)
++    }
++
+     /// V2: draw the view in two passes and hand back the display
+     /// target and whether it was drawn. `None` when this view cannot
+     /// run in two passes here; the caller draws the single pass then.
+diff --git a/a/crates/greycard-viewport/src/render/mod.rs b/b/crates/greycard-viewport/src/render/mod.rs
+index 717cae0..ee3004d 100644
+--- a/a/crates/greycard-viewport/src/render/mod.rs
++++ b/b/crates/greycard-viewport/src/render/mod.rs
+@@ -323,11 +323,15 @@ impl View {
+ pub struct Renderer {
+     device: gpu::Device,
+     queue: gpu::Queue,
+-    pipeline: gpu::RenderPipeline,
++    /// The single pass, its develop and finish in one stage. `None` in
++    /// a renderer built for the two passes alone, where the driver's
++    /// compiler cannot link that stage.
++    pipeline: Option<gpu::RenderPipeline>,
+     /// V2: the two-pass viewport. Pass A draws the develop and the
+     /// display transform at the source's own pixels into a
+-    /// `Rgba16Float` texture (the same `fs_main`, stopped at its tap);
+-    /// pass B resamples that and draws the final look and the view.
++    /// `Rgba16Float` texture (`fs_develop` in the split-only module,
++    /// `fs_main`'s tap otherwise); pass B resamples that and draws the
++    /// final look and the view.
+     pipeline_a: gpu::RenderPipeline,
+     pipeline_split: gpu::RenderPipeline,
+     split_tex: Option<gpu::Texture>,
+@@ -481,12 +485,55 @@ impl Renderer {
+         Self::with_shader(device, queue, include_str!("../viewport.wgsl"))
+     }
+ 
++    /// A renderer of the two passes alone, with no single-pass stage:
++    /// for a driver whose compiler refuses to link the develop and the
++    /// finish together (Adreno 730's does). The shader module is built
++    /// without `fs_main`; pass A and pass B are the same arithmetic the
++    /// single pass runs, split at the tap, so the picture is within the
++    /// parity tolerance on every view the two passes can take.
++    pub fn new_split(device: &gpu::Device, queue: &gpu::Queue) -> Self {
++        Self::build(device, queue, include_str!("../viewport.wgsl"), true)
++    }
++
+     /// [`Self::new`] drawing through `wgsl` in the viewport shader's
+     /// place: for the tests, which hold the shader to a variant of it.
+     pub(crate) fn with_shader(device: &gpu::Device, queue: &gpu::Queue, wgsl: &str) -> Self {
++        Self::build(device, queue, wgsl, false)
++    }
++
++    /// The viewport's source for a renderer of the two passes alone: the
++    /// single-pass entry is cut at its develop marker, renamed
++    /// `fs_develop` and made to return the develop's color there, so a
++    /// driver that cannot compile every entry point of the module is
++    /// never handed the develop and the finish in one stage.
++    fn split_module(wgsl: &str) -> String {
++        const BEGIN: &str = "// [fs-main-begin]";
++        const DEVELOP: &str = "// [develop-end]";
++        const END: &str = "// [fs-main-end]";
++        match (wgsl.find(BEGIN), wgsl.find(DEVELOP), wgsl.find(END)) {
++            (Some(begin), Some(develop), Some(end)) if begin < develop && develop < end => {
++                let mut source = String::with_capacity(wgsl.len());
++                source.push_str(&wgsl[..begin]);
++                source.push_str(
++                    &wgsl[begin..develop].replacen("fn fs_main", "fn fs_develop", 1),
++                );
++                source.push_str("    return vec4<f32>(c, t4.a);\n}\n");
++                source.push_str(&wgsl[end + END.len()..]);
++                source
++            }
++            _ => wgsl.to_string(),
++        }
++    }
++
++    fn build(device: &gpu::Device, queue: &gpu::Queue, wgsl: &str, split_only: bool) -> Self {
++        let source = if split_only {
++            Self::split_module(wgsl)
++        } else {
++            wgsl.to_string()
++        };
+         let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
+             label: Some("viewport"),
+-            source: gpu::ShaderSource::Wgsl(wgsl.into()),
++            source: gpu::ShaderSource::Wgsl(source.into()),
+         });
+         let layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+             label: Some("viewport"),
+@@ -706,29 +753,35 @@ impl Renderer {
+             bind_group_layouts: &[Some(&layout)],
+             ..Default::default()
+         });
+-        let pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+-            label: Some("viewport"),
+-            layout: Some(&pipeline_layout),
+-            vertex: gpu::VertexState {
+-                module: &shader,
+-                entry_point: Some("vs_main"),
+-                buffers: &[],
+-                compilation_options: Default::default(),
+-            },
+-            fragment: Some(gpu::FragmentState {
+-                module: &shader,
+-                entry_point: Some("fs_main"),
+-                compilation_options: Default::default(),
+-                targets: &[Some(TARGET_FORMAT.into())],
+-            }),
+-            primitive: gpu::PrimitiveState::default(),
+-            depth_stencil: None,
+-            multisample: gpu::MultisampleState::default(),
+-            multiview_mask: None,
+-            cache: None,
+-        });
+-        // Pass A: the same `fs_main`, stopped at its "the develop is
+-        // done" tap, into the half-float intermediate.
++        let pipeline = if split_only {
++            None
++        } else {
++            Some(device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
++                label: Some("viewport"),
++                layout: Some(&pipeline_layout),
++                vertex: gpu::VertexState {
++                    module: &shader,
++                    entry_point: Some("vs_main"),
++                    buffers: &[],
++                    compilation_options: Default::default(),
++                },
++                fragment: Some(gpu::FragmentState {
++                    module: &shader,
++                    entry_point: Some("fs_main"),
++                    compilation_options: Default::default(),
++                    targets: &[Some(TARGET_FORMAT.into())],
++                }),
++                primitive: gpu::PrimitiveState::default(),
++                depth_stencil: None,
++                multisample: gpu::MultisampleState::default(),
++                multiview_mask: None,
++                cache: None,
++            }))
++        };
++        // Pass A: the develop and the display transform, stopped at the
++        // "the develop is done" tap, into the half-float intermediate.
++        // The split-only module cuts `fs_main` there and names the cut
++        // entry `fs_develop`; the full module taps through `fs_main`.
+         let pipeline_a = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+             label: Some("viewport pass a"),
+             layout: Some(&pipeline_layout),
+@@ -740,7 +793,7 @@ impl Renderer {
+             },
+             fragment: Some(gpu::FragmentState {
+                 module: &shader,
+-                entry_point: Some("fs_main"),
++                entry_point: Some(if split_only { "fs_develop" } else { "fs_main" }),
+                 compilation_options: Default::default(),
+                 targets: &[Some(INTERMEDIATE_FORMAT.into())],
+             }),
+@@ -772,7 +825,7 @@ impl Renderer {
+             multiview_mask: None,
+             cache: None,
+         });
+-        let osharp = osharp::OutputSharpen::new(device, &shader, &pipeline_layout);
++        let osharp = osharp::OutputSharpen::new(device, &shader, &pipeline_layout, split_only);
+         let sampler = device.create_sampler(&gpu::SamplerDescriptor {
+             label: Some("viewport"),
+             mag_filter: gpu::FilterMode::Linear,
+diff --git a/a/crates/greycard-viewport/src/render/osharp.rs b/b/crates/greycard-viewport/src/render/osharp.rs
+index 864e477..8224e79 100644
+--- a/a/crates/greycard-viewport/src/render/osharp.rs
++++ b/b/crates/greycard-viewport/src/render/osharp.rs
+@@ -131,8 +131,9 @@ impl Taps {
+ }
+ 
+ pub(super) struct OutputSharpen {
+-    /// The viewport's shader into the luminance's target.
+-    pub lum_pipeline: gpu::RenderPipeline,
++    /// The viewport's shader into the luminance's target; `None` for a
++    /// renderer built without the single-pass stage.
++    pub lum_pipeline: Option<gpu::RenderPipeline>,
+     /// The same for the two-pass viewport's second pass, which draws
+     /// the luminance from the intermediate.
+     pub lum_pipeline_split: gpu::RenderPipeline,
+@@ -151,8 +152,13 @@ impl OutputSharpen {
+         device: &gpu::Device,
+         shader: &gpu::ShaderModule,
+         layout: &gpu::PipelineLayout,
++        split_only: bool,
+     ) -> Self {
+-        let lum_pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
++        // A split-only renderer's module has no `fs_main`: the plain
++        // luminance pipeline has nothing to run in it, and only the two
++        // passes' own is built.
++        let lum_pipeline = (!split_only).then(|| {
++            device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+             label: Some("output sharpen luminance"),
+             layout: Some(layout),
+             vertex: gpu::VertexState {
+@@ -172,6 +178,7 @@ impl OutputSharpen {
+             multisample: gpu::MultisampleState::default(),
+             multiview_mask: None,
+             cache: None,
++        })
+         });
+         // The two-pass viewport's luminance: the same draw, from the
+         // intermediate, through the split entry.
+diff --git a/a/crates/greycard-viewport/src/render/split_tests.rs b/b/crates/greycard-viewport/src/render/split_tests.rs
+index 839ce52..5176960 100644
+--- a/a/crates/greycard-viewport/src/render/split_tests.rs
++++ b/b/crates/greycard-viewport/src/render/split_tests.rs
+@@ -248,4 +248,75 @@ fn a_view_the_split_cannot_take_falls_back() {
+     let (target, drawn) = split.render(w as u32, h as u32, &base);
+     assert!(drawn);
+     assert_eq!(split.read_back(&target).expect("read back").width(), w as u32);
+-}
+\ No newline at end of file
++}
++/// A renderer built for the two passes alone — the path an Adreno 730
++/// takes, whose compiler refuses to link the single-pass stage — draws
++/// the same frame as the full renderer, under the limits that device's
++/// default device requests (8192 2D, 2048 3D, 8 storage buffers, a
++/// 64 KiB uniform binding, a 256 MiB buffer).
++#[test]
++fn the_split_only_renderer_is_the_full_renderer_s_split() {
++    let Some((device, queue)) = crate::testing::device_with(
++        "the split-only renderer's GPU check",
++        gpu::Limits {
++            max_texture_dimension_2d: 8192,
++            max_texture_dimension_3d: 2048,
++            max_storage_buffers_per_shader_stage: 8,
++            max_uniform_buffer_binding_size: 65_536,
++            max_buffer_size: 256 << 20,
++            ..gpu::Limits::default()
++        },
++    ) else {
++        return;
++    };
++    let image = half_rounded(&scene(193, 129));
++    let (w, h) = (image.width, image.height);
++    let fujifilm = Arc::new(
++        FujifilmFinish::new(synthetic_table(17), 0.85, true).with_color_chrome(0.437, 0.5),
++    );
++    let edit = look_edit();
++    let view = view_of(&image, &edit, fujifilm);
++
++    let mut full = Renderer::new(&device, &queue);
++    let mut only = Renderer::new_split(&device, &queue);
++    assert!(full.has_single_pass(), "the full renderer keeps its single pass");
++    assert!(!only.has_single_pass(), "the split-only renderer has none");
++    full.upload(&Halves::from_image(&image, None));
++    only.upload(&Halves::from_image(&image, None));
++
++    let (single, _) = full.render(w as u32, h as u32, &view);
++    let (split, _) = full
++        .render_split(w as u32, h as u32, &view)
++        .expect("the full renderer splits this view");
++    let (max, mean) = worst(&read(&full, &single), &read(&full, &split));
++    eprintln!("split-only device limits: full single vs split max {max}, mean {mean:.4}");
++    assert!(max <= 1, "the split differs by {max} codes");
++
++    let (a, _) = only
++        .render_split(w as u32, h as u32, &view)
++        .expect("the split-only renderer draws the two passes");
++    let (max, mean) = worst(&read(&full, &split), &read(&only, &a));
++    eprintln!("split-only vs full split: max {max}, mean {mean:.4}");
++    assert!(max <= 1, "the split-only renderer differs by {max} codes");
++
++    // `render` falls back to the two passes on a renderer without the
++    // single pass: the same frame is handed back, drawn or cached.
++    let (b, _) = only.render(w as u32, h as u32, &view);
++    let (max, _) = worst(&read(&full, &split), &read(&only, &b));
++    assert!(max <= 1, "the fallback render differs by {max} codes");
++}
++
++/// The split-only shader module is the viewport's with `fs_main` cut
++/// at its develop marker and renamed: the entry a driver fails to link
++/// is never handed over, and the two passes' entries stay.
++#[test]
++fn the_split_only_shader_module_drops_the_single_pass_entry() {
++    let full = include_str!("../viewport.wgsl");
++    let split = Renderer::split_module(full);
++    assert!(full.contains("fn fs_main"), "the single pass entry is in the source");
++    assert!(!split.contains("fn fs_main"), "the split module has no fs_main");
++    assert!(split.contains("fn fs_develop"), "the split module cuts pass A");
++    assert!(split.contains("fn fs_split"), "the split module keeps pass B");
++    assert!(split.contains("fn vs_main"), "the split module keeps the vertex stage");
++    assert!(split.contains("return vec4<f32>(c, t4.a);"), "pass A returns the develop");
++}
+diff --git a/a/crates/greycard-viewport/src/viewport.wgsl b/b/crates/greycard-viewport/src/viewport.wgsl
+index e20c1cc..313abc2 100644
+--- a/a/crates/greycard-viewport/src/viewport.wgsl
++++ b/b/crates/greycard-viewport/src/viewport.wgsl
+@@ -768,6 +768,10 @@ fn canvas_out() -> vec4<f32> {
+     return vec4<f32>(p.canvas.rgb, select(1.0, 0.0, p.range.w > 0.5));
+ }
+ 
++// [fs-main-begin] The single-pass fragment entry: the develop and the
++// finish in one stage. Its own module for the drivers that cannot link
++// it; `Renderer::new_split` removes this whole block and draws the two
++// passes instead.
+ @fragment
+ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+     // Frame pixel under this target pixel, then the source pixel under
+@@ -1124,6 +1128,12 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+     if (p.curve > 2.5) {
+         c = gamut_into_working(c);
+     }
++    // [develop-end] Everything above is the develop and the display
++    // transform at the source's own pixels — pass A. The split-only
++    // module (`Renderer::new_split`) keeps `fs_main` up to this marker,
++    // renamed `fs_develop`, and returns the color here; a driver whose
++    // compiler refuses the develop and the finish in one stage still
++    // links that.
+     // The two-pass viewport's first pass stops here, at the color the
+     // point curves take in: everything before this depends on the
+     // develop and is written at the source's own pixels (tap 5). The
+@@ -1319,7 +1329,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+     }
+     return vec4<f32>(d, scope_weight(count, weights));
+ }
+-
++// [fs-main-end]
+ // The two-pass viewport's second pass: the view and the final look on
+ // the first pass's texture. It reads the color the point curves take in
+ // at the target pixel, with the same view, minify and magnify sampling

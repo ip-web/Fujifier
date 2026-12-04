@@ -359,16 +359,27 @@ fn probe(force_fallback: bool) -> Result<Probe, String> {
         label: Some("fujify viewport probe"),
         ..Default::default()
     }))
-    .map_err(|e| format!("request device: {e}"))?;
+    .map_err(|e| format!("request device: {e:?}"))?;
     // The device's limits are what the viewport's textures and buffers
     // are made under; the adapter's may be wider than the default set.
     let limits = device.limits();
+    // The single pass where the driver links it; otherwise the two
+    // passes alone. A refused pipeline takes its device with it, so the
+    // fallback builds on a fresh one.
     let (shader_compiled, shader_error) = match renderer_of(&device, &queue) {
         Ok(_) => (true, String::new()),
-        Err(e) => (
-            false,
-            e.lines().next().unwrap_or("shader did not compile").to_string(),
-        ),
+        Err(single) => {
+            drop(device);
+            let (d2, q2) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
+                label: Some("fujify viewport probe two pass"),
+                ..Default::default()
+            }))
+            .map_err(|e| format!("request device: {e:?}"))?;
+            match renderer_of_split(&d2, &q2) {
+                Ok(_) => (true, String::new()),
+                Err(two) => (false, format!("{single}\n{two}")),
+            }
+        }
     };
     Ok(Probe {
         name: info.name,
@@ -461,18 +472,22 @@ fn device_of(force_fallback: bool) -> Result<(gpu::Device, gpu::Queue, String, S
         force_fallback_adapter: force_fallback,
         ..Default::default()
     }))
-    .map_err(|e| format!("no GPU adapter: {e}"))?;
+    .map_err(|e| format!("no GPU adapter: {e:?}"))?;
     let info = adapter.get_info();
     let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         label: Some("fujify viewport"),
         ..Default::default()
     }))
-    .map_err(|e| format!("request device: {e}"))?;
+    .map_err(|e| format!("request device: {e:?}"))?;
     Ok((device, queue, info.name, format!("{:?}", info.backend)))
 }
 
 /// Build the renderer under error scopes, so a shader that will not
 /// compile comes back as an error rather than the device's panic.
+///
+/// The scopes' `Display` is the bare `Validation Error`; `Debug` carries
+/// the operation and the labelled resource or pipeline that broke, which
+/// is what a device report needs to name the cause.
 fn renderer_of(device: &gpu::Device, queue: &gpu::Queue) -> Result<Renderer, String> {
     let validation = device.push_error_scope(gpu::ErrorFilter::Validation);
     let memory = device.push_error_scope(gpu::ErrorFilter::OutOfMemory);
@@ -487,8 +502,46 @@ fn renderer_of(device: &gpu::Device, queue: &gpu::Queue) -> Result<Renderer, Str
     .flatten()
     .next();
     match (built, caught) {
-        (_, Some(error)) => Err(format!("viewport pipeline: {error}")),
-        (Err(_), None) => Err("viewport pipeline: panicked".into()),
+        (_, Some(error)) => Err(format!("viewport pipeline: {error:?}")),
+        (Err(payload), None) => {
+            let text = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "non-string panic".into());
+            Err(format!("viewport pipeline: panicked: {text}"))
+        }
+        (Ok(renderer), None) => Ok(renderer),
+    }
+}
+
+/// Build the renderer of the two passes alone, its shader module
+/// without the single-pass entry: for drivers whose compiler cannot
+/// link the develop and the finish in one stage (Adreno 730's does
+/// not), the two passes still build and draw.
+fn renderer_of_split(device: &gpu::Device, queue: &gpu::Queue) -> Result<Renderer, String> {
+    let validation = device.push_error_scope(gpu::ErrorFilter::Validation);
+    let memory = device.push_error_scope(gpu::ErrorFilter::OutOfMemory);
+    let internal = device.push_error_scope(gpu::ErrorFilter::Internal);
+    let built = catch_unwind(AssertUnwindSafe(|| Renderer::new_split(device, queue)));
+    let caught = [
+        pollster::block_on(internal.pop()),
+        pollster::block_on(memory.pop()),
+        pollster::block_on(validation.pop()),
+    ]
+    .into_iter()
+    .flatten()
+    .next();
+    match (built, caught) {
+        (_, Some(error)) => Err(format!("viewport two-pass pipelines: {error:?}")),
+        (Err(payload), None) => {
+            let text = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "non-string panic".into());
+            Err(format!("viewport two-pass pipelines: panicked: {text}"))
+        }
         (Ok(renderer), None) => Ok(renderer),
     }
 }
@@ -577,7 +630,25 @@ pub unsafe extern "C" fn gc_viewport_capability(
                 write_name(&mut caps.backend, &backend);
                 match renderer_of(&device, &queue) {
                     Ok(_) => caps.shader_compiled = 1,
-                    Err(e) => unsafe { set_error(error, error_len, &e) },
+                    Err(single) => {
+                        // A compiler that refuses the single-pass stage
+                        // (Adreno 730's does) still builds the two
+                        // passes: try them on a fresh device, since the
+                        // refused pipeline took its own with it.
+                        drop(device);
+                        let second = device_of(flags & GC_VIEWPORT_FORCE_SOFTWARE != 0);
+                        match second {
+                            Ok((d2, q2, _, _)) => match renderer_of_split(&d2, &q2) {
+                                Ok(_) => caps.shader_compiled = 1,
+                                Err(two) => unsafe {
+                                    set_error(error, error_len, &format!("{single}\n{two}"))
+                                },
+                            },
+                            Err(e) => unsafe {
+                                set_error(error, error_len, &format!("{single}\n{e}"))
+                            },
+                        }
+                    }
                 }
             }
             Err(e) => unsafe { set_error(error, error_len, &e) },
@@ -631,11 +702,27 @@ pub unsafe extern "C" fn gc_viewport_create(
                 return GC_ERR_VIEWPORT_UNAVAILABLE;
             }
         };
-        let renderer = match renderer_of(&device, &queue) {
-            Ok(r) => r,
-            Err(e) => {
-                unsafe { set_error(error, error_len, &e) };
-                return GC_ERR_VIEWPORT_UNAVAILABLE;
+        // The single pass where the driver links it; otherwise the two
+        // passes alone, on a fresh device (a refused pipeline takes its
+        // device with it).
+        let (renderer, single) = match renderer_of(&device, &queue) {
+            Ok(r) => (r, true),
+            Err(single) => {
+                drop(device);
+                let (d2, q2, _, _) = match device_of(false) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        unsafe { set_error(error, error_len, &format!("{single}\n{e}")) };
+                        return GC_ERR_VIEWPORT_UNAVAILABLE;
+                    }
+                };
+                match renderer_of_split(&d2, &q2) {
+                    Ok(r) => (r, false),
+                    Err(two) => {
+                        unsafe { set_error(error, error_len, &format!("{single}\n{two}")) };
+                        return GC_ERR_VIEWPORT_UNAVAILABLE;
+                    }
+                }
             }
         };
         let p = match probe_cached(false) {
@@ -658,9 +745,29 @@ pub unsafe extern "C" fn gc_viewport_create(
                 return GC_ERR_VIEWPORT_UNAVAILABLE;
             }
             GC_VIEWPORT_MODE_TWO_PASS => GC_VIEWPORT_MODE_TWO_PASS,
-            GC_VIEWPORT_MODE_SINGLE_PASS => GC_VIEWPORT_MODE_SINGLE_PASS,
+            GC_VIEWPORT_MODE_SINGLE_PASS if single => GC_VIEWPORT_MODE_SINGLE_PASS,
+            GC_VIEWPORT_MODE_SINGLE_PASS => {
+                unsafe {
+                    set_error(
+                        error,
+                        error_len,
+                        "the adapter cannot link the single-pass stage; the two passes are available",
+                    )
+                };
+                return GC_ERR_VIEWPORT_UNAVAILABLE;
+            }
             _ if can_split => GC_VIEWPORT_MODE_TWO_PASS,
-            _ => GC_VIEWPORT_MODE_SINGLE_PASS,
+            _ if single => GC_VIEWPORT_MODE_SINGLE_PASS,
+            _ => {
+                unsafe {
+                    set_error(
+                        error,
+                        error_len,
+                        "neither the single pass nor the two passes is available",
+                    )
+                };
+                return GC_ERR_VIEWPORT_UNAVAILABLE;
+            }
         };
         let viewport = Box::new(GcViewport {
             renderer,
@@ -837,15 +944,28 @@ pub unsafe extern "C" fn gc_viewport_render(
             .as_ref()
             .map_or(0, |f| f.lut().size as u32);
         let _ = (sw, sh);
-        let (target, _) = if viewport.mode == GC_VIEWPORT_MODE_TWO_PASS {
+        let rendered = if viewport.mode == GC_VIEWPORT_MODE_TWO_PASS {
             match viewport.renderer.render_split(tw, th, &view) {
-                Some(r) => r,
+                Some(r) => Ok(r),
                 // A view the split cannot take (a crop, a turn, a mask)
-                // draws the single pass, as the plan's fallback says.
-                None => viewport.renderer.render(tw, th, &view),
+                // draws the single pass, where the adapter has one.
+                None if viewport.renderer.has_single_pass() => {
+                    Ok(viewport.renderer.render(tw, th, &view))
+                }
+                None => Err(
+                    "this view needs the single pass (a crop, a turn or a mask) \
+                     and the adapter cannot link it; the two passes are the only path",
+                ),
             }
         } else {
-            viewport.renderer.render(tw, th, &view)
+            Ok(viewport.renderer.render(tw, th, &view))
+        };
+        let (target, _) = match rendered {
+            Ok(r) => r,
+            Err(why) => {
+                unsafe { set_error(error, error_len, why) };
+                return GC_ERR_VIEWPORT_UNAVAILABLE;
+            }
         };
         let frame = match viewport.renderer.read_back(&target) {
             Ok(f) => f,

@@ -768,6 +768,10 @@ fn canvas_out() -> vec4<f32> {
     return vec4<f32>(p.canvas.rgb, select(1.0, 0.0, p.range.w > 0.5));
 }
 
+// [fs-main-begin] The single-pass fragment entry: the develop and the
+// finish in one stage. Its own module for the drivers that cannot link
+// it; `Renderer::new_split` removes this whole block and draws the two
+// passes instead.
 @fragment
 fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // Frame pixel under this target pixel, then the source pixel under
@@ -1124,6 +1128,12 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (p.curve > 2.5) {
         c = gamut_into_working(c);
     }
+    // [develop-end] Everything above is the develop and the display
+    // transform at the source's own pixels — pass A. The split-only
+    // module (`Renderer::new_split`) keeps `fs_main` up to this marker,
+    // renamed `fs_develop`, and returns the color here; a driver whose
+    // compiler refuses the develop and the finish in one stage still
+    // links that.
     // The two-pass viewport's first pass stops here, at the color the
     // point curves take in: everything before this depends on the
     // develop and is written at the source's own pixels (tap 5). The
@@ -1319,7 +1329,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(d, scope_weight(count, weights));
 }
-
+// [fs-main-end]
 // The two-pass viewport's second pass: the view and the final look on
 // the first pass's texture. It reads the color the point curves take in
 // at the target pixel, with the same view, minify and magnify sampling

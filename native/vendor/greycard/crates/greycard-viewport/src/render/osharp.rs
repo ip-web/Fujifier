@@ -131,8 +131,9 @@ impl Taps {
 }
 
 pub(super) struct OutputSharpen {
-    /// The viewport's shader into the luminance's target.
-    pub lum_pipeline: gpu::RenderPipeline,
+    /// The viewport's shader into the luminance's target; `None` for a
+    /// renderer built without the single-pass stage.
+    pub lum_pipeline: Option<gpu::RenderPipeline>,
     /// The same for the two-pass viewport's second pass, which draws
     /// the luminance from the intermediate.
     pub lum_pipeline_split: gpu::RenderPipeline,
@@ -151,8 +152,13 @@ impl OutputSharpen {
         device: &gpu::Device,
         shader: &gpu::ShaderModule,
         layout: &gpu::PipelineLayout,
+        split_only: bool,
     ) -> Self {
-        let lum_pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        // A split-only renderer's module has no `fs_main`: the plain
+        // luminance pipeline has nothing to run in it, and only the two
+        // passes' own is built.
+        let lum_pipeline = (!split_only).then(|| {
+            device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
             label: Some("output sharpen luminance"),
             layout: Some(layout),
             vertex: gpu::VertexState {
@@ -172,6 +178,7 @@ impl OutputSharpen {
             multisample: gpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
+        })
         });
         // The two-pass viewport's luminance: the same draw, from the
         // intermediate, through the split entry.

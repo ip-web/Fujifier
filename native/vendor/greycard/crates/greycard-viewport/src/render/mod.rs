@@ -323,11 +323,15 @@ impl View {
 pub struct Renderer {
     device: gpu::Device,
     queue: gpu::Queue,
-    pipeline: gpu::RenderPipeline,
+    /// The single pass, its develop and finish in one stage. `None` in
+    /// a renderer built for the two passes alone, where the driver's
+    /// compiler cannot link that stage.
+    pipeline: Option<gpu::RenderPipeline>,
     /// V2: the two-pass viewport. Pass A draws the develop and the
     /// display transform at the source's own pixels into a
-    /// `Rgba16Float` texture (the same `fs_main`, stopped at its tap);
-    /// pass B resamples that and draws the final look and the view.
+    /// `Rgba16Float` texture (`fs_develop` in the split-only module,
+    /// `fs_main`'s tap otherwise); pass B resamples that and draws the
+    /// final look and the view.
     pipeline_a: gpu::RenderPipeline,
     pipeline_split: gpu::RenderPipeline,
     split_tex: Option<gpu::Texture>,
@@ -481,12 +485,55 @@ impl Renderer {
         Self::with_shader(device, queue, include_str!("../viewport.wgsl"))
     }
 
+    /// A renderer of the two passes alone, with no single-pass stage:
+    /// for a driver whose compiler refuses to link the develop and the
+    /// finish together (Adreno 730's does). The shader module is built
+    /// without `fs_main`; pass A and pass B are the same arithmetic the
+    /// single pass runs, split at the tap, so the picture is within the
+    /// parity tolerance on every view the two passes can take.
+    pub fn new_split(device: &gpu::Device, queue: &gpu::Queue) -> Self {
+        Self::build(device, queue, include_str!("../viewport.wgsl"), true)
+    }
+
     /// [`Self::new`] drawing through `wgsl` in the viewport shader's
     /// place: for the tests, which hold the shader to a variant of it.
     pub(crate) fn with_shader(device: &gpu::Device, queue: &gpu::Queue, wgsl: &str) -> Self {
+        Self::build(device, queue, wgsl, false)
+    }
+
+    /// The viewport's source for a renderer of the two passes alone: the
+    /// single-pass entry is cut at its develop marker, renamed
+    /// `fs_develop` and made to return the develop's color there, so a
+    /// driver that cannot compile every entry point of the module is
+    /// never handed the develop and the finish in one stage.
+    fn split_module(wgsl: &str) -> String {
+        const BEGIN: &str = "// [fs-main-begin]";
+        const DEVELOP: &str = "// [develop-end]";
+        const END: &str = "// [fs-main-end]";
+        match (wgsl.find(BEGIN), wgsl.find(DEVELOP), wgsl.find(END)) {
+            (Some(begin), Some(develop), Some(end)) if begin < develop && develop < end => {
+                let mut source = String::with_capacity(wgsl.len());
+                source.push_str(&wgsl[..begin]);
+                source.push_str(
+                    &wgsl[begin..develop].replacen("fn fs_main", "fn fs_develop", 1),
+                );
+                source.push_str("    return vec4<f32>(c, t4.a);\n}\n");
+                source.push_str(&wgsl[end + END.len()..]);
+                source
+            }
+            _ => wgsl.to_string(),
+        }
+    }
+
+    fn build(device: &gpu::Device, queue: &gpu::Queue, wgsl: &str, split_only: bool) -> Self {
+        let source = if split_only {
+            Self::split_module(wgsl)
+        } else {
+            wgsl.to_string()
+        };
         let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("viewport"),
-            source: gpu::ShaderSource::Wgsl(wgsl.into()),
+            source: gpu::ShaderSource::Wgsl(source.into()),
         });
         let layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("viewport"),
@@ -706,29 +753,35 @@ impl Renderer {
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        let pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
-            label: Some("viewport"),
-            layout: Some(&pipeline_layout),
-            vertex: gpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(gpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(TARGET_FORMAT.into())],
-            }),
-            primitive: gpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: gpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        // Pass A: the same `fs_main`, stopped at its "the develop is
-        // done" tap, into the half-float intermediate.
+        let pipeline = if split_only {
+            None
+        } else {
+            Some(device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+                label: Some("viewport"),
+                layout: Some(&pipeline_layout),
+                vertex: gpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(gpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(TARGET_FORMAT.into())],
+                }),
+                primitive: gpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: gpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            }))
+        };
+        // Pass A: the develop and the display transform, stopped at the
+        // "the develop is done" tap, into the half-float intermediate.
+        // The split-only module cuts `fs_main` there and names the cut
+        // entry `fs_develop`; the full module taps through `fs_main`.
         let pipeline_a = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
             label: Some("viewport pass a"),
             layout: Some(&pipeline_layout),
@@ -740,7 +793,7 @@ impl Renderer {
             },
             fragment: Some(gpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some(if split_only { "fs_develop" } else { "fs_main" }),
                 compilation_options: Default::default(),
                 targets: &[Some(INTERMEDIATE_FORMAT.into())],
             }),
@@ -772,7 +825,7 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        let osharp = osharp::OutputSharpen::new(device, &shader, &pipeline_layout);
+        let osharp = osharp::OutputSharpen::new(device, &shader, &pipeline_layout, split_only);
         let sampler = device.create_sampler(&gpu::SamplerDescriptor {
             label: Some("viewport"),
             mag_filter: gpu::FilterMode::Linear,

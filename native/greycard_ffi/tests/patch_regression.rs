@@ -440,3 +440,20 @@ fn patch_0018_viewport_two_pass_remains() {
     );
     assert!(patch("0018-viewport-two-pass.patch").contains("fs_split"));
 }
+
+#[test]
+fn patch_0020_split_only_viewport_remains() {
+    let viewport = read("native/vendor/greycard/crates/greycard-viewport/src/viewport.wgsl");
+    for marker in ["// [fs-main-begin]", "// [develop-end]", "// [fs-main-end]"] {
+        assert!(viewport.contains(marker), "0020 lost: {marker}");
+    }
+    let render = read("native/vendor/greycard/crates/greycard-viewport/src/render/mod.rs");
+    for marker in ["pub fn new_split(", "fn split_module(", "fn fs_develop"] {
+        assert!(render.contains(marker), "0020 lost: {marker}");
+    }
+    assert!(
+        read("native/greycard_ffi/src/viewport.rs").contains("renderer_of_split"),
+        "0020 lost: the FFI no longer falls back to the two passes"
+    );
+    assert!(patch("0020-viewport-split-only.patch").contains("split_module"));
+}
