@@ -114,6 +114,7 @@ namespace Fujify.Services.PhotoEditor
         private readonly OfficialLutService _lutService = new();
         private RawEditParameters _edit = new();
         private readonly object _maskLock = new();
+        private int _maskCount;
         private IntPtr _engine;
         private readonly string? _initError;
         private readonly long _interactiveDetailBudgetBytes;
@@ -682,6 +683,7 @@ namespace Fujify.Services.PhotoEditor
                 {
                     throw new InvalidOperationException(GreyCardNative.ErrorText(error));
                 }
+                _maskCount = set.Masks.Count;
             }
         }
 
@@ -695,6 +697,21 @@ namespace Fujify.Services.PhotoEditor
                 if (code != GreyCardNative.Ok)
                 {
                     throw new InvalidOperationException("The GreyCard masks could not be cleared.");
+                }
+                _maskCount = 0;
+            }
+        }
+
+        /// <summary>M2: whether the engine's native mask list is
+        /// non-empty, so the GPU viewport host stays on the CPU preview
+        /// (the viewport does not render masks).</summary>
+        public bool HasMasks
+        {
+            get
+            {
+                lock (_maskLock)
+                {
+                    return _maskCount > 0;
                 }
             }
         }

@@ -39,8 +39,11 @@ namespace Fujify.Tests
         {
             if (!GreyCardNative.IsAvailable) return;
             using var engine = new GreyCardRenderEngine();
+            Assert.False(engine.HasMasks);
             engine.SetMasks(SampleSet());
+            Assert.True(engine.HasMasks);
             engine.ClearMasks();
+            Assert.False(engine.HasMasks);
         }
 
         [Fact]
@@ -137,11 +140,11 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void AbiVersionIsSeven()
+        public void AbiVersionIsEight()
         {
-            Assert.Equal(7u, GreyCardNative.AbiVersion);
+            Assert.Equal(8u, GreyCardNative.AbiVersion);
             if (!GreyCardNative.IsAvailable) return;
-            Assert.Equal(7u, GreyCardNative.gc_abi_version());
+            Assert.Equal(8u, GreyCardNative.gc_abi_version());
         }
 
         private static string AssertRejected(IntPtr engine, string json)

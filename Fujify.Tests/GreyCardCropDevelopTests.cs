@@ -179,6 +179,215 @@ namespace Fujify.Tests
                 name, metrics.Mean, metrics.P95, metrics.Max);
         }
 
+        /// <summary>
+        /// M2: a masked develop with straighten and keystone. The report
+        /// states that the geometry+mask mapping assumes the fitted
+        /// picture's pixels are the frame's; this holds the ROI at the
+        /// centre and at a corner to the same region of the whole-frame
+        /// result within the S27 seam tolerance (mean ΔE00 below 0.5,
+        /// p95 about 0.6), and exports the masked frame once.
+        /// </summary>
+        [Fact]
+        public async Task MaskedGeometryRoiMatchesTheWholeFrame()
+        {
+            if (!GreyCardNative.IsAvailable)
+            {
+                _output.WriteLine("skipped: greycard_ffi is not available");
+                return;
+            }
+            string? root = Environment.GetEnvironmentVariable("FUJIFY_TEST_RAW_ROOT") ?? FindRepoRoot();
+            if (root == null)
+            {
+                _output.WriteLine("skipped: FUJIFY_TEST_RAW_ROOT is not set and no test_files/ root was found");
+                return;
+            }
+            string raw = Path.Combine(root, "test_files", "Fujifilm-X-T4.RAF");
+            if (!File.Exists(raw))
+            {
+                _output.WriteLine("skipped: the X-T4 sample RAW is missing at " + raw);
+                return;
+            }
+
+            await using var engine = new GreyCardRenderEngine();
+            using var opened = await engine.OpenAsync(
+                raw, new RenderOpenOptions(MaxEdge: 6240, DecodeFullResolution: true, DisplayEdge: 6240));
+            var image = Assert.IsType<GreyCardOpenImage>(opened);
+
+            var edit = new RawEditParameters
+            {
+                FilmProfile = FilmProfileId.Neutral,
+                WhiteBalance = WhiteBalancePreset.AsShot,
+                LensCorrectionMode = LensCorrectionMode.Off,
+                StraightenAngleDeg = 2f,
+                PerspectiveVertical = 10f,
+                PerspectiveHorizontal = 4f
+            };
+            ApplyEditWithoutLens(engine, edit);
+
+            int canvasW = image.Metadata.DisplayWidth;
+            int canvasH = image.Metadata.DisplayHeight;
+            // The fitted picture's own size: the working picture after the
+            // geometry, which is what both renders must agree on. The
+            // buffer is the canvas' worst case; the call reports the
+            // fitted size and the array is dropped immediately.
+            _ = DebugLinear(engine, image, 0, 0, canvasW, canvasH, out int fittedW, out int fittedH);
+            _output.WriteLine("X-T4 {0}x{1} canvas, fitted {2}x{3}", canvasW, canvasH, fittedW, fittedH);
+            Assert.True(fittedW > 64 && fittedH > 64);
+
+            // The same render without masks, so the masked result below is
+            // shown to move the picture (a vacuous mask would hide a
+            // broken mapping behind a zero seam).
+            PreviewFrame unmasked = await engine.RenderPreviewAsync(
+                image, edit, 0f, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint,
+                new RenderPreviewRequest(TargetWidth: fittedW, TargetHeight: fittedH));
+
+            engine.SetMasks(MaskedSunset());
+            Assert.True(engine.HasMasks);
+
+            PreviewFrame whole = await engine.RenderPreviewAsync(
+                image, edit, 0f, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint,
+                new RenderPreviewRequest(TargetWidth: fittedW, TargetHeight: fittedH));
+            Assert.Equal(fittedW, whole.Width);
+            Assert.Equal(fittedH, whole.Height);
+
+            int controlW = Math.Min(512, fittedW);
+            int controlH = Math.Min(384, fittedH);
+            Metrics control = CompareBgra(
+                whole.BgraBytes, fittedW, unmasked.BgraBytes, controlW, controlH,
+                (fittedW - controlW) / 2, (fittedH - controlH) / 2);
+            _output.WriteLine(
+                "X-T4 masked vs unmasked centre: dE00 mean {0:F4} max {1:F3}",
+                control.Mean, control.Max);
+            Assert.True(control.Mean > 0.2,
+                $"the mask barely moved the picture (mean {control.Mean:F4}); the seam check would be vacuous");
+
+            int roiW = Math.Min(512, Math.Max(64, fittedW / 3));
+            int roiH = Math.Min(384, Math.Max(64, fittedH / 4));
+            var cases = new (string Name, int X, int Y)[]
+            {
+                ("centre", (canvasW - roiW) / 2, (canvasH - roiH) / 2),
+                ("corner", canvasW - roiW - 64, canvasH - roiH - 64)
+            };
+            foreach (var (name, roiX, roiY) in cases)
+            {
+                (int x0, int y0, int w, int h) = MapRoi(
+                    roiX, roiY, roiW, roiH, canvasW, canvasH, fittedW, fittedH);
+                PreviewFrame region = await engine.RenderPreviewAsync(
+                    image, edit, 0f, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint,
+                    new RenderPreviewRequest(
+                        RoiX: roiX, RoiY: roiY, RoiW: roiW, RoiH: roiH,
+                        TargetWidth: w, TargetHeight: h));
+                Assert.Equal(w, region.Width);
+                Assert.Equal(h, region.Height);
+
+                Metrics metrics = CompareBgra(
+                    whole.BgraBytes, fittedW, region.BgraBytes, w, h, x0, y0);
+                _output.WriteLine(
+                    "X-T4 masked geometry {0}: dE00 mean {1:F4} p95 {2:F4} max {3:F3} over {4}x{5}",
+                    name, metrics.Mean, metrics.P95, metrics.Max, w, h);
+                Assert.True(metrics.Mean < 0.5,
+                    $"{name}: seam mean {metrics.Mean:F4} p95 {metrics.P95:F4} max {metrics.Max:F3}");
+                Assert.True(metrics.P95 < 0.65,
+                    $"{name}: p95 {metrics.P95:F4} above the 0.6 seam tolerance");
+            }
+
+            string dir = Path.Combine(Path.GetTempPath(), $"gc_m2_geometry_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(dir);
+            try
+            {
+                string output = Path.Combine(dir, "masked.png");
+                await engine.ExportAsync(
+                    raw, output, edit,
+                    new PhotoExportSettings
+                    {
+                        Format = PhotoExportFormat.Png,
+                        LongEdge = 1200,
+                        OutputSharpening = OutputSharpeningLevel.Off
+                    });
+                var info = new FileInfo(output);
+                Assert.True(info.Exists && info.Length > 0, "the masked export produced no bytes");
+                _output.WriteLine(
+                    "X-T4 masked geometry export: {0:N0} bytes at {1}", info.Length, output);
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        }
+
+        private static (int X0, int Y0, int W, int H) MapRoi(
+            int roiX, int roiY, int roiW, int roiH,
+            int canvasW, int canvasH, int workW, int workH)
+        {
+            // Mirrors preview.rs's roi_region with rounding half away
+            // from zero, as Rust's f32::round does for positive values.
+            static int Round(float v) => (int)MathF.Floor(v + 0.5f);
+            float sx = workW / (float)canvasW;
+            float sy = workH / (float)canvasH;
+            int x0 = Math.Min(Round(roiX * sx), workW - 1);
+            int y0 = Math.Min(Round(roiY * sy), workH - 1);
+            int x1 = Round((roiX + roiW) * sx);
+            int y1 = Round((roiY + roiH) * sy);
+            int w = Math.Clamp(x1 - x0, 1, workW - x0);
+            int h = Math.Clamp(y1 - y0, 1, workH - y0);
+            return (x0, y0, w, h);
+        }
+
+        private static Metrics CompareBgra(
+            byte[] whole, int wholeW, byte[] region, int w, int h, int x0, int y0)
+        {
+            int n = w * h;
+            var de = new double[n];
+            double sum = 0;
+            double max = 0;
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int a = ((y0 + y) * wholeW + (x0 + x)) * 4;
+                    int b = (y * w + x) * 4;
+                    double d = ColorMetrics.DeltaE00Unit(
+                        whole[a + 2] / 255.0, whole[a + 1] / 255.0, whole[a] / 255.0,
+                        region[b + 2] / 255.0, region[b + 1] / 255.0, region[b] / 255.0);
+                    int i = y * w + x;
+                    de[i] = d;
+                    sum += d;
+                    max = Math.Max(max, d);
+                }
+            }
+            Array.Sort(de);
+            return new Metrics(sum / n, de[(int)(n * 0.95)], max);
+        }
+
+        private static GreyCardMaskSet MaskedSunset()
+        {
+            var mask = new GreyCardMask();
+            mask.Components.Add(new GreyCardMaskComponent
+            {
+                Shape = new GreyCardRadialMaskShape(
+                    new GreyCardMaskPoint(0.5, 0.5), new GreyCardMaskPoint(0.7, 0.7), 0.0, 0.6)
+            });
+            var set = new GreyCardMaskSet();
+            set.Masks.Add(new GreyCardMaskEntry
+            {
+                Id = 1,
+                Name = "Centre",
+                Enabled = true,
+                Opacity = 1.0,
+                Mask = mask,
+                Look = new GreyCardMaskLook
+                {
+                    Exposure = 0.25,
+                    Contrast = 1.12,
+                    Temperature = 5600.0,
+                    Saturation = 0.15,
+                    Clarity = 0.2,
+                    Texture = 0.15
+                }
+            });
+            return set;
+        }
+
         private sealed record Metrics(double Mean, double P95, double Max);
 
         private static Metrics Compare(float[] full, float[] crop, int w, int h)
