@@ -51,7 +51,7 @@ applied patch and `--ignore-whitespace --recount` for the CRLF patch
 files. Patches 0003, 0007, 0008, 0009, 0011, 0012 and 0015 are the
 FFI's own plumbing and are not applied to the crates.
 `docs/engine-swap/PATCH_REBASE.md` is the documented procedure. The
-viewport ABI is 6; `verify-greycard-ffi.ps1` expects `6:<fingerprint>`.
+viewport ABI is 7; `verify-greycard-ffi.ps1` expects `7:<fingerprint>`.
 
 ## Vendored tests
 
@@ -106,6 +106,7 @@ tree.
 | 0014 | `fuji_pixel`/`fuji_apply_color_chrome`, the transfer tables and accessors |
 | 0015 | the seven viewport exports, the capability bits and ABI 6 |
 | 0016 | the CRLF-normalized golden fixtures |
+| 0017 | `gc_viewport_adapter_info`, `gc_viewport_plan`, the cached probe and ABI 7 |
 
 A dropped or conflicting hunk fails this test before the C# suite can
 measure a changed engine.

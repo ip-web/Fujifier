@@ -81,7 +81,7 @@ namespace Fujify.Tests
         public void CapabilityIsHonestAndTheCpuPathSurvives()
         {
             if (!GreyCardNative.IsAvailable) return;
-            Assert.Equal(6u, GreyCardNative.gc_abi_version());
+            Assert.Equal(7u, GreyCardNative.gc_abi_version());
             var caps = Capability(0);
             _output.WriteLine(
                 "viewport: adapter {0} ({1}), limits {2}, shader {3}, textures 2D {4} 3D {5}",
@@ -117,6 +117,90 @@ namespace Fujify.Tests
                 Assert.Equal(GreyCardNative.Ok, code);
                 Assert.NotEqual(IntPtr.Zero, viewport);
                 GreyCardNative.gc_viewport_destroy(viewport);
+            }
+        }
+
+        /// <summary>V2: the adapter query initializes the device without
+        /// drawing and reports what the host chooses from; the plan picks
+        /// the two-pass viewport, the single pass or the CPU finish for
+        /// several source sizes, and the software adapter falls back with
+        /// a reason instead of failing.</summary>
+        [Fact]
+        public void TheAdapterAndThePlanChooseThePathBeforeAnyViewport()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            Assert.Equal(7u, GreyCardNative.gc_abi_version());
+            var queried = GreyCardNative.QueryViewportAdapter();
+            Assert.NotNull(queried);
+            var adapter = queried!;
+            _output.WriteLine(
+                "adapter: present {0} '{1}', {2} / {3}, 2D {4} 3D {5}, buffer {6} B, " +
+                "uniform binding {7} B, storage {8}, f32 filterable/renderable {9}/{10}, " +
+                "f16 renderable/filterable {11}/{12}, limits {13}, shader {14}",
+                adapter.Present, adapter.Name, adapter.Backend, adapter.Type,
+                adapter.MaxTexture2d, adapter.MaxTexture3d, adapter.MaxBufferSize,
+                adapter.MaxUniformBinding, adapter.MaxStorageBuffers,
+                adapter.Float32Filterable, adapter.Float32Renderable,
+                adapter.Float16Renderable, adapter.Float16Filterable,
+                adapter.LimitsAdequate, adapter.ShaderCompiled);
+            var swQueried = GreyCardNative.QueryViewportAdapter(GreyCardNative.ViewportForceSoftware);
+            Assert.NotNull(swQueried);
+            var software = swQueried!;
+            _output.WriteLine(
+                "software adapter: present {0} '{1}', type {2}, shader {3}",
+                software.Present, software.Name, software.Type, software.ShaderCompiled);
+
+            var cases = new (uint Width, uint Height, uint Edge)[]
+            {
+                (1029, 685, 1600),
+                (6000, 4000, 1600),
+                (8192, 5464, 1600),
+                (8192, 5464, 0),
+                (12000, 8000, 3000),
+            };
+            foreach (var c in cases)
+            {
+                var planned = GreyCardNative.PlanViewport(c.Width, c.Height, c.Edge);
+                Assert.NotNull(planned);
+                var plan = planned!;
+                _output.WriteLine(
+                    "{0}x{1} at edge {2}: mode {3}, display {4}x{5}, intermediate {6} " +
+                    "({7} B), reason '{8}'",
+                    c.Width, c.Height, c.Edge, plan.Mode, plan.DisplayWidth,
+                    plan.DisplayHeight, plan.Intermediate, plan.IntermediateBytes,
+                    plan.Reason);
+                bool canRun = adapter.Present && adapter.ShaderCompiled &&
+                    adapter.LimitsAdequate &&
+                    plan.DisplayWidth <= adapter.MaxTexture2d &&
+                    plan.DisplayHeight <= adapter.MaxTexture2d;
+                Assert.Equal(
+                    canRun ? GreyCardNative.GreyCardViewportMode.TwoPass
+                        : GreyCardNative.GreyCardViewportMode.Cpu,
+                    plan.Mode);
+                if (canRun)
+                {
+                    Assert.NotEqual(
+                        GreyCardNative.GreyCardViewportIntermediate.None, plan.Intermediate);
+                    Assert.True(
+                        plan.IntermediateBytes >=
+                            (ulong)plan.DisplayWidth * plan.DisplayHeight * 8);
+                }
+            }
+
+            var cpuPlanned = GreyCardNative.PlanViewport(
+                1029, 685, 1600, GreyCardNative.ViewportForceSoftware);
+            Assert.NotNull(cpuPlanned);
+            var onCpu = cpuPlanned!;
+            _output.WriteLine(
+                "software plan: mode {0}, reason '{1}'", onCpu.Mode, onCpu.Reason);
+            if (software.Present && software.ShaderCompiled)
+            {
+                Assert.NotEqual(GreyCardNative.GreyCardViewportMode.Cpu, onCpu.Mode);
+            }
+            else
+            {
+                Assert.Equal(GreyCardNative.GreyCardViewportMode.Cpu, onCpu.Mode);
+                Assert.False(string.IsNullOrWhiteSpace(onCpu.Reason));
             }
         }
 

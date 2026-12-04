@@ -1,0 +1,54 @@
+FFI patch 0017 — the GPU capability query and the path plan (V2, step 1)
+
+Why: phones have weaker GPUs than the desktop the viewport was built
+on, and the host must know what the adapter can do before it allocates
+a viewport for a picture. ABI 7 adds two exports that answer without
+rendering anything:
+
+  gc_viewport_adapter_info  initialize an adapter and the viewport's
+                            pipelines (no draw, no picture), and report
+                            the backend (Vulkan/Metal/DX12/GL), the
+                            adapter's name and type (integrated,
+                            discrete, virtual, CPU/software), the 2D/3D
+                            texture sides, the maximum buffer, the
+                            bind-group/storage/uniform limits the shader
+                            depends on, and whether Rgba32Float is
+                            filterable/renderable and Rgba16Float is
+                            renderable/filterable. A request flag asks
+                            for the software adapter, as the V1
+                            capability query does. A shader that does
+                            not compile is reported with its error, not
+                            a panic.
+
+  gc_viewport_plan          "can this adapter run the viewport for a
+                            W x H source at preview edge E, and in which
+                            mode?" The answer is the CPU finish (the
+                            existing path stays and is named), the
+                            single pass, or the two pass — with a
+                            reason string when the best path is not
+                            available. The display size is the CPU
+                            develop's, the long edge at E; the plan also
+                            reports the intermediate format and bytes.
+
+The adapter probe is cached once per adapter kind, so a host that asks
+several sizes does not compile the shader again. The plan is the
+fallback order: CPU, then single pass, then two pass only when a
+16-bit float intermediate is renderable and filterable at the source
+size and the shader's limits hold.
+
+ABI 7: `gc_abi_version() == 7`. GC_ABI_VERSION, the C# AbiVersion,
+`verify-greycard-ffi.ps1` and the export list move together.
+
+Against: native/greycard_ffi/src/viewport.rs (the structs, Probe, the
+plan rule, the two exports and their tests), native/greycard_ffi/src/lib.rs
+(ABI 7), native/greycard_ffi/tests/patch_regression.rs (the marker),
+Fujify/Services/PhotoEditor/GreyCardNative.cs (the typed records and
+P/Invokes), Fujify.Tests/GreyCardViewportTests.cs (desktop query,
+software query, sizes).
+
+Tests: `viewport::tests::the_adapter_is_reported_before_any_render`
+and `the_plan_chooses_the_path_for_sizes` in the FFI crate; the same
+two queries in C# (`GreyCardViewportTests`). Without an adapter the
+tests skip with a printed message; the software adapter answers CPU
+with a reason, so the CPU finish remains the answer rather than a
+crash.

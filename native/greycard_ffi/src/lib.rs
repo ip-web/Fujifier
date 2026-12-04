@@ -33,7 +33,7 @@ pub mod viewport;
 /// S28 added the export descriptor's author and copyright; S-L2 added
 /// the lens database and controls (ABI 5); the GPU viewport adds its
 /// six exports as ABI 6.
-pub const GC_ABI_VERSION: u32 = 6;
+pub const GC_ABI_VERSION: u32 = 7;
 pub const GC_PING: i32 = 0x5049_4E47;
 
 pub const GC_OK: i32 = 0;

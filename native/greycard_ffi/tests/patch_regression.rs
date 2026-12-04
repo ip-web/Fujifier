@@ -197,8 +197,8 @@ fn patch_0015_viewport_abi_remains() {
     let ffi = read("native/greycard_ffi/src/lib.rs");
     assert!(ffi.contains("pub mod viewport;"), "0015 lost: the module");
     assert!(
-        ffi.contains("pub const GC_ABI_VERSION: u32 = 6;"),
-        "0015 lost: ABI 6"
+        ffi.contains("pub const GC_ABI_VERSION: u32 = 7;"),
+        "0015 lost: ABI 7"
     );
     assert!(
         read("native/greycard_ffi/src/preview.rs").contains("pub fn fujifilm_finish("),
@@ -371,3 +371,25 @@ fn patch_0013_lens_ffi_exports_remain() {
         "0013 lost: the automatic match gate"
     );
 }
+
+#[test]
+fn patch_0017_viewport_plan_remains() {
+    let viewport = read("native/greycard_ffi/src/viewport.rs");
+    for marker in [
+        "gc_viewport_adapter_info",
+        "gc_viewport_plan",
+        "GC_VIEWPORT_MODE_TWO_PASS",
+        "GC_VIEWPORT_MODE_SINGLE_PASS",
+        "GC_VIEWPORT_VIEW_BLOCKS",
+        "fn probe(",
+        "fn display_size(",
+    ] {
+        assert!(viewport.contains(marker), "0017 lost: {marker}");
+    }
+    assert!(
+        read("native/greycard_ffi/src/lib.rs").contains("pub const GC_ABI_VERSION: u32 = 7;"),
+        "0017 lost: ABI 7"
+    );
+    assert!(patch("0017-viewport-plan.patch").contains("gc_viewport_plan"));
+}
+

@@ -118,12 +118,21 @@ vendored tree is the copy's current state with these patches already applied.
   byte-for-byte golden tests pass on a Windows checkout whose fixture
   has CRLF. The writer's bytes are LF everywhere and the snapshot hashes
   normalize CRLF, so no product bytes change.
+- `0017-viewport-plan.patch` — V2, step 1. FFI: ABI 7 adds
+  `gc_viewport_adapter_info` (initialize an adapter and the pipelines
+  without drawing; report the backend, adapter name and type, texture
+  and buffer limits, the float format's renderable/filterable flags and
+  the shader's compile state) and `gc_viewport_plan` ("can the viewport
+  run this source at this preview edge, and in which mode — CPU, single
+  pass or two pass — with a reason"). The probe is cached per adapter.
+  The vendored crates are unchanged.
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
-0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013, 0014, 0015
-or 0016 loses its marker on an upstream bump. 0003, 0007, 0008, 0009,
-0011, 0012 and 0015 are the FFI itself and are covered by their exports
-and markers; 0013 and 0014 carry both vendored-crate and FFI changes.
+0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013, 0014, 0015,
+0016 or 0017 loses its marker on an upstream bump. 0003, 0007, 0008,
+0009, 0011, 0012, 0015 and 0017 are the FFI itself and are covered by
+their exports and markers; 0013 and 0014 carry both vendored-crate and
+FFI changes.
 
 The spike's workspace-member additions are not in this series: the
 vendored workspace lists six crates now — the five Fujify embeds plus

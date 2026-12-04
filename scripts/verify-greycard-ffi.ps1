@@ -56,7 +56,7 @@ function Read-Fingerprint {
 }
 
 $actual = Read-Fingerprint
-$want = "6:$expected"
+$want = "7:$expected"
 if ($actual -ne $want -and -not $NoRebuild) {
     $cargo = Get-Command cargo -ErrorAction SilentlyContinue
     if ($cargo) {
