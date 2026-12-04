@@ -38,6 +38,14 @@ namespace Fujify.Services.PhotoEditor
         public const int ErrIo = 5;
         public const int ErrAbi = 6;
         public const int ErrCancelled = 7;
+        /// <summary>V2: the viewport frame did not finish within its
+        /// deadline; the viewport is failed and the host takes the CPU
+        /// path.</summary>
+        public const int ErrViewportTimeout = 8;
+        /// <summary>The GPU device was lost while a viewport frame
+        /// waited; the viewport is failed and the host takes the CPU
+        /// path.</summary>
+        public const int ErrViewportDeviceLost = 9;
         public const int PingValue = 0x50494E47;
         public const uint FujifilmPreserveHue = 1;
         public const uint PixelF32RgbLinearWorking = 2;
@@ -1034,6 +1042,19 @@ namespace Fujify.Services.PhotoEditor
             if (len < 0) len = buffer.Length;
             return Encoding.UTF8.GetString(buffer, 0, len);
         }
+
+        /// <summary>V2: a viewport frame that timed out or lost its
+        /// device; the viewport is failed and the caller keeps the CPU
+        /// path.</summary>
+        public static bool IsViewportFailure(int code) =>
+            code is ErrViewportTimeout or ErrViewportDeviceLost;
+
+        public static string ViewportFailureText(int code) => code switch
+        {
+            ErrViewportTimeout => "the viewport frame reached its deadline",
+            ErrViewportDeviceLost => "the GPU device was lost",
+            _ => string.Empty,
+        };
 
         public static string Name(byte[] bytes)
         {

@@ -615,7 +615,10 @@ namespace Fujify.Services.PhotoEditor
                 if (code != GreyCardNative.Ok)
                 {
                     DestroyViewport();
-                    return Fail($"the viewport render failed: {renderError}");
+                    string status = GreyCardNative.ViewportFailureText(code);
+                    return Fail(status.Length > 0
+                        ? $"the viewport stopped: {status}; {renderError}"
+                        : $"the viewport render failed: {renderError}");
                 }
                 if (width <= 0 || height <= 0 || width != request.TargetWidth ||
                     height != request.TargetHeight)
