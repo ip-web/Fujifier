@@ -202,3 +202,85 @@ default limits: it draws the full renderer's split within 1 code
 keeps `fs_develop`, `fs_split` and `vs_main` and drops `fs_main`. The
 existing split parity gate still passes (single vs two pass at exact
 views max 1 code), as do the Color Chrome and FX Blue finish tests.
+
+## 2026-12-04 — the 24 MP stall: pass-A strips, a frame deadline, and a size cap (patch 0021)
+
+### Root cause
+
+The 24 MP first frame was not slow: it never completed. Instrumenting
+the frame showed upload finished in 0.3 s, **both** `render_split`
+submissions returned, and `device.poll(wait_indefinitely)` in the
+read-back never returned: the GPU command stream for pass A wedged,
+with no device loss, no timeout and no driver line in logcat. The
+earlier 24 MP reboot (S22U_REPORT) was the same class of failure on a
+previous GPU workload.
+
+The sweep located the cliff at the **size of one pass-A submission**:
+
+| Source | Frame | Upload | GPU bytes | VmHWM |
+|---|---|---|---|---|
+| 4583×3055 (14.0 MP), single submission | 1555.1 ms | 244.6 ms | 230,895,004 | 649.2 MiB |
+| 4900×3267 (16.0 MP), single submission | 1727.3 ms | 210.6 ms | 263,010,764 | 725.5 MiB |
+| 5200×3467 (18.0 MP), single submission | 1947.9 ms | 391.4 ms | 295,332,364 | 802.3 MiB |
+| 5343×3562 (19.0 MP), single submission | 2039.6 ms | 231.5 ms | 311,386,220 | 840.2 MiB |
+| 5477×3651 (20.0 MP), single submission | **stalled >30 s** | 236–279 ms | 326,822,396 | 877.0 MiB |
+| 5477×3651 (20.0 MP), pass A in 512-row strips | 2225.5 ms | 278.9 ms | 326,822,396 | 877.3 MiB |
+| 6000×4000 (24.0 MP), strips | 2611.9 ms | 356.9 ms | 390,877,964 | 1029.0 MiB |
+| 6240×4160 (26.0 MP), strips | 2742.5 ms | 961.2 ms | 422,212,364 | 1102.1 MiB |
+
+A 30 s harness deadline (heartbeat every 2 s) killed the 20 MP run with
+RSS flat at 507 MB: the process was alive and waiting, not allocating.
+Flushing the upload so its staging buffer is freed before the first
+frame did **not** fix it; the texture sizes are unchanged by the strips
+and 26 MP then completed 208 MB per texture. The cause is one very
+large pass-A draw hitting the Adreno 730's command stream, not GPU
+memory, a texture limit or an upload. 22 MP was not run before the fix
+(the 20 MP stall stopped the sweep); after the fix 24 and 26 MP ran.
+
+### Fix (patch 0021)
+
+- Pass A draws in `PASS_A_STRIP` (512) rows, one submission per strip,
+  through the existing `Part` rect, with the strip's view left the
+  whole target's and no tile origin so `frame_at` maps absolute
+  framebuffer pixels. The strips are the untiled arithmetic: a 300×1100
+  frame (3 strips) is within 1 code of the single pass on the desktop
+  (mean 0.03).
+- The upload is submitted and waited for, so the staging buffer of a
+  large picture is released before the first frame's textures.
+- A frame waits at most `GC_VIEWPORT_FRAME_DEADLINE` (10 s). Past it the
+  FFI answers `GC_ERR_VIEWPORT_TIMEOUT` (8); a device lost while
+  waiting answers `GC_ERR_VIEWPORT_DEVICE_LOST` (9), with the driver's
+  callback message. The viewport is failed and every later render
+  returns the same status; C# maps both to the CPU fallback.
+- The plan caps integrated adapters at
+  `GC_VIEWPORT_SAFE_INTEGRATED_PIXELS` (26,000,000 source pixels) and
+  answers CPU with "exceeds the safe GPU source size for this adapter;
+  the CPU path is used". Discrete adapters keep the uncapped plan.
+  Margin: 26 MP completed in 2.69 s against the 10 s deadline, 3.7×.
+
+### Device results (final build)
+
+Battery 100 % throughout; thermal zone 37.0–55.3 °C, cooled between
+stages; the phone stayed responsive (`adb get-state`,
+`sys.boot_completed=1`, uptime 22:51), no reboot, no device-lost and no
+GPU timeout in logcat. USB. The harness binary was removed afterwards.
+
+| Source | First | View-only | Develop (median of 5) | GPU bytes | Process (VmHWM / RSS / Pss) |
+|---|---|---|---|---|---|
+| 4000×3000 (12 MP) | 1317.9 ms | 20.9 ms | **1248.6 ms** (1244.2–1259.5) | 199,729,164 | 571.2 / 263.2 / 246.3 MiB |
+| 5200×3467 (18 MP) | 1969.2 ms | 13.1 ms | **1927.7 ms** (1910.9–1999.6) | 295,332,364 | 800.5 / 330.8 / 314.7 MiB |
+| 6000×4000 (24 MP) | 2559.0 ms | 14.3 ms | **2530.1 ms** (2518.6–2591.0) | 390,877,964 | 1029.0 / 400.0 / 384.1 MiB |
+| 6240×4160 (26 MP) | 2715.8 ms | 13.7 ms | **2690.4 ms** (2679.1–2726.0) | 422,212,364 | 1103.2 / 423.4 / 407.7 MiB |
+
+GPU against the phone's CPU finish at 26 MP, 1:1: **max 1 code, mean
+0.060**. The CPU finish at the 1600×1067 display size is 267.1 ms
+(249.5–268.2), against a 2690.4 ms GPU develop at 26 MP; a pan or zoom
+is 13.7 ms on the GPU.
+
+**Recommendation:** enable the GPU viewport on this class for **pan and
+zoom only** (13–21 ms, against 267+ ms for a CPU finish). A develop
+change (exposure, tone, color, a slider) redraws pass A at the source
+size: 1.25 s at 12 MP and 2.69 s at 26 MP, slower than the CPU
+develop+finish at the display size (~0.4–0.9 s in the S22 report), so
+slider moves should stay on the CPU path. The plan cap keeps sources
+past 26 MP on the CPU.

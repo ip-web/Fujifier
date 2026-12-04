@@ -45,7 +45,7 @@ manifest with `scripts/update-greycard-snapshot.ps1`; both scripts use
 
 `scripts/rebase-greycard-patches.ps1` copies a newer GreyCard checkout's
 six crates and workspace files, vendors the test fixtures, and applies
-patches 0001, 0002, 0004, 0005, 0010, 0013, 0014, 0016, 0018, 0019 and 0020
+patches 0001, 0002, 0004, 0005, 0010, 0013, 0014, 0016, 0018, 0019, 0020 and 0021
 (0006 too, when present). It uses `git apply --reverse --check` to skip an already
 applied patch and `--ignore-whitespace --recount` for the CRLF patch
 files. Patches 0003, 0007, 0008, 0009, 0011, 0012, 0015 and 0017 are the
@@ -111,6 +111,7 @@ tree.
 | 0018 | `fs_split`, tap 5, `render_split`, `DrawMode`, the split tests |
 | 0019 | `Raster::from_planes` and the public `finish::decode` (M2 masks) |
 | 0020 | the split-only module (`fs_develop`, `Renderer::new_split`, the no-`fs_main` cut) and the two-pass fallback |
+| 0021 | the pass-A strips and upload flush, the frame wait's deadline and device loss, and the integrated source cap |
 
 A dropped or conflicting hunk fails this test before the C# suite can
 measure a changed engine.
