@@ -113,6 +113,7 @@ parallelism and the shared fixtures.
 | Full gate (`-All`, after S33) | 65 | — | 588.7 s | — |
 | Full gate (`-All`, after L5) | 69 | — | 656.8 s | — |
 | Full gate (`-All`, after the V2 viewport) | 71 | — | 650.7 s | — |
+| Full gate (`-All`, after the V3 host) | 74 | — | 592.1 s | 2026-12-04, 0 failures |
 
 The fast loop is dominated by the five serial heavy `Fast` classes (~37 s);
 the other 34 classes finish in about 60 s at three-way parallelism instead of
@@ -121,8 +122,10 @@ about 80 s serially.
 The full gate passed once at 451.9 s / 0 failures (2026-12-04) before S32,
 once at 459.8 s / 0 failures across 63 classes after S32, once at
 588.7 s / 0 failures across 65 classes after S33, and once at 650.7 s /
-0 failures across 71 classes (715 tests) for the V2 viewport merge. The
-second ceremonial pass is still required before a release merge.
+0 failures across 71 classes (715 tests) for the V2 viewport merge, and
+once at 592.1 s / 0 failures across 74 classes (733 tests) for the V3
+host merge. The second ceremonial pass is still required before a
+release merge.
 
 ### Slowest classes before
 
