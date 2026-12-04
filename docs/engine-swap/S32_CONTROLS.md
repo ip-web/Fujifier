@@ -7,6 +7,11 @@ stays unmapped. Dynamic range is investigated and left unmapped with
 its evidence; ACROS and Color Chrome are investigated read-only with a
 proposal, not implemented.
 
+> **S33 supersedes three rows below.** ACROS, Color Chrome / FX Blue and
+> the keystone are now implemented; see `S33_FUJIFILM.md` for their
+> formulas, test vectors, comparisons and costs. The S32 tables remain
+> as the proposal and evidence trail.
+
 The default Fujify engine is byte-identical; the S14 hashes are at the
 end.
 
@@ -16,7 +21,7 @@ end.
 |---|---|---|---|
 | Film simulation | supported | official profile and LUT strength | LUT verified by SHA-256 |
 | Custom LUT | unmapped | — | no GreyCard input space; preview degrades to Neutral and says so |
-| ACROS filter | unmapped (proposed) | — | needs a scene-linear pre-LUT gain; proposal below |
+| ACROS filter | supported (S33) | gains × M(2020→sRGB)/M(sRGB→2020) | scene-linear 3×3 after WB, before the detail stages |
 | White balance | supported | as-shot or temperature/tint (Duv) | — |
 | WB fine shift | unmapped | — | raw edits have no R/B shift; the as-shot offset is a picture's |
 | Light (exposure, contrast, highlights, shadows, whites, blacks) | supported | stops; contrast slope 1 ± 0.20; blacks ±0.3 | — |
@@ -32,7 +37,7 @@ end.
 | Colour NR | unmapped | — | fixed engine chroma multiplier |
 | Hot pixels | unmapped | — | develop-time switch, not an edit field |
 | Dehaze | approximate | /100 | scene develop before the LUT, not after |
-| Color Chrome / FX Blue | unmapped (proposed) | — | needs a post-LUT display op; proposal below |
+| Color Chrome / FX Blue | supported (S33) | 0…1 (×0.437); FX Blue 0…1 | display-encoded chroma op after the LUT |
 | Tone curve (parametric + points) | approximate | /100; points 0…1 | master/channel order differs |
 | Point colour | unmapped | — | no targeted ranges |
 | Color grading | approximate | wheel hue sRGB→Oklab; sat·0.475; balance /100 | three wheels + balance only; no global/luminance/blend |
@@ -42,7 +47,7 @@ end.
 | Grain | approximate | amount/100; size 0.1+1.9·s/100; roughness/100 | cubic crystals, not Fujify's law |
 | Optical effects | unmapped | — | no diffusion/halation/bleach/fade |
 | Geometry (crop, quarter turns, flips) | supported | fractions; turns; mirror | — |
-| Straighten & keystone | approximate | angle −θ; tilt per the frame shape | centre-scale normalisation not reproduced |
+| Straighten & keystone | supported (S33) | angle −θ; tilt per the frame shape | centre-scale normalisation folded; row exact |
 | Upright, rotate, aspect, scale, offsets | unmapped | — | no detector or separate fields |
 | Lens correction | unmapped | — | GreyCard applies the file's profile with auto-scale, unchanged |
 | Masks, retouch, lens blur | unmapped | — | GreyCard-only in a later step |
@@ -157,8 +162,8 @@ few megabytes and a few milliseconds.
 | Perspective rotate / aspect / scale / X,Y offset | No separate fields; the one fine angle is the straighten control, and crop can approximate a scale or offset by hand. | unmapped |
 | Perspective constrain crop | GreyCard always fits the frame to the source, so the preview behaves as constrained whether or not the switch is on. | unmapped |
 | Dynamic range (100/200/400) | See the section below: Fujify couples a +0/+1/+2 stop base lift with a pre-LUT rational highlight shoulder above middle grey; GreyCard has only the frame's `lift`, read from EXIF, and no edit control or shoulder. | unmapped |
-| ACROS filter (`MonoFilter`) | No filter field; the ACROS LUT renders monochrome. Proposal below: a scene-linear 3×3 gain after WB and before the develop stages. | unmapped, proposed |
-| Color Chrome / FX Blue | No chroma-density stage. Proposal below: a display-encoded op immediately after the Fujifilm LUT and before the curves. | unmapped, proposed |
+| ACROS filter (`MonoFilter`) | No filter field in GreyCard. **Mapped in S33** as a scene-linear 3×3 gain after WB and before the detail stages (`fujifilm.mono_filter`). | mapped (S33) |
+| Color Chrome / FX Blue | No chroma-density stage in GreyCard. **Mapped in S33** inside the Fujifilm finish, on the display-encoded LUT output before the curves (`fujifilm.color_chrome`). | mapped (S33) |
 
 ## Dynamic range — what it is, and why GreyCard has no faithful control
 

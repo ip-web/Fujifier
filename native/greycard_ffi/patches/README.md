@@ -74,11 +74,15 @@ vendored tree is the copy's current state with these patches already applied.
   `fujifilm.color_chrome` from the edit JSON, adds it to the preview's
   baked finish, and extends `GcFujifilmParams` (ABI 4) so the standalone
   stage can be driven with numeric vectors.
+- `0012-fujifilm-stage-timing.patch` — S33. `gc_debug_stage` gains
+  stages 14 (the ACROS filter, through the develop's own helper) and 15
+  (the Color Chrome op) for the 12/24/45 MP measurements. The app never
+  calls them.
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
-0004, 0005, 0006, 0007, 0008, 0009, 0010 or 0011 loses its marker on an
-upstream bump. 0003, 0007, 0008, 0009 and 0011 are the FFI itself and
-are covered by their exports and markers.
+0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011 or 0012 loses its marker
+on an upstream bump. 0003, 0007, 0008, 0009, 0011 and 0012 are the FFI
+itself and are covered by their exports and markers.
 
 The spike's workspace-member additions are not in this series: the vendored
 workspace lists only the five crates Fujify embeds.

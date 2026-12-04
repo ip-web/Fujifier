@@ -23,6 +23,7 @@ use greycard_edit::mixer::Mixer;
 use greycard_edit::tint::Tint;
 use greycard_edit::vignette::{Place, Vignette};
 use greycard_render::finish::{mix_with, shade_by};
+use greycard_render::fujifilm::apply_color_chrome;
 use greycard_render::geometry;
 use greycard_render::output_sharpen::{self, Params};
 
@@ -45,6 +46,10 @@ pub const STAGE_OKLAB_BW: u32 = 11;
 pub const STAGE_GRADING: u32 = 12;
 /// S32.4: straighten and keystone through the render's own geometry.
 pub const STAGE_GEOMETRY: u32 = 13;
+/// S33: the ACROS colour filter's working-space matrix on the developed
+/// picture, and the Color Chrome / FX Blue op on encoded values.
+pub const STAGE_MONO_FILTER: u32 = 14;
+pub const STAGE_COLOR_CHROME: u32 = 15;
 
 #[repr(C)]
 pub struct GcDebugStageDesc {
@@ -241,6 +246,35 @@ pub fn apply_stage(desc: &GcDebugStageDesc, buffer: &mut [f32]) -> Result<(), St
             let n = buffer.len().min(shaped.data.len());
             buffer[..n].copy_from_slice(&shaped.data[..n]);
         }
+        STAGE_MONO_FILTER => {
+            // The develop's ACROS filter: the real helper clones the
+            // borrowed picture, so its timing and peak include that copy.
+            let image = WorkingImage::from_data(width, height, buffer.to_vec())
+                .map_err(|e| e.to_string())?;
+            let filter = if (1.0..=3.0).contains(&amount) {
+                amount as u32
+            } else {
+                1
+            };
+            let filtered = crate::preview::apply_mono_filter(&image, filter)
+                .ok_or("the mono filter matrix is active")?;
+            buffer.copy_from_slice(&filtered.data);
+        }
+        STAGE_COLOR_CHROME => {
+            // Color Chrome on values already in the sRGB encoding (the
+            // LUT output is where the finish runs it). Strong at the
+            // amount's strength, FX Blue at the amount of a second pass
+            // is not needed for cost: both loops are in one call.
+            let chrome = amount.clamp(0.0, 1.0);
+            for px in buffer.chunks_exact_mut(3) {
+                let out = apply_color_chrome(
+                    [px[0].clamp(0.0, 1.0), px[1].clamp(0.0, 1.0), px[2].clamp(0.0, 1.0)],
+                    chrome,
+                    0.5 * chrome,
+                );
+                px.copy_from_slice(&out);
+            }
+        }
         _ => return Err(format!("unknown stage {}", desc.stage)),
     }
     Ok(())
@@ -364,6 +398,28 @@ mod tests {
             spread = spread.max(hi - lo);
         }
         assert!(spread > 0.002, "grading left the grey neutral: {spread}");
+    }
+
+    #[test]
+    fn mono_filter_lifts_red_over_blue() {
+        let mut buffer = vec![0.0f32; 2 * 3];
+        buffer[0..3].copy_from_slice(&[0.8, 0.05, 0.05]);
+        buffer[3..6].copy_from_slice(&[0.05, 0.05, 0.8]);
+        apply_stage(&desc(2, 1, STAGE_MONO_FILTER, 1.0), &mut buffer).unwrap();
+        assert!(buffer[0] > buffer[3] * 1.2, "red {} blue {}", buffer[0], buffer[3]);
+    }
+
+    #[test]
+    fn color_chrome_keeps_a_grey_and_moves_blue() {
+        let mut buffer = vec![0.42f32; 3];
+        apply_stage(&desc(1, 1, STAGE_COLOR_CHROME, 1.0), &mut buffer).unwrap();
+        for v in &buffer {
+            assert!((v - 0.42).abs() < 1e-6, "a grey moved: {buffer:?}");
+        }
+
+        let mut blue = vec![0.2f32, 0.4, 0.8];
+        apply_stage(&desc(1, 1, STAGE_COLOR_CHROME, 1.0), &mut blue).unwrap();
+        assert!(blue[2] < 0.8, "{blue:?}");
     }
 
     #[test]

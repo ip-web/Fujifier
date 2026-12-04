@@ -219,3 +219,15 @@ fn patch_0011_color_chrome_ffi_remains() {
         "0011 patch lost its marker"
     );
 }
+
+#[test]
+fn patch_0012_fujifilm_stage_timing_remains() {
+    let debug = read("native/greycard_ffi/src/debug_stage.rs");
+    for marker in ["STAGE_MONO_FILTER", "STAGE_COLOR_CHROME"] {
+        assert!(debug.contains(marker), "0012 lost: {marker}");
+    }
+    assert!(
+        patch("0012-fujifilm-stage-timing.patch").contains("STAGE_COLOR_CHROME"),
+        "0012 patch lost its marker"
+    );
+}
