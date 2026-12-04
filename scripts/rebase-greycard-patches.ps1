@@ -1,6 +1,6 @@
 # Rebases the vendored GreyCard copy onto a newer source checkout and
-# re-applies patches 0001, 0002, 0004, 0005, 0010, 0013, 0014, 0016, 0018
-# and 0019. Patches 0003, 0007, 0008, 0009, 0011, 0012, 0015 and 0017
+# re-applies patches 0001, 0002, 0004, 0005, 0010, 0013, 0014, 0016, 0018,
+# 0019 and 0020. Patches 0003, 0007, 0008, 0009, 0011, 0012, 0015 and 0017
 # are the FFI's own plumbing and are not applied to the vendored crates.
 #
 # The new tree must be a full GreyCard checkout with the same six
@@ -66,7 +66,8 @@ $patches = @(
     "0014-fujifilm-viewport.patch",
     "0016-vendored-golden-crlf.patch",
 "0018-viewport-two-pass.patch",
-    "0019-brush-planes.patch"
+    "0019-brush-planes.patch",
+    "0020-viewport-split-only.patch"
 )
 foreach ($name in $patches) {
     $patch = Join-Path $root "native/greycard_ffi/patches/$name"

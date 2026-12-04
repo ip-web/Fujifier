@@ -1,10 +1,12 @@
 # Rebasing the GreyCard patch series
 
 The vendored copy is GreyCard `0.13.0` with patches `0001`, `0002`,
-`0004`, `0005`, `0006`, `0010`, `0013`, `0014`, `0016`, `0018` and
-`0019` applied.
+`0004`, `0005`, `0006`, `0010`, `0013`, `0014`, `0016`, `0018`, `0019`
+and `0020` applied.
 Patches `0003`, `0007`, `0008`, `0009`, `0011`, `0012`, `0015` and
-`0017` are FFI-only and are already in `native/greycard_ffi/src`. Patch `0013` also
+`0017` are FFI-only and are already in `native/greycard_ffi/src`.
+`0020` also carries FFI plumbing: the viewport falls back to the two
+passes where a driver refuses the single-pass stage. Patch `0013` also
 vendors `greycard-lens` with its downloader behind a feature the app
 does not enable. `GREYCARD_PIN.md` records the source provenance;
 `VENDORED_SNAPSHOT.sha256` records every vendored file, hashed after
