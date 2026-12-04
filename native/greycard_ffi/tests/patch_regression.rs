@@ -126,3 +126,20 @@ fn patch_0006_vendored_test_scope_and_fixtures() {
     }
     assert!(patch("0006-vendored-test-scope.patch").contains("fuzz/Cargo.toml"));
 }
+#[test]
+fn patch_0007_scene_controls_remain() {
+    let preview = read("native/greycard_ffi/src/preview.rs");
+    assert!(
+        preview.contains("edit.detail.dehaze_options().is_some()"),
+        "0007 lost: dehaze must act in the preview's detail stages"
+    );
+    assert!(
+        preview.contains("dehaze::dehaze(&mut image, &options)"),
+        "0007 lost: the dehaze stage must run"
+    );
+    let debug = read("native/greycard_ffi/src/debug_stage.rs");
+    for marker in ["STAGE_DEHAZE", "STAGE_OKLAB_BW", "STAGE_GRADING"] {
+        assert!(debug.contains(marker), "0007 lost: {marker}");
+    }
+    assert!(patch("0007-scene-controls.patch").contains("STAGE_DEHAZE"));
+}

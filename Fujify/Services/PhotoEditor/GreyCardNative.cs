@@ -389,6 +389,9 @@ namespace Fujify.Services.PhotoEditor
         public const uint DebugStageCurve = 7;
         public const uint DebugStageVignette = 8;
         public const uint DebugStageGrain = 9;
+        public const uint DebugStageDehaze = 10;
+        public const uint DebugStageOklabBw = 11;
+        public const uint DebugStageGrading = 12;
 
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int gc_debug_stage(

@@ -47,10 +47,15 @@ vendored tree is the copy's current state with these patches already applied.
   `native/vendor/greycard/fuzz/corpus`; the scrubbed damaged RW2 fixture
   the rawler tests read from the excluded `greycard-library` crate is
   vendored at `crates/greycard-library/tests/fixtures`.
+- `0007-scene-controls.patch` — S32. The preview's detail stages now run
+  the edit's `detail.dehaze` (after the local contrast, before the lens
+  defringe), and `gc_debug_stage` gains stages 10–12: dehaze, the scene
+  Oklab pass with black and white, and the grading colour shift. The
+  vendored crates and the edit schema are unchanged.
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
-0004, 0005 or 0006 loses its marker on an upstream bump. 0003 is the FFI
-itself and is covered by its exports and `profile_override`.
+0004, 0005, 0006 or 0007 loses its marker on an upstream bump. 0003 and
+0007 are the FFI itself and are covered by their exports and markers.
 
 The spike's workspace-member additions are not in this series: the vendored
 workspace lists only the five crates Fujify embeds.

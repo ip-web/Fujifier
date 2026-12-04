@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use greycard_core::color::{apply3, matrix_rows, profile_from_frame, white_balance_at, white_shift};
 use greycard_core::develop::defringe::{self, DefringeOptions};
+use greycard_core::develop::dehaze;
 use greycard_core::develop::denoise::{self, DenoiseOptions, Strength};
 use greycard_core::develop::local_contrast;
 use greycard_core::develop::noise::estimate_picture_noise;
@@ -281,7 +282,10 @@ pub fn develop_working(
 }
 
 fn detail_stages_act(edit: &Edit) -> bool {
-    edit.noise.profiled_runs() || edit.detail.options().is_some() || edit.lens.defringe
+    edit.noise.profiled_runs()
+        || edit.detail.options().is_some()
+        || edit.detail.dehaze_options().is_some()
+        || edit.lens.defringe
 }
 
 fn apply_detail_stages(picture: &WorkingImage, edit: &Edit) -> Result<WorkingImage, String> {
@@ -325,6 +329,14 @@ pub(crate) fn apply_detail_stages_for_frame(
                 let _ = local_contrast::local_contrast(&mut image, &options, f32::INFINITY);
             }
         }
+    }
+
+    // S32: the haze removal GreyCard's Detail section names, after the
+    // local contrast and before the lens defringe, as the develop order
+    // puts it. It is a develop-stage op on the working picture; the
+    // edit's switch and amount arrive in `detail.dehaze`.
+    if let Some(options) = edit.detail.dehaze_options() {
+        dehaze::dehaze(&mut image, &options);
     }
 
     if edit.lens.defringe {
@@ -733,4 +745,20 @@ pub fn debug_finish(
 #[inline]
 fn to8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dehaze_is_a_detail_stage_and_follows_the_section_switch() {
+        let mut edit = Edit::default();
+        assert!(!detail_stages_act(&edit));
+        edit.detail.dehaze = 0.4;
+        assert!(detail_stages_act(&edit));
+        assert!(edit.detail.dehaze_options().is_some());
+        edit.detail.enabled = false;
+        assert!(!detail_stages_act(&edit));
+        assert!(edit.detail.dehaze_options().is_none());
+    }
 }

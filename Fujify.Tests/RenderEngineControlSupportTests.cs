@@ -78,6 +78,9 @@ namespace Fujify.Tests
             Assert.True(controls.IsApproximate(EditControlGroup.Defringe));
             Assert.True(controls.IsApproximate(EditControlGroup.Sharpen));
             Assert.True(controls.IsApproximate(EditControlGroup.NoiseReduction));
+            Assert.True(controls.IsApproximate(EditControlGroup.Dehaze));
+            Assert.True(controls.IsApproximate(EditControlGroup.ColorGrading));
+            Assert.True(controls.IsApproximate(EditControlGroup.Grayscale));
             Assert.True(controls.IsApproximate(EditControlGroup.ToneCurve));
             Assert.True(controls.IsApproximate(EditControlGroup.Vignette));
             Assert.True(controls.IsApproximate(EditControlGroup.Grain));
@@ -90,12 +93,9 @@ namespace Fujify.Tests
                          EditControlGroup.NoiseDetail,
                          EditControlGroup.ColorNoise,
                          EditControlGroup.HotPixels,
-                         EditControlGroup.Dehaze,
                          EditControlGroup.ColorChrome,
                          EditControlGroup.PointColor,
-                         EditControlGroup.ColorGrading,
                          EditControlGroup.Calibration,
-                         EditControlGroup.Grayscale,
                          EditControlGroup.CustomLut,
                          EditControlGroup.MonoFilter,
                          EditControlGroup.OpticalEffects,
@@ -175,6 +175,9 @@ namespace Fujify.Tests
                          EditControlGroup.Defringe,
                          EditControlGroup.Sharpen,
                          EditControlGroup.NoiseReduction,
+                         EditControlGroup.Dehaze,
+                         EditControlGroup.ColorGrading,
+                         EditControlGroup.Grayscale,
                          EditControlGroup.ToneCurve,
                          EditControlGroup.Vignette,
                          EditControlGroup.Grain
@@ -192,17 +195,10 @@ namespace Fujify.Tests
         public void UnsupportedFieldsAreClearedOnACopyAndKeptInTheOriginal()
         {
             var edit = NeutralEdit();
-            foreach (EditControlDefinition definition in EditControlCatalog.All)
-            {
-                if (!definition.Fields.Any(f => f is "DynamicRange" or "Dehaze" or "ConvertToGrayscale"))
-                {
-                    continue;
-                }
-                Mutate(definition.Group, edit);
-            }
+            edit.ColorChrome = EffectStrength.Weak;
+            edit.Calibration.RedSaturation = 20f;
+            edit.WbShiftRed = 4;
             edit.DynamicRange = 400;
-            edit.Dehaze = 60f;
-            edit.ConvertToGrayscale = true;
 
             RawEditParameters cleared = EditControlCatalog.ClearUnsupported(
                 edit, GreyCardEditControls.Controls);
@@ -213,14 +209,33 @@ namespace Fujify.Tests
 
             // The caller's edit keeps every value for a switch back.
             Assert.Equal(400, edit.DynamicRange);
-            Assert.Equal(60f, edit.Dehaze);
-            Assert.True(edit.ConvertToGrayscale);
+            Assert.Equal(EffectStrength.Weak, edit.ColorChrome);
+            Assert.Equal(20f, edit.Calibration.RedSaturation);
+            Assert.Equal(4, edit.WbShiftRed);
 
             // Fujify enables the same groups again.
             var fujify = new FujifyRenderEngineAdapter(new RawPhotoRenderEngine())
                 .Capabilities.Controls;
             Assert.True(fujify.IsEnabled(EditControlGroup.Detail));
             Assert.True(fujify.IsEnabled(EditControlGroup.DynamicRange));
+        }
+
+        [Fact]
+        public void MappedSceneControlsKeepTheirValuesOnACopy()
+        {
+            var edit = NeutralEdit();
+            edit.Dehaze = 60f;
+            edit.ConvertToGrayscale = true;
+            edit.GrayscaleMix.Blue = 40f;
+            edit.ColorGrading.Shadows = new GradingWheel(30f, 40f, 0f);
+
+            RawEditParameters cleared = EditControlCatalog.ClearUnsupported(
+                edit, GreyCardEditControls.Controls);
+
+            Assert.Equal(60f, cleared.Dehaze);
+            Assert.True(cleared.ConvertToGrayscale);
+            Assert.Equal(40f, cleared.GrayscaleMix.Blue);
+            Assert.Equal(40f, cleared.ColorGrading.Shadows.Saturation);
         }
 
         [Fact]
@@ -250,13 +265,22 @@ namespace Fujify.Tests
                 Assert.False(greyVm.Controls.NoiseDetailEnabled);
                 Assert.False(greyVm.Controls.ColorNoiseEnabled);
                 Assert.False(greyVm.Controls.HotPixelsEnabled);
+                Assert.True(greyVm.Controls.DehazeEnabled);
+                Assert.True(greyVm.Controls.ColorGradingEnabled);
+                Assert.True(greyVm.Controls.GrayscaleEnabled);
                 Assert.True(greyVm.Controls.GrainEnabled);
                 Assert.True(greyVm.Controls.IsApproximate(EditControlGroup.ToneCurve));
                 Assert.True(greyVm.Controls.IsApproximate(EditControlGroup.Vignette));
                 Assert.True(greyVm.Controls.IsApproximate(EditControlGroup.Grain));
+                Assert.True(greyVm.Controls.IsApproximate(EditControlGroup.Dehaze));
+                Assert.True(greyVm.Controls.IsApproximate(EditControlGroup.ColorGrading));
+                Assert.True(greyVm.Controls.IsApproximate(EditControlGroup.Grayscale));
                 Assert.True(greyVm.Controls.ColorMixerApproximate);
                 Assert.DoesNotContain("Grain", greyVm.EngineLimitationsSummary, StringComparison.Ordinal);
                 Assert.DoesNotContain("Tone curve", greyVm.EngineLimitationsSummary, StringComparison.Ordinal);
+                Assert.DoesNotContain("Dehaze", greyVm.EngineLimitationsSummary, StringComparison.Ordinal);
+                Assert.DoesNotContain("Color grading", greyVm.EngineLimitationsSummary, StringComparison.Ordinal);
+                Assert.DoesNotContain("Black & white", greyVm.EngineLimitationsSummary, StringComparison.Ordinal);
 
                 string raw = Path.Combine(dir, "shot.ARW");
                 File.WriteAllBytes(raw, Array.Empty<byte>());

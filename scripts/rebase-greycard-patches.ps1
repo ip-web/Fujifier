@@ -1,6 +1,6 @@
 # Rebases the vendored GreyCard copy onto a newer source checkout and
-# re-applies patches 0001, 0002, 0004 and 0005. Patch 0003 is the FFI's
-# own diagnostic plumbing and is not applied to the vendored crates.
+# re-applies patches 0001, 0002, 0004 and 0005. Patches 0003 and 0007
+# are the FFI's own plumbing and are not applied to the vendored crates.
 #
 # The new tree must be a full GreyCard checkout with the same five
 # crates. The script copies only those crates and the workspace files,

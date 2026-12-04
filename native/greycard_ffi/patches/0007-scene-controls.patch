@@ -1,0 +1,238 @@
+FFI patch 0007 — scene controls (S32)
+
+Why: S32 maps dehaze, colour grading and black and white to GreyCard's
+own stages. The edit schema already carries all three (`detail.dehaze`,
+`grading`, `bw`); what was missing is in our FFI crate:
+
+  * the preview's detail stage list ignored `detail.dehaze`, so the
+    value reached the parser and no pixel;
+  * `gc_debug_stage` had no stage for dehaze, black and white or
+    grading, so their release timing and peak memory could not be
+    measured at 12/24/45 MP without a full open.
+
+This patch runs the edit's dehaze in `apply_detail_stages_for_frame`
+(after the local contrast, before the lens defringe, as the develop
+order puts it), makes `detail_stages_act` see it so the detail cache
+re-keys, and adds three diagnostic stages:
+
+  STAGE_DEHAZE   = 10  the dark-channel prior on a working picture
+  STAGE_OKLAB_BW = 11  the scene Oklab pass with BlackWhite on (red
+                       filter at the amount's strength)
+  STAGE_GRADING  = 12  the baked colour shift the grading wheels make,
+                       on a linear working picture
+
+The vendored crates, the edit schema and the engine defaults are
+unchanged. The new stages are called only from the S32 study test; the
+app never calls them. The dehaze is a develop stage and therefore
+remains inside the S22 detail cache key, which already hashes
+`edit.detail`.
+
+Against: native/greycard_ffi/src/preview.rs, native/greycard_ffi/src/debug_stage.rs
+Built and tested with cargo test in native/greycard_ffi.
+
+--- diff ---
+diff --git a/native/greycard_ffi/src/debug_stage.rs b/native/greycard_ffi/src/debug_stage.rs
+index 7829b60..be83e33 100644
+--- a/native/greycard_ffi/src/debug_stage.rs
++++ b/native/greycard_ffi/src/debug_stage.rs
+@@ -8,13 +8,20 @@
+ // copy baseline from their timings and peak memory.
+ 
+ use greycard_core::develop::defringe::{self, DefringeOptions};
++use greycard_core::develop::dehaze::{self, DehazeOptions};
+ use greycard_core::develop::denoise::{self, DenoiseMethod, DenoiseOptions, Strength};
+ use greycard_core::develop::local_contrast::{self, LocalContrastOptions};
+ use greycard_core::develop::noise::NoiseModel;
+ use greycard_core::image::WorkingImage;
+-use greycard_edit::curve::{self, Curves};
++use greycard_edit::bw::{BlackWhite, Filter};
++use greycard_edit::color::Color;
++use greycard_edit::curve::{self, color_shift, Curves};
+ use greycard_edit::grain::{Grain, Kind};
++use greycard_edit::grading::{Grading, Wheel};
++use greycard_edit::mixer::Mixer;
++use greycard_edit::tint::Tint;
+ use greycard_edit::vignette::{Place, Vignette};
++use greycard_render::finish::{mix_with, shade_by};
+ use greycard_render::output_sharpen::{self, Params};
+ 
+ pub const STAGE_COPY: u32 = 0;
+@@ -28,6 +35,12 @@ pub const STAGE_OUTPUT_SHARPEN: u32 = 6;
+ pub const STAGE_CURVE: u32 = 7;
+ pub const STAGE_VIGNETTE: u32 = 8;
+ pub const STAGE_GRAIN: u32 = 9;
++/// S32: dehaze on the working picture, and the two display passes the
++/// scene controls map to (black and white in the scene Oklab pass,
++/// grading in the encoded colour shift).
++pub const STAGE_DEHAZE: u32 = 10;
++pub const STAGE_OKLAB_BW: u32 = 11;
++pub const STAGE_GRADING: u32 = 12;
+ 
+ #[repr(C)]
+ pub struct GcDebugStageDesc {
+@@ -152,6 +165,60 @@ pub fn apply_stage(desc: &GcDebugStageDesc, buffer: &mut [f32]) -> Result<(), St
+                 px.copy_from_slice(&out);
+             }
+         }
++        STAGE_DEHAZE => {
++            let mut image = WorkingImage::from_data(width, height, buffer.to_vec())
++                .map_err(|e| e.to_string())?;
++            dehaze::dehaze(&mut image, &DehazeOptions { amount });
++            buffer.copy_from_slice(&image.data);
++        }
++        STAGE_OKLAB_BW => {
++            // The scene Oklab pass with the black-and-white conversion
++            // on, as the finish runs it: a red contrast filter at the
++            // amount's strength on the band weights.
++            let mixer = Mixer::default();
++            let color = Color::default();
++            let bw = BlackWhite {
++                enabled: true,
++                weights: Filter::Red.weights(),
++                strength: amount.clamp(0.0, 3.0).max(0.1),
++            };
++            for px in buffer.chunks_exact_mut(3) {
++                let out = mix_with(
++                    [px[0], px[1], px[2]],
++                    &mixer,
++                    &color,
++                    &bw,
++                    &Tint::OFF,
++                    None,
++                );
++                px.copy_from_slice(&out);
++            }
++        }
++        STAGE_GRADING => {
++            // Grading is baked into the curves' colour shift; the
++            // pixels are the linear working picture the finish shades.
++            let grading = Grading {
++                enabled: true,
++                shadows: Wheel {
++                    hue: 30.0,
++                    saturation: amount.clamp(0.0, 1.0),
++                },
++                midtones: Wheel::default(),
++                highlights: Wheel {
++                    hue: 220.0,
++                    saturation: 0.5 * amount.clamp(0.0, 1.0),
++                },
++                balance: 0.0,
++            };
++            let curves = Curves::default().bake_with(&grading);
++            for px in buffer.chunks_exact_mut(3) {
++                let graded = shade_by(
++                    [px[0].clamp(0.0, 1.0), px[1].clamp(0.0, 1.0), px[2].clamp(0.0, 1.0)],
++                    |l| color_shift(&curves, l),
++                );
++                px.copy_from_slice(&graded);
++            }
++        }
+         _ => return Err(format!("unknown stage {}", desc.stage)),
+     }
+     Ok(())
+@@ -239,4 +306,41 @@ mod tests {
+         let after = high_frequency_std(&buffer, w, h);
+         assert!(after < before * 0.95, "denoise {before} -> {after}");
+     }
++
++    #[test]
++    fn dehaze_lifts_a_dark_field_when_haze_is_put_in() {
++        let (w, h) = (32usize, 16usize);
++        let mut buffer = vec![0.0f32; w * h * 3];
++        for (i, px) in buffer.chunks_exact_mut(3).enumerate() {
++            let v = 0.05 + 0.02 * ((i % 7) as f32 / 6.0);
++            px.copy_from_slice(&[v, v * 0.9, v * 0.8]);
++        }
++        let before: f32 = buffer.iter().sum::<f32>() / buffer.len() as f32;
++        apply_stage(&desc(w as u32, h as u32, STAGE_DEHAZE, -1.0), &mut buffer).unwrap();
++        let after: f32 = buffer.iter().sum::<f32>() / buffer.len() as f32;
++        assert!(after > before * 1.05, "haze in {before} -> {after}");
++    }
++
++    #[test]
++    fn black_and_white_lifts_red_above_blue() {
++        let mut buffer = vec![0.0f32; 2 * 3];
++        buffer[0..3].copy_from_slice(&[0.8, 0.05, 0.05]);
++        buffer[3..6].copy_from_slice(&[0.05, 0.05, 0.8]);
++        apply_stage(&desc(2, 1, STAGE_OKLAB_BW, 1.0), &mut buffer).unwrap();
++        assert!(buffer[0] > buffer[3] * 1.2, "red {} blue {}", buffer[0], buffer[3]);
++        assert!((buffer[0] - buffer[1]).abs() < 1e-4, "not neutral: {buffer:?}");
++    }
++
++    #[test]
++    fn grading_tints_a_grey_working_pixel() {
++        let mut buffer = vec![0.18f32; 16 * 3];
++        apply_stage(&desc(16, 1, STAGE_GRADING, 1.0), &mut buffer).unwrap();
++        let mut spread = 0.0f32;
++        for px in buffer.chunks_exact(3) {
++            let hi = px[0].max(px[1]).max(px[2]);
++            let lo = px[0].min(px[1]).min(px[2]);
++            spread = spread.max(hi - lo);
++        }
++        assert!(spread > 0.002, "grading left the grey neutral: {spread}");
++    }
+ }
+\ No newline at end of file
+diff --git a/native/greycard_ffi/src/preview.rs b/native/greycard_ffi/src/preview.rs
+index b5dabce..b16369a 100644
+--- a/native/greycard_ffi/src/preview.rs
++++ b/native/greycard_ffi/src/preview.rs
+@@ -18,6 +18,7 @@ use std::sync::Arc;
+ 
+ use greycard_core::color::{apply3, matrix_rows, profile_from_frame, white_balance_at, white_shift};
+ use greycard_core::develop::defringe::{self, DefringeOptions};
++use greycard_core::develop::dehaze;
+ use greycard_core::develop::denoise::{self, DenoiseOptions, Strength};
+ use greycard_core::develop::local_contrast;
+ use greycard_core::develop::noise::estimate_picture_noise;
+@@ -281,7 +282,10 @@ pub fn develop_working(
+ }
+ 
+ fn detail_stages_act(edit: &Edit) -> bool {
+-    edit.noise.profiled_runs() || edit.detail.options().is_some() || edit.lens.defringe
++    edit.noise.profiled_runs()
++        || edit.detail.options().is_some()
++        || edit.detail.dehaze_options().is_some()
++        || edit.lens.defringe
+ }
+ 
+ fn apply_detail_stages(picture: &WorkingImage, edit: &Edit) -> Result<WorkingImage, String> {
+@@ -327,6 +331,14 @@ pub(crate) fn apply_detail_stages_for_frame(
+         }
+     }
+ 
++    // S32: the haze removal GreyCard's Detail section names, after the
++    // local contrast and before the lens defringe, as the develop order
++    // puts it. It is a develop-stage op on the working picture; the
++    // edit's switch and amount arrive in `detail.dehaze`.
++    if let Some(options) = edit.detail.dehaze_options() {
++        dehaze::dehaze(&mut image, &options);
++    }
++
+     if edit.lens.defringe {
+         let mut options = DefringeOptions::default();
+         options.radius = edit.lens.defringe_radius;
+@@ -733,4 +745,20 @@ pub fn debug_finish(
+ #[inline]
+ fn to8(v: f32) -> u8 {
+     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+-}
+\ No newline at end of file
++}
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn dehaze_is_a_detail_stage_and_follows_the_section_switch() {
++        let mut edit = Edit::default();
++        assert!(!detail_stages_act(&edit));
++        edit.detail.dehaze = 0.4;
++        assert!(detail_stages_act(&edit));
++        assert!(edit.detail.dehaze_options().is_some());
++        edit.detail.enabled = false;
++        assert!(!detail_stages_act(&edit));
++        assert!(edit.detail.dehaze_options().is_none());
++    }
++}

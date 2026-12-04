@@ -8,13 +8,20 @@
 // copy baseline from their timings and peak memory.
 
 use greycard_core::develop::defringe::{self, DefringeOptions};
+use greycard_core::develop::dehaze::{self, DehazeOptions};
 use greycard_core::develop::denoise::{self, DenoiseMethod, DenoiseOptions, Strength};
 use greycard_core::develop::local_contrast::{self, LocalContrastOptions};
 use greycard_core::develop::noise::NoiseModel;
 use greycard_core::image::WorkingImage;
-use greycard_edit::curve::{self, Curves};
+use greycard_edit::bw::{BlackWhite, Filter};
+use greycard_edit::color::Color;
+use greycard_edit::curve::{self, color_shift, Curves};
 use greycard_edit::grain::{Grain, Kind};
+use greycard_edit::grading::{Grading, Wheel};
+use greycard_edit::mixer::Mixer;
+use greycard_edit::tint::Tint;
 use greycard_edit::vignette::{Place, Vignette};
+use greycard_render::finish::{mix_with, shade_by};
 use greycard_render::output_sharpen::{self, Params};
 
 pub const STAGE_COPY: u32 = 0;
@@ -28,6 +35,12 @@ pub const STAGE_OUTPUT_SHARPEN: u32 = 6;
 pub const STAGE_CURVE: u32 = 7;
 pub const STAGE_VIGNETTE: u32 = 8;
 pub const STAGE_GRAIN: u32 = 9;
+/// S32: dehaze on the working picture, and the two display passes the
+/// scene controls map to (black and white in the scene Oklab pass,
+/// grading in the encoded colour shift).
+pub const STAGE_DEHAZE: u32 = 10;
+pub const STAGE_OKLAB_BW: u32 = 11;
+pub const STAGE_GRADING: u32 = 12;
 
 #[repr(C)]
 pub struct GcDebugStageDesc {
@@ -152,6 +165,60 @@ pub fn apply_stage(desc: &GcDebugStageDesc, buffer: &mut [f32]) -> Result<(), St
                 px.copy_from_slice(&out);
             }
         }
+        STAGE_DEHAZE => {
+            let mut image = WorkingImage::from_data(width, height, buffer.to_vec())
+                .map_err(|e| e.to_string())?;
+            dehaze::dehaze(&mut image, &DehazeOptions { amount });
+            buffer.copy_from_slice(&image.data);
+        }
+        STAGE_OKLAB_BW => {
+            // The scene Oklab pass with the black-and-white conversion
+            // on, as the finish runs it: a red contrast filter at the
+            // amount's strength on the band weights.
+            let mixer = Mixer::default();
+            let color = Color::default();
+            let bw = BlackWhite {
+                enabled: true,
+                weights: Filter::Red.weights(),
+                strength: amount.clamp(0.0, 3.0).max(0.1),
+            };
+            for px in buffer.chunks_exact_mut(3) {
+                let out = mix_with(
+                    [px[0], px[1], px[2]],
+                    &mixer,
+                    &color,
+                    &bw,
+                    &Tint::OFF,
+                    None,
+                );
+                px.copy_from_slice(&out);
+            }
+        }
+        STAGE_GRADING => {
+            // Grading is baked into the curves' colour shift; the
+            // pixels are the linear working picture the finish shades.
+            let grading = Grading {
+                enabled: true,
+                shadows: Wheel {
+                    hue: 30.0,
+                    saturation: amount.clamp(0.0, 1.0),
+                },
+                midtones: Wheel::default(),
+                highlights: Wheel {
+                    hue: 220.0,
+                    saturation: 0.5 * amount.clamp(0.0, 1.0),
+                },
+                balance: 0.0,
+            };
+            let curves = Curves::default().bake_with(&grading);
+            for px in buffer.chunks_exact_mut(3) {
+                let graded = shade_by(
+                    [px[0].clamp(0.0, 1.0), px[1].clamp(0.0, 1.0), px[2].clamp(0.0, 1.0)],
+                    |l| color_shift(&curves, l),
+                );
+                px.copy_from_slice(&graded);
+            }
+        }
         _ => return Err(format!("unknown stage {}", desc.stage)),
     }
     Ok(())
@@ -238,5 +305,42 @@ mod tests {
         apply_stage(&desc(w as u32, h as u32, STAGE_DENOISE, 2.5), &mut buffer).unwrap();
         let after = high_frequency_std(&buffer, w, h);
         assert!(after < before * 0.95, "denoise {before} -> {after}");
+    }
+
+    #[test]
+    fn dehaze_lifts_a_dark_field_when_haze_is_put_in() {
+        let (w, h) = (32usize, 16usize);
+        let mut buffer = vec![0.0f32; w * h * 3];
+        for (i, px) in buffer.chunks_exact_mut(3).enumerate() {
+            let v = 0.05 + 0.02 * ((i % 7) as f32 / 6.0);
+            px.copy_from_slice(&[v, v * 0.9, v * 0.8]);
+        }
+        let before: f32 = buffer.iter().sum::<f32>() / buffer.len() as f32;
+        apply_stage(&desc(w as u32, h as u32, STAGE_DEHAZE, -1.0), &mut buffer).unwrap();
+        let after: f32 = buffer.iter().sum::<f32>() / buffer.len() as f32;
+        assert!(after > before * 1.05, "haze in {before} -> {after}");
+    }
+
+    #[test]
+    fn black_and_white_lifts_red_above_blue() {
+        let mut buffer = vec![0.0f32; 2 * 3];
+        buffer[0..3].copy_from_slice(&[0.8, 0.05, 0.05]);
+        buffer[3..6].copy_from_slice(&[0.05, 0.05, 0.8]);
+        apply_stage(&desc(2, 1, STAGE_OKLAB_BW, 1.0), &mut buffer).unwrap();
+        assert!(buffer[0] > buffer[3] * 1.2, "red {} blue {}", buffer[0], buffer[3]);
+        assert!((buffer[0] - buffer[1]).abs() < 1e-4, "not neutral: {buffer:?}");
+    }
+
+    #[test]
+    fn grading_tints_a_grey_working_pixel() {
+        let mut buffer = vec![0.18f32; 16 * 3];
+        apply_stage(&desc(16, 1, STAGE_GRADING, 1.0), &mut buffer).unwrap();
+        let mut spread = 0.0f32;
+        for px in buffer.chunks_exact(3) {
+            let hi = px[0].max(px[1]).max(px[2]);
+            let lo = px[0].min(px[1]).min(px[2]);
+            spread = spread.max(hi - lo);
+        }
+        assert!(spread > 0.002, "grading left the grey neutral: {spread}");
     }
 }

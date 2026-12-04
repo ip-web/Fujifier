@@ -62,6 +62,10 @@ namespace Fujify.Services.PhotoEditor
         /// takes luminance in stops. There is no single stop conversion;
         /// ±1 stop is the chosen monotonic map.</summary>
         public const float MixerLuminanceStops = 1f;
+        /// <summary>Fujify's grading wheels shift a and b by ±0.095 at
+        /// saturation 100; GreyCard's shift by ±0.2 at saturation 1, so
+        /// the wheel saturation is scaled to keep the shift the same.</summary>
+        public const float GradingSaturationScale = 0.095f / 0.2f;
 
         public sealed record Mapped(RawEditParameters Edit, float BaseLiftEv);
 
@@ -100,6 +104,8 @@ namespace Fujify.Services.PhotoEditor
                 WriteSharpen(writer, edit);
                 WriteLens(writer, edit);
                 WriteCurves(writer, edit);
+                WriteGrading(writer, edit);
+                WriteBlackWhite(writer, edit);
                 WriteVignette(writer, edit);
                 WriteGrain(writer, edit);
 
@@ -151,6 +157,8 @@ namespace Fujify.Services.PhotoEditor
                 ReadSharpen(root, edit);
                 ReadLens(root, edit);
                 ReadCurves(root, edit);
+                ReadGrading(root, edit);
+                ReadBlackWhite(root, edit);
                 ReadVignette(root, edit);
                 ReadGrain(root, edit);
                 if (root.TryGetProperty("geometry", out JsonElement geometry) &&
@@ -354,7 +362,8 @@ namespace Fujify.Services.PhotoEditor
 
         /// <summary>
         /// Texture, Clarity and Structure are the same -1..1 scene-linear
-        /// log bands. Dehaze stays out of S19 and is left at zero.
+        /// log bands. Dehaze is GreyCard's dark-channel stage in the same
+        /// section, after the bands and before the sharpen.
         /// </summary>
         private static void WriteDetail(Utf8JsonWriter writer, RawEditParameters edit)
         {
@@ -363,6 +372,7 @@ namespace Fujify.Services.PhotoEditor
             writer.WriteNumber("texture", Amount(edit.Texture));
             writer.WriteNumber("clarity", Amount(edit.Clarity));
             writer.WriteNumber("structure", Amount(edit.Structure));
+            writer.WriteNumber("dehaze", Amount(edit.Dehaze));
             writer.WriteEndObject();
         }
 
@@ -501,6 +511,115 @@ namespace Fujify.Services.PhotoEditor
         }
 
         /// <summary>
+        /// Fujify's grading wheels store an sRGB hue and a saturation
+        /// whose shift is ±0.095 in Oklab a and b; GreyCard's wheels take
+        /// an Oklab hue and a 0..1 saturation whose shift is ±0.2. The
+        /// hue is converted, the saturation scaled to keep the shift.
+        /// There is no global wheel and no per-wheel luminance on
+        /// GreyCard; neither is sent.
+        /// </summary>
+        private static void WriteGrading(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            ColorGradingSettings grading = edit.ColorGrading;
+            if (grading.IsNeutral) return;
+
+            writer.WriteStartObject("grading");
+            writer.WriteBoolean("enabled", true);
+            WriteGradingWheel(writer, "shadows", grading.Shadows);
+            WriteGradingWheel(writer, "midtones", grading.Midtones);
+            WriteGradingWheel(writer, "highlights", grading.Highlights);
+            writer.WriteNumber("balance", Clamp(grading.Balance, -100f, 100f) / 100f);
+            writer.WriteEndObject();
+        }
+
+        private static void WriteGradingWheel(Utf8JsonWriter writer, string name, GradingWheel wheel)
+        {
+            writer.WriteStartObject(name);
+            writer.WriteNumber("hue", SrgbHueToOklabDegrees(wheel.Hue));
+            writer.WriteNumber("saturation",
+                Clamp(wheel.Saturation, 0f, 100f) / 100f * GradingSaturationScale);
+            writer.WriteEndObject();
+        }
+
+        /// <summary>
+        /// Fujify converts to grey with an eight-band mix whose sliders
+        /// are ±100 Oklab L steps; GreyCard's black and white takes the
+        /// same eight band weights as ±1 stops of grey gain. The
+        /// conversion and the band order map exactly; the magnitude and
+        /// the scene-vs-display domain are approximations.
+        /// </summary>
+        private static void WriteBlackWhite(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            if (!edit.ConvertToGrayscale && edit.GrayscaleMix.IsNeutral) return;
+
+            GrayscaleMixSettings mix = edit.GrayscaleMix;
+            writer.WriteStartObject("bw");
+            writer.WriteBoolean("enabled", edit.ConvertToGrayscale);
+            writer.WriteStartArray("weights");
+            writer.WriteNumberValue(Clamp(mix.Red, -100f, 100f) / 100f);
+            writer.WriteNumberValue(Clamp(mix.Orange, -100f, 100f) / 100f);
+            writer.WriteNumberValue(Clamp(mix.Yellow, -100f, 100f) / 100f);
+            writer.WriteNumberValue(Clamp(mix.Green, -100f, 100f) / 100f);
+            writer.WriteNumberValue(Clamp(mix.Aqua, -100f, 100f) / 100f);
+            writer.WriteNumberValue(Clamp(mix.Blue, -100f, 100f) / 100f);
+            writer.WriteNumberValue(Clamp(mix.Purple, -100f, 100f) / 100f);
+            writer.WriteNumberValue(Clamp(mix.Magenta, -100f, 100f) / 100f);
+            writer.WriteEndArray();
+            writer.WriteNumber("strength", 1f);
+            writer.WriteEndObject();
+        }
+
+        /// <summary>An sRGB hue in degrees as GreyCard's Oklab hue
+        /// degrees, the same conversion the grading wheels compile with.</summary>
+        internal static float SrgbHueToOklabDegrees(float hue)
+        {
+            float radians = OkLabColorMath.SrgbHueDegToOklchHueRad(NormalizeHue(hue));
+            return NormalizeHue(radians * (180f / MathF.PI));
+        }
+
+        /// <summary>The inverse of <see cref="SrgbHueToOklabDegrees"/>, by
+        /// nearest search over the sRGB hue circle.</summary>
+        internal static float OklabDegreesToSrgbHue(float oklabDegrees)
+        {
+            float target = NormalizeHue(oklabDegrees);
+            float best = 0f;
+            float bestDistance = float.MaxValue;
+            for (int i = 0; i < 360; i++)
+            {
+                float distance = HueDistance(SrgbHueToOklabDegrees(i), target);
+                if (distance < bestDistance)
+                {
+                    bestDistance = distance;
+                    best = i;
+                }
+            }
+            // Refine on the degree's neighbourhood.
+            for (int step = -99; step <= 99; step++)
+            {
+                float candidate = best + step * 0.01f;
+                float distance = HueDistance(SrgbHueToOklabDegrees(candidate), target);
+                if (distance < bestDistance)
+                {
+                    bestDistance = distance;
+                    best = candidate;
+                }
+            }
+            return NormalizeHue(best);
+        }
+
+        private static float NormalizeHue(float degrees)
+        {
+            float wrapped = degrees % 360f;
+            return wrapped < 0f ? wrapped + 360f : wrapped;
+        }
+
+        private static float HueDistance(float a, float b)
+        {
+            float d = MathF.Abs(NormalizeHue(a) - NormalizeHue(b));
+            return MathF.Min(d, 360f - d);
+        }
+
+        /// <summary>
         /// Fujify's display vignette is a factor 1 + amount·t at the
         /// corner; GreyCard's is exposure stops. A negative amount maps
         /// to log2(1 + amount/100); a positive one, which lifts toward
@@ -564,6 +683,7 @@ namespace Fujify.Services.PhotoEditor
             edit.Texture = Clamp(ReadFloat(detail, "texture", 0f) * 100f, -100f, 100f);
             edit.Clarity = Clamp(ReadFloat(detail, "clarity", 0f) * 100f, -100f, 100f);
             edit.Structure = Clamp(ReadFloat(detail, "structure", 0f) * 100f, -100f, 100f);
+            edit.Dehaze = Clamp(ReadFloat(detail, "dehaze", 0f) * 100f, -100f, 100f);
         }
 
         private static void ReadNoise(JsonElement root, RawEditParameters edit)
@@ -668,6 +788,68 @@ namespace Fujify.Services.PhotoEditor
                 target.Clear();
                 target.AddRange(parsed);
             }
+        }
+
+        private static void ReadGrading(JsonElement root, RawEditParameters edit)
+        {
+            if (!root.TryGetProperty("grading", out JsonElement grading) ||
+                grading.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+            edit.ColorGrading.Shadows = ReadGradingWheel(grading, "shadows");
+            edit.ColorGrading.Midtones = ReadGradingWheel(grading, "midtones");
+            edit.ColorGrading.Highlights = ReadGradingWheel(grading, "highlights");
+            edit.ColorGrading.Balance = Clamp(ReadFloat(grading, "balance", 0f) * 100f, -100f, 100f);
+        }
+
+        private static GradingWheel ReadGradingWheel(JsonElement grading, string name)
+        {
+            if (!grading.TryGetProperty(name, out JsonElement wheel) ||
+                wheel.ValueKind != JsonValueKind.Object)
+            {
+                return default;
+            }
+            float hue = wheel.TryGetProperty("hue", out JsonElement h) &&
+                        h.ValueKind == JsonValueKind.Number
+                ? OklabDegreesToSrgbHue(h.GetSingle())
+                : 0f;
+            float saturation = Clamp(
+                ReadFloat(wheel, "saturation", 0f) / GradingSaturationScale * 100f, 0f, 100f);
+            return new GradingWheel(hue, saturation, 0f);
+        }
+
+        private static void ReadBlackWhite(JsonElement root, RawEditParameters edit)
+        {
+            if (!root.TryGetProperty("bw", out JsonElement bw) ||
+                bw.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+            edit.ConvertToGrayscale = bw.TryGetProperty("enabled", out JsonElement e) &&
+                                      e.ValueKind == JsonValueKind.True;
+            if (!bw.TryGetProperty("weights", out JsonElement weights) ||
+                weights.ValueKind != JsonValueKind.Array)
+            {
+                return;
+            }
+            var values = new float[8];
+            int i = 0;
+            foreach (JsonElement item in weights.EnumerateArray())
+            {
+                if (i >= 8) break;
+                values[i++] = item.ValueKind == JsonValueKind.Number
+                    ? Clamp(item.GetSingle() * 100f, -100f, 100f)
+                    : 0f;
+            }
+            edit.GrayscaleMix.Red = values[0];
+            edit.GrayscaleMix.Orange = values[1];
+            edit.GrayscaleMix.Yellow = values[2];
+            edit.GrayscaleMix.Green = values[3];
+            edit.GrayscaleMix.Aqua = values[4];
+            edit.GrayscaleMix.Blue = values[5];
+            edit.GrayscaleMix.Purple = values[6];
+            edit.GrayscaleMix.Magenta = values[7];
         }
 
         private static void ReadVignette(JsonElement root, RawEditParameters edit)

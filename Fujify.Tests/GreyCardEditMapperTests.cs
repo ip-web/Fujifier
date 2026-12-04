@@ -494,6 +494,98 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void SceneControlUnitsAndRoundTrip()
+        {
+            var edit = new RawEditParameters
+            {
+                Dehaze = 40f,
+                ConvertToGrayscale = true,
+                ColorGrading =
+                {
+                    Shadows = new GradingWheel(0f, 50f, 0f),
+                    Midtones = new GradingWheel(90f, 25f, 0f),
+                    Highlights = new GradingWheel(210f, 75f, 0f),
+                    Balance = 50f
+                }
+            };
+            edit.GrayscaleMix.Red = 50f;
+            edit.GrayscaleMix.Blue = -40f;
+
+            using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(edit));
+            JsonElement root = doc.RootElement;
+
+            Assert.Equal(0.40f, root.GetProperty("detail").GetProperty("dehaze").GetSingle(), 4);
+
+            JsonElement bw = root.GetProperty("bw");
+            Assert.True(bw.GetProperty("enabled").GetBoolean());
+            JsonElement weights = bw.GetProperty("weights");
+            Assert.Equal(8, weights.GetArrayLength());
+            Assert.Equal(0.50f, weights[0].GetSingle(), 4);
+            Assert.Equal(-0.40f, weights[5].GetSingle(), 4);
+            Assert.Equal(1f, bw.GetProperty("strength").GetSingle(), 4);
+
+            JsonElement grading = root.GetProperty("grading");
+            Assert.True(grading.GetProperty("enabled").GetBoolean());
+            Assert.Equal(GreyCardEditMapper.SrgbHueToOklabDegrees(0f),
+                grading.GetProperty("shadows").GetProperty("hue").GetSingle(), 3);
+            Assert.True(grading.GetProperty("shadows").GetProperty("hue").GetSingle() is > 20f and < 40f,
+                "sRGB red should sit near Oklab's 29 degrees");
+            Assert.Equal(0.5f * GreyCardEditMapper.GradingSaturationScale,
+                grading.GetProperty("shadows").GetProperty("saturation").GetSingle(), 4);
+            Assert.Equal(0.50f, grading.GetProperty("balance").GetSingle(), 4);
+
+            var back = GreyCardEditMapper.FromJson(GreyCardEditMapper.ToJson(edit));
+            Assert.NotNull(back);
+            var e = back!.Edit;
+            Assert.Equal(40f, e.Dehaze, 3);
+            Assert.True(e.ConvertToGrayscale);
+            Assert.Equal(50f, e.GrayscaleMix.Red, 2);
+            Assert.Equal(-40f, e.GrayscaleMix.Blue, 2);
+            Assert.Equal(0f, e.ColorGrading.Shadows.Hue, 1);
+            Assert.Equal(50f, e.ColorGrading.Shadows.Saturation, 1);
+            Assert.Equal(90f, e.ColorGrading.Midtones.Hue, 1);
+            Assert.Equal(210f, e.ColorGrading.Highlights.Hue, 1);
+            Assert.Equal(50f, e.ColorGrading.Balance, 1);
+        }
+
+        [Fact]
+        public void SceneControlsAreMonotonic()
+        {
+            float[] signed = { -100f, -50f, 0f, 50f, 100f };
+            AssertMonotonic(signed, v =>
+            {
+                using var doc = JsonDocument.Parse(
+                    GreyCardEditMapper.ToJson(new RawEditParameters { Dehaze = v }));
+                return doc.RootElement.GetProperty("detail").GetProperty("dehaze").GetSingle();
+            });
+
+            float[] amounts = { 0f, 25f, 50f, 75f, 100f };
+            AssertMonotonic(amounts, v =>
+            {
+                var e = new RawEditParameters { ConvertToGrayscale = true };
+                e.GrayscaleMix.Red = v;
+                using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
+                return doc.RootElement.GetProperty("bw").GetProperty("weights")[0].GetSingle();
+            });
+            AssertMonotonic(amounts, v =>
+            {
+                var e = new RawEditParameters();
+                e.ColorGrading.Shadows = new GradingWheel(30f, 10f + v * 0.9f, 0f);
+                using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
+                return doc.RootElement.GetProperty("grading")
+                    .GetProperty("shadows").GetProperty("saturation").GetSingle();
+            });
+            AssertMonotonic(signed, v =>
+            {
+                var e = new RawEditParameters();
+                e.ColorGrading.Shadows = new GradingWheel(30f, 50f, 0f);
+                e.ColorGrading.Balance = v;
+                using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
+                return doc.RootElement.GetProperty("grading").GetProperty("balance").GetSingle();
+            });
+        }
+
+        [Fact]
         public async System.Threading.Tasks.Task JsonIsAcceptedByGreyCardItself()
         {
             if (!GreyCardNative.IsAvailable) return;
@@ -518,11 +610,16 @@ namespace Fujify.Tests
                 Blacks = -15f,
                 Saturation = 12f,
                 Vibrance = -8f,
+                Dehaze = 25f,
+                ConvertToGrayscale = true,
                 Vignette = -30f,
                 GrainAmount = 40f,
                 GrainSizeNumeric = 60f,
                 GrainRoughness = 70f
             };
+            edit.GrayscaleMix.Red = 30f;
+            edit.ColorGrading.Shadows = new GradingWheel(35f, 40f, 0f);
+            edit.ColorGrading.Balance = -20f;
             edit.CurveRgb = [new(0f, 0f), new(0.5f, 0.4f), new(1f, 1f)];
             edit.ParametricCurve.Shadows = 15f;
             edit.ColorMixer.SetBand(0, new HslBandAdjustment(10f, -5f, 15f));

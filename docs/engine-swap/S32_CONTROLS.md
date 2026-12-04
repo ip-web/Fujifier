@@ -1,0 +1,154 @@
+# S32 — Remaining scene controls
+
+This step maps the three scene-wide controls GreyCard already models —
+dehaze, the three grading wheels and black and white — and records why
+the remaining ones stay unmapped. Straighten, perspective, dynamic
+range, ACROS and Color Chrome follow in the later S32 steps and are
+listed at the bottom with their status at this point.
+
+The default Fujify engine is byte-identical; the S14 hashes are at the
+end.
+
+## Mapped in this step
+
+| Fujify control | Fujify range | GreyCard field | GreyCard unit/range | Conversion | Kind |
+|---|---|---|---|---|---|
+| Dehaze | −100…100 | `detail.dehaze` | −1…1 | `D / 100` | approximate: GreyCard's dark-channel prior runs in the scene develop *before* the Fujifilm finish; Fujify's runs after the LUT |
+| Grading shadows hue | 0…360° sRGB | `grading.shadows.hue` | Oklab hue, degrees | sRGB hue → Oklab hue (`SrgbHueToOklabDegrees`, the same conversion the wheels compile with) | exact hue; the shift law is approximate |
+| Grading shadows saturation | 0…100 | `grading.shadows.saturation` | 0…1 | `S / 100 · 0.475` | scaled so a wheel's Oklab shift (±0.095 at 100) matches GreyCard's ±0.2 at 1 |
+| Grading midtones / highlights | as above | `grading.midtones` / `grading.highlights` | as above | as above | as above |
+| Grading balance | −100…100 | `grading.balance` | −1…1 | `B / 100` | same direction; the weight curve differs |
+| Grading global wheel | 0…360°, 0…100, −100…100 | — | — | not sent | **no equivalent**: GreyCard has three wheels, no global one |
+| Grading wheel luminance | −100…100 | — | — | not sent | **no equivalent**: GreyCard's wheels shift a and b only |
+| Grading blending | 0…100 | — | — | not sent | **no equivalent**: GreyCard's wheel width is fixed |
+| Black & white conversion | bool | `bw.enabled` | bool | identity | exact switch |
+| Grayscale mix, 8 bands | −100…100 each | `bw.weights[8]` | −1…1 | `M / 100` | approximate: GreyCard's band gain is in stops, Fujify's is an Oklab L step (±0.28); bands and order match |
+| (GreyCard strength) | — | `bw.strength` | 0…3 | fixed 1 | keeps GreyCard's written tables |
+
+The grading hue is a real conversion, not a units identity: sRGB red
+(0°) is Oklab's ~29°, so sending the slider number unchanged would put
+the wheel on the wrong colour. `OklabDegreesToSrgbHue` inverts it by
+nearest search for the round trip.
+
+## Still unmapped, with the evidence
+
+| Fujify control | GreyCard evidence | Status |
+|---|---|---|
+| WB fine shift (`WbShiftRed/Blue`, ±9) | A raw's edit is as-shot or temperature/tint; `WhiteBalance::Offset` is documented as a *picture's* and `white_point()` reads it as As shot on a raw. Fujify applies the shift by moving the target Kelvin/tint (`RawPhotoRenderEngine`), which needs the file's as-shot Kelvin the JSON mapper does not carry. | unmapped |
+| Remove hot pixels | `DevelopSettings.hot_pixels` is a develop-time option (on by default in GreyCard), not an edit field; the preview's develop is made once per open and cached, so a later toggle cannot reach it. Fujify's default is also on. | unmapped |
+| Sharpen detail | `output_sharpen` has amount, radius and threshold only; the capture `sharpen` has radius and iterations, no detail/level. | unmapped |
+| NR detail & contrast | `greycard_core::develop::denoise::DenoiseOptions` is one BayesShrink `strength` plus a fixed chroma multiplier; no detail or contrast knob. | unmapped |
+| Colour NR | `DenoiseOptions.chroma` exists but is an engine option, not an edit field, and runs only with the profiled denoiser. The edit's `Noise` has no chroma. | unmapped |
+| Calibration | GreyCard's camera profile is the file's own DCP/calibration (`DevelopSettings.profile`); there is no Lightroom-style per-primary hue/saturation stage. | unmapped |
+| Point colour | No targeted-range stage in the edit or finish. | unmapped |
+
+## Tests
+
+`GreyCardEditMapperTests`:
+
+- `SceneControlUnitsAndRoundTrip` checks `detail.dehaze` 0.4, the eight
+  `bw.weights` in the mixer's band order, `bw.strength` 1, the Oklab hue
+  of sRGB red (~29°), the scaled wheel saturation (0.2375 at 50),
+  `grading.balance` 0.5, and that `FromJson(ToJson(edit))` recovers
+  dehaze, the conversion, all eight weights and each wheel's hue,
+  saturation and balance.
+- `SceneControlsAreMonotonic` checks strictly increasing JSON for
+  dehaze, the red band weight, the wheel saturation and balance.
+- `JsonIsAcceptedByGreyCardItself` feeds the new `detail.dehaze`,
+  `grading` and `bw` blocks to GreyCard's own parser.
+
+`RenderEngineControlSupportTests` moves Dehaze, Color grading and Black
+& white from the disabled set to the approximate set, checks that they
+are enabled in the view model and absent from the limitation banner, and
+that a cleared copy keeps their values.
+
+The Rust stage tests in `native/greycard_ffi/src/debug_stage.rs` check
+that haze in lifts a dark field, that black and white lifts red above
+blue and leaves the picture neutral, and that grading tints a grey
+working pixel. `preview.rs` checks that dehaze is in the detail stage
+list and follows the Detail section's switch.
+
+`GreyCardSceneSampleTests` (Study), reduced 1600 px opens at 1024 px,
+Neutral/AsShot. `chroma` is the mean max−min channel, `shadow warmth`
+the mean R−B over the darkest quarter, `highlight warmth` over the
+brightest quarter, `blue luma` the mean luma of pixels with B above R
+and G.
+
+| Camera | Control | mean | chroma | shadow warmth | highlight warmth |
+|---|---|---:|---:|---:|---:|
+| D60 | baseline | 0.6159 | 0.2546 | −0.2153 | 0.2921 |
+| D60 | dehaze +80 | 0.4811 | **0.4285** | −0.6217 | 0.3055 |
+| D60 | grading shadows red 80 | 0.6139 | 0.2709 | **−0.1997** | 0.3411 |
+| D60 | grading highlights blue 80 | 0.6144 | 0.2604 | −0.3991 | **0.1289** |
+| D60 | black & white | 0.6190 | **0.0000** | 0.0000 | 0.0000 |
+| D60 | black & white, blue +80 | 0.6601 | 0.0000 | 0.0000 | 0.0000 |
+| X-T4 | baseline | 0.4042 | 0.1667 | 0.1062 | 0.0964 |
+| X-T4 | dehaze +80 | 0.3146 | **0.2555** | 0.1961 | 0.1710 |
+| X-T4 | grading shadows red 80 | 0.3998 | 0.2004 | **0.1741** | 0.1741 |
+| X-T4 | grading highlights blue 80 | 0.4042 | 0.1394 | 0.0077 | **0.0175** |
+| X-T4 | black & white | 0.4063 | **0.0000** | 0.0000 | 0.0000 |
+| X-T4 | black & white, blue +80 | 0.4130 | 0.0000 | 0.0000 | 0.0000 |
+| Z6 | baseline | 0.5304 | 0.2693 | 0.1950 | 0.2733 |
+| Z6 | dehaze +80 | 0.4283 | **0.4007** | 0.3664 | 0.4071 |
+| Z6 | grading shadows red 80 | 0.5262 | 0.2946 | **0.2294** | 0.3104 |
+| Z6 | grading highlights blue 80 | 0.5335 | 0.1886 | 0.0450 | **0.1371** |
+| Z6 | black & white | 0.5460 | **0.0000** | 0.0000 | 0.0000 |
+| Z6 | black & white, blue +80 | 0.5567 | 0.0000 | 0.0000 | 0.0000 |
+
+Every control moves the intended metric in the intended direction on
+all three cameras: dehaze raises mean chroma by 68 % (D60), 53 %
+(X-T4) and 49 % (Z6); a red shadows wheel warms the darkest quarter; a
+blue highlights wheel cools the brightest quarter; black and white
+zeroes the chroma. The blue band weight changes the grey on all three
+(D60 +0.041, X-T4 +0.007, Z6 +0.011).
+
+## Time and peak memory
+
+`gc_debug_stage` stages 10–12 (diagnostic only; the app never calls
+them). Release, Windows x64 desktop, one run, `FUJIFY_S32_TIMING=1`.
+Peak working-set delta is sampled every 2 ms and measured after the
+caller buffer is allocated, so it excludes that buffer. The dehaze is
+single-threaded in the diagnostic stage; the real develop parallelises
+its per-pixel reconstruction. Black and white and grading are
+single-threaded here too, whereas the finish parallelises rows.
+
+| Size | Stage | Time | Peak WS delta |
+|---|---|---:|---:|
+| 12 MP (4000×3000) | copy baseline | 40.2 ms | 137.3 MB |
+| 12 MP | dehaze +80 | 124.4 ms | 217.1 MB |
+| 12 MP | black & white | 1721.3 ms | 1.9 MB |
+| 12 MP | grading | 582.3 ms | 0.1 MB |
+| 24 MP (6000×4000) | copy baseline | 96.4 ms | 274.7 MB |
+| 24 MP | dehaze +80 | 191.3 ms | 359.0 MB |
+| 24 MP | black & white | 3406.6 ms | 0.0 MB |
+| 24 MP | grading | 1310.5 ms | 0.0 MB |
+| 45 MP (8192×5472) | copy baseline | 181.7 ms | 513.0 MB |
+| 45 MP | dehaze +80 | 368.8 ms | 585.7 MB |
+| 45 MP | black & white | 6079.2 ms | 0.1 MB |
+| 45 MP | grading | 2279.9 ms | 0.0 MB |
+
+The synthetic scene is a hazy sky-to-ground gradient with a fine
+grating and deterministic noise. Dehaze is the only stage with a large
+allocation (the reduced copy and its transmission map, about 80 MB over
+the 12 MP buffer); the two display passes work in place. The
+single-thread numbers are per-pixel costs, not the wall time of a real
+preview, which splits the picture across rows.
+
+The binding mobile constraint is unchanged: a reduced interactive open
+stays at 1.0–1.5 MP. Dehaze at 1.5 MP is a few tens of milliseconds and
+a few megabytes; black and white and grading scale with pixels and are
+cheap there.
+
+## Default engine
+
+No Fujify render code changed. The S14 hashes are unchanged and were
+reproduced by this step's runs:
+
+```text
+Canon-EOS-D60.CRW neutral 662813ef8af9b05a5520f17bf00519529a98866962d50e0dda8d344b0fa638d3
+Canon-EOS-D60.CRW flog2  5cb590704ad12a12a633fc67dcbee2f0e38c543012fd79bf035ef1575f060121
+Fujifilm-X-T4.RAF neutral 82881108538a9e343e8912ea48e171e72be4687600f184514e15f7e37edb0557
+Fujifilm-X-T4.RAF flog2  21cb9ad7bd29429c7d1aff8d62272e3e02e1aac60b9ff4abc9f61cb1939e2fe1
+Nikon-Z6.NEF neutral 8094dc718e868ac954eef5310600240d2595d8bfe89c0fce9ef42b2d1dd40d5f
+Nikon-Z6.NEF flog2  4cc2025bb299926234b88e6d13ff6126df235ecf34927813643c0bad362c157f
+```
