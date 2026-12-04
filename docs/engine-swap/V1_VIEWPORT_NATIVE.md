@@ -1,9 +1,12 @@
 # V1 — Fujifilm stage and ABI in the native GPU viewport
 
 Status: implemented on `feature/gpu-viewport` (worktree
-`D:/Users/isisk/Documents/Dev/FujifyNET-viewport-native`). No Avalonia
-control, no native window handle, no change to the default Fujify
-engine or the F-Log2 look. Android and iOS are future targets.
+`D:/Users/isisk/Documents/Dev/FujifyNET-viewport-native`), then rebased
+onto master at `4b3229f` as `feature/gpu-viewport-rebased`. The rebased
+implementation is commit `2496101` (this report's append is the commit
+after it). No Avalonia control, no native window handle, no change to
+the default Fujify engine or the F-Log2 look. Android and iOS are
+future targets.
 
 Measured on Windows x64, RTX 4080 Laptop (Vulkan, NVIDIA driver
 32.0.16.2114), rustc 1.99.1, .NET SDK 10.0.402. The corpus (`test_files/`)
@@ -15,15 +18,16 @@ rustc or dotnet build was running during the timing runs.
 
 | Patch | Kind | What |
 |---|---|---|
-| `0009-fujifilm-viewport.patch` | vendored crate | Fujifilm's finish in `viewport.wgsl`: F-Gamut/F-Log2 → official 65³ LUT (tetrahedral by node) → gamma-2.2 → sRGB, strength and hue preservation, back to linear Rec.2020; `View.fujifilm`, the LUT upload and the CPU transfer tables |
-| `0010-viewport-abi.patch` | FFI only | ABI 4: capability, create/destroy, source, view, render-to-RGBA8, memory; no window handle |
-| `0011-vendored-golden-crlf.patch` | vendored test harness | the sidecar golden and sparse-defaults fixtures are normalized to LF, so the byte-for-byte tests pass on a Windows CRLF checkout (no product bytes change) |
+| `0014-fujifilm-viewport.patch` (was `0009`) | vendored crate | Fujifilm's finish in `viewport.wgsl`: F-Gamut/F-Log2 → official 65³ LUT (tetrahedral by node) → gamma-2.2 → sRGB, strength and hue preservation, Color Chrome/FX Blue on the encoded LUT output, back to linear Rec.2020; `View.fujifilm`, the LUT upload and the CPU transfer tables |
+| `0015-viewport-abi.patch` (was `0010`) | FFI only | ABI 6: capability, create/destroy, source, view, render-to-RGBA8, memory; no window handle |
+| `0016-vendored-golden-crlf.patch` (was `0011`) | vendored test harness | the sidecar golden and sparse-defaults fixtures are normalized to LF, so the byte-for-byte tests pass on a Windows CRLF checkout (no product bytes change) |
 
-Commit: the V1 commit on `feature/gpu-viewport` (see
-`git log --oneline -1`; this report is committed beside it).
-`scripts/rebase-greycard-patches.ps1` applies `0009` and `0011`;
-`0010` is the FFI's own source. The fingerprint is
-`472bed13…f81f50`, the snapshot 711 vendored files.
+Commit: the rebased implementation is `2496101` on
+`feature/gpu-viewport-rebased`; the original branch commits were
+`2d75640` (implementation) and `506603f` (report).
+`scripts/rebase-greycard-patches.ps1` applies `0014` and `0016`;
+`0015` is the FFI's own source. The fingerprint is
+`123a2346…d80b`, the snapshot 722 vendored files.
 
 ## Default engine
 
@@ -200,18 +204,25 @@ release pass refreshes it), listed in the capability data, not in the
 UI:
 
 `texture`, `clarity`, `structure`, `dehaze`, `defringe`, `denoise`,
-`hot pixels`, `capture sharpen`, `lens correction`, `masks`, `retouch`.
+`hot pixels`, `capture sharpen`, `lens correction`, `masks`, `retouch`,
+and the `ACROS` R/Ye/G colour filter. The filter is a develop-time
+matrix applied before the source is uploaded, so the drag keeps the
+last developed source; it is `GC_VIEWPORT_FROZEN_ACROS`.
 
 **Live during a drag**: `exposure`, `tone (contrast/highlights/shadows/
 whites/blacks)`, `white balance`, `saturation/vibrance`, `HSL mixer`,
 `curves`, `colour grading`, `black & white`, `vignette`, `grain`,
-`crop/turn/flip` (baked in the source), `output sharpen`. The masks are
-`GC_VIEWPORT_LIVE_*` (12 bits) and `GC_VIEWPORT_FROZEN_*` (11 bits) in
-`GcViewportCaps`; the C# host maps them to `RenderEngineCapabilities`.
+`crop/turn/flip` (baked in the source), `output sharpen`, and
+`Color Chrome/FX Blue`. The two chroma densities ride the shader's
+Fujifilm stage on the encoded LUT output, so they are
+`GC_VIEWPORT_LIVE_COLOR_CHROME`. The masks are `GC_VIEWPORT_LIVE_*`
+(13 bits) and `GC_VIEWPORT_FROZEN_*` (12 bits) in `GcViewportCaps`.
 
 ## V1.4 — the ABI
 
-ABI 4 (`gc_abi_version() == 4`), six exports and no window handle:
+ABI 6 (`gc_abi_version() == 6`; ABI 5 is the lens database, ABI 4 was
+the original viewport branch's number), six exports and no window
+handle:
 
 | Export | What |
 |---|---|
@@ -264,12 +275,29 @@ read back.
 
 - Rust (`native/greycard_ffi`): capability/ABI/fallback; a synthetic
   scene through the ABI against `gc_debug_finish` to one code (mean
-  0.022) with a synthetic 17-grid LUT, no official file read.
-- C# (`GreyCardViewportTests`, `Native`): ABI 4, category masks,
-  capability and WARP fallback, CPU finish still working; on D60 + the
-  local official LUT the viewport against `gc_preview` is
-  **mean ΔE00 0.0363, p95 0.3571, p99 0.6701, max 1 code, SSIM 0.99989**,
-  and the CPU frame is byte-identical before and after the viewport use.
+  0.022) with a synthetic 17-grid LUT and Color Chrome/FX Blue in the
+  edit, no official file read.
+- Rust (`greycard-viewport`): the S33 Color Chrome reference vectors
+  through the shader, one code, plus the whole Color Chrome finish
+  against the CPU's on neutral and mixed edits (max 1 code, mean
+  0.022–0.024).
+- C# (`GreyCardViewportTests`, `Native`): ABI 6, category masks,
+  capability and WARP fallback, CPU finish still working; on X-T4 + the
+  local official PROVIA LUT, four Color Chrome cases against
+  `gc_preview`, max 1 code each (table in the rebase section below), and
+  the CPU frame is byte-identical before and after the viewport use.
+
+### Test results
+
+| Run | Result |
+|---|---|
+| `cargo test -p greycard-viewport` | 150 pass, 0 fail, 9 ignored (adapter-sensitive) |
+| `cargo test` (`native/greycard_ffi`) | 15 crate tests + 15 patch-regression tests pass; viewport capability/render pass, WARP shader compile refused as designed |
+| Targeted C# (`GreyCardViewportTests`, `GreyCardFujifilmTests`, `DefaultEngineByteIdentityTests`) | 10 pass, 0 fail |
+| Fast+Native (`run-tests-batched.ps1 -Category Fast,Native`) | see the rebase section; the full gate is left to the merge |
+
+The original branch's pre-merge and full-gate timings are not repeated
+on the rebased branch; the merge run owns them.
 
 ## V1.5 — device
 
@@ -331,3 +359,100 @@ viewport handle, feeds it the CPU-developed display picture and the
 mapper's edit, swaps the 100 ms crossfade on release, and falls back to
 the CPU draft when the capability says no adapter or no shader. No
 Avalonia control, native surface or mask/retouch overlay is part of V1.
+## V1.6 — rebase onto master, Color Chrome and FX Blue
+
+The branch was cut from `379760c`; master has since added ACROS
+(`0009`), Color Chrome and FX Blue (`0010`, `0011`), the timing stages
+(`0012`), and then the lens work (`0013`, ABI 5). The viewport work is
+re-applied on master `8694d9f` as `feature/gpu-viewport-rebased`:
+
+- Viewport patches: `0009-fujifilm-viewport` → **`0014`**,
+  `0010-viewport-abi` → **`0015`**, `0011-vendored-golden-crlf` →
+  **`0016`**. The first rebase took `0013`–`0015` on `4b3229f`; the
+  lens L3 commit then claimed `0013` and ABI 5, so this rebase moves
+  the viewport one place again.
+- ABI: master's **5** → **6**. `GC_ABI_VERSION`, the C# `AbiVersion`,
+  `verify-greycard-ffi.ps1` and every ABI mention in the report and
+  patch notes are 6.
+- `0014` is regenerated against master's `fujifilm.rs` (which already
+  carries `apply_color_chrome`); it adds the transfer tables, the
+  shared-LUT/matrix/strength accessors and the new Color Chrome
+  accessors. `0016` is unchanged in content.
+- `patch_regression.rs` gains `0014`, `0015` and `0016` markers beside
+  the lens `0013` ones; the rebase script, `PATCH_REBASE.md`,
+  `GREYCARD_PIN.md`, the patch README and the S29 notes carry the new
+  numbers.
+- Fingerprint `123a2346…d80b`; snapshot **722** vendored files. The
+  release DLL is rebuilt; `verify-greycard-ffi.ps1` passes at ABI 6.
+- The research probe (`native/greycard_viewport_probe`) is **not**
+  ported: master never had it, and `2d75640`'s probe diff depends on
+  the earlier `b676345` file. The C# test and the FFI crate tests are
+  the parity gate on the rebased branch.
+
+### Color Chrome and FX Blue in the shader
+
+`fuji_pixel` now applies `apply_color_chrome(out, chrome, blue)` to the
+sRGB-encoded LUT output after the strength blend and before
+`fuji_decode_srgb`, exactly as `FujifilmFinish::pixel` does. The two
+densities ride `p.fuji_cc` (chrome in x, blue in y); the WGSL is a line
+port of the CPU op, including the sequential FX-Blue-sees-Color-Chrome
+order. `preview::fujifilm_finish` now builds the CPU finish with
+`.with_color_chrome(request.color_chrome, request.fx_blue)`, so the
+viewport and the CPU take one parameter set.
+
+Capability bits: `GC_VIEWPORT_LIVE_COLOR_CHROME` (bit 12) and
+`GC_VIEWPORT_FROZEN_ACROS` (bit 11); live 13 bits, frozen 12. The
+ACROS R/Ye/G filter is a develop-time matrix, so its changes wait for
+the release develop; Color Chrome/FX Blue draw live in the shader.
+
+X-T4, 1040×693 reduced open, official PROVIA 65-grid LUT, viewport at
+1:1 against `gc_preview` on the same developed picture:
+
+| Case | mean ΔE00 | max ΔE00 | ch max |
+|---|---:|---:|---:|
+| Color Chrome 1.0 (0.437) | 0.0367 | 1.7757 | 1 |
+| FX Blue 1.0 | 0.0372 | 1.7962 | 1 |
+| Color Chrome 0.5 + FX Blue 0.5 (0.2185 / 0.5) | 0.0371 | 1.7522 | 1 |
+| edited (exposure/contrast/highlights/saturation/vignette) + Color Chrome 1.0 | 0.0344 | 1.6873 | 1 |
+
+Every case is within one 8-bit code per channel. The S33
+`color_chrome_reference_vectors` run through the shader (a constant
+table puts each vector at the encoded LUT output) match the CPU finish
+at **0 codes** on all six vectors; the CPU op on the same inputs
+reproduces the published numbers to 2e-5. The synthetic Color Chrome
+finish on neutral and mixed edits is max 1 code (mean 0.022–0.024).
+
+### Rebased test results
+
+| Run | Result |
+|---|---|
+| `cargo test -p greycard-viewport` | 150 pass, 9 ignored, 0 fail |
+| `cargo test` (`native/greycard_ffi`) | 15 crate + 15 patch-regression pass |
+| `cargo test -p greycard-render fujifilm` | 11 pass |
+| Targeted C# (`GreyCardViewportTests`, `GreyCardFujifilmTests`, `DefaultEngineByteIdentityTests`) | 10 pass |
+| Fast+Native (`run-tests-batched.ps1`) | 82.8 s, 36 classes, 0 failures |
+| Debug and Release builds | 0 warnings |
+
+`DefaultEngineByteIdentityTests` reproduced the six S14 hashes above,
+so the default Fujify engine is byte-identical. The full gate and the
+pre-merge loop are deliberately left to the merge run.
+
+### Conflicts and risks
+
+- **Number collisions were the only real conflict.** Patch 0009–0011
+  and ABI 4 on the branch are 0012's and S33's on master, and the lens
+  work then took 0013 and ABI 5; the rebase moves the viewport to
+  0014–0016 and ABI 6. Re-check both at merge time if another lens
+  patch or ABI bump lands first.
+- **Master changed `fujifilm.rs`.** `0014` was regenerated rather than
+  reapplied so its hunks sit on the Color Chrome code; the regression
+  marker checks the accessors and the shader's CC op.
+- **The probe is dropped** (see above); its reproduction commands are
+  historical. X-T4 parity now lives in `GreyCardViewportTests`.
+- **The official LUT and corpus are local-only.** Without
+  `FUJIFY_LUT_PATH`/`FUJIFY_ASSET_ROOT` (or an installed PROVIA LUT) the
+  C# render test skips with a printed message; the Rust vector/finish
+  tests use a synthetic table and always run.
+- **The vendored snapshot grew** from master's 717 to 722 files (the
+  viewport test file and the three patches); `check-greycard-snapshot.ps1`
+  passes.

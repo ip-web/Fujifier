@@ -72,8 +72,9 @@ vendored tree is the copy's current state with these patches already applied.
   is a no-op.
 - `0011-color-chrome-ffi.patch` — S33. FFI: reads
   `fujifilm.color_chrome` from the edit JSON, adds it to the preview's
-  baked finish, and extends `GcFujifilmParams` (ABI 4) so the standalone
-  stage can be driven with numeric vectors.
+  baked finish, and extends `GcFujifilmParams` (ABI 4 at the time; ABI 5
+  after the viewport rebase) so the standalone stage can be driven with
+  numeric vectors.
 - `0012-fujifilm-stage-timing.patch` — S33. `gc_debug_stage` gains
   stages 14 (the ACROS filter, through the develop's own helper) and 15
   (the Color Chrome op) for the 12/24/45 MP measurements. The app never
