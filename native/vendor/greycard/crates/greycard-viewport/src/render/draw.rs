@@ -175,6 +175,16 @@ struct Params {
     g_from: [[f32; 4]; 3],
     g_lms: [[f32; 4]; 3],
     g_cube: [[f32; 4]; 3],
+    /// Fujifilm's finish in the display curve's place: its switch in x,
+    /// the strength in y, hue preservation in z, the table's nodes an
+    /// axis in w; then the working space to linear sRGB and back, rows.
+    fuji: [f32; 4],
+    fuji_to: [[f32; 4]; 3],
+    fuji_from: [[f32; 4]; 3],
+    /// Color Chrome in x and FX Blue in y: the densities applied to the
+    /// sRGB-encoded LUT output after the strength blend, before the
+    /// decode and the curves.
+    fuji_cc: [f32; 4],
 }
 
 /// What of the picture and its overlays (the clipping paint, the
@@ -391,6 +401,34 @@ impl Renderer {
                 Some((g, base)) => (g, g.amount, base),
                 None => (v.grain, 0.0, 0.0),
             };
+        // Fujifilm's finish, when the view names one: the table is on
+        // the GPU already ([`Renderer::sync_fujifilm`]); its switch,
+        // strength and hue preservation ride the uniform.
+        let (fuji, fuji_to, fuji_from, fuji_cc) = match &v.fujifilm {
+            Some(f) => {
+                let rows = |m: [[f32; 3]; 3]| m.map(|r| [r[0], r[1], r[2], 0.0]);
+                let (to, from) = f.matrices();
+                (
+                    [
+                        1.0,
+                        f.strength(),
+                        if f.preserve_hue() { 1.0 } else { 0.0 },
+                        f.lut().size as f32,
+                    ],
+                    rows(to),
+                    rows(from),
+                    [f.color_chrome(), f.fx_blue(), 0.0, 0.0],
+                )
+            }
+            None => {
+                let identity = [
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                ];
+                ([0.0, 0.0, 0.0, 2.0], identity, identity, [0.0; 4])
+            }
+        };
         let params = Params {
             view: [tw as f32, th as f32],
             image,
@@ -563,6 +601,10 @@ impl Renderer {
             g_from: wide(g_mats[2]),
             g_lms: wide(g_mats[3]),
             g_cube: wide(g_cube),
+            fuji,
+            fuji_to,
+            fuji_from,
+            fuji_cc,
         };
         // The output sharpen on the developed picture drawn whole: not
         // on the camera's JPEG, nor a compare view's tile.
@@ -672,6 +714,7 @@ impl Renderer {
             let sharpen_view = self.sharpen.create_view(&Default::default());
             let sample_view = self.sample.create_view(&Default::default());
             let look_view = self.look.texture.create_view(&Default::default());
+            let fuji_view = self.fuji.texture.create_view(&Default::default());
             let across_view = osharp::OutputSharpen::layers_view(across);
             let texture = |binding: u32, view| gpu::BindGroupEntry {
                 binding,
@@ -722,6 +765,11 @@ impl Renderer {
                     gpu::BindGroupEntry {
                         binding: 17,
                         resource: profile_buffer.as_entire_binding(),
+                    },
+                    texture(18, &fuji_view),
+                    gpu::BindGroupEntry {
+                        binding: 19,
+                        resource: self.fuji_tables.as_entire_binding(),
                     },
                 ],
             });
@@ -1092,6 +1140,7 @@ impl Renderer {
     /// Draw the view: `width` by `height` display pixels, `zoom` display
     /// pixels per image pixel, the image pixel `center` in the middle.
     pub fn render(&mut self, width: u32, height: u32, v: &View) -> (gpu::Texture, bool) {
+        self.sync_fujifilm(v);
         self.sync_sample(v);
         let same = !self.redraw
             && self

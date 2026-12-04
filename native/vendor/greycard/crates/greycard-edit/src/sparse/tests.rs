@@ -1294,8 +1294,11 @@ fn defaults_now() -> String {
 /// earlier build wrote, and what an earlier build shows of this one's.
 #[test]
 fn no_default_changes_within_schema_10() {
+    // A Windows checkout may hold the fixture with CRLF; the writer's
+    // bytes are LF everywhere, so the golden is read normalized.
+    let golden = GOLDEN_DEFAULTS.replace("\r\n", "\n");
     assert!(
-        defaults_now() == GOLDEN_DEFAULTS,
+        defaults_now() == golden,
         "a default a state is written against has changed. Under schema 10 a \
          field left out reads as its default (§724), so a change needs a schema \
          bump and a migration that writes the old value where it was left out \

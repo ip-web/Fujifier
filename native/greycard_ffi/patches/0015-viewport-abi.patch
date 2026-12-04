@@ -1,0 +1,46 @@
+FFI patch 0015 — the GPU viewport ABI (V1.4)
+
+Why: the two-tier editor shows a GPU viewport while a slider moves and
+the exact CPU frame on release. V1.1 put Fujifilm's finish into the
+vendored `greycard-viewport` shader (0014); this patch is the C ABI
+that lets a host create that viewport, hand it the CPU-developed
+picture at the display size, and read the finished RGBA8 frame back.
+
+ABI 6 adds six exports and one type of handle, no window handles:
+
+  gc_viewport_capability  adapter present, limits adequate, shader
+                          compiled, adapter name and backend; a request
+                          flag asks for the software adapter so a test
+                          can hold a device without a working GPU.
+  gc_viewport_create      a device, a queue and the viewport's renderer.
+  gc_viewport_destroy
+  gc_viewport_set_source  the CPU-developed linear Rec.2020 f32 RGB
+                          picture at the display size, or a 100 % ROI
+                          tile. The picture is uploaded once, resident.
+  gc_viewport_set_view    target size, zoom and center; 1:1 by default.
+  gc_viewport_render      the engine's edit and Fujifilm table, drawn
+                          into a caller-owned RGBA8 buffer through a
+                          read back. Errors, including device lost, are
+                          returned; nothing crosses the ABI as a panic.
+  gc_viewport_memory      source, target, LUT and transfer-table bytes.
+
+The view is built from the engine's edit and Fujifilm request by the
+same derivation the CPU preview uses (`preview::current`,
+`preview::fujifilm_finish`, the base lift added to the light's
+exposure), so both paths take one parameter set. The source is the
+picture the CPU finish would take at the display size, so the two
+compare 1:1: no resampling enters the parity.
+
+Against: native/greycard_ffi/src/viewport.rs (new),
+native/greycard_ffi/src/lib.rs (ABI 6, the module),
+native/greycard_ffi/src/preview.rs (`fujifilm_finish`),
+native/greycard_ffi/Cargo.toml (`pollster`, the tests' `half`).
+
+Tests: `viewport::tests` in the FFI crate. The render test compares a
+synthetic scene through the ABI with `gc_debug_finish` to one 8-bit
+code, with a synthetic 17-grid table (no official LUT is read). The
+capability test reports the software adapter (WARP: adapter present,
+shader not compiled), asserts `gc_viewport_create` refuses clearly
+when there is no usable viewport, and asserts `gc_debug_finish` still
+works. A machine without an adapter skips the render check with a
+printed message; nothing fails for want of a GPU.

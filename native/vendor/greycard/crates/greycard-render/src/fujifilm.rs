@@ -33,6 +33,9 @@ pub const FLOG2_D: f32 = 0.384_316;
 pub const LUT_DISPLAY_GAMMA: f32 = 2.2;
 
 const TABLE_MAX: usize = 4096;
+/// The steps in each transfer table: values at `TABLE_MAX + 1` points
+/// from 0 to 1, read by linear interpolation.
+pub const TRANSFER_TABLE_SIZE: usize = TABLE_MAX;
 
 struct Tables {
     linear_to_srgb: Vec<f32>,
@@ -97,6 +100,21 @@ fn linear_to_srgb_of(table: &[f32], c: f32) -> f32 {
         return 1.0;
     }
     table_at(table, c)
+}
+
+/// The three transfer tables, flat, in this order: linear to sRGB,
+/// sRGB to linear, the LUT's gamma-2.2 output to sRGB. Each holds
+/// [`TRANSFER_TABLE_SIZE`] + 1 values from 0 to 1 and is read by linear
+/// interpolation exactly as `table_at` reads it; the viewport's shader
+/// uploads the run and interpolates the same way, so the GPU stage is
+/// the CPU's arithmetic and not a near-miss curve.
+pub fn transfer_tables() -> Vec<f32> {
+    let t = tables();
+    let mut flat = Vec::with_capacity(3 * (TABLE_MAX + 1));
+    flat.extend_from_slice(&t.linear_to_srgb);
+    flat.extend_from_slice(&t.srgb_to_linear);
+    flat.extend_from_slice(&t.gamma22_to_srgb);
+    flat
 }
 
 /// Linear sRGB to its sRGB encoding, as the C# table does it.
@@ -514,6 +532,37 @@ impl FujifilmFinish {
 
     pub fn lut(&self) -> &Lut3D {
         &self.lut
+    }
+
+    /// The table shared with this finish, for a GPU upload that can tell
+    /// a moved strength from another table by its allocation alone.
+    pub fn shared_lut(&self) -> Arc<Lut3D> {
+        Arc::clone(&self.lut)
+    }
+
+    pub fn strength(&self) -> f32 {
+        self.strength
+    }
+
+    pub fn preserve_hue(&self) -> bool {
+        self.preserve_hue
+    }
+
+    /// The Color Chrome and FX Blue strengths this finish applies to
+    /// the display-encoded LUT output, as the shader's stage does.
+    pub fn color_chrome(&self) -> f32 {
+        self.color_chrome
+    }
+
+    pub fn fx_blue(&self) -> f32 {
+        self.fx_blue
+    }
+
+    /// The working-space (linear Rec.2020) to linear sRGB matrix and its
+    /// inverse, rows: the neutral render and the way back, which the
+    /// viewport's shader reads as the same two.
+    pub fn matrices(&self) -> ([[f32; 3]; 3], [[f32; 3]; 3]) {
+        (self.to_srgb, self.from_srgb)
     }
 
     /// One scene-linear working-space pixel (linear Rec.2020, the

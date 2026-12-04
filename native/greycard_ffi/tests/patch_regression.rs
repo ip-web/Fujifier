@@ -145,6 +145,84 @@ fn patch_0007_scene_controls_remain() {
 }
 
 #[test]
+fn patch_0014_fujifilm_viewport_remains() {
+    let shader = read("native/vendor/greycard/crates/greycard-viewport/src/viewport.wgsl");
+    for marker in [
+        "fn fuji_pixel(",
+        "fn fuji_sample_tetrahedral(",
+        "fuji_lut",
+        "FLOG2_CUT",
+        "p.fuji.x > 0.5",
+        "fn fuji_apply_color_chrome(",
+        "0.153686",
+        "0.691",
+        "fuji_cc",
+    ] {
+        assert!(shader.contains(marker), "0014 lost: {marker}");
+    }
+    let stage = read("native/vendor/greycard/crates/greycard-render/src/fujifilm.rs");
+    for marker in [
+        "pub fn transfer_tables(",
+        "pub fn matrices(",
+        "pub fn color_chrome(",
+        "TRANSFER_TABLE_SIZE",
+    ] {
+        assert!(stage.contains(marker), "0014 lost: {marker}");
+    }
+    assert!(
+        read("native/vendor/greycard/crates/greycard-viewport/src/render/fujifilm_tests.rs")
+            .contains("max <= 1"),
+        "0014 lost: the one-code parity test"
+    );
+    assert!(patch("0014-fujifilm-viewport.patch").contains("fuji_pixel"));
+}
+
+#[test]
+fn patch_0015_viewport_abi_remains() {
+    let viewport = read("native/greycard_ffi/src/viewport.rs");
+    for marker in [
+        "gc_viewport_capability",
+        "gc_viewport_create",
+        "gc_viewport_destroy",
+        "gc_viewport_set_source",
+        "gc_viewport_set_view",
+        "gc_viewport_render",
+        "gc_viewport_memory",
+        "GC_VIEWPORT_FORCE_SOFTWARE",
+        "GC_VIEWPORT_LIVE_COLOR_CHROME",
+        "GC_VIEWPORT_FROZEN_ACROS",
+    ] {
+        assert!(viewport.contains(marker), "0015 lost: {marker}");
+    }
+    let ffi = read("native/greycard_ffi/src/lib.rs");
+    assert!(ffi.contains("pub mod viewport;"), "0015 lost: the module");
+    assert!(
+        ffi.contains("pub const GC_ABI_VERSION: u32 = 6;"),
+        "0015 lost: ABI 6"
+    );
+    assert!(
+        read("native/greycard_ffi/src/preview.rs").contains("pub fn fujifilm_finish("),
+        "0015 lost: the shared Fujifilm finish"
+    );
+    assert!(patch("0015-viewport-abi.patch").contains("gc_viewport_capability"));
+}
+
+#[test]
+fn patch_0016_golden_fixtures_tolerate_crlf() {
+    assert!(
+        read("native/vendor/greycard/crates/greycard-edit/src/sidecar/golden_tests.rs")
+            .contains("GOLDEN.replace(\"\\r\\n\", \"\\n\")"),
+        "0016 lost: the sidecar golden's CRLF normalization"
+    );
+    assert!(
+        read("native/vendor/greycard/crates/greycard-edit/src/sparse/tests.rs")
+            .contains("GOLDEN_DEFAULTS.replace(\"\\r\\n\", \"\\n\")"),
+        "0016 lost: the defaults fixture's CRLF normalization"
+    );
+    assert!(patch("0016-vendored-golden-crlf.patch").contains("replace"));
+}
+
+#[test]
 fn patch_0008_geometry_stage_remains() {
     let debug = read("native/greycard_ffi/src/debug_stage.rs");
     assert!(

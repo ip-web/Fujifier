@@ -1,0 +1,1172 @@
+diff --git a/a/native/vendor/greycard/crates/greycard-render/src/fujifilm.rs b/b/native/vendor/greycard/crates/greycard-render/src/fujifilm.rs
+index 38b5c7b..2ceab2c 100644
+--- a/a/native/vendor/greycard/crates/greycard-render/src/fujifilm.rs
++++ b/b/native/vendor/greycard/crates/greycard-render/src/fujifilm.rs
+@@ -33,6 +33,9 @@ pub const FLOG2_D: f32 = 0.384_316;
+ pub const LUT_DISPLAY_GAMMA: f32 = 2.2;
+ 
+ const TABLE_MAX: usize = 4096;
++/// The steps in each transfer table: values at `TABLE_MAX + 1` points
++/// from 0 to 1, read by linear interpolation.
++pub const TRANSFER_TABLE_SIZE: usize = TABLE_MAX;
+ 
+ struct Tables {
+     linear_to_srgb: Vec<f32>,
+@@ -99,6 +102,21 @@ fn linear_to_srgb_of(table: &[f32], c: f32) -> f32 {
+     table_at(table, c)
+ }
+ 
++/// The three transfer tables, flat, in this order: linear to sRGB,
++/// sRGB to linear, the LUT's gamma-2.2 output to sRGB. Each holds
++/// [`TRANSFER_TABLE_SIZE`] + 1 values from 0 to 1 and is read by linear
++/// interpolation exactly as `table_at` reads it; the viewport's shader
++/// uploads the run and interpolates the same way, so the GPU stage is
++/// the CPU's arithmetic and not a near-miss curve.
++pub fn transfer_tables() -> Vec<f32> {
++    let t = tables();
++    let mut flat = Vec::with_capacity(3 * (TABLE_MAX + 1));
++    flat.extend_from_slice(&t.linear_to_srgb);
++    flat.extend_from_slice(&t.srgb_to_linear);
++    flat.extend_from_slice(&t.gamma22_to_srgb);
++    flat
++}
++
+ /// Linear sRGB to its sRGB encoding, as the C# table does it.
+ #[inline]
+ pub fn linear_to_srgb(c: f32) -> f32 {
+@@ -516,6 +534,37 @@ impl FujifilmFinish {
+         &self.lut
+     }
+ 
++    /// The table shared with this finish, for a GPU upload that can tell
++    /// a moved strength from another table by its allocation alone.
++    pub fn shared_lut(&self) -> Arc<Lut3D> {
++        Arc::clone(&self.lut)
++    }
++
++    pub fn strength(&self) -> f32 {
++        self.strength
++    }
++
++    pub fn preserve_hue(&self) -> bool {
++        self.preserve_hue
++    }
++
++    /// The Color Chrome and FX Blue strengths this finish applies to
++    /// the display-encoded LUT output, as the shader's stage does.
++    pub fn color_chrome(&self) -> f32 {
++        self.color_chrome
++    }
++
++    pub fn fx_blue(&self) -> f32 {
++        self.fx_blue
++    }
++
++    /// The working-space (linear Rec.2020) to linear sRGB matrix and its
++    /// inverse, rows: the neutral render and the way back, which the
++    /// viewport's shader reads as the same two.
++    pub fn matrices(&self) -> ([[f32; 3]; 3], [[f32; 3]; 3]) {
++        (self.to_srgb, self.from_srgb)
++    }
++
+     /// One scene-linear working-space pixel (linear Rec.2020, the
+     /// F-Gamut) through F-Log2, the LUT and back to linear Rec.2020;
+     /// `reference` is the same pixel before the tone stage, for the hue
+diff --git a/a/native/vendor/greycard/crates/greycard-viewport/src/render/draw.rs b/b/native/vendor/greycard/crates/greycard-viewport/src/render/draw.rs
+index 19d891a..b4188d7 100644
+--- a/a/native/vendor/greycard/crates/greycard-viewport/src/render/draw.rs
++++ b/b/native/vendor/greycard/crates/greycard-viewport/src/render/draw.rs
+@@ -175,6 +175,16 @@ struct Params {
+     g_from: [[f32; 4]; 3],
+     g_lms: [[f32; 4]; 3],
+     g_cube: [[f32; 4]; 3],
++    /// Fujifilm's finish in the display curve's place: its switch in x,
++    /// the strength in y, hue preservation in z, the table's nodes an
++    /// axis in w; then the working space to linear sRGB and back, rows.
++    fuji: [f32; 4],
++    fuji_to: [[f32; 4]; 3],
++    fuji_from: [[f32; 4]; 3],
++    /// Color Chrome in x and FX Blue in y: the densities applied to the
++    /// sRGB-encoded LUT output after the strength blend, before the
++    /// decode and the curves.
++    fuji_cc: [f32; 4],
+ }
+ 
+ /// What of the picture and its overlays (the clipping paint, the
+@@ -391,6 +401,34 @@ impl Renderer {
+                 Some((g, base)) => (g, g.amount, base),
+                 None => (v.grain, 0.0, 0.0),
+             };
++        // Fujifilm's finish, when the view names one: the table is on
++        // the GPU already ([`Renderer::sync_fujifilm`]); its switch,
++        // strength and hue preservation ride the uniform.
++        let (fuji, fuji_to, fuji_from, fuji_cc) = match &v.fujifilm {
++            Some(f) => {
++                let rows = |m: [[f32; 3]; 3]| m.map(|r| [r[0], r[1], r[2], 0.0]);
++                let (to, from) = f.matrices();
++                (
++                    [
++                        1.0,
++                        f.strength(),
++                        if f.preserve_hue() { 1.0 } else { 0.0 },
++                        f.lut().size as f32,
++                    ],
++                    rows(to),
++                    rows(from),
++                    [f.color_chrome(), f.fx_blue(), 0.0, 0.0],
++                )
++            }
++            None => {
++                let identity = [
++                    [1.0, 0.0, 0.0, 0.0],
++                    [0.0, 1.0, 0.0, 0.0],
++                    [0.0, 0.0, 1.0, 0.0],
++                ];
++                ([0.0, 0.0, 0.0, 2.0], identity, identity, [0.0; 4])
++            }
++        };
+         let params = Params {
+             view: [tw as f32, th as f32],
+             image,
+@@ -563,6 +601,10 @@ impl Renderer {
+             g_from: wide(g_mats[2]),
+             g_lms: wide(g_mats[3]),
+             g_cube: wide(g_cube),
++            fuji,
++            fuji_to,
++            fuji_from,
++            fuji_cc,
+         };
+         // The output sharpen on the developed picture drawn whole: not
+         // on the camera's JPEG, nor a compare view's tile.
+@@ -672,6 +714,7 @@ impl Renderer {
+             let sharpen_view = self.sharpen.create_view(&Default::default());
+             let sample_view = self.sample.create_view(&Default::default());
+             let look_view = self.look.texture.create_view(&Default::default());
++            let fuji_view = self.fuji.texture.create_view(&Default::default());
+             let across_view = osharp::OutputSharpen::layers_view(across);
+             let texture = |binding: u32, view| gpu::BindGroupEntry {
+                 binding,
+@@ -723,6 +766,11 @@ impl Renderer {
+                         binding: 17,
+                         resource: profile_buffer.as_entire_binding(),
+                     },
++                    texture(18, &fuji_view),
++                    gpu::BindGroupEntry {
++                        binding: 19,
++                        resource: self.fuji_tables.as_entire_binding(),
++                    },
+                 ],
+             });
+             pass.set_pipeline(pipeline);
+@@ -1092,6 +1140,7 @@ impl Renderer {
+     /// Draw the view: `width` by `height` display pixels, `zoom` display
+     /// pixels per image pixel, the image pixel `center` in the middle.
+     pub fn render(&mut self, width: u32, height: u32, v: &View) -> (gpu::Texture, bool) {
++        self.sync_fujifilm(v);
+         self.sync_sample(v);
+         let same = !self.redraw
+             && self
+diff --git a/a/native/vendor/greycard/crates/greycard-viewport/src/render/fujifilm_tests.rs b/b/native/vendor/greycard/crates/greycard-viewport/src/render/fujifilm_tests.rs
+new file mode 100644
+index 0000000..cdce848
+--- /dev/null
++++ b/b/native/vendor/greycard/crates/greycard-viewport/src/render/fujifilm_tests.rs
+@@ -0,0 +1,408 @@
++// The Fujifilm finish in the shader against the CPU's own
++// (`greycard_render::fujifilm`): the same developed picture, one code
++// an 8-bit channel, on a device the tests have. The table is synthetic
++// and deterministic, so no official LUT is needed and none is read.
++
++use super::*;
++use greycard_core::image::WorkingImage;
++use greycard_edit::Edit;
++use greycard_render::finish::{finish_with, Baked, Baseline, Source};
++use greycard_render::fujifilm::{srgb_to_linear, working_to_srgb_rows, FujifilmFinish, Lut3D};
++
++/// A table that is not the identity: every cell turns the axes, so a
++/// walk of the wrong cell or the wrong interpolation shows.
++fn synthetic_table(n: usize) -> Arc<Lut3D> {
++    let max = (n - 1) as f32;
++    let mut data = Vec::with_capacity(n * n * n * 3);
++    for b in 0..n {
++        for g in 0..n {
++            for r in 0..n {
++                let (r, g, b) = (r as f32 / max, g as f32 / max, b as f32 / max);
++                data.extend_from_slice(&[
++                    0.15 + 0.80 * (0.7 * r + 0.2 * g + 0.1 * b),
++                    0.10 + 0.85 * (0.2 * r + 0.6 * g + 0.2 * b),
++                    0.05 + 0.90 * (0.1 * r + 0.3 * g + 0.6 * b),
++                ]);
++            }
++        }
++    }
++    Arc::new(Lut3D { size: n, data })
++}
++
++/// A picture with hues, a ramp and a few saturated patches: what a
++/// table walk and hue preservation need to differ on.
++fn scene(w: usize, h: usize) -> WorkingImage {
++    let mut data = Vec::with_capacity(w * h * 3);
++    for y in 0..h {
++        for x in 0..w {
++            let u = (x as f32 + 0.5) / w as f32;
++            let v = (y as f32 + 0.5) / h as f32;
++            let t = u * std::f32::consts::TAU;
++            let base = 0.02 + 0.85 * v;
++            data.extend_from_slice(&[
++                base * (0.55 + 0.45 * t.cos()),
++                base * (0.55 + 0.45 * (t + 2.1).cos()),
++                base * (0.55 + 0.45 * (t + 4.2).cos()),
++            ]);
++        }
++    }
++    WorkingImage::from_data(w, h, data).expect("scene size")
++}
++
++fn finish(lut: &Arc<Lut3D>, strength: f32, preserve: bool) -> Arc<FujifilmFinish> {
++    Arc::new(FujifilmFinish::new(Arc::clone(lut), strength, preserve))
++}
++
++fn view_of(
++    image: &WorkingImage,
++    edit: &Edit,
++    fujifilm: Arc<FujifilmFinish>,
++) -> View {
++    let (w, h) = (image.width as f32, image.height as f32);
++    let mut view = View::with_look(edit);
++    view.source = Source::Scene(Baseline::of_stops(0.0));
++    view.center = (w / 2.0, h / 2.0);
++    view.plane = (w, h);
++    view.frame_size = (w, h);
++    view.fujifilm = Some(fujifilm);
++    view
++}
++
++fn render(
++    device: &gpu::Device,
++    queue: &gpu::Queue,
++    image: &WorkingImage,
++    view: &View,
++) -> Vec<[u8; 3]> {
++    let mut renderer = Renderer::new(device, queue);
++    renderer.upload(&Halves::from_image(image, None));
++    let target = renderer
++        .render(image.width as u32, image.height as u32, view)
++        .0;
++    renderer
++        .read_back(&target)
++        .expect("read back")
++        .pixels()
++        .map(|p| [p[0], p[1], p[2]])
++        .collect()
++}
++
++fn code(v: f32) -> u8 {
++    (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
++}
++
++/// The CPU's stage alone: `FujifilmFinish::pixel`, the output matrix
++/// and the sRGB encoding, as the probe's reference.
++fn stage_codes(image: &WorkingImage, fujifilm: &FujifilmFinish) -> Vec<[u8; 3]> {
++    let to_out = working_to_srgb_rows();
++    let baked = Baked::global(&Edit::default(), Source::Scene(Baseline::of_stops(0.0)));
++    image
++        .pixels()
++        .map(|px| {
++            let out = fujifilm.pixel(*px, Some(*px));
++            let e = greycard_render::finish::finish_pixel_output(out, &baked, None, &to_out);
++            e.map(code)
++        })
++        .collect()
++}
++
++fn frame_closure(
++    edit: &Edit,
++    width: usize,
++    height: usize,
++) -> impl Fn(usize, usize) -> (f32, Option<[f32; 3]>) + Sync + 'static {
++    let vignette = edit.vignette;
++    let grain = (edit.grain.acting() > 0.0).then_some(edit.grain);
++    let width = width as f32;
++    let height = height as f32;
++    let aspect = width / height.max(1.0);
++    move |x, y| {
++        let fx = (x as f32 + 0.5) / width;
++        let fy = (y as f32 + 0.5) / height;
++        let stops = if vignette.enabled {
++            vignette.amount * vignette.at(fx, fy, aspect)
++        } else {
++            0.0
++        };
++        (stops, grain.map(|g| g.at(fx, fy, aspect)))
++    }
++}
++
++/// The CPU's whole finish over the same picture.
++fn finish_codes(image: &WorkingImage, edit: &Edit, fujifilm: Arc<FujifilmFinish>) -> Vec<[u8; 3]> {
++    let mut baked = Baked::global(edit, Source::Scene(Baseline::of_stops(0.0)));
++    baked = baked.with_fujifilm(Some(fujifilm));
++    let to_out = working_to_srgb_rows();
++    let encoded = finish_with(
++        image,
++        None,
++        &baked,
++        &[],
++        |x, y| (x as f32, y as f32),
++        frame_closure(edit, image.width, image.height),
++        None,
++        None,
++        None,
++        &to_out,
++        |v| v.clamp(0.0, 1.0),
++    );
++    encoded
++        .chunks_exact(3)
++        .map(|p| [code(p[0]), code(p[1]), code(p[2])])
++        .collect()
++}
++
++fn half_rounded(image: &WorkingImage) -> WorkingImage {
++    WorkingImage::from_data(
++        image.width,
++        image.height,
++        image
++            .data
++            .iter()
++            .map(|v| half::f16::from_f32(*v).to_f32())
++            .collect(),
++    )
++    .expect("rounded size")
++}
++
++fn worst(gpu: &[[u8; 3]], cpu: &[[u8; 3]]) -> (i32, f64) {
++    let mut max = 0i32;
++    let mut sum = 0i64;
++    for (g, c) in gpu.iter().zip(cpu.iter()) {
++        for k in 0..3 {
++            let d = (g[k] as i32 - c[k] as i32).abs();
++            max = max.max(d);
++            sum += d as i64;
++        }
++    }
++    (max, sum as f64 / (gpu.len().max(1) * 3) as f64)
++}
++
++/// A constant table: every node is `v`, so the LUT returns `v` at any
++/// input and the finish's encoded output is exactly `v` (before Color
++/// Chrome). `v` is chosen so the gamma-2.2-to-sRGB table maps it to the
++/// wanted sRGB-encoded value.
++fn constant_table(v: [f32; 3]) -> Arc<Lut3D> {
++    let mut data = Vec::with_capacity(8 * 3);
++    for _ in 0..8 {
++        data.extend_from_slice(&v);
++    }
++    Arc::new(Lut3D { size: 2, data })
++}
++
++fn gamma22_for(encoded: [f32; 3]) -> [f32; 3] {
++    encoded.map(|c| srgb_to_linear(c).powf(1.0 / 2.2))
++}
++
++fn edit_mixed() -> Edit {
++    let mut edit = Edit::default();
++    edit.light.exposure = 0.35;
++    edit.light.tone.contrast = 1.1;
++    edit.light.tone.highlights = -0.3;
++    edit.light.tone.shadows = 0.2;
++    edit.color.saturation = 0.2;
++    edit.color.vibrance = 0.1;
++    edit.curves.rgb = vec![[0.0, 0.0], [0.25, 0.2], [0.5, 0.55], [0.75, 0.8], [1.0, 1.0]];
++    edit.vignette.amount = -0.6;
++    edit
++}
++
++#[test]
++fn the_stages_table_walk_is_the_cpus() {
++    let Some((device, queue)) = crate::testing::device("the Fujifilm stage's GPU check") else {
++        return;
++    };
++    let image = half_rounded(&scene(161, 107));
++    let lut = synthetic_table(17);
++    for (strength, preserve) in [(1.0, false), (0.55, false), (1.0, true)] {
++        let f = finish(&lut, strength, preserve);
++        let view = view_of(&image, &Edit::default(), Arc::clone(&f));
++        let gpu = render(&device, &queue, &image, &view);
++        let cpu = stage_codes(&image, &f);
++        let (max, mean) = worst(&gpu, &cpu);
++        eprintln!(
++            "Fujifilm stage, strength {strength}, preserve {preserve}: max {max} codes, mean {mean:.3}"
++        );
++        assert!(max <= 1, "stage differs by {max} codes (mean {mean:.3})");
++    }
++}
++
++#[test]
++fn the_shape_with_no_fujifilm_is_the_cpus() {
++    let Some((device, queue)) = crate::testing::device("the blacks' GPU check") else {
++        return;
++    };
++    let image = half_rounded(&scene(161, 107));
++    for blacks in [-0.1f32, 0.0, 0.2] {
++        let mut edit = Edit::default();
++        edit.light.tone.blacks = blacks;
++        let mut view = View::with_look(&edit);
++        view.source = Source::Scene(Baseline::of_stops(0.0));
++        view.center = (image.width as f32 / 2.0, image.height as f32 / 2.0);
++        view.plane = (image.width as f32, image.height as f32);
++        view.frame_size = (image.width as f32, image.height as f32);
++        let gpu = render(&device, &queue, &image, &view);
++        let baked = Baked::global(&edit, Source::Scene(Baseline::of_stops(0.0)));
++        let to_out = working_to_srgb_rows();
++        let curve_cpu: Vec<[u8; 3]> = finish_with(
++            &image,
++            None,
++            &baked,
++            &[],
++            |x, y| (x as f32, y as f32),
++            frame_closure(&edit, image.width, image.height),
++            None,
++            None,
++            None,
++            &to_out,
++            |v| v.clamp(0.0, 1.0),
++        )
++        .chunks_exact(3)
++        .map(|p| [code(p[0]), code(p[1]), code(p[2])])
++        .collect();
++        let (max, mean) = worst(&gpu, &curve_cpu);
++        eprintln!("no fujifilm, blacks {blacks}: max {max} codes, mean {mean:.3}");
++    }
++}
++
++#[test]
++fn the_finish_with_tone_curves_and_vignette_is_the_cpus() {
++    let Some((device, queue)) = crate::testing::device("the Fujifilm finish's GPU check") else {
++        return;
++    };
++    let image = half_rounded(&scene(161, 107));
++    let lut = synthetic_table(33);
++    let mut cases: Vec<(&str, Edit)> = vec![("neutral", Edit::default())];
++    let mut exposure = Edit::default();
++    exposure.light.exposure = 1.0;
++    cases.push(("exposure +1", exposure));
++    let mut contrast = Edit::default();
++    contrast.light.tone.contrast = 1.2;
++    cases.push(("contrast 1.2", contrast));
++    let mut tone = Edit::default();
++    tone.light.tone.highlights = -1.0;
++    tone.light.tone.shadows = 1.0;
++    tone.light.tone.whites = 0.5;
++    tone.light.tone.blacks = -0.1;
++    cases.push(("tone", tone));
++    for (name, apply) in [
++        ("highlights only", (|t: &mut greycard_edit::Tone| t.highlights = -1.0) as fn(&mut greycard_edit::Tone)),
++        ("shadows only", |t: &mut greycard_edit::Tone| t.shadows = 1.0),
++        ("whites only", |t: &mut greycard_edit::Tone| t.whites = 0.5),
++        ("blacks only", |t: &mut greycard_edit::Tone| t.blacks = -0.1),
++    ] {
++        let mut e = Edit::default();
++        apply(&mut e.light.tone);
++        cases.push((name, e));
++    }
++    let mut color = Edit::default();
++    color.color.saturation = 0.4;
++    color.color.vibrance = 0.4;
++    cases.push(("saturation", color));
++    let mut curve = Edit::default();
++    curve.curves.rgb = vec![[0.0, 0.0], [0.25, 0.18], [0.5, 0.55], [0.75, 0.82], [1.0, 1.0]];
++    cases.push(("curve S", curve));
++    let mut vignette = Edit::default();
++    vignette.vignette.amount = -0.6;
++    cases.push(("vignette", vignette));
++    cases.push(("mixed", edit_mixed()));
++    let mut failed = Vec::new();
++    for (name, edit) in &cases {
++        let f = finish(&lut, 1.0, true);
++        let view = view_of(&image, edit, Arc::clone(&f));
++        let gpu = render(&device, &queue, &image, &view);
++        let cpu = finish_codes(&image, edit, f);
++        let (max, mean) = worst(&gpu, &cpu);
++        eprintln!("Fujifilm finish, {name}: max {max} codes, mean {mean:.3}");
++        if max > 1 {
++            failed.push(format!("{name}: {max} codes (mean {mean:.3})"));
++        }
++    }
++    assert!(failed.is_empty(), "{}", failed.join("; "));
++}
++/// The S33 Color Chrome reference vectors, run through the shader: a
++/// constant table makes the encoded LUT output exactly the vector's
++/// input. The CPU's `apply_color_chrome` must reproduce the published
++/// numbers on it, and the shader's whole finish must then match the
++/// CPU finish to one code.
++#[test]
++fn the_color_chrome_vectors_are_the_shaders() {
++    let Some((device, queue)) = crate::testing::device("the Color Chrome vectors") else {
++        return;
++    };
++    let image = half_rounded(&WorkingImage::from_data(
++        16,
++        8,
++        vec![0.18; 16 * 8 * 3],
++    )
++    .expect("uniform image"));
++    let vectors = [
++        ([0.8f32, 0.2, 0.1], 0.0f32, 0.0f32, [0.8, 0.2, 0.1]),
++        ([0.8, 0.2, 0.1], 0.437, 0.0, [0.776_215, 0.182_714, 0.083_797]),
++        ([0.2, 0.4, 0.8], 0.437, 0.0, [0.2, 0.4, 0.8]),
++        ([0.2, 0.4, 0.8], 0.0, 1.0, [0.043_001, 0.243_001, 0.643_001]),
++        ([0.6, 0.3, 0.9], 0.218_5, 0.5, [0.536_376, 0.236_376, 0.836_376]),
++        ([0.5, 0.5, 0.5], 1.0, 1.0, [0.5, 0.5, 0.5]),
++        ([0.9, 0.6, 0.2], 0.218_5, 0.0, [0.886_822, 0.583_409, 0.178_860]),
++    ];
++    for (input, chrome, blue, expected) in vectors {
++        // The stage itself must reproduce the published numbers: this
++        // is the CPU op the shader is a port of, on the vector's input.
++        let stage = greycard_render::fujifilm::apply_color_chrome(input, chrome, blue);
++        for k in 0..3 {
++            assert!(
++                (stage[k] - expected[k]).abs() <= 2e-5,
++                "{input:?} chrome {chrome} blue {blue}: {stage:?} != {expected:?}"
++            );
++        }
++        // The shader's whole finish then has to be the CPU's. The
++        // finish's output transform (gamut and encode) is applied by
++        // both, so the final codes are not the raw vector; the shader
++        // and CPU finish are compared to each other, one code.
++        let lut = constant_table(gamma22_for(input));
++        let f = Arc::new(
++            FujifilmFinish::new(Arc::clone(&lut), 1.0, false)
++                .with_color_chrome(chrome, blue),
++        );
++        let view = view_of(&image, &Edit::default(), Arc::clone(&f));
++        let gpu = render(&device, &queue, &image, &view);
++        let cpu = finish_codes(&image, &Edit::default(), f);
++        let (max, mean) = worst(&gpu, &cpu);
++        eprintln!(
++            "Color Chrome vector {input:?} chrome {chrome} blue {blue}: max {max} codes, mean {mean:.3}"
++        );
++        assert!(max <= 1, "{input:?}: shader differs by {max} codes (mean {mean:.3})");
++    }
++}
++
++/// Color Chrome and FX Blue in the whole finish against the CPU's:
++/// the encoded LUT output, the densities, then the curves and the
++/// working-to-sRGB output, with the real shader.
++#[test]
++fn the_color_chrome_finish_is_the_cpus() {
++    let Some((device, queue)) = crate::testing::device("the Color Chrome finish") else {
++        return;
++    };
++    let image = half_rounded(&scene(161, 107));
++    let lut = synthetic_table(33);
++    let mut failed = Vec::new();
++    for (chrome, blue) in [(0.437f32, 0.0f32), (0.0, 1.0), (0.218_5, 0.5)] {
++        for (name, edit) in [("neutral", Edit::default()), ("mixed", edit_mixed())] {
++            let f = Arc::new(
++                FujifilmFinish::new(Arc::clone(&lut), 1.0, true)
++                    .with_color_chrome(chrome, blue),
++            );
++            let view = view_of(&image, &edit, Arc::clone(&f));
++            let gpu = render(&device, &queue, &image, &view);
++            let cpu = finish_codes(&image, &edit, f);
++            let (max, mean) = worst(&gpu, &cpu);
++            eprintln!(
++                "Color Chrome finish, {name}, chrome {chrome} blue {blue}: max {max} codes, mean {mean:.3}"
++            );
++            if max > 1 {
++                failed.push(format!("{name} {chrome}/{blue}: {max} codes (mean {mean:.3})"));
++            }
++        }
++    }
++    assert!(failed.is_empty(), "{}", failed.join("; "));
++}
+diff --git a/a/native/vendor/greycard/crates/greycard-viewport/src/render/inputs.rs b/b/native/vendor/greycard/crates/greycard-viewport/src/render/inputs.rs
+index 808d09a..6c46431 100644
+--- a/a/native/vendor/greycard/crates/greycard-viewport/src/render/inputs.rs
++++ b/b/native/vendor/greycard/crates/greycard-viewport/src/render/inputs.rs
+@@ -144,6 +144,87 @@ impl Renderer {
+         texture
+     }
+ 
++    /// Fujifilm's official table as a 3D texture, unrounded: the shader
++    /// reads it by node with `textureLoad`, as the CPU's `Lut3D` does,
++    /// so its values stay f32 and no sampler's rounding enters the walk.
++    pub(super) fn fujifilm_texture(
++        device: &gpu::Device,
++        queue: &gpu::Queue,
++        table: &greycard_render::fujifilm::Lut3D,
++    ) -> gpu::Texture {
++        let n = table.size as u32;
++        let texture = device.create_texture(&gpu::TextureDescriptor {
++            label: Some("fujifilm lut"),
++            size: gpu::Extent3d {
++                width: n,
++                height: n,
++                depth_or_array_layers: n,
++            },
++            mip_level_count: 1,
++            sample_count: 1,
++            dimension: gpu::TextureDimension::D3,
++            format: gpu::TextureFormat::Rgba32Float,
++            usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
++            view_formats: &[],
++        });
++        let rgba: Vec<[f32; 4]> = table
++            .data
++            .chunks_exact(3)
++            .map(|px| [px[0], px[1], px[2], 1.0])
++            .collect();
++        queue.write_texture(
++            gpu::TexelCopyTextureInfo {
++                texture: &texture,
++                mip_level: 0,
++                origin: gpu::Origin3d::ZERO,
++                aspect: gpu::TextureAspect::All,
++            },
++            bytemuck::cast_slice(&rgba),
++            gpu::TexelCopyBufferLayout {
++                offset: 0,
++                bytes_per_row: Some(n * 16),
++                rows_per_image: Some(n),
++            },
++            gpu::Extent3d {
++                width: n,
++                height: n,
++                depth_or_array_layers: n,
++            },
++        );
++        texture
++    }
++
++    /// Put the view's Fujifilm table on the GPU, or take it down: the
++    /// texture is re-sent only when the view names another table, so a
++    /// strength or hue-preservation move costs a uniform write.
++    pub(super) fn sync_fujifilm(&mut self, v: &View) {
++        let wanted = v.fujifilm.as_ref().map(|f| f.shared_lut());
++        let same = match (&self.fuji.of, &wanted) {
++            (Some(held), Some(table)) => Arc::ptr_eq(held, table),
++            (None, None) => true,
++            _ => false,
++        };
++        if same {
++            return;
++        }
++        match wanted {
++            Some(table) => {
++                self.fuji.texture =
++                    Self::fujifilm_texture(&self.device, &self.queue, &table);
++                self.fuji.of = Some(table);
++            }
++            None => {
++                if self.fuji.of.is_some() {
++                    self.fuji.texture =
++                        Self::fujifilm_texture(&self.device, &self.queue, &identity_lut(2));
++                    self.fuji.of = None;
++                }
++            }
++        }
++        self.scopes.output_changed();
++        self.redraw = true;
++    }
++
+     /// The look the viewport finishes through from now on.
+     ///
+     /// The table is uploaded only when it is another table: the
+diff --git a/a/native/vendor/greycard/crates/greycard-viewport/src/render/mod.rs b/b/native/vendor/greycard/crates/greycard-viewport/src/render/mod.rs
+index 5d9d365..75c0f78 100644
+--- a/a/native/vendor/greycard/crates/greycard-viewport/src/render/mod.rs
++++ b/b/native/vendor/greycard/crates/greycard-viewport/src/render/mod.rs
+@@ -23,6 +23,8 @@ mod draw;
+ mod inputs;
+ mod lend;
+ #[cfg(test)]
++mod fujifilm_tests;
++#[cfg(test)]
+ mod lend_tests;
+ mod locals;
+ #[cfg(test)]
+@@ -186,6 +188,12 @@ pub struct View {
+     /// a frame turned shows turned at once, masks and all, while its
+     /// develop is still on the way.
+     pub source_turn: u8,
++    /// Fujifilm's finish ([`greycard_render::fujifilm`]) in the display
++    /// curve's place: F-Log2 through the official LUT and back to the
++    /// working space. The table is held by the renderer and uploaded
++    /// only when the allocation changes; the finish carries the strength
++    /// and the hue preservation. `None` is GreyCard's own curve.
++    pub fujifilm: Option<Arc<greycard_render::fujifilm::FujifilmFinish>>,
+ }
+ 
+ /// The look table on the GPU, and what the shader needs beside it.
+@@ -207,6 +215,34 @@ struct LookTable {
+     from_lut: [[f32; 4]; 3],
+ }
+ 
++/// Fujifilm's official LUT on the GPU, held by the allocation it came
++/// from so a slider move reuses it, as the look table is.
++struct FujifilmTable {
++    texture: gpu::Texture,
++    of: Option<Arc<greycard_render::fujifilm::Lut3D>>,
++}
++
++/// A `nodes`-a-side identity table of the Fujifilm finish's type.
++fn identity_lut(nodes: usize) -> greycard_render::fujifilm::Lut3D {
++    let max = (nodes - 1) as f32;
++    let mut data = Vec::with_capacity(nodes * nodes * nodes * 3);
++    for b in 0..nodes {
++        for g in 0..nodes {
++            for r in 0..nodes {
++                data.extend_from_slice(&[
++                    r as f32 / max,
++                    g as f32 / max,
++                    b as f32 / max,
++                ]);
++            }
++        }
++    }
++    greycard_render::fujifilm::Lut3D {
++        size: nodes,
++        data,
++    }
++}
++
+ /// One picture of the compare view: an encoded texture, the view of
+ /// it, and the rectangle of the target it is drawn into.
+ pub struct Tile<'a> {
+@@ -256,6 +292,7 @@ impl View {
+             display_curve: greycard_edit::DisplayCurve::Channels,
+             profile_tone: None,
+             source_turn: 0,
++            fujifilm: None,
+         }
+     }
+ 
+@@ -353,6 +390,12 @@ pub struct Renderer {
+     frame_range: [f32; 4],
+     /// The look table the picture finishes through.
+     look: LookTable,
++    /// Fujifilm's LUT, held by its allocation so a strength move on the
++    /// slider does not send the table again; the identity placeholder
++    /// while no view asks for one; and the three transfer tables the
++    /// stage reads, once for the renderer.
++    fuji: FujifilmTable,
++    fuji_tables: gpu::Buffer,
+     /// Working space to the output's, rows: the export's space, so
+     /// the viewport shows what the export will hold.
+     output: [[f32; 3]; 3],
+@@ -618,6 +661,29 @@ impl Renderer {
+                     },
+                     count: None,
+                 },
++                // Fujifilm's official LUT, read by node too, in f32:
++                // the CPU's table is f32 and the walk is tetrahedral.
++                gpu::BindGroupLayoutEntry {
++                    binding: 18,
++                    visibility: gpu::ShaderStages::FRAGMENT,
++                    ty: gpu::BindingType::Texture {
++                        sample_type: gpu::TextureSampleType::Float { filterable: false },
++                        view_dimension: gpu::TextureViewDimension::D3,
++                        multisampled: false,
++                    },
++                    count: None,
++                },
++                // The stage's three transfer tables, the CPU's own.
++                gpu::BindGroupLayoutEntry {
++                    binding: 19,
++                    visibility: gpu::ShaderStages::FRAGMENT,
++                    ty: gpu::BindingType::Buffer {
++                        ty: gpu::BufferBindingType::Storage { read_only: true },
++                        has_dynamic_offset: false,
++                        min_binding_size: None,
++                    },
++                    count: None,
++                },
+             ],
+         });
+         let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+@@ -683,6 +749,22 @@ impl Renderer {
+                 [0.0, 0.0, 1.0, 0.0],
+             ],
+         };
++        // Two nodes an axis of identity, so the binding always has a
++        // texture; a view naming no Fujifilm finish draws the curve.
++        let fuji = FujifilmTable {
++            texture: Self::fujifilm_texture(device, queue, &identity_lut(2)),
++            of: None,
++        };
++        // The stage's transfer curves, the CPU's own tables: 3 x 4097
++        // f32, read by index with the CPU's interpolation.
++        let tables = greycard_render::fujifilm::transfer_tables();
++        let fuji_tables = device.create_buffer(&gpu::BufferDescriptor {
++            label: Some("fujifilm transfer tables"),
++            size: std::mem::size_of_val(tables.as_slice()) as u64,
++            usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST,
++            mapped_at_creation: false,
++        });
++        queue.write_buffer(&fuji_tables, 0, bytemuck::cast_slice(&tables));
+         let guide = Self::guide_texture(device, 1, 1);
+         let detail = Self::detail_texture(device, 1, 1);
+         let sharpen = Self::sharpen_texture(device, 1, 1);
+@@ -724,6 +806,8 @@ impl Renderer {
+             detail_clip: [-1.0, 0.0, 0.0, 0.0],
+             frame_range: Self::TYPICAL_RANGE,
+             look,
++            fuji,
++            fuji_tables,
+             output,
+             oklab: greycard_render::finish::Oklab::for_working_space(),
+         }
+diff --git a/a/native/vendor/greycard/crates/greycard-viewport/src/render/reduced_tests.rs b/b/native/vendor/greycard/crates/greycard-viewport/src/render/reduced_tests.rs
+index 2ecb8e3..6008402 100644
+--- a/a/native/vendor/greycard/crates/greycard-viewport/src/render/reduced_tests.rs
++++ b/b/native/vendor/greycard/crates/greycard-viewport/src/render/reduced_tests.rs
+@@ -383,7 +383,9 @@ fn a_tall_frames_raster_goes_up_within_every_devices_textures() {
+ /// pictures past the device could be shown. A picture that fits must
+ /// draw through the real shader byte for byte as through this one.
+ fn mapping_free_shader() -> String {
+-    let shader = include_str!("../viewport.wgsl");
++    // A checkout on Windows may hold the shader with CRLF; the edit
++    // below is about its text, not its line endings.
++    let shader = include_str!("../viewport.wgsl").replace("\r\n", "\n");
+     let start = shader.find("fn to_texture(").expect("to_texture");
+     let end = start + shader[start..].find("\n}\n").expect("its end") + 3;
+     format!(
+diff --git a/a/native/vendor/greycard/crates/greycard-viewport/src/viewport.wgsl b/b/native/vendor/greycard/crates/greycard-viewport/src/viewport.wgsl
+index 2356528..586a13c 100644
+--- a/a/native/vendor/greycard/crates/greycard-viewport/src/viewport.wgsl
++++ b/b/native/vendor/greycard/crates/greycard-viewport/src/viewport.wgsl
+@@ -273,6 +273,21 @@ struct Params {
+     g_cube0: vec4<f32>,
+     g_cube1: vec4<f32>,
+     g_cube2: vec4<f32>,
++    // Fujifilm's finish in the display curve's place: its switch in x,
++    // the strength in y, hue preservation in z, the table's nodes an
++    // axis in w; then the working space to linear sRGB and back, rows
++    // (`fujifilm::FujifilmFinish`, the CPU's own stage).
++    fuji: vec4<f32>,
++    fuji_to0: vec4<f32>,
++    fuji_to1: vec4<f32>,
++    fuji_to2: vec4<f32>,
++    fuji_from0: vec4<f32>,
++    fuji_from1: vec4<f32>,
++    fuji_from2: vec4<f32>,
++    // Color Chrome in x and FX Blue in y: the densities applied to the
++    // sRGB-encoded LUT output after the strength blend, before the
++    // decode and the curves (`fujifilm::apply_color_chrome`).
++    fuji_cc: vec4<f32>,
+ };
+ 
+ // A local adjustment: its look's parameters as the global ones are
+@@ -451,6 +466,289 @@ const LUMA: vec3<f32> = vec3<f32>(0.2627, 0.6780, 0.0593);
+ // The camera profile's tone curve, as `ToneCurve::table`: 4096 steps
+ // over 0..1, a sample at each end.
+ @group(0) @binding(17) var<storage, read> profile_curve: array<f32>;
++// Fujifilm's official 65-grid table, f32, read by node: tetrahedral,
++// as `Lut3D::sample_tetrahedral` on the CPU, not through a sampler.
++// Two nodes an axis of identity when the view names no finish.
++@group(0) @binding(18) var fuji_lut: texture_3d<f32>;
++// The stage's three transfer tables, the CPU's own numbers: linear to
++// sRGB, sRGB to linear, then the LUT's gamma-2.2 output to sRGB, each
++// 4097 values from 0 to 1.
++@group(0) @binding(19) var<storage, read> fuji_tables: array<f32>;
++
++// Fujifilm's finish, the CPU's `fujifilm::FujifilmFinish::pixel` in the
++// display curve's place: the scene (the working space's linear Rec.2020
++// primaries are F-Gamut) through the F-Log2 OETF, the official table
++// tetrahedrally, its gamma-2.2 output to sRGB, the strength blend
++// against the neutral matrix render, and back to linear Rec.2020.
++const FLOG2_CUT: f32 = 0.000889;
++const FLOG2_SLOPE: f32 = 8.799461;
++const FLOG2_OFFSET_LOW: f32 = 0.092864;
++const FLOG2_A: f32 = 5.555556;
++const FLOG2_B: f32 = 0.064829;
++const FLOG2_C: f32 = 0.245281;
++const FLOG2_D: f32 = 0.384316;
++const FLOG2_LN10: f32 = 2.302585092994046;
++const FUJI_LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
++
++fn fuji_encode_flog2(v: f32) -> f32 {
++    let x = max(v, 0.0);
++    if x < FLOG2_CUT {
++        return FLOG2_SLOPE * x + FLOG2_OFFSET_LOW;
++    }
++    return FLOG2_C * log(FLOG2_A * x + FLOG2_B) / FLOG2_LN10 + FLOG2_D;
++}
++
++// `table_at` in `fujifilm.rs`: the table at `o`, held to 0..1 and read
++// by linear interpolation between the two steps about `c`.
++const FUJI_TABLE_MAX: f32 = 4096.0;
++const FUJI_TABLE_STRIDE: u32 = 4097u;
++const FUJI_TABLE_LINEAR_TO_SRGB: u32 = 0u;
++const FUJI_TABLE_SRGB_TO_LINEAR: u32 = 4097u;
++const FUJI_TABLE_GAMMA22_TO_SRGB: u32 = 8194u;
++
++fn fuji_table_at(o: u32, c: f32) -> f32 {
++    let f_idx = c * FUJI_TABLE_MAX;
++    let i0 = u32(f_idx);
++    if i0 >= 4096u {
++        return fuji_tables[o + 4096u];
++    }
++    let frac = f_idx - f32(i0);
++    return fuji_tables[o + i0] + frac * (fuji_tables[o + i0 + 1u] - fuji_tables[o + i0]);
++}
++
++// The sRGB encoding at a scalar, held to 0..1 as the CPU's
++// `linear_to_srgb` is.
++fn fuji_encode_srgb(c: f32) -> f32 {
++    if !(c > 0.0) {
++        return 0.0;
++    }
++    if c >= 1.0 {
++        return 1.0;
++    }
++    return fuji_table_at(FUJI_TABLE_LINEAR_TO_SRGB, c);
++}
++
++fn fuji_decode_srgb(c: f32) -> f32 {
++    if !(c > 0.0) {
++        return 0.0;
++    }
++    if c < 1.0 {
++        return fuji_table_at(FUJI_TABLE_SRGB_TO_LINEAR, c);
++    }
++    if c == 1.0 {
++        return 1.0;
++    }
++    return pow((c + 0.055) / 1.055, 2.4);
++}
++
++// The table's gamma-2.2 display value to sRGB-encoded, as
++// `lut_output_gamma22_to_srgb`.
++fn fuji_lut_gamma22_to_srgb(v: f32) -> f32 {
++    if !(v > 0.0) {
++        return 0.0;
++    }
++    if v >= 1.0 {
++        return 1.0;
++    }
++    return fuji_table_at(FUJI_TABLE_GAMMA22_TO_SRGB, v);
++}
++
++fn fuji_at(b: i32, g: i32, r: i32) -> vec3<f32> {
++    return textureLoad(fuji_lut, vec3<i32>(r, g, b), 0).rgb;
++}
++
++// `Lut3D::sample_tetrahedral`, node for node.
++fn fuji_sample_tetrahedral(rgb: vec3<f32>) -> vec3<f32> {
++    let n = i32(textureDimensions(fuji_lut).x);
++    let max_idx = n - 1;
++    let rx = clamp(rgb.r, 0.0, 1.0) * f32(max_idx);
++    let gx = clamp(rgb.g, 0.0, 1.0) * f32(max_idx);
++    let bx = clamp(rgb.b, 0.0, 1.0) * f32(max_idx);
++    var r0 = i32(rx);
++    var g0 = i32(gx);
++    var b0 = i32(bx);
++    if r0 >= max_idx { r0 = max_idx - 1; }
++    if g0 >= max_idx { g0 = max_idx - 1; }
++    if b0 >= max_idx { b0 = max_idx - 1; }
++    let r1 = r0 + 1;
++    let g1 = g0 + 1;
++    let b1 = b0 + 1;
++    let dr = rx - f32(r0);
++    let dg = gx - f32(g0);
++    let db = bx - f32(b0);
++    let c000 = fuji_at(b0, g0, r0);
++    let c111 = fuji_at(b1, g1, r1);
++    var ca: vec3<f32>;
++    var cb: vec3<f32>;
++    var c1: f32;
++    var c2: f32;
++    var c3: f32;
++    if dr >= dg {
++        if dg >= db {
++            ca = fuji_at(b0, g0, r1);
++            cb = fuji_at(b0, g1, r1);
++            c1 = dr - dg;
++            c2 = dg - db;
++            c3 = db;
++        } else if dr >= db {
++            ca = fuji_at(b0, g0, r1);
++            cb = fuji_at(b1, g0, r1);
++            c1 = dr - db;
++            c2 = db - dg;
++            c3 = dg;
++        } else {
++            ca = fuji_at(b1, g0, r0);
++            cb = fuji_at(b1, g0, r1);
++            c1 = db - dr;
++            c2 = dr - dg;
++            c3 = dg;
++        }
++    } else if db >= dg {
++        ca = fuji_at(b1, g0, r0);
++        cb = fuji_at(b1, g1, r0);
++        c1 = db - dg;
++        c2 = dg - dr;
++        c3 = dr;
++    } else if db >= dr {
++        ca = fuji_at(b0, g1, r0);
++        cb = fuji_at(b1, g1, r0);
++        c1 = dg - db;
++        c2 = db - dr;
++        c3 = dr;
++    } else {
++        ca = fuji_at(b0, g1, r0);
++        cb = fuji_at(b0, g1, r1);
++        c1 = dg - dr;
++        c2 = dr - db;
++        c3 = db;
++    }
++    let c0 = 1.0 - (c1 + c2 + c3);
++    return c0 * c000 + c1 * ca + c2 * cb + c3 * c111;
++}
++
++fn fuji_lut_of(scene: vec3<f32>) -> vec3<f32> {
++    let log = vec3<f32>(
++        fuji_encode_flog2(scene.r),
++        fuji_encode_flog2(scene.g),
++        fuji_encode_flog2(scene.b),
++    );
++    let out = fuji_sample_tetrahedral(log);
++    return vec3<f32>(
++        fuji_lut_gamma22_to_srgb(out.r),
++        fuji_lut_gamma22_to_srgb(out.g),
++        fuji_lut_gamma22_to_srgb(out.b),
++    );
++}
++
++// The neutral render in sRGB-encoded space: the working pixel through
++// the working-to-sRGB matrix, encoded.
++fn fuji_neutral(scene: vec3<f32>) -> vec3<f32> {
++    return vec3<f32>(
++        fuji_encode_srgb(dot(p.fuji_to0.xyz, scene)),
++        fuji_encode_srgb(dot(p.fuji_to1.xyz, scene)),
++        fuji_encode_srgb(dot(p.fuji_to2.xyz, scene)),
++    );
++}
++
++fn fuji_smooth01(v: f32) -> f32 {
++    let t = clamp(v, 0.0, 1.0);
++    return t * t * (3.0 - 2.0 * t);
++}
++
++// `preserve_film_hue` on sRGB-encoded values.
++fn fuji_preserve_hue(reference: vec3<f32>, adjusted: vec3<f32>) -> vec3<f32> {
++    let y = dot(reference, FUJI_LUMA);
++    let goal = clamp(dot(adjusted, FUJI_LUMA), 0.0, 1.0);
++    let chroma = reference - vec3<f32>(y);
++    let ref_min = min(reference.r, min(reference.g, reference.b));
++    let ref_max = max(reference.r, max(reference.g, reference.b));
++    var gain = goal / max(y, 1e-6);
++    gain = min(gain, goal / max(y - ref_min, 1e-6));
++    gain = min(gain, (1.0 - goal) / max(ref_max - y, 1e-6));
++    let stepped = vec3<f32>(goal) + gain * chroma;
++    let rec_w = fuji_smooth01((ref_max - 0.85) / 0.15);
++    return clamp(mix(stepped, adjusted, rec_w), vec3<f32>(0.0), vec3<f32>(1.0));
++}
++
++// `apply_color_chrome` on one sRGB-encoded pixel: Color Chrome pulls
++// the pixel toward its luminance, FX Blue subtracts it, the second op
++// seeing the first's result. Not a tint, not scene-linear; a neutral
++// pixel is untouched. The constants and the two gates are the CPU's.
++fn fuji_apply_color_chrome(px: vec3<f32>, chrome: f32, blue: f32) -> vec3<f32> {
++    let hi = max(px.r, max(px.g, px.b));
++    let lo = min(px.r, min(px.g, px.b));
++    let chroma = hi - lo;
++    let sat = select(0.0, clamp(chroma / hi, 0.0, 1.0), hi > 1e-6);
++    var c = px;
++    if (chrome > 0.0 && chroma > 1e-6) {
++        let hue = clamp((max(c.r, c.g) - c.b) / chroma, 0.0, 1.0);
++        let mask = pow(sat, 1.09437) * hue;
++        let density = 0.153686 * mask;
++        let lum = dot(c, FUJI_LUMA);
++        let aim = lum * (1.0 - density);
++        var gain = 1.0 - density + mask * (1.0 - sat);
++        if (lum - lo > 1e-6) {
++            gain = min(gain, aim / (lum - lo));
++        }
++        if (hi - lum > 1e-6) {
++            gain = min(gain, (1.0 - aim) / (hi - lum));
++        }
++        let sr = aim + gain * (c.r - lum);
++        let sg = aim + gain * (c.g - lum);
++        let sb = aim + gain * (c.b - lum);
++        c = vec3<f32>(
++            clamp(c.r + chrome * (sr - c.r), 0.0, 1.0),
++            clamp(c.g + chrome * (sg - c.g), 0.0, 1.0),
++            clamp(c.b + chrome * (sb - c.b), 0.0, 1.0),
++        );
++    }
++    if (blue > 0.0 && chroma > 1e-6) {
++        let hi2 = max(c.r, max(c.g, c.b));
++        let lo2 = min(c.r, min(c.g, c.b));
++        let ch2 = hi2 - lo2;
++        if (ch2 > 1e-6) {
++            let sat2 = select(0.0, clamp(ch2 / hi2, 0.0, 1.0), hi2 > 1e-6);
++            let hue_blue = clamp((c.b - max(c.r, c.g)) / ch2, 0.0, 1.0);
++            let mask = pow(sat2, 1.324) * pow(hue_blue, 0.370);
++            let lum2 = dot(c, FUJI_LUMA);
++            let sub = blue * 0.691 * mask * lum2;
++            c = clamp(c - vec3<f32>(sub), vec3<f32>(0.0), vec3<f32>(1.0));
++        }
++    }
++    return c;
++}
++
++// One scene-linear working pixel through the stage, returning the
++// working-space pixel the rest of the finish reads: the curves on.
++fn fuji_pixel(scene: vec3<f32>, reference: vec3<f32>) -> vec3<f32> {
++    let mapped = fuji_lut_of(scene);
++    var adjusted = mapped;
++    if (p.fuji.z > 0.5) {
++        adjusted = fuji_preserve_hue(fuji_lut_of(reference), mapped);
++    }
++    let neutral = fuji_neutral(scene);
++    let strength = clamp(p.fuji.y, 0.0, 1.0);
++    let blended = mix(neutral, adjusted, strength);
++    let out = select(blended, adjusted, strength >= 0.999);
++    // Fujify's Color Chrome and FX Blue sit after the LUT-strength blend
++    // and before the decode and the curves, as `FujifilmFinish::pixel`.
++    let cc = p.fuji_cc;
++    let cc_out = select(
++        out,
++        fuji_apply_color_chrome(out, cc.x, cc.y),
++        cc.x > 0.0 || cc.y > 0.0,
++    );
++    let lin = vec3<f32>(
++        fuji_decode_srgb(cc_out.r),
++        fuji_decode_srgb(cc_out.g),
++        fuji_decode_srgb(cc_out.b),
++    );
++    return vec3<f32>(
++        dot(p.fuji_from0.xyz, lin),
++        dot(p.fuji_from1.xyz, lin),
++        dot(p.fuji_from2.xyz, lin),
++    );
++}
+ 
+ @vertex
+ fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+@@ -799,12 +1097,20 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+     // not this pixel's, as `finish_pixel_with` has it.
+     let span = highlights_span(p.frame_range.xy, p.exposure, p.contrast);
+     let kept = kept_of(p.frame_range.xy, p.exposure, p.contrast, p.frame_range.z);
++    // The scene before the tone shifts: what Fujifilm's hue preservation
++    // reads, as `FujifilmFinish::pixel` is handed `scene_before_tone`.
++    let scene_before_tone = c;
+     let shaped = shape(c, look, g, has_guide, span, kept);
++    // Fujifilm takes the display transform's place when the view names
++    // it: the scene after its tone through F-Log2 and the official LUT,
++    // back into the working space, as the CPU's finish does.
+     // 1: a picture already rendered for a display, which takes the
+     // shape and a clip at white, not a second curve.
+     // 2: AgX.
+     // 3: the camera profile's own curve.
+-    if (p.curve > 2.5) {
++    if (p.fuji.x > 0.5 && p.curve < 0.5) {
++        c = fuji_pixel(shaped, scene_before_tone);
++    } else if (p.curve > 2.5) {
+         c = tone_profile(shaped);
+     } else if (p.curve > 1.5) {
+         c = tone_agx(shaped);

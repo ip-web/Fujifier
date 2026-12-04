@@ -28,11 +28,12 @@ use greycard_render::fujifilm::{FujifilmFinish, Lut3D, encode_flog2};
 mod crop;
 mod debug_stage;
 mod preview;
+pub mod viewport;
 
-/// S28 bumps the ABI: the export descriptor carries the user's author
-/// and copyright and the native writers carry the source's metadata.
-/// S-L2 bumps it again for the lens database and lens controls.
-pub const GC_ABI_VERSION: u32 = 5;
+/// S28 added the export descriptor's author and copyright; S-L2 added
+/// the lens database and controls (ABI 5); the GPU viewport adds its
+/// six exports as ABI 6.
+pub const GC_ABI_VERSION: u32 = 6;
 pub const GC_PING: i32 = 0x5049_4E47;
 
 pub const GC_OK: i32 = 0;

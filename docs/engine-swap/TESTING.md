@@ -26,14 +26,24 @@ suite exactly.
 | Category | Classes |
 |---|---|
 | Fast (32) | `AuditImprovementsTests`, `BackNavigationTests`, `BackupAndTrashOptionTests`, `CameraModeFixTests`, `CaptureOneIntegrationTests`, `ContextMenuAndCommandLineTests`, `DefaultEngineByteIdentityTests`, `ExportPipelineTests`, `FeatureEnhancementsTests`, `FileIntegrityTests`, `GreyCardEditMapperTests`, `LicensingAndTierGatingTests`, `LightroomPresetServiceTests`, `LocExtensionLiveBindingTests`, `LocalContrastAndDefringeTests`, `MacOsDngLabPathResolutionTests`, `MacQuickActionTests`, `MetadataAndConversionTests`, `MultilingualLocalizationTests`, `ObsidianGlassMobileUiTests`, `PhotoEditorTests`, `RenderEngineContractTests`, `RenderEngineControlSupportTests`, `RightSidebarScrollTests`, `ScopeRendererTests`, `ScreenshotVerificationTests`, `SettingsPersistenceTests`, `SingleInstanceIpcTests`, `SubfolderAndLightroomOptionsTests`, `ThumbnailExtractionTests`, `UpdateServiceTests`, `WindowDecorationsTests` |
-| Native (4) | `GreyCardFujifilmTests`, `GreyCardLensSnapshotTests`, `GreyCardPreparedCacheTests`, `GreyCardScopesTests` |
+| Native (5) | `GreyCardFujifilmTests`, `GreyCardLensSnapshotTests`, `GreyCardPreparedCacheTests`, `GreyCardScopesTests`, `GreyCardViewportTests` |
 | Slow (11) | `GreyCardColorDiagnosticsTests`, `GreyCardCropDevelopTests`, `GreyCardLensTests`, `GreyCardDetailCacheTests`, `GreyCardExportMetadataTests`, `GreyCardExportParityTests`, `GreyCardExportTests`, `GreyCardNativeContractTests`, `GreyCardParityDiagnosticsTests`, `GreyCardParityTests`, `GreyCardS15PreviewTests` |
 | Study (22) | `GreyCardColorFitTests`, `GreyCardCropTimingTests`, `GreyCardDatasetAuditTests`, `GreyCardDetailCacheTimingTests`, `GreyCardDetailSampleTests`, `GreyCardDetailTimingTests`, `GreyCardDynamicRangeStudyTests`, `GreyCardExportTimingTests`, `GreyCardFujifilmFilterStudyTests`, `GreyCardFujifilmStageTimingTests`, `GreyCardLensFramingTests`, `GreyCardLensStudyTests`, `GreyCardGeometrySampleTests`, `GreyCardGeometryTimingTests`, `GreyCardGroundTruthCorpusTests`, `GreyCardGroundTruthTests`, `GreyCardMemoryReportTests`, `GreyCardPostLutSampleTests`, `GreyCardPostLutTimingTests`, `GreyCardSceneSampleTests`, `GreyCardSceneTimingTests`, `GreyCardShoulderStudyTests` |
 
-Coverage check, 2026-12-04, after S-L4: 581 Fast + 73 Slow + 45 Study +
-11 Native = 710 tests, no overlap. S-L3 added four Native cases (the snapshot
-contract) and one Study case (the load measurement); S-L4 adds one Fast mapper
-case, seven Slow lens cases and four Study framing cases.
+Coverage check, 2026-12-04, after S-L4 and the viewport: 581 Fast + 73 Slow +
+45 Study + 13 Native = 712 tests, no overlap. S-L3 added four Native cases (the
+snapshot contract) and one Study case (the load measurement); S-L4 adds one
+Fast mapper case, seven Slow lens cases and four Study framing cases; the
+viewport adds two Native cases.
+
+The V1 viewport adds `GreyCardViewportTests` to Native: a capability and
+fallback check (ABI 6, live/frozen masks), and 1:1 render parity against
+the CPU finish on X-T4 + the local official PROVIA LUT for Color Chrome
+1.0, FX Blue 1.0, both at 0.5 and an edited case, each within one 8-bit
+code. The render test skips with a printed message without a usable
+adapter or the local-only LUT; it never fails for want of a GPU. The
+rebased Fast+Native loop measured 91.4 s across 37 class runs (the
+viewport class 15.1 s on the RTX 4080).
 
 ## Commands
 

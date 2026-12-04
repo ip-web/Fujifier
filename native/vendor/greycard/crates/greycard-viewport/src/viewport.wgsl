@@ -273,6 +273,21 @@ struct Params {
     g_cube0: vec4<f32>,
     g_cube1: vec4<f32>,
     g_cube2: vec4<f32>,
+    // Fujifilm's finish in the display curve's place: its switch in x,
+    // the strength in y, hue preservation in z, the table's nodes an
+    // axis in w; then the working space to linear sRGB and back, rows
+    // (`fujifilm::FujifilmFinish`, the CPU's own stage).
+    fuji: vec4<f32>,
+    fuji_to0: vec4<f32>,
+    fuji_to1: vec4<f32>,
+    fuji_to2: vec4<f32>,
+    fuji_from0: vec4<f32>,
+    fuji_from1: vec4<f32>,
+    fuji_from2: vec4<f32>,
+    // Color Chrome in x and FX Blue in y: the densities applied to the
+    // sRGB-encoded LUT output after the strength blend, before the
+    // decode and the curves (`fujifilm::apply_color_chrome`).
+    fuji_cc: vec4<f32>,
 };
 
 // A local adjustment: its look's parameters as the global ones are
@@ -451,6 +466,289 @@ const LUMA: vec3<f32> = vec3<f32>(0.2627, 0.6780, 0.0593);
 // The camera profile's tone curve, as `ToneCurve::table`: 4096 steps
 // over 0..1, a sample at each end.
 @group(0) @binding(17) var<storage, read> profile_curve: array<f32>;
+// Fujifilm's official 65-grid table, f32, read by node: tetrahedral,
+// as `Lut3D::sample_tetrahedral` on the CPU, not through a sampler.
+// Two nodes an axis of identity when the view names no finish.
+@group(0) @binding(18) var fuji_lut: texture_3d<f32>;
+// The stage's three transfer tables, the CPU's own numbers: linear to
+// sRGB, sRGB to linear, then the LUT's gamma-2.2 output to sRGB, each
+// 4097 values from 0 to 1.
+@group(0) @binding(19) var<storage, read> fuji_tables: array<f32>;
+
+// Fujifilm's finish, the CPU's `fujifilm::FujifilmFinish::pixel` in the
+// display curve's place: the scene (the working space's linear Rec.2020
+// primaries are F-Gamut) through the F-Log2 OETF, the official table
+// tetrahedrally, its gamma-2.2 output to sRGB, the strength blend
+// against the neutral matrix render, and back to linear Rec.2020.
+const FLOG2_CUT: f32 = 0.000889;
+const FLOG2_SLOPE: f32 = 8.799461;
+const FLOG2_OFFSET_LOW: f32 = 0.092864;
+const FLOG2_A: f32 = 5.555556;
+const FLOG2_B: f32 = 0.064829;
+const FLOG2_C: f32 = 0.245281;
+const FLOG2_D: f32 = 0.384316;
+const FLOG2_LN10: f32 = 2.302585092994046;
+const FUJI_LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+
+fn fuji_encode_flog2(v: f32) -> f32 {
+    let x = max(v, 0.0);
+    if x < FLOG2_CUT {
+        return FLOG2_SLOPE * x + FLOG2_OFFSET_LOW;
+    }
+    return FLOG2_C * log(FLOG2_A * x + FLOG2_B) / FLOG2_LN10 + FLOG2_D;
+}
+
+// `table_at` in `fujifilm.rs`: the table at `o`, held to 0..1 and read
+// by linear interpolation between the two steps about `c`.
+const FUJI_TABLE_MAX: f32 = 4096.0;
+const FUJI_TABLE_STRIDE: u32 = 4097u;
+const FUJI_TABLE_LINEAR_TO_SRGB: u32 = 0u;
+const FUJI_TABLE_SRGB_TO_LINEAR: u32 = 4097u;
+const FUJI_TABLE_GAMMA22_TO_SRGB: u32 = 8194u;
+
+fn fuji_table_at(o: u32, c: f32) -> f32 {
+    let f_idx = c * FUJI_TABLE_MAX;
+    let i0 = u32(f_idx);
+    if i0 >= 4096u {
+        return fuji_tables[o + 4096u];
+    }
+    let frac = f_idx - f32(i0);
+    return fuji_tables[o + i0] + frac * (fuji_tables[o + i0 + 1u] - fuji_tables[o + i0]);
+}
+
+// The sRGB encoding at a scalar, held to 0..1 as the CPU's
+// `linear_to_srgb` is.
+fn fuji_encode_srgb(c: f32) -> f32 {
+    if !(c > 0.0) {
+        return 0.0;
+    }
+    if c >= 1.0 {
+        return 1.0;
+    }
+    return fuji_table_at(FUJI_TABLE_LINEAR_TO_SRGB, c);
+}
+
+fn fuji_decode_srgb(c: f32) -> f32 {
+    if !(c > 0.0) {
+        return 0.0;
+    }
+    if c < 1.0 {
+        return fuji_table_at(FUJI_TABLE_SRGB_TO_LINEAR, c);
+    }
+    if c == 1.0 {
+        return 1.0;
+    }
+    return pow((c + 0.055) / 1.055, 2.4);
+}
+
+// The table's gamma-2.2 display value to sRGB-encoded, as
+// `lut_output_gamma22_to_srgb`.
+fn fuji_lut_gamma22_to_srgb(v: f32) -> f32 {
+    if !(v > 0.0) {
+        return 0.0;
+    }
+    if v >= 1.0 {
+        return 1.0;
+    }
+    return fuji_table_at(FUJI_TABLE_GAMMA22_TO_SRGB, v);
+}
+
+fn fuji_at(b: i32, g: i32, r: i32) -> vec3<f32> {
+    return textureLoad(fuji_lut, vec3<i32>(r, g, b), 0).rgb;
+}
+
+// `Lut3D::sample_tetrahedral`, node for node.
+fn fuji_sample_tetrahedral(rgb: vec3<f32>) -> vec3<f32> {
+    let n = i32(textureDimensions(fuji_lut).x);
+    let max_idx = n - 1;
+    let rx = clamp(rgb.r, 0.0, 1.0) * f32(max_idx);
+    let gx = clamp(rgb.g, 0.0, 1.0) * f32(max_idx);
+    let bx = clamp(rgb.b, 0.0, 1.0) * f32(max_idx);
+    var r0 = i32(rx);
+    var g0 = i32(gx);
+    var b0 = i32(bx);
+    if r0 >= max_idx { r0 = max_idx - 1; }
+    if g0 >= max_idx { g0 = max_idx - 1; }
+    if b0 >= max_idx { b0 = max_idx - 1; }
+    let r1 = r0 + 1;
+    let g1 = g0 + 1;
+    let b1 = b0 + 1;
+    let dr = rx - f32(r0);
+    let dg = gx - f32(g0);
+    let db = bx - f32(b0);
+    let c000 = fuji_at(b0, g0, r0);
+    let c111 = fuji_at(b1, g1, r1);
+    var ca: vec3<f32>;
+    var cb: vec3<f32>;
+    var c1: f32;
+    var c2: f32;
+    var c3: f32;
+    if dr >= dg {
+        if dg >= db {
+            ca = fuji_at(b0, g0, r1);
+            cb = fuji_at(b0, g1, r1);
+            c1 = dr - dg;
+            c2 = dg - db;
+            c3 = db;
+        } else if dr >= db {
+            ca = fuji_at(b0, g0, r1);
+            cb = fuji_at(b1, g0, r1);
+            c1 = dr - db;
+            c2 = db - dg;
+            c3 = dg;
+        } else {
+            ca = fuji_at(b1, g0, r0);
+            cb = fuji_at(b1, g0, r1);
+            c1 = db - dr;
+            c2 = dr - dg;
+            c3 = dg;
+        }
+    } else if db >= dg {
+        ca = fuji_at(b1, g0, r0);
+        cb = fuji_at(b1, g1, r0);
+        c1 = db - dg;
+        c2 = dg - dr;
+        c3 = dr;
+    } else if db >= dr {
+        ca = fuji_at(b0, g1, r0);
+        cb = fuji_at(b1, g1, r0);
+        c1 = dg - db;
+        c2 = db - dr;
+        c3 = dr;
+    } else {
+        ca = fuji_at(b0, g1, r0);
+        cb = fuji_at(b0, g1, r1);
+        c1 = dg - dr;
+        c2 = dr - db;
+        c3 = db;
+    }
+    let c0 = 1.0 - (c1 + c2 + c3);
+    return c0 * c000 + c1 * ca + c2 * cb + c3 * c111;
+}
+
+fn fuji_lut_of(scene: vec3<f32>) -> vec3<f32> {
+    let log = vec3<f32>(
+        fuji_encode_flog2(scene.r),
+        fuji_encode_flog2(scene.g),
+        fuji_encode_flog2(scene.b),
+    );
+    let out = fuji_sample_tetrahedral(log);
+    return vec3<f32>(
+        fuji_lut_gamma22_to_srgb(out.r),
+        fuji_lut_gamma22_to_srgb(out.g),
+        fuji_lut_gamma22_to_srgb(out.b),
+    );
+}
+
+// The neutral render in sRGB-encoded space: the working pixel through
+// the working-to-sRGB matrix, encoded.
+fn fuji_neutral(scene: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        fuji_encode_srgb(dot(p.fuji_to0.xyz, scene)),
+        fuji_encode_srgb(dot(p.fuji_to1.xyz, scene)),
+        fuji_encode_srgb(dot(p.fuji_to2.xyz, scene)),
+    );
+}
+
+fn fuji_smooth01(v: f32) -> f32 {
+    let t = clamp(v, 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// `preserve_film_hue` on sRGB-encoded values.
+fn fuji_preserve_hue(reference: vec3<f32>, adjusted: vec3<f32>) -> vec3<f32> {
+    let y = dot(reference, FUJI_LUMA);
+    let goal = clamp(dot(adjusted, FUJI_LUMA), 0.0, 1.0);
+    let chroma = reference - vec3<f32>(y);
+    let ref_min = min(reference.r, min(reference.g, reference.b));
+    let ref_max = max(reference.r, max(reference.g, reference.b));
+    var gain = goal / max(y, 1e-6);
+    gain = min(gain, goal / max(y - ref_min, 1e-6));
+    gain = min(gain, (1.0 - goal) / max(ref_max - y, 1e-6));
+    let stepped = vec3<f32>(goal) + gain * chroma;
+    let rec_w = fuji_smooth01((ref_max - 0.85) / 0.15);
+    return clamp(mix(stepped, adjusted, rec_w), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// `apply_color_chrome` on one sRGB-encoded pixel: Color Chrome pulls
+// the pixel toward its luminance, FX Blue subtracts it, the second op
+// seeing the first's result. Not a tint, not scene-linear; a neutral
+// pixel is untouched. The constants and the two gates are the CPU's.
+fn fuji_apply_color_chrome(px: vec3<f32>, chrome: f32, blue: f32) -> vec3<f32> {
+    let hi = max(px.r, max(px.g, px.b));
+    let lo = min(px.r, min(px.g, px.b));
+    let chroma = hi - lo;
+    let sat = select(0.0, clamp(chroma / hi, 0.0, 1.0), hi > 1e-6);
+    var c = px;
+    if (chrome > 0.0 && chroma > 1e-6) {
+        let hue = clamp((max(c.r, c.g) - c.b) / chroma, 0.0, 1.0);
+        let mask = pow(sat, 1.09437) * hue;
+        let density = 0.153686 * mask;
+        let lum = dot(c, FUJI_LUMA);
+        let aim = lum * (1.0 - density);
+        var gain = 1.0 - density + mask * (1.0 - sat);
+        if (lum - lo > 1e-6) {
+            gain = min(gain, aim / (lum - lo));
+        }
+        if (hi - lum > 1e-6) {
+            gain = min(gain, (1.0 - aim) / (hi - lum));
+        }
+        let sr = aim + gain * (c.r - lum);
+        let sg = aim + gain * (c.g - lum);
+        let sb = aim + gain * (c.b - lum);
+        c = vec3<f32>(
+            clamp(c.r + chrome * (sr - c.r), 0.0, 1.0),
+            clamp(c.g + chrome * (sg - c.g), 0.0, 1.0),
+            clamp(c.b + chrome * (sb - c.b), 0.0, 1.0),
+        );
+    }
+    if (blue > 0.0 && chroma > 1e-6) {
+        let hi2 = max(c.r, max(c.g, c.b));
+        let lo2 = min(c.r, min(c.g, c.b));
+        let ch2 = hi2 - lo2;
+        if (ch2 > 1e-6) {
+            let sat2 = select(0.0, clamp(ch2 / hi2, 0.0, 1.0), hi2 > 1e-6);
+            let hue_blue = clamp((c.b - max(c.r, c.g)) / ch2, 0.0, 1.0);
+            let mask = pow(sat2, 1.324) * pow(hue_blue, 0.370);
+            let lum2 = dot(c, FUJI_LUMA);
+            let sub = blue * 0.691 * mask * lum2;
+            c = clamp(c - vec3<f32>(sub), vec3<f32>(0.0), vec3<f32>(1.0));
+        }
+    }
+    return c;
+}
+
+// One scene-linear working pixel through the stage, returning the
+// working-space pixel the rest of the finish reads: the curves on.
+fn fuji_pixel(scene: vec3<f32>, reference: vec3<f32>) -> vec3<f32> {
+    let mapped = fuji_lut_of(scene);
+    var adjusted = mapped;
+    if (p.fuji.z > 0.5) {
+        adjusted = fuji_preserve_hue(fuji_lut_of(reference), mapped);
+    }
+    let neutral = fuji_neutral(scene);
+    let strength = clamp(p.fuji.y, 0.0, 1.0);
+    let blended = mix(neutral, adjusted, strength);
+    let out = select(blended, adjusted, strength >= 0.999);
+    // Fujify's Color Chrome and FX Blue sit after the LUT-strength blend
+    // and before the decode and the curves, as `FujifilmFinish::pixel`.
+    let cc = p.fuji_cc;
+    let cc_out = select(
+        out,
+        fuji_apply_color_chrome(out, cc.x, cc.y),
+        cc.x > 0.0 || cc.y > 0.0,
+    );
+    let lin = vec3<f32>(
+        fuji_decode_srgb(cc_out.r),
+        fuji_decode_srgb(cc_out.g),
+        fuji_decode_srgb(cc_out.b),
+    );
+    return vec3<f32>(
+        dot(p.fuji_from0.xyz, lin),
+        dot(p.fuji_from1.xyz, lin),
+        dot(p.fuji_from2.xyz, lin),
+    );
+}
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -799,12 +1097,20 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // not this pixel's, as `finish_pixel_with` has it.
     let span = highlights_span(p.frame_range.xy, p.exposure, p.contrast);
     let kept = kept_of(p.frame_range.xy, p.exposure, p.contrast, p.frame_range.z);
+    // The scene before the tone shifts: what Fujifilm's hue preservation
+    // reads, as `FujifilmFinish::pixel` is handed `scene_before_tone`.
+    let scene_before_tone = c;
     let shaped = shape(c, look, g, has_guide, span, kept);
+    // Fujifilm takes the display transform's place when the view names
+    // it: the scene after its tone through F-Log2 and the official LUT,
+    // back into the working space, as the CPU's finish does.
     // 1: a picture already rendered for a display, which takes the
     // shape and a clip at white, not a second curve.
     // 2: AgX.
     // 3: the camera profile's own curve.
-    if (p.curve > 2.5) {
+    if (p.fuji.x > 0.5 && p.curve < 0.5) {
+        c = fuji_pixel(shaped, scene_before_tone);
+    } else if (p.curve > 2.5) {
         c = tone_profile(shaped);
     } else if (p.curve > 1.5) {
         c = tone_agx(shaped);
