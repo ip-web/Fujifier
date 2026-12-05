@@ -78,6 +78,17 @@ public class MainActivity : AvaloniaMainActivity
         RequestRuntimeStoragePermissions();
         MainViewModel.Instance?.Library.RefreshCatalogFolders();
 
+        try
+        {
+            var kind = Fujify.Services.PhotoEditor.RenderEngineFactory.ResolveKind(MainViewModel.Instance?.SettingsService.Settings);
+            global::Android.Util.Log.Debug("FujifierGreyCard",
+                $"[Fujify] engine={kind} greycardAvailable={Fujify.Services.PhotoEditor.GreyCardRenderEngine.IsNativeAvailable}");
+        }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Debug("FujifierGreyCard", $"[Fujify] engine probe failed: {ex.Message}");
+        }
+
         Fujify.Services.DeviceIdentityService.PlatformDeviceNameProvider = () =>
         {
             try
