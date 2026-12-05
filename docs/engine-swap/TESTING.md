@@ -127,6 +127,8 @@ parallelism and the shared fixtures.
 | Full gate (`-All`, after the V2 viewport) | 71 | — | 650.7 s | — |
 | Full gate (`-All`, after the V3 host) | 74 | — | 592.1 s | 2026-12-04, 0 failures |
 | Full gate (`-All`, after the masks, ABI 8) | 75 | — | 578.3 s | 2026-12-04, one run, 0 failures |
+| Full gate (`-All`, after the dispose race fix) | 76 | — | 754.1 s | 2026-12-05, 746 tests, 0 failures (superseded-race fixed) |
+| Viewport host status (`GreyCardViewportHostTests`) | 1 | — | 154 ms | 2026-12-05, 15/15 stress runs under `--blame-hang` |
 
 The fast loop is dominated by the five serial heavy `Fast` classes (~37 s);
 the other 34 classes finish in about 60 s at three-way parallelism instead of
@@ -137,7 +139,12 @@ once at 459.8 s / 0 failures across 63 classes after S32, once at
 588.7 s / 0 failures across 65 classes after S33, and once at 650.7 s /
 0 failures across 71 classes (715 tests) for the V2 viewport merge, and
 once at 592.1 s / 0 failures across 74 classes (733 tests) for the V3
-host merge. The second ceremonial pass is still required before a
+host merge, and once at 754.1 s / 0 failures across 76 classes (746
+tests) after the V3 host, with the viewport dispose race fixed (the
+pending request could be rendered before `Dispose` set `_disposed`;
+`ADisposedHostCompletesPendingRequestsWithoutAFrame` now awaits the
+pending task before releasing the render gate, 15/15 stress runs under
+`--blame-hang`). The second ceremonial pass is still required before a
 release merge.
 
 ### Slowest classes before
