@@ -41,6 +41,11 @@ cases and one Slow geometry case. The zoom-regenerate fix adds eleven Fast
 cases (`PhotoEditorZoomRegionTests`, five from the first commit and six from
 the resize/gesture follow-up). The compare (S34) adds four Fast cases
 (`PhotoEditorCompareTests`) and one Native case (`GreyCardCompareNativeTests`).
+The M3 mask wiring (S35) adds six Fast converter cases
+(`GreyCardMaskConverterTests`) and one Native render case
+(`GreyCardMaskRenderTests`, skipped without the DLL and RAW); the existing
+Slow `MaskedGeometryRoiMatchesTheWholeFrame` now derives its mask from the
+edit instead of setting it on the engine.
 
 The V1 viewport adds `GreyCardViewportTests` to Native: a capability and
 fallback check (live/frozen masks), and 1:1 render parity against the
