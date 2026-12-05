@@ -1,0 +1,160 @@
+/*
+ * This file is part of Fujify.
+ *
+ * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System.Collections.Generic;
+using System.Linq;
+using Fujify.Services.PhotoEditor;
+using Xunit;
+
+namespace Fujify.Tests
+{
+    [Trait("Category", "Fast")]
+    public class GreyCardMaskConverterTests
+    {
+        private static ImageMask Mask(float opacity = 100f)
+        {
+            var mask = new ImageMask { Id = "mask-a", Opacity = opacity };
+            mask.Components.Add(new MaskComponent
+            {
+                Type = MaskComponentType.LinearGradient,
+                StartX = 0.1f,
+                StartY = 0.2f,
+                EndX = 0.9f,
+                EndY = 0.8f
+            });
+            return mask;
+        }
+
+        [Fact]
+        public void LinearGradientScalesTheVerticalUnitByTheFrameAspect()
+        {
+            var (set, unsupported) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { Mask() }, frameAspect: 2f);
+
+            GreyCardMaskEntry entry = Assert.Single(set.Masks);
+            var shape = Assert.IsType<GreyCardLinearMaskShape>(entry.Mask.Components.Single().Shape);
+            Assert.Equal(0.1, shape.From.U, 6);
+            Assert.Equal(0.1, shape.From.V, 6);
+            Assert.Equal(0.9, shape.To.U, 6);
+            Assert.Equal(0.4, shape.To.V, 6);
+            Assert.Empty(unsupported);
+        }
+
+        [Fact]
+        public void OpacityAndInvertMapToOneAndTheMaskBit()
+        {
+            var mask = Mask(opacity: 40f);
+            mask.IsInverted = true;
+
+            var (set, _) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+
+            GreyCardMaskEntry entry = Assert.Single(set.Masks);
+            Assert.Equal(0.4, entry.Opacity, 6);
+            Assert.True(entry.Mask.Invert);
+        }
+
+        [Fact]
+        public void RadialCenterAndRadiiStayInTheMasksUnits()
+        {
+            var mask = new ImageMask { Id = "radial" };
+            mask.Components.Add(new MaskComponent
+            {
+                Type = MaskComponentType.RadialGradient,
+                CenterX = 0.5f,
+                CenterY = 0.5f,
+                RadiusX = 0.25f,
+                RadiusY = 0.20f,
+                AngleDeg = 0f,
+                Feather = 50f
+            });
+
+            var (set, _) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 2f);
+
+            var shape = Assert.IsType<GreyCardRadialMaskShape>(
+                Assert.Single(Assert.Single(set.Masks).Mask.Components).Shape);
+            Assert.Equal(0.5, shape.Center.U, 6);
+            Assert.Equal(0.25, shape.Center.V, 6);
+            Assert.True(shape.Radius.U > 0.0);
+            Assert.True(shape.Radius.V > 0.0);
+            Assert.Equal(0.5, shape.Feather, 6);
+        }
+
+        [Fact]
+        public void BrushStrokeMapsItsPointsRadiusFeatherFlowAndOperation()
+        {
+            var mask = new ImageMask { Id = "brush" };
+            var component = new MaskComponent { Type = MaskComponentType.Brush };
+            component.Strokes.Add(new MaskBrushStroke
+            {
+                RadiusNorm = 0.1f,
+                Feather = 60f,
+                Flow = 80f,
+                IsEraser = true,
+                Points = new List<MaskStrokePoint> { new(0.5f, 0.5f) }
+            });
+            mask.Components.Add(component);
+
+            var (set, unsupported) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 2f);
+
+            var shape = Assert.IsType<GreyCardBrushMaskShape>(
+                Assert.Single(Assert.Single(set.Masks).Mask.Components).Shape);
+            GreyCardMaskStroke stroke = Assert.Single(shape.Strokes);
+            Assert.Equal(GreyCardMaskStrokeOp.Erase, stroke.Op);
+            Assert.Equal(0.05, stroke.Radius, 6);
+            Assert.Equal(0.6, stroke.Feather, 6);
+            Assert.Equal(0.8, stroke.Flow, 6);
+            Assert.Equal(0.25, Assert.Single(stroke.Points).V, 6);
+            Assert.Empty(unsupported);
+        }
+
+        [Fact]
+        public void UnsupportedComponentsAndFieldsAreReported()
+        {
+            var mask = new ImageMask { Id = "unsupported" };
+            mask.Components.Add(new MaskComponent { Type = MaskComponentType.Subject });
+            mask.Adjustments.TemperatureShift = 40f;
+            mask.Adjustments.Moire = 30f;
+
+            var (set, unsupported) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+
+            Assert.Empty(set.Masks);
+            Assert.Contains(unsupported, u => u.Field == "component.Subject");
+            Assert.Contains(unsupported, u => u.Field == "adjustments.temperature/tint");
+            Assert.Contains(unsupported, u => u.Field == "adjustments.moire");
+        }
+
+        [Fact]
+        public void TheSerializedSetIsStableForTheSameMasks()
+        {
+            var masks = new List<ImageMask> { Mask() };
+
+            var first = GreyCardMaskConverter.Convert(masks, frameAspect: 2f).Set.ToJson();
+            var second = GreyCardMaskConverter.Convert(masks, frameAspect: 2f).Set.ToJson();
+
+            Assert.Equal(first, second);
+            GreyCardMaskSet back = GreyCardMaskSet.FromJson(first);
+            Assert.Equal(1, back.Version);
+            Assert.Single(back.Masks);
+        }
+    }
+}
