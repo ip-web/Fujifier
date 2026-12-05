@@ -109,6 +109,106 @@ namespace Fujify.Tests
             Assert.NotNull(seam);
         }
 
+        [Fact]
+        public async Task ScaleZoomWithoutJump_RequestsRegion()
+        {
+            var vm = CreateVm(out var seam, PathWithExtension(), out _);
+            vm.SetViewportRoi(0, 0, 16, 16);
+
+            vm.Zoom100Command.Execute(null);
+            Assert.True(await seam.WaitForRegionAsync(TimeSpan.FromSeconds(5)), "zoom to 100% should request a region render");
+            int afterZoom = seam.RegionRenderCount;
+
+            vm.ScaleZoomWithoutJump(0.8);
+            Assert.True(await seam.WaitForRegionAsync(TimeSpan.FromSeconds(5)), "resize/gesture zoom should request a region render");
+            Assert.True(seam.RegionRenderCount > afterZoom, "a change of zoom scale must not reuse the previous region");
+        }
+
+        [Fact]
+        public async Task EditWhileZoomedIn_RequestsRegion()
+        {
+            var vm = CreateVm(out var seam, PathWithExtension(), out _);
+            vm.SetViewportRoi(0, 0, 16, 16);
+
+            vm.Zoom100Command.Execute(null);
+            Assert.True(await seam.WaitForRegionAsync(TimeSpan.FromSeconds(5)), "zoom to 100% should request a region render");
+            int afterZoom = seam.RegionRenderCount;
+
+            vm.ExposureEv = 0.5f;
+            Assert.True(await seam.WaitForRegionAsync(TimeSpan.FromSeconds(5)), "edit while zoomed in should request a region render");
+            Assert.True(seam.RegionRenderCount > afterZoom, "an edit must not reuse the pre-edit region");
+        }
+
+        [Fact]
+        public async Task PanWhileZoomedIn_RequestsRegion()
+        {
+            var vm = CreateVm(out var seam, PathWithExtension(), out _);
+            vm.SetViewportRoi(0, 0, 16, 16);
+
+            vm.Zoom100Command.Execute(null);
+            Assert.True(await seam.WaitForRegionAsync(TimeSpan.FromSeconds(5)), "zoom to 100% should request a region render");
+            int afterZoom = seam.RegionRenderCount;
+
+            vm.SetViewportRoi(2, 2, 16, 16);
+            Assert.True(await seam.WaitForRegionAsync(TimeSpan.FromSeconds(5)), "a pan while zoomed in should request a region render");
+            Assert.True(seam.RegionRenderCount > afterZoom, "a pan must not reuse the previous region");
+        }
+
+        [Fact]
+        public async Task ThreeZoomCycles_EachWithEdit_RequestRegion()
+        {
+            var vm = CreateVm(out var seam, PathWithExtension(), out _);
+            vm.SetViewportRoi(0, 0, 16, 16);
+
+            for (int cycle = 0; cycle < 3; cycle++)
+            {
+                int beforeZoom = seam.RegionRenderCount;
+                vm.Zoom100Command.Execute(null);
+                Assert.True(await seam.WaitForRegionAsync(TimeSpan.FromSeconds(5)), $"zoom cycle {cycle} should request a region render");
+                Assert.True(seam.RegionRenderCount > beforeZoom);
+
+                int beforeEdit = seam.RegionRenderCount;
+                vm.ExposureEv = 0.5f * (cycle + 1);
+                Assert.True(await seam.WaitForRegionAsync(TimeSpan.FromSeconds(5)), $"edit cycle {cycle} should request a region render");
+                Assert.True(seam.RegionRenderCount > beforeEdit);
+
+                vm.ZoomOutCommand.Execute(null);
+            }
+        }
+
+        [Fact]
+        public async Task CropApplyCancel_ThenZoomIn_RequestsRegion()
+        {
+            var vm = CreateVm(out var seam, PathWithExtension(), out _);
+            vm.SetViewportRoi(0, 0, 16, 16);
+
+            vm.Zoom100Command.Execute(null);
+            Assert.True(await seam.WaitForRegionAsync(TimeSpan.FromSeconds(5)), "zoom to 100% should request a region render");
+            int afterZoom = seam.RegionRenderCount;
+
+            vm.IsCropMode = true;
+            vm.IsCropMode = false;
+
+            vm.Zoom100Command.Execute(null);
+            Assert.True(await seam.WaitForRegionAsync(TimeSpan.FromSeconds(5)), "zoom-in after crop apply and cancel should request a region render");
+            Assert.True(seam.RegionRenderCount > afterZoom, "a crop apply and cancel must not reuse the previous region");
+        }
+
+        [Fact]
+        public async Task StraightenWhileZoomedIn_RequestsRegion()
+        {
+            var vm = CreateVm(out var seam, PathWithExtension(), out _);
+            vm.SetViewportRoi(0, 0, 16, 16);
+
+            vm.Zoom100Command.Execute(null);
+            Assert.True(await seam.WaitForRegionAsync(TimeSpan.FromSeconds(5)), "zoom to 100% should request a region render");
+            int afterZoom = seam.RegionRenderCount;
+
+            vm.StraightenAngleDeg = 5f;
+            Assert.True(await seam.WaitForRegionAsync(TimeSpan.FromSeconds(5)), "straighten while zoomed in should request a region render");
+            Assert.True(seam.RegionRenderCount > afterZoom, "a straighten edit must not reuse the previous region");
+        }
+
         private static string PathWithExtension() =>
             Path.Combine(Path.GetTempPath(), $"fujify_zoom_region_{Guid.NewGuid():N}.RAF");
 
