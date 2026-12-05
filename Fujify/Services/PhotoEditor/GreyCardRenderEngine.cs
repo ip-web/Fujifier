@@ -114,6 +114,7 @@ namespace Fujify.Services.PhotoEditor
         private RawEditParameters _edit = new();
         private readonly object _maskLock = new();
         private int _maskCount;
+        private string? _lastMaskHash;
         private IntPtr _engine;
         private readonly string? _initError;
         private readonly long _interactiveDetailBudgetBytes;
@@ -383,7 +384,7 @@ namespace Fujify.Services.PhotoEditor
             SupportsRoi: _engine != IntPtr.Zero,
             SupportsDraft: _engine != IntPtr.Zero,
             SupportsCompare: _engine != IntPtr.Zero,
-            SupportsMaskOverlay: false,
+            SupportsMaskOverlay: _engine != IntPtr.Zero,
             SupportsScopes: _engine != IntPtr.Zero,
             // S26: JPEG, PNG, TIFF 16/8-bit are written by GreyCard;
             // HEIC and UltraHDR come back as RGB16 for the C# encoders.
@@ -715,6 +716,34 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
+        /// <summary>
+        /// M3: derive the mask set from the edit's current masks and hand it
+        /// to the native engine only when it changed. A set that carries no
+        /// usable mask clears the previous one.
+        /// </summary>
+        private void SetMasksFromEdit(RawEditParameters edit, int width, int height)
+        {
+            var (set, _) = GreyCardMaskConverter.Convert(
+                edit.Masks, width / (float)Math.Max(1, height));
+            if (set.Masks.Count == 0)
+            {
+                if (HasMasks)
+                {
+                    ClearMasks();
+                    _lastMaskHash = null;
+                }
+                return;
+            }
+
+            string hash = set.ToJson();
+            if (string.Equals(hash, _lastMaskHash, StringComparison.Ordinal))
+            {
+                return;
+            }
+            SetMasks(set);
+            _lastMaskHash = hash;
+        }
+
         public async Task<float> ComputeBaseLiftAsync(
             string rawPath,
             IOpenImage image,
@@ -754,6 +783,20 @@ namespace Fujify.Services.PhotoEditor
                     : edit;
                 SyncEdit(previewEdit, baseLiftEv, (float)grey.Width / Math.Max(1, grey.Height));
 
+                if (request.ForceNeutralCompare)
+                {
+                    if (HasMasks)
+                    {
+                        ClearMasks();
+                        _lastMaskHash = null;
+                    }
+                }
+                else
+                {
+                    SetMasksFromEdit(
+                        previewEdit, grey.Metadata.DisplayWidth, grey.Metadata.DisplayHeight);
+                }
+
                 var (width, height) = ChooseTarget(grey, request);
                 int required = checked(width * height * 4);
                 byte[] bgra = new byte[required];
@@ -791,6 +834,18 @@ namespace Fujify.Services.PhotoEditor
                 finally
                 {
                     handle.Free();
+                }
+
+                if (!request.ForceNeutralCompare && request.OverlayMaskId != null)
+                {
+                    GreyCardMaskOverlay.Composite(
+                        bgra, width, height, edit.Masks, request.OverlayMaskId, request.OverlayStyle,
+                        hasRoi ? request.RoiX : 0,
+                        hasRoi ? request.RoiY : 0,
+                        hasRoi ? request.RoiW : grey.Metadata.DisplayWidth,
+                        hasRoi ? request.RoiH : grey.Metadata.DisplayHeight,
+                        grey.Metadata.DisplayWidth, grey.Metadata.DisplayHeight,
+                        edit.HasCrop, edit.CropLeft, edit.CropTop, edit.CropWidth, edit.CropHeight);
                 }
 
                 var histogram = BuildHistogram(bgra);
@@ -900,6 +955,7 @@ namespace Fujify.Services.PhotoEditor
 
             using GreyCardOpenImage full = await OpenFullAsync(rawPath, ct).ConfigureAwait(false);
             SyncEdit(mapped, baseLift, (float)full.Width / Math.Max(1, full.Height));
+            SetMasksFromEdit(edit, full.Width, full.Height);
             var context = new ExportProgressContext { Progress = progress };
             GCHandle contextHandle = GCHandle.Alloc(context);
             try

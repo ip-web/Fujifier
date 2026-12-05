@@ -1,0 +1,141 @@
+/*
+ * This file is part of Fujify.
+ *
+ * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading.Tasks;
+using Fujify.Services.PhotoEditor;
+using Xunit;
+
+namespace Fujify.Tests
+{
+    /// <summary>
+    /// M3: a mask on the edit, not set by hand, reaches the GreyCard render:
+    /// the left quarter is changed by an exposure lift and the rest is the
+    /// unmasked bytes, and the neutral compare frame is unmasked.
+    /// Skips without the native library or the sample RAW.
+    /// </summary>
+    [Trait("Category", "Native")]
+    public class GreyCardMaskRenderTests
+    {
+        [Fact]
+        public async Task EditMasksReachTheRenderAndLeaveTheOutsideAlone()
+        {
+            if (!GreyCardNative.IsAvailable)
+            {
+                return;
+            }
+            string? root = Environment.GetEnvironmentVariable("FUJIFY_TEST_RAW_ROOT") ?? FindRepoRoot();
+            if (root == null)
+            {
+                return;
+            }
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!File.Exists(raw))
+            {
+                return;
+            }
+
+            var edit = new RawEditParameters
+            {
+                FilmProfile = FilmProfileId.Neutral,
+                WhiteBalance = WhiteBalancePreset.AsShot,
+                LensCorrectionMode = LensCorrectionMode.Off
+            };
+            var masked = edit.Clone();
+            masked.Masks.Add(new ImageMask
+            {
+                Id = "quarter",
+                Opacity = 100f,
+                Components =
+                {
+                    new MaskComponent
+                    {
+                        Type = MaskComponentType.LinearGradient,
+                        StartX = 0f,
+                        StartY = 0f,
+                        EndX = 0.25f,
+                        EndY = 0f
+                    }
+                },
+                Adjustments = new MaskAdjustments { ExposureEv = 1.0f }
+            });
+
+            await using var engine = new GreyCardRenderEngine();
+            using IOpenImage image = await engine.OpenAsync(
+                raw, new RenderOpenOptions(MaxEdge: 480));
+            float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
+
+            PreviewFrame plain = await engine.RenderPreviewAsync(
+                image, edit, lift, 5500f, 0f, new RenderPreviewRequest());
+            PreviewFrame lifted = await engine.RenderPreviewAsync(
+                image, masked, lift, 5500f, 0f, new RenderPreviewRequest());
+            PreviewFrame neutral = await engine.RenderPreviewAsync(
+                image, masked, lift, 5500f, 0f,
+                new RenderPreviewRequest(ForceNeutralCompare: true));
+
+            Assert.Equal(plain.Width, lifted.Width);
+            Assert.Equal(plain.Height, lifted.Height);
+            Assert.Equal(plain.BgraBytes.Length, lifted.BgraBytes.Length);
+
+            int width = lifted.Width;
+            int height = lifted.Height;
+            int changed = 0;
+            int unchangedOutside = 0;
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    int i = (y * width + x) * 4;
+                    bool same = plain.BgraBytes[i] == lifted.BgraBytes[i] &&
+                        plain.BgraBytes[i + 1] == lifted.BgraBytes[i + 1] &&
+                        plain.BgraBytes[i + 2] == lifted.BgraBytes[i + 2];
+                    if (x < width / 8)
+                    {
+                        if (!same) changed++;
+                    }
+                    else if (x > width / 2)
+                    {
+                        if (!same) unchangedOutside++;
+                    }
+                }
+            }
+
+            Assert.True(changed > 0, "the linear mask did not move the left quarter");
+            Assert.Equal(0, unchangedOutside);
+            Assert.Equal(plain.BgraBytes, neutral.BgraBytes);
+        }
+
+        private static string? FindRepoRoot()
+        {
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir != null)
+            {
+                if (Directory.Exists(Path.Combine(dir.FullName, "test_files")) &&
+                    File.Exists(Path.Combine(dir.FullName, "FujifyNET.sln")))
+                {
+                    return dir.FullName;
+                }
+                dir = dir.Parent;
+            }
+            return null;
+        }
+    }
+}

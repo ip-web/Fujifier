@@ -241,14 +241,41 @@ namespace Fujify.Tests
                 image, edit, 0f, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint,
                 new RenderPreviewRequest(TargetWidth: fittedW, TargetHeight: fittedH));
 
-            engine.SetMasks(MaskedSunset());
-            Assert.True(engine.HasMasks);
+            edit.Masks.Add(new ImageMask
+            {
+                Id = "sunset",
+                Name = "Centre",
+                Opacity = 100f,
+                Components =
+                {
+                    new MaskComponent
+                    {
+                        Type = MaskComponentType.RadialGradient,
+                        CenterX = 0.5f,
+                        CenterY = 0.5f,
+                        RadiusX = 0.7f,
+                        RadiusY = 0.7f,
+                        AngleDeg = 0f,
+                        Feather = 60f
+                    }
+                },
+                Adjustments = new MaskAdjustments
+                {
+                    ExposureEv = 0.25f,
+                    Contrast = 60f,
+                    TemperatureShift = 10f,
+                    Saturation = 15f,
+                    Clarity = 20f,
+                    Texture = 15f
+                }
+            });
 
             PreviewFrame whole = await engine.RenderPreviewAsync(
                 image, edit, 0f, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint,
                 new RenderPreviewRequest(TargetWidth: fittedW, TargetHeight: fittedH));
             Assert.Equal(fittedW, whole.Width);
             Assert.Equal(fittedH, whole.Height);
+            Assert.True(engine.HasMasks);
 
             int controlW = Math.Min(512, fittedW);
             int controlH = Math.Min(384, fittedH);
@@ -357,35 +384,6 @@ namespace Fujify.Tests
             }
             Array.Sort(de);
             return new Metrics(sum / n, de[(int)(n * 0.95)], max);
-        }
-
-        private static GreyCardMaskSet MaskedSunset()
-        {
-            var mask = new GreyCardMask();
-            mask.Components.Add(new GreyCardMaskComponent
-            {
-                Shape = new GreyCardRadialMaskShape(
-                    new GreyCardMaskPoint(0.5, 0.5), new GreyCardMaskPoint(0.7, 0.7), 0.0, 0.6)
-            });
-            var set = new GreyCardMaskSet();
-            set.Masks.Add(new GreyCardMaskEntry
-            {
-                Id = 1,
-                Name = "Centre",
-                Enabled = true,
-                Opacity = 1.0,
-                Mask = mask,
-                Look = new GreyCardMaskLook
-                {
-                    Exposure = 0.25,
-                    Contrast = 1.12,
-                    Temperature = 5600.0,
-                    Saturation = 0.15,
-                    Clarity = 0.2,
-                    Texture = 0.15
-                }
-            });
-            return set;
         }
 
         private sealed record Metrics(double Mean, double P95, double Max);

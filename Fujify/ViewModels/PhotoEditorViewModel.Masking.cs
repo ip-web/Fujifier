@@ -146,7 +146,23 @@ namespace Fujify.ViewModels
                     MaskComponentType.ColorRange => "Color",
                     _ => "Mask"
                 }).Distinct());
-                return Model.IsInverted ? $"{tools} (Inverted)" : tools;
+                string summary = Model.IsInverted ? $"{tools} (Inverted)" : tools;
+                return UnsupportedNotice == null
+                    ? summary
+                    : $"{summary} · Not supported on this engine: {UnsupportedNotice}";
+            }
+        }
+
+        private string? _unsupportedNotice;
+        public string? UnsupportedNotice
+        {
+            get => _unsupportedNotice;
+            set
+            {
+                if (SetProperty(ref _unsupportedNotice, value))
+                {
+                    OnPropertyChanged(nameof(SummaryText));
+                }
             }
         }
 
@@ -1403,9 +1419,27 @@ namespace Fujify.ViewModels
 
             Masks.Clear();
             MaskItemViewModel? nextSelected = null;
+            bool greyCardMasks = _renderEngineSeam.Kind == RenderEngineKind.GreyCard &&
+                !(_renderEngineSeam is FallbackRenderEngine { IsFallbackActive: true });
+            List<UnsupportedMask> unsupported = greyCardMasks
+                ? GreyCardMaskConverter.Convert(
+                    CurrentEdit.Masks, GreyCardEditMapper.DefaultFrameAspect).Unsupported
+                : new List<UnsupportedMask>();
             foreach (var mask in CurrentEdit.Masks)
             {
                 var vm = new MaskItemViewModel(mask);
+                if (greyCardMasks)
+                {
+                    string[] fields = unsupported
+                        .Where(u => string.Equals(u.MaskId, mask.Id, StringComparison.Ordinal))
+                        .Select(u => u.Field)
+                        .Distinct()
+                        .ToArray();
+                    if (fields.Length > 0)
+                    {
+                        vm.UnsupportedNotice = string.Join(", ", fields);
+                    }
+                }
                 Masks.Add(vm);
                 if (nextSelected == null || string.Equals(mask.Id, targetMaskId, StringComparison.Ordinal))
                 {
