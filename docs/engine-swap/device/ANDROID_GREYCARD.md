@@ -109,11 +109,11 @@ eterna_bleach, reala_ace, acros) at 7,415,025–7,415,044 bytes each. On-device
 ## Test RAW
 
 `Canon-EOS-D60.CRW` (8.2 MB, from the local `test_files/`, never
-`fuji_samples/`) was pushed to the app-readable external files dir:
-
-```
-/sdcard/Android/data/com.ipweb.fujifier/files/FujifierTest/Canon-EOS-D60.CRW
-```
+`fuji_samples/`) was pushed twice: to the app-readable external files dir
+(`/sdcard/Android/data/com.ipweb.fujifier/files/FujifierTest/`) and to a
+picker-visible folder (`/sdcard/Download/FujifierTest/`), because Android 11+
+file pickers hide `Android/data`. Open the picker → Downloads → FujifierTest →
+`Canon-EOS-D60.CRW`.
 
 The SEND intent (file URI, `application/octet-stream`) is delivered but cannot
 start the activity while the phone is locked. Unlock, then use the in-app
