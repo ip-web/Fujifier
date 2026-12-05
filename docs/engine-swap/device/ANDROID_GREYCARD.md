@@ -42,7 +42,9 @@ Launch the activity (the Java name is hashed):
 adb -s R5CT32JDDBA shell am start -n com.ipweb.fujifier/crc64fb69c1a65953c40d.MainActivity
 ```
 
-`MainActivity.OnCreate` logs one line under tag `FujifierGreyCard`:
+`MainApplication.OnCreate` logs one line under tag `FujifierGreyCard` before
+the activity starts (it therefore also runs while the phone is locked), and
+reads the persisted engine setting:
 
 ```
 [Fujify] engine=GreyCard greycardAvailable=True
@@ -66,6 +68,11 @@ Master builds the render seam once per `PhotoEditorViewModel`, so the choice
 applies **the next time a photo is opened, or after an app restart**. A live
 re-seam exists only on the `wip/engine-switch` branch and was not merged here.
 
+Verified: after setting `EditorRenderEngine` to `GreyCard` (the same value the
+toggle writes) and restarting, the startup probe read it back as
+`engine=GreyCard`. Tapping the toggle itself was not possible in this run
+because the phone was on the keyguard.
+
 ## 4. Push the official LUTs (testing only)
 
 The app reads `LocalApplicationData/Fujifier/luts`, on Android
@@ -81,7 +88,9 @@ else `%LOCALAPPDATA%\Kora\luts`. The script streams each `*.cube` through
 `adb exec-out run-as com.ipweb.fujifier sh -c 'cat > …'` (no root, no shared
 storage); the Debug build must be installed. Verified: all ten official cubes
 (provia, velvia, astia, classic_chrome, classic_negative, pro_neg_std, eterna,
-eterna_bleach, reala_ace, acros) at 7,415,025–7,415,044 bytes each.
+eterna_bleach, reala_ace, acros) at 7,415,025–7,415,044 bytes each. On-device
+`sha256sum` gives `322d1fc8…` for provia and `1e7b6c1b…` for acros, exactly the
+`OfficialSpecs` hashes, so the app's integrity check will pass.
 
 ## 5. Known gaps / not validated yet
 
@@ -90,9 +99,35 @@ eterna_bleach, reala_ace, acros) at 7,415,025–7,415,044 bytes each.
 - **GPU viewport**: the Adreno 730 shader validation error is unchanged
   (`device/S22U_VIEWPORT.md`); the editor keeps the CPU preview fallback.
 - **Engine switch timing**: no live switch on master (see §3).
-- **Device lock** blocked the first startup probe: with the keyguard up the
-  activity is stopped before OnCreate reaches the probe. Unlock the phone and
-  relaunch to read the log line.
+- **Keyguard**: while the phone is locked the activity is stopped, so the UI
+  and the LUT list cannot be inspected; the application-level probe still runs.
+  Unlock the phone for visual checks.
+- **APK packaging** emits four `XA4301` duplicate-native warnings from the
+  unchanged csproj globs (one per prebuilt `.so`, including the three older
+  FFI libs); the C# compile itself has zero warnings.
+
+## Test RAW
+
+`Canon-EOS-D60.CRW` (8.2 MB, from the local `test_files/`, never
+`fuji_samples/`) was pushed to the app-readable external files dir:
+
+```
+/sdcard/Android/data/com.ipweb.fujifier/files/FujifierTest/Canon-EOS-D60.CRW
+```
+
+The SEND intent (file URI, `application/octet-stream`) is delivered but cannot
+start the activity while the phone is locked. Unlock, then use the in-app
+picker (Import → this folder) or retry the intent.
+
+## Verified this run
+
+- arm64 and x86_64 `.so` built from the unchanged crate (49 `gc_*` exports).
+- Debug APK packaged; `lib/arm64-v8a/libgreycard_ffi.so` present.
+- Startup log: `D FujifierGreyCard: [Fujify] engine=GreyCard greycardAvailable=True`.
+- LUTs pushed; provia/acros SHA-256 match the official specs.
+- `SettingsPersistenceTests` exit=0, `DefaultEngineByteIdentityTests` exit=0
+  (run with `scripts/run-tests-batched.ps1 -NoBuild`; the Windows
+  `greycard_ffi.dll` was built locally for the fingerprint check).
 
 ## Manual test checklist
 
