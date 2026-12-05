@@ -81,6 +81,7 @@ namespace Fujify.ViewModels
         private string? _rafContainerPath;
         private bool _exportFailedConversionsLog;
         private bool _editorCompactView;
+        private bool _useGreyCardEngine;
         private string _editorExportFormat = "Jpeg";
         private int _editorExportQuality = 95;
         private string _editorExportAuthor = string.Empty;
@@ -839,6 +840,24 @@ namespace Fujify.ViewModels
             set => SetProperty(ref _editorCompactView, value);
         }
 
+        public bool UseGreyCardEngine
+        {
+            get => _useGreyCardEngine;
+            set
+            {
+                if (SetProperty(ref _useGreyCardEngine, value))
+                {
+                    _settingsService.Settings.EditorRenderEngine = value ? "GreyCard" : "Fujify";
+                    _settingsService.Save();
+                    OnPropertyChanged(nameof(EngineRestartHint));
+                }
+            }
+        }
+
+        public string EngineRestartHint => _useGreyCardEngine
+            ? "GreyCard is applied the next time a photo is opened or the app restarts."
+            : "Fujify engine is used the next time a photo is opened or the app restarts.";
+
         public string[] EditorExportFormatOptions { get; } = { "JPG", "HEIC", "TIFF", "DNG" };
 
         public string EditorExportFormat
@@ -1240,6 +1259,7 @@ namespace Fujify.ViewModels
             LoadContainersFromSetting(settings.RafContainerPath);
             _exportFailedConversionsLog = settings.ExportFailedConversionsLog;
             _editorCompactView = settings.EditorCompactView;
+            _useGreyCardEngine = string.Equals(settings.EditorRenderEngine, "GreyCard", StringComparison.OrdinalIgnoreCase);
             _editorExportFormat = NormalizeExportFormatKey(settings.EditorExportFormat);
             _editorExportQuality = Math.Clamp(settings.EditorExportQuality, 50, 100);
             _editorExportAuthor = settings.EditorExportAuthor ?? string.Empty;
@@ -1669,6 +1689,7 @@ namespace Fujify.ViewModels
             s.ExportFailedConversionsLog = _exportFailedConversionsLog;
             s.CheckForUpdatesOnStartup = _checkForUpdatesOnStartup;
             s.EditorCompactView = _editorCompactView;
+            s.EditorRenderEngine = _useGreyCardEngine ? "GreyCard" : "Fujify";
             s.EditorExportFormat = _editorExportFormat;
             s.EditorExportQuality = Math.Clamp(_editorExportQuality, 50, 100);
             s.EditorExportAuthor = _editorExportAuthor?.Trim() ?? string.Empty;
@@ -1764,6 +1785,7 @@ namespace Fujify.ViewModels
             LoadContainersFromSetting(settings.RafContainerPath);
             _exportFailedConversionsLog = settings.ExportFailedConversionsLog;
             _editorCompactView = settings.EditorCompactView;
+            _useGreyCardEngine = string.Equals(settings.EditorRenderEngine, "GreyCard", StringComparison.OrdinalIgnoreCase);
             _editorExportFormat = NormalizeExportFormatKey(settings.EditorExportFormat);
             _editorExportQuality = Math.Clamp(settings.EditorExportQuality, 50, 100);
             _editorExportAuthor = settings.EditorExportAuthor ?? string.Empty;
