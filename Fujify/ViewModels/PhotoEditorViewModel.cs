@@ -836,6 +836,14 @@ namespace Fujify.ViewModels
                     NotifySelectionPropertiesChanged();
                     NotifyCommandStates();
 
+                    if (value != null && _isComparingOriginal)
+                    {
+                        // A different photo is never shown as the previous
+                        // photo's before frame.
+                        _isComparingOriginal = false;
+                        OnPropertyChanged(nameof(IsComparingOriginal));
+                    }
+
                     if (value != null)
                     {
                         _ = LoadAndDecodePhotoAsync(value);
@@ -1348,6 +1356,15 @@ namespace Fujify.ViewModels
 
         private IRenderEngine AuxiliaryPreviewEngine =>
             _renderEngineSeam.Capabilities.IsAvailable ? _renderEngineSeam : _thumbRenderEngineSeam;
+
+        /// <summary>The GreyCard engine serves the open image itself; the
+        /// Fujify fallback and the Fujify selected engine serve wrapped
+        /// linear pixels.</summary>
+        private bool IsGreyCardPreviewActive =>
+            _renderEngineSeam.Capabilities.IsAvailable &&
+            _renderEngineSeam.Capabilities.SupportsCompare &&
+            _renderEngineSeam.Kind == RenderEngineKind.GreyCard &&
+            !IsRenderEngineFallbackActive;
 
         private RenderPreviewRequest ApplyPreviewCapabilities(RenderPreviewRequest request)
         {
@@ -4678,8 +4695,13 @@ namespace Fujify.ViewModels
                 float asShotK = item.AsShotKelvin;
                 float asShotTint = item.AsShotTint;
 
+                IOpenImage? compareImage = IsGreyCardPreviewActive
+                    ? _activeSeamDisplayImage ?? _activeSeamFullImage
+                    : FujifyOpenImage.Wrap(fullRaw, fullRaw, hasFullResolution: false, sourcePath: null);
+                if (compareImage == null) return;
+
                 var frame = await AuxiliaryPreviewEngine.RenderPreviewAsync(
-                    FujifyOpenImage.Wrap(fullRaw, fullRaw, hasFullResolution: false, sourcePath: null),
+                    compareImage,
                     editSnapshot, baseLift, asShotK, asShotTint,
                     ApplyPreviewCapabilities(new RenderPreviewRequest(
                         ForceNeutralCompare: true,
@@ -4791,6 +4813,15 @@ namespace Fujify.ViewModels
                     RenderTimingText = "Original Reference • cached JPG";
                     return;
                 }
+            }
+
+            if (IsGreyCardPreviewActive)
+            {
+                // The GreyCard seam owns the open image: let the normal
+                // preview or region path render the neutral frame with the
+                // same generation and cancellation as a graded render.
+                ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
+                return;
             }
 
             // 3. First-time generation: render full-res neutral compare once, cache as full-size JPEG + WriteableBitmap
