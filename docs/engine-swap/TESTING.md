@@ -37,7 +37,9 @@ measurement); S-L4 adds one Fast mapper case, seven Slow lens cases and four
 Study framing cases; the V1 viewport adds two Native cases, V2 adds two more
 plus one Study case, and V3 adds 15 Fast, two Native and one Study case. The
 masks add six Fast cases (`GreyCardMaskTests`), three Fast host-fallback
-cases and one Slow geometry case.
+cases and one Slow geometry case. The zoom-regenerate fix adds eleven Fast
+cases (`PhotoEditorZoomRegionTests`, five from the first commit and six from
+the resize/gesture follow-up).
 
 The V1 viewport adds `GreyCardViewportTests` to Native: a capability and
 fallback check (live/frozen masks), and 1:1 render parity against the
@@ -129,6 +131,8 @@ parallelism and the shared fixtures.
 | Full gate (`-All`, after the masks, ABI 8) | 75 | — | 578.3 s | 2026-12-04, one run, 0 failures |
 | Full gate (`-All`, after the dispose race fix) | 76 | — | 754.1 s | 2026-12-05, 746 tests, 0 failures (superseded-race fixed) |
 | Full gate (`-All`, after the GreyCard decode thread fix) | 77 | — | 639.9 s | 2026-12-05, 747 tests, 0 failures |
+| Full gate (`-All`, after the zoom-regenerate fix) | 78 | — | 639.0 s | 2026-12-05, one run, 0 failures |
+| Zoom region (`PhotoEditorZoomRegionTests`) | 1 | — | 4.9 s | 2026-12-05, 11 tests, 0 failures |
 | Viewport host status (`GreyCardViewportHostTests`) | 1 | — | 154 ms | 2026-12-05, 15/15 stress runs under `--blame-hang` |
 
 The fast loop is dominated by the five serial heavy `Fast` classes (~37 s);
