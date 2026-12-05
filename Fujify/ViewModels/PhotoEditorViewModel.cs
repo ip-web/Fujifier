@@ -574,6 +574,25 @@ namespace Fujify.ViewModels
             RefreshFilteredLensProfiles();
         }
 
+        /// <summary>Test-only: the same view model with caller-supplied
+        /// render seams, so the GreyCard preview-only open path can be
+        /// exercised without the native library.</summary>
+        internal PhotoEditorViewModel(
+            IDialogService dialogService,
+            IThumbnailService thumbnailService,
+            IMetadataService metadataService,
+            IRenderEngine renderEngineSeam,
+            IRenderEngine thumbRenderEngineSeam,
+            RawPhotoRenderEngine? renderEngine = null,
+            ISettingsService? settingsService = null,
+            PhotoCatalogService? catalogService = null)
+            : this(dialogService, thumbnailService, metadataService, renderEngine, settingsService, catalogService)
+        {
+            _renderEngineSeam = renderEngineSeam;
+            _thumbRenderEngineSeam = thumbRenderEngineSeam;
+            InitializeControlSupport(_renderEngineSeam);
+        }
+
         public ICommand OpenFilesCommand { get; }
         public ICommand OpenFolderCommand { get; }
         public ICommand RemovePhotoCommand { get; }
@@ -4280,7 +4299,7 @@ namespace Fujify.ViewModels
                     // decode; keep the preview engine's open image and
                     // take those pixels from the Fujify adapter.
                     var proxy = await DecodeFujifyProxyAsync(
-                        item.FilePath, displayEdge, full: false, displayEdge, ct).ConfigureAwait(false);
+                        item.FilePath, displayEdge, full: false, displayEdge, ct);
                     if (proxy == null)
                     {
                         openImage.Dispose();
@@ -4467,6 +4486,8 @@ namespace Fujify.ViewModels
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
+                System.Diagnostics.Debug.WriteLine(
+                    $"[PhotoEditor] decode failed for {item.FilePath}: {ex}");
                 StatusMessage = $"Decode error: {ex.Message}";
             }
             finally
