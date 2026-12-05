@@ -132,6 +132,7 @@ parallelism and the shared fixtures.
 | Full gate (`-All`, after the dispose race fix) | 76 | — | 754.1 s | 2026-12-05, 746 tests, 0 failures (superseded-race fixed) |
 | Full gate (`-All`, after the GreyCard decode thread fix) | 77 | — | 639.9 s | 2026-12-05, 747 tests, 0 failures |
 | Full gate (`-All`, after the zoom-regenerate fix) | 78 | — | 639.0 s | 2026-12-05, one run, 0 failures |
+| Full gate (`-All`, after the Android GreyCard merge) | 78 | — | 606.8 s | 2026-12-05, 758 tests, 0 failures |
 | Zoom region (`PhotoEditorZoomRegionTests`) | 1 | — | 4.9 s | 2026-12-05, 11 tests, 0 failures |
 | Viewport host status (`GreyCardViewportHostTests`) | 1 | — | 154 ms | 2026-12-05, 15/15 stress runs under `--blame-hang` |
 
@@ -150,7 +151,9 @@ pending request could be rendered before `Dispose` set `_disposed`;
 `ADisposedHostCompletesPendingRequestsWithoutAFrame` now awaits the
 pending task before releasing the render gate, 15/15 stress runs under
 `--blame-hang`), and once at 639.9 s / 0 failures across 77 classes (747
-tests) after the GreyCard decode thread fix (2026-12-05). The second
+tests) after the GreyCard decode thread fix (2026-12-05), and once at
+606.8 s / 0 failures across 78 classes (758 tests) after the Android
+GreyCard merge (2026-12-05). The second
 ceremonial pass is still required before a release merge.
 
 ### Slowest classes before
