@@ -1721,13 +1721,15 @@ namespace Fujify.ViewModels
         public void SetCustomZoom(double scale)
         {
             bool wasFit = _isFitZoom;
+            double previousZoomLevel = _zoomLevel;
             _isFitZoom = false;
             ZoomLevel = scale;
+            bool scaleChanged = Math.Abs(_zoomLevel - previousZoomLevel) > 1e-6;
             OnPropertyChanged(nameof(IsFitZoom));
             OnPropertyChanged(nameof(IsFitMode));
             OnPropertyChanged(nameof(ZoomLabel));
             OnPropertyChanged(nameof(EffectiveZoomScale));
-            if (wasFit)
+            if (wasFit || scaleChanged)
             {
                 ScheduleZoomedRegionRefreshIfNeeded();
             }
