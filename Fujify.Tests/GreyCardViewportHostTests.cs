@@ -438,9 +438,12 @@ namespace Fujify.Tests
                 Request(generation: 2), CancellationToken.None);
 
             Task dispose = Task.Run(host.Dispose);
+            // Dispose completes the pending task under the queue lock only
+            // after setting _disposed; await that before releasing the gate
+            // so the worker cannot dequeue and render the pending request.
+            ViewportHostResult pendingResult = await pending;
             api.RenderGate.Set();
             await running;
-            ViewportHostResult pendingResult = await pending;
             await dispose;
 
             Assert.True(pendingResult.Superseded);
