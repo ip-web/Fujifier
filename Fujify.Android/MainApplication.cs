@@ -24,5 +24,22 @@ public class MainApplication : AvaloniaAndroidApplication<App>
                 MaxGpuResourceSizeBytes = 256 * 1024 * 1024
             });
     }
+
+    public override void OnCreate()
+    {
+        base.OnCreate();
+
+        try
+        {
+            var settings = new Fujify.Services.SettingsService().Settings;
+            var kind = Fujify.Services.PhotoEditor.RenderEngineFactory.ResolveKind(settings);
+            global::Android.Util.Log.Debug("FujifierGreyCard",
+                $"[Fujify] engine={kind} greycardAvailable={Fujify.Services.PhotoEditor.GreyCardRenderEngine.IsNativeAvailable}");
+        }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Debug("FujifierGreyCard", $"[Fujify] engine probe failed: {ex.Message}");
+        }
+    }
 }
 
