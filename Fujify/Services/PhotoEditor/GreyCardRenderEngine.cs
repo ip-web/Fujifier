@@ -102,10 +102,9 @@ namespace Fujify.Services.PhotoEditor
     /// <summary>
     /// The GreyCard engine behind the seam: open (full, reduced or
     /// metadata), the neutral develop into a caller-owned BGRA buffer,
-    /// and the Fujifilm finish set through the one edit mapper. Preview
-    /// only; export, scopes, ROI, draft and compare stay false in the
-    /// capabilities, so the view model keeps them on the Fujify path or
-    /// its fallback.
+    /// and the Fujifilm finish set through the one edit mapper. Preview,
+    /// ROI, draft, scopes and compare follow the native engine's presence;
+    /// export falls back per capability for formats it does not write.
     /// </summary>
     public sealed class GreyCardRenderEngine : IRenderEngine, IDisposable
     {
@@ -383,7 +382,7 @@ namespace Fujify.Services.PhotoEditor
             IsAvailable: _engine != IntPtr.Zero,
             SupportsRoi: _engine != IntPtr.Zero,
             SupportsDraft: _engine != IntPtr.Zero,
-            SupportsCompare: false,
+            SupportsCompare: _engine != IntPtr.Zero,
             SupportsMaskOverlay: false,
             SupportsScopes: _engine != IntPtr.Zero,
             // S26: JPEG, PNG, TIFF 16/8-bit are written by GreyCard;
@@ -1294,17 +1293,58 @@ namespace Fujify.Services.PhotoEditor
         {
             var neutral = edit.Clone();
             neutral.FilmProfile = FilmProfileId.Neutral;
+            neutral.CustomLutId = null;
             neutral.LutStrength = 0f;
-            neutral.ExposureEv = 0f;
+            neutral.MonoFilter = MonoColorFilter.None;
+            neutral.WbShiftRed = 0;
+            neutral.WbShiftBlue = 0;
+            // The before state keeps the camera white balance and the exposure
+            // (base lift + slider); the film look and everything after it drops.
             neutral.Contrast = 0f;
             neutral.Highlights = 0f;
             neutral.Shadows = 0f;
             neutral.Whites = 0f;
             neutral.Blacks = 0f;
+            neutral.DynamicRange = 100;
             neutral.Saturation = 0f;
             neutral.Vibrance = 0f;
+            neutral.ColorChrome = EffectStrength.Off;
+            neutral.ColorChromeBlue = EffectStrength.Off;
+            neutral.Clarity = 0f;
+            neutral.Texture = 0f;
+            neutral.Structure = 0f;
+            neutral.Defringe = 0f;
+            neutral.Dehaze = 0f;
+            neutral.Sharpness = 0f;
+            neutral.SharpenRadius = 1.0f;
+            neutral.SharpenDetail = 25f;
+            neutral.SharpenMasking = 0f;
+            neutral.NoiseReduction = 0f;
+            neutral.ColorNoiseReduction = 0f;
+            neutral.RemoveHotPixels = false;
+            neutral.Grain = EffectStrength.Off;
+            neutral.GrainAmount = 0f;
+            neutral.HighlightDiffusion = 0f;
+            neutral.Halation = 0f;
+            neutral.BleachBypass = 0f;
+            neutral.Fade = 0f;
+            neutral.Vignette = 0f;
+            neutral.VignetteMidpoint = 50f;
+            neutral.VignetteRoundness = 0f;
+            neutral.VignetteFeather = 50f;
+            neutral.VignetteHighlights = 0f;
             neutral.ColorMixer.Reset();
-            neutral.DynamicRange = 100;
+            neutral.PointColors.Clear();
+            neutral.ColorGrading.Reset();
+            neutral.Calibration.Reset();
+            neutral.ConvertToGrayscale = false;
+            neutral.GrayscaleMix.Reset();
+            neutral.ParametricCurve.Reset();
+            neutral.CurveRgb = [new(0f, 0f), new(1f, 1f)];
+            neutral.CurveRed = [new(0f, 0f), new(1f, 1f)];
+            neutral.CurveGreen = [new(0f, 0f), new(1f, 1f)];
+            neutral.CurveBlue = [new(0f, 0f), new(1f, 1f)];
+            neutral.LensCorrectionMode = LensCorrectionMode.Off;
             return neutral;
         }
 
