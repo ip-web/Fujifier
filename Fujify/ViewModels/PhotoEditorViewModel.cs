@@ -1715,21 +1715,29 @@ namespace Fujify.ViewModels
         public void ScaleZoomWithoutJump(double ratio)
         {
             if (ratio <= 0 || Math.Abs(ratio - 1.0) < 1e-6) return;
+            double previousZoomLevel = _zoomLevel;
             _zoomLevel = Math.Clamp(_zoomLevel * ratio, 0.05, 6.0);
+            if (Math.Abs(_zoomLevel - previousZoomLevel) < 1e-6) return;
             OnPropertyChanged(nameof(ZoomLabel));
             OnPropertyChanged(nameof(EffectiveZoomScale));
+            if (!IsFitZoom)
+            {
+                ScheduleZoomedRegionRefreshIfNeeded();
+            }
         }
 
         public void SetCustomZoom(double scale)
         {
             bool wasFit = _isFitZoom;
+            double previousZoomLevel = _zoomLevel;
             _isFitZoom = false;
             ZoomLevel = scale;
+            bool scaleChanged = Math.Abs(_zoomLevel - previousZoomLevel) > 1e-6;
             OnPropertyChanged(nameof(IsFitZoom));
             OnPropertyChanged(nameof(IsFitMode));
             OnPropertyChanged(nameof(ZoomLabel));
             OnPropertyChanged(nameof(EffectiveZoomScale));
-            if (wasFit)
+            if (wasFit || scaleChanged)
             {
                 ScheduleZoomedRegionRefreshIfNeeded();
             }
