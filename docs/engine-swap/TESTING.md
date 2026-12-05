@@ -30,8 +30,8 @@ suite exactly.
 | Slow (11) | `GreyCardColorDiagnosticsTests`, `GreyCardCropDevelopTests`, `GreyCardLensTests`, `GreyCardDetailCacheTests`, `GreyCardExportMetadataTests`, `GreyCardExportParityTests`, `GreyCardExportTests`, `GreyCardNativeContractTests`, `GreyCardParityDiagnosticsTests`, `GreyCardParityTests`, `GreyCardS15PreviewTests` |
 | Study (24) | `GreyCardColorFitTests`, `GreyCardCropTimingTests`, `GreyCardDatasetAuditTests`, `GreyCardDetailCacheTimingTests`, `GreyCardDetailSampleTests`, `GreyCardDetailTimingTests`, `GreyCardDynamicRangeStudyTests`, `GreyCardExportTimingTests`, `GreyCardFujifilmFilterStudyTests`, `GreyCardFujifilmStageTimingTests`, `GreyCardLensFramingTests`, `GreyCardLensStudyTests`, `GreyCardGeometrySampleTests`, `GreyCardGeometryTimingTests`, `GreyCardGroundTruthCorpusTests`, `GreyCardGroundTruthTests`, `GreyCardMemoryReportTests`, `GreyCardPostLutSampleTests`, `GreyCardPostLutTimingTests`, `GreyCardSceneSampleTests`, `GreyCardSceneTimingTests`, `GreyCardShoulderStudyTests`, `GreyCardViewportHostTimingTests`, `GreyCardViewportSplitTimingTests` |
 
-Coverage check, 2026-12-04, after the M2 masks (patch 0019, ABI 8):
-605 Fast + 74 Slow + 47 Study + 17 Native = 743 tests, no overlap. S-L3
+Coverage check, 2026-12-05, after the Android GreyCard merge and S34:
+763 tests across 80 classes (38 Fast, 7 Native, 11 Slow, 24 Study), no overlap. S-L3
 added four Native cases (the snapshot contract) and one Study case (the load
 measurement); S-L4 adds one Fast mapper case, seven Slow lens cases and four
 Study framing cases; the V1 viewport adds two Native cases, V2 adds two more
@@ -39,7 +39,8 @@ plus one Study case, and V3 adds 15 Fast, two Native and one Study case. The
 masks add six Fast cases (`GreyCardMaskTests`), three Fast host-fallback
 cases and one Slow geometry case. The zoom-regenerate fix adds eleven Fast
 cases (`PhotoEditorZoomRegionTests`, five from the first commit and six from
-the resize/gesture follow-up).
+the resize/gesture follow-up). The compare (S34) adds four Fast cases
+(`PhotoEditorCompareTests`) and one Native case (`GreyCardCompareNativeTests`).
 
 The V1 viewport adds `GreyCardViewportTests` to Native: a capability and
 fallback check (live/frozen masks), and 1:1 render parity against the
@@ -133,6 +134,7 @@ parallelism and the shared fixtures.
 | Full gate (`-All`, after the GreyCard decode thread fix) | 77 | — | 639.9 s | 2026-12-05, 747 tests, 0 failures |
 | Full gate (`-All`, after the zoom-regenerate fix) | 78 | — | 639.0 s | 2026-12-05, one run, 0 failures |
 | Full gate (`-All`, after the Android GreyCard merge) | 78 | — | 606.8 s | 2026-12-05, 758 tests, 0 failures |
+| Full gate (`-All`, after the GreyCard compare) | 80 | — | 595.7 s | 2026-12-05, 763 tests, 0 failures |
 | Zoom region (`PhotoEditorZoomRegionTests`) | 1 | — | 4.9 s | 2026-12-05, 11 tests, 0 failures |
 | Viewport host status (`GreyCardViewportHostTests`) | 1 | — | 154 ms | 2026-12-05, 15/15 stress runs under `--blame-hang` |
 
