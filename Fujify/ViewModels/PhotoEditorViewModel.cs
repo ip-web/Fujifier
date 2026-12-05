@@ -260,7 +260,7 @@ namespace Fujify.ViewModels
         private readonly ISettingsService? _settingsService;
         private readonly PhotoCatalogService _catalogService;
         private readonly RawPhotoRenderEngine _renderEngine;
-        private readonly IRenderEngine _renderEngineSeam;
+        private IRenderEngine _renderEngineSeam;
         private readonly RawPhotoRenderEngine _thumbRenderEngine;
         private readonly IRenderEngine _thumbRenderEngineSeam;
         private readonly OfficialLutService _lutService;
@@ -367,6 +367,7 @@ namespace Fujify.ViewModels
             _thumbRenderEngine = new RawPhotoRenderEngine(_lutService);
             _thumbRenderEngineSeam = new FujifyRenderEngineAdapter(_thumbRenderEngine);
             InitializeControlSupport(_renderEngineSeam);
+            SwitchRenderEngineCommand = new AsyncRelayCommand<string>(SwitchRenderEngineAsync);
             if (IsRenderEngineFallbackActive)
             {
                 StatusMessage = RenderEngineFallbackReason ?? string.Empty;
@@ -604,6 +605,7 @@ namespace Fujify.ViewModels
         public ICommand UndoCommand { get; }
         public ICommand RedoCommand { get; }
         public ICommand SetEditorModeCommand { get; }
+        public ICommand SwitchRenderEngineCommand { get; }
         public ICommand ToggleCompareCommand { get; }
         public ICommand ZoomInCommand { get; }
         public ICommand ZoomOutCommand { get; }
