@@ -205,7 +205,7 @@ namespace Fujify.Services.PhotoEditor
                     e.Tint = 0f;
                 }),
             new(EditControlGroup.WbFineShift, "WB fine shift",
-                "Fujifilm R/B shift has no GreyCard field.",
+                "The Fujifilm R/B fine shift is not available with the GreyCard engine.",
                 ["WbShiftRed", "WbShiftBlue"],
                 e => e.WbShiftRed != 0 || e.WbShiftBlue != 0,
                 e =>
@@ -232,7 +232,7 @@ namespace Fujify.Services.PhotoEditor
                     e.Blacks = 0f;
                 }),
             new(EditControlGroup.DynamicRange, "Dynamic range",
-                "Fujifilm DR is not a GreyCard control.",
+                "Dynamic range is not available with the GreyCard engine.",
                 ["DynamicRange"],
                 e => e.DynamicRange != 100,
                 e => e.DynamicRange = 100),
@@ -290,7 +290,7 @@ namespace Fujify.Services.PhotoEditor
                     e.GreyCardSharpenThreshold = 0f;
                 }),
             new(EditControlGroup.SharpenDetail, "Sharpen detail",
-                "No GreyCard equivalent.",
+                "Sharpen detail is not available with the GreyCard engine.",
                 ["SharpenDetail"],
                 e => MathF.Abs(e.SharpenDetail - 25f) > 0.01f,
                 e => e.SharpenDetail = 25f),
@@ -307,7 +307,7 @@ namespace Fujify.Services.PhotoEditor
                     e.GreyCardNoiseStrength = 1.5f;
                 }),
             new(EditControlGroup.NoiseDetail, "NR detail & contrast",
-                "No GreyCard equivalent.",
+                "Noise detail and contrast are not available with the GreyCard engine.",
                 ["NoiseReductionDetail", "NoiseReductionContrast"],
                 e => MathF.Abs(e.NoiseReductionDetail - 50f) > 0.01f ||
                      MathF.Abs(e.NoiseReductionContrast) > 0.01f,
@@ -317,7 +317,7 @@ namespace Fujify.Services.PhotoEditor
                     e.NoiseReductionContrast = 0f;
                 }),
             new(EditControlGroup.ColorNoise, "Colour NR",
-                "No separate chroma control on GreyCard.",
+                "Colour noise reduction is not available with the GreyCard engine; its profiled strength is one control.",
                 [
                     "ColorNoiseReduction", "ColorNoiseReductionDetail",
                     "ColorNoiseReductionSmoothness"
@@ -332,7 +332,7 @@ namespace Fujify.Services.PhotoEditor
                     e.ColorNoiseReductionSmoothness = 50f;
                 }),
             new(EditControlGroup.HotPixels, "Remove hot pixels",
-                "No FFI preview equivalent.",
+                "Hot-pixel repair is always on in the GreyCard engine; the toggle is not available.",
                 ["RemoveHotPixels"],
                 e => !e.RemoveHotPixels,
                 e => e.RemoveHotPixels = true),
@@ -368,7 +368,7 @@ namespace Fujify.Services.PhotoEditor
                     e.CurveBlue = IdentityCurve();
                 }),
             new(EditControlGroup.PointColor, "Point color",
-                "Targeted colour ranges are not implemented.",
+                "Point color is not available with the GreyCard engine.",
                 ["PointColors"],
                 e => e.PointColors.Count > 0 && e.PointColors.Any(p => !p.IsNeutral),
                 e => e.PointColors.Clear()),
@@ -378,7 +378,7 @@ namespace Fujify.Services.PhotoEditor
                 e => !e.ColorGrading.IsNeutral,
                 e => e.ColorGrading.Reset()),
             new(EditControlGroup.Calibration, "Calibration",
-                "Camera calibration is not implemented.",
+                "Camera calibration is not available with the GreyCard engine.",
                 ["Calibration"],
                 e => !e.Calibration.IsNeutral,
                 e => e.Calibration.Reset()),
@@ -441,7 +441,7 @@ namespace Fujify.Services.PhotoEditor
                     e.GreyCardGrainKind = GrainKind.Cubic;
                 }),
             new(EditControlGroup.OpticalEffects, "Optical effects",
-                "Diffusion, halation, bleach bypass and fade are not implemented.",
+                "Diffusion, halation, bleach bypass and fade are not available with the GreyCard engine.",
                 ["HighlightDiffusion", "Halation", "BleachBypass", "Fade"],
                 e => MathF.Abs(e.HighlightDiffusion) > 0.01f ||
                      MathF.Abs(e.Halation) > 0.01f ||
@@ -518,7 +518,7 @@ namespace Fujify.Services.PhotoEditor
                     e.PerspectiveHorizontal = 0f;
                 }),
             new(EditControlGroup.LensCorrection, "Lens correction",
-                "Lensfun correction is not implemented on GreyCard.",
+                "Lens correction follows the GreyCard engine's own lens database.",
                 [
                     "LensCorrectionMode", "LensProfileMaker", "LensProfileModel", "LensLcpFile",
                     "LensCropFactor", "LensFocalLengthMm", "LensAperture",
@@ -549,12 +549,12 @@ namespace Fujify.Services.PhotoEditor
                     e.LensConstrainCrop = true;
                 }),
             new(EditControlGroup.Masks, "Masks",
-                "Local masks are Fujify-only.",
+                "Local masks follow the engine's mask support.",
                 ["Masks"],
                 e => e.Masks.Count > 0,
                 e => e.Masks.Clear()),
             new(EditControlGroup.Retouch, "Retouch",
-                "Spot removal, healing and red-eye are Fujify-only.",
+                "Spot removal, healing and red-eye are not available with the GreyCard engine.",
                 ["Spots", "RedEyes"],
                 e => e.Spots.Count > 0 || e.RedEyes.Count > 0,
                 e =>
@@ -563,7 +563,7 @@ namespace Fujify.Services.PhotoEditor
                     e.RedEyes.Clear();
                 }),
             new(EditControlGroup.LensBlur, "Lens blur",
-                "Disc bokeh lens blur is Fujify-only.",
+                "Disc bokeh lens blur is not available with the GreyCard engine.",
                 ["LensBlur"],
                 e => e.LensBlur.Enabled ||
                      e.LensBlur.FocusStrokes.Count > 0 ||

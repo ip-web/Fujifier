@@ -270,7 +270,7 @@ namespace Fujify.Services.PhotoEditor
             {
                 unsupported.Add(new UnsupportedMask(
                     maskId, "adjustments.lensblur",
-                    "Lens blur is Fujify-only; it is not sent to GreyCard."));
+                    "Lens blur is not available with the GreyCard engine; it is not sent."));
             }
             if (Math.Abs(adj.Amount - 100f) > 0.1f)
             {
