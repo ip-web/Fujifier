@@ -6335,6 +6335,15 @@ namespace Fujify.ViewModels
 
         private async Task RenderActivePreviewAsync(long gen, bool useFullRes)
         {
+            // S40: a retouch changes the developed picture as a patch is
+            // dragged or its source is chosen; the fit preview must use the
+            // full-resolution develop so the binned decode cannot reorder
+            // the patch. Zero patches keeps the reduced path.
+            if (IsGreyCardPreviewActive &&
+                SelectedPhoto?.EditParameters?.HasRetouchOrLensBlurModifications == true)
+            {
+                useFullRes = true;
+            }
             var raw = useFullRes ? (_activeFullRaw ?? _activeDecodedRaw) : GetEffectiveDisplayRaw();
             var photo = SelectedPhoto;
             if (raw == null || photo == null || !string.Equals(_activeDecodedPath, photo.FilePath, StringComparison.OrdinalIgnoreCase))

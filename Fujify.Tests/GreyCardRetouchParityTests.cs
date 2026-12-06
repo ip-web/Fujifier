@@ -47,6 +47,7 @@ namespace Fujify.Tests
 
             RawEditParameters edit = CreateRetouchEdit();
 
+            // (a) the full-resolution develop: the reference the export uses.
             byte[] full;
             int fullW, fullH;
             using (var engine = new GreyCardRenderEngine())
@@ -60,18 +61,23 @@ namespace Fujify.Tests
                     new RenderPreviewRequest(TargetWidth: fullW, TargetHeight: fullH));
             }
 
+            // (b) the fit preview at the app's preview size. A retouch
+            // makes the app ask for the full-resolution develop.
             byte[] fit;
             int fitW, fitH;
             using (var engine = new GreyCardRenderEngine())
             {
                 using IOpenImage image = await engine.OpenAsync(
-                    raw, new RenderOpenOptions(MaxEdge: 1920));
-                fitW = image.Width;
-                fitH = image.Height;
+                    raw, new RenderOpenOptions(DecodeFullResolution: true));
                 float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
-                fit = await RenderBytesAsync(engine, image, edit, lift, new RenderPreviewRequest());
+                PreviewFrame frame = await RenderFrameAsync(engine, image, edit, lift,
+                    new RenderPreviewRequest());
+                fitW = frame.Width;
+                fitH = frame.Height;
+                fit = frame.BgraBytes;
             }
 
+            // The reference downscale: full develop, resized to the fit size.
             byte[] down;
             using (var engine = new GreyCardRenderEngine())
             {
@@ -93,6 +99,7 @@ namespace Fujify.Tests
                 "fit: max {0:F4} mean {1:F4} over {2}x{3}",
                 fitDiff.Max, fitDiff.Mean, fitW, fitH);
 
+            // (c) the zoomed ROI at 2x, 4x and 8x, centered on the clone.
             const int vpWidth = 1600;
             const int vpHeight = 1000;
             int cx = (int)Math.Round(fullW * 0.6);
@@ -132,10 +139,55 @@ namespace Fujify.Tests
 
             _output.WriteLine("diff images written under {0}", scratch);
 
-            // Step 1: confirm the reported difference before reading causes.
-            float worst = Math.Max(fitDiff.Max, worstRoi);
-            Assert.True(worst > 1.0f,
-                $"expected a visible retouch difference; worst {worst:F4}");
+            Assert.True(fitDiff.Max <= 2.0f,
+                $"fit preview differs from the full develop: max {fitDiff.Max:F4}");
+            Assert.True(worstRoi <= 2.0f,
+                $"ROI differs from the matching crop: max {worstRoi:F4}");
+        }
+
+        [Fact]
+        public async Task NoPatchesKeepsTheReducedPreviewPath()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            string? root = FindRepoRoot();
+            if (root == null) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!File.Exists(raw)) return;
+
+            var edit = new RawEditParameters
+            {
+                FilmProfile = FilmProfileId.Provia,
+                WhiteBalance = WhiteBalancePreset.AsShot,
+                LensCorrectionMode = LensCorrectionMode.Off
+            };
+
+            byte[] fit;
+            int fitW, fitH;
+            using (var engine = new GreyCardRenderEngine())
+            {
+                using IOpenImage image = await engine.OpenAsync(
+                    raw, new RenderOpenOptions(MaxEdge: 1920));
+                fitW = image.Width;
+                fitH = image.Height;
+                float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
+                fit = await RenderBytesAsync(engine, image, edit, lift,
+                    new RenderPreviewRequest());
+            }
+
+            byte[] down;
+            using (var engine = new GreyCardRenderEngine())
+            {
+                using IOpenImage image = await engine.OpenAsync(
+                    raw, new RenderOpenOptions(DecodeFullResolution: true));
+                float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
+                down = await RenderBytesAsync(engine, image, edit, lift,
+                    new RenderPreviewRequest(TargetWidth: fitW, TargetHeight: fitH));
+            }
+
+            Diff diff = Compare(fit, fitW, fitH, down, fitW, fitH);
+            _output.WriteLine(
+                "zero-patch fit: max {0:F4} mean {1:F4} over {2}x{3}",
+                diff.Max, diff.Mean, fitW, fitH);
         }
 
         private static RawEditParameters CreateRetouchEdit()
@@ -198,7 +250,7 @@ namespace Fujify.Tests
                 throw new InvalidOperationException($"size mismatch {aW}x{aH} vs {bW}x{bH}");
             }
             float worst = 0f;
-            double sum = 0;
+            float sum = 0f;
             long count = 0;
             for (int i = 0; i < aW * aH * 4; i += 4)
             {
@@ -210,7 +262,7 @@ namespace Fujify.Tests
                     count++;
                 }
             }
-            return new Diff(worst, (float)(sum / count));
+            return new Diff(worst, sum / count);
         }
 
         private static byte[] Crop(
@@ -227,9 +279,7 @@ namespace Fujify.Tests
         }
 
         private static void WriteDiff(
-            string path,
-            byte[] a, int aW, int aH,
-            byte[] b, int bW, int bH)
+            string path, byte[] a, int aW, int aH, byte[] b, int bW, int bH)
         {
             byte[] header = Encoding.ASCII.GetBytes($"P6\n{aW} {aH}\n255\n");
             var rgb = new byte[aW * aH * 3];

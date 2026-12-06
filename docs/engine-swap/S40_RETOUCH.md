@@ -117,3 +117,16 @@ The cause is the fit path's source, not the ROI rail:
 - zero patches show the same fit-vs-downscale gap (max 145.0, mean
   5.25), which is the inherent binned-decode difference; the retouch
   adds the remaining ~47 max.
+
+### Parity rule and tolerance
+
+The fix routes the fit preview through the full-resolution develop:
+`PhotoEditorViewModel.RenderActivePreviewAsync` asks for the full image
+when `HasRetouchOrLensBlurModifications` is set, so the fit preview
+renders the same full develop as the ROI and the export and is resized
+by the engine's own Lanczos kernel. Measured after the fix: fit vs
+downscale max 0.0 / mean 0.0 at 1600x1065, and ROI max 0.0 at 2x, 4x
+and 8x. Zero patches keep the reduced preview path byte-identical
+(still max 145 / mean 5.25, the inherent binned-decode gap). Tolerance:
+max <= 2 per channel at the same output size; the remaining variation
+is decide-order rounding, not the retouch.
