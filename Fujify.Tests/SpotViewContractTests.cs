@@ -472,6 +472,69 @@ namespace Fujify.Tests
             Assert.False(used);
         }
 
+        [Theory]
+        [MemberData(nameof(MapperCases))]
+        public void Helper_RoundTripsScreenPlaneSourceAndNative(
+            string name, Action<RawEditParameters> apply, float sourceAspect)
+        {
+            const int sourceW = 300;
+            int sourceH = Math.Max(1, (int)Math.Round(sourceW / sourceAspect));
+            var edit = new RawEditParameters();
+            edit.CropWidth = 1f;
+            edit.CropHeight = 1f;
+            apply(edit);
+            SpotCoordinateMapper.FrameRect frame =
+                SpotCoordinateMapper.FramePixels(edit, sourceW, sourceH);
+            double refW = frame.Width, refH = frame.Height;
+            const double scale = 2.5, panX = 31.0, panY = -17.0;
+
+            foreach ((float u, float v) in new[]
+            {
+                (0.15f, 0.2f), (0.5f, 0.5f), (0.85f, 0.9f)
+            })
+            {
+                (float sx, float sy) = SpotCoordinateMapper.PlaneToSource(edit, u, v, sourceAspect);
+                (float bu, float bv) = SpotCoordinateMapper.SourceToPlane(edit, sx, sy, sourceAspect);
+                Assert.InRange(bu, u - 1e-4f, u + 1e-4f);
+                Assert.InRange(bv, v - 1e-4f, v + 1e-4f);
+
+                (float nx, float ny) = SpotCoordinateMapper.PlaneToNative(edit, u, v, sourceAspect);
+                (float nu, float nv) = SpotCoordinateMapper.NativeToPlane(edit, nx, ny, sourceAspect);
+                Assert.InRange(nu, u - 1e-4f, u + 1e-4f);
+                Assert.InRange(nv, v - 1e-4f, v + 1e-4f);
+
+                (float dx, float dy) = SpotCoordinateMapper.PlaneToDisplayed(
+                    edit, u, v, sourceAspect);
+                (float du, float dv) = SpotCoordinateMapper.DisplayedToPlane(
+                    edit, dx, dy, sourceAspect);
+                Assert.InRange(du, u - 1e-4f, u + 1e-4f);
+                Assert.InRange(dv, v - 1e-4f, v + 1e-4f);
+
+                (double px, double py) = SpotCoordinateMapper.PlaneToCanvasPixels(
+                    edit, u, v, sourceW, sourceH);
+                double screenX = px * scale + panX;
+                double screenY = py * scale + panY;
+                double stageX = (screenX - panX) / scale;
+                double stageY = (screenY - panY) / scale;
+                (float rdu, float rdv) = SpotCoordinateMapper.DisplayedToPlane(
+                    edit,
+                    (float)(stageX / refW),
+                    (float)(stageY / refH),
+                    sourceAspect);
+                Assert.InRange(rdu, u - 1e-4f, u + 1e-4f);
+                Assert.InRange(rdv, v - 1e-4f, v + 1e-4f);
+
+                float nativeRadius = SpotCoordinateMapper.NativeRadius(0.02f, sourceAspect);
+                double stageRadius = SpotCoordinateMapper.NativeRadiusPixels(
+                    0.02f, sourceAspect, sourceW);
+                _output.WriteLine(
+                    "{0}: plane ({1:F3},{2:F3}) source ({3:F4},{4:F4}) native ({5:F4},{6:F4}) screen ({7:F2},{8:F2}) radius {9:F2}px",
+                    name, u, v, sx, sy, nx, ny, screenX, screenY, stageRadius);
+                Assert.Equal((double)(nativeRadius * sourceW), stageRadius, 6);
+                Assert.Equal((double)(0.02f * Math.Max(sourceW, sourceH)), stageRadius, 4);
+            }
+        }
+
         private static void SetField(PhotoEditorViewModel vm, string name, object? value)
         {
             FieldInfo field = typeof(PhotoEditorViewModel).GetField(
