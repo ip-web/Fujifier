@@ -8525,6 +8525,56 @@ mod depth_tests {
         }
     }
 
+    /// S41: the optical finish's cost on a 24 MP frame, against the
+    /// plain finish. Ignored: a measurement, not a gate.
+    #[test]
+    #[ignore]
+    fn optical_finish_cost_on_24_mp() {
+        let (w, h) = (6000, 4000);
+        let mut image = WorkingImage::new(w, h);
+        for (i, v) in image.data.iter_mut().enumerate() {
+            *v = ((i * 2654435761) % 1009) as f32 / 1009.0;
+        }
+        let to_out = crate::export::Space::Srgb.matrix();
+        let run = |optics: Optics| {
+            let mut edit = Edit::default();
+            edit.bleach_bypass = optics.bleach_bypass;
+            edit.fade = optics.fade;
+            edit.highlight_diffusion = optics.highlight_diffusion;
+            edit.halation = optics.halation;
+            let global = Baked::global(&edit, Source::SCENE);
+            let t = std::time::Instant::now();
+            let out = finish_encoded::<f32, 3>(
+                &image,
+                1.0,
+                None,
+                &global,
+                &[],
+                |x, y| ((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / w as f32),
+                |_, _| (0.0f32, None::<[f32; 3]>),
+                None,
+                None,
+                None,
+                &to_out,
+                |px: [f32; 3], _, _| px,
+            );
+            let elapsed = t.elapsed();
+            assert_eq!(out.len(), w * h * 3);
+            elapsed
+        };
+        let plain = run(Optics::default());
+        let full = run(Optics {
+            bleach_bypass: 1.0,
+            fade: 1.0,
+            highlight_diffusion: 1.0,
+            halation: 1.0,
+        });
+        let glow = 4 * (w / 4).max(4) * (h / 4).max(4) * std::mem::size_of::<f32>();
+        println!(
+            "S41 optical cost on {w}x{h}: plain {plain:?}, all four at 1 {full:?}, glow buffers {glow} bytes"
+        );
+    }
+
     /// The old engine's `ApplyOpticalAndFilmEffects`, ported to a reference.
     fn old_optical(e: [f32; 3], o: &Optics, glow: Option<[f32; 3]>) -> [f32; 3] {
         let [mut r, mut g, mut b] = e;
