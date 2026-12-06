@@ -189,3 +189,37 @@ box/centroid sits -0.6..3.7 px from the contract point with a radius
 ratio 0.98..1.01 (was 1973 px and 0.674 for a quarter turn). The
 contract gates are `SpotViewContractTests` (Fast, 57 cases) and
 `GreyCardRetouchViewNativeTests` (Native, 6 cases).
+## Retouch latency (S42 measurement)
+
+Measured on `Canon-5D-Mark-IV.CR2` (6720x4480, 30.1 MP), GreyCard,
+through `GreyCardRetouchLatencyTests` and the editor's real
+single-source path:
+
+| step | time |
+|---|---:|
+| engine, plain cold / plain again (S22 cache) | 4118 / 1311 ms |
+| engine, spot / spot again | 2563 / 2430 ms |
+| editor to 30 MP bitmap: first / second / move / opacity / radius / toggle | 2437 / 2929 / 2966 / 2921 / 3588 / 2647 ms |
+
+Decode and demosaic are cached at open and do not repeat. The default
+noise stage is off (~0-40 ms), so a frame cache just before the retouch
+saves little; every spot edit bypasses the S22 entry and repeats the
+whole develop. Capture sharpen measures ~0.5-0.7 s and the full-frame
+finish, encode and 30 MP bitmap ~1.3 s + 0-1 s, so those dominate.
+
+A pre-retouch cache would key the post-denoise frame on the edit with
+the retouch and the post-retouch stages cleared (white balance,
+exposure, lens, mono filter, noise) plus the image handle, and would be
+invalidated by any upstream change; its value is one 12-byte-per-pixel
+working frame, 365 MB at 30.1 MP. It does not address the measured
+bottleneck and is not added here.
+
+The next step is a dirty-region update after retouch: re-render the
+changed spot's box plus the spatial stages' kernels through the ROI
+path and composite it into the single source. It must fall back to the
+whole frame when diffusion/halation glow, a local-contrast or dehaze
+radius larger than the margin, geometry, or any non-spot upstream edit
+can change pixels outside the box, and when capture sharpen's
+whole-frame automatic threshold/blend is not available from a cached
+full-frame pass. Until that lands, the queue is single-flight and the
+editor shows the refining chip while the old picture stays visible.
