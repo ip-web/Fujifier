@@ -88,6 +88,7 @@ namespace Fujify.Tests
             Assert.True(controls.IsApproximate(EditControlGroup.MonoFilter));
             Assert.True(controls.IsApproximate(EditControlGroup.ColorChrome));
             Assert.True(controls.IsApproximate(EditControlGroup.LensCorrection));
+            Assert.True(controls.IsApproximate(EditControlGroup.CustomLut));
             Assert.True(controls.IsEnabled(EditControlGroup.Masks));
 
             foreach (EditControlGroup group in new[]
@@ -100,7 +101,6 @@ namespace Fujify.Tests
                          EditControlGroup.HotPixels,
                          EditControlGroup.PointColor,
                          EditControlGroup.Calibration,
-                         EditControlGroup.CustomLut,
                          EditControlGroup.OpticalEffects,
                          EditControlGroup.GeometryFine,
                          EditControlGroup.Retouch,
@@ -137,21 +137,6 @@ namespace Fujify.Tests
                 var edit = NeutralEdit();
                 Mutate(definition.Group, edit);
 
-                if (definition.Group == EditControlGroup.CustomLut)
-                {
-                    // A custom LUT has no GreyCard representation: the only
-                    // honest preview is Neutral. It is reported as unapplied,
-                    // and the caller's edit keeps the custom selection.
-                    RawEditParameters cleared = EditControlCatalog.ClearUnsupported(edit, grey);
-                    Assert.Equal(FilmProfileId.Neutral, cleared.FilmProfile);
-                    Assert.Null(cleared.CustomLutId);
-                    Assert.Equal(FilmProfileId.CustomLut, edit.FilmProfile);
-                    Assert.Contains(
-                        EditControlCatalog.Unapplied(edit, grey),
-                        d => d.Group == EditControlGroup.CustomLut);
-                    continue;
-                }
-
                 string mapped = GreyCardEditMapper.ToJson(edit);
                 Assert.True(baseline == mapped,
                     $"{definition.Group} changed the edit sent to GreyCard:\n{baseline}\n{mapped}");
@@ -171,6 +156,7 @@ namespace Fujify.Tests
                          EditControlGroup.ColorGlobal,
                          EditControlGroup.ColorMixer,
                          EditControlGroup.FilmSimulation,
+                         EditControlGroup.CustomLut,
                          EditControlGroup.Geometry,
                          EditControlGroup.Detail,
                          EditControlGroup.Defringe,
