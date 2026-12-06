@@ -22,6 +22,129 @@ use greycard_edit::{
 };
 use rayon::prelude::*;
 
+/// S41: the optical finish, each 0 to 1, on the encoded display values
+/// after the look table, the vignette and the output sharpen, before
+/// the grain. Bleach and fade are pointwise; diffusion and halation
+/// read a whole-frame low-resolution glow
+/// ([`finish_in_bands`]'s pre-pass), so a crop's finish must carry the
+/// whole picture's glow.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Optics {
+    pub bleach_bypass: f32,
+    pub fade: f32,
+    pub highlight_diffusion: f32,
+    pub halation: f32,
+}
+
+impl Optics {
+    /// Whether any of the four acts, at the old engine's thresholds:
+    /// zero everywhere is the finish as it was.
+    pub fn acts(&self) -> bool {
+        self.bleach_bypass > 0.001
+            || self.fade > 0.001
+            || self.highlight_diffusion > 0.005
+            || self.halation > 0.005
+    }
+
+    /// Whether the glow pass is needed: the two spatial effects.
+    pub fn spatial(&self) -> bool {
+        self.highlight_diffusion > 0.005 || self.halation > 0.005
+    }
+}
+
+/// S41: the whole-frame glow at a quarter of each side, as the old
+/// engine's `ApplyOpticalAndFilmEffects` builds it: the encoded display
+/// color masked by its squared highlight term, box-blurred separably.
+struct Glow {
+    width: usize,
+    height: usize,
+    r: Vec<f32>,
+    g: Vec<f32>,
+    b: Vec<f32>,
+}
+
+impl Glow {
+    /// The glow at a picture pixel: the low-resolution sample nearest
+    /// under it, `x / 4`, as the old engine upsamples it.
+    fn at(&self, x: usize, y: usize) -> [f32; 3] {
+        let gx = (x / 4).min(self.width - 1);
+        let gy = (y / 4).min(self.height - 1);
+        let i = gy * self.width + gx;
+        [self.r[i], self.g[i], self.b[i]]
+    }
+}
+
+/// S41: the old engine's separable box blur, edges clamped, radius
+/// `2r + 1`, on one low-resolution plane.
+fn blur_plane(data: &mut [f32], tmp: &mut [f32], w: usize, h: usize, radius: usize) {
+    let inv = 1.0 / (2 * radius + 1) as f32;
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            let mut sum = 0.0;
+            for k in -(radius as isize)..=(radius as isize) {
+                let sx = (x as isize + k).clamp(0, w as isize - 1) as usize;
+                sum += data[row + sx];
+            }
+            tmp[row + x] = sum * inv;
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = 0.0;
+            for k in -(radius as isize)..=(radius as isize) {
+                let sy = (y as isize + k).clamp(0, h as isize - 1) as usize;
+                sum += tmp[sy * w + x];
+            }
+            data[y * w + x] = sum * inv;
+        }
+    }
+}
+
+/// S41: the optical finish on one encoded display pixel, formula for
+/// formula from the old engine's `ApplyOpticalAndFilmEffects`:
+/// bleach at 0.62 of the smoothstepped luminance, fade lifting the
+/// black 0.11 and compressing the white 0.06, diffusion screening the
+/// glow in at 0.55 and capping it at 0.9, halation adding the glow's
+/// red at 0.65 (and a sixteenth of it to green).
+fn optical_pixel(
+    e: [f32; 3],
+    optics: &Optics,
+    glow: Option<[f32; 3]>,
+) -> [f32; 3] {
+    let [mut r, mut g, mut b] = e;
+    if optics.bleach_bypass > 0.001 {
+        let bb = optics.bleach_bypass;
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let c_lum = lum * lum * (3.0 - 2.0 * lum);
+        let mono = (lum + (c_lum - lum) * 0.65).clamp(0.0, 1.0);
+        r += bb * (r + (mono - r) * 0.62 - r);
+        g += bb * (g + (mono - g) * 0.62 - g);
+        b += bb * (b + (mono - b) * 0.62 - b);
+    }
+    if optics.fade > 0.001 {
+        let lift = optics.fade * 0.11;
+        let compress = 1.0 - optics.fade * 0.06;
+        r = (lift + r * (compress - lift)).clamp(0.0, 1.0);
+        g = (lift + g * (compress - lift)).clamp(0.0, 1.0);
+        b = (lift + b * (compress - lift)).clamp(0.0, 1.0);
+    }
+    if let Some([gr, gg, gb]) = glow {
+        if optics.highlight_diffusion > 0.005 {
+            let s = optics.highlight_diffusion * 0.55;
+            r = 1.0 - (1.0 - r) * (1.0 - (gr * s).clamp(0.0, 0.9));
+            g = 1.0 - (1.0 - g) * (1.0 - (gg * s).clamp(0.0, 0.9));
+            b = 1.0 - (1.0 - b) * (1.0 - (gb * s).clamp(0.0, 0.9));
+        }
+        if optics.halation > 0.005 {
+            let amount = optics.halation * 0.65;
+            r = (r + gr * amount).clamp(0.0, 1.0);
+            g = (g + gr * amount * 0.16).clamp(0.0, 1.0);
+        }
+    }
+    [r, g, b]
+}
+
 /// A look baked for the finish: its light, its mixer, its global
 /// color, the black and white conversion, its tint and its tables.
 #[derive(Debug, Clone, PartialEq)]
@@ -94,6 +217,9 @@ pub struct Baked {
     /// LUT; [`Baked::global`] leaves it out. Off, the finish is
     /// GreyCard's own.
     pub fujifilm: Option<std::sync::Arc<crate::fujifilm::FujifilmFinish>>,
+    /// S41: the optical finish ([`Optics`]). Global only, as the grain
+    /// is: the glow is the picture's own frame, so a mask carries none.
+    pub optics: Optics,
 }
 
 /// What the finish is handed. A raw's develop is a scene, which the
@@ -377,6 +503,7 @@ impl Baked {
             vignette_shown: false,
             grain: look.grain.acting(),
             fujifilm: None,
+            optics: Optics::default(),
         }
     }
 
@@ -394,6 +521,12 @@ impl Baked {
             output_sharpen: edit.output_sharpen,
             vignette_shown: edit.vignette.on_display(),
             grain: edit.grain.acting(),
+            optics: Optics {
+                bleach_bypass: edit.bleach_bypass.clamp(0.0, 1.0),
+                fade: edit.fade.clamp(0.0, 1.0),
+                highlight_diffusion: edit.highlight_diffusion.clamp(0.0, 1.0),
+                halation: edit.halation.clamp(0.0, 1.0),
+            },
             ..Self::of(&edit.look())
         }
     }
@@ -1229,6 +1362,21 @@ pub fn finish_pixel_output(
     grain: Option<[f32; 3]>,
     to_out: &[[f32; 3]; 3],
 ) -> [f32; 3] {
+    finish_pixel_output_optical(c, global, grain, to_out, None)
+}
+
+/// S41: [`finish_pixel_output`] with the optical finish's glow sample
+/// for this pixel: the optical stage acts on the encoded display
+/// values, where the old engine's `ApplyOpticalAndFilmEffects` ran,
+/// after the output sharpen and before the grain.
+#[inline]
+fn finish_pixel_output_optical(
+    c: [f32; 3],
+    global: &Baked,
+    grain: Option<[f32; 3]>,
+    to_out: &[[f32; 3]; 3],
+    glow: Option<[f32; 3]>,
+) -> [f32; 3] {
     let mut s = [
         to_out[0][0] * c[0] + to_out[0][1] * c[1] + to_out[0][2] * c[2],
         to_out[1][0] * c[0] + to_out[1][1] * c[1] + to_out[1][2] * c[2],
@@ -1248,6 +1396,11 @@ pub fn finish_pixel_output(
         s = op.apply(c);
     }
     let e = s.map(|v| encode(v.clamp(0.0, 1.0)));
+    let e = if global.optics.acts() {
+        optical_pixel(e, &global.optics, glow)
+    } else {
+        e
+    };
     match grain {
         Some(noise) => Grain::apply(noise, e),
         None => e,
@@ -2659,6 +2812,48 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
             share,
         )
     };
+    // S41: the whole-frame glow, from the display-referred picture at a
+    // quarter of each side: the encoded highlight-masked color, box
+    // blurred, exactly as the old engine's `ApplyOpticalAndFilmEffects`
+    // builds it. A crop's finish cannot compute this locally — the FFI
+    // routes a render whose glow acts through the whole picture.
+    let glow = if global.optics.spatial() && image.width >= 8 && image.height >= 8 {
+        let gw = (image.width / 4).max(4);
+        let gh = (image.height / 4).max(4);
+        let mut r = vec![0.0f32; gw * gh];
+        let mut g = vec![0.0f32; gw * gh];
+        let mut b = vec![0.0f32; gw * gh];
+        let mut on = Vec::with_capacity(locals.len());
+        for dy in 0..gh {
+            let sy = (dy * 4).min(image.height - 1);
+            for dx in 0..gw {
+                let sx = (dx * 4).min(image.width - 1);
+                let (c, _, _) = display_at(sx, sy, &image.pixel(sx, sy), &mut on);
+                let e = c.map(|v| crate::finish::encode(v.clamp(0.0, 1.0)));
+                let lum = 0.2126 * e[0] + 0.7152 * e[1] + 0.0722 * e[2];
+                let mut mask = ((lum - 0.62) / 0.38).clamp(0.0, 1.0);
+                mask *= mask;
+                let i = dy * gw + dx;
+                r[i] = e[0] * mask;
+                g[i] = e[1] * mask;
+                b[i] = e[2] * mask;
+            }
+        }
+        let radius = (gw.max(gh) / 48).clamp(2, 12);
+        let mut tmp = vec![0.0f32; gw * gh];
+        blur_plane(&mut r, &mut tmp, gw, gh, radius);
+        blur_plane(&mut g, &mut tmp, gw, gh, radius);
+        blur_plane(&mut b, &mut tmp, gw, gh, radius);
+        Some(Glow {
+            width: gw,
+            height: gh,
+            r,
+            g,
+            b,
+        })
+    } else {
+        None
+    };
     let w = image.width;
     let mut out = vec![T::default(); w * image.height * N];
     // The picture's sharpen and the masks' shares of it, their terms,
@@ -2687,7 +2882,17 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
                     } else {
                         grain
                     };
-                    *o = encode(finish_pixel_output(c, global, grain, to_out), x, y);
+                    *o = encode(
+                        finish_pixel_output_optical(
+                            c,
+                            global,
+                            grain,
+                            to_out,
+                            glow.as_ref().map(|gl| gl.at(x, y)),
+                        ),
+                        x,
+                        y,
+                    );
                 }
             }),
         // A band of rows at a time to the look table, with the rows its
@@ -2791,7 +2996,17 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
                             if grain_shared {
                                 grain = grain_scaled(grain, shares[(y0 - lo + r) * w + x]);
                             }
-                            *o = encode(finish_pixel_output(*c, global, grain, to_out), x, y0 + r);
+                            *o = encode(
+                            finish_pixel_output_optical(
+                                *c,
+                                global,
+                                grain,
+                                to_out,
+                                glow.as_ref().map(|gl| gl.at(x, y0 + r)),
+                            ),
+                            x,
+                            y0 + r,
+                        );
                         }
                     });
             }
@@ -3285,6 +3500,7 @@ mod tests {
             output_sharpen: OutputSharpen::default(),
             vignette_shown: false,
             grain: 0.0,
+            optics: Optics::default(),
         };
         finish_pixel(px, &global, &[], m)
     }
@@ -3316,6 +3532,7 @@ mod tests {
             output_sharpen: OutputSharpen::default(),
             vignette_shown: false,
             grain: 0.0,
+            optics: Optics::default(),
         }
     }
 
@@ -4443,6 +4660,7 @@ mod tests {
                 output_sharpen: OutputSharpen::default(),
                 vignette_shown: false,
                 grain: 0.0,
+                optics: Optics::default(),
             };
             let mut last = -1.0;
             for i in 0..=1400 {
@@ -5129,6 +5347,7 @@ mod tests {
             output_sharpen: OutputSharpen::default(),
             vignette_shown: false,
             grain: 0.0,
+            optics: Optics::default(),
         };
         let g = guide.map(|g| (g.at(x as f32 + 0.5, y as f32 + 0.5), g.range));
         let px = image.pixel(x, y);
@@ -6234,6 +6453,7 @@ mod tests {
             output_sharpen: OutputSharpen::default(),
             vignette_shown: false,
             grain: 0.0,
+            optics: Optics::default(),
         };
         let m = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let out = finish_pixel(px, &global, &[], &m);
@@ -6283,6 +6503,7 @@ mod tests {
             output_sharpen: OutputSharpen::default(),
             vignette_shown: false,
             grain: 0.0,
+            optics: Optics::default(),
         };
         let bare = Baked {
             fujifilm: None,
@@ -6375,6 +6596,7 @@ mod tests {
             output_sharpen: OutputSharpen::default(),
             vignette_shown: false,
             grain: 0.0,
+            optics: Optics::default(),
         };
         let local = Baked {
             fujifilm: None,
@@ -8246,5 +8468,95 @@ mod depth_tests {
 
     fn window(x: f32, low: f32, high: f32, lf: f32, hf: f32) -> f32 {
         greycard_edit::mask::open_window(x, low, high, lf, hf)
+    }
+
+    /// S41: the optical finish, zero, is identity.
+    #[test]
+    fn optical_zero_is_identity() {
+        let e = [0.4f32, 0.3, 0.2];
+        assert_eq!(optical_pixel(e, &Optics::default(), None), e);
+    }
+
+    /// S41: the optical finish is deterministic.
+    #[test]
+    fn optical_is_deterministic() {
+        let e = [0.4f32, 0.3, 0.2];
+        let o = Optics {
+            bleach_bypass: 0.5,
+            fade: 0.5,
+            highlight_diffusion: 0.4,
+            halation: 0.3,
+        };
+        assert_eq!(optical_pixel(e, &o, Some([0.2, 0.3, 0.4])), optical_pixel(e, &o, Some([0.2, 0.3, 0.4])));
+    }
+
+    /// S41: the optical finish is monotonic in fade on a ramp.
+    #[test]
+    fn optical_monotonic_fade() {
+        let mut last = -1.0;
+        for i in 0..=100 {
+            let e = [0.5f32, 0.5, 0.5];
+            let o = Optics {
+                fade: i as f32 / 100.0,
+                ..Optics::default()
+            };
+            let out = optical_pixel(e, &o, None);
+            assert!(out[0] >= last - 1e-6, "fade {i}");
+            last = out[0];
+        }
+    }
+
+    /// S41: the optical finish parity against the old engine's formula.
+    #[test]
+    fn optical_parity_with_old_formula() {
+        let o = Optics {
+            bleach_bypass: 0.6,
+            fade: 0.4,
+            highlight_diffusion: 0.5,
+            halation: 0.3,
+        };
+        let glow = [0.25f32, 0.5, 0.75];
+        for i in 0..=64 {
+            let v = i as f32 / 64.0;
+            assert_eq!(
+                optical_pixel([v, 1.0 - v, v * 0.5], &o, Some(glow)),
+                old_optical([v, 1.0 - v, v * 0.5], &o, Some(glow)),
+            );
+        }
+    }
+
+    /// The old engine's `ApplyOpticalAndFilmEffects`, ported to a reference.
+    fn old_optical(e: [f32; 3], o: &Optics, glow: Option<[f32; 3]>) -> [f32; 3] {
+        let [mut r, mut g, mut b] = e;
+        if o.bleach_bypass > 0.001 {
+            let bb = o.bleach_bypass;
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let c_lum = lum * lum * (3.0 - 2.0 * lum);
+            let mono = (lum + (c_lum - lum) * 0.65).clamp(0.0, 1.0);
+            r += bb * (r + (mono - r) * 0.62 - r);
+            g += bb * (g + (mono - g) * 0.62 - g);
+            b += bb * (b + (mono - b) * 0.62 - b);
+        }
+        if o.fade > 0.001 {
+            let lift = o.fade * 0.11;
+            let comp = 1.0 - o.fade * 0.06;
+            r = (lift + r * (comp - lift)).clamp(0.0, 1.0);
+            g = (lift + g * (comp - lift)).clamp(0.0, 1.0);
+            b = (lift + b * (comp - lift)).clamp(0.0, 1.0);
+        }
+        if let Some([gr, gg, gb]) = glow {
+            if o.highlight_diffusion > 0.005 {
+                let s = o.highlight_diffusion * 0.55;
+                r = 1.0 - (1.0 - r) * (1.0 - (gr * s).clamp(0.0, 0.9));
+                g = 1.0 - (1.0 - g) * (1.0 - (gg * s).clamp(0.0, 0.9));
+                b = 1.0 - (1.0 - b) * (1.0 - (gb * s).clamp(0.0, 0.9));
+            }
+            if o.halation > 0.005 {
+                let amount = o.halation * 0.65;
+                r = (r + gr * amount).clamp(0.0, 1.0);
+                g = (g + gr * amount * 0.16).clamp(0.0, 1.0);
+            }
+        }
+        [r, g, b]
     }
 }
