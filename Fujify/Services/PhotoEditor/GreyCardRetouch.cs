@@ -57,14 +57,26 @@ namespace Fujify.Services.PhotoEditor
             writer.WriteStartObject("retouch");
             writer.WriteBoolean("enabled", true);
             writer.WriteStartArray("patches");
+            var usedIds = new HashSet<long>();
             foreach (SpotAdjustment spot in edit.Spots)
             {
                 if (!TryPatch(spot, frameAspect, out Patch patch))
                 {
                     continue;
                 }
+                // The native patch id is a u64. The hash's sign bit is
+                // cleared, and a value already taken by an earlier patch
+                // (a masked sign bit or a hash collision) takes the next
+                // free one, in list order, so ids stay non-negative and
+                // unique within the edit.
+                long id = patch.Id;
+                while (!usedIds.Add(id))
+                {
+                    id = id == long.MaxValue ? 1 : id + 1;
+                }
+                uint seed = (uint)(id ^ (id >> 32));
                 writer.WriteStartObject();
-                writer.WriteNumber("id", patch.Id);
+                writer.WriteNumber("id", id);
                 writer.WriteString("method", patch.Method);
                 writer.WriteStartArray("points");
                 foreach ((float X, float Y) p in patch.Points)
@@ -85,7 +97,7 @@ namespace Fujify.Services.PhotoEditor
                     writer.WriteNumberValue(source.Y);
                     writer.WriteEndArray();
                 }
-                writer.WriteNumber("seed", patch.Seed);
+                writer.WriteNumber("seed", seed);
                 writer.WriteBoolean("remove", false);
                 writer.WriteBoolean("fast", false);
                 writer.WriteStartArray("more");
@@ -117,7 +129,10 @@ namespace Fujify.Services.PhotoEditor
             var points = new (float X, float Y)[spot.Points.Count];
             for (int i = 0; i < spot.Points.Count; i++)
             {
-                points[i] = (spot.Points[i].X, spot.Points[i].Y);
+                // The spot list keeps x over the width and y over the
+                // height; the native patch measures both over the width,
+                // so y turns by the frame's aspect.
+                points[i] = (spot.Points[i].X, spot.Points[i].Y / frameAspect);
             }
             (float X, float Y)? source = null;
             if (spot.SourceOffsetX.HasValue && spot.SourceOffsetY.HasValue)
@@ -132,8 +147,7 @@ namespace Fujify.Services.PhotoEditor
                 spot.Feather / 100f,
                 spot.Opacity / 100f,
                 points,
-                source,
-                (uint)(id ^ (id >> 32)));
+                source);
             return true;
         }
 
@@ -145,7 +159,11 @@ namespace Fujify.Services.PhotoEditor
                 hash ^= c;
                 hash *= 1099511628211UL;
             }
-            return unchecked((long)hash);
+            // The native id is a u64; clear the sign bit so the JSON
+            // integer is never negative. A hash already under 2^63 is
+            // unchanged, so every spot that mapped cleanly before maps
+            // to the same value.
+            return (long)(hash & 0x7FFF_FFFF_FFFF_FFFFUL);
         }
 
         private readonly record struct Patch(
@@ -155,7 +173,6 @@ namespace Fujify.Services.PhotoEditor
             float Feather,
             float Opacity,
             (float X, float Y)[] Points,
-            (float X, float Y)? Source,
-            uint Seed);
+            (float X, float Y)? Source);
     }
 }

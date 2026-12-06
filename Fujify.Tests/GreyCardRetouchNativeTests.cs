@@ -111,23 +111,53 @@ namespace Fujify.Tests
             byte[] neutral;
             byte[] healed;
             byte[] cloned;
+            int width;
+            int height;
             await using (var engine = new GreyCardRenderEngine())
             {
                 using IOpenImage image = await engine.OpenAsync(
                     raw, new RenderOpenOptions(MaxEdge: 320));
+                width = image.Width;
+                height = image.Height;
                 float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
                 neutral = await RenderAsync(engine, image, edit, lift);
                 healed = await RenderAsync(engine, image, heal, lift);
                 cloned = await RenderAsync(engine, image, clone, lift);
             }
-            int width = 320;
-            int height = 213;
-            int center = ((height / 2) * width + width / 2) * 4;
+            int cx = width / 2;
+            int cy = height / 2;
             int corner = ((height - 6) * width + width - 6) * 4;
-            Assert.NotEqual(neutral[center], healed[center]);
-            Assert.Equal(neutral[corner], healed[corner]);
-            Assert.NotEqual(neutral[center], cloned[center]);
-            Assert.Equal(neutral[corner], cloned[corner]);
+            // The heal and the clone take the spot's texture and colour:
+            // the patch window moves, the corner stays byte for byte.
+            int movedHeal = ChangedBytes(neutral, healed, width, cx, cy, 4);
+            Assert.True(movedHeal > 0, "the heal changed no byte around the spot");
+            int movedClone = ChangedBytes(neutral, cloned, width, cx, cy, 4);
+            Assert.True(movedClone > 0, "the clone changed no byte around the spot");
+            for (int c = 0; c < 4; c++)
+            {
+                Assert.Equal(neutral[corner + c], healed[corner + c]);
+                Assert.Equal(neutral[corner + c], cloned[corner + c]);
+            }
+        }
+
+        private static int ChangedBytes(byte[] a, byte[] b, int width, int cx, int cy, int half)
+        {
+            int changed = 0;
+            for (int y = cy - half; y <= cy + half; y++)
+            {
+                for (int x = cx - half; x <= cx + half; x++)
+                {
+                    int i = (y * width + x) * 4;
+                    for (int c = 0; c < 4; c++)
+                    {
+                        if (a[i + c] != b[i + c])
+                        {
+                            changed++;
+                        }
+                    }
+                }
+            }
+            return changed;
         }
 
         private static async Task<byte[]> RenderAsync(

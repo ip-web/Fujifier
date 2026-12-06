@@ -71,7 +71,9 @@ namespace Fujify.Tests
             JsonElement points = patch.GetProperty("points");
             Assert.Equal(2, points.GetArrayLength());
             Assert.Equal(0.2f, (float)points[0][0].GetDouble(), 5);
-            Assert.Equal(0.3f, (float)points[0][1].GetDouble(), 5);
+            // The spot list's y is over the height; the patch's is over
+            // the width, so a 0.3 down the frame is 0.3 / 1.5 of width.
+            Assert.Equal(0.3f / 1.5f, (float)points[0][1].GetDouble(), 5);
             Assert.Equal(0.02f, (float)patch.GetProperty("radius").GetDouble(), 5);
             Assert.Equal(0.35f, (float)patch.GetProperty("feather").GetDouble(), 5);
             Assert.Equal(0.8f, (float)patch.GetProperty("opacity").GetDouble(), 5);
@@ -81,6 +83,7 @@ namespace Fujify.Tests
             using JsonDocument portrait = JsonDocument.Parse(
                 GreyCardEditMapper.ToJson(edit, frameAspect: 0.75f));
             JsonElement tallPatch = portrait.RootElement.GetProperty("retouch").GetProperty("patches")[0];
+            Assert.Equal(0.3f / 0.75f, (float)tallPatch.GetProperty("points")[0][1].GetDouble(), 5);
             Assert.Equal(0.02f / 0.75f, (float)tallPatch.GetProperty("radius").GetDouble(), 5);
             Assert.Equal(0.15f / 0.75f, (float)tallPatch.GetProperty("source")[1].GetDouble(), 5);
         }
@@ -173,6 +176,61 @@ namespace Fujify.Tests
             Assert.Contains("Fill", fields);
             Assert.Contains("RedEye", fields);
             Assert.Contains("LensBlur", fields);
+        }
+
+        [Fact]
+        public void HashWithTheTopBitSetStillWritesAU64Id()
+        {
+            var edit = new RawEditParameters();
+            var spot = Spot(SpotMode.Heal);
+            // FNV-1a of this id sets the top bit: before the fix the JSON
+            // id was negative and the native edit JSON rejected the u64.
+            spot.Id = "fixed-spot-id";
+            edit.Spots.Add(spot);
+
+            using JsonDocument first = JsonDocument.Parse(GreyCardEditMapper.ToJson(edit));
+            using JsonDocument second = JsonDocument.Parse(GreyCardEditMapper.ToJson(edit));
+            JsonElement a = first.RootElement.GetProperty("retouch").GetProperty("patches")[0];
+            JsonElement b = second.RootElement.GetProperty("retouch").GetProperty("patches")[0];
+            ulong id = a.GetProperty("id").GetUInt64();
+            Assert.True(id <= (ulong)long.MaxValue);
+            Assert.Equal(id, b.GetProperty("id").GetUInt64());
+            Assert.Equal(a.GetProperty("seed").GetUInt32(), b.GetProperty("seed").GetUInt32());
+        }
+
+        [Fact]
+        public void PositiveHashedIdsKeepTheirNumber()
+        {
+            var edit = new RawEditParameters();
+            var spot = Spot(SpotMode.Heal);
+            // FNV-1a's top bit is clear for this id: the fix leaves it
+            // alone, so the JSON stays what it always was.
+            spot.Id = "00000000-0000-0000-0000-000000000000";
+            edit.Spots.Add(spot);
+
+            using JsonDocument document = JsonDocument.Parse(GreyCardEditMapper.ToJson(edit));
+            JsonElement patch = document.RootElement.GetProperty("retouch").GetProperty("patches")[0];
+            Assert.Equal(8950988243607919089UL, patch.GetProperty("id").GetUInt64());
+        }
+
+        [Fact]
+        public void RepeatedIdsInOneEditStayUnique()
+        {
+            var edit = new RawEditParameters();
+            var heal = Spot(SpotMode.Heal);
+            heal.Id = "fixed-spot-id";
+            var clone = Spot(SpotMode.Clone);
+            clone.Id = "fixed-spot-id";
+            edit.Spots.Add(heal);
+            edit.Spots.Add(clone);
+
+            using JsonDocument document = JsonDocument.Parse(GreyCardEditMapper.ToJson(edit));
+            JsonElement patches = document.RootElement.GetProperty("retouch").GetProperty("patches");
+            ulong first = patches[0].GetProperty("id").GetUInt64();
+            ulong second = patches[1].GetProperty("id").GetUInt64();
+            Assert.NotEqual(first, second);
+            Assert.True(first <= (ulong)long.MaxValue);
+            Assert.True(second <= (ulong)long.MaxValue);
         }
 
         private static SpotAdjustment Spot(SpotMode mode) => new()
