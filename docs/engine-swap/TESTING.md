@@ -58,7 +58,10 @@ binder and preset policy) and 5 Native cases
 (`GreyCardCustomLutNativeTests`: identity oracle, strong look, missing-LUT
 fallback, ROI and compare). The native cases skip without the gitignored
 `greycard_ffi.dll` and the repo `test_files/`. The full gate ran all 84
-classes on 2026-12-06: 665.3 s, 0 failures.
+classes on 2026-12-06: 665.3 s, 0 failures. A second gate run the same day
+re-ran all 84 classes (797 tests) in 721.9 s with 0 failures: the five
+native custom-LUT cases executed (none skipped), and the six default-engine
+hashes matched S33 unchanged.
 
 The V1 viewport adds `GreyCardViewportTests` to Native: a capability and
 fallback check (live/frozen masks), and 1:1 render parity against the
@@ -156,6 +159,7 @@ parallelism and the shared fixtures.
 | Full gate (`-All`, after the GreyCard compare) | 80 | — | 595.7 s | 2026-12-05, 763 tests, 0 failures |
 | Full gate (`-All`, after the masks, S35) | 82 | — | 681.0 s | 2026-12-06, 770 tests, 0 failures |
 | Full gate (`-All`, after S36 custom LUT) | 84 | — | 665.3 s | 2026-12-06, 797 tests, 0 failures |
+| Full gate (`-All`, S36 re-run) | 84 | — | 721.9 s | 2026-12-06, 797 tests, 0 failures |
 | Zoom region (`PhotoEditorZoomRegionTests`) | 1 | — | 4.9 s | 2026-12-05, 11 tests, 0 failures |
 | Viewport host status (`GreyCardViewportHostTests`) | 1 | — | 154 ms | 2026-12-05, 15/15 stress runs under `--blame-hang` |
 
@@ -177,8 +181,10 @@ pending task before releasing the render gate, 15/15 stress runs under
 tests) after the GreyCard decode thread fix (2026-12-05), and once at
 606.8 s / 0 failures across 78 classes (758 tests) after the Android
 GreyCard merge (2026-12-05), and once at 681.0 s / 0 failures across 82
-classes (770 tests) after the masks merge (S35) (2026-12-06). The second
-ceremonial pass is still required before a release merge.
+classes (770 tests) after the masks merge (S35) (2026-12-06), once at 665.3 s
+/ 0 failures across 84 classes (797 tests) after the custom-LUT merge (S36),
+and again at 721.9 s / 0 failures across 84 classes (797 tests) for the S36
+re-run (2026-12-06). The S36 merge now has both ceremonial passes.
 
 ### Slowest classes before
 
