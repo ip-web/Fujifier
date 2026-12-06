@@ -362,12 +362,15 @@ namespace Fujify.Tests
                 case EditControlGroup.Detail: edit.Texture = 50f; break;
                 case EditControlGroup.Defringe: edit.Defringe = 40f; break;
                 case EditControlGroup.Sharpen:
-                    edit.Sharpness = 50f;
-                    edit.SharpenRadius = 2f;
-                    edit.SharpenMasking = 50f;
+                    edit.GreyCardSharpenAmount = 100f;
+                    edit.GreyCardSharpenRadius = 2f;
+                    edit.GreyCardSharpenThreshold = 5f;
                     break;
                 case EditControlGroup.SharpenDetail: edit.SharpenDetail = 70f; break;
-                case EditControlGroup.NoiseReduction: edit.NoiseReduction = 50f; break;
+                case EditControlGroup.NoiseReduction:
+                    edit.GreyCardNoiseEnabled = true;
+                    edit.GreyCardNoiseStrength = 2f;
+                    break;
                 case EditControlGroup.NoiseDetail: edit.NoiseReductionDetail = 70f; break;
                 case EditControlGroup.ColorNoise: edit.ColorNoiseReduction = 70f; break;
                 case EditControlGroup.HotPixels: edit.RemoveHotPixels = false; break;
@@ -394,8 +397,8 @@ namespace Fujify.Tests
                     break;
                 case EditControlGroup.Vignette: edit.Vignette = -50f; break;
                 case EditControlGroup.Grain:
-                    edit.Grain = EffectStrength.Weak;
-                    edit.GrainAmount = 50f;
+                    edit.GreyCardGrainAmount = 1f;
+                    edit.GreyCardGrainKind = GrainKind.Tabular;
                     break;
                 case EditControlGroup.OpticalEffects: edit.Halation = 50f; break;
                 case EditControlGroup.GeometryFine: edit.PerspectiveRotate = 5f; break;

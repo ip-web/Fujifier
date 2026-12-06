@@ -258,16 +258,26 @@ namespace Fujify.Services.PhotoEditor
                 e => MathF.Abs(e.Defringe) > 0.01f,
                 e => e.Defringe = 0f),
             new(EditControlGroup.Sharpen, "Sharpening",
-                "Amount, radius and edge masking.",
-                ["Sharpness", "SharpenRadius", "SharpenMasking"],
+                "Amount, radius and edge masking; GreyCard uses its own output-sharpening fields.",
+                [
+                    "Sharpness", "SharpenRadius", "SharpenMasking",
+                    "GreyCardSharpenAmount", "GreyCardSharpenRadius",
+                    "GreyCardSharpenThreshold"
+                ],
                 e => MathF.Abs(e.Sharpness) > 0.01f ||
                      MathF.Abs(e.SharpenRadius - 1f) > 0.001f ||
-                     MathF.Abs(e.SharpenMasking) > 0.01f,
+                     MathF.Abs(e.SharpenMasking) > 0.01f ||
+                     MathF.Abs(e.GreyCardSharpenAmount) > 0.01f ||
+                     MathF.Abs(e.GreyCardSharpenRadius - 1f) > 0.001f ||
+                     MathF.Abs(e.GreyCardSharpenThreshold) > 0.01f,
                 e =>
                 {
                     e.Sharpness = 0f;
                     e.SharpenRadius = 1f;
                     e.SharpenMasking = 0f;
+                    e.GreyCardSharpenAmount = 0f;
+                    e.GreyCardSharpenRadius = 1f;
+                    e.GreyCardSharpenThreshold = 0f;
                 }),
             new(EditControlGroup.SharpenDetail, "Sharpen detail",
                 "No GreyCard equivalent.",
@@ -275,10 +285,17 @@ namespace Fujify.Services.PhotoEditor
                 e => MathF.Abs(e.SharpenDetail - 25f) > 0.01f,
                 e => e.SharpenDetail = 25f),
             new(EditControlGroup.NoiseReduction, "Luminance NR",
-                "The profiled denoiser's strength.",
-                ["NoiseReduction"],
-                e => MathF.Abs(e.NoiseReduction) > 0.01f,
-                e => e.NoiseReduction = 0f),
+                "The profiled denoiser's strength; GreyCard uses its own noise fields.",
+                ["NoiseReduction", "GreyCardNoiseEnabled", "GreyCardNoiseStrength"],
+                e => MathF.Abs(e.NoiseReduction) > 0.01f ||
+                     e.GreyCardNoiseEnabled ||
+                     MathF.Abs(e.GreyCardNoiseStrength - 1.5f) > 0.001f,
+                e =>
+                {
+                    e.NoiseReduction = 0f;
+                    e.GreyCardNoiseEnabled = false;
+                    e.GreyCardNoiseStrength = 1.5f;
+                }),
             new(EditControlGroup.NoiseDetail, "NR detail & contrast",
                 "No GreyCard equivalent.",
                 ["NoiseReductionDetail", "NoiseReductionContrast"],
@@ -386,13 +403,21 @@ namespace Fujify.Services.PhotoEditor
                     e.VignetteStyle = VignetteStyle.HighlightPriority;
                 }),
             new(EditControlGroup.Grain, "Grain",
-                "Grain is a post-LUT effect.",
-                ["Grain", "GrainSize", "GrainAmount", "GrainSizeNumeric", "GrainRoughness"],
+                "Grain is a post-LUT effect; GreyCard uses its own grain fields.",
+                [
+                    "Grain", "GrainSize", "GrainAmount", "GrainSizeNumeric", "GrainRoughness",
+                    "GreyCardGrainAmount", "GreyCardGrainSize", "GreyCardGrainRoughness",
+                    "GreyCardGrainKind"
+                ],
                 e => e.Grain != EffectStrength.Off ||
                      MathF.Abs(e.GrainAmount) > 0.01f ||
                      MathF.Abs(e.GrainSizeNumeric - 25f) > 0.01f ||
                      MathF.Abs(e.GrainRoughness - 50f) > 0.01f ||
-                     e.GrainSize != GrainSizeOption.Small,
+                     e.GrainSize != GrainSizeOption.Small ||
+                     MathF.Abs(e.GreyCardGrainAmount) > 0.01f ||
+                     MathF.Abs(e.GreyCardGrainSize - 0.5f) > 0.001f ||
+                     MathF.Abs(e.GreyCardGrainRoughness - 0.5f) > 0.001f ||
+                     e.GreyCardGrainKind != GrainKind.Cubic,
                 e =>
                 {
                     e.Grain = EffectStrength.Off;
@@ -400,6 +425,10 @@ namespace Fujify.Services.PhotoEditor
                     e.GrainAmount = 0f;
                     e.GrainSizeNumeric = 25f;
                     e.GrainRoughness = 50f;
+                    e.GreyCardGrainAmount = 0f;
+                    e.GreyCardGrainSize = 0.5f;
+                    e.GreyCardGrainRoughness = 0.5f;
+                    e.GreyCardGrainKind = GrainKind.Cubic;
                 }),
             new(EditControlGroup.OpticalEffects, "Optical effects",
                 "Diffusion, halation, bleach bypass and fade are not implemented.",

@@ -61,6 +61,14 @@ namespace Fujify.Services.PhotoEditor
         Large
     }
 
+    /// <summary>GreyCard's crystal shape: cubic is the classic coarse
+    /// grain, tabular is finer and more even for its size.</summary>
+    public enum GrainKind
+    {
+        Cubic,
+        Tabular
+    }
+
     public enum MonoColorFilter
     {
         None,
@@ -372,6 +380,19 @@ namespace Fujify.Services.PhotoEditor
         public float GrainSizeNumeric { get; set; } = 25f; // 0..100
         public float GrainRoughness { get; set; } = 50f; // 0..100
 
+        // GreyCard-native detail fields. The Fujify sharpening, NR and grain
+        // fields above are kept but are not sent by the GreyCard mapper; the
+        // defaults here reproduce the untouched GreyCard JSON exactly.
+        public float GreyCardSharpenAmount { get; set; } = 0f; // 0..200 (%)
+        public float GreyCardSharpenRadius { get; set; } = 1.0f; // 0.5..3 (px)
+        public float GreyCardSharpenThreshold { get; set; } = 0f; // 0..10 (%); 0 is no threshold
+        public bool GreyCardNoiseEnabled { get; set; } = false;
+        public float GreyCardNoiseStrength { get; set; } = 1.5f; // 0.5..3
+        public float GreyCardGrainAmount { get; set; } = 0f; // 0..2; 0 is off
+        public float GreyCardGrainSize { get; set; } = 0.5f; // 0.5..2
+        public float GreyCardGrainRoughness { get; set; } = 0.5f; // 0..1
+        public GrainKind GreyCardGrainKind { get; set; } = GrainKind.Cubic;
+
         // Optical & Film Emulation Shaders (HDF mist, red halation, bleach bypass, fade)
         public float HighlightDiffusion { get; set; } = 0f; // 0..100
         public float Halation { get; set; } = 0f; // 0..100
@@ -548,6 +569,15 @@ namespace Fujify.Services.PhotoEditor
             GrainAmount = 0f;
             GrainSizeNumeric = 25f;
             GrainRoughness = 50f;
+            GreyCardSharpenAmount = 0f;
+            GreyCardSharpenRadius = 1.0f;
+            GreyCardSharpenThreshold = 0f;
+            GreyCardNoiseEnabled = false;
+            GreyCardNoiseStrength = 1.5f;
+            GreyCardGrainAmount = 0f;
+            GreyCardGrainSize = 0.5f;
+            GreyCardGrainRoughness = 0.5f;
+            GreyCardGrainKind = GrainKind.Cubic;
             HighlightDiffusion = 0f;
             Halation = 0f;
             BleachBypass = 0f;
