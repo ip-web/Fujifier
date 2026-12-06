@@ -33,6 +33,37 @@ GPL-3.0-or-later; the upstream `LICENSE` is vendored beside
 with its own XML reader and does not link liblensfun, so the LGPL-3.0
 obligations of that library do not attach to this binary.
 
+## Photon Camera
+
+The Photon Camera project and its contributors.
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+Full licence text: `LICENSES/Apache-2.0.txt`
+
+Source: https://github.com/bjzhou/PhotonCamera
+Pinned: tag `v1.29.2.3`, commit `666fb29acbcd306d5f3fea4eb82c5b3020b41eb`
+(`git describe 1.29.2.3-18-g666fb29ac`).
+
+Currently derived: the CameraDiscovery probe behaviour in
+`Fujify.Android/AndroidCameraService.cs` (probe IDs 0..5 plus Samsung
+hidden camera IDs 52/54/56/58). The candidate list was adapted from the
+upstream CameraDiscovery and extended by us: every probed ID is still
+filtered through our own camera-characteristics checks (backward-
+compatible capability, YUV output sizes, logical multi-camera and
+zoom-ratio routing) before it is exposed as a lens, and the surrounding
+service is our own code.
+
+Future ported files will be listed in this section with a per-file
+statement of the changes made to them.
+
+Not covered by Apache-2.0: third-party material distributed inside
+Photon Camera that the Photon project cannot license is excluded from
+this port. That includes the MGC/Google extracted assets and assembly,
+the Phocus/Hasselblad-derived GLSL, Snapseed-derived diffusion shaders,
+Oplus tone tables, Apple Depth Pro 2, brand LUTs, and unlicensed fonts,
+audio and models. The Apache-2.0 grant applies only to material authored
+by the Photon Camera project.
+
 ## Other components
 
 The application also uses DNGLab/rawler, Avalonia UI, SkiaSharp and their
