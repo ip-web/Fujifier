@@ -42,6 +42,23 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class RenderEngineControlSupportTests
     {
+        // Camera-engine-only recipe fields: never sent to an editor render
+        // engine (see RecipeSchemaNoOpTests), so they are outside the editor
+        // control catalog.
+        private static readonly HashSet<string> CameraOnlyFields = new(StringComparer.Ordinal)
+        {
+            "Tonality",
+            "Flash",
+            "Bloom",
+            "SoftLight",
+            "Dispersion",
+            "AddedNoise",
+            "LowRes",
+            "SrgbSharpness",
+            "LutOverdrive",
+            "SkinAdjustment"
+        };
+
         [Fact]
         public void CatalogCoversEverySettableEditField()
         {
@@ -53,7 +70,7 @@ namespace Fujify.Tests
                 .GetProperties(BindingFlags.Public | BindingFlags.Instance)
                 .Where(p => p.CanWrite)
                 .Select(p => p.Name)
-                .Where(name => !covered.Contains(name))
+                .Where(name => !covered.Contains(name) && !CameraOnlyFields.Contains(name))
                 .ToList();
 
             Assert.True(missing.Count == 0,
