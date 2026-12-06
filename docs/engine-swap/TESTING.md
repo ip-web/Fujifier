@@ -57,7 +57,8 @@ S36 adds 22 Fast cases (`GreyCardCustomLutTests`: parser, domain, adapter,
 binder and preset policy) and 5 Native cases
 (`GreyCardCustomLutNativeTests`: identity oracle, strong look, missing-LUT
 fallback, ROI and compare). The native cases skip without the gitignored
-`greycard_ffi.dll` and the repo `test_files/`.
+`greycard_ffi.dll` and the repo `test_files/`. The full gate ran all 84
+classes on 2026-12-06: 665.3 s, 0 failures.
 
 The V1 viewport adds `GreyCardViewportTests` to Native: a capability and
 fallback check (live/frozen masks), and 1:1 render parity against the
@@ -154,6 +155,7 @@ parallelism and the shared fixtures.
 | Full gate (`-All`, after the Android GreyCard merge) | 78 | — | 606.8 s | 2026-12-05, 758 tests, 0 failures |
 | Full gate (`-All`, after the GreyCard compare) | 80 | — | 595.7 s | 2026-12-05, 763 tests, 0 failures |
 | Full gate (`-All`, after the masks, S35) | 82 | — | 681.0 s | 2026-12-06, 770 tests, 0 failures |
+| Full gate (`-All`, after S36 custom LUT) | 84 | — | 665.3 s | 2026-12-06, 797 tests, 0 failures |
 | Zoom region (`PhotoEditorZoomRegionTests`) | 1 | — | 4.9 s | 2026-12-05, 11 tests, 0 failures |
 | Viewport host status (`GreyCardViewportHostTests`) | 1 | — | 154 ms | 2026-12-05, 15/15 stress runs under `--blame-hang` |
 
