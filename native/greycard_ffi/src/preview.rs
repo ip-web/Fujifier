@@ -1554,6 +1554,42 @@ fn to8(v: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use greycard_edit::retouch;
+
+    #[test]
+    fn edit_round_trips_retouch_patch() {
+        let mut edit = Edit::default();
+        edit.retouch.patches.push(retouch::Patch {
+            id: 7,
+            method: retouch::Method::Heal,
+            points: vec![[0.25, 0.75], [0.5, 0.5]],
+            radius: 0.02,
+            feather: 0.3,
+            opacity: 0.8,
+            source: Some([0.25, 0.5]),
+            seed: 7,
+            remove: true,
+            fast: false,
+            more: vec![retouch::Stroke {
+                points: vec![[0.3, 0.6]],
+                radius: 0.05,
+            }],
+        });
+        let json = edit.to_json();
+        let back = Edit::from_json(&json).expect("a valid edit");
+        assert_eq!(back.retouch, edit.retouch);
+    }
+
+    #[test]
+    fn edit_retouch_patch_rejects_unknown_method() {
+        let mut edit = Edit::default();
+        edit.retouch.patches.push(retouch::Patch::default());
+        let json = edit.to_json();
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        value["retouch"]["patches"][0]["method"] = serde_json::json!("Unknown");
+        let bad = serde_json::to_string(&value).unwrap();
+        assert!(Edit::from_json(&bad).is_err());
+    }
 
     #[test]
     fn dehaze_is_a_detail_stage_and_follows_the_section_switch() {
