@@ -53,6 +53,11 @@ pub fn crop_margin(edit: &Edit, width: usize, height: usize, cell: usize) -> usi
         let structure = greycard_core::develop::local_contrast::structure_radius(width, height);
         margin = margin.max(texture).max(clarity).max(structure);
     }
+    if edit.sharpen.enabled {
+        // S38: the capture sharpen is a deconvolution over a kernel, so
+        // the crop needs the radius perimeter plus the kernel's border.
+        margin = margin.max(edit.sharpen.radius.ceil() as usize + 6);
+    }
     let margin = (margin + 4).min(MAX_MARGIN);
     margin.div_ceil(cell) * cell
 }
@@ -325,6 +330,9 @@ pub fn develop_crop(
         base_lift,
         (x0, y0),
         (aw, ah),
+        // A full-resolution crop sharpens like the whole frame; the
+        // margin above carries the deconvolution's reach.
+        true,
     )?;
     let ox = x - x0;
     let oy = y - y0;

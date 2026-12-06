@@ -28,6 +28,7 @@ use greycard_core::develop::dehaze;
 use greycard_core::develop::denoise::{self, DenoiseOptions, Strength};
 use greycard_core::develop::local_contrast;
 use greycard_core::develop::noise::estimate_picture_noise;
+use greycard_core::develop::sharpen as capture_sharpen;
 use greycard_core::develop::reduced::develop_reduced_by;
 use greycard_core::develop::DevelopSettings;
 use greycard_core::image::WorkingImage;
@@ -486,6 +487,9 @@ pub fn detail_cache_key(edit: &Edit, mono_filter: u32) -> u64 {
         "white_balance": edit.white_balance,
         "noise": edit.noise,
         "detail": edit.detail,
+        // S38: the capture sharpen runs in the detail chain, so every
+        // parameter that moves the deconvolution must move the key.
+        "sharpen": edit.sharpen,
         "lens": edit.lens,
         "mono_filter": mono_filter,
     });
@@ -627,20 +631,25 @@ pub fn develop_working(
     // Noise, local contrast and defringe are develop stages; the edit's
     // own settings are applied to the working picture here, and M2's
     // mask deltas after them. A preview that asks for none of them
-    // keeps borrowing the cached develop. GreyCard's capture sharpen is
-    // left to the engine's own pipeline and is not part of this seam.
+    // keeps borrowing the cached develop. GreyCard's capture sharpen
+    // runs at the end of this seam so the preview, ROI and export all
+    // share the same deconvolution.
     let mask_develop = view.map_or(false, |v| v.acts_on_develop());
+    // The engine skips the capture sharpen on a reduced develop
+    // (`Skip::Reduced`): its radius is in sensor pixels and the binned
+    // picture has none of their meaning.
+    let sharpen_on = matches!(image.data, crate::GcImageData::Full(_));
     let base_lift = *engine
         .base_lift
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if detail_stages_act(edit) || mask_develop {
+    if detail_stages_act(edit, sharpen_on) || mask_develop {
         let frame = (picture.width, picture.height);
         // A develop-side mask changes the developed picture, so the S22
         // result can never serve it: no read and no write.
         if mask_develop || !matches!(image.data, crate::GcImageData::Full(_)) {
             let staged = apply_detail_stages_for_frame(
-                &picture, edit, None, view, base_lift, (0, 0), frame,
+                &picture, edit, None, view, base_lift, (0, 0), frame, sharpen_on,
             )?;
             return Ok(Developed {
                 picture: Arc::new(staged),
@@ -675,7 +684,7 @@ pub fn develop_working(
         drop(stats);
 
         let staged = apply_detail_stages_for_frame(
-            &picture, edit, None, view, base_lift, (0, 0), frame,
+            &picture, edit, None, view, base_lift, (0, 0), frame, sharpen_on,
         )?;
         let bytes = (staged.data.len() * std::mem::size_of::<f32>()) as u64;
         let budget = *engine
@@ -704,11 +713,12 @@ pub fn develop_working(
     Ok(Developed { picture, white })
 }
 
-fn detail_stages_act(edit: &Edit) -> bool {
+fn detail_stages_act(edit: &Edit, capture_sharpen: bool) -> bool {
     edit.noise.profiled_runs()
         || edit.detail.options().is_some()
         || edit.detail.dehaze_options().is_some()
         || edit.lens.defringe
+        || (capture_sharpen && edit.sharpen.enabled)
 }
 
 /// S27: the detail stages over `picture`. `frame` is the whole frame's
@@ -725,6 +735,7 @@ pub(crate) fn apply_detail_stages_for_frame(
     base_lift: f32,
     origin: (usize, usize),
     mask_frame: (usize, usize),
+    capture_sharpen: bool,
 ) -> Result<WorkingImage, String> {
     let mut image = picture.clone();
 
@@ -783,6 +794,21 @@ pub(crate) fn apply_detail_stages_for_frame(
     // at the mask's values, exactly.
     if let Some(view) = view.filter(|v| v.acts_on_develop()) {
         image = apply_local_develop(view, &image, edit, base_lift, origin, mask_frame)?;
+    }
+
+    // S38: the capture sharpening. The engine defines it as the last
+    // stage of the detail chain: after the local contrast, the dehaze
+    // and the defringe, and before the finish, so the preview, the ROI
+    // crop and the export all sharpen the same working picture. Off is
+    // no work and the bytes stay the picture's own.
+    if capture_sharpen {
+        if let Some(options) = edit.sharpen.options() {
+            // 1.0: the working picture is normalized, so no channel
+            // counts as clipped for the sharpen's mask; the desktop rail
+            // reads its ceiling, which the FFI's reduced develop does
+            // not keep.
+            let _ = capture_sharpen::sharpen(&mut image, &options, None, 1.0);
+        }
     }
 
     Ok(image)
@@ -1395,6 +1421,13 @@ fn crop_path_wanted(engine: &GcEngine, image: &GcImage, edit: &Edit) -> bool {
     if lens_acts(engine, image, edit) {
         return false;
     }
+    // S38: the capture sharpen's automatic threshold and blend are the
+    // whole picture's, so a crop cannot reproduce them: cut nothing, and
+    // let the full develop (kept by the S22 cache in budget) serve the
+    // ROI. The export and the 100 % view then share one develop.
+    if edit.sharpen.enabled {
+        return false;
+    }
     if !*engine
         .crop_develop
         .lock()
@@ -1414,7 +1447,7 @@ fn crop_path_wanted(engine: &GcEngine, image: &GcImage, edit: &Edit) -> bool {
     if mask_develop {
         return true;
     }
-    if detail_stages_act(edit) {
+    if detail_stages_act(edit, true) {
         let mono_filter = engine
             .fujifilm
             .lock()
@@ -1525,12 +1558,12 @@ mod tests {
     #[test]
     fn dehaze_is_a_detail_stage_and_follows_the_section_switch() {
         let mut edit = Edit::default();
-        assert!(!detail_stages_act(&edit));
+        assert!(!detail_stages_act(&edit, false));
         edit.detail.dehaze = 0.4;
-        assert!(detail_stages_act(&edit));
+        assert!(detail_stages_act(&edit, false));
         assert!(edit.detail.dehaze_options().is_some());
         edit.detail.enabled = false;
-        assert!(!detail_stages_act(&edit));
+        assert!(!detail_stages_act(&edit, false));
         assert!(edit.detail.dehaze_options().is_none());
     }
 
@@ -1671,6 +1704,103 @@ mod tests {
             .fold(0.0f32, f32::max)
     }
 
+    fn sharpen_edit(iterations: u32) -> Edit {
+        let mut edit = Edit::default();
+        edit.sharpen.enabled = true;
+        edit.sharpen.iterations = iterations;
+        edit.sharpen.auto_threshold = false;
+        edit.sharpen.threshold = 0.0;
+        edit
+    }
+
+    #[test]
+    fn capture_sharpen_acts_on_and_is_no_work_off() {
+        let pic = picture(64, 48);
+        let on = sharpen_edit(10);
+        let mut off = Edit::default();
+        off.sharpen.enabled = false;
+        let sharpened = apply_detail_stages_for_frame(
+            &pic, &on, None, None, 0.0, (0, 0), (64, 48), true,
+        )
+        .expect("sharpened");
+        let plain = apply_detail_stages_for_frame(
+            &pic, &off, None, None, 0.0, (0, 0), (64, 48), false,
+        )
+        .expect("plain");
+        // The switch off is no work and the bytes stay the picture's own.
+        assert!(bits(&plain.data, &pic.data));
+        assert!(max_diff(&sharpened.data, &plain.data) > 1e-3);
+    }
+
+    #[test]
+    fn capture_sharpen_is_deterministic_across_two_runs() {
+        let pic = picture(64, 48);
+        let edit = sharpen_edit(10);
+        let a = apply_detail_stages_for_frame(
+            &pic, &edit, None, None, 0.0, (0, 0), (64, 48), true,
+        )
+        .expect("first");
+        let b = apply_detail_stages_for_frame(
+            &pic, &edit, None, None, 0.0, (0, 0), (64, 48), true,
+        )
+        .expect("second");
+        assert!(bits(&a.data, &b.data));
+    }
+
+    #[test]
+    #[ignore]
+    fn capture_sharpen_timing_at_full_and_preview() {
+        for (w, h, label) in [
+            (6000usize, 4000usize, "full 24 MP"),
+            (1600, 1067, "preview 1600 px"),
+        ] {
+            let mut image = picture(w, h);
+            let edit = sharpen_edit(10);
+            let options = edit.sharpen.settings();
+            let start = std::time::Instant::now();
+            let _ = capture_sharpen::sharpen(&mut image, &options, None, 1.0);
+            println!("{label} ({w} x {h}): {:?}", start.elapsed());
+        }
+    }
+
+    #[test]
+    fn capture_sharpen_roi_equals_the_crop_of_the_full_develop() {
+        let (w, h) = (64usize, 48usize);
+        let pic = picture(w, h);
+        let edit = sharpen_edit(10);
+        let full = apply_detail_stages_for_frame(
+            &pic, &edit, None, None, 0.0, (0, 0), (w, h), true,
+        )
+        .expect("full");
+        // The margin carries the deconvolution's reach into the crop.
+        let (x0, y0, rw, rh, margin) = (16usize, 12usize, 24usize, 20usize, 12usize);
+        let (cx0, cy0) = (x0 - margin, y0 - margin);
+        let (cw, ch) = (rw + 2 * margin, rh + 2 * margin);
+        let crop = crop_region(&pic, cx0, cy0, cw, ch);
+        let staged = apply_detail_stages_for_frame(
+            &crop,
+            &edit,
+            Some((w, h)),
+            None,
+            0.0,
+            (cx0, cy0),
+            (w, h),
+            true,
+        )
+        .expect("crop");
+        let mut worst = 0.0f32;
+        for y in 0..rh {
+            for x in 0..rw {
+                for c in 0..3 {
+                    let f = full.data[((y0 + y) * w + x0 + x) * 3 + c];
+                    let g = staged.data[((margin + y) * cw + margin + x) * 3 + c];
+                    worst = worst.max((f - g).abs());
+                }
+            }
+        }
+        assert!(worst < 1e-2, "sharpen ROI differs from the full crop: {worst}");
+    }
+
     fn finish_with_locals(
         engine: &GcEngine,
         edit: &Edit,
@@ -1807,7 +1937,7 @@ mod tests {
         let mut global = Edit::default();
         global.detail.texture = 0.6;
         global.detail.dehaze = 0.4;
-        let a = apply_detail_stages_for_frame(&pic, &global, None, None, 0.0, (0, 0), frame)
+        let a = apply_detail_stages_for_frame(&pic, &global, None, None, 0.0, (0, 0), frame, false)
             .expect("global stages");
         let mut local = Edit::default();
         local.detail.texture = 0.0;
@@ -1821,7 +1951,7 @@ mod tests {
             all_one(10.0),
         )]);
         let view = view_of(&set, frame.0, frame.1);
-        let b = apply_detail_stages_for_frame(&pic, &local, None, Some(&view), 0.0, (0, 0), frame)
+        let b = apply_detail_stages_for_frame(&pic, &local, None, Some(&view), 0.0, (0, 0), frame, false)
             .expect("local stages");
         let delta = max_diff(&a.data, &b.data);
         assert!(delta < 1e-6, "local texture differs from global by {delta}");
@@ -1857,6 +1987,7 @@ mod tests {
             0.0,
             (0, 0),
             (32, 24),
+            false,
         )
         .expect("local stages");
         assert!(bits(&pic.data, &out.data));
@@ -1889,7 +2020,7 @@ mod tests {
             mask,
         )]);
         let view = view_of(&set, frame.0, frame.1);
-        let full = apply_detail_stages_for_frame(&pic, &edit, None, Some(&view), 0.0, (0, 0), frame)
+        let full = apply_detail_stages_for_frame(&pic, &edit, None, Some(&view), 0.0, (0, 0), frame, false)
             .expect("full");
         // The mask must move the picture, or the seam proves nothing.
         let moved = max_diff(&full.data, &pic.data);
@@ -1909,6 +2040,7 @@ mod tests {
             0.0,
             (cx0, cy0),
             frame,
+            false,
         )
         .expect("crop");
         let mut worst = 0.0f32;
@@ -2061,6 +2193,7 @@ mod tests {
                         0.0,
                         (0, 0),
                         (w, h),
+                        false,
                     )
                         .expect("develop");
                 let t_develop = t0.elapsed();
