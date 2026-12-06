@@ -1154,7 +1154,8 @@ namespace Fujify.ViewModels
             !IsLoupeViewMode || ShowMobileFloatingHistogram;
 
         public bool IsNativeGpuSurfaceVisible =>
-            !OperatingSystem.IsAndroid() && HasSelectedPhoto && !_nativeGpuUnsupported && !IsOverlayBlockingNativeGpu;
+            !OperatingSystem.IsAndroid() && HasSelectedPhoto && !_nativeGpuUnsupported &&
+            IsGpuOverlayActive && !IsOverlayBlockingNativeGpu;
 
         public bool IsNativeGpuActive =>
             _isNativeGpuAvailable && !_nativeGpuUnsupported && IsGpuOverlayActive && !IsOverlayBlockingNativeGpu && HasSelectedPhoto;
@@ -1319,15 +1320,17 @@ namespace Fujify.ViewModels
         {
             int w = Math.Max(100, widthPx);
             int h = Math.Max(100, heightPx);
+            int prevLong, nextLong;
             bool grewSignificantly;
             lock (_ctsLock)
             {
-                int prevLong = Math.Max(_viewportPhysW, _viewportPhysH);
-                int nextLong = Math.Max(w, h);
+                prevLong = Math.Max(_viewportPhysW, _viewportPhysH);
+                nextLong = Math.Max(w, h);
                 _viewportPhysW = w;
                 _viewportPhysH = h;
                 grewSignificantly = prevLong > 0 && nextLong > prevLong * 1.15;
             }
+            ScheduleFitPreviewForViewportChange(prevLong, nextLong);
 
             if (grewSignificantly && _activeFullRaw != null && IsFitZoom && SelectedPhoto != null && !_isExplicitSliderDrag)
             {
@@ -6415,6 +6418,13 @@ namespace Fujify.ViewModels
                     ? _activeSeamFullImage
                     : _activeSeamDisplayImage;
                 seamImage ??= FujifyOpenImage.Wrap(raw, raw, hasFullResolution: false, sourcePath: null);
+                bool fullFit = ReferenceEquals(raw, _activeFullRaw);
+                int fitVpW, fitVpH;
+                lock (_ctsLock)
+                {
+                    fitVpW = _viewportPhysW > 100 ? _viewportPhysW : 1600;
+                    fitVpH = _viewportPhysH > 100 ? _viewportPhysH : 1000;
+                }
                 var request = ApplyPreviewCapabilities(new RenderPreviewRequest(
                     ForceNeutralCompare: compare,
                     IsCroppedCanvas: applyCrop,
@@ -6424,7 +6434,11 @@ namespace Fujify.ViewModels
                     VisualizeSpots: VisualizeSpots && !compare,
                     IsInteractiveDraft: false,
                     ApplyStraighten: applyStraighten,
-                    UseFullResolution: ReferenceEquals(raw, _activeFullRaw),
+                    UseFullResolution: fullFit,
+                    // The reduced fit preview falls back to the app's
+                    // 1600-long-edge default before the viewport is known.
+                    ViewportWidth: fullFit ? 0 : fitVpW,
+                    ViewportHeight: fullFit ? 0 : fitVpH,
                     Generation: (ulong)gen));
 
                 EnsureViewportHost();
