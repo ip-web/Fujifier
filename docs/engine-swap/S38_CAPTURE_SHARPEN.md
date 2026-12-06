@@ -153,7 +153,7 @@ The C ABI surface is unchanged: no export, struct or field changed, so
 `GC_ABI_VERSION` stays 8. The change is JSON interpretation and develop
 behavior. The source fingerprint changed because `native/greycard_ffi/src`
 changed; `native/greycard_ffi/FINGERPRINT.txt` was updated to
-`1b9e2947e7e3d363e7f3f45c2bc8d6681d0700b84e27195e807e2c198e3964c7`
+`5fafc21e57c152c4ae576a712084bbef8a93e2b942e75dc4997ea700de3f1ac3`
 and the DLL rebuilt.
 
 No GreyCard golden pixel snapshot exists that needed updating. The six

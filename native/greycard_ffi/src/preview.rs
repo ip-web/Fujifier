@@ -1764,6 +1764,28 @@ mod tests {
     }
 
     #[test]
+    fn detail_cache_key_moves_with_every_capture_sharpen_field() {
+        let base = Edit::default();
+        let key = detail_cache_key(&base, 0);
+        assert_eq!(key, detail_cache_key(&base, 0), "the same edit, the same key");
+        let mut moved = base.clone();
+        moved.sharpen.iterations += 1;
+        assert_ne!(key, detail_cache_key(&moved, 0), "iterations");
+        let mut radius = base.clone();
+        radius.sharpen.auto_radius = false;
+        radius.sharpen.radius = 1.25;
+        assert_ne!(key, detail_cache_key(&radius, 0), "radius");
+        let mut threshold = base.clone();
+        threshold.sharpen.auto_threshold = false;
+        threshold.sharpen.threshold = 0.5;
+        assert_ne!(key, detail_cache_key(&threshold, 0), "threshold");
+        let mut off = base.clone();
+        off.sharpen.enabled = false;
+        assert_ne!(key, detail_cache_key(&off, 0), "the switch");
+        assert_ne!(detail_cache_key(&base, 0), detail_cache_key(&base, 1), "the mono filter");
+    }
+
+    #[test]
     fn capture_sharpen_roi_equals_the_crop_of_the_full_develop() {
         let (w, h) = (64usize, 48usize);
         let pic = picture(w, h);
