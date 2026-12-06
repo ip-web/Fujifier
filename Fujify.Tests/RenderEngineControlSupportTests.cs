@@ -340,6 +340,47 @@ namespace Fujify.Tests
             }
         }
 
+        [Fact]
+        public async Task ViewModel_ShowsGreyCardMigrationNotice()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            string dir = Path.Combine(Path.GetTempPath(), $"fujify_s37_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var settings = new SettingsService(Path.Combine(dir, "grey.json"));
+                settings.Settings.EditorRenderEngine = "GreyCard";
+                var vm = new PhotoEditorViewModel(
+                    new NoopDialogService(), new ThumbnailService(), new MetadataService(),
+                    settingsService: settings);
+
+                string raw = Path.Combine(dir, "shot.ARW");
+                File.WriteAllBytes(raw, Array.Empty<byte>());
+                vm.OpenPaths(new[] { raw }, selectFirst: true);
+                Assert.NotNull(vm.SelectedPhoto);
+
+                vm.SelectedPhoto!.EditParameters.DynamicRange = 400;
+                vm.SelectedPhoto.EditParameters.Sharpness = 50f;
+                vm.SelectedPhoto.EditParameters.NoiseReduction = 30f;
+                vm.SelectedPhoto.EditParameters.GrainAmount = 40f;
+                vm.RefreshGreyCardMigrationNotice();
+
+                Assert.True(vm.IsGreyCardMigrationNoticeVisible);
+                Assert.Contains("DynamicRange", vm.GreyCardMigrationNoticeText, StringComparison.Ordinal);
+                Assert.Contains("Sharpness", vm.GreyCardMigrationNoticeText, StringComparison.Ordinal);
+                Assert.Contains("NoiseReduction", vm.GreyCardMigrationNoticeText, StringComparison.Ordinal);
+                Assert.Contains("GrainAmount", vm.GreyCardMigrationNoticeText, StringComparison.Ordinal);
+
+                vm.DismissGreyCardMigrationNoticeCommand.Execute(null);
+                Assert.True(settings.Settings.EditorGreyCardMigrationNoticeDismissed);
+                Assert.False(vm.IsGreyCardMigrationNoticeVisible);
+            }
+            finally
+            {
+                try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+        }
+
         private static RawEditParameters NeutralEdit() => new()
         {
             FilmProfile = FilmProfileId.Provia,

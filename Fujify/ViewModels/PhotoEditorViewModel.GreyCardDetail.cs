@@ -124,6 +124,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(GreyCardGrainKind));
             OnPropertyChanged(nameof(IsGreyCardGrainCubic));
             OnPropertyChanged(nameof(IsGreyCardGrainTabular));
+            RefreshGreyCardMigrationNotice();
         }
     }
 }

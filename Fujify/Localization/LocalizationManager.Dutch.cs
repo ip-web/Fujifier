@@ -348,6 +348,9 @@ namespace Fujify.Localization
             dict["EditorGcKind"] = "Kind";
             dict["EditorGcKindCubic"] = "Cubic";
             dict["EditorGcKindTabular"] = "Tabular";
+            dict["EditorGcNoticeTitle"] = "GreyCard engine";
+            dict["EditorGcNoticeMessage"] = "Saved controls not applied by the GreyCard engine: {0}. Their values are kept; nothing was rewritten.";
+            dict["EditorGcNoticeDismiss"] = "Dismiss";
             _translations["nl"] = dict;
         }
     }

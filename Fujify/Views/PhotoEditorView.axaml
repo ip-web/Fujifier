@@ -1315,6 +1315,18 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- GreyCard one-time migration notice: lists the Fujify-only saved values. -->
+                        <Border Classes="engine-banner" IsVisible="{Binding IsGreyCardMigrationNoticeVisible}">
+                            <StackPanel Spacing="3">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBlock Grid.Column="0" Text="{loc:Loc EditorGcNoticeTitle}" FontSize="10" FontWeight="SemiBold" Foreground="#FFF5A623"/>
+                                    <Button Grid.Column="1" Classes="hyperlink" Command="{Binding DismissGreyCardMigrationNoticeCommand}"
+                                            Content="{loc:Loc EditorGcNoticeDismiss}" FontSize="9.5"/>
+                                </Grid>
+                                <TextBlock Text="{Binding GreyCardMigrationNoticeText}" Classes="engine-note"/>
+                            </StackPanel>
+                        </Border>
+
                         <!-- ACTIVE CROP & ROTATE WORKSPACE -->
                         <Border IsVisible="{Binding IsDesktopCropCardVisible}"
                                 Background="#181924" BorderBrush="{DynamicResource AppAccentBrush}" BorderThickness="1"
