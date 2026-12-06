@@ -1430,6 +1430,9 @@ namespace Fujify.Services.PhotoEditor
             neutral.MonoFilter = MonoColorFilter.None;
             neutral.WbShiftRed = 0;
             neutral.WbShiftBlue = 0;
+            neutral.Spots.Clear();
+            neutral.RedEyes.Clear();
+            neutral.LensBlur.Reset();
             // The before state keeps the camera white balance and the exposure
             // (base lift + slider); the film look and everything after it drops.
             neutral.Contrast = 0f;

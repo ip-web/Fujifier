@@ -97,8 +97,8 @@ namespace Fujify.Services.PhotoEditor
                 "GreyCard's lensfun profile corrections: an exact or body-derived match applies automatically, an approximate name is offered in the picker and applied only when accepted."),
             EditControlGroup.Masks => Supported(group,
                 "Local masks map to GreyCard's finish locals; components GreyCard cannot carry are named in the mask panel."),
-            EditControlGroup.Retouch => Unsupported(group,
-                "Spot removal, healing, clone and red-eye are not available with the GreyCard engine."),
+            EditControlGroup.Retouch => Supported(group,
+                "Spot removal, healing, clone and fill map to GreyCard's retouch."),
             EditControlGroup.LensBlur => Unsupported(group,
                 "Disc bokeh lens blur is not available with the GreyCard engine."),
             _ => Unsupported(group, "Not mapped.")

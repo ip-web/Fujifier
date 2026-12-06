@@ -636,7 +636,7 @@
                             </ToggleButton>
 
                             <ToggleButton IsChecked="{Binding IsRedEyeMode, Mode=TwoWay}"
-                                          IsEnabled="{Binding CanUseRetouch}"
+                                          IsEnabled="{Binding SupportsRedEye}"
                                           Height="28" Padding="10,0" CornerRadius="14"
                                           FontSize="10.5" FontWeight="SemiBold"
                                           ToolTip.Tip="Red-Eye &amp; Pet-Eye Correction">
@@ -1258,7 +1258,7 @@
                                 BorderThickness="1" CornerRadius="10" Padding="2">
                             <StackPanel Orientation="Horizontal" Spacing="2">
                                 <Button Classes="seg-btn" Classes.active="{Binding IsSpotMode}" Command="{Binding SwitchHealSubModeCommand}" CommandParameter="Spot" Content="Heal / Clone" Padding="8,2" FontSize="9.5"/>
-                                <Button Classes="seg-btn" Classes.active="{Binding IsRedEyeMode}" Command="{Binding SwitchHealSubModeCommand}" CommandParameter="RedEye" Content="Red-Eye" Padding="8,2" FontSize="9.5"/>
+                                <Button Classes="seg-btn" Classes.active="{Binding IsRedEyeMode}" Command="{Binding SwitchHealSubModeCommand}" CommandParameter="RedEye" Content="Red-Eye" Padding="8,2" FontSize="9.5" IsEnabled="{Binding SupportsRedEye}"/>
                             </StackPanel>
                         </Border>
                         <Button Grid.Column="2" Classes="obsidian-chip" Command="{Binding CloseMobileDrawerCommand}"
@@ -1847,6 +1847,7 @@
                                     <Button Classes="secondary compact-action" Command="{Binding FindBlemishesCommand}" Content="Find Blemishes" FontSize="9"/>
                                     <Button Classes="secondary compact-action" Command="{Binding UndoLastSpotCommand}" Content="Undo Spot" FontSize="9"/>
                                 </UniformGrid>
+                                <TextBlock Text="{Binding RetouchUnsupportedNotice}" FontSize="8.5" Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
                                 <TextBlock Text="Click/drag to retouch; Alt+click sets Clone/Heal source." FontSize="8.5" Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>

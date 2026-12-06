@@ -71,7 +71,7 @@ namespace Fujify.ViewModels
             get => _isRedEyeMode;
             set
             {
-                if (value && !Controls.RetouchEnabled) return;
+                if (value && (!Controls.RetouchEnabled || !SupportsRedEye)) return;
                 if (SetProperty(ref _isRedEyeMode, value))
                 {
                     if (value)
@@ -149,6 +149,16 @@ namespace Fujify.ViewModels
 
         public int SpotsCount => CurrentEdit.Spots.Count;
         public string SpotsCountLabel => SpotsCount == 0 ? "No spots" : $"{SpotsCount} spot{(SpotsCount == 1 ? "" : "s")}";
+
+        private bool IsGreyCardRetouchEngine =>
+            _renderEngineSeam.Kind == RenderEngineKind.GreyCard &&
+            !(_renderEngineSeam is FallbackRenderEngine { IsFallbackActive: true });
+
+        public bool SupportsRedEye => !IsGreyCardRetouchEngine;
+
+        public string? RetouchUnsupportedNotice => IsGreyCardRetouchEngine
+            ? $"Not supported on this engine: {GreyCardRetouch.UnsupportedNotice}"
+            : null;
 
         // ---- Red-Eye / Pet-Eye Tool ----
         private float _redEyePupilSize = 50f;
@@ -397,7 +407,7 @@ namespace Fujify.ViewModels
 
         public void AddRedEyeAtNormalized(float ux, float uy, float rx = 0.025f, float ry = 0.025f)
         {
-            if (SelectedPhoto == null) return;
+            if (SelectedPhoto == null || !SupportsRedEye) return;
             RecordUndoBeforeMutation("AddRedEye", discrete: true);
             CurrentEdit.RedEyes.Add(new RedEyeCorrection
             {

@@ -129,6 +129,7 @@ namespace Fujify.Services.PhotoEditor
                 WriteBlackWhite(writer, edit);
                 WriteVignette(writer, edit);
                 WriteGrain(writer, edit);
+                GreyCardRetouch.WriteJson(writer, edit, frameAspect);
 
                 writer.WriteStartObject("fujifilm");
                 writer.WriteString("profile", edit.FilmProfile.ToString());
