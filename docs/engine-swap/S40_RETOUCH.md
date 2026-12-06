@@ -1,0 +1,93 @@
+# S40 — GreyCard retouch on the FFI rail
+
+This note records the retouch (spot removal / healing / clone / fill) port
+onto the vendored GreyCard engine. It is the second stage after S38 that
+runs in the FFI develop rather than in the finish.
+
+Status: Step 1 schema test, Step 2 native wiring, Step 3 C# mapper,
+Step 4 WB fine shift mapping implemented. Fill, Red-eye and Lens blur
+remain unsupported and are surfaced with a notice.
+
+## Where the stage runs
+
+The FFI develop order is `preview::apply_detail_stages_for_frame`:
+
+1. denoise (`preview.rs:742-758`)
+2. **retouch** — the new stage
+3. local contrast (`preview.rs:760`)
+4. dehaze
+5. defringe
+6. masks' develop-side deltas
+7. capture sharpening (`preview.rs:804`)
+
+Retouch therefore runs on the scene-linear picture after white balance and
+noise reduction and before the detail stages, matching the old engine's
+Stage A.2b (`RawPhotoRenderEngine.cs:1144`).
+
+## Coordinates
+
+The old pointer stores spots in the un-cropped full frame
+(`PhotoEditorView.Masking.cs:359-370`: `DisplayedNormalizedToUncropped` then
+`StartSpotAtNormalized`). Native patch points are `0..1` of the full image
+width (`retouch.rs:421`, `scale=image.width`). The mapper maps points
+directly; `Size` maps to native radius by the long-edge/width factor;
+feather and opacity map 0..100 to 0..1. Crop, rotation and straighten are
+applied later at geometry, so the patch itself carries no crop transform.
+
+## Old-versus-native differences
+
+- Heal: old `ApplySpots` uses frequency-separation healing with a box blur
+  of `round(r*0.6)` and a 12-spoke auto-source search. Native
+  `retouch::apply` blurs with sigma `radius/2` and searches a 2.2/3.2
+  radius ring. The chosen source and the edge softness can differ; the
+  visible result is approximating, not bit-identical.
+- Feather: old `inner = r*(1 - feather*0.8)`; native
+  `inner = r*(1 - feather).max(0.02)`.
+- Remove and Heal are the same old algorithm; both map to native `heal`.
+- Fill is a content-aware box fill in the old engine and has no native
+  execution; it is skipped.
+- Red-eye and Lens blur are skipped. The mapper writes no patch for them.
+
+## WB fine shift
+
+`GreyCardEditMapper` now takes optional `asShotKelvin`/`asShotTint` and,
+when `WbShiftRed` or `WbShiftBlue` is non-zero, writes a custom white
+balance:
+
+```
+targetK   = clamp(baseK - Blue*150 + Red*75, 2000, 10000)
+targetTint= clamp(baseT + Red*3.5 - Blue*1.0, -100, 100)
+```
+
+For `WhiteBalancePreset.AsShot`, `base` is the image's as-shot
+Kelvin/tint; otherwise it is resolved with
+`WhiteBalanceMath.PresetToTemperatureAndTint`. Zero shift keeps the old
+JSON byte-identical. When the as-shot values are unknown the shift is
+skipped and the engine raises a notice.
+
+## Cache and ROI
+
+Retouch bypasses the S22 detail cache while patches exist; the cache key
+also carries the retouch object. The ROI rail takes the full develop
+(`crop_path_wanted` returns false with patches), so the 100 % view and the
+export share one developed picture.
+
+## Tests
+
+- Rust: `edit_round_trips_retouch_patch`,
+  `edit_retouch_patch_rejects_unknown_method`,
+  `gc_edit_set_json_round_trips_retouch`,
+  `retouch_patch_applies_and_opacity_zero_is_no_patch`,
+  `retouch_patch_is_deterministic`,
+  `retouch_moves_the_detail_cache_key`.
+- C#: `GreyCardRetouchMapperTests` and `PhotoEditorRetouchVmTests`.
+- Native: `GreyCardRetouchNativeTests` skips without a RAW.
+
+## ABI, fingerprint and snapshots
+
+The C ABI surface is unchanged (`GC_ABI_VERSION` stays 8). The FFI source
+fingerprint changed and `native/greycard_ffi/FINGERPRINT.txt` was
+refreshed. Vendored code is unchanged, so
+`VENDORED_SNAPSHOT.sha256` is unchanged but re-checked. Android `.so`
+files must be rebuilt with `scripts/build-greycard-ffi-android.ps1` before
+testing on a phone.
