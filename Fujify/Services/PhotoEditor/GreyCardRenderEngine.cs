@@ -112,6 +112,7 @@ namespace Fujify.Services.PhotoEditor
         private readonly HashSet<FilmProfileId> _loadedLuts = new();
         private readonly OfficialLutService _lutService;
         private readonly GreyCardCustomLutBinder _customLuts;
+        private readonly DngRawExport.DngConverter _dngConverter;
         private string? _lastReportedCustomLutError;
         private RawEditParameters _edit = new();
         private readonly object _maskLock = new();
@@ -156,10 +157,12 @@ namespace Fujify.Services.PhotoEditor
 
         public GreyCardRenderEngine(
             long interactiveDetailBudgetBytes = long.MaxValue,
-            OfficialLutService? lutService = null)
+            OfficialLutService? lutService = null,
+            DngRawExport.DngConverter? dngConverter = null)
         {
             _interactiveDetailBudgetBytes = Math.Max(0, interactiveDetailBudgetBytes);
             _lutService = lutService ?? new OfficialLutService();
+            _dngConverter = dngConverter ?? DngLabNative.ConvertFileAsync;
             _customLuts = new GreyCardCustomLutBinder(
                 (kind, bytes) => GreyCardFujifilmStage.SetLut(
                     _engine, (FilmProfileId)kind, bytes, out string? setError)
@@ -403,7 +406,7 @@ namespace Fujify.Services.PhotoEditor
             SupportsScopes: _engine != IntPtr.Zero,
             // S26: JPEG, PNG, TIFF 16/8-bit are written by GreyCard;
             // HEIC and UltraHDR come back as RGB16 for the C# encoders.
-            // DNG stays on the Fujify rail and falls back per capability.
+            // DNG is also written by GreyCard as a raw-preserving container.
             SupportsExport: _engine != IntPtr.Zero,
             SupportsPreview: _engine != IntPtr.Zero)
         {
@@ -414,7 +417,8 @@ namespace Fujify.Services.PhotoEditor
                 PhotoExportFormat.Jpeg,
                 PhotoExportFormat.Png,
                 PhotoExportFormat.Tiff,
-                PhotoExportFormat.Heic
+                PhotoExportFormat.Heic,
+                PhotoExportFormat.Dng
             }
         };
 
@@ -943,11 +947,14 @@ namespace Fujify.Services.PhotoEditor
         {
             ArgumentNullException.ThrowIfNull(edit);
             ArgumentNullException.ThrowIfNull(settings);
-            ThrowIfUnavailable();
             if (settings.Format == PhotoExportFormat.Dng)
             {
-                throw new NotSupportedException("DNG export stays on the Fujify rail.");
+                await DngRawExport.ConvertAsync(
+                    rawPath, outputPath, settings.Author, _dngConverter, progress, ct)
+                    .ConfigureAwait(false);
+                return;
             }
+            ThrowIfUnavailable();
 
             bool ultraHdr = settings.UltraHdr && settings.Format == PhotoExportFormat.Jpeg;
             if (ultraHdr && (settings.LongEdge > 0 || settings.ColorSpace != ExportColorSpace.Srgb))

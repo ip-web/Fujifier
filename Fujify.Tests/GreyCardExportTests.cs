@@ -61,15 +61,15 @@ namespace Fujify.Tests
             Assert.Contains(PhotoExportFormat.Png, formats!);
             Assert.Contains(PhotoExportFormat.Tiff, formats!);
             Assert.Contains(PhotoExportFormat.Heic, formats!);
-            Assert.DoesNotContain(PhotoExportFormat.Dng, formats!);
+            Assert.Contains(PhotoExportFormat.Dng, formats!);
 
             await using var fujify = new FujifyRenderEngineAdapter(new RawPhotoRenderEngine());
             var fallback = new FallbackRenderEngine(engine, fujify);
             Assert.True(fallback.CanPrimaryExport(new PhotoExportSettings()));
             Assert.Null(fallback.ExportFallbackReason(new PhotoExportSettings()));
             var dng = new PhotoExportSettings { Format = PhotoExportFormat.Dng };
-            Assert.False(fallback.CanPrimaryExport(dng));
-            Assert.Contains("Dng", fallback.ExportFallbackReason(dng)!);
+            Assert.True(fallback.CanPrimaryExport(dng));
+            Assert.Null(fallback.ExportFallbackReason(dng));
         }
 
         [Theory]
