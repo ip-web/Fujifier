@@ -91,3 +91,29 @@ refreshed. Vendored code is unchanged, so
 `VENDORED_SNAPSHOT.sha256` is unchanged but re-checked. Android `.so`
 files must be rebuilt with `scripts/build-greycard-ffi-android.ps1` before
 testing on a phone.
+
+## Preview parity (diagnosis)
+
+The fit preview and the zoomed ROI must show the same retouch as the
+full-resolution develop, which is the export's reference. Measured on
+master with `GreyCardRetouchParityTests` (Canon-EOS-D60.CRW, one heal
+and one clone): the fit preview differs from a downscale of the full
+develop by max 192.0 and mean 5.64 per channel, while the ROI at 2x, 4x
+and 8x equals the matching crop of the full develop exactly (0.0).
+
+The cause is the fit path's source, not the ROI rail:
+
+- the editor opens the preview at `MaxEdge` as a reduced, binned
+  demosaic (`GcImageData::Reduced`, `lib.rs`), and the fit preview
+  renders that picture (`PhotoEditorViewModel.RenderActivePreviewAsync`),
+  so the retouch runs at the binned width (about one third here);
+- the retouch parameters already scale with the working width
+  (`greycard-edit/src/retouch.rs`: radius × width, heal sigma = r/2,
+  rings 2.2r/3.2r, feather), but the binned demosaic carries different
+  pixels and the integer kernel rounding differs, so the automatic heal
+  source and the patch edge land differently;
+- the ROI rail is already exact: `crop_path_wanted` returns false with
+  patches and the full develop is cropped (`preview.rs`);
+- zero patches show the same fit-vs-downscale gap (max 145.0, mean
+  5.25), which is the inherent binned-decode difference; the retouch
+  adds the remaining ~47 max.
