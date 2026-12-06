@@ -174,6 +174,21 @@ Study classes executed on D60/X-T4/Z6 with the printed deltas above. The
 `wip/engine-switch` merge-tree dry-check was clean before and after this
 merge.
 
+Coverage check and gate record, 2026-12-06, after the initial-preview
+fix: branch `fix/initial-preview-blank` (`2e0d009`, `31618d9`, `f8ac4bc`),
+merged as `38ce59e` on top of `2397428`. The fix keeps the native GPU
+surface hidden until a GPU frame is active, gives the first fit preview
+the 1600-long-edge default until the viewport is known, and re-issues one
+debounced fit render when the viewport arrives or changes. The full gate
+(`-All`) ran 100 class runs in 770.7 s, exit 0, 0 failures;
+`PhotoEditorInitialPreviewTests` added one Fast class with 12 cases,
+`SpotViewContractTests` ran 57, `GreyCardRetouchViewNativeTests` ran 6
+with the real D60 bodies (changed-pixel boxes printed),
+`GreyCardRetouchNativeTests` ran 2 and `GreyCardRetouchParityTests`
+passed. `DefaultEngineByteIdentityTests` ran 3/3 and its six hashes
+match S33 unchanged. The vendored snapshot matched 736 files and
+`greycard_ffi.dll` stayed at fingerprint `40cde2d…` (no rebuild).
+
 ## Commands
 
 | Loop | Command | What runs |
@@ -237,6 +252,7 @@ parallelism and the shared fixtures.
 | Full gate (`-All`, after S36 custom LUT) | 84 | — | 665.3 s | 2026-12-06, 797 tests, 0 failures |
 | Full gate (`-All`, S36 re-run) | 84 | — | 721.9 s | 2026-12-06, 797 tests, 0 failures |
 | Full gate (`-All`, after C1 + Study repair) | 95 | — | 726.9 s | 2026-12-06, 838 passed, 0 failed, 11 skipped; native 36/0 skipped; six byte-identity hashes unchanged |
+| Full gate (`-All`, after the initial-preview fix) | 100 | — | 770.7 s | 2026-12-06, exit 0, 0 failures; initial-preview 12, SpotView 57, retouch view native 6 (executed), retouch native 2; six hashes unchanged |
 | Zoom region (`PhotoEditorZoomRegionTests`) | 1 | — | 4.9 s | 2026-12-05, 11 tests, 0 failures |
 | Viewport host status (`GreyCardViewportHostTests`) | 1 | — | 154 ms | 2026-12-05, 15/15 stress runs under `--blame-hang` |
 
