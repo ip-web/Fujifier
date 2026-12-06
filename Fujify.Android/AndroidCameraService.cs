@@ -501,7 +501,10 @@ namespace Fujify.Android
                 return result;
             }
 
-            // Probe IDs 0..5 plus Samsung hidden camera IDs (52, 54, 56, 58) per PhotonCamera CameraDiscovery
+            // Probe IDs 0..5 plus Samsung hidden camera IDs (52, 54, 56, 58) adapted from PhotonCamera
+            // CameraDiscovery (Apache-2.0, https://github.com/bjzhou/PhotonCamera, pinned tag v1.29.2.3,
+            // commit 666fb29acbcd306d5f3fea4eb82c5b3020b41eb); adapted/extended by us with our own
+            // camera-characteristics filtering before the IDs are treated as camera candidates.
             var idCandidates = new List<string>(baseIds);
             for (int probe = 0; probe <= 5; probe++)
             {
