@@ -76,6 +76,71 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void ViewportUnknownAtLoadThenSet_RequestsAFreshFit()
+        {
+            (PhotoEditorViewModel vm, FakeSeam seam) =
+                Load(RenderEngineKind.GreyCard, withSpot: false, 0, 0, 0, 0);
+            int before = seam.RenderCount;
+            vm.SetViewportPhysicalSize(1600, 1000);
+            PumpUntil(() => seam.RenderCount > before, TimeSpan.FromSeconds(2));
+            _output.WriteLine("renders before {0}, after the viewport arrived {1}, preview {2}",
+                before, seam.RenderCount, vm.PreviewBitmap == null ? "null" : "set");
+            Assert.True(seam.RenderCount > before,
+                "a viewport that arrives after the load must re-issue the fit preview");
+            Assert.NotNull(vm.PreviewBitmap);
+        }
+
+        [Fact]
+        public void ViewportSetTwiceSameSize_DoesNotRenderAgain()
+        {
+            (PhotoEditorViewModel vm, FakeSeam seam) =
+                Load(RenderEngineKind.GreyCard, withSpot: false, 1600, 1000, 0, 0);
+            int before = seam.RenderCount;
+            vm.SetViewportPhysicalSize(1600, 1000);
+            vm.SetViewportPhysicalSize(1600, 1000);
+            PumpFor(TimeSpan.FromMilliseconds(500));
+            _output.WriteLine("renders before {0}, after two unchanged sets {1}", before, seam.RenderCount);
+            Assert.Equal(before, seam.RenderCount);
+        }
+
+        [Fact]
+        public void ViewportChangedToANewSize_RequestsAFreshFit()
+        {
+            (PhotoEditorViewModel vm, FakeSeam seam) =
+                Load(RenderEngineKind.GreyCard, withSpot: false, 1600, 1000, 0, 0);
+            int before = seam.RenderCount;
+            vm.SetViewportPhysicalSize(1920, 1080);
+            PumpUntil(() => seam.RenderCount > before, TimeSpan.FromSeconds(2));
+            _output.WriteLine("renders before {0}, after 1920 {1}", before, seam.RenderCount);
+            Assert.True(seam.RenderCount > before,
+                "a changed viewport size must re-issue the fit preview once");
+        }
+
+        [Fact]
+        public void RetouchSingleSource_DoesNotRenderOnViewportChange()
+        {
+            (PhotoEditorViewModel vm, FakeSeam seam) =
+                Load(RenderEngineKind.GreyCard, withSpot: true, 1600, 1000, 0, 0);
+            int before = seam.RenderCount;
+            vm.SetViewportPhysicalSize(1920, 1080);
+            PumpFor(TimeSpan.FromMilliseconds(500));
+            _output.WriteLine("single source renders before {0}, after 1920 {1}", before, seam.RenderCount);
+            Assert.Equal(before, seam.RenderCount);
+            Assert.NotNull(vm.PreviewBitmap);
+        }
+
+        private static void PumpFor(TimeSpan duration)
+        {
+            var sw = Stopwatch.StartNew();
+            while (sw.Elapsed < duration)
+            {
+                try { Dispatcher.UIThread.RunJobs(); } catch { }
+                Thread.Yield();
+            }
+            try { Dispatcher.UIThread.RunJobs(); } catch { }
+        }
+
+        [Fact]
         public void GreyCard_DoesNotUseTheFujifySkiaGpuFastPath()
         {
             if (!GpuPhotoRenderPipeline.IsSupported)
