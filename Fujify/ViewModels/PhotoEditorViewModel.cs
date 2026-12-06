@@ -818,6 +818,8 @@ namespace Fujify.ViewModels
                     _isExplicitSliderDrag = false;
                     _interactiveDraftScale = 1.0f;
                     _interactiveSlowStreak = 0;
+                    if (IsSpotMode) IsSpotMode = false;
+                    if (IsRedEyeMode) IsRedEyeMode = false;
                     if (value != null)
                     {
                         value.IsSelected = true;
