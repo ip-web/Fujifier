@@ -90,18 +90,11 @@ namespace Fujify.Tests
 
         // ---- the oracle ----------------------------------------------------
 
-        /// <summary>The plan's canvas size for a source, in pixels: the
-        /// source's shape swapped by an odd quarter turn, times the crop.</summary>
-        public static (int Width, int Height) OracleCanvas(RawEditParameters e, int sourceW, int sourceH)
-        {
-            int steps = ((e.Rotation90Steps % 4) + 4) % 4;
-            float pw = steps % 2 == 1 ? sourceH : sourceW;
-            float ph = steps % 2 == 1 ? sourceW : sourceH;
-            float cw = e.HasCrop ? e.CropWidth : 1f;
-            float ch = e.HasCrop ? e.CropHeight : 1f;
-            return (Math.Max(1, (int)Math.Round(pw * cw)),
-                    Math.Max(1, (int)Math.Round(ph * ch)));
-        }
+        /// <summary>The canvas the contract names: the engine frame, in
+        /// pixels. The native cases check that the engine's own output
+        /// carries the patch at a frame point this contract predicts.</summary>
+        public static (int Width, int Height) OracleCanvas(RawEditParameters e, int sourceW, int sourceH) =>
+            SpotCoordinateMapper.CanvasSize(e, sourceW, sourceH);
 
         /// <summary>Plane normalized (x over plane width, y over height) to
         /// source normalized, the vendored Geometry::to_source in normalized
@@ -303,17 +296,27 @@ namespace Fujify.Tests
             float dy = (float)Math.Clamp(iy / refH, 0.0, 1.0);
             (float ux, float uy) = vm.DisplayedNormalizedToUncropped(dx, dy);
             SpotAdjustment spot = vm.StartSpotAtNormalized(ux, uy);
-            float cw = edit.HasCrop ? MathF.Max(0.01f, edit.CropWidth) : 1f;
-            float ch = edit.HasCrop ? MathF.Max(0.01f, edit.CropHeight) : 1f;
-            float cl = edit.HasCrop ? edit.CropLeft : 0f;
-            float ct = edit.HasCrop ? edit.CropTop : 0f;
-            float expectedU = cl + dx * cw;
-            float expectedV = ct + dy * ch;
+            bool tilted = MathF.Abs(edit.StraightenAngleDeg) > 0.05f ||
+                MathF.Abs(edit.PerspectiveVertical) > 0.05f ||
+                MathF.Abs(edit.PerspectiveHorizontal) > 0.05f;
+            (float backDx, float backDy) = vm.UncroppedToDisplayedNormalized(
+                spot.Points[0].X, spot.Points[0].Y);
             _output.WriteLine(
-                "{0}: screen {1},{2} scale {3:F2} ref {4}x{5} stored ({6:F5},{7:F5}) expected ({8:F5},{9:F5})",
-                name, sx, sy, scale, refW, refH, spot.Points[0].X, spot.Points[0].Y, expectedU, expectedV);
-            Assert.InRange(spot.Points[0].X, expectedU - 1e-4f, expectedU + 1e-4f);
-            Assert.InRange(spot.Points[0].Y, expectedV - 1e-4f, expectedV + 1e-4f);
+                "{0}: screen {1},{2} scale {3:F2} ref {4}x{5} stored ({6:F5},{7:F5}) round trip ({8:F5},{9:F5})",
+                name, sx, sy, scale, refW, refH, spot.Points[0].X, spot.Points[0].Y, backDx, backDy);
+            if (!tilted)
+            {
+                float cw = edit.HasCrop ? MathF.Max(0.01f, edit.CropWidth) : 1f;
+                float ch = edit.HasCrop ? MathF.Max(0.01f, edit.CropHeight) : 1f;
+                float cl = edit.HasCrop ? edit.CropLeft : 0f;
+                float ct = edit.HasCrop ? edit.CropTop : 0f;
+                Assert.InRange(spot.Points[0].X, cl + dx * cw - 1e-4f, cl + dx * cw + 1e-4f);
+                Assert.InRange(spot.Points[0].Y, ct + dy * ch - 1e-4f, ct + dy * ch + 1e-4f);
+            }
+            // A tilted frame is the engine's fitted rectangle; the contract
+            // is that screen -> plane -> screen is the identity there.
+            Assert.InRange(backDx, dx - 1e-4f, dx + 1e-4f);
+            Assert.InRange(backDy, dy - 1e-4f, dy + 1e-4f);
         }
 
         public static IEnumerable<object[]> PointerCases()
@@ -384,6 +387,7 @@ namespace Fujify.Tests
         [InlineData("plain", 0, 0f, 1.5f, 0f, 0f, 1f, 1f, 300, 200)]
         [InlineData("crop", 0, 0f, 1.5f, 0.1f, 0.2f, 0.7f, 0.5f, 210, 100)]
         [InlineData("steps1+crop", 1, 0f, 1.5f, 0.25f, 0.1f, 0.5f, 0.6f, 100, 180)]
+        [InlineData("straighten5", 0, 5f, 1.5f, 0f, 0f, 1f, 1f, 266, 177)]
         public async Task RetouchFitPreview_RendersTheFullCanvasOnce(
             string name, int steps, float straighten, float aspect,
             float cl, float ct, float cw, float ch, int expectW, int expectH)

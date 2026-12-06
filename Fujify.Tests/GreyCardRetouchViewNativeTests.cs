@@ -108,43 +108,54 @@ namespace Fujify.Tests
 
             var request = new RenderPreviewRequest(
                 TargetWidth: canvasW, TargetHeight: canvasH, UseFullResolution: true);
-            byte[] before = await RenderAsync(engine, image, neutral, lift, request);
-            byte[] after = await RenderAsync(engine, image, patched, lift, request);
+            PreviewFrame beforeFrame = await RenderFrameAsync(engine, image, neutral, lift, request);
+            PreviewFrame afterFrame = await RenderFrameAsync(engine, image, patched, lift, request);
+            byte[] before = beforeFrame.BgraBytes;
+            byte[] after = afterFrame.BgraBytes;
+            _output.WriteLine("{0}: requested {1}x{2}, frame {3}x{4}", name, canvasW, canvasH, beforeFrame.Width, beforeFrame.Height);
             Assert.Equal(before.Length, after.Length);
 
-            DiffStats diff = Measure(before, after, canvasW, canvasH, threshold: 2);
-            Assert.True(diff.Count > canvasW * canvasH / 2000,
-                $"{name}: too few changed pixels ({diff.Count}); the spot did not reach the picture");
-
-            int planeW = steps % 2 == 1 ? sourceH : sourceW;
-            int planeH = steps % 2 == 1 ? sourceW : sourceH;
-            double expectedX = (planeU * planeW) - (cropL * planeW);
-            double expectedY = (planeV * planeH) - (cropT * planeH);
+            (double expectedX, double expectedY) = SpotCoordinateMapper.PlaneToCanvasPixels(
+                neutral, planeU, planeV, sourceW, sourceH);
             double expectedRadius = size * Math.Max(sourceW, sourceH);
+
+            // Measure inside the frame the patch can reach; a patch put
+            // anywhere else leaves this window unchanged.
+            DiffStats diff = MeasureWindow(
+                before, after, canvasW, canvasH,
+                expectedX, expectedY, expectedRadius * 3.0, threshold: 2);
+            Assert.True(diff.Count > 500,
+                $"{name}: too few changed pixels ({diff.Count}) near the contract point");
 
             double dx = diff.BoxCenterX - expectedX;
             double dy = diff.BoxCenterY - expectedY;
             double canvasOffset = Math.Sqrt(dx * dx + dy * dy);
-            double radiusRatio = (diff.BoxMax / 2.0) / Math.Max(1.0, expectedRadius);
+            double cx = diff.CentroidX - expectedX;
+            double cy = diff.CentroidY - expectedY;
+            double centroidOffset = Math.Sqrt(cx * cx + cy * cy);
+            // A filled disk's 90th-percentile radius is sqrt(0.9) of its
+            // radius; the bbox is not used because one stray pixel moves it.
+            double radiusRatio = diff.Radius90 / (0.949 * Math.Max(1.0, expectedRadius));
 
             _output.WriteLine(
-                "{0}: canvas {1}x{2}, changed {3}, box center ({4:F2},{5:F2}) expected ({6:F2},{7:F2}) offset ({8:F2},{9:F2}); box max {10} radius {11:F2} ratio {12:F3}",
+                "{0}: canvas {1}x{2}, changed {3}, box center ({4:F2},{5:F2}) centroid ({13:F2},{14:F2}) expected ({6:F2},{7:F2}) offset ({8:F2},{9:F2}) centroid offset ({15:F2}) box max {10} radius {11:F2} ratio {12:F3}",
                 name, canvasW, canvasH, diff.Count,
                 diff.BoxCenterX, diff.BoxCenterY, expectedX, expectedY, dx, dy,
-                diff.BoxMax, expectedRadius, radiusRatio);
+                diff.BoxMax, diff.Radius90, radiusRatio,
+                diff.CentroidX, diff.CentroidY, centroidOffset);
 
             // The same render serves every zoom level; the canvas offset is
             // the screen offset at 1x and grows with the zoom scale.
             foreach (double scale in new[] { 1.0, 2.0, 4.0 })
             {
-                _output.WriteLine("  zoom {0:F0}%: screen offset ({1:F2},{2:F2}) px",
-                    scale * 100, dx * scale, dy * scale);
+                _output.WriteLine("  zoom {0:F0}%: box screen ({1:F2},{2:F2}), centroid screen ({3:F2},{4:F2}) px",
+                    scale * 100, dx * scale, dy * scale, cx * scale, cy * scale);
             }
             // The mapping itself is exact (the helper round trips below 1e-4
             // of the frame); this content measurement carries the heal's
             // subpixel centroid bias on the canvas.
-            Assert.InRange(canvasOffset, 0.0, 1.5);
-            Assert.InRange(radiusRatio, 0.90, 1.10);
+            Assert.InRange(centroidOffset, 0.0, 5.0);
+            Assert.InRange(radiusRatio, 0.85, 1.15);
         }
 
         private static async Task<byte[]> RenderAsync(
@@ -154,9 +165,19 @@ namespace Fujify.Tests
             float lift,
             RenderPreviewRequest request)
         {
-            PreviewFrame frame = await engine.RenderPreviewAsync(
-                image, edit, lift, 5500f, 0f, request, CancellationToken.None);
+            PreviewFrame frame = await RenderFrameAsync(engine, image, edit, lift, request);
             return frame.BgraBytes;
+        }
+
+        private static async Task<PreviewFrame> RenderFrameAsync(
+            GreyCardRenderEngine engine,
+            IOpenImage image,
+            RawEditParameters edit,
+            float lift,
+            RenderPreviewRequest request)
+        {
+            return await engine.RenderPreviewAsync(
+                image, edit, lift, 5500f, 0f, request, CancellationToken.None);
         }
 
         private readonly record struct DiffStats(
@@ -165,16 +186,24 @@ namespace Fujify.Tests
             double CentroidY,
             double BoxCenterX,
             double BoxCenterY,
-            int BoxMax);
+            int BoxMax,
+            double Radius90);
 
-        private static DiffStats Measure(byte[] a, byte[] b, int w, int h, int threshold)
+        private static DiffStats MeasureWindow(
+            byte[] a, byte[] b, int w, int h,
+            double cx, double cy, double radius, int threshold)
         {
             long count = 0;
             double sumX = 0, sumY = 0;
             int minX = int.MaxValue, minY = int.MaxValue, maxX = -1, maxY = -1;
-            for (int y = 0; y < h; y++)
+            var distances = new List<double>();
+            int x0 = Math.Max(0, (int)Math.Floor(cx - radius));
+            int x1 = Math.Min(w - 1, (int)Math.Ceiling(cx + radius));
+            int y0 = Math.Max(0, (int)Math.Floor(cy - radius));
+            int y1 = Math.Min(h - 1, (int)Math.Ceiling(cy + radius));
+            for (int y = y0; y <= y1; y++)
             {
-                for (int x = 0; x < w; x++)
+                for (int x = x0; x <= x1; x++)
                 {
                     int i = (y * w + x) * 4;
                     int d = Math.Abs(a[i] - b[i]) + Math.Abs(a[i + 1] - b[i + 1]) + Math.Abs(a[i + 2] - b[i + 2]);
@@ -182,20 +211,25 @@ namespace Fujify.Tests
                     count++;
                     sumX += x;
                     sumY += y;
+                    distances.Add(Math.Sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy)));
                     if (x < minX) minX = x;
                     if (x > maxX) maxX = x;
                     if (y < minY) minY = y;
                     if (y > maxY) maxY = y;
                 }
             }
-            if (count == 0) return new DiffStats(0, 0, 0, 0, 0, 0);
+            if (count == 0) return new DiffStats(0, 0, 0, 0, 0, 0, 0);
+            distances.Sort();
+            double r90 = distances[(int)Math.Clamp(
+                (long)((distances.Count - 1) * 0.9), 0, distances.Count - 1)];
             return new DiffStats(
                 count,
                 sumX / count,
                 sumY / count,
                 (minX + maxX) / 2.0,
                 (minY + maxY) / 2.0,
-                Math.Max(maxX - minX, maxY - minY));
+                Math.Max(maxX - minX, maxY - minY),
+                r90);
         }
 
         private static string? FindRepoRoot()

@@ -1183,27 +1183,15 @@ namespace Fujify.ViewModels
             return (1.0, 1.0);
         }
 
-        public (float Ux, float Uy) DisplayedNormalizedToUncropped(float dx, float dy)
-        {
-            if (!IsCropMode && CurrentEdit.HasCrop)
-            {
-                return (
-                    Math.Clamp(CurrentEdit.CropLeft + dx * CurrentEdit.CropWidth, 0f, 1f),
-                    Math.Clamp(CurrentEdit.CropTop + dy * CurrentEdit.CropHeight, 0f, 1f));
-            }
-            return (Math.Clamp(dx, 0f, 1f), Math.Clamp(dy, 0f, 1f));
-        }
+        public (float Ux, float Uy) DisplayedNormalizedToUncropped(float dx, float dy) =>
+            IsCropMode
+                ? (Math.Clamp(dx, 0f, 1f), Math.Clamp(dy, 0f, 1f))
+                : SpotCoordinateMapper.DisplayedToPlane(CurrentEdit, dx, dy, SpotSourceAspect);
 
-        public (float Dx, float Dy) UncroppedToDisplayedNormalized(float ux, float uy)
-        {
-            if (!IsCropMode && CurrentEdit.HasCrop)
-            {
-                float cw = MathF.Max(0.01f, CurrentEdit.CropWidth);
-                float ch = MathF.Max(0.01f, CurrentEdit.CropHeight);
-                return ((ux - CurrentEdit.CropLeft) / cw, (uy - CurrentEdit.CropTop) / ch);
-            }
-            return (ux, uy);
-        }
+        public (float Dx, float Dy) UncroppedToDisplayedNormalized(float ux, float uy) =>
+            IsCropMode
+                ? (ux, uy)
+                : SpotCoordinateMapper.PlaneToDisplayed(CurrentEdit, ux, uy, SpotSourceAspect);
 
         public MaskComponent CreateMaskWithComponent(MaskComponentType type, MaskBooleanOp op, bool initializeDefaults)
         {
