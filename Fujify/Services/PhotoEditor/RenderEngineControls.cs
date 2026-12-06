@@ -165,7 +165,7 @@ namespace Fujify.Services.PhotoEditor
                     e.LutStrength = 100f;
                 }),
             new(EditControlGroup.CustomLut, "Custom LUT",
-                "A user LUT is a different input space and is not in the preview path.",
+                "A user LUT is resampled to the engine's film-LUT input and output spaces.",
                 ["FilmProfile", "CustomLutId"],
                 e => e.FilmProfile == FilmProfileId.CustomLut ||
                      !string.IsNullOrWhiteSpace(e.CustomLutId),

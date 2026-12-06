@@ -85,7 +85,11 @@ namespace Fujify.Services.PhotoEditor
         public sealed record Mapped(RawEditParameters Edit, float BaseLiftEv);
 
         public static string ToJson(
-            RawEditParameters edit, float baseLiftEv = 0f, float frameAspect = DefaultFrameAspect)
+            RawEditParameters edit,
+            float baseLiftEv = 0f,
+            float frameAspect = DefaultFrameAspect,
+            int? fujifilmKindOverride = null,
+            bool? preserveHueOverride = null)
         {
             ArgumentNullException.ThrowIfNull(edit);
 
@@ -127,9 +131,9 @@ namespace Fujify.Services.PhotoEditor
 
                 writer.WriteStartObject("fujifilm");
                 writer.WriteString("profile", edit.FilmProfile.ToString());
-                writer.WriteNumber("lut_kind", (int)edit.FilmProfile);
+                writer.WriteNumber("lut_kind", fujifilmKindOverride ?? (int)edit.FilmProfile);
                 writer.WriteNumber("strength", Clamp(edit.LutStrength / 100f, 0f, 1f));
-                writer.WriteBoolean("preserve_hue", PreservesHue(edit));
+                writer.WriteBoolean("preserve_hue", preserveHueOverride ?? PreservesHue(edit));
                 // The ACROS colour filter is Fujify's, applied only with the
                 // ACROS LUT; every other profile ignores it, as Fujify does.
                 // Omitting the field when no filter is chosen keeps every

@@ -110,7 +110,9 @@ namespace Fujify.Services.PhotoEditor
     {
         private readonly object _editLock = new();
         private readonly HashSet<FilmProfileId> _loadedLuts = new();
-        private readonly OfficialLutService _lutService = new();
+        private readonly OfficialLutService _lutService;
+        private readonly GreyCardCustomLutBinder _customLuts;
+        private string? _lastReportedCustomLutError;
         private RawEditParameters _edit = new();
         private readonly object _maskLock = new();
         private int _maskCount;
@@ -148,9 +150,22 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        public GreyCardRenderEngine(long interactiveDetailBudgetBytes = long.MaxValue)
+        /// <summary>Raised with a user-facing message when a selected
+        /// custom LUT cannot be applied; the frame renders without it.</summary>
+        public event Action<string>? CustomLutError;
+
+        public GreyCardRenderEngine(
+            long interactiveDetailBudgetBytes = long.MaxValue,
+            OfficialLutService? lutService = null)
         {
             _interactiveDetailBudgetBytes = Math.Max(0, interactiveDetailBudgetBytes);
+            _lutService = lutService ?? new OfficialLutService();
+            _customLuts = new GreyCardCustomLutBinder(
+                (kind, bytes) => GreyCardFujifilmStage.SetLut(
+                    _engine, (FilmProfileId)kind, bytes, out string? setError)
+                    ? null
+                    : setError ?? "GreyCard rejected the custom LUT.",
+                kind => GreyCardFujifilmStage.ClearLut(_engine, (FilmProfileId)kind));
             if (!GreyCardNative.IsAvailable)
             {
                 _initError = "GreyCard native library is not available.";
@@ -781,7 +796,8 @@ namespace Fujify.Services.PhotoEditor
                 RawEditParameters previewEdit = request.ForceNeutralCompare
                     ? NeutralOf(edit)
                     : edit;
-                SyncEdit(previewEdit, baseLiftEv, (float)grey.Width / Math.Max(1, grey.Height));
+                SyncEdit(previewEdit, baseLiftEv, (float)grey.Width / Math.Max(1, grey.Height),
+                    neutralFrame: request.ForceNeutralCompare);
 
                 if (request.ForceNeutralCompare)
                 {
@@ -1301,7 +1317,8 @@ namespace Fujify.Services.PhotoEditor
         private void SyncEdit(
             RawEditParameters edit,
             float baseLiftEv,
-            float frameAspect = GreyCardEditMapper.DefaultFrameAspect)
+            float frameAspect = GreyCardEditMapper.DefaultFrameAspect,
+            bool neutralFrame = false)
         {
             // The engine never sees a control it cannot honor: unsupported
             // groups are returned to their defaults on a copy, while the
@@ -1309,12 +1326,49 @@ namespace Fujify.Services.PhotoEditor
             RawEditParameters mapped = EditControlCatalog.ClearUnsupported(
                 edit, GreyCardEditControls.Controls);
 
-            if (OfficialLutService.GetSpec(mapped.FilmProfile) != null)
+            int? fujifilmKindOverride = null;
+            bool? preserveHueOverride = null;
+            if (GreyCardCustomLutBinder.IsRequested(mapped, neutralFrame))
             {
-                EnsureLut(mapped.FilmProfile);
+                if (TryBindCustomLut(mapped, out CustomLutInputSpace space, out string? lutError))
+                {
+                    // The custom cube occupies PROVIA's native kind; the
+                    // official PROVIA table is stale until it is re-uploaded.
+                    _loadedLuts.Remove(FilmProfileId.Provia);
+                    fujifilmKindOverride = (int)GreyCardCustomLutBinder.SlotKind;
+                    if (space != CustomLutInputSpace.FLog2)
+                    {
+                        // Fujify applies no hue preservation to Rec.709 or
+                        // Standard Log custom LUTs.
+                        preserveHueOverride = false;
+                    }
+                    _lastReportedCustomLutError = null;
+                }
+                else
+                {
+                    // Fall back to no LUT, never to an official one.
+                    mapped = mapped.Clone();
+                    mapped.FilmProfile = FilmProfileId.Neutral;
+                    mapped.CustomLutId = null;
+                    mapped.LutStrength = 0f;
+                    if (!string.Equals(_lastReportedCustomLutError, lutError, StringComparison.Ordinal))
+                    {
+                        _lastReportedCustomLutError = lutError;
+                        CustomLutError?.Invoke($"Custom LUT not applied: {lutError}");
+                    }
+                }
+            }
+            else if (!neutralFrame)
+            {
+                _customLuts.Clear();
+                if (OfficialLutService.GetSpec(mapped.FilmProfile) != null)
+                {
+                    EnsureLut(mapped.FilmProfile);
+                }
             }
 
-            byte[] json = Encoding.UTF8.GetBytes(GreyCardEditMapper.ToJson(mapped, baseLiftEv, frameAspect));
+            byte[] json = Encoding.UTF8.GetBytes(GreyCardEditMapper.ToJson(
+                mapped, baseLiftEv, frameAspect, fujifilmKindOverride, preserveHueOverride));
             byte[] error = new byte[4096];
             int code = GreyCardNative.gc_edit_set_json(
                 _engine, json, (UIntPtr)json.Length, error, (UIntPtr)error.Length);
@@ -1324,13 +1378,28 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
+        private bool TryBindCustomLut(
+            RawEditParameters edit,
+            out CustomLutInputSpace inputSpace,
+            out string? error)
+        {
+            if (!GreyCardCustomLutAdapter.TryBuildNativeCube(
+                    _lutService, edit.CustomLutId, out byte[] bytes,
+                    out inputSpace, out string? key, out error))
+            {
+                return false;
+            }
+            if (!_customLuts.Ensure(key!, bytes))
+            {
+                error = _customLuts.LastError ?? "GreyCard rejected the custom LUT.";
+                return false;
+            }
+            return true;
+        }
+
         private void EnsureLut(FilmProfileId profile)
         {
             if (profile == FilmProfileId.Neutral || profile == FilmProfileId.FLog2Flat) return;
-            if (profile == FilmProfileId.CustomLut)
-            {
-                throw new InvalidOperationException("Custom LUTs are not on the GreyCard preview path yet.");
-            }
             if (OfficialLutService.GetSpec(profile) == null) return;
             if (_loadedLuts.Contains(profile)) return;
 
