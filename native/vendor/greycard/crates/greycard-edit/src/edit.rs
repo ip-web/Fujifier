@@ -140,6 +140,25 @@ pub struct Edit {
     /// Never recorded ([`crate::Line::record_as`]) and never written.
     #[serde(skip)]
     pub unturned: bool,
+    /// S41: the optical finish, each 0 to 1, laid on the display-referred
+    /// picture after the look table and the vignette and before the
+    /// output sharpen and the grain. Zero keeps every picture written
+    /// before the stage; left out of the JSON at zero, so an edit that
+    /// uses none writes what it always wrote.
+    #[serde(default, skip_serializing_if = "optics_zero")]
+    pub bleach_bypass: f32,
+    #[serde(default, skip_serializing_if = "optics_zero")]
+    pub fade: f32,
+    /// The Diffusion and Halation glows, computed from the whole frame
+    /// at a low resolution (`greycard_render::finish::optics`).
+    #[serde(default, skip_serializing_if = "optics_zero")]
+    pub highlight_diffusion: f32,
+    #[serde(default, skip_serializing_if = "optics_zero")]
+    pub halation: f32,
+}
+
+fn optics_zero(value: &f32) -> bool {
+    *value == 0.0
 }
 
 fn is_unturned(turn: &u8) -> bool {
@@ -649,6 +668,10 @@ impl Default for Edit {
             lift: None,
             placed_under: 0,
             unturned: false,
+            bleach_bypass: 0.0,
+            fade: 0.0,
+            highlight_diffusion: 0.0,
+            halation: 0.0,
         }
     }
 }

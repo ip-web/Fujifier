@@ -131,6 +131,7 @@ namespace Fujify.Services.PhotoEditor
                 WriteBlackWhite(writer, edit);
                 WriteVignette(writer, edit);
                 WriteGrain(writer, edit);
+                WriteOptics(writer, edit);
                 GreyCardRetouch.WriteJson(writer, edit, frameAspect);
 
                 writer.WriteStartObject("fujifilm");
@@ -889,6 +890,25 @@ namespace Fujify.Services.PhotoEditor
             writer.WriteString("kind",
                 edit.GreyCardGrainKind == GrainKind.Tabular ? "tabular" : "cubic");
             writer.WriteEndObject();
+        }
+
+        private static void WriteOptics(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            // The optical finish's four fields, each 0..100 scaled to the
+            // native 0..1. Left out at zero so an edit that uses none keeps
+            // the JSON it always wrote.
+            float bleach = Clamp(edit.BleachBypass, 0f, 100f) / 100f;
+            float fade = Clamp(edit.Fade, 0f, 100f) / 100f;
+            float diffusion = Clamp(edit.HighlightDiffusion, 0f, 100f) / 100f;
+            float halation = Clamp(edit.Halation, 0f, 100f) / 100f;
+            if (bleach <= 0f && fade <= 0f && diffusion <= 0f && halation <= 0f)
+            {
+                return;
+            }
+            writer.WriteNumber("bleach_bypass", bleach);
+            writer.WriteNumber("fade", fade);
+            writer.WriteNumber("highlight_diffusion", diffusion);
+            writer.WriteNumber("halation", halation);
         }
 
         private static void ReadDetail(JsonElement root, RawEditParameters edit)

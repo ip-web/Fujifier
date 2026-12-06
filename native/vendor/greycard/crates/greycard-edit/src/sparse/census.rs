@@ -441,6 +441,10 @@ pub(crate) fn tree(edit: &Edit) -> Value {
         retouch => retouch_tree,
         lift,
         placed_under,
+        bleach_bypass,
+        fade,
+        highlight_diffusion,
+        halation,
     } never { unturned })
 }
 
@@ -951,6 +955,10 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
     e.tint.enabled = false;
     e.vignette.place = crate::vignette::Place::Display;
     e.grain.roughness = 0.8;
+    e.bleach_bypass = 0.5;
+    e.fade = 0.25;
+    e.highlight_diffusion = 0.75;
+    e.halation = 0.5;
     e.lens.chosen = LensChoice::Database("A lens".into());
     e.look_lut.lut = LutChoice::Named("A look".into());
     e.highlight_fill = Some("hl-1".into());

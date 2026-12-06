@@ -1256,6 +1256,65 @@ pub fn render(
         roi_region(working.width, working.height, canvas_w, canvas_h, roi)
     };
 
+    // S41: Diffusion and Halation glow from the whole frame, at a
+    // quarter of each side; an ROI tile cannot compute that locally, so
+    // the whole picture is finished and the ROI is its crop, as the
+    // capture sharpen's ROI is the full develop's. The fit preview and
+    // the export reach the same finish unchanged.
+    let spatial = edit.highlight_diffusion > 0.005 || edit.halation > 0.005;
+    if spatial && !(x0 == 0 && y0 == 0 && w == working.width && h == working.height) {
+        let locals = prepared
+            .masks
+            .as_ref()
+            .map(|v| crate::mask::convert::locals(&v.set, prepared.white.as_ref(), &v.rasters))
+            .unwrap_or_default();
+        let full_position = mask_position(
+            &edit,
+            prepared.source.width as f32,
+            prepared.source.height as f32,
+            0,
+            0,
+            working.width,
+            working.height,
+            (working.width as u32, working.height as u32),
+        );
+        let full = encode_finished(
+            engine,
+            &edit,
+            fujifilm,
+            base_lift,
+            working,
+            (working.width as u32, working.height as u32),
+            &locals,
+            &full_position,
+        )?;
+        let mut rgba = Vec::with_capacity(w * h * 3);
+        for y in y0..y0 + h {
+            for x in x0..x0 + w {
+                let o = (y * working.width + x) * 4;
+                rgba.extend_from_slice(&[
+                    full[o + 2] as f32 / 255.0,
+                    full[o + 1] as f32 / 255.0,
+                    full[o] as f32 / 255.0,
+                ]);
+            }
+        }
+        let scaled = if (w, h) != (target.0 as usize, target.1 as usize) {
+            resize(&rgba, w, h, 3, target.0 as usize, target.1 as usize)
+        } else {
+            rgba
+        };
+        let mut bgra = vec![0u8; target.0 as usize * target.1 as usize * 4];
+        for (pixel, px) in scaled.chunks_exact(3).enumerate() {
+            let o = pixel * 4;
+            bgra[o] = to8(px[2]);
+            bgra[o + 1] = to8(px[1]);
+            bgra[o + 2] = to8(px[0]);
+            bgra[o + 3] = 255;
+        }
+        return Ok(bgra);
+    }
+
     let cropped;
     let picked: &WorkingImage = if x0 == 0 && y0 == 0 && w == working.width && h == working.height {
         working

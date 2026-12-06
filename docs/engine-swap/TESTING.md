@@ -91,6 +91,19 @@ S40 adds two Fast classes (`GreyCardRetouchMapperTests`, nine cases and
 DLL and the repo RAW), plus six Rust cases in the FFI crate. The six
 `DefaultEngineByteIdentity` hashes are unchanged.
 
+Coverage check, 2026-12-06, after S41 (optical effects): 844 tests
+across 94 classes (47 Fast, 12 Native, 11 Slow, 24 Study), no overlap.
+S41 adds one Fast class (`PhotoEditorOpticalVmTests`, five cases) and
+one Native class (`GreyCardOpticalNativeTests`, seven cases, skipped
+without the GreyCard DLL and the repo RAW), plus five Rust cases (four
+gates and the ignored 24 MP cost case) and the 0022 patch marker. The
+catalog suite now expects the optical group on GreyCard. The Fast+Native
+batch of 723 cases ran 710 passed, 11 skipped and two pre-existing
+failures outside S41: `GreyCardPreparedCacheTests` (S30, made stale by
+S38's sharpen-on ROI rule) and `GreyCardRetouchNativeTests.HealAndClone…`
+(a negative spot id reaching the native u64). The six
+`DefaultEngineByteIdentity` hashes are unchanged.
+
 The V1 viewport adds `GreyCardViewportTests` to Native: a capability and
 fallback check (live/frozen masks), and 1:1 render parity against the
 CPU finish on X-T4 + the local official PROVIA LUT for Color Chrome
@@ -176,6 +189,7 @@ parallelism and the shared fixtures.
 | Fast (`Fast`+`Native`, after S37 detail controls) | 53 | — | 122.0 s | 2026-12-06, batched one-class-per-process, 0 failures |
 | Fast (`Fast`+`Native`, S37 re-run) | 53 | — | 138.7 s | 2026-12-06, batched one-class-per-process, 0 failures |
 | Fast (`Fast`+`Native`, after S40 retouch) | 46 | — | 0.25 s | 2026-12-06, filtered retouch classes, 15 tests, 0 failures |
+| Fast (`Fast`+`Native`, after S41 optical) | 59 | — | 140 s | 2026-12-06, 723 total, 710 pass, 11 skip, 2 pre-existing failures (S30 prepared cache, S40 retouch heal) |
 | Full gate (`-All`) | 58 (before S32) | 493.1 s | 451.9 s | -8% |
 | Full gate (`-All`, after S32) | 63 | — | 459.8 s | — |
 | Full gate (`-All`, after S33) | 65 | — | 588.7 s | — |

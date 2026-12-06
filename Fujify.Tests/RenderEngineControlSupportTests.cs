@@ -93,6 +93,7 @@ namespace Fujify.Tests
             Assert.True(controls.IsApproximate(EditControlGroup.CustomLut));
             Assert.True(controls.IsEnabled(EditControlGroup.Masks));
             Assert.True(controls.IsEnabled(EditControlGroup.Retouch));
+            Assert.True(controls.IsEnabled(EditControlGroup.OpticalEffects));
 
             foreach (EditControlGroup group in new[]
                      {
@@ -104,7 +105,6 @@ namespace Fujify.Tests
                          EditControlGroup.HotPixels,
                          EditControlGroup.PointColor,
                          EditControlGroup.Calibration,
-                         EditControlGroup.OpticalEffects,
                          EditControlGroup.GeometryFine,
                          EditControlGroup.LensBlur
                      })
@@ -318,7 +318,7 @@ namespace Fujify.Tests
                 Assert.True(greyVm.HasUnappliedControls);
                 Assert.DoesNotContain("Texture, clarity & structure", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
                 Assert.Contains("Sharpen detail", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
-                Assert.Contains("Optical effects", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
+                Assert.DoesNotContain("Optical effects", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
 
                 var fujiSettings = new SettingsService(Path.Combine(dir, "fuji.json"));
                 fujiSettings.Settings.EditorRenderEngine = "Fujify";
