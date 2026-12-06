@@ -110,10 +110,19 @@ namespace Fujify.Tests
             var vig = RenderStats("vignette -70", vignette);
 
             var grain = baselineEdit.Clone();
-            grain.GrainAmount = 80f;
-            grain.GrainSizeNumeric = 50f;
-            grain.GrainRoughness = 50f;
-            var gr = RenderStats("grain 80", grain);
+            grain.GreyCardGrainAmount = 1.5f;
+            grain.GreyCardGrainSize = 1.0f;
+            grain.GreyCardGrainRoughness = 0.5f;
+            var gr = RenderStats("GreyCard grain 1.5/size 1.0/rough 0.5", grain);
+
+            // The S21 case predates the GreyCard mapper: the Fujify grain
+            // fields are kept in the edit but are not sent (WriteGrain), so
+            // on their own they must not add grain energy.
+            var legacyGrain = baselineEdit.Clone();
+            legacyGrain.GrainAmount = 80f;
+            legacyGrain.GrainSizeNumeric = 50f;
+            legacyGrain.GrainRoughness = 50f;
+            var legacyGr = RenderStats("legacy grain 80 (not mapped)", legacyGrain);
 
             Assert.True(cUp.MeanLuma > baseStats.MeanLuma * 1.02,
                 $"{name}: an upward master curve should brighten ({baseStats.MeanLuma:F4} -> {cUp.MeanLuma:F4})");
@@ -125,6 +134,8 @@ namespace Fujify.Tests
                 $"{name}: a negative vignette should darken the corners ({baseStats.CornerRatio:F4} -> {vig.CornerRatio:F4})");
             Assert.True(gr.HighFrequency > baseStats.HighFrequency * 1.03,
                 $"{name}: grain should add fine energy ({baseStats.HighFrequency:F4} -> {gr.HighFrequency:F4})");
+            Assert.True(Math.Abs(legacyGr.HighFrequency - baseStats.HighFrequency) <= baseStats.HighFrequency * 0.01,
+                $"{name}: the unmapped Fujify grain must not change fine energy ({baseStats.HighFrequency:F4} -> {legacyGr.HighFrequency:F4})");
         }
 
         private sealed record Stats(double MeanLuma, double CornerRatio, double HighFrequency);
