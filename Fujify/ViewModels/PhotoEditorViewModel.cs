@@ -714,8 +714,15 @@ namespace Fujify.ViewModels
                 SelectedPhoto.EditParameters.FilmProfile == FilmProfileId.CustomLut &&
                 !CustomLutOptions.Any(c => string.Equals(c.CustomLutId, SelectedPhoto.EditParameters.CustomLutId, StringComparison.OrdinalIgnoreCase)))
             {
-                SelectedPhoto.EditParameters.FilmProfile = AreLutsInstalled ? FilmProfileId.Provia : FilmProfileId.Neutral;
+                string? missingId = SelectedPhoto.EditParameters.CustomLutId;
+                bool greyCard = _renderEngineSeam is GreyCardRenderEngine;
+                SelectedPhoto.EditParameters.FilmProfile =
+                    !greyCard && AreLutsInstalled ? FilmProfileId.Provia : FilmProfileId.Neutral;
                 SelectedPhoto.EditParameters.CustomLutId = null;
+                if (greyCard)
+                {
+                    StatusMessage = $"Custom LUT '{missingId}' was not found. Rendering without a LUT.";
+                }
             }
 
             OnPropertyChanged(nameof(HasCustomLuts));
@@ -728,6 +735,7 @@ namespace Fujify.ViewModels
 
         public void RefreshLutStatus()
         {
+            HookCustomLutErrors();
             var missing = _lutService.GetMissingLuts();
             MissingLutsCount = missing.Count;
             AreLutsInstalled = missing.Count == 0;
