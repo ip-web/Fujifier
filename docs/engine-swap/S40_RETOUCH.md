@@ -26,13 +26,60 @@ Stage A.2b (`RawPhotoRenderEngine.cs:1144`).
 
 ## Coordinates
 
-The old pointer stores spots in the un-cropped full frame
-(`PhotoEditorView.Masking.cs:359-370`: `DisplayedNormalizedToUncropped` then
-`StartSpotAtNormalized`). Native patch points are `0..1` of the full image
-width (`retouch.rs:421`, `scale=image.width`). The mapper maps points
-directly; `Size` maps to native radius by the long-edge/width factor;
-feather and opacity map 0..100 to 0..1. Crop, rotation and straighten are
-applied later at geometry, so the patch itself carries no crop transform.
+One helper, `SpotCoordinateMapper`, owns every conversion; the pointer
+(`DisplayedNormalizedToUncropped`/`UncroppedToDisplayedNormalized`), the
+overlay (`PhotoEditorView.SpotOverlay.cs`) and the native writer
+(`GreyCardRetouch.cs`) all call it. Three frames are named:
+
+- **source**: the RAW's own orientation, W over H. The native retouch
+  runs here before geometry; native patch points and offsets are both
+  over the source **width** (`retouch.rs`, `scale=image.width`).
+- **plane**: the display orientation after the edit's quarter turns and
+  mirror, before crop. Saved spot `Points` and `SourceOffsetX/Y` are
+  normalized here: x over the plane width, y over the plane height.
+  `Size` is a fraction of the plane's long edge.
+- **canvas**: the plane after the edit's crop and, for a straighten or
+  a keystone, the largest upright fit the vendored `Geometry` takes.
+  This is the engine's frame and the editor's `ReferencePixelWidth/
+  Height`; the pointer and the overlay measure it, and it is what the
+  single-source preview renders.
+
+`PlaneToNative` turns a plane point through the turn, mirror, fine angle
+and keystone into source width units; `PlaneOffsetToNative` maps both
+endpoints so the keystone is exact; `NativeRadius` turns the saved
+long-edge fraction into the native width fraction. The canvas is
+`CanvasSize`, the fit is the vendored `effective_crop`/`largest_fit`.
+Round trips (`screen -> plane -> source -> native` and back) hold to
+`1e-4` of the frame in `SpotViewContractTests`.
+
+No stored field is reinterpreted: the saved JSON keeps the same points,
+offsets, size, feathers and opacity. The earlier mapper wrote plane
+coordinates as if there were no turn, mirror, straighten or keystone;
+that writer was wrong, not the stored values.
+
+## Single-source preview
+
+While `Spots.Count > 0` and the GreyCard seam is active (not crop mode,
+not compare), the editor renders the engine frame **once** at full
+resolution, keyed by the edit (the mapper JSON, the base lift, the
+as-shot white balance and the overlay flags), never by the view. The fit
+view is that bitmap scaled by the view matrix; a lower zoom is the same;
+a higher zoom is a crop of it at 1:1, placed at the ROI. Zooming and
+panning make no engine request; an edit replaces the source. Clearing
+the last spot releases it.
+
+Memory at 24 MP: the source is one BGRA bitmap, 96 MB (2.4e7 x 4), plus
+one view crop bounded by the physical viewport (about 10 MB at 2K). A
+fit view no longer copies a second full buffer. Zero spots keep the
+reduced preview and the byte identity.
+
+The GreyCard wrapper used to send the display size as the ROI of a
+whole-frame request; on a turned canvas the engine measured that rect
+against the turned canvas and cut the develop before stretching it. It
+now sends a zero ROI, the engine's own "whole picture" (`preview.rs`
+`roi_region`). The Fujify Skia GPU finish no longer draws the GreyCard
+editor preview while that seam is active, so the shown picture is the
+one the ROI and the export develop.
 
 ## Old-versus-native differences
 
@@ -130,3 +177,15 @@ and 8x. Zero patches keep the reduced preview path byte-identical
 (still max 145 / mean 5.25, the inherent binned-decode gap). Tolerance:
 max <= 2 per channel at the same output size; the remaining variation
 is decide-order rounding, not the retouch.
+
+The follow-up (`fix/retouch-view-parity`) measured the remaining app
+path: the fit render set the reference from its 1600-wide output while
+the ROI was read as source pixels, the mapper ignored orientation, and
+the wrapper's whole-frame ROI cut a turned canvas. After the coordinate
+contract and the single-source preview: the fit request targets the
+canvas exactly, a zoom makes no second engine request, the mapper
+matches the geometry oracle to `1e-4`, and the real-RAW changed-pixel
+box/centroid sits -0.6..3.7 px from the contract point with a radius
+ratio 0.98..1.01 (was 1973 px and 0.674 for a quarter turn). The
+contract gates are `SpotViewContractTests` (Fast, 57 cases) and
+`GreyCardRetouchViewNativeTests` (Native, 6 cases).

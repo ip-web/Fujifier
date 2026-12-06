@@ -4651,7 +4651,11 @@ namespace Fujify.ViewModels
                 if (IsFullResolutionPreview && !keepLowResCropProxy)
                 {
                     _activeDecodedRaw = fullRaw;
-                    if (!IsFitZoom && ReferencePixelWidth > 0 && ReferencePixelWidth != fullRaw.Width)
+                    // With a retouch the reference frame is the full display
+                    // canvas (crop and turn applied), not the sensor frame:
+                    // the ROI, the pointer and the overlay all measure it.
+                    bool retouchCanvas = IsGreyCardPreviewActive && item.EditParameters.Spots.Count > 0;
+                    if (!retouchCanvas && !IsFitZoom && ReferencePixelWidth > 0 && ReferencePixelWidth != fullRaw.Width)
                     {
                         double ratio = (double)ReferencePixelWidth / fullRaw.Width;
                         _zoomLevel = Math.Clamp(_zoomLevel * ratio, 0.05, 6.0);
@@ -4660,8 +4664,16 @@ namespace Fujify.ViewModels
                     }
                     if (!deferMobileHeavyWork)
                     {
-                        ReferencePixelWidth = fullRaw.Width;
-                        ReferencePixelHeight = fullRaw.Height;
+                        if (retouchCanvas)
+                        {
+                            (ReferencePixelWidth, ReferencePixelHeight) = SpotCoordinateMapper.CanvasSize(
+                                item.EditParameters, fullRaw.Width, fullRaw.Height);
+                        }
+                        else
+                        {
+                            ReferencePixelWidth = fullRaw.Width;
+                            ReferencePixelHeight = fullRaw.Height;
+                        }
                         ImageDimensionsText = $"{fullRaw.Width}×{fullRaw.Height} px";
                         StatusMessage = $"Full resolution {item.FileName} ({fullRaw.Width}×{fullRaw.Height} px, {sw.ElapsedMilliseconds} ms)";
                         ScheduleRender(immediate: true, saveToCatalog: false);
@@ -5437,6 +5449,13 @@ namespace Fujify.ViewModels
             {
                 return false;
             }
+            // The GreyCard seam owns the picture; the Fujify Skia finish
+            // carries the old engine's retouch and colour, so it must not
+            // take the editor preview over.
+            if (IsGreyCardPreviewActive)
+            {
+                return false;
+            }
             if (!GpuPhotoRenderPipeline.CanUseGpuFastPath(
                     snapshot,
                     hasOverlayMask: GetActiveMaskOverlayId() != null,
@@ -6151,6 +6170,10 @@ namespace Fujify.ViewModels
 
         private async Task RenderRegionPreviewAsync(long gen, int roiX, int roiY, int roiW, int roiH)
         {
+            if (await TryRenderRetouchRegionPreviewAsync(gen, roiX, roiY, roiW, roiH).ConfigureAwait(false))
+            {
+                return;
+            }
             var raw = _activeFullRaw;
             var photo = SelectedPhoto;
             if (raw == null || photo == null || !string.Equals(_activeDecodedPath, photo.FilePath, StringComparison.OrdinalIgnoreCase))
@@ -6335,6 +6358,13 @@ namespace Fujify.ViewModels
 
         private async Task RenderActivePreviewAsync(long gen, bool useFullRes)
         {
+            // S40 follow-up: with a retouch the one full-develop render is
+            // kept and every view derives from it; no edit means the
+            // reduced preview path below is untouched.
+            if (await TryRenderRetouchFitPreviewAsync(gen).ConfigureAwait(false))
+            {
+                return;
+            }
             // S40: a retouch changes the developed picture as a patch is
             // dragged or its source is chosen; the fit preview must use the
             // full-resolution develop so the binned decode cannot reorder

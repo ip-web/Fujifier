@@ -835,8 +835,12 @@ namespace Fujify.Services.PhotoEditor
                     TargetHeight = (uint)height,
                     RoiX = hasRoi ? (uint)Math.Max(0, request.RoiX) : 0u,
                     RoiY = hasRoi ? (uint)Math.Max(0, request.RoiY) : 0u,
-                    RoiWidth = hasRoi ? (uint)Math.Max(1, request.RoiW) : (uint)grey.Metadata.DisplayWidth,
-                    RoiHeight = hasRoi ? (uint)Math.Max(1, request.RoiH) : (uint)grey.Metadata.DisplayHeight,
+                    // A zero width and height mean the whole picture to
+                    // the engine. Filling the display size here made the
+                    // engine measure an unrotated frame on the turned
+                    // canvas and cut the whole-frame develop short.
+                    RoiWidth = hasRoi ? (uint)Math.Max(1, request.RoiW) : 0u,
+                    RoiHeight = hasRoi ? (uint)Math.Max(1, request.RoiH) : 0u,
                     Format = 1,
                     Generation = request.Generation
                 };

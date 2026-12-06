@@ -60,7 +60,7 @@ namespace Fujify.Services.PhotoEditor
             var usedIds = new HashSet<long>();
             foreach (SpotAdjustment spot in edit.Spots)
             {
-                if (!TryPatch(spot, frameAspect, out Patch patch))
+                if (!TryPatch(spot, edit, frameAspect, out Patch patch))
                 {
                     continue;
                 }
@@ -108,7 +108,8 @@ namespace Fujify.Services.PhotoEditor
             writer.WriteEndObject();
         }
 
-        private static bool TryPatch(SpotAdjustment spot, float frameAspect, out Patch patch)
+        private static bool TryPatch(
+            SpotAdjustment spot, RawEditParameters edit, float frameAspect, out Patch patch)
         {
             patch = default;
             if (spot.Points.Count == 0)
@@ -129,21 +130,27 @@ namespace Fujify.Services.PhotoEditor
             var points = new (float X, float Y)[spot.Points.Count];
             for (int i = 0; i < spot.Points.Count; i++)
             {
-                // The spot list keeps x over the width and y over the
-                // height; the native patch measures both over the width,
-                // so y turns by the frame's aspect.
-                points[i] = (spot.Points[i].X, spot.Points[i].Y / frameAspect);
+                // Saved points are normalized in the display-oriented plane
+                // (crop excluded); the native patch runs before geometry and
+                // measures both coordinates over the source width. The one
+                // helper owns the turn, mirror, straighten and keystone.
+                points[i] = SpotCoordinateMapper.PlaneToNative(
+                    edit, spot.Points[i].X, spot.Points[i].Y, frameAspect);
             }
             (float X, float Y)? source = null;
             if (spot.SourceOffsetX.HasValue && spot.SourceOffsetY.HasValue)
             {
-                source = (spot.SourceOffsetX.Value, spot.SourceOffsetY.Value / frameAspect);
+                source = SpotCoordinateMapper.PlaneOffsetToNative(
+                    edit,
+                    spot.Points[0].X, spot.Points[0].Y,
+                    spot.SourceOffsetX.Value, spot.SourceOffsetY.Value,
+                    frameAspect);
             }
             long id = StableId(spot.Id);
             patch = new Patch(
                 id,
                 method,
-                spot.Size * Math.Max(1f, 1f / frameAspect),
+                SpotCoordinateMapper.NativeRadius(spot.Size, frameAspect),
                 spot.Feather / 100f,
                 spot.Opacity / 100f,
                 points,
