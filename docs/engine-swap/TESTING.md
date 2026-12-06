@@ -143,6 +143,37 @@ Slow case in `GreyCardCropDevelopTests` (`MaskedGeometryRoiMatchesTheWholeFrame`
 an X-T4 masked develop with straighten and keystone, the centre and
 corner ROI against the whole-frame result, and a masked PNG export).
 
+Coverage check and gate record, 2026-12-06, after the C1
+camera-attribution merge: branch `feat/camera-attribution` (commits
+`a63fb7c`, `386aa39`, `3cad61e`, `09cb49f`), merged as `f6659f5`; the
+diff is the Apache-2.0 licence text, the Photon attribution notice, a
+comment-only `AndroidCameraService.cs` edit and
+`docs/camera-photon/PORT_PLAN.md`. The full gate at C1 merge time showed
+6 pre-existing failures in the two stale Study classes
+(`GreyCardDetailSampleTests`, `GreyCardPostLutSampleTests`), unrelated to
+C1; the gate record was held until the repair `15a5823` landed. The green
+`-All` gate after that repair ran 95 classes in 726.9 s: 838 passed, 0
+failed, 11 skipped (the visual-inspection `[Fact(Skip)]` cases). The
+native categories executed (36 cases, 0 skipped: 21 in the preserved
+class logs plus 15 re-run on the same build), `DefaultEngineByteIdentityTests`
+ran its 3 cases with the six SHA-256 hashes matching the
+`M2_MASKS.md` baseline unchanged, and both repaired Study classes
+executed on all three RAWs with movable deltas (D60 sharpen
+high-frequency 0.0425 → 0.0697; X-T4 grain 0.0290 → 0.0438).
+
+Study-test repair, 2026-12-06: branch `feat/study-greycard-fields`,
+commit `15a5823`, merged as `278eb0a` (`merge(tests): repair stale
+GreyCard detail/grain study cases`); two test files only. The S19/S21
+sample cases now drive `GreyCardSharpenAmount` and the
+`GreyCardGrainAmount/Size/Roughness` trio through the mapper, and each
+adds a legacy-field-alone no-op guard. Gate command
+`pwsh scripts/run-tests-batched.ps1 -All`: 95 classes, 838 passed, 0
+failed, 11 skipped; native ran (36, 0 skipped);
+`DefaultEngineByteIdentityTests` 3/3 with the six hashes unchanged; both
+Study classes executed on D60/X-T4/Z6 with the printed deltas above. The
+`wip/engine-switch` merge-tree dry-check was clean before and after this
+merge.
+
 ## Commands
 
 | Loop | Command | What runs |
@@ -205,6 +236,7 @@ parallelism and the shared fixtures.
 | Full gate (`-All`, after the masks, S35) | 82 | — | 681.0 s | 2026-12-06, 770 tests, 0 failures |
 | Full gate (`-All`, after S36 custom LUT) | 84 | — | 665.3 s | 2026-12-06, 797 tests, 0 failures |
 | Full gate (`-All`, S36 re-run) | 84 | — | 721.9 s | 2026-12-06, 797 tests, 0 failures |
+| Full gate (`-All`, after C1 + Study repair) | 95 | — | 726.9 s | 2026-12-06, 838 passed, 0 failed, 11 skipped; native 36/0 skipped; six byte-identity hashes unchanged |
 | Zoom region (`PhotoEditorZoomRegionTests`) | 1 | — | 4.9 s | 2026-12-05, 11 tests, 0 failures |
 | Viewport host status (`GreyCardViewportHostTests`) | 1 | — | 154 ms | 2026-12-05, 15/15 stress runs under `--blame-hang` |
 
@@ -229,7 +261,11 @@ GreyCard merge (2026-12-05), and once at 681.0 s / 0 failures across 82
 classes (770 tests) after the masks merge (S35) (2026-12-06), once at 665.3 s
 / 0 failures across 84 classes (797 tests) after the custom-LUT merge (S36),
 and again at 721.9 s / 0 failures across 84 classes (797 tests) for the S36
-re-run (2026-12-06). The S36 merge now has both ceremonial passes.
+re-run (2026-12-06). The S36 merge now has both ceremonial passes, and the
+C1 camera-attribution merge plus the Study-test repair `15a5823` (merges
+`f6659f5` and `278eb0a`) passed once at 726.9 s / 0 failures across 95
+classes: 849 cases, 838 passed and the 11 visual-inspection skips
+(2026-12-06).
 
 ### Slowest classes before
 
