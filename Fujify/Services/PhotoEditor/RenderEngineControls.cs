@@ -268,18 +268,27 @@ namespace Fujify.Services.PhotoEditor
                 e => MathF.Abs(e.Defringe) > 0.01f,
                 e => e.Defringe = 0f),
             new(EditControlGroup.Sharpen, "Sharpening",
-                "Amount, radius and edge masking; GreyCard uses its own output-sharpening fields.",
+                "Amount, radius and edge masking; GreyCard uses its own output-sharpening and capture-sharpening fields.",
                 [
                     "Sharpness", "SharpenRadius", "SharpenMasking",
                     "GreyCardSharpenAmount", "GreyCardSharpenRadius",
-                    "GreyCardSharpenThreshold"
+                    "GreyCardSharpenThreshold",
+                    "GreyCardCaptureSharpenEnabled", "GreyCardCaptureSharpenAutoRadius",
+                    "GreyCardCaptureSharpenRadius", "GreyCardCaptureSharpenIterations",
+                    "GreyCardCaptureSharpenAutoThreshold", "GreyCardCaptureSharpenThreshold"
                 ],
                 e => MathF.Abs(e.Sharpness) > 0.01f ||
                      MathF.Abs(e.SharpenRadius - 1f) > 0.001f ||
                      MathF.Abs(e.SharpenMasking) > 0.01f ||
                      MathF.Abs(e.GreyCardSharpenAmount) > 0.01f ||
                      MathF.Abs(e.GreyCardSharpenRadius - 1f) > 0.001f ||
-                     MathF.Abs(e.GreyCardSharpenThreshold) > 0.01f,
+                     MathF.Abs(e.GreyCardSharpenThreshold) > 0.01f ||
+                     !e.GreyCardCaptureSharpenEnabled ||
+                     !e.GreyCardCaptureSharpenAutoRadius ||
+                     MathF.Abs(e.GreyCardCaptureSharpenRadius - 0.75f) > 0.001f ||
+                     e.GreyCardCaptureSharpenIterations != 10 ||
+                     !e.GreyCardCaptureSharpenAutoThreshold ||
+                     MathF.Abs(e.GreyCardCaptureSharpenThreshold) > 0.01f,
                 e =>
                 {
                     e.Sharpness = 0f;
@@ -288,6 +297,12 @@ namespace Fujify.Services.PhotoEditor
                     e.GreyCardSharpenAmount = 0f;
                     e.GreyCardSharpenRadius = 1f;
                     e.GreyCardSharpenThreshold = 0f;
+                    e.GreyCardCaptureSharpenEnabled = true;
+                    e.GreyCardCaptureSharpenAutoRadius = true;
+                    e.GreyCardCaptureSharpenRadius = 0.75f;
+                    e.GreyCardCaptureSharpenIterations = 10;
+                    e.GreyCardCaptureSharpenAutoThreshold = true;
+                    e.GreyCardCaptureSharpenThreshold = 0f;
                 }),
             new(EditControlGroup.SharpenDetail, "Sharpen detail",
                 "Sharpen detail is not available with the GreyCard engine.",

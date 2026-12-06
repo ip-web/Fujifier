@@ -223,7 +223,15 @@ namespace Fujify.Tests
             Assert.Equal(0.40f, lens.GetProperty("defringe_purple_amount").GetSingle(), 4);
             Assert.Equal(0.40f, lens.GetProperty("defringe_green_amount").GetSingle(), 4);
 
-            Assert.False(root.TryGetProperty("sharpen", out _));
+            // S38: the capture section is written beside the output one,
+            // at the engine defaults for an edit that leaves it untouched.
+            JsonElement capture = root.GetProperty("sharpen");
+            Assert.True(capture.GetProperty("enabled").GetBoolean());
+            Assert.True(capture.GetProperty("auto_radius").GetBoolean());
+            Assert.Equal(0.75f, capture.GetProperty("radius").GetSingle(), 3);
+            Assert.Equal(10, capture.GetProperty("iterations").GetInt32());
+            Assert.True(capture.GetProperty("auto_threshold").GetBoolean());
+            Assert.Equal(0f, capture.GetProperty("threshold").GetSingle(), 5);
             JsonElement sharp = root.GetProperty("output_sharpen");
             Assert.True(sharp.GetProperty("enabled").GetBoolean());
             Assert.Equal(1.00f, sharp.GetProperty("amount").GetSingle(), 4);
@@ -244,6 +252,10 @@ namespace Fujify.Tests
             Assert.Equal(100f, back.Edit.GreyCardSharpenAmount, 3);
             Assert.Equal(2f, back.Edit.GreyCardSharpenRadius, 3);
             Assert.Equal(5f, back.Edit.GreyCardSharpenThreshold, 3);
+            Assert.True(back.Edit.GreyCardCaptureSharpenEnabled);
+            Assert.True(back.Edit.GreyCardCaptureSharpenAutoRadius);
+            Assert.Equal(10, back.Edit.GreyCardCaptureSharpenIterations);
+            Assert.True(back.Edit.GreyCardCaptureSharpenAutoThreshold);
             Assert.True(back.Edit.GreyCardNoiseEnabled);
             Assert.Equal(2.25f, back.Edit.GreyCardNoiseStrength, 3);
             // The Fujify-only values are not carried by the GreyCard JSON.

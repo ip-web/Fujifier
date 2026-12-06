@@ -122,6 +122,7 @@ namespace Fujify.Services.PhotoEditor
                 WriteDetail(writer, edit);
                 WriteNoise(writer, edit);
                 WriteSharpen(writer, edit);
+                WriteCaptureSharpen(writer, edit);
                 WriteLens(writer, edit);
                 WriteCurves(writer, edit);
                 WriteGrading(writer, edit);
@@ -193,6 +194,7 @@ namespace Fujify.Services.PhotoEditor
                 ReadDetail(root, edit);
                 ReadNoise(root, edit);
                 ReadSharpen(root, edit);
+                ReadCaptureSharpen(root, edit);
                 ReadLens(root, edit);
                 ReadCurves(root, edit);
                 ReadGrading(root, edit);
@@ -517,9 +519,8 @@ namespace Fujify.Services.PhotoEditor
         /// GreyCard's own output unsharp mask: amount 0..200 % to 0..2,
         /// radius kept in pixels, threshold 0..10 % to 0..0.1 with zero
         /// meaning no threshold. The Fujify amount, radius and masking are
-        /// kept in the edit but are not sent. GreyCard's capture
-        /// deconvolution is left at its engine default because Fujify has
-        /// no separate capture-sharpen control.
+        /// kept in the edit but are not sent. The capture deconvolution is
+        /// written by <see cref="WriteCaptureSharpen"/>.
         /// </summary>
         private static void WriteSharpen(Utf8JsonWriter writer, RawEditParameters edit)
         {
@@ -532,6 +533,29 @@ namespace Fujify.Services.PhotoEditor
             writer.WriteNumber("amount", on ? amount / 100f : 0f);
             writer.WriteNumber("radius", Clamp(edit.GreyCardSharpenRadius, 0.5f, 3f));
             writer.WriteNumber("threshold", threshold > 0f ? threshold / 100f : 0f);
+            writer.WriteEndObject();
+        }
+
+        /// <summary>
+        /// GreyCard's capture deconvolution, the develop stage that runs
+        /// before the noise reduction and ahead of the detail stages: the
+        /// engine's own defaults are enabled, auto radius, 0.75 px, 10
+        /// iterations, auto threshold and no threshold. Radius, iterations
+        /// and threshold only act when their auto switches are off.
+        /// </summary>
+        private static void WriteCaptureSharpen(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            float radius = Clamp(edit.GreyCardCaptureSharpenRadius, 0.4f, 2f);
+            int iterations = Math.Clamp(edit.GreyCardCaptureSharpenIterations, 1, 20);
+            float threshold = Clamp(edit.GreyCardCaptureSharpenThreshold, 0f, 100f) / 100f;
+
+            writer.WriteStartObject("sharpen");
+            writer.WriteBoolean("enabled", edit.GreyCardCaptureSharpenEnabled);
+            writer.WriteBoolean("auto_radius", edit.GreyCardCaptureSharpenAutoRadius);
+            writer.WriteNumber("radius", radius);
+            writer.WriteNumber("iterations", iterations);
+            writer.WriteBoolean("auto_threshold", edit.GreyCardCaptureSharpenAutoThreshold);
+            writer.WriteNumber("threshold", threshold);
             writer.WriteEndObject();
         }
 
@@ -868,6 +892,28 @@ namespace Fujify.Services.PhotoEditor
             edit.GreyCardSharpenRadius = Clamp(ReadFloat(sharpen, "radius", 1f), 0.5f, 3f);
             edit.GreyCardSharpenThreshold = Clamp(
                 ReadFloat(sharpen, "threshold", 0f) * 100f, 0f, 10f);
+        }
+
+        private static void ReadCaptureSharpen(JsonElement root, RawEditParameters edit)
+        {
+            if (!root.TryGetProperty("sharpen", out JsonElement sharpen) ||
+                sharpen.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+            edit.GreyCardCaptureSharpenEnabled =
+                !sharpen.TryGetProperty("enabled", out JsonElement e) ||
+                e.ValueKind != JsonValueKind.False;
+            edit.GreyCardCaptureSharpenAutoRadius = !sharpen.TryGetProperty(
+                "auto_radius", out JsonElement ar) || ar.ValueKind != JsonValueKind.False;
+            edit.GreyCardCaptureSharpenRadius = Clamp(
+                ReadFloat(sharpen, "radius", 0.75f), 0.4f, 2f);
+            edit.GreyCardCaptureSharpenIterations = (int)Math.Clamp(
+                ReadFloat(sharpen, "iterations", 10f), 1f, 20f);
+            edit.GreyCardCaptureSharpenAutoThreshold = !sharpen.TryGetProperty(
+                "auto_threshold", out JsonElement at_) || at_.ValueKind != JsonValueKind.False;
+            edit.GreyCardCaptureSharpenThreshold = Clamp(
+                ReadFloat(sharpen, "threshold", 0f) * 100f, 0f, 100f);
         }
 
         private static void ReadLens(JsonElement root, RawEditParameters edit)

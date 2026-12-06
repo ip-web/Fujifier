@@ -341,6 +341,11 @@ namespace Fujify.Localization
             dict["EditorGcAmount"] = "Amount";
             dict["EditorGcRadius"] = "Radius";
             dict["EditorGcThreshold"] = "Threshold";
+            dict["EditorGcCaptureSharpen"] = "Capture sharpening";
+            dict["EditorGcCaptureEnabled"] = "Enabled";
+            dict["EditorGcAutoRadius"] = "Auto radius";
+            dict["EditorGcAutoThreshold"] = "Auto threshold";
+            dict["EditorGcIterations"] = "Iterations";
             dict["EditorGcNoiseReduction"] = "Noise reduction";
             dict["EditorGcNoiseEnabled"] = "Enabled";
             dict["EditorGcStrength"] = "Strength";

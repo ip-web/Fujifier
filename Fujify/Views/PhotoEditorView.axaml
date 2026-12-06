@@ -2892,6 +2892,35 @@
                                     </Grid>
                                     <Slider Classes="editor-slider" Minimum="0" Maximum="10" Value="{Binding GreyCardSharpenThreshold}"/>
 
+                                    <!-- Capture sharpening: enabled and auto toggles; the radius, iterations and threshold are the advanced reveal. -->
+                                    <TextBlock Text="{loc:Loc EditorGcCaptureSharpen}" Classes="editor-label" FontWeight="SemiBold" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                    <CheckBox Classes="editor-check" IsChecked="{Binding GreyCardCaptureSharpenEnabled}" Content="{loc:Loc EditorGcCaptureEnabled}"/>
+                                    <CheckBox Classes="editor-check" IsChecked="{Binding GreyCardCaptureSharpenAutoRadius}" Content="{loc:Loc EditorGcAutoRadius}"
+                                              IsEnabled="{Binding GreyCardCaptureSharpenEnabled}"/>
+                                    <CheckBox Classes="editor-check" IsChecked="{Binding GreyCardCaptureSharpenAutoThreshold}" Content="{loc:Loc EditorGcAutoThreshold}"
+                                              IsEnabled="{Binding GreyCardCaptureSharpenEnabled}"/>
+                                    <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding ShowGreyCardCaptureSharpenRadius}">
+                                        <TextBlock Text="{loc:Loc EditorGcRadius}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardCaptureSharpenRadius, StringFormat='{}{0:F2} px'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="0.4" Maximum="2" Value="{Binding GreyCardCaptureSharpenRadius}"
+                                            IsVisible="{Binding ShowGreyCardCaptureSharpenRadius}" IsEnabled="{Binding GreyCardCaptureSharpenEnabled}"/>
+
+                                    <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding ShowGreyCardCaptureSharpenRadius}">
+                                        <TextBlock Text="{loc:Loc EditorGcIterations}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardCaptureSharpenIterations, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="1" Maximum="20" TickFrequency="1" IsSnapToTickEnabled="True"
+                                            Value="{Binding GreyCardCaptureSharpenIterations}"
+                                            IsVisible="{Binding ShowGreyCardCaptureSharpenRadius}" IsEnabled="{Binding GreyCardCaptureSharpenEnabled}"/>
+
+                                    <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding ShowGreyCardCaptureSharpenThreshold}">
+                                        <TextBlock Text="{loc:Loc EditorGcThreshold}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardCaptureSharpenThreshold, StringFormat='{}{0:F0} %'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding GreyCardCaptureSharpenThreshold}"
+                                            IsVisible="{Binding ShowGreyCardCaptureSharpenThreshold}" IsEnabled="{Binding GreyCardCaptureSharpenEnabled}"/>
+
                                     <TextBlock Text="{loc:Loc EditorGcNoiseReduction}" Classes="editor-label" FontWeight="SemiBold" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                     <CheckBox Classes="editor-check" IsChecked="{Binding GreyCardNoiseEnabled}" Content="{loc:Loc EditorGcNoiseEnabled}"/>
                                     <Grid ColumnDefinitions="*,Auto">

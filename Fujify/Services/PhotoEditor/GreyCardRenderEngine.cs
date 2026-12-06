@@ -1459,6 +1459,9 @@ namespace Fujify.Services.PhotoEditor
             neutral.GreyCardSharpenAmount = 0f;
             neutral.GreyCardSharpenRadius = 1f;
             neutral.GreyCardSharpenThreshold = 0f;
+            // The old engine's "before" is unsharpened, so the capture
+            // deconvolution is off too.
+            neutral.GreyCardCaptureSharpenEnabled = false;
             neutral.GreyCardNoiseEnabled = false;
             neutral.GreyCardNoiseStrength = 1.5f;
             neutral.GreyCardGrainAmount = 0f;
