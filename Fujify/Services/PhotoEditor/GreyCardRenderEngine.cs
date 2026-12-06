@@ -1456,6 +1456,15 @@ namespace Fujify.Services.PhotoEditor
             neutral.RemoveHotPixels = false;
             neutral.Grain = EffectStrength.Off;
             neutral.GrainAmount = 0f;
+            neutral.GreyCardSharpenAmount = 0f;
+            neutral.GreyCardSharpenRadius = 1f;
+            neutral.GreyCardSharpenThreshold = 0f;
+            neutral.GreyCardNoiseEnabled = false;
+            neutral.GreyCardNoiseStrength = 1.5f;
+            neutral.GreyCardGrainAmount = 0f;
+            neutral.GreyCardGrainSize = 0.5f;
+            neutral.GreyCardGrainRoughness = 0.5f;
+            neutral.GreyCardGrainKind = GrainKind.Cubic;
             neutral.HighlightDiffusion = 0f;
             neutral.Halation = 0f;
             neutral.BleachBypass = 0f;
