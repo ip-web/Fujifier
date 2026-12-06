@@ -155,6 +155,7 @@ parallelism and the shared fixtures.
 | Fast (`Fast`+`Native`, after the masks) | 40 | — | 87.7 s | 2026-12-04, one run, all exit=0 |
 | Fast (`Fast`+`Native`, after S36 custom LUT) | 49 | — | 132.6 s | 2026-12-06, batched one-class-per-process, 0 failures |
 | Fast (`Fast`+`Native`, after S37 detail controls) | 53 | — | 122.0 s | 2026-12-06, batched one-class-per-process, 0 failures |
+| Fast (`Fast`+`Native`, S37 re-run) | 53 | — | 138.7 s | 2026-12-06, batched one-class-per-process, 0 failures |
 | Full gate (`-All`) | 58 (before S32) | 493.1 s | 451.9 s | -8% |
 | Full gate (`-All`, after S32) | 63 | — | 459.8 s | — |
 | Full gate (`-All`, after S33) | 65 | — | 588.7 s | — |
