@@ -99,7 +99,6 @@ namespace Fujify.Tests
         public async Task Compare_UsesTheNeutralEdit_CompareOffRestoresTheSpot()
         {
             var vm = CreateVm(out RecordingFakeSeam seam, PathWithExtension());
-            vm.IsSpotMode = true;
             vm.StartSpotAtNormalized(0.3f, 0.4f);
             vm.SelectedPhoto!.EditParameters.WbShiftRed = 3;
 
