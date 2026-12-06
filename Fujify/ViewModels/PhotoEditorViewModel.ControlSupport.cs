@@ -225,6 +225,7 @@ namespace Fujify.ViewModels
 
         internal void RefreshUnappliedControls()
         {
+            RefreshGreyCardMigrationNotice();
             IReadOnlyList<EditControlDefinition> unapplied =
                 Controls.Unapplied(CurrentEdit);
             bool has = unapplied.Count > 0;
