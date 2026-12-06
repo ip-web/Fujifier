@@ -23,7 +23,10 @@ using System.IO;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Fujify.Models;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
@@ -51,6 +54,10 @@ namespace Fujify.Tests
         {
             var seam = new GatedEngine();
             PhotoEditorViewModel vm = CreateVm(seam);
+            var prior = new WriteableBitmap(
+                new PixelSize(4, 4), new Vector(96, 96),
+                PixelFormat.Bgra8888, AlphaFormat.Opaque);
+            SetField(vm, "_previewBitmap", prior);
 
             var tasks = new List<Task>();
             for (int i = 1; i <= 5; i++)
@@ -70,8 +77,12 @@ namespace Fujify.Tests
                 Assert.Equal(i == 1 ? 1 : 1, seam.MaxConcurrencySeen);
             }
 
-            _output.WriteLine("entries after five quick edits: {0}, max concurrency {1}",
-                seam.Entries, seam.MaxConcurrencySeen);
+            PumpUntil(() => vm.IsRetouchRefining, TimeSpan.FromSeconds(2));
+            Assert.True(vm.IsRetouchRefining, "the editor must say it is refining");
+            Assert.Same(prior, vm.PreviewBitmap);
+            _output.WriteLine("entries after five quick edits: {0}, max concurrency {1}, refining {2}, preview kept {3}",
+                seam.Entries, seam.MaxConcurrencySeen, vm.IsRetouchRefining,
+                ReferenceEquals(vm.PreviewBitmap, prior));
             Assert.Equal(1, seam.MaxConcurrencySeen);
             Assert.Equal(1, seam.Entries);
             Assert.Equal(1, seam.WaitingGates);
@@ -81,8 +92,11 @@ namespace Fujify.Tests
             Assert.Equal(1, seam.MaxConcurrencySeen);
             Assert.Equal(2, seam.Entries);
             seam.ReleaseNext();
-            PumpUntil(() => tasks.TrueForAll(t => t.IsCompleted), TimeSpan.FromSeconds(10));
+            PumpUntil(() => tasks.TrueForAll(t => t.IsCompleted) && !vm.IsRetouchRefining,
+                TimeSpan.FromSeconds(10));
             Assert.True(tasks.TrueForAll(t => t.IsCompleted), "all superseded renders must complete");
+            Assert.False(vm.IsRetouchRefining, "the refining indicator must clear");
+            Assert.NotNull(vm.PreviewBitmap);
         }
 
         private static bool _avaloniaReady;

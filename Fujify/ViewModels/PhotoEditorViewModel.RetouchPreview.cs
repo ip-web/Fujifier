@@ -57,6 +57,15 @@ namespace Fujify.ViewModels
         // latest edit state (a superseded waiter is cancelled by its
         // token instead of queueing another full render).
         private readonly SemaphoreSlim _retouchSourceGate = new(1, 1);
+        private bool _isRetouchRefining;
+
+        /// <summary>A retouch develop is in flight; the previous preview
+        /// stays visible and the editor shows a refining indicator.</summary>
+        public bool IsRetouchRefining
+        {
+            get => _isRetouchRefining;
+            private set => SetProperty(ref _isRetouchRefining, value);
+        }
 
         /// <summary>The source's width over height: the frame the native
         /// retouch and the geometry are expressed in.</summary>
@@ -215,6 +224,7 @@ namespace Fujify.ViewModels
 
             CancellationToken ct = cts.Token;
             Dispatcher.UIThread.Post(() => IsRendering = true);
+            Dispatcher.UIThread.Post(() => IsRetouchRefining = true);
             try
             {
                 RetouchSourceFrame? source = await EnsureRetouchSourceAsync(
@@ -262,6 +272,7 @@ namespace Fujify.ViewModels
                 if (current)
                 {
                     Dispatcher.UIThread.Post(() => IsRendering = false);
+                    Dispatcher.UIThread.Post(() => IsRetouchRefining = false);
                 }
             }
             return true;
@@ -303,6 +314,7 @@ namespace Fujify.ViewModels
             try { prev?.Cancel(); } catch { }
 
             CancellationToken ct = cts.Token;
+            Dispatcher.UIThread.Post(() => IsRetouchRefining = true);
             try
             {
                 RetouchSourceFrame? source = await EnsureRetouchSourceAsync(
@@ -387,6 +399,10 @@ namespace Fujify.ViewModels
                     if (current) _retouchPreviewCts = null;
                 }
                 cts.Dispose();
+                if (current)
+                {
+                    Dispatcher.UIThread.Post(() => IsRetouchRefining = false);
+                }
             }
             return true;
         }
