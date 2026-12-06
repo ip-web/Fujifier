@@ -337,6 +337,17 @@ namespace Fujify.Localization
                 ["AutoOpenInCaptureOneDesc"] = "Start Capture One automatisch met verwerkte RAF's",
             };
             dict["EditorExportWideGamutNote"] = "Wide-gamut-exports converteren pixels uit een resultaat dat beperkt is tot weergave-sRGB; nieuwe kleuren buiten sRGB worden niet hersteld.";
+            dict["EditorGcOutputSharpen"] = "Output sharpening";
+            dict["EditorGcAmount"] = "Amount";
+            dict["EditorGcRadius"] = "Radius";
+            dict["EditorGcThreshold"] = "Threshold";
+            dict["EditorGcNoiseReduction"] = "Noise reduction";
+            dict["EditorGcNoiseEnabled"] = "Enabled";
+            dict["EditorGcStrength"] = "Strength";
+            dict["EditorGcSize"] = "Size";
+            dict["EditorGcKind"] = "Kind";
+            dict["EditorGcKindCubic"] = "Cubic";
+            dict["EditorGcKindTabular"] = "Tabular";
             _translations["nl"] = dict;
         }
     }

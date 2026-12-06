@@ -337,6 +337,17 @@ namespace Fujify.Localization
                 ["AutoOpenInCaptureOneDesc"] = "処理完了後、自動的にCapture Oneを起動して変換済みRAFを読み込みます",
             };
             dict["EditorExportWideGamutNote"] = "広色域エクスポートは表示sRGBに制限された結果からピクセルを変換します。sRGB外の新しい色は復元されません。";
+            dict["EditorGcOutputSharpen"] = "Output sharpening";
+            dict["EditorGcAmount"] = "Amount";
+            dict["EditorGcRadius"] = "Radius";
+            dict["EditorGcThreshold"] = "Threshold";
+            dict["EditorGcNoiseReduction"] = "Noise reduction";
+            dict["EditorGcNoiseEnabled"] = "Enabled";
+            dict["EditorGcStrength"] = "Strength";
+            dict["EditorGcSize"] = "Size";
+            dict["EditorGcKind"] = "Kind";
+            dict["EditorGcKindCubic"] = "Cubic";
+            dict["EditorGcKindTabular"] = "Tabular";
             _translations["ja"] = dict;
         }
     }

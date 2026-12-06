@@ -337,6 +337,17 @@ namespace Fujify.Localization
                 ["AutoOpenInCaptureOneDesc"] = "Автоматически запускает Capture One с обработанными файлами RAF",
             };
             dict["EditorExportWideGamutNote"] = "Экспорт в широком охвате преобразует пиксели из результата, ограниченного sRGB дисплея; новые цвета вне sRGB не восстанавливаются.";
+            dict["EditorGcOutputSharpen"] = "Output sharpening";
+            dict["EditorGcAmount"] = "Amount";
+            dict["EditorGcRadius"] = "Radius";
+            dict["EditorGcThreshold"] = "Threshold";
+            dict["EditorGcNoiseReduction"] = "Noise reduction";
+            dict["EditorGcNoiseEnabled"] = "Enabled";
+            dict["EditorGcStrength"] = "Strength";
+            dict["EditorGcSize"] = "Size";
+            dict["EditorGcKind"] = "Kind";
+            dict["EditorGcKindCubic"] = "Cubic";
+            dict["EditorGcKindTabular"] = "Tabular";
             _translations["ru"] = dict;
         }
     }

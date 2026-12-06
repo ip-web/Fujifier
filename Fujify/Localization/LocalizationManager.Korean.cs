@@ -337,6 +337,17 @@ namespace Fujify.Localization
                 ["AutoOpenInCaptureOneDesc"] = "처리가 완료되면 변환된 RAF와 함께 Capture One을 자동으로 실행합니다",
             };
             dict["EditorExportWideGamutNote"] = "넓은 색 영역 내보내기는 디스플레이 sRGB로 제한된 결과에서 픽셀을 변환합니다. sRGB 밖의 새 색상은 복원되지 않습니다.";
+            dict["EditorGcOutputSharpen"] = "Output sharpening";
+            dict["EditorGcAmount"] = "Amount";
+            dict["EditorGcRadius"] = "Radius";
+            dict["EditorGcThreshold"] = "Threshold";
+            dict["EditorGcNoiseReduction"] = "Noise reduction";
+            dict["EditorGcNoiseEnabled"] = "Enabled";
+            dict["EditorGcStrength"] = "Strength";
+            dict["EditorGcSize"] = "Size";
+            dict["EditorGcKind"] = "Kind";
+            dict["EditorGcKindCubic"] = "Cubic";
+            dict["EditorGcKindTabular"] = "Tabular";
             _translations["ko"] = dict;
         }
     }

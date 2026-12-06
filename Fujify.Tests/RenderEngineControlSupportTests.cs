@@ -68,6 +68,8 @@ namespace Fujify.Tests
             await using var engine = new GreyCardRenderEngine();
             RenderEngineControls controls = engine.Capabilities.Controls;
 
+            Assert.True(controls.UsesNativeDetailControls);
+
             Assert.True(controls.IsEnabled(EditControlGroup.Light));
             Assert.True(controls.IsEnabled(EditControlGroup.WhiteBalance));
             Assert.True(controls.IsEnabled(EditControlGroup.ColorGlobal));
@@ -118,6 +120,7 @@ namespace Fujify.Tests
         {
             var controls = new FujifyRenderEngineAdapter(new RawPhotoRenderEngine())
                 .Capabilities.Controls;
+            Assert.False(controls.UsesNativeDetailControls);
             foreach (EditControlGroup group in Enum.GetValues<EditControlGroup>())
             {
                 Assert.True(controls.IsEnabled(group), $"{group} should be supported on Fujify.");
@@ -268,6 +271,7 @@ namespace Fujify.Tests
                 Assert.True(greyVm.IsRenderEngineLimited);
                 Assert.True(greyVm.Controls.DetailEnabled);
                 Assert.True(greyVm.Controls.DetailApproximate);
+                Assert.True(greyVm.Controls.UsesNativeDetailControls);
                 Assert.True(greyVm.Controls.DefringeEnabled);
                 Assert.True(greyVm.Controls.SharpenEnabled);
                 Assert.True(greyVm.Controls.NoiseReductionEnabled);
@@ -326,6 +330,7 @@ namespace Fujify.Tests
 
                 Assert.Equal("Fujify", fujiVm.ActiveRenderEngineName);
                 Assert.False(fujiVm.IsRenderEngineLimited);
+                Assert.False(fujiVm.Controls.UsesNativeDetailControls);
                 Assert.True(fujiVm.Controls.DetailEnabled);
                 Assert.True(fujiVm.Controls.DynamicRangeEnabled);
             }

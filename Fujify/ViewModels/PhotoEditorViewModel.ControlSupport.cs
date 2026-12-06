@@ -138,6 +138,11 @@ namespace Fujify.ViewModels
         public bool GrainEnabled => IsEnabled(EditControlGroup.Grain);
         public string GrainReason => Reason(EditControlGroup.Grain);
 
+        /// <summary>True when the active engine exposes its own Detail
+        /// controls (GreyCard); the view swaps the Fujify rows for the
+        /// native ones.</summary>
+        public bool UsesNativeDetailControls => _controls.UsesNativeDetailControls;
+
         public bool GeometryFineEnabled => IsEnabled(EditControlGroup.GeometryFine);
         public string GeometryFineReason => Reason(EditControlGroup.GeometryFine);
 

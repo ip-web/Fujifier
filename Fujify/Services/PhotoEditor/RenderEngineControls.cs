@@ -97,8 +97,15 @@ namespace Fujify.Services.PhotoEditor
         public static RenderEngineControls AllSupported { get; } =
             Create(group => new EditControlCapability(group, EditControlSupport.Supported));
 
+        /// <summary>Whether the engine exposes its own Detail controls
+        /// instead of Fujify's sharpening, noise and grain rows. The view
+        /// reads this beside the capability table; it never inspects the
+        /// engine kind.</summary>
+        public bool UsesNativeDetailControls { get; init; }
+
         public static RenderEngineControls Create(
-            Func<EditControlGroup, EditControlCapability> factory)
+            Func<EditControlGroup, EditControlCapability> factory,
+            bool nativeDetailControls = false)
         {
             ArgumentNullException.ThrowIfNull(factory);
             var map = new Dictionary<EditControlGroup, EditControlCapability>();
@@ -106,7 +113,10 @@ namespace Fujify.Services.PhotoEditor
             {
                 map[group] = factory(group);
             }
-            return new RenderEngineControls(map);
+            return new RenderEngineControls(map)
+            {
+                UsesNativeDetailControls = nativeDetailControls
+            };
         }
 
         public EditControlCapability Get(EditControlGroup group) =>

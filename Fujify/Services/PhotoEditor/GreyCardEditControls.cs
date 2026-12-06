@@ -102,7 +102,7 @@ namespace Fujify.Services.PhotoEditor
             EditControlGroup.LensBlur => Unsupported(group,
                 "Disc bokeh lens blur is Fujify-only."),
             _ => Unsupported(group, "Not mapped.")
-        });
+        }, nativeDetailControls: true);
 
         private static EditControlCapability Supported(EditControlGroup group, string reason) =>
             new(group, EditControlSupport.Supported, reason);

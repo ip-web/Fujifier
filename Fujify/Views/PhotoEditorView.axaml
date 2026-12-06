@@ -2762,6 +2762,8 @@
                                     <TextBlock Classes="engine-note" Text="{Binding Controls.DetailReason}"
                                                IsVisible="{Binding Controls.DetailApproximate}"/>
 
+                                <!-- Fujify detail rows: shown on the default engine only. -->
+                                <StackPanel Spacing="6" IsVisible="{Binding !Controls.UsesNativeDetailControls}">
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="{loc:Loc EditorSharpness}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding Sharpness, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
@@ -2854,6 +2856,69 @@
                                     <TextBlock Grid.Column="1" Text="{Binding GrainRoughness, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
                                 <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding GrainRoughness}"/>
+                                </StackPanel>
+                                </StackPanel>
+
+                                <!-- GreyCard native detail rows: its own names and ranges. -->
+                                <StackPanel Spacing="6" IsVisible="{Binding Controls.UsesNativeDetailControls}">
+                                    <TextBlock Text="{loc:Loc EditorGcOutputSharpen}" Classes="editor-label" FontWeight="SemiBold" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorGcAmount}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardSharpenAmount, StringFormat='{}{0:F0} %'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="0" Maximum="200" Value="{Binding GreyCardSharpenAmount}"/>
+
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorGcRadius}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardSharpenRadius, StringFormat='{}{0:F1} px'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="0.5" Maximum="3" Value="{Binding GreyCardSharpenRadius}"/>
+
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorGcThreshold}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardSharpenThreshold, StringFormat='{}{0:F1} %'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="0" Maximum="10" Value="{Binding GreyCardSharpenThreshold}"/>
+
+                                    <TextBlock Text="{loc:Loc EditorGcNoiseReduction}" Classes="editor-label" FontWeight="SemiBold" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                    <CheckBox Classes="editor-check" IsChecked="{Binding GreyCardNoiseEnabled}" Content="{loc:Loc EditorGcNoiseEnabled}"/>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorGcStrength}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardNoiseStrength, StringFormat='{}{0:F2}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="0.5" Maximum="3" Value="{Binding GreyCardNoiseStrength}"
+                                            IsEnabled="{Binding GreyCardNoiseEnabled}"/>
+
+                                    <TextBlock Text="{loc:Loc EditorGrain}" Classes="editor-label" FontWeight="SemiBold" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorGcAmount}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardGrainAmount, StringFormat='{}{0:F2}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="0" Maximum="2" Value="{Binding GreyCardGrainAmount}"/>
+
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorGcSize}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardGrainSize, StringFormat='{}{0:F2}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="0.5" Maximum="2" Value="{Binding GreyCardGrainSize}"/>
+
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorGcRoughness}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardGrainRoughness, StringFormat='{}{0:F2}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="0" Maximum="1" Value="{Binding GreyCardGrainRoughness}"/>
+
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorGcKind}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Border Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8">
+                                        <Grid ColumnDefinitions="*,*">
+                                            <Button Grid.Column="0" Classes="seg-btn" Classes.active="{Binding IsGreyCardGrainCubic}"
+                                                    Command="{Binding SetGreyCardGrainKindCommand}" CommandParameter="Cubic" Content="{loc:Loc EditorGcKindCubic}"/>
+                                            <Button Grid.Column="1" Classes="seg-btn" Classes.active="{Binding IsGreyCardGrainTabular}"
+                                                    Command="{Binding SetGreyCardGrainKindCommand}" CommandParameter="Tabular" Content="{loc:Loc EditorGcKindTabular}"/>
+                                        </Grid>
+                                    </Border>
                                 </StackPanel>
                                 </StackPanel>
                             </StackPanel>
