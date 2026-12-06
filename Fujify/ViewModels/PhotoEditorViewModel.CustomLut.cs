@@ -31,7 +31,7 @@ namespace Fujify.ViewModels
         /// follows an engine switch.</summary>
         private void HookCustomLutErrors()
         {
-            if (_renderEngineSeam is GreyCardRenderEngine grey)
+            if (RenderEngineSeam.GreyCardEngine(_renderEngineSeam) is { } grey)
             {
                 if (ReferenceEquals(_customLutErrorSource, grey))
                 {

@@ -715,7 +715,7 @@ namespace Fujify.ViewModels
                 !CustomLutOptions.Any(c => string.Equals(c.CustomLutId, SelectedPhoto.EditParameters.CustomLutId, StringComparison.OrdinalIgnoreCase)))
             {
                 string? missingId = SelectedPhoto.EditParameters.CustomLutId;
-                bool greyCard = _renderEngineSeam is GreyCardRenderEngine;
+                bool greyCard = RenderEngineSeam.GreyCardEngine(_renderEngineSeam) != null;
                 SelectedPhoto.EditParameters.FilmProfile =
                     !greyCard && AreLutsInstalled ? FilmProfileId.Provia : FilmProfileId.Neutral;
                 SelectedPhoto.EditParameters.CustomLutId = null;
@@ -3230,7 +3230,7 @@ namespace Fujify.ViewModels
         }
 
         /// <summary>S-L4: Adobe .lcp import is GreyCard only.</summary>
-        public bool SupportsLcpImport => _renderEngineSeam is GreyCardRenderEngine;
+        public bool SupportsLcpImport => RenderEngineSeam.GreyCardEngine(_renderEngineSeam) != null;
 
         public string ActiveLensProfileDisplay =>
             !string.IsNullOrWhiteSpace(CurrentEdit.LensLcpFile)
@@ -3374,7 +3374,7 @@ namespace Fujify.ViewModels
 
         private async Task ExecuteImportLensProfileAsync()
         {
-            if (_renderEngineSeam is not GreyCardRenderEngine greyEngine)
+            if (RenderEngineSeam.GreyCardEngine(_renderEngineSeam) is not { } greyEngine)
             {
                 StatusMessage = "Adobe lens profiles are imported on the GreyCard engine.";
                 return;
@@ -3441,7 +3441,7 @@ namespace Fujify.ViewModels
         {
             FilteredLensProfiles.Clear();
             _lcpFiles.Clear();
-            if (_renderEngineSeam is GreyCardRenderEngine greyEngine &&
+            if (RenderEngineSeam.GreyCardEngine(_renderEngineSeam) is { } greyEngine &&
                 (_activePreviewOpenImage ?? _activeFullOpenImage) is GreyCardOpenImage greyImage)
             {
                 // S-L4: the GreyCard database's lenses, on the body's
@@ -4359,8 +4359,8 @@ namespace Fujify.ViewModels
                 var (asShotK, asShotTint) = WhiteBalanceMath.EstimateAsShotTemperatureAndTint(decoded.WbCoeffs, decoded.CamToSrgb);
                 LensfunMatchResult lensMatch;
                 GreyCardLensReport? greyLens = null;
-                if (_renderEngineSeam is GreyCardRenderEngine greyEngine &&
-                    openImage is GreyCardOpenImage greyImage)
+                if (RenderEngineSeam.TryGetGreyCardLensSource(
+                        _renderEngineSeam, openImage, out var greyEngine, out var greyImage))
                 {
                     // S-L4: the GreyCard rail asks its own database; it
                     // never calls Fujify's lensfun code.
