@@ -189,6 +189,34 @@ passed. `DefaultEngineByteIdentityTests` ran 3/3 and its six hashes
 match S33 unchanged. The vendored snapshot matched 736 files and
 `greycard_ffi.dll` stayed at fingerprint `40cde2d…` (no rebuild).
 
+Coverage check and gate record, 2026-12-06, after the C2a camera recipe
+schema merge: branch `feat/camera-recipe-schema` (commits `04a869b`,
+`146312c`), merged as `2397428` on top of `4ff4c64`. The branch adds ten
+camera-only no-op fields to `RawEditParameters` (`Tonality`, `Flash`,
+`Bloom`, `SoftLight`, `Dispersion`, `AddedNoise`, `LowRes`,
+`SrgbSharpness`, `LutOverdrive`, `SkinAdjustment`), zeroes them in
+`ResetAdjustments`, and adds `RecipeSchemaNoOpTests` (4 cases) plus
+`CameraRecipeRoundTripTests` (2 cases); no engine, mapper, UI or native
+source changed. The ten fields are camera-engine-only — never sent to an
+editor render engine, as `RecipeSchemaNoOpTests` shows with a
+byte-identical `GreyCardEditMapper.ToJson` under perturbation — so
+`RenderEngineControlSupportTests.CatalogCoversEverySettableEditField`
+exempts exactly those ten names rather than adding an editor control
+group. The first `-All` run at `2397428` was green (99 classes, 766.0 s,
+exit 0), but the unrelated initial-preview merge `38ce59e` landed
+mid-run, so the recorded gate is a clean re-run on that integrated code
+tip (the docs-only `9941006` landed during the run and touches only this
+file). Command `pwsh scripts/run-tests-batched.ps1 -All`: 100 class runs
+in 690.7 s, exit 0, 0 failures; 883 cases, 872 passed, 11 skipped (the
+visual-inspection `[Fact(Skip)]` cases). Both new classes passed
+(`RecipeSchemaNoOpTests` 4, `CameraRecipeRoundTripTests` 2),
+`RenderEngineControlSupportTests` passed with the exemption, and
+`SpotViewContractTests` passed 57 under per-class batching. The native
+category ran 42 cases, 0 skipped; `DefaultEngineByteIdentityTests` ran
+3/3 with the six SHA-256 hashes matching the `M2_MASKS.md` baseline
+unchanged. The `wip/engine-switch` merge-tree dry-check was clean before
+(`3e553a0…`) and after (`950e1ad…`) the merge.
+
 ## Commands
 
 | Loop | Command | What runs |
@@ -253,6 +281,7 @@ parallelism and the shared fixtures.
 | Full gate (`-All`, S36 re-run) | 84 | — | 721.9 s | 2026-12-06, 797 tests, 0 failures |
 | Full gate (`-All`, after C1 + Study repair) | 95 | — | 726.9 s | 2026-12-06, 838 passed, 0 failed, 11 skipped; native 36/0 skipped; six byte-identity hashes unchanged |
 | Full gate (`-All`, after the initial-preview fix) | 100 | — | 770.7 s | 2026-12-06, exit 0, 0 failures; initial-preview 12, SpotView 57, retouch view native 6 (executed), retouch native 2; six hashes unchanged |
+| Full gate (`-All`, after C2a camera recipe schema) | 100 | — | 690.7 s | 2026-12-06, exit 0; 883 cases, 872 passed, 0 failed, 11 skipped; native 42/0 skipped; six byte-identity hashes unchanged |
 | Zoom region (`PhotoEditorZoomRegionTests`) | 1 | — | 4.9 s | 2026-12-05, 11 tests, 0 failures |
 | Viewport host status (`GreyCardViewportHostTests`) | 1 | — | 154 ms | 2026-12-05, 15/15 stress runs under `--blame-hang` |
 
