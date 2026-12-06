@@ -25,8 +25,8 @@ suite exactly.
 
 | Category | Classes |
 |---|---|
-| Fast (40) | `AuditImprovementsTests`, `BackNavigationTests`, `BackupAndTrashOptionTests`, `CameraModeFixTests`, `CaptureOneIntegrationTests`, `ContextMenuAndCommandLineTests`, `DefaultEngineByteIdentityTests`, `ExportPipelineTests`, `FeatureEnhancementsTests`, `FileIntegrityTests`, `GreyCardCustomLutTests`, `GreyCardDecodeThreadTests`, `GreyCardEditMapperTests`, `GreyCardMaskConverterTests`, `GreyCardMaskTests`, `GreyCardViewportHostTests`, `GreyCardViewportStatusTests`, `LicensingAndTierGatingTests`, `LightroomPresetServiceTests`, `LocExtensionLiveBindingTests`, `LocalContrastAndDefringeTests`, `MacOsDngLabPathResolutionTests`, `MacQuickActionTests`, `MetadataAndConversionTests`, `MultilingualLocalizationTests`, `ObsidianGlassMobileUiTests`, `PhotoEditorCompareTests`, `PhotoEditorTests`, `PhotoEditorZoomRegionTests`, `RenderEngineContractTests`, `RenderEngineControlSupportTests`, `RightSidebarScrollTests`, `ScopeRendererTests`, `ScreenshotVerificationTests`, `SettingsPersistenceTests`, `SingleInstanceIpcTests`, `SubfolderAndLightroomOptionsTests`, `ThumbnailExtractionTests`, `UpdateServiceTests`, `WindowDecorationsTests` |
-| Native (9) | `GreyCardCompareNativeTests`, `GreyCardCustomLutNativeTests`, `GreyCardFujifilmTests`, `GreyCardLensSnapshotTests`, `GreyCardMaskRenderTests`, `GreyCardPreparedCacheTests`, `GreyCardScopesTests`, `GreyCardViewportHostNativeTests`, `GreyCardViewportTests` |
+| Fast (43) | `AuditImprovementsTests`, `BackNavigationTests`, `BackupAndTrashOptionTests`, `CameraModeFixTests`, `CaptureOneIntegrationTests`, `ContextMenuAndCommandLineTests`, `DefaultEngineByteIdentityTests`, `ExportPipelineTests`, `FeatureEnhancementsTests`, `FileIntegrityTests`, `GreyCardCustomLutTests`, `GreyCardDecodeThreadTests`, `GreyCardDngRouteTests`, `GreyCardEditMapperTests`, `GreyCardMigrationNoticeTests`, `GreyCardMaskConverterTests`, `GreyCardMaskTests`, `GreyCardViewportHostTests`, `GreyCardViewportStatusTests`, `LicensingAndTierGatingTests`, `LightroomPresetServiceTests`, `LocExtensionLiveBindingTests`, `LocalContrastAndDefringeTests`, `MacOsDngLabPathResolutionTests`, `MacQuickActionTests`, `MetadataAndConversionTests`, `MultilingualLocalizationTests`, `ObsidianGlassMobileUiTests`, `PhotoEditorCompareTests`, `PhotoEditorTests`, `PhotoEditorZoomRegionTests`, `RenderEngineContractTests`, `RenderEngineControlSupportTests`, `RenderEngineSeamTests`, `RightSidebarScrollTests`, `ScopeRendererTests`, `ScreenshotVerificationTests`, `SettingsPersistenceTests`, `SingleInstanceIpcTests`, `SubfolderAndLightroomOptionsTests`, `ThumbnailExtractionTests`, `UpdateServiceTests`, `WindowDecorationsTests` |
+| Native (10) | `GreyCardCompareNativeTests`, `GreyCardCustomLutNativeTests`, `GreyCardDngNativeTests`, `GreyCardFujifilmTests`, `GreyCardLensSnapshotTests`, `GreyCardMaskRenderTests`, `GreyCardPreparedCacheTests`, `GreyCardScopesTests`, `GreyCardViewportHostNativeTests`, `GreyCardViewportTests` |
 | Slow (11) | `GreyCardColorDiagnosticsTests`, `GreyCardCropDevelopTests`, `GreyCardLensTests`, `GreyCardDetailCacheTests`, `GreyCardExportMetadataTests`, `GreyCardExportParityTests`, `GreyCardExportTests`, `GreyCardNativeContractTests`, `GreyCardParityDiagnosticsTests`, `GreyCardParityTests`, `GreyCardS15PreviewTests` |
 | Study (24) | `GreyCardColorFitTests`, `GreyCardCropTimingTests`, `GreyCardDatasetAuditTests`, `GreyCardDetailCacheTimingTests`, `GreyCardDetailSampleTests`, `GreyCardDetailTimingTests`, `GreyCardDynamicRangeStudyTests`, `GreyCardExportTimingTests`, `GreyCardFujifilmFilterStudyTests`, `GreyCardFujifilmStageTimingTests`, `GreyCardLensFramingTests`, `GreyCardLensStudyTests`, `GreyCardGeometrySampleTests`, `GreyCardGeometryTimingTests`, `GreyCardGroundTruthCorpusTests`, `GreyCardGroundTruthTests`, `GreyCardMemoryReportTests`, `GreyCardPostLutSampleTests`, `GreyCardPostLutTimingTests`, `GreyCardSceneSampleTests`, `GreyCardSceneTimingTests`, `GreyCardShoulderStudyTests`, `GreyCardViewportHostTimingTests`, `GreyCardViewportSplitTimingTests` |
 
@@ -62,6 +62,15 @@ classes on 2026-12-06: 665.3 s, 0 failures. A second gate run the same day
 re-ran all 84 classes (797 tests) in 721.9 s with 0 failures: the five
 native custom-LUT cases executed (none skipped), and the six default-engine
 hashes matched S33 unchanged.
+
+Coverage check, 2026-12-06, after the S37 detail controls: 811 tests
+across 88 classes (43 Fast, 10 Native, 11 Slow, 24 Study), no overlap.
+S37 adds three Fast classes (`RenderEngineSeamTests`, three cases;
+`GreyCardMigrationNoticeTests`, two cases; `GreyCardDngRouteTests`, two
+cases) and one Native class (`GreyCardDngNativeTests`, one case, skipped
+without the GreyCard DLL, dnglab and the repo RAW), plus five new
+`GreyCardEditMapperTests` cases and one new
+`RenderEngineControlSupportTests` case.
 
 The V1 viewport adds `GreyCardViewportTests` to Native: a capability and
 fallback check (live/frozen masks), and 1:1 render parity against the
@@ -145,6 +154,7 @@ parallelism and the shared fixtures.
 | Fast (`Fast`+`Native`, after the V3 host) | 39 | — | 96.4–112.9 s | 2026-12-04, two runs, all exit=0 |
 | Fast (`Fast`+`Native`, after the masks) | 40 | — | 87.7 s | 2026-12-04, one run, all exit=0 |
 | Fast (`Fast`+`Native`, after S36 custom LUT) | 49 | — | 132.6 s | 2026-12-06, batched one-class-per-process, 0 failures |
+| Fast (`Fast`+`Native`, after S37 detail controls) | 53 | — | 122.0 s | 2026-12-06, batched one-class-per-process, 0 failures |
 | Full gate (`-All`) | 58 (before S32) | 493.1 s | 451.9 s | -8% |
 | Full gate (`-All`, after S32) | 63 | — | 459.8 s | — |
 | Full gate (`-All`, after S33) | 65 | — | 588.7 s | — |

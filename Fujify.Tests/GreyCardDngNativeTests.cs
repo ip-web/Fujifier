@@ -44,7 +44,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task GreyCardDngExportWritesAValidContainer()
         {
-            string? root = FindRepoRoot();
+            string? root = Environment.GetEnvironmentVariable("FUJIFY_TEST_RAW_ROOT") ?? FindRepoRoot();
             if (!GreyCardNative.IsAvailable || !DngLabNative.IsAvailable || root == null)
             {
                 _output.WriteLine("Skipped: needs the GreyCard DLL, dnglab and the repo RAW.");
