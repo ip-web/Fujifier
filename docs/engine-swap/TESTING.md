@@ -25,8 +25,8 @@ suite exactly.
 
 | Category | Classes |
 |---|---|
-| Fast (38) | `AuditImprovementsTests`, `BackNavigationTests`, `BackupAndTrashOptionTests`, `CameraModeFixTests`, `CaptureOneIntegrationTests`, `ContextMenuAndCommandLineTests`, `DefaultEngineByteIdentityTests`, `ExportPipelineTests`, `FeatureEnhancementsTests`, `FileIntegrityTests`, `GreyCardDecodeThreadTests`, `GreyCardEditMapperTests`, `GreyCardMaskTests`, `GreyCardViewportHostTests`, `GreyCardViewportStatusTests`, `LicensingAndTierGatingTests`, `LightroomPresetServiceTests`, `LocExtensionLiveBindingTests`, `LocalContrastAndDefringeTests`, `MacOsDngLabPathResolutionTests`, `MacQuickActionTests`, `MetadataAndConversionTests`, `MultilingualLocalizationTests`, `ObsidianGlassMobileUiTests`, `PhotoEditorCompareTests`, `PhotoEditorTests`, `PhotoEditorZoomRegionTests`, `RenderEngineContractTests`, `RenderEngineControlSupportTests`, `RightSidebarScrollTests`, `ScopeRendererTests`, `ScreenshotVerificationTests`, `SettingsPersistenceTests`, `SingleInstanceIpcTests`, `SubfolderAndLightroomOptionsTests`, `ThumbnailExtractionTests`, `UpdateServiceTests`, `WindowDecorationsTests` |
-| Native (7) | `GreyCardCompareNativeTests`, `GreyCardFujifilmTests`, `GreyCardLensSnapshotTests`, `GreyCardPreparedCacheTests`, `GreyCardScopesTests`, `GreyCardViewportHostNativeTests`, `GreyCardViewportTests` |
+| Fast (39) | `AuditImprovementsTests`, `BackNavigationTests`, `BackupAndTrashOptionTests`, `CameraModeFixTests`, `CaptureOneIntegrationTests`, `ContextMenuAndCommandLineTests`, `DefaultEngineByteIdentityTests`, `ExportPipelineTests`, `FeatureEnhancementsTests`, `FileIntegrityTests`, `GreyCardDecodeThreadTests`, `GreyCardEditMapperTests`, `GreyCardMaskConverterTests`, `GreyCardMaskTests`, `GreyCardViewportHostTests`, `GreyCardViewportStatusTests`, `LicensingAndTierGatingTests`, `LightroomPresetServiceTests`, `LocExtensionLiveBindingTests`, `LocalContrastAndDefringeTests`, `MacOsDngLabPathResolutionTests`, `MacQuickActionTests`, `MetadataAndConversionTests`, `MultilingualLocalizationTests`, `ObsidianGlassMobileUiTests`, `PhotoEditorCompareTests`, `PhotoEditorTests`, `PhotoEditorZoomRegionTests`, `RenderEngineContractTests`, `RenderEngineControlSupportTests`, `RightSidebarScrollTests`, `ScopeRendererTests`, `ScreenshotVerificationTests`, `SettingsPersistenceTests`, `SingleInstanceIpcTests`, `SubfolderAndLightroomOptionsTests`, `ThumbnailExtractionTests`, `UpdateServiceTests`, `WindowDecorationsTests` |
+| Native (8) | `GreyCardCompareNativeTests`, `GreyCardFujifilmTests`, `GreyCardLensSnapshotTests`, `GreyCardMaskRenderTests`, `GreyCardPreparedCacheTests`, `GreyCardScopesTests`, `GreyCardViewportHostNativeTests`, `GreyCardViewportTests` |
 | Slow (11) | `GreyCardColorDiagnosticsTests`, `GreyCardCropDevelopTests`, `GreyCardLensTests`, `GreyCardDetailCacheTests`, `GreyCardExportMetadataTests`, `GreyCardExportParityTests`, `GreyCardExportTests`, `GreyCardNativeContractTests`, `GreyCardParityDiagnosticsTests`, `GreyCardParityTests`, `GreyCardS15PreviewTests` |
 | Study (24) | `GreyCardColorFitTests`, `GreyCardCropTimingTests`, `GreyCardDatasetAuditTests`, `GreyCardDetailCacheTimingTests`, `GreyCardDetailSampleTests`, `GreyCardDetailTimingTests`, `GreyCardDynamicRangeStudyTests`, `GreyCardExportTimingTests`, `GreyCardFujifilmFilterStudyTests`, `GreyCardFujifilmStageTimingTests`, `GreyCardLensFramingTests`, `GreyCardLensStudyTests`, `GreyCardGeometrySampleTests`, `GreyCardGeometryTimingTests`, `GreyCardGroundTruthCorpusTests`, `GreyCardGroundTruthTests`, `GreyCardMemoryReportTests`, `GreyCardPostLutSampleTests`, `GreyCardPostLutTimingTests`, `GreyCardSceneSampleTests`, `GreyCardSceneTimingTests`, `GreyCardShoulderStudyTests`, `GreyCardViewportHostTimingTests`, `GreyCardViewportSplitTimingTests` |
 
@@ -46,6 +46,10 @@ The M3 mask wiring (S35) adds six Fast converter cases
 (`GreyCardMaskRenderTests`, skipped without the DLL and RAW); the existing
 Slow `MaskedGeometryRoiMatchesTheWholeFrame` now derives its mask from the
 edit instead of setting it on the engine.
+
+Coverage check, 2026-12-06, after the masks merge (S35): 770 tests across
+82 classes (39 Fast, 8 Native, 11 Slow, 24 Study), no overlap; the full gate
+ran all 82 classes.
 
 The V1 viewport adds `GreyCardViewportTests` to Native: a capability and
 fallback check (live/frozen masks), and 1:1 render parity against the
@@ -140,6 +144,7 @@ parallelism and the shared fixtures.
 | Full gate (`-All`, after the zoom-regenerate fix) | 78 | — | 639.0 s | 2026-12-05, one run, 0 failures |
 | Full gate (`-All`, after the Android GreyCard merge) | 78 | — | 606.8 s | 2026-12-05, 758 tests, 0 failures |
 | Full gate (`-All`, after the GreyCard compare) | 80 | — | 595.7 s | 2026-12-05, 763 tests, 0 failures |
+| Full gate (`-All`, after the masks, S35) | 82 | — | 681.0 s | 2026-12-06, 770 tests, 0 failures |
 | Zoom region (`PhotoEditorZoomRegionTests`) | 1 | — | 4.9 s | 2026-12-05, 11 tests, 0 failures |
 | Viewport host status (`GreyCardViewportHostTests`) | 1 | — | 154 ms | 2026-12-05, 15/15 stress runs under `--blame-hang` |
 
@@ -160,7 +165,8 @@ pending task before releasing the render gate, 15/15 stress runs under
 `--blame-hang`), and once at 639.9 s / 0 failures across 77 classes (747
 tests) after the GreyCard decode thread fix (2026-12-05), and once at
 606.8 s / 0 failures across 78 classes (758 tests) after the Android
-GreyCard merge (2026-12-05). The second
+GreyCard merge (2026-12-05), and once at 681.0 s / 0 failures across 82
+classes (770 tests) after the masks merge (S35) (2026-12-06). The second
 ceremonial pass is still required before a release merge.
 
 ### Slowest classes before
