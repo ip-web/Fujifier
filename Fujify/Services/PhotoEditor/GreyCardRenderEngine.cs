@@ -114,6 +114,7 @@ namespace Fujify.Services.PhotoEditor
         private readonly GreyCardCustomLutBinder _customLuts;
         private readonly DngRawExport.DngConverter _dngConverter;
         private string? _lastReportedCustomLutError;
+        private bool _notifiedWbShift;
         private RawEditParameters _edit = new();
         private readonly object _maskLock = new();
         private int _maskCount;
@@ -154,6 +155,10 @@ namespace Fujify.Services.PhotoEditor
         /// <summary>Raised with a user-facing message when a selected
         /// custom LUT cannot be applied; the frame renders without it.</summary>
         public event Action<string>? CustomLutError;
+
+        /// <summary>Raised with a user-facing message when the WB fine
+        /// shift cannot be applied; the frame renders without it.</summary>
+        public event Action<string>? Notice;
 
         public GreyCardRenderEngine(
             long interactiveDetailBudgetBytes = long.MaxValue,
@@ -801,7 +806,8 @@ namespace Fujify.Services.PhotoEditor
                     ? NeutralOf(edit)
                     : edit;
                 SyncEdit(previewEdit, baseLiftEv, (float)grey.Width / Math.Max(1, grey.Height),
-                    neutralFrame: request.ForceNeutralCompare);
+                    neutralFrame: request.ForceNeutralCompare,
+                    asShotKelvin: asShotKelvin, asShotTint: asShotTint);
 
                 if (request.ForceNeutralCompare)
                 {
@@ -977,7 +983,8 @@ namespace Fujify.Services.PhotoEditor
             });
 
             using GreyCardOpenImage full = await OpenFullAsync(rawPath, ct).ConfigureAwait(false);
-            SyncEdit(mapped, baseLift, (float)full.Width / Math.Max(1, full.Height));
+            SyncEdit(mapped, baseLift, (float)full.Width / Math.Max(1, full.Height),
+                asShotKelvin: full.Metadata.AsShotKelvin, asShotTint: full.Metadata.AsShotTint);
             SetMasksFromEdit(edit, full.Width, full.Height);
             var context = new ExportProgressContext { Progress = progress };
             GCHandle contextHandle = GCHandle.Alloc(context);
@@ -1325,13 +1332,31 @@ namespace Fujify.Services.PhotoEditor
             RawEditParameters edit,
             float baseLiftEv,
             float frameAspect = GreyCardEditMapper.DefaultFrameAspect,
-            bool neutralFrame = false)
+            bool neutralFrame = false,
+            float? asShotKelvin = null,
+            float? asShotTint = null)
         {
             // The engine never sees a control it cannot honor: unsupported
             // groups are returned to their defaults on a copy, while the
             // caller's edit keeps every value for a switch back to Fujify.
             RawEditParameters mapped = EditControlCatalog.ClearUnsupported(
                 edit, GreyCardEditControls.Controls);
+
+            bool shiftSkipped = (mapped.WbShiftRed != 0 || mapped.WbShiftBlue != 0)
+                && mapped.WhiteBalance == WhiteBalancePreset.AsShot
+                && (!asShotKelvin.HasValue || !asShotTint.HasValue);
+            if (shiftSkipped)
+            {
+                if (!_notifiedWbShift)
+                {
+                    _notifiedWbShift = true;
+                    Notice?.Invoke("White-balance fine shift is not applied: the as-shot white balance is not known yet.");
+                }
+            }
+            else
+            {
+                _notifiedWbShift = false;
+            }
 
             int? fujifilmKindOverride = null;
             bool? preserveHueOverride = null;
@@ -1375,7 +1400,8 @@ namespace Fujify.Services.PhotoEditor
             }
 
             byte[] json = Encoding.UTF8.GetBytes(GreyCardEditMapper.ToJson(
-                mapped, baseLiftEv, frameAspect, fujifilmKindOverride, preserveHueOverride));
+                mapped, baseLiftEv, frameAspect, fujifilmKindOverride, preserveHueOverride,
+                asShotKelvin, asShotTint));
             byte[] error = new byte[4096];
             int code = GreyCardNative.gc_edit_set_json(
                 _engine, json, (UIntPtr)json.Length, error, (UIntPtr)error.Length);

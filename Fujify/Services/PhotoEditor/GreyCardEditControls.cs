@@ -36,7 +36,7 @@ namespace Fujify.Services.PhotoEditor
             EditControlGroup.Light => Supported(group,
                 "Exposure and the scene tone sliders map to GreyCard's scene tone."),
             EditControlGroup.WhiteBalance => Supported(group,
-                "As-shot and custom temperature/tint map to GreyCard's white balance."),
+                "As-shot and custom temperature/tint map to GreyCard's white balance; the Fujifilm R/B fine shift becomes a custom target."),
             EditControlGroup.ColorGlobal => Supported(group,
                 "Global saturation and vibrance map to GreyCard's scene Oklab pass."),
             EditControlGroup.ColorMixer => Approximate(group,
