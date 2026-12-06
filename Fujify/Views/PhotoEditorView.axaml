@@ -2719,6 +2719,37 @@
                             <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding Vignette}"
                                     IsEnabled="{Binding Controls.VignetteEnabled}" ToolTip.Tip="{Binding Controls.VignetteReason}"/>
 
+                            <!-- S41: the optical finish, after the tone and color stages, before the grain -->
+                            <TextBlock Text="{loc:Loc EditorOpticalEffects}" Classes="editor-section-title" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorHighlightDiffusion}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding HighlightDiffusion, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding HighlightDiffusion}"
+                                    IsEnabled="{Binding Controls.OpticalEffectsEnabled}" ToolTip.Tip="{Binding Controls.OpticalEffectsReason}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorHalation}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding Halation, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding Halation}"
+                                    IsEnabled="{Binding Controls.OpticalEffectsEnabled}" ToolTip.Tip="{Binding Controls.OpticalEffectsReason}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorBleachBypass}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding BleachBypass, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding BleachBypass}"
+                                    IsEnabled="{Binding Controls.OpticalEffectsEnabled}" ToolTip.Tip="{Binding Controls.OpticalEffectsReason}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorFade}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding Fade, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding Fade}"
+                                    IsEnabled="{Binding Controls.OpticalEffectsEnabled}" ToolTip.Tip="{Binding Controls.OpticalEffectsReason}"/>
+
                             <!-- Expanded Post-Crop Vignette Options -->
                             <StackPanel Spacing="6" Margin="6,2,0,4" IsVisible="{Binding HasVignetteEnabled}"
                                         IsEnabled="{Binding Controls.VignetteEnabled}">
