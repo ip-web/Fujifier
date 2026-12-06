@@ -491,6 +491,8 @@ pub fn detail_cache_key(edit: &Edit, mono_filter: u32) -> u64 {
         // parameter that moves the deconvolution must move the key.
         "sharpen": edit.sharpen,
         "lens": edit.lens,
+        // S40: the retouch runs in the detail chain too.
+        "retouch": edit.retouch,
         "mono_filter": mono_filter,
     });
     let bytes = serde_json::to_vec(&value).unwrap_or_default();
@@ -643,11 +645,17 @@ pub fn develop_working(
         .base_lift
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    // S40: the retouch changes the developed picture as a patch is
+    // dragged or its source is chosen, so the S22 entry is never read
+    // or written while a patch exists; the whole-frame develop keeps
+    // the ROI and the export on the same picture.
+    let retouch_acts = !edit.retouch.is_empty();
     if detail_stages_act(edit, sharpen_on) || mask_develop {
         let frame = (picture.width, picture.height);
-        // A develop-side mask changes the developed picture, so the S22
-        // result can never serve it: no read and no write.
-        if mask_develop || !matches!(image.data, crate::GcImageData::Full(_)) {
+        // A develop-side mask or a retouch changes the developed
+        // picture, so the S22 result can never serve it: no read and
+        // no write.
+        if mask_develop || retouch_acts || !matches!(image.data, crate::GcImageData::Full(_)) {
             let staged = apply_detail_stages_for_frame(
                 &picture, edit, None, view, base_lift, (0, 0), frame, sharpen_on,
             )?;
@@ -714,7 +722,8 @@ pub fn develop_working(
 }
 
 fn detail_stages_act(edit: &Edit, capture_sharpen: bool) -> bool {
-    edit.noise.profiled_runs()
+    !edit.retouch.is_empty()
+        || edit.noise.profiled_runs()
         || edit.detail.options().is_some()
         || edit.detail.dehaze_options().is_some()
         || edit.lens.defringe
@@ -755,6 +764,19 @@ pub(crate) fn apply_detail_stages_for_frame(
             false,
         )
         .map_err(|e| format!("denoise: {e}"))?;
+    }
+
+    // S40: the retouch, on the scene-linear picture after the white
+    // balance and the noise reduction and before the detail stages,
+    // as the old engine's Stage A.2b. Sources are chosen from this
+    // same picture, so an automatic source is the edit's, not the
+    // render's. Only the whole frame: a padded crop's coordinates are
+    // its own, and the ROI rail keeps the full develop while patches
+    // exist (`crop_path_wanted`).
+    if frame.is_none() && !edit.retouch.is_empty() {
+        let chosen = edit.retouch.choose_sources(&image);
+        let retouch = edit.retouch.with_sources(&chosen);
+        retouch.apply(&mut image);
     }
 
     if let Some(options) = edit.detail.options() {
@@ -1421,6 +1443,12 @@ fn crop_path_wanted(engine: &GcEngine, image: &GcImage, edit: &Edit) -> bool {
     if lens_acts(engine, image, edit) {
         return false;
     }
+    // S40: a patch's source may lie outside any crop that holds it,
+    // and its automatic source is chosen from the whole frame: the
+    // ROI uses the whole develop, exactly as the export does.
+    if !edit.retouch.is_empty() {
+        return false;
+    }
     // S38: the capture sharpen's automatic threshold and blend are the
     // whole picture's, so a crop cannot reproduce them: cut nothing, and
     // let the full develop (kept by the S22 cache in budget) serve the
@@ -1554,6 +1582,165 @@ fn to8(v: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use greycard_edit::retouch;
+
+    #[test]
+    fn edit_round_trips_retouch_patch() {
+        let mut edit = Edit::default();
+        edit.retouch.patches.push(retouch::Patch {
+            id: 7,
+            method: retouch::Method::Heal,
+            points: vec![[0.25, 0.75], [0.5, 0.5]],
+            radius: 0.02,
+            feather: 0.3,
+            opacity: 0.8,
+            source: Some([0.25, 0.5]),
+            seed: 7,
+            remove: true,
+            fast: false,
+            more: vec![retouch::Stroke {
+                points: vec![[0.3, 0.6]],
+                radius: 0.05,
+            }],
+        });
+        let json = edit.to_json();
+        let back = Edit::from_json(&json).expect("a valid edit");
+        assert_eq!(back.retouch, edit.retouch);
+    }
+
+    #[test]
+    fn gc_edit_set_json_round_trips_retouch() {
+        use std::ffi::CString;
+        let mut edit = Edit::default();
+        edit.retouch.patches.push(retouch::Patch {
+            id: 3,
+            method: retouch::Method::Clone,
+            points: vec![[0.4, 0.6]],
+            radius: 0.03,
+            feather: 0.2,
+            opacity: 0.7,
+            source: Some([0.1, 0.2]),
+            seed: 0,
+            remove: false,
+            fast: false,
+            more: vec![],
+        });
+        let json = CString::new(edit.to_json()).unwrap();
+        let mut engine = crate::GcEngine::for_test();
+        let mut error = [0u8; 256];
+        let code = unsafe {
+            crate::gc_edit_set_json(
+                &mut engine,
+                json.as_ptr(),
+                json.as_bytes().len(),
+                error.as_mut_ptr().cast(),
+                error.len(),
+            )
+        };
+        assert_eq!(code, crate::GC_OK);
+        let stored = engine.edit.lock().unwrap().clone().expect("stored");
+        assert_eq!(stored.retouch, edit.retouch);
+
+        let bad = CString::new(edit.to_json().replace("\"clone\"", "\"unknown\"")).unwrap();
+        let code = unsafe {
+            crate::gc_edit_set_json(
+                &mut engine,
+                bad.as_ptr(),
+                bad.as_bytes().len(),
+                error.as_mut_ptr().cast(),
+                error.len(),
+            )
+        };
+        assert_eq!(code, crate::GC_ERR_INVALID_ARGUMENT);
+        assert!(error.iter().any(|b| *b != 0), "an error message");
+    }
+
+    #[test]
+    fn edit_retouch_patch_rejects_unknown_method() {
+        let mut edit = Edit::default();
+        edit.retouch.patches.push(retouch::Patch::default());
+        let json = edit.to_json();
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        value["retouch"]["patches"][0]["method"] = serde_json::json!("Unknown");
+        let bad = serde_json::to_string(&value).unwrap();
+        assert!(Edit::from_json(&bad).is_err());
+    }
+
+    #[test]
+    fn retouch_patch_applies_and_opacity_zero_is_no_patch() {
+        let mut image = WorkingImage::new(4, 4);
+        for (i, v) in image.data.iter_mut().enumerate() {
+            *v = (i % 7) as f32 / 7.0;
+        }
+        let base = apply_detail_stages_for_frame(
+            &image, &Edit::default(), None, None, 0.0, (0, 0), (4, 4), false,
+        )
+        .unwrap();
+        let mut edit = Edit::default();
+        edit.retouch.patches.push(retouch::Patch {
+            id: 1,
+            method: retouch::Method::Heal,
+            points: vec![[0.5, 0.5]],
+            radius: 0.5,
+            feather: 0.5,
+            opacity: 1.0,
+            source: Some([0.25, 0.25]),
+            seed: 0,
+            remove: false,
+            fast: false,
+            more: vec![],
+        });
+        let out = apply_detail_stages_for_frame(
+            &image, &edit, None, None, 0.0, (0, 0), (4, 4), false,
+        )
+        .unwrap();
+        assert!(out.data != base.data, "a patch should change the picture");
+        edit.retouch.patches[0].opacity = 0.0;
+        let zero = apply_detail_stages_for_frame(
+            &image, &edit, None, None, 0.0, (0, 0), (4, 4), false,
+        )
+        .unwrap();
+        assert_eq!(zero.data, base.data, "zero opacity is no patch");
+    }
+
+    #[test]
+    fn retouch_patch_is_deterministic() {
+        let mut image = WorkingImage::new(4, 4);
+        for (i, v) in image.data.iter_mut().enumerate() {
+            *v = (i % 5) as f32 / 5.0;
+        }
+        let mut edit = Edit::default();
+        edit.retouch.patches.push(retouch::Patch {
+            id: 2,
+            method: retouch::Method::Heal,
+            points: vec![[0.5, 0.5]],
+            radius: 0.5,
+            feather: 0.5,
+            opacity: 1.0,
+            source: Some([0.25, 0.75]),
+            seed: 0,
+            remove: false,
+            fast: false,
+            more: vec![],
+        });
+        let a = apply_detail_stages_for_frame(
+            &image, &edit, None, None, 0.0, (0, 0), (4, 4), false,
+        )
+        .unwrap();
+        let b = apply_detail_stages_for_frame(
+            &image, &edit, None, None, 0.0, (0, 0), (4, 4), false,
+        )
+        .unwrap();
+        assert_eq!(a.data, b.data, "the patch is deterministic");
+    }
+
+    #[test]
+    fn retouch_moves_the_detail_cache_key() {
+        let mut edit = Edit::default();
+        let key = detail_cache_key(&edit, 0);
+        edit.retouch.patches.push(retouch::Patch::default());
+        assert_ne!(key, detail_cache_key(&edit, 0));
+    }
 
     #[test]
     fn dehaze_is_a_detail_stage_and_follows_the_section_switch() {

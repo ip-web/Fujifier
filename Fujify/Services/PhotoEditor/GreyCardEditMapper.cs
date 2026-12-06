@@ -89,7 +89,9 @@ namespace Fujify.Services.PhotoEditor
             float baseLiftEv = 0f,
             float frameAspect = DefaultFrameAspect,
             int? fujifilmKindOverride = null,
-            bool? preserveHueOverride = null)
+            bool? preserveHueOverride = null,
+            float? asShotKelvin = null,
+            float? asShotTint = null)
         {
             ArgumentNullException.ThrowIfNull(edit);
 
@@ -111,7 +113,7 @@ namespace Fujify.Services.PhotoEditor
                 writer.WriteEndObject();
                 writer.WriteEndObject();
 
-                WriteWhiteBalance(writer, edit);
+                WriteWhiteBalance(writer, edit, asShotKelvin, asShotTint);
                 WriteColor(writer, edit);
                 WriteMixer(writer, edit);
 
@@ -129,6 +131,7 @@ namespace Fujify.Services.PhotoEditor
                 WriteBlackWhite(writer, edit);
                 WriteVignette(writer, edit);
                 WriteGrain(writer, edit);
+                GreyCardRetouch.WriteJson(writer, edit, frameAspect);
 
                 writer.WriteStartObject("fujifilm");
                 writer.WriteString("profile", edit.FilmProfile.ToString());
@@ -274,8 +277,50 @@ namespace Fujify.Services.PhotoEditor
         private static float Stops(float value, float span) =>
             Clamp(value, -100f, 100f) / 100f * span;
 
-        private static void WriteWhiteBalance(Utf8JsonWriter writer, RawEditParameters edit)
+        private static void WriteWhiteBalance(
+            Utf8JsonWriter writer, RawEditParameters edit,
+            float? asShotKelvin, float? asShotTint)
         {
+            bool shift = edit.WbShiftRed != 0 || edit.WbShiftBlue != 0;
+            if (shift)
+            {
+                float baseK, baseT;
+                bool known;
+                if (edit.WhiteBalance == WhiteBalancePreset.AsShot)
+                {
+                    known = asShotKelvin.HasValue && asShotTint.HasValue;
+                    baseK = asShotKelvin ?? 5500f;
+                    baseT = asShotTint ?? 0f;
+                }
+                else
+                {
+                    known = true;
+                    (baseK, baseT) = WhiteBalanceMath.PresetToTemperatureAndTint(
+                        edit.WhiteBalance,
+                        asShotKelvin ?? 5500f, asShotTint ?? 0f,
+                        edit.TemperatureKelvin, edit.Tint);
+                }
+                if (known)
+                {
+                    float targetK = Clamp(
+                        baseK - edit.WbShiftBlue * 150f + edit.WbShiftRed * 75f,
+                        2000f, 10000f);
+                    float targetTint = Clamp(
+                        baseT + edit.WbShiftRed * 3.5f - edit.WbShiftBlue * 1.0f,
+                        -100f, 100f);
+                    writer.WriteStartObject("white_balance");
+                    writer.WriteString("mode", "custom");
+                    if (edit.WhiteBalance != WhiteBalancePreset.AsShot)
+                    {
+                        writer.WriteString("preset", edit.WhiteBalance.ToString());
+                    }
+                    writer.WriteNumber("temperature", targetK);
+                    // GreyCard's tint is Duv, positive toward green.
+                    writer.WriteNumber("tint", -targetTint / 100f * TintDuvScale);
+                    writer.WriteEndObject();
+                    return;
+                }
+            }
             writer.WriteStartObject("white_balance");
             if (edit.WhiteBalance == WhiteBalancePreset.AsShot)
             {

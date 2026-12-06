@@ -83,6 +83,14 @@ section, and the off switch) and three Rust cases in the FFI crate
 ignored timing case. The six `DefaultEngineByteIdentity` hashes are
 unchanged.
 
+Coverage check, 2026-12-06, after S40 (retouch): 832 tests
+across 92 classes (46 Fast, 11 Native, 11 Slow, 24 Study), no overlap.
+S40 adds two Fast classes (`GreyCardRetouchMapperTests`, nine cases and
+`PhotoEditorRetouchVmTests`, six cases) and one Native class
+(`GreyCardRetouchNativeTests`, two cases, skipped without the GreyCard
+DLL and the repo RAW), plus six Rust cases in the FFI crate. The six
+`DefaultEngineByteIdentity` hashes are unchanged.
+
 The V1 viewport adds `GreyCardViewportTests` to Native: a capability and
 fallback check (live/frozen masks), and 1:1 render parity against the
 CPU finish on X-T4 + the local official PROVIA LUT for Color Chrome
@@ -167,6 +175,7 @@ parallelism and the shared fixtures.
 | Fast (`Fast`+`Native`, after S36 custom LUT) | 49 | — | 132.6 s | 2026-12-06, batched one-class-per-process, 0 failures |
 | Fast (`Fast`+`Native`, after S37 detail controls) | 53 | — | 122.0 s | 2026-12-06, batched one-class-per-process, 0 failures |
 | Fast (`Fast`+`Native`, S37 re-run) | 53 | — | 138.7 s | 2026-12-06, batched one-class-per-process, 0 failures |
+| Fast (`Fast`+`Native`, after S40 retouch) | 46 | — | 0.25 s | 2026-12-06, filtered retouch classes, 15 tests, 0 failures |
 | Full gate (`-All`) | 58 (before S32) | 493.1 s | 451.9 s | -8% |
 | Full gate (`-All`, after S32) | 63 | — | 459.8 s | — |
 | Full gate (`-All`, after S33) | 65 | — | 588.7 s | — |

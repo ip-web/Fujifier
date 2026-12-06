@@ -40,15 +40,18 @@ namespace Fujify.ViewModels
                 if (_customLutErrorSource != null)
                 {
                     _customLutErrorSource.CustomLutError -= OnCustomLutError;
+                    _customLutErrorSource.Notice -= OnCustomLutError;
                 }
                 _customLutErrorSource = grey;
                 grey.CustomLutError += OnCustomLutError;
+                grey.Notice += OnCustomLutError;
                 return;
             }
 
             if (_customLutErrorSource != null)
             {
                 _customLutErrorSource.CustomLutError -= OnCustomLutError;
+                _customLutErrorSource.Notice -= OnCustomLutError;
                 _customLutErrorSource = null;
             }
         }
