@@ -513,6 +513,8 @@ namespace Fujify.ViewModels
         {
             OnPropertyChanged(nameof(SpotsCount));
             OnPropertyChanged(nameof(SpotsCountLabel));
+            OnPropertyChanged(nameof(RetouchUnsupportedNotice));
+            OnPropertyChanged(nameof(SupportsRedEye));
             OnPropertyChanged(nameof(RedEyesCount));
             OnPropertyChanged(nameof(RedEyesCountLabel));
             OnPropertyChanged(nameof(LensBlurEnabled));
