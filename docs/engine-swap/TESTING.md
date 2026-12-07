@@ -1519,3 +1519,41 @@ to the baseline (D60 `662813ef...`/`5cb59070...`, X-T4
 crate's 96 lib tests plus 27 patch-regression tests pass locally.
 Device-unverified: a real iPhone load of the statically linked `gc_*`
 exports, and the camera head on hardware.
+
+Camera UX follow-ups (2026-12-08). Step 0 fixed the pre-existing red
+`GreyCardMigrationNoticeTests` fixture (WB fine-shift is a supported
+control since `76113cc`; `WbShiftRed` removed from the inert expectation)
+without touching production code: `6ec068e`. Step 1 (`30fe960`) keeps
+Android camera outputs in the app-private `GetExternalFilesDir(Documents)`
+(fallback `files/Documents`) instead of the evictable cache, migrates
+legacy `FUJI_*` cache captures via a headless `CameraCaptureStorage`
+helper, and proves the default gallery reads the Documents resolver, not
+the cache; MediaStore/share/open-RAW paths are unchanged. Step 2/3
+(`30067e8`) wires the already-persisted Auto/High/Balanced/Performance
+preview quality into the preview only: Android Camera2 preview caps step
+to 1280x720/960x540 (GPU) and 512x384/320x240 (YUV) while Auto/High keep
+today's 1920x1080/640x480 caps; the CPU path decimates to a 384/256
+long edge. GPU stream changes announce `Applies when the camera reopens`;
+capture readers, builders and encoding are untouched. `Stabilize burst`
+(default off) sets Camera2 video stabilization on the preview, still and
+JPEG-burst requests only when the device advertises `ON`; RAW burst is
+excluded and iOS reports unsupported, so the row stays hidden there.
+Step 4 was not shipped: the camera has no focus peaking (only the vendored
+GreyCard viewport does), so an intensity knob would have required a new
+Android GL pass plus an iOS CPU overlay with no device verification in
+this run; it is escalated as a separate focused workstream. Local gate:
+`Fujify` Debug win-x64, Android Release android-arm64 APK and iOS Release
+ios-arm64 (signing disabled) all build with 0 warnings / 0 errors. The full
+canonical gate `pwsh scripts/run-tests-batched.ps1 -All` ran 128 class
+processes in 692.2 s, all exit 0 (including `GreyCardMigrationNoticeTests`,
+`CameraCaptureGalleryServiceTests`, `CameraCaptureStorageTests`,
+`PreviewQualityTests`, `CameraModeFixTests`, `CameraBurstUiTests`, the
+`*NativeTests` classes and the GreyCard `*StudyTests`), and
+`DefaultEngineByteIdentityTests` kept the six SHA-256 hashes identical to
+the baseline (D60 `662813ef...`/`5cb59070...`, X-T4
+`82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`).
+Device-unverified for the owner: capture persistence across cache
+eviction/reboot, MediaStore/share of Documents-dir files, Balanced/
+Performance preview look and frame rate (including nearest-aspect stream
+choice on 4:3 sensors), the reopen notice behaviour, and the actual
+stabilization crop/effect on supported hardware.
