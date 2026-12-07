@@ -267,6 +267,36 @@ clean before (`5a3b4649…`) and the `master` × branch dry-check was clean
 (`6970a644…`); the post-merge `wip/engine-switch` × `master` dry-check was
 clean (`fa1bccd6…`).
 
+Coverage check and gate record, 2026-12-07, after the C3a PNG LUT import
+merge: branch `feat/camera-lut-png` (commit `e76e1ab`), merged as
+`84bca3ba` on top of `6a1a6cd`; the main tree did not move during the
+branch, so the integrated tip is `84bca3ba` and no concurrent merge had
+to be re-gated. The branch adds `Fujify/Services/PhotoEditor/PngLutParser.cs`
+— HALD CLUT and unwrapped-cube PNG decode with SkiaSharp mapped into
+`LutCube3D`; the layout math is an independent C# implementation of the
+Apache-2.0 Photon Camera `LutConverter.kt`, pinned at v1.29.2.3 / 666fb29
+per `docs/camera-photon/PORT_PLAN.md` — and `LutImportPngTests.cs`
+(Fast, 8 cases), a 12-line PNG branch in
+`OfficialLutService.ImportCustomLutFile` that serializes the decoded
+grid to the existing `.cube` text storage (the `.cube` import path still
+stores the source bytes verbatim; the storage schema, `LoadCustomLut`
+and `DeleteCustomLut` are unchanged), and a one-line `.png` file-filter
+change in `DialogService`. No `PhotoEditorViewModel*` /
+`PhotoEditorView.axaml`, engine, GreyCard mapper, native or camera
+renderer source changed; the live camera consumes an imported PNG LUT
+through the unchanged custom-LUT id path. This is smoke-only; the full
+`-All` gate is at the next milestone. Tier-1 smoke: the Debug win-x64
+app and Release test builds both at 0 warnings; filter
+`FullyQualifiedName~LutImportPngTests|FullyQualifiedName~OfficialLut|FullyQualifiedName~CustomLut|FullyQualifiedName~DefaultEngineByteIdentityTests`
+ran 44 tests in 10.6 s, exit 0, 44 passed, 0 failed — PNG import 8/8
+(HALD 4 identity and lattice order, unwrapped cube detected by content,
+`.cube` byte-for-byte storage, unsupported layouts), the existing LUT
+classes and the native GreyCard custom-LUT tests retained and green,
+and `DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes
+matching the `M2_MASKS.md` baseline unchanged. Merge-tree dry-checks:
+`wip/engine-switch` × `master` clean (`e71e6a4b…`) and `master` ×
+`feat/camera-lut-png` clean (`a417c9f7…`).
+
 ## Commands
 
 | Loop | Command | What runs |
