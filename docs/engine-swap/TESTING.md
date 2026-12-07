@@ -235,6 +235,38 @@ ran 42 cases, 0 skipped. Snapshot 736 files and DLL fingerprint
 `40cde2d…` unchanged (no Rust change). The `wip/engine-switch`
 merge-tree dry-check is clean (`5a3b4649…`).
 
+Coverage check and gate record, 2026-12-07, after the C2b camera recipe
+correspondence merge: branch `feat/camera-recipe-mapper` (commit
+`98a7524`), merged as `61d98a7` on top of `96587c2` and recorded on the
+integrated tip `e415692` (the docs-only retouch gate record landed on top
+during the first gate run). The branch adds only two files:
+`Fujify/Services/Camera/PhotonRecipeMapper.cs` — the Photon
+`ColorRecipeParams` (76 fields) and `EffectParams` (11 fields) schema
+records, public unit constants, pure conversion helpers, and
+`FromPhoton`/`ToPhoton` with effects-over-recipe precedence, legacy
+halation zeroing, Cyan→Aqua band mapping and primary-lightness skip; the
+Apache-2.0 schema is reimplemented clean-room with no upstream source
+copied — and `PhotonRecipeMapperTests.cs` (Fast, 18 cases). No engine,
+GreyCard mapper, native or UI source changed. Because the branch was
+behind master, `git diff master` lists the concurrent retouch-perf files
+as deletions; that is a behind-branch tree artifact, and the 3-way merge
+retained them all — the first-parent diff is exactly the two added camera
+files. The first `-All` run at `61d98a7` failed
+`PhotoEditorRetouchRenderQueueTests` and was discarded because `e415692`
+landed mid-run; the clean re-run on `e415692` was green. Command
+`pwsh scripts/run-tests-batched.ps1 -All`: 103 class runs in 837.9 s,
+exit 0, 0 failures; 903 cases (885 at the retouch gate plus the 18 new),
+892 passed, 11 skipped (the visual-inspection `[Fact(Skip)]` cases).
+`PhotonRecipeMapperTests` ran 18/18; `PhotoEditorRetouchRenderQueueTests`
+and `GreyCardRetouchLatencyTests` were retained and passed;
+`SpotViewContractTests` passed 57 under per-class batching; the native
+category ran 42 cases, 0 skipped; `DefaultEngineByteIdentityTests` ran
+3/3 with the six SHA-256 hashes matching the `M2_MASKS.md` baseline
+unchanged. The `wip/engine-switch` × `master` merge-tree dry-check was
+clean before (`5a3b4649…`) and the `master` × branch dry-check was clean
+(`6970a644…`); the post-merge `wip/engine-switch` × `master` dry-check was
+clean (`fa1bccd6…`).
+
 ## Commands
 
 | Loop | Command | What runs |
@@ -301,6 +333,7 @@ parallelism and the shared fixtures.
 | Full gate (`-All`, after the initial-preview fix) | 100 | — | 770.7 s | 2026-12-06, exit 0, 0 failures; initial-preview 12, SpotView 57, retouch view native 6 (executed), retouch native 2; six hashes unchanged |
 | Full gate (`-All`, after the retouch latency merge) | 102 | — | 871.7 s | 2026-12-07, exit 0, 0 failures; queue test 1, latency Study 41.4 s, retouch classes green; six hashes unchanged |
 | Full gate (`-All`, after C2a camera recipe schema) | 100 | — | 690.7 s | 2026-12-06, exit 0; 883 cases, 872 passed, 0 failed, 11 skipped; native 42/0 skipped; six byte-identity hashes unchanged |
+| Full gate (`-All`, after C2b camera recipe mapper) | 103 | — | 837.9 s | 2026-12-07, exit 0, 0 failures; 903 cases (885 + 18 new), 892 passed, 11 skipped; mapper 18, retouch queue + latency retained and green, SpotView 57, native 42/0 skipped; six hashes unchanged |
 | Zoom region (`PhotoEditorZoomRegionTests`) | 1 | — | 4.9 s | 2026-12-05, 11 tests, 0 failures |
 | Viewport host status (`GreyCardViewportHostTests`) | 1 | — | 154 ms | 2026-12-05, 15/15 stress runs under `--blame-hang` |
 
