@@ -120,6 +120,30 @@ namespace Fujify.Views
                     AddCircle(sx, sy, Math.Max(3.0, r * 0.35), sourceBrush, strokeInner, dashed: false);
                 }
             }
+
+            if (_boundVm.IsRetouchRefining)
+            {
+                double inv = 1.0 / Math.Max(0.05, _appliedScale);
+                var bar = new ProgressBar
+                {
+                    IsIndeterminate = true,
+                    Width = 72.0 * inv,
+                    Height = Math.Max(2.0, 4.0 * inv),
+                    Margin = new Thickness(0)
+                };
+                var badge = new Border
+                {
+                    Background = new SolidColorBrush(Color.Parse("#CC1A1B24")),
+                    BorderBrush = new SolidColorBrush(Color.Parse("#33FFFFFF")),
+                    BorderThickness = new Thickness(Math.Max(1.0, inv)),
+                    CornerRadius = new CornerRadius(6.0 * inv),
+                    Padding = new Thickness(9.0 * inv, 6.0 * inv),
+                    Child = bar
+                };
+                Canvas.SetLeft(badge, (12.0 - _panX) * inv);
+                Canvas.SetTop(badge, (12.0 - _panY) * inv);
+                _spotOverlayCanvas.Children.Add(badge);
+            }
         }
 
         private void AddCircle(

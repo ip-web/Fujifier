@@ -52,6 +52,20 @@ namespace Fujify.ViewModels
 
         private RetouchSourceFrame? _retouchSource;
         private CancellationTokenSource? _retouchPreviewCts;
+        // The native preview has no cancellation checks once it starts;
+        // one full develop runs at a time and the waiters carry only the
+        // latest edit state (a superseded waiter is cancelled by its
+        // token instead of queueing another full render).
+        private readonly SemaphoreSlim _retouchSourceGate = new(1, 1);
+        private bool _isRetouchRefining;
+
+        /// <summary>A retouch develop is in flight; the previous preview
+        /// stays visible and the editor shows a refining indicator.</summary>
+        public bool IsRetouchRefining
+        {
+            get => _isRetouchRefining;
+            private set => SetProperty(ref _isRetouchRefining, value);
+        }
 
         /// <summary>The source's width over height: the frame the native
         /// retouch and the geometry are expressed in.</summary>
@@ -117,6 +131,16 @@ namespace Fujify.ViewModels
                 return _retouchSource;
             }
 
+            await _retouchSourceGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+            // A render that was already running may have filled the entry
+            // while this call waited for the gate.
+            if (_retouchSource != null && string.Equals(_retouchSource.Key, key, StringComparison.Ordinal))
+            {
+                return _retouchSource;
+            }
+
             (int canvasW, int canvasH) = SpotCoordinateMapper.CanvasSize(
                 snapshot, raw.Width, raw.Height);
             var request = ApplyPreviewCapabilities(new RenderPreviewRequest(
@@ -153,6 +177,11 @@ namespace Fujify.ViewModels
             };
             _retouchSource = source;
             return source;
+            }
+            finally
+            {
+                _retouchSourceGate.Release();
+            }
         }
 
         private async Task<bool> TryRenderRetouchFitPreviewAsync(long gen)
@@ -195,6 +224,7 @@ namespace Fujify.ViewModels
 
             CancellationToken ct = cts.Token;
             Dispatcher.UIThread.Post(() => IsRendering = true);
+            Dispatcher.UIThread.Post(() => IsRetouchRefining = true);
             try
             {
                 RetouchSourceFrame? source = await EnsureRetouchSourceAsync(
@@ -242,6 +272,7 @@ namespace Fujify.ViewModels
                 if (current)
                 {
                     Dispatcher.UIThread.Post(() => IsRendering = false);
+                    Dispatcher.UIThread.Post(() => IsRetouchRefining = false);
                 }
             }
             return true;
@@ -283,6 +314,7 @@ namespace Fujify.ViewModels
             try { prev?.Cancel(); } catch { }
 
             CancellationToken ct = cts.Token;
+            Dispatcher.UIThread.Post(() => IsRetouchRefining = true);
             try
             {
                 RetouchSourceFrame? source = await EnsureRetouchSourceAsync(
@@ -367,6 +399,10 @@ namespace Fujify.ViewModels
                     if (current) _retouchPreviewCts = null;
                 }
                 cts.Dispose();
+                if (current)
+                {
+                    Dispatcher.UIThread.Post(() => IsRetouchRefining = false);
+                }
             }
             return true;
         }
