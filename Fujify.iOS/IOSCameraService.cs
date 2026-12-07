@@ -1370,34 +1370,13 @@ namespace Fujify.iOS
                     return;
                 }
 
-                double rawDeg = Math.Atan2(-g.X, -g.Y) * (180.0 / Math.PI);
-                if (rawDeg < -180.0)
-                {
-                    rawDeg += 360.0;
-                }
-                else if (rawDeg > 180.0)
-                {
-                    rawDeg -= 360.0;
-                }
+                // CMDeviceMotion.Gravity is the negative of the Android gravity reading, hence -g.X, -g.Y.
+                // iOS has no display-rotation compensation yet (landscape level is handled later), so
+                // the rotation offset stays 0 and the shared convention still applies in portrait.
+                double rawDeg = CameraLevelMath.ComputeHorizonAngleDeg(-g.X, -g.Y, 0.0);
 
-                double diff = rawDeg - _smoothedLevelDeg;
-                if (diff > 180.0)
-                {
-                    diff -= 360.0;
-                }
-                else if (diff < -180.0)
-                {
-                    diff += 360.0;
-                }
-                _smoothedLevelDeg += diff * 0.25;
-                if (_smoothedLevelDeg < -180.0)
-                {
-                    _smoothedLevelDeg += 360.0;
-                }
-                else if (_smoothedLevelDeg > 180.0)
-                {
-                    _smoothedLevelDeg -= 360.0;
-                }
+                double diff = CameraLevelMath.ShortestDeltaDeg(_smoothedLevelDeg, rawDeg);
+                _smoothedLevelDeg = CameraLevelMath.NormalizeDeg(_smoothedLevelDeg + diff * 0.25);
 
                 long now = System.Diagnostics.Stopwatch.GetTimestamp();
                 long elapsedMs = (now - _lastLevelDispatchTicks) * 1000 / System.Diagnostics.Stopwatch.Frequency;

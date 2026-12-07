@@ -39,6 +39,9 @@ namespace Fujify.Views
         private Grid? _viewfinderRootGrid;
         private Grid? _previewOverlayBox;
         private Panel? _viewfinderTouchLayer;
+        private Border? _optionsScrim;
+        private Border? _optionsSheetPanel;
+        private Border? _toastHost;
         private Button? _shutterButton;
         private PhotoCameraViewModel? _attachedVm;
 
@@ -59,6 +62,14 @@ namespace Fujify.Views
             _previewOverlayBox = this.FindControl<Grid>("PreviewOverlayBox");
             _viewfinderTouchLayer = this.FindControl<Panel>("ViewfinderTouchLayer");
             _shutterButton = this.FindControl<Button>("ShutterButton");
+            _optionsScrim = this.FindControl<Border>("CameraOptionsScrim");
+            _optionsSheetPanel = this.FindControl<Border>("CameraOptionsSheetPanel");
+            _toastHost = this.FindControl<Border>("CameraToastHost");
+
+            if (_optionsScrim != null)
+            {
+                _optionsScrim.PointerPressed += OnOptionsScrimPointerPressed;
+            }
 
             if (_viewfinderRootGrid != null)
             {
@@ -129,6 +140,18 @@ namespace Fujify.Views
             if (!_isBurstHoldHandled) return;
             _isBurstHoldHandled = false;
             _attachedVm?.StopBurst();
+        }
+
+        private void OnOptionsScrimPointerPressed(object? sender, PointerPressedEventArgs e)
+        {
+            var vm = _attachedVm;
+            if (vm == null) return;
+
+            if (vm.CloseCameraOptionsCommand.CanExecute(null))
+            {
+                vm.CloseCameraOptionsCommand.Execute(null);
+            }
+            e.Handled = true;
         }
 
         protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
@@ -261,6 +284,16 @@ namespace Fujify.Views
             if (_hudOverlayGrid != null)
             {
                 _hudOverlayGrid.Margin = new Thickness(12 + leftInset, 6 + topInset, 12 + rightInset, 14 + bottomInset);
+            }
+
+            // The modal sheet, scrim and toast live outside the HUD grid, so they need the safe area too.
+            if (_optionsSheetPanel != null)
+            {
+                _optionsSheetPanel.Margin = new Thickness(12 + leftInset, 12, 12 + rightInset, 16 + bottomInset);
+            }
+            if (_toastHost != null)
+            {
+                _toastHost.Margin = new Thickness(16 + leftInset, 0, 16 + rightInset, 184 + bottomInset);
             }
         }
 

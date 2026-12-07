@@ -2266,14 +2266,13 @@ namespace Fujify.Android
                 _hasDeviceOrientationSample = true;
             }
 
-            double rawDeg = Math.Atan2(-gx, gy) * (180.0 / Math.PI) - _cachedDisplayRotationDeg;
-            while (rawDeg > 180.0) rawDeg -= 360.0;
-            while (rawDeg < -180.0) rawDeg += 360.0;
+            // HUD convention (see CameraLevelMath.ComputeHorizonAngleDeg): the line represents the
+            // horizon, not the phone. A clockwise roll (gx < 0) yields a negative angle so the line
+            // stays parallel to the real horizon instead of inclining with the device.
+            double rawDeg = CameraLevelMath.ComputeHorizonAngleDeg(gx, gy, _cachedDisplayRotationDeg);
 
-            double diff = rawDeg - _smoothedRollDeg;
-            while (diff > 180.0) diff -= 360.0;
-            while (diff < -180.0) diff += 360.0;
-            _smoothedRollDeg += diff * 0.25;
+            double diff = CameraLevelMath.ShortestDeltaDeg(_smoothedRollDeg, rawDeg);
+            _smoothedRollDeg = CameraLevelMath.NormalizeDeg(_smoothedRollDeg + diff * 0.25);
 
             long now = Java.Lang.JavaSystem.CurrentTimeMillis();
             if (now - _lastLevelDispatchMs >= 40)

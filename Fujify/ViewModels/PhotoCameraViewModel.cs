@@ -130,6 +130,13 @@ namespace Fujify.ViewModels
         public ObservableCollection<EditorFilmOption> FilmOptions { get; } = new();
         public ObservableCollection<SavedFilmRecipeItem> SavedRecipes { get; } = new();
         public ObservableCollection<CameraLensOptionViewModel> Lenses { get; } = new();
+
+        /// <summary>
+        /// Back-facing lens options only (same instances as <see cref="Lenses"/> so selection
+        /// state stays in sync). The lens switcher row binds to this so the front camera never
+        /// appears as a zoom level; <see cref="Lenses"/> keeps driving flip logic.
+        /// </summary>
+        public ObservableCollection<CameraLensOptionViewModel> BackLenses { get; } = new();
         public ObservableCollection<CameraShutterStop> AvailableShutterStops { get; } = new();
         public ObservableCollection<float> AvailableApertures { get; } = new();
 
@@ -180,6 +187,9 @@ namespace Fujify.ViewModels
 
             ToggleExpertModeCommand = new RelayCommand(() => IsExpertMode = !IsExpertMode);
             ToggleRecipePanelCommand = new RelayCommand(() => IsRecipePanelOpen = !IsRecipePanelOpen);
+            OpenCameraOptionsCommand = new RelayCommand(() => IsCameraOptionsOpen = true);
+            CloseCameraOptionsCommand = new RelayCommand(() => IsCameraOptionsOpen = false);
+            OpenAppSettingsCommand = new RelayCommand(OpenAppSettings);
             ToggleFlashCommand = new RelayCommand(() => FlashEnabled = !FlashEnabled);
             ToggleRawCaptureCommand = new RelayCommand(() =>
             {
@@ -251,6 +261,9 @@ namespace Fujify.ViewModels
         public ICommand OpenLastPhotoCommand { get; }
         public ICommand ToggleExpertModeCommand { get; }
         public ICommand ToggleRecipePanelCommand { get; }
+        public ICommand OpenCameraOptionsCommand { get; }
+        public ICommand CloseCameraOptionsCommand { get; }
+        public ICommand OpenAppSettingsCommand { get; }
         public ICommand ToggleFlashCommand { get; }
         public ICommand ToggleRawCaptureCommand { get; }
         public ICommand ToggleGridCommand { get; }
@@ -456,6 +469,84 @@ namespace Fujify.ViewModels
             set => SetProperty(ref _isRecipePanelOpen, value);
         }
 
+        private bool _isCameraOptionsOpen;
+        public bool IsCameraOptionsOpen
+        {
+            get => _isCameraOptionsOpen;
+            set => SetProperty(ref _isCameraOptionsOpen, value);
+        }
+
+        private string _toastMessage = string.Empty;
+        public string ToastMessage
+        {
+            get => _toastMessage;
+            private set => SetProperty(ref _toastMessage, value);
+        }
+
+        private bool _isToastVisible;
+        public bool IsToastVisible
+        {
+            get => _isToastVisible;
+            private set => SetProperty(ref _isToastVisible, value);
+        }
+
+        private const int ToastVisibleMilliseconds = 2500;
+        private int _toastGeneration;
+
+        /// <summary>
+        /// Shows a transient HUD toast (auto-hides after <see cref="ToastVisibleMilliseconds"/>).
+        /// Used for capture errors and important messages now that the film/status caption under
+        /// the shutter is gone. Safe to call from any thread.
+        /// </summary>
+        public void ShowToast(string? message)
+        {
+            if (string.IsNullOrWhiteSpace(message)) return;
+
+            int generation = ++_toastGeneration;
+            ApplyBurstStatus(() =>
+            {
+                ToastMessage = message;
+                IsToastVisible = true;
+            });
+            _ = HideToastAfterDelayAsync(generation);
+        }
+
+        private async Task HideToastAfterDelayAsync(int generation)
+        {
+            try
+            {
+                await Task.Delay(ToastVisibleMilliseconds).ConfigureAwait(false);
+            }
+            catch
+            {
+                return;
+            }
+
+            ApplyBurstStatus(() =>
+            {
+                if (generation != Volatile.Read(ref _toastGeneration)) return;
+                IsToastVisible = false;
+            });
+        }
+
+        private void OpenAppSettings()
+        {
+            var main = MainViewModel.Instance;
+            if (main == null) return;
+
+            IsCameraOptionsOpen = false;
+            void Open() => main.OpenPreferencesCommand.Execute(null);
+
+            if (Dispatcher.UIThread.CheckAccess() || Application.Current?.ApplicationLifetime == null)
+            {
+                Open();
+            }
+            else
+            {
+                Dispatcher.UIThread.Post(Open);
+            }
+        }
+
         private bool _showGrid = true;
         public bool ShowGrid
         {
@@ -619,6 +710,7 @@ namespace Fujify.ViewModels
         public bool SupportsJpegBurst => _capabilities.SupportsJpegBurst;
         public bool SupportsFlash => _capabilities.SupportsFlash;
         public bool HasMultipleLenses => Lenses.Count > 1;
+        public bool HasMultipleBackLenses => BackLenses.Count >= 2;
         public bool HasCanFlipCamera => Lenses.Any(l => l.IsFront) && Lenses.Any(l => !l.IsFront);
 
         public bool IsAutoFocus
@@ -1215,6 +1307,7 @@ namespace Fujify.ViewModels
                 catch (Exception ex)
                 {
                     StatusMessage = $"Camera unavailable: {ex.Message}";
+                    ShowToast(StatusMessage);
                 }
                 finally
                 {
@@ -1373,6 +1466,7 @@ namespace Fujify.ViewModels
             if (!started)
             {
                 StatusMessage = "LUT video recording is unavailable on this device.";
+                ShowToast(StatusMessage);
                 return;
             }
 
@@ -1431,6 +1525,7 @@ namespace Fujify.ViewModels
             catch (Exception ex)
             {
                 StatusMessage = $"Lens switch failed: {ex.Message}";
+                ShowToast(StatusMessage);
             }
         }
 
@@ -1540,6 +1635,7 @@ namespace Fujify.ViewModels
                 if (!capture.Success && (burstFrames == null || burstFrames.Count == 0))
                 {
                     StatusMessage = capture.ErrorMessage ?? "Capture failed.";
+                    ShowToast(StatusMessage);
                     return;
                 }
 
@@ -1624,7 +1720,11 @@ namespace Fujify.ViewModels
                     {
                         if (deferProcessing)
                         {
-                            Dispatcher.UIThread.Post(() => StatusMessage = $"Capture processing error: {ex.Message}");
+                            Dispatcher.UIThread.Post(() =>
+                            {
+                                StatusMessage = $"Capture processing error: {ex.Message}";
+                                ShowToast(StatusMessage);
+                            });
                         }
                         jobDoneTcs.TrySetException(ex);
                     }
@@ -1638,6 +1738,7 @@ namespace Fujify.ViewModels
             catch (Exception ex)
             {
                 StatusMessage = $"Capture failed: {ex.Message}";
+                ShowToast(StatusMessage);
             }
             finally
             {
@@ -1683,7 +1784,11 @@ namespace Fujify.ViewModels
             catch (Exception ex)
             {
                 string failure = Localization.LocalizationManager.TrFormat("CamBurstFailed", ex.Message);
-                ApplyBurstStatus(() => StatusMessage = failure);
+                ApplyBurstStatus(() =>
+                {
+                    StatusMessage = failure;
+                    ShowToast(failure);
+                });
                 return;
             }
             finally
@@ -1695,7 +1800,12 @@ namespace Fujify.ViewModels
 
             if (frames == null || frames.Count == 0)
             {
-                ApplyBurstStatus(() => StatusMessage = Localization.LocalizationManager.Tr("CamBurstNoFrames"));
+                string noFrames = Localization.LocalizationManager.Tr("CamBurstNoFrames");
+                ApplyBurstStatus(() =>
+                {
+                    StatusMessage = noFrames;
+                    ShowToast(noFrames);
+                });
                 return;
             }
 
@@ -1926,6 +2036,12 @@ namespace Fujify.ViewModels
                 Lenses.Add(vm);
             }
 
+            BackLenses.Clear();
+            foreach (var lens in Lenses)
+            {
+                if (!lens.IsFront) BackLenses.Add(lens);
+            }
+
             if (!_isPinchingZoom && caps.CurrentZoomRatio > 0.05f)
             {
                 CurrentZoomFactor = caps.CurrentZoomRatio;
@@ -1960,6 +2076,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(BurstFrameCount));
             OnPropertyChanged(nameof(SupportsFlash));
             OnPropertyChanged(nameof(HasMultipleLenses));
+            OnPropertyChanged(nameof(HasMultipleBackLenses));
             OnPropertyChanged(nameof(HasCanFlipCamera));
             OnPropertyChanged(nameof(ApertureDisplayText));
             OnPropertyChanged(nameof(SelectedApertureFStop));
