@@ -913,6 +913,36 @@ tree. Next: C6.3 wires the caller, gallery, and trigger; owner device
 checks cover burst JPEG vs preview/still colour and frame count/rate/
 memory/thermal.
 
+Android build record, 2026-12-07. The GreyCard FFI is C ABI 9
+(`gc_preview_region`, region rail; patches through 0026) at source
+fingerprint `26d4ef50…`; the Android `.so` outputs had not been rebuilt
+since ABI 8. Toolchain: NDK 27.2.12479018, cargo-ndk 4.1.2, rustc
+1.99.1, .NET SDK 10.0.402 with the `android` workload 36.1.2, JDK
+17.0.20.1. `pwsh scripts/build-greycard-ffi-android.ps1 -Targets
+arm64-v8a,x86_64` produced
+`Fujify.Android/libs/arm64-v8a/libgreycard_ffi.so` (15,147,848 bytes)
+and `Fujify.Android/libs/x86_64/libgreycard_ffi.so` (17,774,104 bytes),
+both git-ignored, in 2m 55s + 2m 21s cold (about 6 min wall; about
+2 min warm). The desktop `verify-greycard-ffi.ps1` probe cannot load an
+ELF on Windows, so ABI 9 was verified statically with the NDK LLVM
+tools: `llvm-nm -D` shows `gc_abi_version`, `gc_build_fingerprint` and
+`gc_preview_region`; `llvm-objdump` of `gc_abi_version` is
+`mov w0, #0x9` (AArch64) and `movl $0x9, eax` (x86-64); `llvm-strings`
+finds the source fingerprint.
+
+`dotnet build Fujify.Android/Fujify.Android.csproj -c Debug
+-f net10.0-android36.0` (no `-r`) built one universal Debug APK for
+both ABIs at
+`Fujify.Android/bin/Debug/net10.0-android36.0/com.ipweb.fujifier-Signed.apk`
+(127,684,263 bytes) with `libgreycard_ffi.so` under `lib/arm64-v8a`
+and `lib/x86_64`; 0 warnings, 0 errors in 2m 10s warm (3m 59s first).
+The explicit `AndroidNativeLibrary Include` items became `Update`
+because the SDK's default `**/*.so` glob already includes them; the
+duplicate items produced eight XA4301 "APK already contains" warnings,
+and the single-ABI `-r android-arm64` CI path is unchanged. The Android
+budget `5eb7a73` is unchanged: 192 MiB (201,326,592 bytes) from
+`RenderEngineFactory` on Android. `adb devices` listed no device.
+
 ## Commands
 
 | Loop | Command | What runs |

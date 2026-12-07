@@ -12,6 +12,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$Targets = @(
+    $Targets |
+        ForEach-Object { $_ -split ',' } |
+        ForEach-Object { $_.Trim() } |
+        Where-Object { $_ }
+)
 $root = Split-Path -Parent $PSScriptRoot
 $crate = Join-Path $root "native/greycard_ffi"
 $outDir = Join-Path $root "Fujify.Android/libs"
