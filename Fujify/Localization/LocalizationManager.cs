@@ -757,6 +757,8 @@ namespace Fujify.Localization
                 ["CamBurstFailed"] = "Burst failed: {0}",
                 ["CamBurstNoFrames"] = "Burst captured no frames.",
                 ["CamBurstCancelled"] = "Burst cancelled.",
+                ["CamSessionPaused"] = "Camera paused.",
+                ["CamSessionLost"] = "Camera lost — reopen the camera",
                 ["CameraGalleryTitle"] = "Camera Gallery",
                 ["CameraGallerySubtitle"] = "Recent captures",
                 ["CameraGalleryRefresh"] = "Refresh",
@@ -1199,6 +1201,8 @@ namespace Fujify.Localization
             fr["CamBurstFailed"] = "Burst failed: {0}";
             fr["CamBurstNoFrames"] = "Burst captured no frames.";
             fr["CamBurstCancelled"] = "Burst cancelled.";
+            fr["CamSessionPaused"] = "Camera paused.";
+            fr["CamSessionLost"] = "Camera lost — reopen the camera";
             fr["CameraGalleryTitle"] = "Galerie photo";
             fr["CameraGallerySubtitle"] = "Captures récentes";
             fr["CameraGalleryRefresh"] = "Actualiser";
@@ -1631,6 +1635,8 @@ namespace Fujify.Localization
             es["CamBurstFailed"] = "Burst failed: {0}";
             es["CamBurstNoFrames"] = "Burst captured no frames.";
             es["CamBurstCancelled"] = "Burst cancelled.";
+            es["CamSessionPaused"] = "Camera paused.";
+            es["CamSessionLost"] = "Camera lost — reopen the camera";
             es["CameraGalleryTitle"] = "Galería de cámara";
             es["CameraGallerySubtitle"] = "Capturas recientes";
             es["CameraGalleryRefresh"] = "Actualizar";
@@ -2063,6 +2069,8 @@ namespace Fujify.Localization
             de["CamBurstFailed"] = "Burst failed: {0}";
             de["CamBurstNoFrames"] = "Burst captured no frames.";
             de["CamBurstCancelled"] = "Burst cancelled.";
+            de["CamSessionPaused"] = "Camera paused.";
+            de["CamSessionLost"] = "Camera lost — reopen the camera";
             de["CameraGalleryTitle"] = "Kamera-Galerie";
             de["CameraGallerySubtitle"] = "Letzte Aufnahmen";
             de["CameraGalleryRefresh"] = "Aktualisieren";

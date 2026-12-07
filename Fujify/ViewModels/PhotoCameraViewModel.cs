@@ -127,6 +127,27 @@ namespace Fujify.ViewModels
         private CancellationTokenSource? _recordingTimerCts;
         private DateTime _recordingStartUtc;
 
+        /// <summary>Delay before the first session-lost recovery attempt so duplicate platform events coalesce.</summary>
+        internal static int SessionRecoveryDebounceMs = 250;
+
+        /// <summary>Delay between consecutive session-lost recovery attempts.</summary>
+        internal static int SessionRecoveryRetryDelayMs = 500;
+
+        /// <summary>Maximum number of session-lost recovery attempts before the user is asked to reopen.</summary>
+        internal const int SessionRecoveryMaxAttempts = 3;
+
+        /// <summary>
+        /// True while the camera screen is the active workspace. Survives an app pause (the
+        /// viewfinder must come back on resume) and is cleared only by <see cref="StopCameraSessionAsync"/>.
+        /// </summary>
+        private volatile bool _sessionWanted;
+
+        private readonly object _recoveryLock = new();
+        private CancellationTokenSource? _recoveryCts;
+        private int _recoveryActive;
+        private int _resumeActive;
+        private int _lifecycleGeneration;
+
         /// <summary>
         /// Set once the capability-dependent persisted defaults have been clamped against the
         /// hardware ranges of the current session. Reset by <see cref="StartCameraSessionAsync"/>
@@ -1309,6 +1330,9 @@ namespace Fujify.ViewModels
 
         public async Task StartCameraSessionAsync()
         {
+            _sessionWanted = true;
+            CancelSessionRecovery();
+
             await _sessionGate.WaitAsync();
             try
             {
@@ -1320,57 +1344,14 @@ namespace Fujify.ViewModels
                 StatusMessage = "Starting film camera...";
 
                 LoadSavedRecipes();
-                ApplyPersistedCameraDefaults();
-                _cameraService ??= MobileCameraServiceRegistry.CreateService();
-                _cameraService.PreviewFrameReceived -= OnCameraFrameReceived;
-                _cameraService.CapabilitiesChanged -= OnCapabilitiesUpdated;
-                _cameraService.LevelAngleChanged -= OnCameraLevelAngleChanged;
-                _cameraService.PreviewFrameReceived += OnCameraFrameReceived;
-                _cameraService.CapabilitiesChanged += OnCapabilitiesUpdated;
-                _cameraService.LevelAngleChanged += OnCameraLevelAngleChanged;
-                if (_viewfinderHost != null)
-                {
-                    _cameraService.SetViewfinderHost(_viewfinderHost);
-                }
 
                 _sessionCts?.Cancel();
+                _sessionCts?.Dispose();
                 _sessionCts = new CancellationTokenSource();
 
                 try
                 {
-                    var caps = await _cameraService.StartAsync(_hwSettings.LensId, _sessionCts.Token);
-                    if (!_isRunning)
-                    {
-                        try { await _cameraService.StopAsync(); } catch { }
-                        return;
-                    }
-                    void ApplyStartedState()
-                    {
-                        ApplyCapabilities(caps);
-                        PushHardwareSettings();
-                        SyncGpuPreviewShader();
-                        StatusMessage = caps.IsAvailable
-                            ? $"{ActiveFilmName} ready"
-                            : "Native camera requires Android or iPhone hardware.";
-                    }
-
-                    if (Dispatcher.UIThread.CheckAccess() || Application.Current?.ApplicationLifetime == null)
-                    {
-                        ApplyStartedState();
-                    }
-                    else
-                    {
-                        Dispatcher.UIThread.Post(ApplyStartedState);
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                    StatusMessage = "Camera cancelled.";
-                }
-                catch (Exception ex)
-                {
-                    StatusMessage = $"Camera unavailable: {ex.Message}";
-                    ShowToast(StatusMessage);
+                    await OpenSessionAsync(applyPersistedDefaults: true, _sessionCts.Token);
                 }
                 finally
                 {
@@ -1383,12 +1364,95 @@ namespace Fujify.ViewModels
             }
         }
 
+        /// <summary>
+        /// Opens the platform camera for the current session. Shared by the first open
+        /// (<paramref name="applyPersistedDefaults"/> = true, which seeds the persisted defaults)
+        /// and by pause/resume or session-lost recovery (false, so in-session user adjustments are
+        /// never overwritten). Returns true when the platform reported a usable camera.
+        /// </summary>
+        private async Task<bool> OpenSessionAsync(bool applyPersistedDefaults, CancellationToken ct)
+        {
+            if (applyPersistedDefaults)
+            {
+                ApplyPersistedCameraDefaults();
+            }
+
+            _cameraService ??= MobileCameraServiceRegistry.CreateService();
+            AttachCameraEvents(_cameraService);
+            if (_viewfinderHost != null)
+            {
+                _cameraService.SetViewfinderHost(_viewfinderHost);
+            }
+
+            try
+            {
+                var caps = await _cameraService.StartAsync(_hwSettings.LensId, ct);
+                if (!_isRunning || !_sessionWanted)
+                {
+                    try { await _cameraService.StopAsync(); } catch { }
+                    return false;
+                }
+
+                void ApplyStartedState()
+                {
+                    ApplyCapabilities(caps);
+                    PushHardwareSettings();
+                    SyncGpuPreviewShader();
+                    StatusMessage = caps.IsAvailable
+                        ? $"{ActiveFilmName} ready"
+                        : "Native camera requires Android or iPhone hardware.";
+                }
+
+                ApplyBurstStatus(ApplyStartedState);
+                return caps.IsAvailable;
+            }
+            catch (OperationCanceledException)
+            {
+                ApplyBurstStatus(() => StatusMessage = "Camera cancelled.");
+                return false;
+            }
+            catch (Exception ex)
+            {
+                ApplyBurstStatus(() =>
+                {
+                    StatusMessage = $"Camera unavailable: {ex.Message}";
+                    ShowToast(StatusMessage);
+                });
+                return false;
+            }
+        }
+
+        private void AttachCameraEvents(IMobileCameraService service)
+        {
+            service.PreviewFrameReceived -= OnCameraFrameReceived;
+            service.CapabilitiesChanged -= OnCapabilitiesUpdated;
+            service.LevelAngleChanged -= OnCameraLevelAngleChanged;
+            service.SessionLost -= OnCameraSessionLost;
+            service.PreviewFrameReceived += OnCameraFrameReceived;
+            service.CapabilitiesChanged += OnCapabilitiesUpdated;
+            service.LevelAngleChanged += OnCameraLevelAngleChanged;
+            service.SessionLost += OnCameraSessionLost;
+        }
+
+        private void DetachCameraEvents(IMobileCameraService service)
+        {
+            service.PreviewFrameReceived -= OnCameraFrameReceived;
+            service.CapabilitiesChanged -= OnCapabilitiesUpdated;
+            service.LevelAngleChanged -= OnCameraLevelAngleChanged;
+            service.SessionLost -= OnCameraSessionLost;
+        }
+
         public async Task StopCameraSessionAsync()
         {
+            // Cleared before the gate so a disconnect observed while the user closes the camera
+            // cannot start a recovery that would immediately reopen it.
+            _sessionWanted = false;
+            Interlocked.Increment(ref _lifecycleGeneration);
+            CancelSessionRecovery();
+
             await _sessionGate.WaitAsync();
             try
             {
-                if (!_isRunning) return;
                 _isRunning = false;
                 if (IsRecordingVideo)
                 {
@@ -1398,16 +1462,263 @@ namespace Fujify.ViewModels
 
                 if (_cameraService != null)
                 {
-                    _cameraService.PreviewFrameReceived -= OnCameraFrameReceived;
-                    _cameraService.CapabilitiesChanged -= OnCapabilitiesUpdated;
-                    _cameraService.LevelAngleChanged -= OnCameraLevelAngleChanged;
+                    DetachCameraEvents(_cameraService);
                     try { await _cameraService.StopAsync(); } catch { }
                 }
-                ViewfinderBitmap = null;
+                ApplyBurstStatus(() => ViewfinderBitmap = null);
             }
             finally
             {
                 _sessionGate.Release();
+            }
+        }
+
+        /// <summary>
+        /// App pause (background, screen lock, another activity taking over): releases the platform
+        /// camera so the OS can reclaim it, but keeps <see cref="_sessionWanted"/> and the service
+        /// instance plus its subscriptions so <see cref="HandleAppResumedAsync"/> can reopen in place.
+        /// </summary>
+        public async Task HandleAppPausedAsync()
+        {
+            int generation = Interlocked.Increment(ref _lifecycleGeneration);
+            CancelSessionRecovery();
+
+            await _sessionGate.WaitAsync();
+            try
+            {
+                // A resume arrived while this pause was queued behind an in-flight open (for example
+                // the camera-permission dialog closing): the app is in the foreground again, so the
+                // pause is stale and must not leave the session stopped.
+                if (Volatile.Read(ref _lifecycleGeneration) != generation) return;
+                if (!_isRunning) return;
+                _isRunning = false;
+
+                if (IsRecordingVideo)
+                {
+                    try { await StopVideoRecordingInternalAsync(); } catch { }
+                }
+                try { _sessionCts?.Cancel(); } catch { }
+
+                if (_cameraService != null)
+                {
+                    try { await _cameraService.StopAsync(); } catch { }
+                }
+
+                ApplyBurstStatus(() =>
+                {
+                    ViewfinderBitmap = null;
+                    StatusMessage = Localization.LocalizationManager.Tr("CamSessionPaused");
+                });
+            }
+            finally
+            {
+                _sessionGate.Release();
+            }
+        }
+
+        /// <summary>
+        /// App resume: reopens the camera for the still-wanted session and re-applies the in-session
+        /// lens/zoom/hardware settings. Guarded by the session gate plus a reentrancy flag so a burst
+        /// of pause/resume callbacks cannot stack multiple opens.
+        /// </summary>
+        public async Task HandleAppResumedAsync()
+        {
+            Interlocked.Increment(ref _lifecycleGeneration);
+            if (!_sessionWanted) return;
+            if (Interlocked.CompareExchange(ref _resumeActive, 1, 0) != 0) return;
+
+            try
+            {
+                await _sessionGate.WaitAsync();
+                try
+                {
+                    if (!_sessionWanted || _isRunning) return;
+
+                    IsStarting = true;
+                    _isRunning = true;
+                    StatusMessage = "Starting film camera...";
+                    CancelSessionRecovery();
+
+                    _sessionCts?.Cancel();
+                    _sessionCts?.Dispose();
+                    _sessionCts = new CancellationTokenSource();
+
+                    try
+                    {
+                        bool reopened = await OpenSessionAsync(applyPersistedDefaults: false, _sessionCts.Token);
+                        if (reopened)
+                        {
+                            await ReapplySessionStateAsync(_sessionCts.Token);
+                        }
+                        else
+                        {
+                            // Leave the session "wanted but not running" so the next resume retries.
+                            _isRunning = false;
+                        }
+                    }
+                    finally
+                    {
+                        IsStarting = false;
+                    }
+                }
+                finally
+                {
+                    _sessionGate.Release();
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _resumeActive, 0);
+            }
+        }
+
+        /// <summary>
+        /// Re-applies the settings that live in the view model (not in the platform service) after a
+        /// reopen: the current zoom ratio and the full hardware settings snapshot.
+        /// </summary>
+        private async Task ReapplySessionStateAsync(CancellationToken ct)
+        {
+            var service = _cameraService;
+            if (service == null) return;
+
+            float zoom = CurrentZoomFactor;
+            try
+            {
+                var caps = await service.SetZoomAsync(zoom, ct);
+                ApplyBurstStatus(() =>
+                {
+                    if (caps != null) ApplyCapabilities(caps);
+                    PushHardwareSettings();
+                });
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Camera] Zoom restore failed: {ex.Message}");
+                ApplyBurstStatus(PushHardwareSettings);
+            }
+        }
+
+        private void OnCameraSessionLost(string reason)
+        {
+            if (!_sessionWanted || !_isRunning) return;
+            System.Diagnostics.Debug.WriteLine($"[Camera] Session lost: {reason}");
+            _ = Task.Run(RecoverSessionAsync);
+        }
+
+        /// <summary>
+        /// Best-effort recovery after the platform took the camera away: a bounded number of
+        /// stop + reopen attempts, cancelled by a user stop or a pause. Never runs while the
+        /// session is not wanted, so a user-initiated close cannot be undone by a late event.
+        /// </summary>
+        private async Task RecoverSessionAsync()
+        {
+            if (Interlocked.CompareExchange(ref _recoveryActive, 1, 0) != 0) return;
+
+            CancellationTokenSource cts;
+            lock (_recoveryLock)
+            {
+                _recoveryCts?.Dispose();
+                cts = _recoveryCts = new CancellationTokenSource();
+            }
+
+            CancellationToken token = cts.Token;
+            try
+            {
+                if (!await DelayAsync(SessionRecoveryDebounceMs, token)) return;
+
+                for (int attempt = 1; attempt <= SessionRecoveryMaxAttempts; attempt++)
+                {
+                    if (attempt > 1 && !await DelayAsync(SessionRecoveryRetryDelayMs, token)) return;
+                    if (!_sessionWanted || !_isRunning || token.IsCancellationRequested) return;
+
+                    if (await TryReopenAfterLossAsync(token)) return;
+                }
+
+                if (token.IsCancellationRequested || !_sessionWanted) return;
+                ApplyBurstStatus(() =>
+                {
+                    StatusMessage = Localization.LocalizationManager.Tr("CamSessionLost");
+                    ShowToast(StatusMessage);
+                });
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _recoveryActive, 0);
+                lock (_recoveryLock)
+                {
+                    if (ReferenceEquals(_recoveryCts, cts)) _recoveryCts = null;
+                }
+                cts.Dispose();
+            }
+        }
+
+        /// <summary>One recovery attempt: stop the platform service (errors ignored) and reopen it.</summary>
+        private async Task<bool> TryReopenAfterLossAsync(CancellationToken token)
+        {
+            try
+            {
+                await _sessionGate.WaitAsync(token);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+
+            try
+            {
+                if (!_sessionWanted || !_isRunning || token.IsCancellationRequested) return false;
+                if (_cameraService == null) return false;
+
+                try { await _cameraService.StopAsync(); } catch { }
+                if (token.IsCancellationRequested) return false;
+
+                _sessionCts?.Cancel();
+                _sessionCts?.Dispose();
+                _sessionCts = new CancellationTokenSource();
+
+                bool reopened = await OpenSessionAsync(applyPersistedDefaults: false, _sessionCts.Token);
+                if (!reopened) return false;
+
+                await ReapplySessionStateAsync(_sessionCts.Token);
+                return true;
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Camera] Recovery attempt failed: {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                _sessionGate.Release();
+            }
+        }
+
+        private void CancelSessionRecovery()
+        {
+            lock (_recoveryLock)
+            {
+                try { _recoveryCts?.Cancel(); } catch { }
+            }
+        }
+
+        private static async Task<bool> DelayAsync(int milliseconds, CancellationToken token)
+        {
+            if (milliseconds <= 0) return !token.IsCancellationRequested;
+            try
+            {
+                await Task.Delay(milliseconds, token);
+                return true;
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
             }
         }
 

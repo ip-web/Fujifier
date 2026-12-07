@@ -190,6 +190,14 @@ namespace Fujify.Services.Camera
         event Action<MobileCameraCapabilities>? CapabilitiesChanged;
         event Action<double>? LevelAngleChanged;
 
+        /// <summary>
+        /// Raised when the platform took the camera away without an app-initiated stop
+        /// (device disconnected, camera error, iOS session interruption). The reason is a
+        /// short diagnostic string; the view model debounces it and reopens the session.
+        /// Never raised for closes triggered by <see cref="StopAsync"/> or a lens switch.
+        /// </summary>
+        event Action<string>? SessionLost;
+
         void SetViewfinderHost(ICameraViewfinderHost? host);
         void UpdatePreviewShader(float[] rgbCube17, OpticalShaderParams optical);
         void UpdatePreviewShaderPipeline(CameraGpuPipelinePayload payload) { }
@@ -236,6 +244,7 @@ namespace Fujify.Services.Camera
         public event Action<byte[], int, int>? PreviewFrameReceived { add { } remove { } }
         public event Action<MobileCameraCapabilities>? CapabilitiesChanged { add { } remove { } }
         public event Action<double>? LevelAngleChanged { add { } remove { } }
+        public event Action<string>? SessionLost { add { } remove { } }
 
         public void SetViewfinderHost(ICameraViewfinderHost? host) { }
         public void UpdatePreviewShader(float[] rgbCube17, OpticalShaderParams optical) { }

@@ -308,6 +308,7 @@ public class MainActivity : AvaloniaMainActivity
         ApplyEdgeToEdgeWindow();
         EnableHighRefreshRate();
         AdManager.Instance.Resume();
+        NotifyCameraAppLifecycle(paused: false);
     }
 
     public override void OnWindowFocusChanged(bool hasFocus)
@@ -329,6 +330,46 @@ public class MainActivity : AvaloniaMainActivity
     {
         base.OnPause();
         AdManager.Instance.Pause();
+        NotifyCameraAppLifecycle(paused: true);
+    }
+
+    /// <summary>
+    /// Releases the camera when the activity leaves the foreground and reopens it when it comes
+    /// back, but only while the camera workspace is the active screen. Hooks are fire-and-forget:
+    /// activity lifecycle callbacks must not block, and the view model serializes its own opens.
+    /// </summary>
+    private void NotifyCameraAppLifecycle(bool paused)
+    {
+        void Invoke()
+        {
+            var main = MainViewModel.Instance;
+            if (main == null || !main.IsCameraActive) return;
+
+            var camera = main.Camera;
+            Task Hook() => paused ? camera.HandleAppPausedAsync() : camera.HandleAppResumedAsync();
+            _ = RunCameraLifecycleHookAsync(Hook, paused ? "pause" : "resume");
+        }
+
+        if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+        {
+            Invoke();
+        }
+        else
+        {
+            Avalonia.Threading.Dispatcher.UIThread.Post(Invoke);
+        }
+    }
+
+    private static async Task RunCameraLifecycleHookAsync(Func<Task> hook, string name)
+    {
+        try
+        {
+            await hook().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Warn("Fujifier", $"Camera {name} lifecycle hook failed: {ex.Message}");
+        }
     }
 
     protected override void OnDestroy()
