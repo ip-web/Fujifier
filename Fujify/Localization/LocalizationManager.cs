@@ -732,6 +732,13 @@ namespace Fujify.Localization
                 ["CamShutterSpeed"] = "Shutter Speed",
                 ["CamAperture"] = "Aperture",
                 ["CamEvComp"] = "Exposure Comp",
+                ["CamBurstHoldHint"] = "Hold shutter for burst",
+                ["CamBurstCapturing"] = "Capturing {0}-frame burst ({1})...",
+                ["CamBurstProcessing"] = "Processing {0} burst frames ({1})...",
+                ["CamBurstSaved"] = "Saved {0} burst frames ({1})",
+                ["CamBurstFailed"] = "Burst failed: {0}",
+                ["CamBurstNoFrames"] = "Burst captured no frames.",
+                ["CamBurstCancelled"] = "Burst cancelled.",
                 ["EditorImportCustomLutBtn"] = "+ Import LUT",
                 ["EditorFujiSectionHeader"] = "FUJIFILM SIMULATIONS",
                 ["EditorCustomSectionHeader"] = "CUSTOM LUTs",
@@ -1090,6 +1097,13 @@ namespace Fujify.Localization
             fr["EditorPointColorHueRange"] = "Hue Range";
             fr["EditorPointColorSatRange"] = "Sat Range";
             fr["EditorPointColorLumRange"] = "Lum Range";
+            fr["CamBurstHoldHint"] = "Hold shutter for burst";
+            fr["CamBurstCapturing"] = "Capturing {0}-frame burst ({1})...";
+            fr["CamBurstProcessing"] = "Processing {0} burst frames ({1})...";
+            fr["CamBurstSaved"] = "Saved {0} burst frames ({1})";
+            fr["CamBurstFailed"] = "Burst failed: {0}";
+            fr["CamBurstNoFrames"] = "Burst captured no frames.";
+            fr["CamBurstCancelled"] = "Burst cancelled.";
             _translations["fr"] = fr;
 
             // Spanish (Español)
@@ -1441,6 +1455,13 @@ namespace Fujify.Localization
             es["EditorPointColorHueRange"] = "Hue Range";
             es["EditorPointColorSatRange"] = "Sat Range";
             es["EditorPointColorLumRange"] = "Lum Range";
+            es["CamBurstHoldHint"] = "Hold shutter for burst";
+            es["CamBurstCapturing"] = "Capturing {0}-frame burst ({1})...";
+            es["CamBurstProcessing"] = "Processing {0} burst frames ({1})...";
+            es["CamBurstSaved"] = "Saved {0} burst frames ({1})";
+            es["CamBurstFailed"] = "Burst failed: {0}";
+            es["CamBurstNoFrames"] = "Burst captured no frames.";
+            es["CamBurstCancelled"] = "Burst cancelled.";
             _translations["es"] = es;
 
             // German (Deutsch)
@@ -1792,6 +1813,13 @@ namespace Fujify.Localization
             de["EditorPointColorHueRange"] = "Hue Range";
             de["EditorPointColorSatRange"] = "Sat Range";
             de["EditorPointColorLumRange"] = "Lum Range";
+            de["CamBurstHoldHint"] = "Hold shutter for burst";
+            de["CamBurstCapturing"] = "Capturing {0}-frame burst ({1})...";
+            de["CamBurstProcessing"] = "Processing {0} burst frames ({1})...";
+            de["CamBurstSaved"] = "Saved {0} burst frames ({1})";
+            de["CamBurstFailed"] = "Burst failed: {0}";
+            de["CamBurstNoFrames"] = "Burst captured no frames.";
+            de["CamBurstCancelled"] = "Burst cancelled.";
             _translations["de"] = de;
 
             RegisterItalian();

@@ -397,6 +397,13 @@ namespace Fujify.Localization
             dict["EditorPointColorHueRange"] = "Hue Range";
             dict["EditorPointColorSatRange"] = "Sat Range";
             dict["EditorPointColorLumRange"] = "Lum Range";
+            dict["CamBurstHoldHint"] = "Hold shutter for burst";
+            dict["CamBurstCapturing"] = "Capturing {0}-frame burst ({1})...";
+            dict["CamBurstProcessing"] = "Processing {0} burst frames ({1})...";
+            dict["CamBurstSaved"] = "Saved {0} burst frames ({1})";
+            dict["CamBurstFailed"] = "Burst failed: {0}";
+            dict["CamBurstNoFrames"] = "Burst captured no frames.";
+            dict["CamBurstCancelled"] = "Burst cancelled.";
             _translations["zh"] = dict;
         }
     }

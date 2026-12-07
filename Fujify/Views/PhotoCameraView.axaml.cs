@@ -25,6 +25,7 @@ using Avalonia.Controls;
 using Avalonia.Data;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using Fujify.Controls;
 using Fujify.Services.Camera;
 using Fujify.ViewModels;
@@ -38,12 +39,16 @@ namespace Fujify.Views
         private Grid? _viewfinderRootGrid;
         private Grid? _previewOverlayBox;
         private Panel? _viewfinderTouchLayer;
+        private Button? _shutterButton;
         private PhotoCameraViewModel? _attachedVm;
 
         private readonly Dictionary<int, Point> _activePointers = new();
         private double _pinchStartDistance;
         private float _pinchStartZoom = 1.0f;
         private bool _isMultiPointerPinching;
+
+        private DispatcherTimer? _burstHoldTimer;
+        private bool _isBurstHoldHandled;
 
         public PhotoCameraView()
         {
@@ -53,6 +58,7 @@ namespace Fujify.Views
             _viewfinderRootGrid = this.FindControl<Grid>("ViewfinderRootGrid");
             _previewOverlayBox = this.FindControl<Grid>("PreviewOverlayBox");
             _viewfinderTouchLayer = this.FindControl<Panel>("ViewfinderTouchLayer");
+            _shutterButton = this.FindControl<Button>("ShutterButton");
 
             if (_viewfinderRootGrid != null)
             {
@@ -60,6 +66,7 @@ namespace Fujify.Views
             }
 
             AttachPinchZoomHandlers();
+            AttachShutterBurstGesture();
             TouchSliderScrollGuard.Attach(this);
         }
 
@@ -73,10 +80,67 @@ namespace Fujify.Views
             _viewfinderTouchLayer.AddHandler(InputElement.PointerCaptureLostEvent, OnViewfinderPointerCaptureLost, RoutingStrategies.Tunnel | RoutingStrategies.Bubble, handledEventsToo: true);
         }
 
+        private void AttachShutterBurstGesture()
+        {
+            if (_shutterButton == null) return;
+
+            _shutterButton.AddHandler(InputElement.PointerPressedEvent, OnShutterPointerPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
+            _shutterButton.AddHandler(InputElement.PointerReleasedEvent, OnShutterPointerReleased, RoutingStrategies.Tunnel, handledEventsToo: true);
+            _shutterButton.AddHandler(InputElement.PointerCaptureLostEvent, OnShutterPointerCaptureLost, RoutingStrategies.Tunnel, handledEventsToo: true);
+        }
+
+        private void OnShutterPointerPressed(object? sender, PointerPressedEventArgs e)
+        {
+            if (_attachedVm == null || !_attachedVm.SupportsJpegBurst || !_attachedVm.IsPhotoMode) return;
+
+            _isBurstHoldHandled = false;
+            if (_burstHoldTimer == null)
+            {
+                _burstHoldTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+                _burstHoldTimer.Tick += (_, _) =>
+                {
+                    _burstHoldTimer?.Stop();
+                    if (_attachedVm == null || !_attachedVm.IsPhotoMode || _isMultiPointerPinching) return;
+                    var command = _attachedVm.StartBurstCommand;
+                    if (!command.CanExecute(null)) return;
+                    _isBurstHoldHandled = true;
+                    command.Execute(null);
+                };
+            }
+            else
+            {
+                _burstHoldTimer.Stop();
+            }
+            _burstHoldTimer.Start();
+        }
+
+        private void OnShutterPointerReleased(object? sender, PointerReleasedEventArgs e)
+        {
+            _burstHoldTimer?.Stop();
+            if (!_isBurstHoldHandled) return;
+            _isBurstHoldHandled = false;
+            _attachedVm?.StopBurst();
+            e.Handled = true;
+        }
+
+        private void OnShutterPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+        {
+            _burstHoldTimer?.Stop();
+            if (!_isBurstHoldHandled) return;
+            _isBurstHoldHandled = false;
+            _attachedVm?.StopBurst();
+        }
+
         protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
         {
             base.OnDetachedFromVisualTree(e);
             _activePointers.Clear();
+            _burstHoldTimer?.Stop();
+            if (_isBurstHoldHandled)
+            {
+                _isBurstHoldHandled = false;
+                _attachedVm?.StopBurst();
+            }
             if (_isMultiPointerPinching)
             {
                 _isMultiPointerPinching = false;
@@ -87,6 +151,8 @@ namespace Fujify.Views
         protected override void OnDataContextChanged(EventArgs e)
         {
             base.OnDataContextChanged(e);
+            _burstHoldTimer?.Stop();
+            _isBurstHoldHandled = false;
             if (_attachedVm != null)
             {
                 _attachedVm.PropertyChanged -= OnViewModelPropertyChanged;

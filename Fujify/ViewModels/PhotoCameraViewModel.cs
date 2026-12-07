@@ -98,11 +98,14 @@ namespace Fujify.ViewModels
             new(1.0, "1.0\"")
         };
 
+        private const int MaxBurstFrameCap = 8;
+
         private readonly OfficialLutService _lutService;
         private readonly PhotoCatalogService _catalogService;
         private readonly ISettingsService? _settingsService;
         private readonly RealTimeFilmPreviewRenderer _previewRenderer;
         private readonly RawPhotoRenderEngine _rawRenderEngine;
+        private readonly CameraBurstProcessor _burstProcessor;
         private readonly Action<string, RawEditParameters?>? _openInEditorCallback;
         private readonly Action? _closeCameraCallback;
 
@@ -119,6 +122,7 @@ namespace Fujify.ViewModels
         private volatile bool _isRunning;
         private readonly SemaphoreSlim _sessionGate = new(1, 1);
         private CancellationTokenSource? _sessionCts;
+        private CancellationTokenSource? _burstCts;
         private readonly CaptureProcessingQueue _captureQueue = new();
         private readonly Dictionary<string, (bool AutoFocus, float Diopters, bool IsHyperfocal)> _lensFocusMemory = new(StringComparer.Ordinal);
         private CancellationTokenSource? _recordingTimerCts;
@@ -143,6 +147,7 @@ namespace Fujify.ViewModels
             _settingsService = settingsService;
             _previewRenderer = new RealTimeFilmPreviewRenderer(_lutService);
             _rawRenderEngine = new RawPhotoRenderEngine(_lutService);
+            _burstProcessor = new CameraBurstProcessor(_lutService);
             _cameraService = cameraService;
             _openInEditorCallback = openInEditorCallback;
             _closeCameraCallback = closeCameraCallback;
@@ -166,7 +171,7 @@ namespace Fujify.ViewModels
                 if (lens != null) await SwitchLensAsync(lens.Id);
             });
             FlipCameraCommand = new AsyncRelayCommand(FlipCameraAsync);
-            CapturePhotoCommand = new AsyncRelayCommand(CapturePhotoAsync, () => !IsCapturing && !IsStarting);
+            CapturePhotoCommand = new AsyncRelayCommand(CapturePhotoAsync, () => !IsCapturing && !IsStarting && !IsBurstCapturing);
             OpenLastPhotoCommand = new RelayCommand(() =>
             {
                 if (!string.IsNullOrWhiteSpace(LastCapturedPhotoPath) && File.Exists(LastCapturedPhotoPath))
@@ -223,7 +228,10 @@ namespace Fujify.ViewModels
                 if (!IsRecordingVideo) IsVideoMode = !IsVideoMode;
             });
             ToggleAudioRecordingCommand = new RelayCommand(() => RecordAudioEnabled = !RecordAudioEnabled);
-            PrimaryShutterCommand = new AsyncRelayCommand(ExecutePrimaryShutterAsync, () => (!IsCapturing && !IsStarting) || IsVideoMode);
+            PrimaryShutterCommand = new AsyncRelayCommand(ExecutePrimaryShutterAsync, () => (!IsCapturing && !IsStarting && !IsBurstCapturing) || IsVideoMode);
+            StartBurstCommand = new AsyncRelayCommand(StartBurstAsync, () =>
+                SupportsJpegBurst && _cameraService != null && !IsCapturing && !IsStarting && !IsBurstCapturing && !IsVideoMode);
+            StopBurstCommand = new RelayCommand(StopBurst);
 
             _captureQueue.PendingCountChanged += count =>
             {
@@ -265,6 +273,8 @@ namespace Fujify.ViewModels
         public ICommand ToggleVideoModeCommand { get; }
         public ICommand ToggleAudioRecordingCommand { get; }
         public ICommand PrimaryShutterCommand { get; }
+        public ICommand StartBurstCommand { get; }
+        public ICommand StopBurstCommand { get; }
 
         private ICameraViewfinderHost? _viewfinderHost;
         public ICameraViewfinderHost? ViewfinderHost
@@ -365,7 +375,35 @@ namespace Fujify.ViewModels
                 if (SetProperty(ref _isCapturing, value))
                 {
                     (CapturePhotoCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+                    (PrimaryShutterCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+                    (StartBurstCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
                 }
+            }
+        }
+
+        private bool _isBurstCapturing;
+        public bool IsBurstCapturing
+        {
+            get => _isBurstCapturing;
+            private set
+            {
+                if (SetProperty(ref _isBurstCapturing, value))
+                {
+                    (CapturePhotoCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+                    (PrimaryShutterCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+                    (StartBurstCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+                }
+            }
+        }
+
+        private int _burstFrameCount = 6;
+        public int BurstFrameCount
+        {
+            get => _burstFrameCount;
+            set
+            {
+                int cap = Math.Clamp(_capabilities.MaxJpegBurstFrames, 1, MaxBurstFrameCap);
+                SetProperty(ref _burstFrameCount, Math.Clamp(value, 1, cap));
             }
         }
 
@@ -580,6 +618,7 @@ namespace Fujify.ViewModels
         public bool SupportsManualFocus => _capabilities.SupportsManualFocus;
         public float MaxFocusDiopters => Math.Max(1.0f, _capabilities.MinimumFocusDistanceDiopters);
         public bool SupportsRawCapture => _capabilities.SupportsRawCapture;
+        public bool SupportsJpegBurst => _capabilities.SupportsJpegBurst;
         public bool SupportsFlash => _capabilities.SupportsFlash;
         public bool HasMultipleLenses => Lenses.Count > 1;
         public bool HasCanFlipCamera => Lenses.Any(l => l.IsFront) && Lenses.Any(l => !l.IsFront);
@@ -1470,7 +1509,7 @@ namespace Fujify.ViewModels
 
         public async Task CapturePhotoAsync(bool deferProcessing)
         {
-            if (_cameraService == null || IsCapturing) return;
+            if (_cameraService == null || IsCapturing || IsBurstCapturing) return;
 
             IsCapturing = true;
             ShutterFlashActive = true;
@@ -1608,6 +1647,134 @@ namespace Fujify.ViewModels
             }
         }
 
+        public async Task StartBurstAsync()
+        {
+            if (_cameraService == null || !SupportsJpegBurst || IsBurstCapturing || IsCapturing || IsStarting || IsVideoMode) return;
+
+            int frameCount = BurstFrameCount;
+            var recipeSnapshot = _recipe.Clone();
+            string filmNameSnapshot = ActiveFilmName;
+            bool wantUltraHdr = CaptureUltraHdr;
+            string groupId = $"BURST_{DateTime.Now:yyyyMMdd_HHmmss_fff}";
+
+            IsBurstCapturing = true;
+            ShutterFlashActive = true;
+            StatusMessage = Localization.LocalizationManager.TrFormat("CamBurstCapturing", frameCount, filmNameSnapshot);
+
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(120);
+                Dispatcher.UIThread.Post(() => ShutterFlashActive = false);
+            });
+
+            _burstCts?.Dispose();
+            _burstCts = new CancellationTokenSource();
+            var ct = _burstCts.Token;
+
+            IReadOnlyList<CameraBurstFrame>? frames;
+            try
+            {
+                frames = await _cameraService.CaptureJpegBurstAsync(frameCount, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                string cancelled = Localization.LocalizationManager.Tr("CamBurstCancelled");
+                ApplyBurstStatus(() => StatusMessage = cancelled);
+                return;
+            }
+            catch (Exception ex)
+            {
+                string failure = Localization.LocalizationManager.TrFormat("CamBurstFailed", ex.Message);
+                ApplyBurstStatus(() => StatusMessage = failure);
+                return;
+            }
+            finally
+            {
+                IsBurstCapturing = false;
+                _burstCts?.Dispose();
+                _burstCts = null;
+            }
+
+            if (frames == null || frames.Count == 0)
+            {
+                ApplyBurstStatus(() => StatusMessage = Localization.LocalizationManager.Tr("CamBurstNoFrames"));
+                return;
+            }
+
+            string processing = Localization.LocalizationManager.TrFormat("CamBurstProcessing", frames.Count, filmNameSnapshot);
+            ApplyBurstStatus(() => StatusMessage = processing);
+            _captureQueue.Enqueue(async () =>
+            {
+                try
+                {
+                    string stagingDir = DialogService.PlatformStagingDirectoryResolver?.Invoke()
+                        ?? Path.Combine(Path.GetTempPath(), "Fujifier_Staging");
+                    Directory.CreateDirectory(stagingDir);
+
+                    var result = await _burstProcessor.ProcessAsync(
+                        recipeSnapshot, frames, groupId, stagingDir,
+                        jpegQuality: 95, exportUltraHdr: wantUltraHdr).ConfigureAwait(false);
+                    frames = null;
+
+                    if (!result.Success || result.Frames.Count == 0 || string.IsNullOrWhiteSpace(result.MainPath))
+                    {
+                        string failure = Localization.LocalizationManager.TrFormat(
+                            "CamBurstFailed", result.ErrorMessage ?? "no graded frames");
+                        ApplyBurstStatus(() => StatusMessage = failure);
+                        return;
+                    }
+
+                    foreach (var graded in result.Frames)
+                    {
+                        MobileCameraServiceRegistry.PlatformSaveToGalleryCallback?.Invoke(graded.Path);
+                    }
+
+                    string mainPath = result.MainPath;
+                    int gradedCount = result.Frames.Count;
+                    ApplyBurstStatus(() =>
+                    {
+                        LastCapturedPhotoPath = mainPath;
+                        StatusMessage = Localization.LocalizationManager.TrFormat(
+                            "CamBurstSaved", gradedCount, filmNameSnapshot);
+                    });
+                    UpdateLastCapturedPreview(mainPath);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    string failure = Localization.LocalizationManager.TrFormat("CamBurstFailed", ex.Message);
+                    ApplyBurstStatus(() => StatusMessage = failure);
+                }
+            });
+        }
+
+        public void StopBurst()
+        {
+            try
+            {
+                _burstCts?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The capture completed between the gesture release and this cancel.
+            }
+        }
+
+        private static void ApplyBurstStatus(Action apply)
+        {
+            if (Dispatcher.UIThread.CheckAccess() || Application.Current?.ApplicationLifetime == null)
+            {
+                apply();
+            }
+            else
+            {
+                Dispatcher.UIThread.Post(apply);
+            }
+        }
+
         public void SelectFilmProfile(FilmProfileId id, string? customLutId = null)
         {
             _recipe.FilmProfile = id;
@@ -1735,6 +1902,7 @@ namespace Fujify.ViewModels
         private void ApplyCapabilities(MobileCameraCapabilities caps)
         {
             _capabilities = caps;
+            BurstFrameCount = _burstFrameCount;
             _hwSettings.LensId = caps.ActiveLensId;
             _hwSettings.ApertureFStop = caps.CurrentApertureFStop > 0.5f ? caps.CurrentApertureFStop : 1.8f;
 
@@ -1790,6 +1958,8 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(SupportsManualFocus));
             OnPropertyChanged(nameof(MaxFocusDiopters));
             OnPropertyChanged(nameof(SupportsRawCapture));
+            OnPropertyChanged(nameof(SupportsJpegBurst));
+            OnPropertyChanged(nameof(BurstFrameCount));
             OnPropertyChanged(nameof(SupportsFlash));
             OnPropertyChanged(nameof(HasMultipleLenses));
             OnPropertyChanged(nameof(HasCanFlipCamera));
@@ -1799,6 +1969,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(ShutterDisplayText));
             OnPropertyChanged(nameof(EvDisplayText));
             OnPropertyChanged(nameof(FocusDisplayText));
+            (StartBurstCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
         }
 
         private void RebuildShutterStops(double minSec, double maxSec)
@@ -2088,6 +2259,8 @@ namespace Fujify.ViewModels
         {
             _recordingTimerCts?.Cancel();
             _recordingTimerCts?.Dispose();
+            try { _burstCts?.Cancel(); } catch (ObjectDisposedException) { }
+            _burstCts?.Dispose();
             _captureQueue.Dispose();
             _ = StopCameraSessionAsync();
             _cameraService?.Dispose();
