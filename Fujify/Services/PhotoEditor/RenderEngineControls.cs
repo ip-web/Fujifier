@@ -205,7 +205,7 @@ namespace Fujify.Services.PhotoEditor
                     e.Tint = 0f;
                 }),
             new(EditControlGroup.WbFineShift, "WB fine shift",
-                "The Fujifilm R/B fine shift is not available with the GreyCard engine.",
+                "The Fujifilm R/B fine shift is a custom white balance target derived from the as-shot or preset temperature/tint.",
                 ["WbShiftRed", "WbShiftBlue"],
                 e => e.WbShiftRed != 0 || e.WbShiftBlue != 0,
                 e =>

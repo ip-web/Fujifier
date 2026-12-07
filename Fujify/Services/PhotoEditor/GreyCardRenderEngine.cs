@@ -1452,9 +1452,16 @@ namespace Fujify.Services.PhotoEditor
             RawEditParameters mapped = EditControlCatalog.ClearUnsupported(
                 edit, GreyCardEditControls.Controls);
 
+            // The native open reports an unknown as-shot white balance as
+            // zero; the mapper's nullable contract needs it as absent so
+            // the shift is skipped rather than mapped from a false target.
+            bool asShotKnown = asShotKelvin is > 0f && float.IsFinite(asShotKelvin.Value)
+                && asShotTint.HasValue && float.IsFinite(asShotTint.Value);
+            float? mappedAsShotKelvin = asShotKnown ? asShotKelvin : null;
+            float? mappedAsShotTint = asShotKnown ? asShotTint : null;
             bool shiftSkipped = (mapped.WbShiftRed != 0 || mapped.WbShiftBlue != 0)
                 && mapped.WhiteBalance == WhiteBalancePreset.AsShot
-                && (!asShotKelvin.HasValue || !asShotTint.HasValue);
+                && !asShotKnown;
             if (shiftSkipped)
             {
                 if (!_notifiedWbShift)
@@ -1511,7 +1518,7 @@ namespace Fujify.Services.PhotoEditor
 
             byte[] json = Encoding.UTF8.GetBytes(GreyCardEditMapper.ToJson(
                 mapped, baseLiftEv, frameAspect, fujifilmKindOverride, preserveHueOverride,
-                asShotKelvin, asShotTint));
+                mappedAsShotKelvin, mappedAsShotTint));
             byte[] error = new byte[4096];
             int code = GreyCardNative.gc_edit_set_json(
                 _engine, json, (UIntPtr)json.Length, error, (UIntPtr)error.Length);
