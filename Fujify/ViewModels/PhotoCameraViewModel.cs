@@ -104,7 +104,6 @@ namespace Fujify.ViewModels
         private readonly PhotoCatalogService _catalogService;
         private readonly ISettingsService? _settingsService;
         private readonly RealTimeFilmPreviewRenderer _previewRenderer;
-        private readonly RawPhotoRenderEngine _rawRenderEngine;
         private readonly CameraBurstProcessor _burstProcessor;
         private readonly Action<string, RawEditParameters?>? _openInEditorCallback;
         private readonly Action? _closeCameraCallback;
@@ -146,7 +145,6 @@ namespace Fujify.ViewModels
             _catalogService = catalogService ?? new PhotoCatalogService();
             _settingsService = settingsService;
             _previewRenderer = new RealTimeFilmPreviewRenderer(_lutService);
-            _rawRenderEngine = new RawPhotoRenderEngine(_lutService);
             _burstProcessor = new CameraBurstProcessor(_lutService);
             _cameraService = cameraService;
             _openInEditorCallback = openInEditorCallback;
