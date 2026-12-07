@@ -188,6 +188,12 @@ namespace Fujify.Tests
                 if (refined.BgraBytes[i] != plain.BgraBytes[i]) changed++;
             }
             Assert.True(changed > 0, "Refine edges changed nothing on a textured frame");
+
+            // The mask keeps the dirty-region rail off; a refined mask is
+            // spatial and needs the whole developed guide.
+            byte[]? region = await engine.RenderRetouchRegionAsync(
+                image, refinedEdit, lift, 5500f, 0f, 0, 0, 64, 64);
+            Assert.Null(region);
         }
 
         private static string? FindRepoRoot()
