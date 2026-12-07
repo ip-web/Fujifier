@@ -17,7 +17,7 @@ use greycard_edit::mask as gc;
 use greycard_edit::mixer::BANDS;
 use greycard_edit::output_sharpen::{RADIUS_MAX, RADIUS_MIN, SHARE_MAX, SHARE_MIN, THRESHOLD_MAX};
 use greycard_edit::white::LocalWhite;
-use greycard_edit::{Adjustment, Color, Detail, Light, Look, Mixer, Tone};
+use greycard_edit::{Adjustment, Color, Detail, Light, Look, Mixer, Tint, Tone};
 use greycard_render::finish::{Local, RasterRef};
 
 use crate::mask::{Bitmap, LocalLook, MaskEntry, MaskSet, Shape, StrokeOp};
@@ -157,7 +157,11 @@ pub fn look(l: &LocalLook) -> Look {
             vibrance: l.vibrance,
         },
         grading: Default::default(),
-        tint: Default::default(),
+        tint: if l.colorize_amount > 0.0 {
+            Tint::new(l.colorize_hue, l.colorize_amount.clamp(0.0, 1.0))
+        } else {
+            Tint::default()
+        },
         white_balance: match l.temperature {
             Some(temperature) => LocalWhite::Absolute {
                 temperature,

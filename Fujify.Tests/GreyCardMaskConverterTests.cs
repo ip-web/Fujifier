@@ -181,6 +181,32 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void ColorizeMapsToTheNativeTintAndIsReportedAsApproximate()
+        {
+            var mask = Mask();
+            mask.Adjustments.ColorHue = 210f;
+            mask.Adjustments.ColorSat = 60f;
+
+            var (set, unsupported) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+
+            GreyCardMaskLook look = Assert.Single(set.Masks).Look;
+            Assert.Equal(210.0, look.ColorizeHue, 6);
+            Assert.Equal(0.6, look.ColorizeAmount, 6);
+            string json = set.ToJson();
+            Assert.Contains("\"colorize_hue\":210", json, System.StringComparison.Ordinal);
+            Assert.Contains("\"colorize_amount\":0.6", json, System.StringComparison.Ordinal);
+            Assert.Contains(unsupported, u => u.Field == "adjustments.colorize");
+
+            mask.Adjustments.ColorSat = 0f;
+            var (plain, _) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+            string plainJson = plain.ToJson();
+            Assert.DoesNotContain("\"colorize_hue\"", plainJson, System.StringComparison.Ordinal);
+            Assert.DoesNotContain("\"colorize_amount\"", plainJson, System.StringComparison.Ordinal);
+        }
+
+        [Fact]
         public void TheSerializedSetIsStableForTheSameMasks()
         {
             var masks = new List<ImageMask> { Mask() };

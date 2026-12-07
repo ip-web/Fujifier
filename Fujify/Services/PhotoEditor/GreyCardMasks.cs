@@ -343,6 +343,16 @@ namespace Fujify.Services.PhotoEditor
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public double HueShift { get; set; }
 
+        /// <summary>Colorize: an Oklab hue, degrees, 0..360.</summary>
+        [JsonPropertyName("colorize_hue")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public double ColorizeHue { get; set; }
+
+        /// <summary>How far toward the colorize hue, 0..1.</summary>
+        [JsonPropertyName("colorize_amount")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public double ColorizeAmount { get; set; }
+
         /// <summary>-1 to 1.</summary>
         [JsonPropertyName("texture")]
         public double Texture { get; set; }

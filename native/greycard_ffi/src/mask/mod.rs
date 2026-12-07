@@ -335,6 +335,11 @@ pub struct LocalLook {
     /// mixer's eight bands all turn by it, so the shift is the same at
     /// every hue.
     pub hue_shift: f32,
+    /// Colorize: an Oklab hue, degrees, and how far toward it, 0…1.
+    #[serde(default)]
+    pub colorize_hue: f32,
+    #[serde(default)]
+    pub colorize_amount: f32,
     pub texture: f32,
     pub clarity: f32,
     pub structure: f32,
@@ -364,6 +369,8 @@ impl Default for LocalLook {
             saturation: 0.0,
             vibrance: 0.0,
             hue_shift: 0.0,
+            colorize_hue: 0.0,
+            colorize_amount: 0.0,
             texture: 0.0,
             clarity: 0.0,
             structure: 0.0,
@@ -391,6 +398,8 @@ impl LocalLook {
             self.saturation,
             self.vibrance,
             self.hue_shift,
+            self.colorize_hue,
+            self.colorize_amount,
             self.texture,
             self.clarity,
             self.structure,

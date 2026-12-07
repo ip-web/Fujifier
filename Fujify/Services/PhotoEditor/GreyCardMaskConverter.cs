@@ -248,6 +248,10 @@ namespace Fujify.Services.PhotoEditor
                 Blacks = adj.Blacks / 100.0 * BlacksFraction,
                 Saturation = adj.Saturation / 100.0,
                 HueShift = Math.Clamp(adj.HueShiftDeg, -180f, 180f),
+                ColorizeHue = adj.ColorSat > 0.1f
+                    ? ((adj.ColorHue % 360f) + 360f) % 360f
+                    : 0.0,
+                ColorizeAmount = Math.Clamp(adj.ColorSat / 100.0, 0.0, 1.0),
                 Texture = adj.Texture / 100.0,
                 Clarity = adj.Clarity / 100.0,
                 Dehaze = adj.Dehaze / 100.0,
@@ -270,6 +274,12 @@ namespace Fujify.Services.PhotoEditor
                 unsupported.Add(new UnsupportedMask(
                     maskId, "adjustments.hue",
                     "GreyCard turns the hue in Oklab and Fujify in HSL; the angle is the same."));
+            }
+            if (adj.ColorSat > 0.1f)
+            {
+                unsupported.Add(new UnsupportedMask(
+                    maskId, "adjustments.colorize",
+                    "GreyCard pulls toward the hue in Oklab and Fujify blends toward HSL(1, 0.5); the strength is approximate."));
             }
             if (Math.Abs(adj.Moire) > 0.1f)
             {

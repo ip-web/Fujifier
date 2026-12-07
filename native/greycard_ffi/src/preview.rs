@@ -3001,6 +3001,42 @@ mod tests {
     }
 
     #[test]
+    fn a_local_colorize_pulls_toward_its_hue_and_zero_is_plain() {
+        let engine = GcEngine::for_test();
+        let edit = Edit::default();
+        let pic = picture(16, 12);
+        let plain = finish_with_locals(&engine, &edit, &pic, None);
+        let set = |amount: f32| {
+            set_of(vec![entry(
+                LocalLook {
+                    colorize_hue: 210.0,
+                    colorize_amount: amount,
+                    ..Default::default()
+                },
+                all_one(10.0),
+            )])
+        };
+        let zero = finish_with_locals(&engine, &edit, &pic, Some(&set(0.0)));
+        let colorized = finish_with_locals(&engine, &edit, &pic, Some(&set(0.6)));
+        assert!(
+            max_diff(&plain, &zero) < 1e-5,
+            "a zero colorize differs by {}",
+            max_diff(&plain, &zero)
+        );
+        assert!(!bits(&plain, &colorized), "a colorize changed nothing");
+
+        let look = crate::mask::convert::look(&LocalLook {
+            colorize_hue: 210.0,
+            colorize_amount: 0.6,
+            ..Default::default()
+        });
+        assert!(look.tint.enabled);
+        assert!((look.tint.hue - 210.0).abs() < 1e-6);
+        assert!((look.tint.amount - 0.6).abs() < 1e-6);
+        assert!(crate::mask::convert::look(&LocalLook::default()).tint.is_identity());
+    }
+
+    #[test]
     fn two_masks_of_a_parameter_add_up_like_one() {
         let engine = GcEngine::for_test();
         let pic = picture(8, 6);
