@@ -1741,6 +1741,12 @@
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding SelectedMaskSaturation}" Tag="0"/>
 
                                     <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorVibrance}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding SelectedMaskVibrance, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding SelectedMaskVibrance}" Tag="0"/>
+
+                                    <Grid ColumnDefinitions="*,Auto">
                                         <TextBlock Text="{loc:Loc EditorClarity}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                         <TextBlock Grid.Column="1" Text="{Binding SelectedMaskClarity, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                     </Grid>

@@ -181,6 +181,20 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void VibranceMapsToTheNativeLocalColor()
+        {
+            var mask = Mask();
+            mask.Adjustments.Vibrance = 40f;
+
+            var (set, _) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+
+            GreyCardMaskLook look = Assert.Single(set.Masks).Look;
+            Assert.Equal(0.4, look.Vibrance, 6);
+            Assert.Contains("\"vibrance\":0.4", set.ToJson(), System.StringComparison.Ordinal);
+        }
+
+        [Fact]
         public void ColorizeMapsToTheNativeTintAndIsReportedAsApproximate()
         {
             var mask = Mask();

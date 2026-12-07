@@ -3037,6 +3037,31 @@ mod tests {
     }
 
     #[test]
+    fn a_local_vibrance_scales_chroma_and_zero_is_plain() {
+        let engine = GcEngine::for_test();
+        let edit = Edit::default();
+        let pic = picture(16, 12);
+        let plain = finish_with_locals(&engine, &edit, &pic, None);
+        let set = |vibrance: f32| {
+            set_of(vec![entry(
+                LocalLook {
+                    vibrance,
+                    ..Default::default()
+                },
+                all_one(10.0),
+            )])
+        };
+        let zero = finish_with_locals(&engine, &edit, &pic, Some(&set(0.0)));
+        let vivid = finish_with_locals(&engine, &edit, &pic, Some(&set(0.6)));
+        assert!(
+            max_diff(&plain, &zero) < 1e-5,
+            "a zero vibrance differs by {}",
+            max_diff(&plain, &zero)
+        );
+        assert!(!bits(&plain, &vivid), "a vibrance changed nothing");
+    }
+
+    #[test]
     fn two_masks_of_a_parameter_add_up_like_one() {
         let engine = GcEngine::for_test();
         let pic = picture(8, 6);

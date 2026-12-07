@@ -3319,10 +3319,42 @@ namespace Fujify.Services.PhotoEditor
                             if (hh < 0f) hh += 1f;
                             MaskEvaluator.HslToRgb(hh, ss, ll, out ar, out ag, out ab);
                         }
-                        if (MathF.Abs(adj.Saturation) > 0.05f)
+                        if (MathF.Abs(adj.Saturation) > 0.05f || MathF.Abs(adj.Vibrance) > 0.01f)
                         {
                             float sLum = 0.2126f * ar + 0.7152f * ag + 0.0722f * ab;
-                            float satMult = MathF.Max(0f, 1f + adj.Saturation / 100f);
+                            float effectiveSat = 1f + adj.Saturation / 100f;
+                            float vibAmt = adj.Vibrance / 100f;
+                            if (MathF.Abs(vibAmt) > 0.001f)
+                            {
+                                float mx = MathF.Max(ar, MathF.Max(ag, ab));
+                                float mn = MathF.Min(ar, MathF.Min(ag, ab));
+                                float chroma = mx - mn;
+                                float curSat = mx > 1e-5f ? chroma / mx : 0f;
+                                float low = 1f - curSat;
+                                float weight = low * low * 1.35f;
+                                if (vibAmt > 0f && chroma > 1e-4f)
+                                {
+                                    float hueUnit;
+                                    if (ar >= ag && ar >= ab)
+                                    {
+                                        hueUnit = ((ag - ab) / chroma) % 6f;
+                                    }
+                                    else if (ag >= ar && ag >= ab)
+                                    {
+                                        hueUnit = 2f + (ab - ar) / chroma;
+                                    }
+                                    else
+                                    {
+                                        hueUnit = 4f + (ar - ag) / chroma;
+                                    }
+                                    if (hueUnit < 0f) hueUnit += 6f;
+                                    float dHue = MathF.Abs(hueUnit - 0.417f);
+                                    if (dHue > 3f) dHue = 6f - dHue;
+                                    weight *= 1f - 0.58f * MathF.Exp(-(dHue * dHue) / 0.20f);
+                                }
+                                effectiveSat += vibAmt * weight;
+                            }
+                            float satMult = MathF.Max(0f, effectiveSat);
                             ar = Math.Clamp(sLum + (ar - sLum) * satMult, 0f, 1f);
                             ag = Math.Clamp(sLum + (ag - sLum) * satMult, 0f, 1f);
                             ab = Math.Clamp(sLum + (ab - sLum) * satMult, 0f, 1f);

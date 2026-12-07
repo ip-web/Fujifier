@@ -247,6 +247,7 @@ namespace Fujify.Services.PhotoEditor
                 Whites = adj.Whites / 100.0 * WhitesStops,
                 Blacks = adj.Blacks / 100.0 * BlacksFraction,
                 Saturation = adj.Saturation / 100.0,
+                Vibrance = adj.Vibrance / 100.0,
                 HueShift = Math.Clamp(adj.HueShiftDeg, -180f, 180f),
                 ColorizeHue = adj.ColorSat > 0.1f
                     ? ((adj.ColorHue % 360f) + 360f) % 360f

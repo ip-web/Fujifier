@@ -580,6 +580,12 @@ namespace Fujify.ViewModels
             set => SetMaskAdj(a => a.Saturation, (a, v) => a.Saturation = Math.Clamp(v, -100f, 100f), value, nameof(SelectedMaskSaturation));
         }
 
+        public float SelectedMaskVibrance
+        {
+            get => SelectedMask?.Model.Adjustments.Vibrance ?? 0f;
+            set => SetMaskAdj(a => a.Vibrance, (a, v) => a.Vibrance = Math.Clamp(v, -100f, 100f), value, nameof(SelectedMaskVibrance));
+        }
+
         public float SelectedMaskClarity
         {
             get => SelectedMask?.Model.Adjustments.Clarity ?? 0f;
@@ -1488,6 +1494,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(SelectedMaskTint));
             OnPropertyChanged(nameof(SelectedMaskHueShift));
             OnPropertyChanged(nameof(SelectedMaskSaturation));
+            OnPropertyChanged(nameof(SelectedMaskVibrance));
             OnPropertyChanged(nameof(SelectedMaskTexture));
             OnPropertyChanged(nameof(SelectedMaskClarity));
             OnPropertyChanged(nameof(SelectedMaskDehaze));

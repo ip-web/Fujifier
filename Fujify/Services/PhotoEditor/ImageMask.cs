@@ -177,6 +177,8 @@ namespace Fujify.Services.PhotoEditor
         public float TemperatureShift { get; set; } // -100..100
         public float TintShift { get; set; } // -100..100
         public float Saturation { get; set; } // -100..100
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public float Vibrance { get; set; } // -100..100
         public float HueShiftDeg { get; set; } // -180..180
         public float Clarity { get; set; } // -100..100
         public float Dehaze { get; set; } // -100..100
@@ -204,6 +206,7 @@ namespace Fujify.Services.PhotoEditor
             MathF.Abs(TemperatureShift) > 0.05f ||
             MathF.Abs(TintShift) > 0.05f ||
             MathF.Abs(Saturation) > 0.05f ||
+            MathF.Abs(Vibrance) > 0.05f ||
             MathF.Abs(HueShiftDeg) > 0.1f ||
             MathF.Abs(Clarity) > 0.1f ||
             MathF.Abs(Texture) > 0.1f ||
@@ -228,6 +231,7 @@ namespace Fujify.Services.PhotoEditor
             TemperatureShift = 0f;
             TintShift = 0f;
             Saturation = 0f;
+            Vibrance = 0f;
             HueShiftDeg = 0f;
             Clarity = 0f;
             Texture = 0f;
