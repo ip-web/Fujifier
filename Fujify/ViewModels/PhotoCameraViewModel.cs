@@ -376,8 +376,8 @@ namespace Fujify.ViewModels
             }
         }
 
-        public float MinZoomFactor => MathF.Max(0.2f, _capabilities.MinZoomRatio);
-        public float MaxZoomFactor => MathF.Max(MinZoomFactor, _capabilities.MaxZoomRatio);
+        public float MinZoomFactor => MathF.Max(0.2f, _zoomRangeMin);
+        public float MaxZoomFactor => MathF.Max(MinZoomFactor, _zoomRangeMax);
         public string ZoomBadgeText => CameraZoomHelper.FormatLiveZoomBadge(_currentZoomFactor);
 
         private bool _isPinchingZoom;
@@ -394,6 +394,14 @@ namespace Fujify.ViewModels
 
         private float _latestRequestedZoom;
         private int _zoomLoopActive;
+        private int _zoomFlushPending;
+        private float _lastSentZoom = float.NaN;
+        private long _lastSentZoomTimestampMs;
+
+        /// <summary>Hardware zoom range of the active camera; mirrored from the capabilities so a zoom
+        /// update does not have to replace the whole capability snapshot.</summary>
+        private float _zoomRangeMin = 1.0f;
+        private float _zoomRangeMax = 10.0f;
 
         private Points _histLumaPoints = new();
         public Points HistLumaPoints
@@ -1339,6 +1347,9 @@ namespace Fujify.ViewModels
                 if (_isRunning) return;
                 _isRunning = true;
                 _sessionDefaultsApplied = false;
+                // A fresh session has no zoom written yet, so the first pinch always sends.
+                Volatile.Write(ref _lastSentZoom, float.NaN);
+                Interlocked.Exchange(ref _zoomFlushPending, 0);
                 IsStarting = true;
                 ViewfinderBitmap = null;
                 StatusMessage = "Starting film camera...";
@@ -1454,6 +1465,7 @@ namespace Fujify.ViewModels
             try
             {
                 _isRunning = false;
+                Volatile.Write(ref _lastSentZoom, float.NaN);
                 if (IsRecordingVideo)
                 {
                     try { await StopVideoRecordingInternalAsync(); } catch { }
@@ -1585,6 +1597,8 @@ namespace Fujify.ViewModels
             try
             {
                 var caps = await service.SetZoomAsync(zoom, ct);
+                Volatile.Write(ref _lastSentZoom, zoom);
+                Volatile.Write(ref _lastSentZoomTimestampMs, Environment.TickCount64);
                 ApplyBurstStatus(() =>
                 {
                     if (caps != null) ApplyCapabilities(caps);
@@ -1903,58 +1917,144 @@ namespace Fujify.ViewModels
             }
         }
 
+        /// <summary>
+        /// Minimum delay between two zoom writes to the camera while a pinch is in flight. Gesture
+        /// moves arriving faster are coalesced into the next send (latest target wins), which keeps the
+        /// repeating-request churn low enough for a smooth preview.
+        /// </summary>
+        internal static int ZoomSendMinIntervalMs = 60;
+
+        /// <summary>Relative zoom change that always triggers a send, regardless of the interval throttle.</summary>
+        internal const float ZoomSendMinDeltaFraction = 0.01f;
+
         public void BeginPinchZoom()
         {
             _isPinchingZoom = true;
             OnPropertyChanged(nameof(IsZoomBadgeVisible));
         }
 
+        /// <summary>
+        /// Records a pinch target. The badge follows the gesture immediately; the camera write is
+        /// coalesced by <see cref="ProcessZoomPumpAsync"/> and always uses the latest target.
+        /// </summary>
         public void RequestPinchZoom(float targetZoom)
         {
             if (_cameraService == null) return;
             float clamped = Math.Clamp(targetZoom, MinZoomFactor, MaxZoomFactor);
-            _isPinchingZoom = true;
+            if (!_isPinchingZoom)
+            {
+                _isPinchingZoom = true;
+                OnPropertyChanged(nameof(IsZoomBadgeVisible));
+            }
             CurrentZoomFactor = clamped;
             Volatile.Write(ref _latestRequestedZoom, clamped);
+            StartZoomPump();
+        }
 
+        /// <summary>
+        /// Ends the gesture and flushes the last requested zoom, so the lens settles exactly where the
+        /// user released even when the pointer stream stopped below the send threshold.
+        /// </summary>
+        public void EndPinchZoom()
+        {
+            _isPinchingZoom = false;
+            OnPropertyChanged(nameof(IsZoomBadgeVisible));
+            if (_cameraService == null) return;
+
+            float final = ClampZoomFactor(Volatile.Read(ref _latestRequestedZoom));
+            Volatile.Write(ref _latestRequestedZoom, final);
+            Interlocked.Exchange(ref _zoomFlushPending, 1);
+            StartZoomPump();
+        }
+
+        private void StartZoomPump()
+        {
+            if (_cameraService == null) return;
             if (Interlocked.CompareExchange(ref _zoomLoopActive, 1, 0) == 0)
             {
                 _ = Task.Run(ProcessZoomPumpAsync);
             }
         }
 
-        public void EndPinchZoom()
-        {
-            _isPinchingZoom = false;
-            OnPropertyChanged(nameof(IsZoomBadgeVisible));
-        }
+        private float ClampZoomFactor(float zoom) => Math.Clamp(zoom, MinZoomFactor, MaxZoomFactor);
 
+        private float ZoomSendMinDelta(float target) =>
+            MathF.Max(0.01f, MathF.Abs(target) * ZoomSendMinDeltaFraction);
+
+        /// <summary>
+        /// Single-flight zoom writer: every iteration sends the freshest target to the platform camera.
+        /// Requests are coalesced by a minimum delta (≈1% of the total zoom) and a minimum interval, so
+        /// a fast pinch issues a handful of writes instead of one per pointer event. A flush request
+        /// (<see cref="EndPinchZoom"/>) bypasses both throttles.
+        /// </summary>
         private async Task ProcessZoomPumpAsync()
         {
             try
             {
                 while (true)
                 {
-                    float target = Volatile.Read(ref _latestRequestedZoom);
-                    if (_cameraService == null || !_isRunning) break;
+                    var service = _cameraService;
+                    if (service == null || !_isRunning) break;
+
+                    float target = ClampZoomFactor(Volatile.Read(ref _latestRequestedZoom));
+                    bool flush = Interlocked.Exchange(ref _zoomFlushPending, 0) == 1;
+
+                    if (!flush)
+                    {
+                        float lastSent = Volatile.Read(ref _lastSentZoom);
+                        bool hasSent = !float.IsNaN(lastSent);
+
+                        if (hasSent && MathF.Abs(target - lastSent) < ZoomSendMinDelta(target))
+                        {
+                            // Still inside the dead band: a later gesture move restarts the pump.
+                            break;
+                        }
+
+                        if (hasSent)
+                        {
+                            long waitMs = ZoomSendMinIntervalMs - (Environment.TickCount64 - Volatile.Read(ref _lastSentZoomTimestampMs));
+                            if (waitMs > 0)
+                            {
+                                try { await Task.Delay((int)Math.Min(waitMs, ZoomSendMinIntervalMs)).ConfigureAwait(false); }
+                                catch (OperationCanceledException) { }
+                                if (!_isRunning) break;
+
+                                // Re-evaluate with the freshest target instead of the stale one.
+                                float refreshed = ClampZoomFactor(Volatile.Read(ref _latestRequestedZoom));
+                                if (MathF.Abs(refreshed - target) >= ZoomSendMinDelta(refreshed))
+                                {
+                                    continue;
+                                }
+                                target = refreshed;
+                            }
+                        }
+                    }
 
                     try
                     {
-                        var caps = await _cameraService.SetZoomAsync(target);
-                        Dispatcher.UIThread.Post(() => ApplyCapabilities(caps));
+                        var caps = await service.SetZoomAsync(target).ConfigureAwait(false);
+                        Volatile.Write(ref _lastSentZoom, target);
+                        Volatile.Write(ref _lastSentZoomTimestampMs, Environment.TickCount64);
+                        if (caps != null)
+                        {
+                            ApplyBurstStatus(() => ApplyZoomUpdate(caps));
+                        }
                     }
                     catch { }
 
-                    float nextTarget = Volatile.Read(ref _latestRequestedZoom);
-                    if (MathF.Abs(nextTarget - target) < 0.015f)
-                    {
-                        break;
-                    }
+                    float next = ClampZoomFactor(Volatile.Read(ref _latestRequestedZoom));
+                    if (MathF.Abs(next - target) < ZoomSendMinDelta(target)) break;
                 }
             }
             finally
             {
                 Interlocked.Exchange(ref _zoomLoopActive, 0);
+
+                // A flush requested while the pump was winding down must not be lost.
+                if (Volatile.Read(ref _zoomFlushPending) == 1 && _isRunning)
+                {
+                    StartZoomPump();
+                }
             }
         }
 
@@ -2378,7 +2478,13 @@ namespace Fujify.ViewModels
 
         private void OnCapabilitiesUpdated(MobileCameraCapabilities caps)
         {
-            Dispatcher.UIThread.Post(() => ApplyCapabilities(caps));
+            ApplyBurstStatus(() =>
+            {
+                // The zoom pump reports every write back through this event; a full capability rebuild
+                // per tick would recreate the lens row while the user is still pinching.
+                if (Volatile.Read(ref _zoomLoopActive) == 1 || _isPinchingZoom) ApplyZoomUpdate(caps);
+                else ApplyCapabilities(caps);
+            });
         }
 
         /// <summary>
@@ -2503,6 +2609,8 @@ namespace Fujify.ViewModels
             {
                 CurrentZoomFactor = caps.CurrentZoomRatio;
             }
+            _zoomRangeMin = caps.MinZoomRatio;
+            _zoomRangeMax = caps.MaxZoomRatio;
             OnPropertyChanged(nameof(MinZoomFactor));
             OnPropertyChanged(nameof(MaxZoomFactor));
             OnPropertyChanged(nameof(IsZoomBadgeVisible));
@@ -2548,6 +2656,64 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(EvDisplayText));
             OnPropertyChanged(nameof(FocusDisplayText));
             (StartBurstCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+        }
+
+        /// <summary>
+        /// Lightweight capability refresh for a pure zoom change. Only the zoom range, the badge and the
+        /// active-lens flags are touched: rebuilding the lens rows, apertures, shutter stops or the
+        /// per-lens focus memory for every pinch tick is what made the preview stutter. A real lens
+        /// change (physical hop during the gesture) still falls back to the full refresh.
+        /// </summary>
+        private void ApplyZoomUpdate(MobileCameraCapabilities caps)
+        {
+            if (caps == null) return;
+
+            if (!string.Equals(_capabilities.ActiveLensId, caps.ActiveLensId, StringComparison.Ordinal))
+            {
+                ApplyCapabilities(caps);
+                return;
+            }
+
+            bool rangeChanged = MathF.Abs(_zoomRangeMin - caps.MinZoomRatio) > 0.0001f ||
+                                MathF.Abs(_zoomRangeMax - caps.MaxZoomRatio) > 0.0001f;
+            _zoomRangeMin = caps.MinZoomRatio;
+            _zoomRangeMax = caps.MaxZoomRatio;
+
+            if (!_isPinchingZoom && caps.CurrentZoomRatio > 0.05f)
+            {
+                CurrentZoomFactor = caps.CurrentZoomRatio;
+            }
+
+            bool selectionChanged = UpdateActiveLensFlags(caps.ActiveLensId);
+
+            if (rangeChanged)
+            {
+                OnPropertyChanged(nameof(MinZoomFactor));
+                OnPropertyChanged(nameof(MaxZoomFactor));
+            }
+            if (selectionChanged)
+            {
+                OnPropertyChanged(nameof(IsZoomBadgeVisible));
+            }
+        }
+
+        /// <summary>
+        /// Moves the selection flag on the existing lens items instead of recreating them, so the lens
+        /// row keeps its item instances (and its visual state) across a zoom tick.
+        /// </summary>
+        private bool UpdateActiveLensFlags(string activeLensId)
+        {
+            bool changed = false;
+            foreach (var lens in Lenses)
+            {
+                bool selected = string.Equals(lens.Id, activeLensId, StringComparison.Ordinal);
+                if (lens.IsSelected != selected)
+                {
+                    lens.IsSelected = selected;
+                    changed = true;
+                }
+            }
+            return changed;
         }
 
         private void RebuildShutterStops(double minSec, double maxSec)
