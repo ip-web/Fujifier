@@ -96,3 +96,97 @@ the old engine's own shoulder values at the continuous scale's 200 and
   the GreyCard slider 100 → 200 → 400; the brightest quarter should
   compress, shadows stay put, hue stay; compare view must show the
   un-shouldered frame; the 100 % view must match the export crop.
+
+## Camera calibration
+
+### What the old engine does
+
+`CameraCalibrationSettings` is seven sliders, each −100..100, neutral
+when every value is under 0.05:
+
+```
+for primary p in {R, G, B}:
+    e_p = unit axis
+    L_p = 0.2126 e_R + 0.7152 e_G + 0.0722 e_B
+    c_p = e_p − L_p · (1,1,1)
+    o_R = (0, 0.75, −0.75)   o_G = (−0.70, 0, 0.70)   o_B = (0.75, −0.75, 0)
+    sat = 1 + clamp(s_p/100) · 0.45        (0.55..1.45)
+    hue = clamp(h_p/100) · 0.35
+    v_p = L_p + sat · (c_p + hue · o_p)
+M = columns v_R, v_G, v_B; every row divided by its row sum (white stays neutral)
+
+nr,ng,nb = M · (r,g,b)
+t  = clamp(ShadowTint/100) · 0.045
+L  = max(0, 0.2126 nr + 0.7152 ng + 0.0722 nb)
+st = t / (1 + 8L)
+r' = max(0, nr · (1 + 0.5 st))
+g' = max(0, ng · (1 − st))
+b' = max(0, nb · (1 + 0.5 st))
+```
+
+It is pointwise, in linear sRGB, after the exposure/detail stages and
+before the scene contrast/tone and the LUT, in the same loop for
+preview, ROI and export. The old GPU fast path is bypassed for any
+non-neutral calibration; there is no shader.
+
+### What GreyCard does
+
+`Edit.calibration` is a `CameraCalibration` with the same seven fields,
+neutral within 0.05 and omitted from the sidecar at neutral. The finish
+applies it once per pixel after the exposure gain and before the Oklab
+mixer and the scene tone, i.e. the old engine's pre-tone slot. The
+matrix is built in linear sRGB, then conjugated into the working space
+(`from_srgb · M · to_srgb`); the shadow tint keeps the sRGB luma and
+per-channel gains the old formula defines, with the pixel converted to
+sRGB for that step and back. The seven sliders already existed in the
+editor; GreyCard now reports the group as supported, and the section
+title and labels are localized.
+
+### Differences from the old engine
+
+- The matrix is the old one, but applied through the working-space
+  conversion: a Rec.2020 pixel becomes linear sRGB, takes the matrix
+  and tint, and returns. A neutral grey stays neutral; a saturated
+  colour follows the same sRGB-basis geometry the old engine used.
+- The old GPU viewport is bypassed; GreyCard's viewport host keeps the
+  CPU finish while calibration acts, as it does for the DR shoulder.
+  The region rail stays valid: the stage is pointwise and runs after
+  the retouch, so a dirty rectangle matches the whole develop's crop.
+- The stage runs before GreyCard's mixer, whereas Fujify's HSL mixer
+  is post-LUT. That ordering was already accepted for the Oklab mixer;
+  calibration itself is in the old pre-LUT slot.
+- A mask's look can carry the same `Tone.dynamic_range` field, but the
+  finish reads the shoulder from the global tone only; a mask's copy
+  is ignored. The C# mapper never writes it for masks.
+
+### Schema levels and the census
+
+The DR and calibration fields are new since schema 10, so `levels.rs`
+gains levels 14–19. Levels 14–17 also record the S41 optical fields,
+which had been written without a level; without them a build at 13
+would drop them from a state it rewrites. Level 18 covers the tone
+shoulder on the global tone and a mask's copy; 19 covers calibration.
+The `sparse/census.rs` tree, LATER list, and golden edits are extended
+accordingly. No schema version bump and no C ABI change.
+
+### Tests
+
+- `cargo test -p greycard-render s45_calibration` — neutral absence,
+  white/grey neutrality under a strong hue/saturation matrix, the
+  shadow tint's magenta direction and luma falloff, exact parity with
+  the old sRGB formula on four colours and determinism (3 cases).
+- `GreyCardEditMapperTests.CalibrationRoundTripsAndIsOmittedWhenNeutral`.
+- `PhotoEditorOpticalVmTests` — the sliders reach the engine, the reset
+  command neutralises them, and the catalogue reset clears the group.
+- `cargo test -p greycard-edit` — 763 passed, 9 ignored, including the
+  census tree/default/level tests and the sidecar floor tests.
+
+### Visual checklist
+
+- A saturated frame (red fabric, green foliage, blue sky): move each
+  primary hue and saturation one at a time; the named primary moves,
+  neutrals stay neutral.
+- Shadow tint −100 → +100 on a dark frame: green → magenta, strongest
+  at black and fading through the midtones.
+- Reset returns neutral; compare view drops the matrix and tint; the
+  100 % view matches the export.

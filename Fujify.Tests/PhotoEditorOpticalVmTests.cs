@@ -175,6 +175,46 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task CalibrationSliders_ReachTheGreyCardEngine()
+        {
+            var vm = CreateVm(out RecordingFakeSeam seam, PathWithExtension());
+            Assert.True(vm.Controls.CalibrationEnabled);
+
+            vm.CalShadowTint = 20f;
+            vm.CalRedHue = 15f;
+            vm.CalBlueSaturation = -30f;
+
+            RawEditParameters edit = vm.SelectedPhoto!.EditParameters;
+            Assert.Equal(20f, edit.Calibration.ShadowTint);
+            Assert.Equal(15f, edit.Calibration.RedHue);
+            Assert.Equal(-30f, edit.Calibration.BlueSaturation);
+            Assert.True(await seam.WaitForAsync(
+                    r => r.Edit.Calibration.ShadowTint == 20f &&
+                         r.Edit.Calibration.RedHue == 15f &&
+                         r.Edit.Calibration.BlueSaturation == -30f,
+                    TimeSpan.FromSeconds(5)),
+                "the calibration sliders must reach the next engine edit");
+
+            vm.ResetCalibrationCommand.Execute(null);
+            Assert.True(edit.Calibration.IsNeutral);
+        }
+
+        [Fact]
+        public void CatalogReset_ClearsCalibration()
+        {
+            EditControlDefinition definition =
+                EditControlCatalog.Get(EditControlGroup.Calibration);
+            var edit = new RawEditParameters();
+            edit.Calibration.RedSaturation = 20f;
+            Assert.True(definition.IsModified(edit));
+
+            definition.Reset(edit);
+
+            Assert.True(edit.Calibration.IsNeutral);
+            Assert.False(definition.IsModified(edit));
+        }
+
+        [Fact]
         public async Task Compare_NeutralFrameDropsTheDynamicRangeShoulder()
         {
             var vm = CreateVm(out RecordingFakeSeam seam, PathWithExtension());

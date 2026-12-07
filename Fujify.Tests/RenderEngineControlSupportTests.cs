@@ -112,6 +112,7 @@ namespace Fujify.Tests
             Assert.True(controls.IsEnabled(EditControlGroup.Retouch));
             Assert.True(controls.IsEnabled(EditControlGroup.OpticalEffects));
             Assert.True(controls.IsEnabled(EditControlGroup.DynamicRange));
+            Assert.True(controls.IsEnabled(EditControlGroup.Calibration));
 
             foreach (EditControlGroup group in new[]
                      {
@@ -121,7 +122,6 @@ namespace Fujify.Tests
                          EditControlGroup.ColorNoise,
                          EditControlGroup.HotPixels,
                          EditControlGroup.PointColor,
-                         EditControlGroup.Calibration,
                          EditControlGroup.GeometryFine,
                          EditControlGroup.LensBlur
                      })
@@ -179,6 +179,7 @@ namespace Fujify.Tests
                          EditControlGroup.CustomLut,
                          EditControlGroup.Geometry,
                          EditControlGroup.DynamicRange,
+                         EditControlGroup.Calibration,
                          EditControlGroup.Detail,
                          EditControlGroup.Defringe,
                          EditControlGroup.Sharpen,
@@ -207,7 +208,7 @@ namespace Fujify.Tests
         public void UnsupportedFieldsAreClearedOnACopyAndKeptInTheOriginal()
         {
             var edit = NeutralEdit();
-            edit.Calibration.RedSaturation = 20f;
+            edit.SharpenDetail = 70f;
             edit.WbShiftRed = 4;
 
             RawEditParameters cleared = EditControlCatalog.ClearUnsupported(
@@ -218,7 +219,7 @@ namespace Fujify.Tests
             Assert.Equal(baseline, GreyCardEditMapper.ToJson(cleared, 0f));
 
             // The caller's edit keeps every value for a switch back.
-            Assert.Equal(20f, edit.Calibration.RedSaturation);
+            Assert.Equal(70f, edit.SharpenDetail);
             Assert.Equal(4, edit.WbShiftRed);
 
             // Fujify enables the same groups again.
@@ -375,14 +376,14 @@ namespace Fujify.Tests
                 vm.OpenPaths(new[] { raw }, selectFirst: true);
                 Assert.NotNull(vm.SelectedPhoto);
 
-                vm.SelectedPhoto!.EditParameters.DynamicRange = 400;
+                vm.SelectedPhoto!.EditParameters.SharpenDetail = 70f;
                 vm.SelectedPhoto.EditParameters.Sharpness = 50f;
                 vm.SelectedPhoto.EditParameters.NoiseReduction = 30f;
                 vm.SelectedPhoto.EditParameters.GrainAmount = 40f;
                 vm.RefreshGreyCardMigrationNotice();
 
                 Assert.True(vm.IsGreyCardMigrationNoticeVisible);
-                Assert.Contains("DynamicRange", vm.GreyCardMigrationNoticeText, StringComparison.Ordinal);
+                Assert.Contains("SharpenDetail", vm.GreyCardMigrationNoticeText, StringComparison.Ordinal);
                 Assert.Contains("Sharpness", vm.GreyCardMigrationNoticeText, StringComparison.Ordinal);
                 Assert.Contains("NoiseReduction", vm.GreyCardMigrationNoticeText, StringComparison.Ordinal);
                 Assert.Contains("GrainAmount", vm.GreyCardMigrationNoticeText, StringComparison.Ordinal);

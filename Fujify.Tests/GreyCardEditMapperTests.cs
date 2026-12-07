@@ -236,6 +236,48 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void CalibrationRoundTripsAndIsOmittedWhenNeutral()
+        {
+            using (var neutralDoc = JsonDocument.Parse(
+                       GreyCardEditMapper.ToJson(new RawEditParameters())))
+            {
+                Assert.False(neutralDoc.RootElement.TryGetProperty("calibration", out _));
+            }
+
+            var edit = new RawEditParameters();
+            edit.Calibration.ShadowTint = -20f;
+            edit.Calibration.RedHue = 15f;
+            edit.Calibration.RedSaturation = 30f;
+            edit.Calibration.GreenHue = -10f;
+            edit.Calibration.GreenSaturation = 40f;
+            edit.Calibration.BlueHue = 5f;
+            edit.Calibration.BlueSaturation = -25f;
+
+            string json = GreyCardEditMapper.ToJson(edit);
+            using (var doc = JsonDocument.Parse(json))
+            {
+                JsonElement cal = doc.RootElement.GetProperty("calibration");
+                Assert.Equal(-20f, cal.GetProperty("shadow_tint").GetSingle(), 3);
+                Assert.Equal(15f, cal.GetProperty("red_hue").GetSingle(), 3);
+                Assert.Equal(30f, cal.GetProperty("red_saturation").GetSingle(), 3);
+                Assert.Equal(-10f, cal.GetProperty("green_hue").GetSingle(), 3);
+                Assert.Equal(40f, cal.GetProperty("green_saturation").GetSingle(), 3);
+                Assert.Equal(5f, cal.GetProperty("blue_hue").GetSingle(), 3);
+                Assert.Equal(-25f, cal.GetProperty("blue_saturation").GetSingle(), 3);
+            }
+
+            var back = GreyCardEditMapper.FromJson(json);
+            Assert.NotNull(back);
+            Assert.Equal(-20f, back!.Edit.Calibration.ShadowTint, 3);
+            Assert.Equal(15f, back.Edit.Calibration.RedHue, 3);
+            Assert.Equal(30f, back.Edit.Calibration.RedSaturation, 3);
+            Assert.Equal(-10f, back.Edit.Calibration.GreenHue, 3);
+            Assert.Equal(40f, back.Edit.Calibration.GreenSaturation, 3);
+            Assert.Equal(5f, back.Edit.Calibration.BlueHue, 3);
+            Assert.Equal(-25f, back.Edit.Calibration.BlueSaturation, 3);
+        }
+
+        [Fact]
         public void DetailUnitsAndRoundTrip()
         {
             var edit = new RawEditParameters

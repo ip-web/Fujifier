@@ -3238,7 +3238,7 @@
                                             <PathIcon Data="M8.59 16.59 13.17 12 8.59 7.41 10 6l6 6-6 6z"
                                                       Width="9" Height="9" Foreground="{DynamicResource AppTextSecondaryBrush}"
                                                       IsVisible="{Binding !IsCalibrationSectionExpanded}"/>
-                                            <TextBlock Text="CALIBRATION" Classes="editor-section-title" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                            <TextBlock Text="{loc:Loc EditorCalibration}" Classes="editor-section-title" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}"/>
                                         </StackPanel>
                                     </Button>
                                     <Button Grid.Column="1" Command="{Binding ResetCalibrationCommand}" Classes="hyperlink" Content="{loc:Loc EditorReset}" FontSize="10"/>
@@ -3246,22 +3246,22 @@
 
                                 <StackPanel Spacing="6" IsVisible="{Binding IsCalibrationSectionExpanded}"
                                         IsEnabled="{Binding Controls.CalibrationEnabled}" ToolTip.Tip="{Binding Controls.CalibrationReason}">
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Shadow Tint" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding CalShadowTint, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorCalShadowTint}" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding CalShadowTint, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding CalShadowTint}"/>
 
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Red Primary Hue" Classes="editor-label" Foreground="#FFFF6B6B"/><TextBlock Grid.Column="1" Text="{Binding CalRedHue, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorCalRedHue}" Classes="editor-label" Foreground="#FFFF6B6B"/><TextBlock Grid.Column="1" Text="{Binding CalRedHue, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding CalRedHue}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Red Primary Sat" Classes="editor-label" Foreground="#FFFF9A9A"/><TextBlock Grid.Column="1" Text="{Binding CalRedSaturation, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorCalRedSat}" Classes="editor-label" Foreground="#FFFF9A9A"/><TextBlock Grid.Column="1" Text="{Binding CalRedSaturation, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding CalRedSaturation}"/>
 
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Green Primary Hue" Classes="editor-label" Foreground="#FF6BFF95"/><TextBlock Grid.Column="1" Text="{Binding CalGreenHue, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorCalGreenHue}" Classes="editor-label" Foreground="#FF6BFF95"/><TextBlock Grid.Column="1" Text="{Binding CalGreenHue, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding CalGreenHue}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Green Primary Sat" Classes="editor-label" Foreground="#FF9DFFB8"/><TextBlock Grid.Column="1" Text="{Binding CalGreenSaturation, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorCalGreenSat}" Classes="editor-label" Foreground="#FF9DFFB8"/><TextBlock Grid.Column="1" Text="{Binding CalGreenSaturation, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding CalGreenSaturation}"/>
 
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Blue Primary Hue" Classes="editor-label" Foreground="#FF6EB8FF"/><TextBlock Grid.Column="1" Text="{Binding CalBlueHue, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorCalBlueHue}" Classes="editor-label" Foreground="#FF6EB8FF"/><TextBlock Grid.Column="1" Text="{Binding CalBlueHue, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding CalBlueHue}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Blue Primary Sat" Classes="editor-label" Foreground="#FFA3D2FF"/><TextBlock Grid.Column="1" Text="{Binding CalBlueSaturation, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorCalBlueSat}" Classes="editor-label" Foreground="#FFA3D2FF"/><TextBlock Grid.Column="1" Text="{Binding CalBlueSaturation, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding CalBlueSaturation}"/>
                                 </StackPanel>
                             </StackPanel>

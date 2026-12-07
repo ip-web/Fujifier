@@ -36,7 +36,7 @@ namespace Fujify.Tests
         {
             var edit = new RawEditParameters
             {
-                DynamicRange = 400,
+                SharpenDetail = 70f,
                 Sharpness = 50f,
                 NoiseReduction = 30f,
                 Grain = EffectStrength.Strong,
@@ -50,7 +50,7 @@ namespace Fujify.Tests
             IReadOnlyList<string> names = GreyCardMigrationNotice.InertFieldNames(
                 edit, GreyCardEditControls.Controls);
 
-            Assert.Contains("DynamicRange", names);
+            Assert.Contains("SharpenDetail", names);
             Assert.Contains("Sharpness", names);
             Assert.Contains("NoiseReduction", names);
             Assert.Contains("Grain", names);

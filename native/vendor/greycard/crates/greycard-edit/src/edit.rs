@@ -155,10 +155,48 @@ pub struct Edit {
     pub highlight_diffusion: f32,
     #[serde(default, skip_serializing_if = "optics_zero")]
     pub halation: f32,
+    /// S45: Lightroom camera calibration, the R/G/B primary hue and
+    /// saturation and the shadow tint, each -100..100. A pointwise stage
+    /// on the exposed scene, before the mixer and the tone, in linear
+    /// sRGB as Fujify builds it. Neutral is left out of the sidecar, so
+    /// an edit that never used it keeps the bytes it always wrote.
+    #[serde(default, skip_serializing_if = "CameraCalibration::is_neutral")]
+    pub calibration: CameraCalibration,
 }
 
 fn optics_zero(value: &f32) -> bool {
     *value == 0.0
+}
+
+/// S45: Lightroom's Camera Calibration panel. The seven sliders are
+/// -100..100; all at zero (within 0.05, as Fujify's own neutral test)
+/// leaves the picture untouched and is not written.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CameraCalibration {
+    pub shadow_tint: f32,
+    pub red_hue: f32,
+    pub red_saturation: f32,
+    pub green_hue: f32,
+    pub green_saturation: f32,
+    pub blue_hue: f32,
+    pub blue_saturation: f32,
+}
+
+impl CameraCalibration {
+    pub fn is_neutral(&self) -> bool {
+        [
+            self.shadow_tint,
+            self.red_hue,
+            self.red_saturation,
+            self.green_hue,
+            self.green_saturation,
+            self.blue_hue,
+            self.blue_saturation,
+        ]
+        .iter()
+        .all(|v| v.abs() < 0.05)
+    }
 }
 
 fn is_unturned(turn: &u8) -> bool {
@@ -672,6 +710,7 @@ impl Default for Edit {
             fade: 0.0,
             highlight_diffusion: 0.0,
             halation: 0.0,
+            calibration: CameraCalibration::default(),
         }
     }
 }

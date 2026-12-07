@@ -141,6 +141,7 @@ namespace Fujify.Services.PhotoEditor
                 WriteVignette(writer, edit);
                 WriteGrain(writer, edit);
                 WriteOptics(writer, edit);
+                WriteCalibration(writer, edit);
                 GreyCardRetouch.WriteJson(writer, edit, frameAspect);
 
                 writer.WriteStartObject("fujifilm");
@@ -219,6 +220,7 @@ namespace Fujify.Services.PhotoEditor
                 ReadBlackWhite(root, edit);
                 ReadVignette(root, edit);
                 ReadGrain(root, edit);
+                ReadCalibration(root, edit);
                 if (root.TryGetProperty("geometry", out JsonElement geometry) &&
                     geometry.ValueKind == JsonValueKind.Object)
                 {
@@ -923,6 +925,40 @@ namespace Fujify.Services.PhotoEditor
             writer.WriteNumber("fade", fade);
             writer.WriteNumber("highlight_diffusion", diffusion);
             writer.WriteNumber("halation", halation);
+        }
+
+        private static void WriteCalibration(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            // S45: the seven Lightroom calibration sliders, -100..100, as
+            // native snake_case. Neutral is left out so an edit that never
+            // used the panel keeps the JSON it always wrote.
+            CameraCalibrationSettings cal = edit.Calibration;
+            if (cal.IsNeutral) return;
+            writer.WriteStartObject("calibration");
+            writer.WriteNumber("shadow_tint", Clamp(cal.ShadowTint, -100f, 100f));
+            writer.WriteNumber("red_hue", Clamp(cal.RedHue, -100f, 100f));
+            writer.WriteNumber("red_saturation", Clamp(cal.RedSaturation, -100f, 100f));
+            writer.WriteNumber("green_hue", Clamp(cal.GreenHue, -100f, 100f));
+            writer.WriteNumber("green_saturation", Clamp(cal.GreenSaturation, -100f, 100f));
+            writer.WriteNumber("blue_hue", Clamp(cal.BlueHue, -100f, 100f));
+            writer.WriteNumber("blue_saturation", Clamp(cal.BlueSaturation, -100f, 100f));
+            writer.WriteEndObject();
+        }
+
+        private static void ReadCalibration(JsonElement root, RawEditParameters edit)
+        {
+            if (!root.TryGetProperty("calibration", out JsonElement cal) ||
+                cal.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+            edit.Calibration.ShadowTint = Clamp(ReadFloat(cal, "shadow_tint", 0f), -100f, 100f);
+            edit.Calibration.RedHue = Clamp(ReadFloat(cal, "red_hue", 0f), -100f, 100f);
+            edit.Calibration.RedSaturation = Clamp(ReadFloat(cal, "red_saturation", 0f), -100f, 100f);
+            edit.Calibration.GreenHue = Clamp(ReadFloat(cal, "green_hue", 0f), -100f, 100f);
+            edit.Calibration.GreenSaturation = Clamp(ReadFloat(cal, "green_saturation", 0f), -100f, 100f);
+            edit.Calibration.BlueHue = Clamp(ReadFloat(cal, "blue_hue", 0f), -100f, 100f);
+            edit.Calibration.BlueSaturation = Clamp(ReadFloat(cal, "blue_saturation", 0f), -100f, 100f);
         }
 
         private static void ReadDetail(JsonElement root, RawEditParameters edit)

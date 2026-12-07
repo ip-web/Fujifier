@@ -546,3 +546,24 @@ fn patch_0024_dynamic_range_markers_remain() {
     }
     assert!(patch("0024-dynamic-range.patch").contains("dynamic_range_pixel"));
 }
+
+#[test]
+fn patch_0025_camera_calibration_markers_remain() {
+    let edit = read("native/vendor/greycard/crates/greycard-edit/src/edit.rs");
+    for marker in [
+        "pub calibration: CameraCalibration",
+        "pub struct CameraCalibration",
+        "pub fn is_neutral(&self) -> bool",
+    ] {
+        assert!(edit.contains(marker), "0025 lost: {marker}");
+    }
+    let finish = read("native/vendor/greycard/crates/greycard-render/src/finish.rs");
+    for marker in [
+        "pub struct CalibrationPlan",
+        "fn calibration_matrix(",
+        "plan.pixel(c)",
+    ] {
+        assert!(finish.contains(marker), "0025 lost: {marker}");
+    }
+    assert!(patch("0025-camera-calibration.patch").contains("CameraCalibration"));
+}

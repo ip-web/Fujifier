@@ -58,6 +58,47 @@ pub const LEVELS: &[Level] = &[
         name: "lift",
         holds: |e| e.lift.is_some(),
     },
+    // S41: the optical finish. A build at 13 reads it as zero and would
+    // drop the field from every state it writes.
+    Level {
+        level: 14,
+        name: "bleach_bypass",
+        holds: |e| e.bleach_bypass != 0.0,
+    },
+    Level {
+        level: 15,
+        name: "fade",
+        holds: |e| e.fade != 0.0,
+    },
+    Level {
+        level: 16,
+        name: "highlight_diffusion",
+        holds: |e| e.highlight_diffusion != 0.0,
+    },
+    Level {
+        level: 17,
+        name: "halation",
+        holds: |e| e.halation != 0.0,
+    },
+    // S45: the Dynamic range shoulder, on the global tone or a mask
+    // look's copy. A build at 17 reads it as none and would drop it.
+    Level {
+        level: 18,
+        name: "light.tone.dynamic_range",
+        holds: |e| {
+            e.light.tone.dynamic_range.is_some()
+                || e.adjustments
+                    .iter()
+                    .any(|a| a.look.light.tone.dynamic_range.is_some())
+        },
+    },
+    // S45: the camera calibration. A build at 18 reads it as neutral
+    // and would drop the seven sliders.
+    Level {
+        level: 19,
+        name: "calibration",
+        holds: |e| !e.calibration.is_neutral(),
+    },
 ];
 
 /// The highest level this build reads and writes under: the table's
