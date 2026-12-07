@@ -326,14 +326,14 @@
 
                                 <StackPanel Grid.Row="4" Grid.Column="0" Margin="0,4,6,0">
                                     <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="HDF Bloom" FontSize="10" Foreground="#FFE8E8F0"/>
+                                        <TextBlock Text="{loc:Loc EditorHdfBloom}" FontSize="10" Foreground="#FFE8E8F0"/>
                                         <TextBlock Grid.Column="1" Text="{Binding HighlightDiffusion, StringFormat='{}{0:F0}%'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
                                     </Grid>
                                     <Slider Minimum="0" Maximum="100" Value="{Binding HighlightDiffusion}"/>
                                 </StackPanel>
                                 <StackPanel Grid.Row="4" Grid.Column="1" Margin="6,4,0,0">
                                     <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="Red Halation" FontSize="10" Foreground="#FFE8E8F0"/>
+                                        <TextBlock Text="{loc:Loc EditorRedHalation}" FontSize="10" Foreground="#FFE8E8F0"/>
                                         <TextBlock Grid.Column="1" Text="{Binding Halation, StringFormat='{}{0:F0}%'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
                                     </Grid>
                                     <Slider Minimum="0" Maximum="100" Value="{Binding Halation}"/>
@@ -367,14 +367,14 @@
                             <Grid ColumnDefinitions="*,*">
                                 <StackPanel Grid.Column="0" Margin="0,0,6,0">
                                     <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="Bleach Bypass" FontSize="10" Foreground="#FFE8E8F0"/>
+                                        <TextBlock Text="{loc:Loc EditorBleachBypass}" FontSize="10" Foreground="#FFE8E8F0"/>
                                         <TextBlock Grid.Column="1" Text="{Binding BleachBypass, StringFormat='{}{0:F0}%'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
                                     </Grid>
                                     <Slider Minimum="0" Maximum="100" Value="{Binding BleachBypass}"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Margin="6,0,0,0">
                                     <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="Matte Fade" FontSize="10" Foreground="#FFE8E8F0"/>
+                                        <TextBlock Text="{loc:Loc EditorMatteFade}" FontSize="10" Foreground="#FFE8E8F0"/>
                                         <TextBlock Grid.Column="1" Text="{Binding Fade, StringFormat='{}{0:F0}%'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
                                     </Grid>
                                     <Slider Minimum="0" Maximum="100" Value="{Binding Fade}"/>
