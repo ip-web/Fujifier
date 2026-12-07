@@ -36,7 +36,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void ModesMapToHealCloneAndFillIsSkipped()
+        public void ModesMapToHealCloneAndFill()
         {
             var edit = new RawEditParameters();
             edit.Spots.Add(Spot(SpotMode.Remove));
@@ -46,10 +46,11 @@ namespace Fujify.Tests
 
             using JsonDocument document = JsonDocument.Parse(GreyCardEditMapper.ToJson(edit));
             JsonElement patches = document.RootElement.GetProperty("retouch").GetProperty("patches");
-            Assert.Equal(3, patches.GetArrayLength());
+            Assert.Equal(4, patches.GetArrayLength());
             Assert.Equal("heal", patches[0].GetProperty("method").GetString());
             Assert.Equal("heal", patches[1].GetProperty("method").GetString());
             Assert.Equal("clone", patches[2].GetProperty("method").GetString());
+            Assert.Equal("fill", patches[3].GetProperty("method").GetString());
         }
 
         [Fact]
@@ -166,14 +167,14 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void UnsupportedItemsNameFillAndLensBlur()
+        public void UnsupportedItemsNameLensBlurOnly()
         {
             var fields = new List<string>();
             foreach (UnsupportedMask item in GreyCardRetouch.Unsupported)
             {
                 fields.Add(item.Field);
             }
-            Assert.Contains("Fill", fields);
+            Assert.DoesNotContain("Fill", fields);
             Assert.DoesNotContain("RedEye", fields);
             Assert.Contains("LensBlur", fields);
         }
@@ -271,6 +272,26 @@ namespace Fujify.Tests
             Assert.Equal(-0.3f, (float)eye.GetProperty("catchlight_offset")[0].GetDouble(), 5);
             Assert.Equal(-0.2f, (float)eye.GetProperty("catchlight_offset")[1].GetDouble(), 5);
             Assert.Equal(json, GreyCardEditMapper.ToJson(edit, frameAspect: 1.5f));
+        }
+
+        [Fact]
+        public void FillPatchesCarryTheOldFeatherAndNoSource()
+        {
+            var edit = new RawEditParameters();
+            var fill = Spot(SpotMode.Fill);
+            fill.Feather = 35f;
+            fill.SourceOffsetX = 0.1f;
+            fill.SourceOffsetY = 0.1f;
+            edit.Spots.Add(fill);
+
+            using JsonDocument document = JsonDocument.Parse(
+                GreyCardEditMapper.ToJson(edit, frameAspect: 1.5f));
+            JsonElement patch = document.RootElement.GetProperty("retouch").GetProperty("patches")[0];
+            Assert.Equal("fill", patch.GetProperty("method").GetString());
+            // The old fill's inner edge is r*(1 - 0.8f), so the native
+            // cover takes 0.8 of the saved feather.
+            Assert.Equal(0.28f, (float)patch.GetProperty("feather").GetDouble(), 5);
+            Assert.False(patch.TryGetProperty("source", out _));
         }
 
         [Fact]

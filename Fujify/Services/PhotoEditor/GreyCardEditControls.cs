@@ -98,7 +98,7 @@ namespace Fujify.Services.PhotoEditor
             EditControlGroup.Masks => Supported(group,
                 "Local masks map to GreyCard's finish locals; components GreyCard cannot carry are named in the mask panel."),
             EditControlGroup.Retouch => Supported(group,
-                "Spot removal, healing, clone and red-eye map to GreyCard's retouch."),
+                "Spot removal, healing, clone, fill and red-eye map to GreyCard's retouch."),
             EditControlGroup.LensBlur => Unsupported(group,
                 "Disc bokeh lens blur is not available with the GreyCard engine."),
             _ => Unsupported(group, "Not mapped.")

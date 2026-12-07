@@ -193,6 +193,64 @@ namespace Fujify.Tests
             engine.ClearMasks();
         }
 
+        [Fact]
+        public async Task AFillSpotServesItsRegionAtTheCentreAndAnEdge()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            string? root = FindRepoRoot();
+            if (root == null) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!File.Exists(raw)) return;
+
+            using var engine = new GreyCardRenderEngine();
+            using IOpenImage image = await engine.OpenAsync(
+                raw, new RenderOpenOptions(DecodeFullResolution: true));
+            int w = image.Width, h = image.Height;
+            float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
+            var baseEdit = new RawEditParameters
+            {
+                FilmProfile = FilmProfileId.Provia,
+                WhiteBalance = WhiteBalancePreset.AsShot,
+                LensCorrectionMode = LensCorrectionMode.Off
+            };
+
+            var centre = baseEdit.Clone();
+            centre.Spots.Add(FillSpot(0.5f, 0.5f, 0.06f));
+            await FillRegionMatches("centre", engine, image, centre, centre.Spots[0], w, h, lift);
+
+            var edge = centre.Clone();
+            edge.Spots.Add(FillSpot(0.03f, 0.55f, 0.02f));
+            await FillRegionMatches("edge", engine, image, edge, edge.Spots[1], w, h, lift);
+
+            // A fill whose box passes the region's share falls back.
+            var big = baseEdit.Clone();
+            big.Spots.Add(FillSpot(0.5f, 0.5f, 0.2f));
+            (int X, int Y, int W, int H) bigRect = SpotRect(big.Spots[0], w, h);
+            Assert.Null(await RegionOrNull(engine, image, big, lift, bigRect));
+        }
+
+        private async Task FillRegionMatches(
+            string name, GreyCardRenderEngine engine, IOpenImage image,
+            RawEditParameters edit, SpotAdjustment spot, int w, int h, float lift)
+        {
+            (int X, int Y, int W, int H) rect = SpotRect(spot, w, h);
+            byte[] expected = await RenderFullAsync(engine, image, edit, lift);
+            byte[]? region = await RegionOrNull(engine, image, edit, lift, rect);
+            Assert.NotNull(region);
+            float worst = WorstWithin(expected, region!, rect, w);
+            _output.WriteLine("fill {0}: max {1:F1} codes over {2}x{3}", name, worst, rect.W, rect.H);
+            Assert.True(worst <= Tolerance, $"fill {name}: region differs by {worst:F1}");
+        }
+
+        private static SpotAdjustment FillSpot(float ux, float uy, float size) => new()
+        {
+            Mode = SpotMode.Fill,
+            Size = size,
+            Feather = 35f,
+            Opacity = 100f,
+            Points = [new MaskStrokePoint(ux, uy)]
+        };
+
         private static float WorstWithin(
             byte[] full, byte[] region, (int X, int Y, int W, int H) rect, int width)
         {

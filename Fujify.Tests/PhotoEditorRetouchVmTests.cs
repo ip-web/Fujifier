@@ -75,7 +75,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public async Task FillSpot_IsAdded_AndTheNoticeNamesFill()
+        public async Task FillSpot_IsAdded_AndTheNoticeNoLongerNamesIt()
         {
             var vm = CreateVm(out RecordingFakeSeam seam, PathWithExtension());
             vm.ActiveSpotMode = SpotMode.Fill;
@@ -90,7 +90,7 @@ namespace Fujify.Tests
 
             Assert.NotNull(vm.RetouchUnsupportedNotice);
             string notice = vm.RetouchUnsupportedNotice!;
-            Assert.Contains("Fill", notice, StringComparison.Ordinal);
+            Assert.DoesNotContain("Fill", notice, StringComparison.Ordinal);
             Assert.DoesNotContain("RedEye", notice, StringComparison.Ordinal);
             Assert.Contains("LensBlur", notice, StringComparison.Ordinal);
         }

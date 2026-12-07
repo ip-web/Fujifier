@@ -955,7 +955,9 @@ fn apply_detail_stages_from_noise(
     if frame.is_none() && !edit.retouch.is_empty() {
         let chosen = edit.retouch.choose_sources(&image);
         let retouch = edit.retouch.with_sources(&chosen);
-        retouch.apply(&mut image);
+        retouch.apply_with(&mut image, |patch, _region, image| {
+            crate::fill::replacement(image, (0, 0), (image.width, image.height), patch)
+        });
         if collect_lstar {
             globals.retouch = Some(retouch.clone());
         }
@@ -2213,7 +2215,8 @@ fn retouch_region_bytes(
     loop {
         let mut changed = false;
         for (i, patch) in retouch.patches.iter().enumerate() {
-            if included[i] || patch.method.engine().is_none() {
+            let fill = matches!(patch.method, greycard_edit::retouch::Method::Fill);
+            if included[i] || (patch.method.engine().is_none() && !fill) {
                 continue;
             }
             let Some(region) = &regions[i] else {
@@ -2236,6 +2239,19 @@ fn retouch_region_bytes(
                 crop.2.max(dest.2),
                 crop.3.max(dest.3),
             );
+            if fill {
+                // S49: the fill reads its whole 3.2-radius box as seeds,
+                // so the crop must carry it even when the cover window
+                // alone would fit.
+                if let Some((x0, y0, x1, y1)) = crate::fill::boxed(patch, full) {
+                    crop = (
+                        crop.0.min(x0.max(0) as usize),
+                        crop.1.min(y0.max(0) as usize),
+                        crop.2.max((x1 as usize).min(full.0)),
+                        crop.3.max((y1 as usize).min(full.1)),
+                    );
+                }
+            }
             if let Some(source) = patch.source {
                 let (dx, dy) = (
                     (source[0] * full.0 as f32).round() as i64,
@@ -2283,24 +2299,32 @@ fn retouch_region_bytes(
         let Some(region) = &regions[i] else {
             continue;
         };
-        let Some(method) = patch.method.engine() else {
-            continue;
-        };
-        let Some(source) = patch.source else {
-            continue;
-        };
-        let offset = (
-            (source[0] * full.0 as f32).round() as i32,
-            (source[1] * full.0 as f32).round() as i32,
-        );
-        greycard_core::develop::retouch::apply_at(
-            &mut staged,
-            region,
-            (cx, cy),
-            offset,
-            method,
-            patch.opacity,
-        );
+        if let Some(method) = patch.method.engine() {
+            let Some(source) = patch.source else {
+                continue;
+            };
+            let offset = (
+                (source[0] * full.0 as f32).round() as i32,
+                (source[1] * full.0 as f32).round() as i32,
+            );
+            greycard_core::develop::retouch::apply_at(
+                &mut staged,
+                region,
+                (cx, cy),
+                offset,
+                method,
+                patch.opacity,
+            );
+        } else if let Some(replacement) = crate::fill::replacement(&staged, (cx, cy), full, patch)
+        {
+            greycard_core::develop::retouch::apply_replacement_at(
+                &mut staged,
+                region,
+                (cx, cy),
+                &replacement,
+                patch.opacity,
+            );
+        }
     }
     // S49: the eyes after every patch, as the whole develop applies
     // them. A crop carrying each intersecting eye's window gives the

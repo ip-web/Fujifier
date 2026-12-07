@@ -33,10 +33,10 @@ namespace Fujify.Services.PhotoEditor
     {
         public const string Heal = "heal";
         public const string Clone = "clone";
+        public const string Fill = "fill";
 
         public static readonly IReadOnlyList<UnsupportedMask> Unsupported = new UnsupportedMask[]
         {
-            new("retouch", "Fill", "Fill is not supported on this engine"),
             new("retouch", "LensBlur", "Lens blur is not supported on this engine"),
         };
 
@@ -192,6 +192,7 @@ namespace Fujify.Services.PhotoEditor
                 SpotMode.Remove => Heal,
                 SpotMode.Heal => Heal,
                 SpotMode.Clone => Clone,
+                SpotMode.Fill => Fill,
                 _ => null
             };
             if (method == null)
@@ -209,7 +210,8 @@ namespace Fujify.Services.PhotoEditor
                     edit, spot.Points[i].X, spot.Points[i].Y, frameAspect);
             }
             (float X, float Y)? source = null;
-            if (spot.SourceOffsetX.HasValue && spot.SourceOffsetY.HasValue)
+            // A fill has no source; it is made from the patch's own box.
+            if (method != Fill && spot.SourceOffsetX.HasValue && spot.SourceOffsetY.HasValue)
             {
                 source = SpotCoordinateMapper.PlaneOffsetToNative(
                     edit,
@@ -218,11 +220,18 @@ namespace Fujify.Services.PhotoEditor
                     frameAspect);
             }
             long id = StableId(spot.Id);
+            // S49: the old fill's inner edge is r*(1 - 0.8*feather), so
+            // the fill patch carries the scaled value and its native
+            // cover is the old alpha; heal and clone keep the direct
+            // Feather/100 they always wrote.
+            float feather = method == Fill
+                ? Math.Clamp(spot.Feather / 100f * 0.8f, 0f, 1f)
+                : spot.Feather / 100f;
             patch = new Patch(
                 id,
                 method,
                 SpotCoordinateMapper.NativeRadius(spot.Size, frameAspect),
-                spot.Feather / 100f,
+                feather,
                 spot.Opacity / 100f,
                 points,
                 source);

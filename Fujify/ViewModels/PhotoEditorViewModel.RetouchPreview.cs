@@ -311,10 +311,6 @@ namespace Fujify.ViewModels
             {
                 return true;
             }
-            if (spot.Mode is SpotMode.Fill)
-            {
-                return false;
-            }
             double radius = SpotCoordinateMapper.NativeRadiusPixels(spot.Size, aspect, width) + 2.0;
             foreach (MaskStrokePoint point in spot.Points)
             {
