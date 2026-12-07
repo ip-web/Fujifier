@@ -144,6 +144,77 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void BrushPressuresAndDensityTravelOnlyWhenTheyChangeTheFootprint()
+        {
+            var mask = new ImageMask { Id = "brush" };
+            var component = new MaskComponent { Type = MaskComponentType.Brush };
+            var stroke = new MaskBrushStroke
+            {
+                RadiusNorm = 0.1f,
+                Feather = 60f,
+                Flow = 80f,
+                Points = new List<MaskStrokePoint> { new(0.5f, 0.5f), new(0.6f, 0.5f) },
+                Pressures = new List<float> { 1f, 1f }
+            };
+            component.Strokes.Add(stroke);
+            mask.Components.Add(component);
+
+            var (plain, _) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+            GreyCardMaskStroke plainStroke = Assert.Single(
+                Assert.IsType<GreyCardBrushMaskShape>(Assert.Single(Assert.Single(plain.Masks).Mask.Components).Shape).Strokes);
+            Assert.Null(plainStroke.Pressures);
+            Assert.Null(plainStroke.Density);
+            string plainJson = plain.ToJson();
+            Assert.DoesNotContain("\"pressures\"", plainJson, System.StringComparison.Ordinal);
+            Assert.DoesNotContain("\"density\"", plainJson, System.StringComparison.Ordinal);
+
+            stroke.Pressures = new List<float> { 0.4f, 1f };
+            stroke.Density = 35f;
+            var (set, unsupported) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+            GreyCardMaskStroke mapped = Assert.Single(
+                Assert.IsType<GreyCardBrushMaskShape>(Assert.Single(Assert.Single(set.Masks).Mask.Components).Shape).Strokes);
+            Assert.Equal(0.4, mapped.Pressures![0], 6);
+            Assert.Equal(1.0, mapped.Pressures[1], 6);
+            Assert.Equal(0.35, mapped.Density!.Value, 6);
+            Assert.Empty(unsupported);
+
+            string json = set.ToJson();
+            GreyCardMaskSet back = GreyCardMaskSet.FromJson(json);
+            GreyCardMaskStroke roundTrip = Assert.Single(
+                Assert.IsType<GreyCardBrushMaskShape>(Assert.Single(Assert.Single(back.Masks).Mask.Components).Shape).Strokes);
+            Assert.Equal(0.4, roundTrip.Pressures![0], 6);
+            Assert.Equal(1.0, roundTrip.Pressures[1], 6);
+            Assert.Equal(0.35, roundTrip.Density!.Value, 6);
+        }
+
+        [Fact]
+        public void AutoMaskIsNamedAndDensityIsNoLongerDropped()
+        {
+            var mask = new ImageMask { Id = "brush" };
+            var component = new MaskComponent { Type = MaskComponentType.Brush };
+            component.Strokes.Add(new MaskBrushStroke
+            {
+                RadiusNorm = 0.1f,
+                Flow = 80f,
+                Density = 35f,
+                AutoMask = true,
+                Points = new List<MaskStrokePoint> { new(0.5f, 0.5f) }
+            });
+            mask.Components.Add(component);
+
+            var (set, unsupported) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+            GreyCardMaskStroke mapped = Assert.Single(
+                Assert.IsType<GreyCardBrushMaskShape>(Assert.Single(Assert.Single(set.Masks).Mask.Components).Shape).Strokes);
+            Assert.Equal(0.35, mapped.Density!.Value, 6);
+            Assert.Single(unsupported);
+            Assert.Equal("brush.stroke.automask", unsupported[0].Field);
+            Assert.DoesNotContain(unsupported, u => u.Field.Contains("density", System.StringComparison.Ordinal));
+        }
+
+        [Fact]
         public void RefineEdgesMapsToTheNativeRefineAmountAndStaysOutOfTheJsonAtZero()
         {
             var mask = Mask();

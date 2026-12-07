@@ -162,17 +162,44 @@ namespace Fujify.Services.PhotoEditor
                             points.Add(new GreyCardMaskPoint(pt.X, pt.Y * aspect));
                         }
 
-                        brush.Strokes.Add(new GreyCardMaskStroke(
+                        var mapped = new GreyCardMaskStroke(
                             stroke.IsEraser ? GreyCardMaskStrokeOp.Erase : GreyCardMaskStrokeOp.Add,
                             points,
                             Math.Max(1e-5, stroke.RadiusNorm * Math.Min(1.0, aspect)),
                             Math.Clamp(stroke.Feather / 100.0, 0.0, 1.0),
-                            Math.Clamp(stroke.Flow / 100.0, 0.0, 1.0)));
-                        if (stroke.Density < 99.5f || stroke.AutoMask)
+                            Math.Clamp(stroke.Flow / 100.0, 0.0, 1.0));
+                        // S49: the pressure list travels only when it
+                        // changes the stroke's footprint; an all-full
+                        // list is the native default and stays out of
+                        // the JSON.
+                        if (stroke.Pressures.Count == stroke.Points.Count)
+                        {
+                            var pressures = new List<double>(stroke.Pressures.Count);
+                            bool varies = false;
+                            foreach (float p in stroke.Pressures)
+                            {
+                                double v = float.IsFinite(p)
+                                    ? Math.Clamp(p, 0.05f, 1.0f)
+                                    : 1.0;
+                                varies |= v < 0.999;
+                                pressures.Add(v);
+                            }
+                            if (varies)
+                            {
+                                mapped.Pressures = pressures;
+                            }
+                        }
+                        double density = Math.Clamp(stroke.Density / 100.0, 0.01, 1.0);
+                        if (density < 0.999)
+                        {
+                            mapped.Density = density;
+                        }
+                        brush.Strokes.Add(mapped);
+                        if (stroke.AutoMask)
                         {
                             unsupported.Add(new UnsupportedMask(
-                                maskId, "brush.stroke.density/automask",
-                                "GreyCard strokes carry radius, feather and flow only; density and automask are dropped."));
+                                maskId, "brush.stroke.automask",
+                                "Auto mask is not available with the GreyCard engine; the stroke paints without it."));
                         }
                     }
                     shape = brush;
