@@ -195,6 +195,47 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void ContinuousDynamicRangeInheritsAndRoundTrips()
+        {
+            static JsonElement Tone(string json)
+            {
+                using var doc = JsonDocument.Parse(json);
+                return doc.RootElement.GetProperty("light").GetProperty("tone").Clone();
+            }
+
+            // A neutral edit writes no shoulder, as before S45.
+            Assert.False(Tone(GreyCardEditMapper.ToJson(new RawEditParameters()))
+                .TryGetProperty("dynamic_range", out _));
+
+            // Fujify's step is inherited by GreyCard until the slider moves.
+            Assert.Equal(200f, Tone(GreyCardEditMapper.ToJson(
+                new RawEditParameters { DynamicRange = 200 }))
+                .GetProperty("dynamic_range").GetSingle(), 3);
+
+            var moved = new RawEditParameters
+            {
+                DynamicRange = 400,
+                GreyCardDynamicRange = 137f
+            };
+            Assert.Equal(137f, Tone(GreyCardEditMapper.ToJson(moved))
+                .GetProperty("dynamic_range").GetSingle(), 3);
+            var back = GreyCardEditMapper.FromJson(GreyCardEditMapper.ToJson(moved));
+            Assert.NotNull(back);
+            Assert.Equal(137f, back!.Edit.GreyCardDynamicRange!.Value, 3);
+
+            // An explicit 100 is off and overrides the inherited DR400 step.
+            var off = new RawEditParameters
+            {
+                DynamicRange = 400,
+                GreyCardDynamicRange = 100f
+            };
+            Assert.False(Tone(GreyCardEditMapper.ToJson(off))
+                .TryGetProperty("dynamic_range", out _));
+            var offBack = GreyCardEditMapper.FromJson(GreyCardEditMapper.ToJson(off));
+            Assert.Null(offBack!.Edit.GreyCardDynamicRange);
+        }
+
+        [Fact]
         public void DetailUnitsAndRoundTrip()
         {
             var edit = new RawEditParameters

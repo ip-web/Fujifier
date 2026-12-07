@@ -134,6 +134,64 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task DynamicRangeSlider_InheritsTheDrStepAndClamps()
+        {
+            var vm = CreateVm(out RecordingFakeSeam seam, PathWithExtension());
+
+            vm.DynamicRange = 200;
+            Assert.Equal(200f, vm.GreyCardDynamicRange);
+
+            vm.GreyCardDynamicRange = 137f;
+            Assert.Equal(137f, vm.GreyCardDynamicRange);
+            Assert.Equal(137f, vm.SelectedPhoto!.EditParameters.GreyCardDynamicRange);
+            Assert.True(await seam.WaitForAsync(
+                    r => r.Edit.GreyCardDynamicRange == 137f,
+                    TimeSpan.FromSeconds(5)),
+                "the continuous Dynamic range slider must reach the engine");
+
+            vm.GreyCardDynamicRange = 50f;
+            Assert.Equal(100f, vm.GreyCardDynamicRange);
+            vm.GreyCardDynamicRange = 500f;
+            Assert.Equal(400f, vm.GreyCardDynamicRange);
+        }
+
+        [Fact]
+        public void CatalogReset_ClearsBothDynamicRangeFields()
+        {
+            EditControlDefinition definition =
+                EditControlCatalog.Get(EditControlGroup.DynamicRange);
+            var edit = new RawEditParameters
+            {
+                DynamicRange = 400,
+                GreyCardDynamicRange = 250f
+            };
+            Assert.True(definition.IsModified(edit));
+
+            definition.Reset(edit);
+
+            Assert.Equal(100, edit.DynamicRange);
+            Assert.Null(edit.GreyCardDynamicRange);
+            Assert.False(definition.IsModified(edit));
+        }
+
+        [Fact]
+        public async Task Compare_NeutralFrameDropsTheDynamicRangeShoulder()
+        {
+            var vm = CreateVm(out RecordingFakeSeam seam, PathWithExtension());
+            vm.GreyCardDynamicRange = 250f;
+
+            vm.IsComparingOriginal = true;
+            Assert.True(await seam.WaitForAsync(
+                    r => r.Request.ForceNeutralCompare,
+                    TimeSpan.FromSeconds(5)),
+                "compare must request the neutral frame");
+
+            RawEditParameters neutral = seam.Last(r => r.Request.ForceNeutralCompare).Edit;
+            Assert.Equal(100, neutral.DynamicRange);
+            Assert.Null(neutral.GreyCardDynamicRange);
+        }
+
+        [Fact]
         public async Task Compare_NeutralFrameDropsTheOpticalFinish()
         {
             var vm = CreateVm(out RecordingFakeSeam seam, PathWithExtension());

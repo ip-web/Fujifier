@@ -530,3 +530,19 @@ fn patch_0023_retouch_dirty_region_markers_remain() {
     }
     assert!(patch("0023-retouch-dirty-region.patch").contains("RetouchBaseCache"));
 }
+
+#[test]
+fn patch_0024_dynamic_range_markers_remain() {
+    let sections = read("native/vendor/greycard/crates/greycard-edit/src/sections.rs");
+    assert!(sections.contains("pub dynamic_range: Option<f32>"), "0024 lost");
+    let census = read("native/vendor/greycard/crates/greycard-edit/src/sparse/census.rs");
+    assert!(census.contains("dynamic_range,"), "0024 lost");
+    let finish = read("native/vendor/greycard/crates/greycard-render/src/finish.rs");
+    for marker in [
+        "fn dynamic_range_pixel(",
+        "dynamic_range_pixel(pointed, dr)",
+    ] {
+        assert!(finish.contains(marker), "0024 lost: {marker}");
+    }
+    assert!(patch("0024-dynamic-range.patch").contains("dynamic_range_pixel"));
+}

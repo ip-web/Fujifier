@@ -2233,6 +2233,27 @@ fn shape_at(
     shape_rolled(c, t, guide, span, kept, white_stops, true)
 }
 
+/// S45: Fujify's DR shoulder, a rational knee above middle grey. `dr`
+/// is 100..400; 100 and below, or a non-finite value, leaves the pixel
+/// alone. The luminance is the working space's, so the scale is the
+/// same physical luminance the old engine's sRGB luma gave.
+#[inline]
+fn dynamic_range_pixel(c: [f32; 3], dr: f32) -> [f32; 3] {
+    if !dr.is_finite() || dr <= 100.0 {
+        return c;
+    }
+    let ratio = dr.clamp(100.0, 400.0) / 100.0;
+    let k = (ratio - 1.0) / ((ratio - MID_GREY) * (1.0 - MID_GREY));
+    let lum = LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
+    if lum <= MID_GREY || !lum.is_finite() {
+        return c;
+    }
+    let excess = lum - MID_GREY;
+    let target = MID_GREY + excess / (1.0 + k * excess);
+    let scale = target / lum;
+    c.map(|v| v * scale)
+}
+
 /// [`shape_at`], its roll over white taken or not: not, it is the white
 /// point alone, as 0.12 had it, which the tests hold the roll against.
 #[inline]
@@ -2271,8 +2292,12 @@ fn shape_rolled(
     };
     let shifted = read + highlights * highlights_weight(read, ramp_span);
     let gain = 2f32.powf(shifted - g);
+    let pointed = c.map(|v| v * gain);
+    let pointed = t
+        .dynamic_range
+        .map_or(pointed, |dr| dynamic_range_pixel(pointed, dr));
     let pointed = white_point(
-        c.map(|v| v * gain),
+        pointed,
         t.whites,
         whites_pivot(span),
         white_stops,
@@ -4156,6 +4181,7 @@ mod tests {
             shadows: 0.8,
             whites: 0.5,
             blacks: -0.1,
+            dynamic_range: None,
         };
         assert_ne!(render(&set), render(&plain));
         set.light.enabled = false;
@@ -8608,5 +8634,55 @@ mod depth_tests {
             }
         }
         [r, g, b]
+    }
+}
+
+/// S45: the continuous Dynamic range shoulder. The old engine's formula
+/// on the working space's luminance; 100 or absent is a no-op.
+#[cfg(test)]
+mod s45_dynamic_range_tests {
+    use super::*;
+
+    #[test]
+    fn absent_or_100_is_identity() {
+        let c = [0.3, 0.4, 0.2];
+        assert_eq!(dynamic_range_pixel(c, 100.0), c);
+        assert_eq!(dynamic_range_pixel(c, 50.0), c);
+        assert_eq!(dynamic_range_pixel(c, f32::NAN), c);
+    }
+
+    #[test]
+    fn only_the_bright_side_moves_and_hue_is_held() {
+        let shadow = [0.1, 0.06, 0.03];
+        let mid = [MID_GREY, MID_GREY, MID_GREY];
+        let high = [0.8, 0.4, 0.2];
+        for dr in [200.0, 400.0] {
+            assert_eq!(dynamic_range_pixel(shadow, dr), shadow);
+            assert_eq!(dynamic_range_pixel(mid, dr), mid);
+            let out = dynamic_range_pixel(high, dr);
+            for i in 0..3 {
+                assert!(out[i] < high[i]);
+                assert!((out[i] / out[1] - high[i] / high[1]).abs() < 1e-6);
+                assert!(out[i] > 0.0);
+            }
+        }
+        assert!(
+            dynamic_range_pixel(high, 400.0)[0] < dynamic_range_pixel(high, 200.0)[0]
+        );
+    }
+
+    #[test]
+    fn matches_the_old_knee_and_is_deterministic() {
+        let c = [0.6, 0.4, 0.2];
+        let lum = LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
+        let ratio = 2.0;
+        let k = (ratio - 1.0) / ((ratio - MID_GREY) * (1.0 - MID_GREY));
+        let target = MID_GREY + (lum - MID_GREY) / (1.0 + k * (lum - MID_GREY));
+        let out = dynamic_range_pixel(c, 200.0);
+        let expected = c.map(|v| v * (target / lum));
+        for i in 0..3 {
+            assert!((out[i] - expected[i]).abs() < 1e-6);
+        }
+        assert_eq!(out, dynamic_range_pixel(c, 200.0));
     }
 }

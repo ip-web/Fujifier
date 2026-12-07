@@ -111,10 +111,10 @@ namespace Fujify.Tests
             Assert.True(controls.IsEnabled(EditControlGroup.Masks));
             Assert.True(controls.IsEnabled(EditControlGroup.Retouch));
             Assert.True(controls.IsEnabled(EditControlGroup.OpticalEffects));
+            Assert.True(controls.IsEnabled(EditControlGroup.DynamicRange));
 
             foreach (EditControlGroup group in new[]
                      {
-                         EditControlGroup.DynamicRange,
                          EditControlGroup.WbFineShift,
                          EditControlGroup.SharpenDetail,
                          EditControlGroup.NoiseDetail,
@@ -178,6 +178,7 @@ namespace Fujify.Tests
                          EditControlGroup.FilmSimulation,
                          EditControlGroup.CustomLut,
                          EditControlGroup.Geometry,
+                         EditControlGroup.DynamicRange,
                          EditControlGroup.Detail,
                          EditControlGroup.Defringe,
                          EditControlGroup.Sharpen,
@@ -208,7 +209,6 @@ namespace Fujify.Tests
             var edit = NeutralEdit();
             edit.Calibration.RedSaturation = 20f;
             edit.WbShiftRed = 4;
-            edit.DynamicRange = 400;
 
             RawEditParameters cleared = EditControlCatalog.ClearUnsupported(
                 edit, GreyCardEditControls.Controls);
@@ -218,7 +218,6 @@ namespace Fujify.Tests
             Assert.Equal(baseline, GreyCardEditMapper.ToJson(cleared, 0f));
 
             // The caller's edit keeps every value for a switch back.
-            Assert.Equal(400, edit.DynamicRange);
             Assert.Equal(20f, edit.Calibration.RedSaturation);
             Assert.Equal(4, edit.WbShiftRed);
 

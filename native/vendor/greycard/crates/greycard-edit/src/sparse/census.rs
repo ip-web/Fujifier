@@ -467,6 +467,7 @@ fn tone_tree(t: &Tone) -> Value {
             shadows,
             whites,
             blacks,
+            dynamic_range,
         }
     )
 }

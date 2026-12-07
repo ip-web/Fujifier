@@ -2400,10 +2400,11 @@
 
                                 <StackPanel Spacing="6" IsVisible="{Binding IsRecipeToneSectionExpanded}">
 
-                                <!-- Dynamic Range -->
+                                <!-- Dynamic Range: Fujify's DR steps, GreyCard's continuous shoulder -->
                                 <Grid ColumnDefinitions="Auto,*" VerticalAlignment="Center">
                                     <TextBlock Grid.Column="0" Text="{loc:Loc EditorDynamicRange}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                     <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8"
+                                            IsVisible="{Binding IsRenderEngineFujifyActive}"
                                             IsEnabled="{Binding Controls.DynamicRangeEnabled}" ToolTip.Tip="{Binding Controls.DynamicRangeReason}">
                                         <Grid ColumnDefinitions="*,*,*">
                                             <Button Grid.Column="0" Classes="seg-btn" Classes.active="{Binding IsDr100}" Command="{Binding SetDynamicRangeCommand}" CommandParameter="100" Content="DR100"/>
@@ -2411,6 +2412,11 @@
                                             <Button Grid.Column="2" Classes="seg-btn" Classes.active="{Binding IsDr400}" Command="{Binding SetDynamicRangeCommand}" CommandParameter="400" Content="DR400"/>
                                         </Grid>
                                     </Border>
+                                    <Grid Grid.Column="1" ColumnDefinitions="*,Auto" IsVisible="{Binding IsRenderEngineGreyCardActive}">
+                                        <Slider Grid.Column="0" Classes="editor-slider" Minimum="100" Maximum="400" Value="{Binding GreyCardDynamicRange}"
+                                                IsEnabled="{Binding Controls.DynamicRangeEnabled}" ToolTip.Tip="{Binding Controls.DynamicRangeReason}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardDynamicRange, StringFormat='DR {0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                    </Grid>
                                 </Grid>
 
                                 <Grid ColumnDefinitions="*,Auto">

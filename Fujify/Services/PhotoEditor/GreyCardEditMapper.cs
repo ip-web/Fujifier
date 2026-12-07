@@ -110,6 +110,15 @@ namespace Fujify.Services.PhotoEditor
                 writer.WriteNumber("shadows", Stops(edit.Shadows, ShadowsStops));
                 writer.WriteNumber("whites", Stops(edit.Whites, WhitesStops));
                 writer.WriteNumber("blacks", Clamp(edit.Blacks, -100f, 100f) / 100f * BlacksFraction);
+                // S45: a continuous DR100..400 shoulder. Null inherits the
+                // Fujify step, so a DR200/400 recipe keeps its look after
+                // the engine switch; 100 is off and is left out.
+                float? gcDr = edit.GreyCardDynamicRange
+                    ?? (edit.DynamicRange > 100 ? edit.DynamicRange : null);
+                if (gcDr is float dr && dr > 100f)
+                {
+                    writer.WriteNumber("dynamic_range", Clamp(dr, 100f, 400f));
+                }
                 writer.WriteEndObject();
                 writer.WriteEndObject();
 
@@ -190,6 +199,11 @@ namespace Fujify.Services.PhotoEditor
                         edit.Whites = StopsInverse(ReadFloat(tone, "whites", 0f), WhitesStops);
                         edit.Blacks = Clamp(
                             ReadFloat(tone, "blacks", 0f) / BlacksFraction * 100f, -100f, 100f);
+                        if (tone.TryGetProperty("dynamic_range", out JsonElement dr) &&
+                            dr.ValueKind == JsonValueKind.Number)
+                        {
+                            edit.GreyCardDynamicRange = Clamp(dr.GetSingle(), 100f, 400f);
+                        }
                     }
                 }
                 ReadWhiteBalance(root, edit);
