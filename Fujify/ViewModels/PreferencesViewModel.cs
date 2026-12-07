@@ -39,6 +39,7 @@ namespace Fujify.ViewModels
     public enum PreferencesTab
     {
         General,
+        Camera,
         Editor,
         Performance,
         FileHandling,
@@ -90,6 +91,22 @@ namespace Fujify.ViewModels
         private bool _editorExportCreateSubfolder;
         private string _editorExportSubfolderName = "Export";
         private string _editorPostExportAction = "DoNothing";
+
+        // Live camera defaults (AppSettings.Camera)
+        private bool _cameraCaptureRaw;
+        private bool _cameraUltraHdr;
+        private int _cameraBurstFrameCount = 6;
+        private bool _cameraFlash;
+        private bool _cameraRecordAudio = true;
+        private string _cameraGridMode = "RuleOfThirds";
+        private bool _cameraShowLevel = true;
+        private string _cameraPreviewQuality = "Auto";
+        private bool _cameraAutoExposure = true;
+        private double _cameraExposureCompensationEv;
+        private bool _cameraWhiteBalanceAuto = true;
+        private double _cameraWhiteBalanceKelvin = 5500;
+        private int _cameraIso = 200;
+        private double _cameraShutterSeconds = 1.0 / 125.0;
 
         private bool _isCheckingForUpdate;
         private string _updateStatusMessage = string.Empty;
@@ -1047,6 +1064,7 @@ namespace Fujify.ViewModels
         public ICommand OpenLatestFailureLogCommand { get; }
 
         public ICommand SelectGeneralTabCommand { get; }
+        public ICommand SelectCameraTabCommand { get; }
         public ICommand SelectEditorTabCommand { get; }
         public ICommand SelectPerformanceTabCommand { get; }
         public ICommand SelectFileHandlingTabCommand { get; }
@@ -1063,6 +1081,7 @@ namespace Fujify.ViewModels
                 if (SetProperty(ref _selectedTab, value))
                 {
                     OnPropertyChanged(nameof(IsGeneralTabSelected));
+                    OnPropertyChanged(nameof(IsCameraTabSelected));
                     OnPropertyChanged(nameof(IsEditorTabSelected));
                     OnPropertyChanged(nameof(IsPerformanceTabSelected));
                     OnPropertyChanged(nameof(IsFileHandlingTabSelected));
@@ -1075,6 +1094,7 @@ namespace Fujify.ViewModels
         }
 
         public bool IsGeneralTabSelected => SelectedTab == PreferencesTab.General;
+        public bool IsCameraTabSelected => SelectedTab == PreferencesTab.Camera;
         public bool IsEditorTabSelected => SelectedTab == PreferencesTab.Editor;
         public bool IsPerformanceTabSelected => SelectedTab == PreferencesTab.Performance;
         public bool IsFileHandlingTabSelected => SelectedTab == PreferencesTab.FileHandling;
@@ -1085,6 +1105,7 @@ namespace Fujify.ViewModels
         public string CurrentSectionTitle => SelectedTab switch
         {
             PreferencesTab.General => LocalizationManager.Tr("General"),
+            PreferencesTab.Camera => LocalizationManager.Tr("CameraTab"),
             PreferencesTab.Editor => LocalizationManager.Tr("EditorTab"),
             PreferencesTab.Performance => LocalizationManager.Tr("Performance"),
             PreferencesTab.FileHandling => LocalizationManager.Tr("FileHandling"),
@@ -1156,11 +1177,194 @@ namespace Fujify.ViewModels
         public ICommand InstallLutFolderCommand { get; }
         public ICommand ImportCustomLutsCommand { get; }
         public ICommand DeleteCustomLutCommand { get; }
+        public ICommand OpenCustomLutFolderCommand { get; }
         public ICommand ToggleCustomLutInputSpaceCommand { get; }
 
         public ObservableCollection<CustomLutSpecItemViewModel> CustomLuts { get; } = new();
         public bool HasCustomLuts => CustomLuts.Count > 0;
         public string CustomLutsCountBadge => CustomLuts.Count == 0 ? "0" : CustomLuts.Count.ToString();
+        public bool HasCustomLutFolder => Directory.Exists(_lutService.GetCustomLutDirectory());
+
+        // Live camera defaults (AppSettings.Camera). Persisted on Save; the camera
+        // chain reads them on session start.
+        public bool CameraCaptureRaw
+        {
+            get => _cameraCaptureRaw;
+            set => SetProperty(ref _cameraCaptureRaw, value);
+        }
+
+        public bool CameraUltraHdr
+        {
+            get => _cameraUltraHdr;
+            set => SetProperty(ref _cameraUltraHdr, value);
+        }
+
+        public int CameraBurstFrameCount
+        {
+            get => _cameraBurstFrameCount;
+            set => SetProperty(ref _cameraBurstFrameCount, CameraSettings.ClampBurstFrameCount(value));
+        }
+
+        public bool CameraFlash
+        {
+            get => _cameraFlash;
+            set => SetProperty(ref _cameraFlash, value);
+        }
+
+        public bool CameraRecordAudio
+        {
+            get => _cameraRecordAudio;
+            set => SetProperty(ref _cameraRecordAudio, value);
+        }
+
+        public bool CameraShowLevel
+        {
+            get => _cameraShowLevel;
+            set => SetProperty(ref _cameraShowLevel, value);
+        }
+
+        public string[] CameraGridModeLabels => new[]
+        {
+            LocalizationManager.Tr("CamGridOff"),
+            LocalizationManager.Tr("CamGridThirds"),
+            LocalizationManager.Tr("CamGridGolden"),
+            LocalizationManager.Tr("CamGridCrosshair"),
+            LocalizationManager.Tr("CamGridDiagonal")
+        };
+
+        public string CameraGridMode
+        {
+            get => _cameraGridMode;
+            set
+            {
+                string norm = CameraSettings.NormalizeGridMode(value);
+                if (SetProperty(ref _cameraGridMode, norm))
+                {
+                    OnPropertyChanged(nameof(CameraGridModeIndex));
+                }
+            }
+        }
+
+        public int CameraGridModeIndex
+        {
+            get
+            {
+                int idx = 0;
+                for (int i = 0; i < CameraSettings.GridModes.Count; i++)
+                {
+                    if (string.Equals(CameraSettings.GridModes[i], _cameraGridMode, StringComparison.OrdinalIgnoreCase))
+                    {
+                        idx = i;
+                        break;
+                    }
+                }
+                return idx;
+            }
+            set
+            {
+                int idx = Math.Clamp(value, 0, CameraSettings.GridModes.Count - 1);
+                CameraGridMode = CameraSettings.GridModes[idx];
+            }
+        }
+
+        public string[] CameraPreviewQualityLabels => new[]
+        {
+            LocalizationManager.Tr("CamQualityAuto"),
+            LocalizationManager.Tr("CamQualityHigh"),
+            LocalizationManager.Tr("CamQualityBalanced"),
+            LocalizationManager.Tr("CamQualityPerformance")
+        };
+
+        public string CameraPreviewQuality
+        {
+            get => _cameraPreviewQuality;
+            set
+            {
+                string norm = CameraSettings.NormalizePreviewQuality(value);
+                if (SetProperty(ref _cameraPreviewQuality, norm))
+                {
+                    OnPropertyChanged(nameof(CameraPreviewQualityIndex));
+                }
+            }
+        }
+
+        public int CameraPreviewQualityIndex
+        {
+            get
+            {
+                int idx = 0;
+                for (int i = 0; i < CameraSettings.PreviewQualities.Count; i++)
+                {
+                    if (string.Equals(CameraSettings.PreviewQualities[i], _cameraPreviewQuality, StringComparison.OrdinalIgnoreCase))
+                    {
+                        idx = i;
+                        break;
+                    }
+                }
+                return idx;
+            }
+            set
+            {
+                int idx = Math.Clamp(value, 0, CameraSettings.PreviewQualities.Count - 1);
+                CameraPreviewQuality = CameraSettings.PreviewQualities[idx];
+            }
+        }
+
+        public bool CameraAutoExposure
+        {
+            get => _cameraAutoExposure;
+            set => SetProperty(ref _cameraAutoExposure, value);
+        }
+
+        public double CameraExposureCompensationEv
+        {
+            get => _cameraExposureCompensationEv;
+            set
+            {
+                if (SetProperty(ref _cameraExposureCompensationEv, Math.Clamp(value, -3.0, 3.0)))
+                {
+                    OnPropertyChanged(nameof(CameraEvDisplayText));
+                }
+            }
+        }
+
+        public string CameraEvDisplayText => $"{_cameraExposureCompensationEv:+0.0;-0.0;0.0} EV";
+
+        public bool CameraWhiteBalanceAuto
+        {
+            get => _cameraWhiteBalanceAuto;
+            set => SetProperty(ref _cameraWhiteBalanceAuto, value);
+        }
+
+        public double CameraWhiteBalanceKelvin
+        {
+            get => _cameraWhiteBalanceKelvin;
+            set
+            {
+                if (SetProperty(ref _cameraWhiteBalanceKelvin, Math.Clamp(value, 2500.0, 9500.0)))
+                {
+                    OnPropertyChanged(nameof(CameraKelvinDisplayText));
+                }
+            }
+        }
+
+        public string CameraKelvinDisplayText => $"{_cameraWhiteBalanceKelvin:0} K";
+
+        public int CameraIso
+        {
+            get => _cameraIso;
+            set => SetProperty(ref _cameraIso, Math.Clamp(value, 25, 409600));
+        }
+
+        public double CameraShutterSeconds
+        {
+            get => _cameraShutterSeconds;
+            set => SetProperty(ref _cameraShutterSeconds, Math.Clamp(value, 1.0 / 8000.0, 30.0));
+        }
+
+        public ObservableCollection<CameraRecipeItemViewModel> CameraRecipes { get; } = new();
+        public bool HasCameraRecipes => CameraRecipes.Count > 0;
+        public string CameraRecipeCountBadge => CameraRecipes.Count.ToString();
 
         public PreferencesViewModel(
             ISettingsService settingsService,
@@ -1276,14 +1480,13 @@ namespace Fujify.ViewModels
             InstallLutZipCommand = new AsyncRelayCommand(ExecuteInstallLutZipAsync);
             InstallLutFolderCommand = new AsyncRelayCommand(ExecuteInstallLutFolderAsync);
             ImportCustomLutsCommand = new AsyncRelayCommand(ExecuteImportCustomLutsAsync);
-            DeleteCustomLutCommand = new RelayCommand<CustomLutSpecItemViewModel>(item =>
+            DeleteCustomLutCommand = new AsyncRelayCommand<CustomLutSpecItemViewModel>(ExecuteDeleteCustomLutAsync);
+            OpenCustomLutFolderCommand = new RelayCommand(() =>
             {
-                if (item == null) return;
-                if (_lutService.DeleteCustomLut(item.Id))
-                {
-                    RefreshCustomLuts();
-                    SyncLutChangesToWorkspace();
-                }
+                string dir = _lutService.GetCustomLutDirectory();
+                try { Directory.CreateDirectory(dir); } catch { }
+                CrossPlatformLauncher.OpenPath(dir);
+                OnPropertyChanged(nameof(HasCustomLutFolder));
             });
             ToggleCustomLutInputSpaceCommand = new RelayCommand<CustomLutSpecItemViewModel>(item =>
             {
@@ -1300,6 +1503,8 @@ namespace Fujify.ViewModels
             });
             RefreshLutStatus();
             RefreshCustomLuts();
+            LoadCameraSettings(settings);
+            RefreshCameraRecipes();
             ClearRafContainerCommand = new RelayCommand(ClearAllContainers);
             OpenPixlsUsCommand = new RelayCommand(() => CrossPlatformLauncher.OpenUrl("https://raw.pixls.us/"));
             OpenDngLabDbCommand = new RelayCommand(() => CrossPlatformLauncher.OpenUrl("https://rawdb.dnglab.org/"));
@@ -1332,6 +1537,7 @@ namespace Fujify.ViewModels
             SetAccountTabCommand = new RelayCommand(() => IsAccountTabActive = true);
 
             SelectGeneralTabCommand = new RelayCommand(() => SelectedTab = PreferencesTab.General);
+            SelectCameraTabCommand = new RelayCommand(() => SelectedTab = PreferencesTab.Camera);
             SelectEditorTabCommand = new RelayCommand(() => SelectedTab = PreferencesTab.Editor);
             SelectPerformanceTabCommand = new RelayCommand(() => SelectedTab = PreferencesTab.Performance);
             SelectFileHandlingTabCommand = new RelayCommand(() => SelectedTab = PreferencesTab.FileHandling);
@@ -1344,6 +1550,8 @@ namespace Fujify.ViewModels
                 OnPropertyChanged(nameof(CurrentSectionTitle));
                 OnPropertyChanged(nameof(ContextMenuTitle));
                 OnPropertyChanged(nameof(ContextMenuDesc));
+                OnPropertyChanged(nameof(CameraGridModeLabels));
+                OnPropertyChanged(nameof(CameraPreviewQualityLabels));
             };
 
             LoginWithGoogleCommand = new AsyncRelayCommand(async () =>
@@ -1698,6 +1906,7 @@ namespace Fujify.ViewModels
             s.EditorExportCreateSubfolder = _editorExportCreateSubfolder;
             s.EditorExportSubfolderName = Fujify.Services.PhotoEditor.ImageGeometryTransform.SanitizeSubfolderName(_editorExportSubfolderName);
             s.EditorPostExportAction = _editorPostExportAction;
+            WriteCameraSettings(s.Camera);
             s.EnableCaptureOneMode = _enableCaptureOneMode;
             if (RafContainers.Count > 0)
             {
@@ -1795,6 +2004,10 @@ namespace Fujify.ViewModels
             _editorExportSubfolderName = string.IsNullOrWhiteSpace(settings.EditorExportSubfolderName) ? "Export" : settings.EditorExportSubfolderName;
             _editorPostExportAction = NormalizePostExportActionKey(settings.EditorPostExportAction);
 
+            LoadCameraSettings(settings);
+            RefreshCameraRecipes();
+            RefreshCustomLuts();
+
             UpdateRegisteredDevicesCollection();
             if (_licenseService.IsPro || _licenseService.IsAccountLoggedIn)
             {
@@ -1802,6 +2015,44 @@ namespace Fujify.ViewModels
             }
 
             OnPropertyChanged(string.Empty);
+        }
+
+        private void LoadCameraSettings(AppSettings settings)
+        {
+            var camera = settings.Camera ?? new CameraSettings();
+            _cameraCaptureRaw = camera.CaptureRaw;
+            _cameraUltraHdr = camera.UltraHdr;
+            _cameraBurstFrameCount = CameraSettings.ClampBurstFrameCount(camera.BurstFrameCount);
+            _cameraFlash = camera.Flash;
+            _cameraRecordAudio = camera.RecordAudio;
+            _cameraGridMode = CameraSettings.NormalizeGridMode(camera.GridMode);
+            _cameraShowLevel = camera.ShowLevel;
+            _cameraPreviewQuality = CameraSettings.NormalizePreviewQuality(camera.PreviewQuality);
+            _cameraAutoExposure = camera.AutoExposure;
+            _cameraExposureCompensationEv = Math.Clamp(camera.ExposureCompensationEv, -3f, 3f);
+            _cameraWhiteBalanceAuto = camera.WhiteBalanceAuto;
+            _cameraWhiteBalanceKelvin = Math.Clamp(camera.WhiteBalanceKelvin, 2500f, 9500f);
+            _cameraIso = Math.Clamp(camera.Iso, 25, 409600);
+            _cameraShutterSeconds = Math.Clamp(camera.ShutterSeconds, 1.0 / 8000.0, 30.0);
+        }
+
+        private void WriteCameraSettings(CameraSettings camera)
+        {
+            camera.CaptureRaw = _cameraCaptureRaw;
+            camera.UltraHdr = _cameraUltraHdr;
+            camera.BurstFrameCount = CameraSettings.ClampBurstFrameCount(_cameraBurstFrameCount);
+            camera.Flash = _cameraFlash;
+            camera.RecordAudio = _cameraRecordAudio;
+            camera.GridMode = CameraSettings.NormalizeGridMode(_cameraGridMode);
+            camera.ShowLevel = _cameraShowLevel;
+            camera.PreviewQuality = CameraSettings.NormalizePreviewQuality(_cameraPreviewQuality);
+            camera.AutoExposure = _cameraAutoExposure;
+            camera.ExposureCompensationEv = (float)_cameraExposureCompensationEv;
+            camera.WhiteBalanceAuto = _cameraWhiteBalanceAuto;
+            camera.WhiteBalanceKelvin = (float)_cameraWhiteBalanceKelvin;
+            camera.Iso = _cameraIso;
+            camera.ShutterSeconds = _cameraShutterSeconds;
+            camera.Normalize();
         }
 
         private void UpdateRegisteredDevicesCollection()
@@ -2207,6 +2458,108 @@ namespace Fujify.ViewModels
             }
             OnPropertyChanged(nameof(HasCustomLuts));
             OnPropertyChanged(nameof(CustomLutsCountBadge));
+            OnPropertyChanged(nameof(HasCustomLutFolder));
+        }
+
+        private async Task ExecuteDeleteCustomLutAsync(CustomLutSpecItemViewModel? item)
+        {
+            if (item == null) return;
+
+            var dialogService = _dialogService ?? new DialogService(_settingsService, _licenseService);
+            bool confirmed = await dialogService.ShowConfirmationAsync(
+                OwnerWindow,
+                LocalizationManager.Tr("CamSettingsDeleteLutTitle"),
+                LocalizationManager.TrFormat("CamSettingsDeleteLutMessage", item.DisplayName),
+                LocalizationManager.Tr("Delete"),
+                LocalizationManager.Tr("Cancel"));
+
+            if (!confirmed) return;
+
+            if (_lutService.DeleteCustomLut(item.Id))
+            {
+                RefreshCustomLuts();
+                SyncLutChangesToWorkspace();
+            }
+        }
+
+        public void RefreshCameraRecipes()
+        {
+            CameraRecipes.Clear();
+            var saved = _settingsService.Settings.SavedRecipes;
+            if (saved != null)
+            {
+                foreach (var recipe in saved)
+                {
+                    CameraRecipes.Add(new CameraRecipeItemViewModel(recipe, BeginRenameCameraRecipe, CommitRenameCameraRecipe, ExecuteDeleteCameraRecipeAsync));
+                }
+            }
+            OnPropertyChanged(nameof(HasCameraRecipes));
+            OnPropertyChanged(nameof(CameraRecipeCountBadge));
+        }
+
+        private static void BeginRenameCameraRecipe(CameraRecipeItemViewModel item) => item.IsRenaming = true;
+
+        private void CommitRenameCameraRecipe(CameraRecipeItemViewModel item)
+        {
+            if (!RenameCameraRecipe(item.Id, item.Name))
+            {
+                item.Name = item.OriginalName;
+            }
+            item.IsRenaming = false;
+        }
+
+        private async Task ExecuteDeleteCameraRecipeAsync(CameraRecipeItemViewModel item)
+        {
+            var dialogService = _dialogService ?? new DialogService(_settingsService, _licenseService);
+            bool confirmed = await dialogService.ShowConfirmationAsync(
+                OwnerWindow,
+                LocalizationManager.Tr("CamSettingsDeleteRecipeTitle"),
+                LocalizationManager.TrFormat("CamSettingsDeleteRecipeMessage", item.DisplayName),
+                LocalizationManager.Tr("Delete"),
+                LocalizationManager.Tr("Cancel"));
+
+            if (!confirmed) return;
+
+            DeleteCameraRecipe(item.Id);
+        }
+
+        /// <summary>Renames a saved camera recipe in place, keeping its Id stable.</summary>
+        public bool RenameCameraRecipe(string id, string? newName)
+        {
+            string trimmed = (newName ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(id) || trimmed.Length == 0) return false;
+
+            var saved = _settingsService.Settings.SavedRecipes;
+            var recipe = saved?.FirstOrDefault(r => string.Equals(r.Id, id, StringComparison.Ordinal));
+            if (recipe == null) return false;
+
+            recipe.Name = trimmed;
+            _settingsService.Save();
+            RefreshCameraRecipes();
+            SyncRecipeChangesToWorkspace();
+            return true;
+        }
+
+        /// <summary>Deletes a saved camera recipe and persists the change.</summary>
+        public bool DeleteCameraRecipe(string id)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return false;
+
+            var saved = _settingsService.Settings.SavedRecipes;
+            if (saved == null) return false;
+
+            int removed = saved.RemoveAll(r => string.Equals(r.Id, id, StringComparison.Ordinal));
+            if (removed == 0) return false;
+
+            _settingsService.Save();
+            RefreshCameraRecipes();
+            SyncRecipeChangesToWorkspace();
+            return true;
+        }
+
+        private static void SyncRecipeChangesToWorkspace()
+        {
+            MainViewModel.Instance?.Camera.LoadSavedRecipes();
         }
 
         private async Task ExecuteImportCustomLutsAsync()
@@ -2464,6 +2817,93 @@ namespace Fujify.ViewModels
         {
             Model = model;
         }
+    }
+
+    /// <summary>
+    /// One row of the saved-recipe manager. Rename/delete flow through the
+    /// owning PreferencesViewModel so persistence stays on the settings service.
+    /// </summary>
+    public sealed class CameraRecipeItemViewModel : ViewModelBase
+    {
+        private readonly Action<CameraRecipeItemViewModel> _beginRename;
+        private readonly Action<CameraRecipeItemViewModel> _commitRename;
+        private readonly Func<CameraRecipeItemViewModel, Task> _deleteAsync;
+        private string _name;
+        private string _originalName;
+        private bool _isRenaming;
+
+        public string Id { get; }
+
+        public string FilmTag { get; }
+
+        public string Subtitle { get; }
+
+        public CameraRecipeItemViewModel(
+            SavedFilmRecipe model,
+            Action<CameraRecipeItemViewModel> beginRename,
+            Action<CameraRecipeItemViewModel> commitRename,
+            Func<CameraRecipeItemViewModel, Task> deleteAsync)
+        {
+            Id = model.Id;
+            FilmTag = string.IsNullOrWhiteSpace(model.FilmTag) ? "STD" : model.FilmTag;
+            string profile = model.Parameters?.FilmProfile.ToString() ?? "ClassicChrome";
+            Subtitle = string.IsNullOrWhiteSpace(model.GroupName)
+                ? $"{FilmTag} · {profile}"
+                : $"{FilmTag} · {profile} · {model.GroupName}";
+            _name = model.Name ?? string.Empty;
+            _originalName = _name;
+            _beginRename = beginRename;
+            _commitRename = commitRename;
+            _deleteAsync = deleteAsync;
+
+            BeginRenameCommand = new RelayCommand(() => _beginRename(this));
+            CommitRenameCommand = new RelayCommand(() => _commitRename(this));
+            CancelRenameCommand = new RelayCommand(() =>
+            {
+                Name = _originalName;
+                IsRenaming = false;
+            });
+            DeleteCommand = new AsyncRelayCommand(() => _deleteAsync(this));
+        }
+
+        public string DisplayName => string.IsNullOrWhiteSpace(_name) ? Id : _name;
+
+        public string OriginalName
+        {
+            get => _originalName;
+            set => SetProperty(ref _originalName, value);
+        }
+
+        public string Name
+        {
+            get => _name;
+            set
+            {
+                if (SetProperty(ref _name, value ?? string.Empty))
+                {
+                    OnPropertyChanged(nameof(DisplayName));
+                }
+            }
+        }
+
+        public bool IsRenaming
+        {
+            get => _isRenaming;
+            set
+            {
+                if (SetProperty(ref _isRenaming, value))
+                {
+                    OnPropertyChanged(nameof(IsNotRenaming));
+                }
+            }
+        }
+
+        public bool IsNotRenaming => !_isRenaming;
+
+        public ICommand BeginRenameCommand { get; }
+        public ICommand CommitRenameCommand { get; }
+        public ICommand CancelRenameCommand { get; }
+        public ICommand DeleteCommand { get; }
     }
 
     public class RafContainerItemViewModel : ViewModelBase
