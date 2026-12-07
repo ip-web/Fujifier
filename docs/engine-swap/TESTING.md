@@ -297,6 +297,42 @@ matching the `M2_MASKS.md` baseline unchanged. Merge-tree dry-checks:
 `wip/engine-switch` × `master` clean (`e71e6a4b…`) and `master` ×
 `feat/camera-lut-png` clean (`a417c9f7…`).
 
+Coverage check and gate record, 2026-12-07, after the C3b Adobe .xmp LUT
+import merge: branch `feat/camera-lut-xmp` (commit `b9c6f14`), merged as
+`5e21e31` on top of `e036a66`; the main tree did not move during the
+branch, so the integrated tip is `5e21e31` and no concurrent merge had
+to be re-gated. The branch adds `Fujify/Services/PhotoEditor/XmpLutParser.cs`
+— the BTT_RGB_TABLE version 1 payload found in Adobe camera-raw-settings
+`.xmp` files: the `crs:Table_*` attribute (selected through `crs:RGBTable`
+or the first table attribute), Adobe's custom base85 alphabet, zlib
+inflate, and the per-channel uint16 samples with the division-dependent
+no-op ramp mapped into `LutCube3D`; the decode is an independent C#
+implementation of the Apache-2.0 Photon Camera `XmpLutParser.kt`, pinned
+at v1.29.2.3 / 666fb29 per `docs/camera-photon/PORT_PLAN.md` — and
+`LutImportXmpTests.cs` (Fast, 18 cases), a 5-line `.xmp` branch in
+`OfficialLutService.ImportCustomLutFile` (extension or content detection)
+that serializes the decoded grid to the existing `.cube` text storage
+while `.xmp` files without a table are rejected with the preset-import
+hint (the `.cube` import path still stores the source bytes verbatim; the
+storage schema, `LoadCustomLut` and `DeleteCustomLut` are unchanged), and
+a one-line `.xmp` file-filter change in `DialogService`. No
+`PhotoEditorViewModel*` / `PhotoEditorView.axaml`, engine, GreyCard
+mapper, native or camera renderer source changed; the live camera
+consumes an imported XMP LUT through the unchanged custom-LUT id path.
+This is smoke-only; the full `-All` gate is at the next milestone. Tier-1
+smoke: the Debug win-x64 app and Release test builds both at 0 warnings;
+filter
+`FullyQualifiedName~LutImportXmpTests|FullyQualifiedName~LutImportPngTests|FullyQualifiedName~OfficialLut|FullyQualifiedName~CustomLut|FullyQualifiedName~DefaultEngineByteIdentityTests`
+ran 62 tests in 8 s, exit 0, 62 passed, 0 failed — XMP import 18/18
+(base85 vectors and roundtrip, identity lattice and title, stored `.cube`
+re-parse, content detection, table fallback, no-table rejection, invalid
+XML, non-RGB table type, `.cube` byte-for-byte storage, PNG regression),
+the prior 44 LUT cases retained and green, and
+`DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes matching
+the `M2_MASKS.md` baseline unchanged. Merge-tree dry-checks:
+`wip/engine-switch` × `master` clean (`3786c1ab…`) and `master` ×
+`feat/camera-lut-xmp` clean (`972aa149…`).
+
 ## Commands
 
 | Loop | Command | What runs |
