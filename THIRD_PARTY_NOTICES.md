@@ -85,6 +85,18 @@ Per-file statements for the camera CPU colour batch in
   composite cube; the sky, density and LUT-mask classifier branches are
   omitted.
 
+The Android GL viewfinder that consumes this bake
+(`Fujify.Android/AndroidCameraPreviewGlView.cs`) samples the same 33^3
+composite cube instead of re-running the operators in GLSL, so the C4b
+CPU reimplementation above is the single implementation of those stages
+(CPU/GL split: all Photon-derived math stays in the C# bake; the GLSL
+only samples the baked cube atlas). This is our own ES2-safe design; no
+upstream GLSL was copied, and the ES2 viewfinder keeps its existing
+uniform set. The unchanged legacy shader branches for direct LUT payload
+modes are not used for these controls and contain no Photon-derived
+GLSL; the upstream sky/density/mask/LUT-mask branches remain omitted as
+noted above.
+
 Test coverage for the reimplementation lives in
 `Fujify.Tests/CameraRenderParityTests.cs`.
 
