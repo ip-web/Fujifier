@@ -1,0 +1,402 @@
+name: GreyCard FFI platforms
+
+# Builds native/greycard_ffi for every platform the app ships on.
+# Runner images are pinned (ubuntu-24.04, macos-15, windows-2025) and actions
+# use their current major tags (checkout@v4, cache@v4, upload-artifact@v4,
+# download-artifact@v4, setup-dotnet@v4). Rust is pinned to 1.99.1.
+# Required jobs: linux, linux-arm64, apple, windows. Optional, non-required jobs
+# are marked in their names and may fail without masking the required verdict.
+
+on:
+  push:
+    branches: [feat/greycard-platforms]
+    paths:
+      - "native/**"
+      - "scripts/**"
+      - ".github/workflows/greycard-ffi-platforms.yml"
+  pull_request:
+    paths:
+      - "native/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: greycard-ffi-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTUP_TOOLCHAIN: "1.99.1"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    name: Linux x64 (ffi, required)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust, LLVM tools, and native build headers
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component llvm-tools
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" x86_64-unknown-linux-gnu
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev
+
+      - name: Cache cargo and greycard_ffi target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            native/greycard_ffi/target
+          key: ${{ runner.os }}-greycard-${{ hashFiles('native/greycard_ffi/Cargo.lock', 'native/vendor/greycard/Cargo.lock') }}-linux-x64
+          restore-keys: |
+            ${{ runner.os }}-greycard-
+
+      - name: Build greycard_ffi (linux-x64)
+        run: |
+          python3 scripts/ci/build-greycard-target.py \
+            --target x86_64-unknown-linux-gnu --rid linux-x64 --family linux --stage stage
+
+      - name: Native smoke tests
+        run: |
+          cargo test --manifest-path native/greycard_ffi/Cargo.toml \
+            --target x86_64-unknown-linux-gnu --release --locked --lib --tests
+
+      - name: Snapshot check
+        run: pwsh -NoProfile -File scripts/check-greycard-snapshot.ps1
+
+      - name: Verify symbols and fingerprint (and load locally)
+        run: |
+          python3 scripts/ci/verify-greycard-library.py --load stage/linux-x64/libgreycard_ffi.so
+
+      - name: Upload linux-x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: greycard-ffi-linux-x64
+          path: stage/linux-x64/
+          retention-days: 14
+
+  linux-arm64:
+    name: Linux arm64 (ffi, required)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust, LLVM tools, and native build headers
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component llvm-tools
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-unknown-linux-gnu
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev
+
+      - name: Cache cargo and greycard_ffi target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            native/greycard_ffi/target
+          key: ${{ runner.os }}-greycard-${{ hashFiles('native/greycard_ffi/Cargo.lock', 'native/vendor/greycard/Cargo.lock') }}-linux-arm64
+          restore-keys: |
+            ${{ runner.os }}-greycard-
+
+      - name: Build greycard_ffi (linux-arm64)
+        run: |
+          python3 scripts/ci/build-greycard-target.py \
+            --target aarch64-unknown-linux-gnu --rid linux-arm64 --family linux --stage stage
+
+      - name: Native smoke tests
+        run: |
+          cargo test --manifest-path native/greycard_ffi/Cargo.toml \
+            --target aarch64-unknown-linux-gnu --release --locked --lib --tests
+
+      - name: Snapshot check
+        run: pwsh -NoProfile -File scripts/check-greycard-snapshot.ps1
+
+      - name: Verify symbols and fingerprint (and load locally)
+        run: |
+          python3 scripts/ci/verify-greycard-library.py --load stage/linux-arm64/libgreycard_ffi.so
+
+      - name: Upload linux-arm64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: greycard-ffi-linux-arm64
+          path: stage/linux-arm64/
+          retention-days: 14
+
+  apple:
+    name: macOS and iOS (ffi, required)
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust, LLVM tools, and Apple targets
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component llvm-tools
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" \
+            aarch64-apple-darwin x86_64-apple-darwin \
+            aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+
+      - name: Cache cargo and greycard_ffi target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            native/greycard_ffi/target
+          key: ${{ runner.os }}-greycard-${{ hashFiles('native/greycard_ffi/Cargo.lock', 'native/vendor/greycard/Cargo.lock') }}-apple
+          restore-keys: |
+            ${{ runner.os }}-greycard-
+
+      - name: Build macOS dylibs (arm64, x64)
+        run: |
+          python3 scripts/ci/build-greycard-target.py \
+            --target aarch64-apple-darwin --rid osx-arm64 --family apple --stage stage
+          python3 scripts/ci/build-greycard-target.py \
+            --target x86_64-apple-darwin --rid osx-x64 --family apple --stage stage
+          mkdir -p stage/osx-universal
+          lipo -create stage/osx-arm64/libgreycard_ffi.dylib stage/osx-x64/libgreycard_ffi.dylib \
+            -output stage/osx-universal/libgreycard_ffi.dylib
+          lipo -create stage/osx-arm64/libgreycard_ffi.a stage/osx-x64/libgreycard_ffi.a \
+            -output stage/osx-universal/libgreycard_ffi.a
+
+      - name: Build iOS device static library
+        run: |
+          python3 scripts/ci/build-greycard-target.py \
+            --target aarch64-apple-ios --rid ios-arm64 --family apple --stage stage
+
+      - name: Build iOS simulator libraries (arm64, x64)
+        run: |
+          python3 scripts/ci/build-greycard-target.py \
+            --target aarch64-apple-ios-sim --rid iossim-arm64 --family apple --stage stage
+          python3 scripts/ci/build-greycard-target.py \
+            --target x86_64-apple-ios --rid iossim-x64 --family apple --stage stage
+          mkdir -p stage/iossim-universal
+          lipo -create stage/iossim-arm64/libgreycard_ffi.a stage/iossim-x64/libgreycard_ffi.a \
+            -output stage/iossim-universal/libgreycard_ffi.a
+          lipo -create stage/iossim-arm64/libgreycard_ffi.dylib stage/iossim-x64/libgreycard_ffi.dylib \
+            -output stage/iossim-universal/libgreycard_ffi.dylib
+
+      - name: Create GreyCardFFI.xcframework
+        run: |
+          mkdir -p stage/ios-xcframework
+          xcodebuild -create-xcframework \
+            -library stage/ios-arm64/libgreycard_ffi.a \
+            -library stage/iossim-universal/libgreycard_ffi.a \
+            -output stage/ios-xcframework/GreyCardFFI.xcframework
+          ditto -c -k --keepParent stage/ios-xcframework/GreyCardFFI.xcframework \
+            stage/ios-xcframework/GreyCardFFI.xcframework.zip
+
+      - name: Native smoke tests
+        run: |
+          cargo test --manifest-path native/greycard_ffi/Cargo.toml \
+            --target aarch64-apple-darwin --release --locked --lib --tests
+
+      - name: Snapshot check
+        run: pwsh -NoProfile -File scripts/check-greycard-snapshot.ps1
+
+      - name: Verify symbols, fingerprints, and host load
+        run: |
+          python3 scripts/ci/verify-greycard-library.py --load stage/osx-arm64/libgreycard_ffi.dylib
+          python3 scripts/ci/verify-greycard-library.py stage/osx-x64/libgreycard_ffi.dylib
+          python3 scripts/ci/verify-greycard-library.py stage/ios-arm64/libgreycard_ffi.a
+          python3 scripts/ci/verify-greycard-library.py stage/iossim-universal/libgreycard_ffi.a
+
+      - name: Upload macOS arm64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: greycard-ffi-osx-arm64
+          path: stage/osx-arm64/
+          retention-days: 14
+
+      - name: Upload macOS x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: greycard-ffi-osx-x64
+          path: stage/osx-x64/
+          retention-days: 14
+
+      - name: Upload macOS universal artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: greycard-ffi-osx-universal
+          path: stage/osx-universal/
+          retention-days: 14
+
+      - name: Upload iOS device artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: greycard-ffi-ios-arm64
+          path: stage/ios-arm64/
+          retention-days: 14
+
+      - name: Upload iOS simulator artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: greycard-ffi-iossim-universal
+          path: stage/iossim-universal/
+          retention-days: 14
+
+      - name: Upload iOS xcframework artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: greycard-ffi-ios-xcframework
+          path: stage/ios-xcframework/
+          retention-days: 14
+
+  windows:
+    name: Windows x64 + arm64 (ffi, required)
+    runs-on: windows-2025
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust, LLVM tools, and Windows targets
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component llvm-tools
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" \
+            x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+
+      - name: Report MSVC ARM64 compiler
+        run: |
+          VSWHERE="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+          VS="$("$VSWHERE" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath 2>/dev/null)"
+          if [ -n "$VS" ]; then
+            find "$VS" -path '*Hostx64/arm64/cl.exe' | head -1
+          else
+            echo "MSVC ARM64 component not reported; cc will fall aback to its registry probe" >&2
+          fi
+
+      - name: Cache cargo and greycard_ffi target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            native/greycard_ffi/target
+          key: ${{ runner.os }}-greycard-${{ hashFiles('native/greycard_ffi/Cargo.lock', 'native/vendor/greycard/Cargo.lock') }}-windows
+          restore-keys: |
+            ${{ runner.os }}-greycard-
+
+      - name: Build greycard_ffi (win-x64)
+        run: |
+          python scripts/ci/build-greycard-target.py \
+            --target x86_64-pc-windows-msvc --rid win-x64 --family windows --stage stage
+
+      - name: Build greycard_ffi (win-arm64)
+        run: |
+          python scripts/ci/build-greycard-target.py \
+            --target aarch64-pc-windows-msvc --rid win-arm64 --family windows --stage stage
+
+      - name: Native smoke tests
+        run: |
+          cargo test --manifest-path native/greycard_ffi/Cargo.toml \
+            --target x86_64-pc-windows-msvc --release --locked --lib --tests
+
+      - name: Snapshot check
+        run: pwsh -NoProfile -File scripts/check-greycard-snapshot.ps1
+
+      - name: Verify symbols, fingerprint, and host load
+        run: |
+          python scripts/ci/verify-greycard-library.py --load stage/win-x64/greycard_ffi.dll
+          python scripts/ci/verify-greycard-library.py stage/win-arm64/greycard_ffi.dll
+
+      - name: Upload win-x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: greycard-ffi-win-x64
+          path: stage/win-x64/
+          retention-days: 14
+
+      - name: Upload win-arm64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: greycard-ffi-win-arm64
+          path: stage/win-arm64/
+          retention-days: 14
+
+  heads:
+    name: .NET iOS and macOS heads unsigned (optional, non-required)
+    needs: [apple]
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download greycard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: greycard-ffi-osx-arm64
+          path: artifacts/osx-arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: greycard-ffi-ios-arm64
+          path: artifacts/ios-arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: greycard-ffi-iossim-universal
+          path: artifacts/iossim-universal
+
+      - name: Place native libraries where the heads package them
+        run: |
+          mkdir -p Fujify/libs/osx-arm64 Fujify.iOS/Frameworks
+          cp artifacts/osx-arm64/libgreycard_ffi.dylib Fujify/libs/osx-arm64/
+          cp artifacts/ios-arm64/libgreycard_ffi.a Fujify.iOS/Frameworks/libgreycard_ffi.a
+          cp artifacts/iossim-universal/libgreycard_ffi.a Fujify.iOS/Frameworks/libgreycard_ffi_sim.a
+          ls -l Fujify/libs/osx-arm64 Fujify.iOS/Frameworks
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Prepare Xcode and workloads
+        run: |
+          rm -f global.json
+          dotnet workload install ios
+
+      - name: Build macOS head
+        run: |
+          dotnet publish Fujify/Fujify.csproj -f net10.0 -c Release -r osx-arm64 \
+            --self-contained true -o publish/osx-arm64
+          test -f publish/osx-arm64/libs/osx-arm64/libgreycard_ffi.dylib
+
+      # The iOS head is built unsigned here: it proves the native packaging
+      # and the static GreyCard link, not a signed app bundle.
+      - name: Build iOS device head (unsigned)
+        run: |
+          dotnet build Fujify.iOS/Fujify.iOS.csproj -f net10.0-ios -c Release -r ios-arm64 \
+            -p:EnableCodeSigning=false -p:CodesignKey="-" -p:ValidateXcodeVersion=false \
+            -p:_SuppressXcodeRequirementCheck=true -p:Registrar=dynamic \
+            -p:DynamicRegistrationSupported=true -p:MtouchEnableDsym=false
+
+      - name: Build iOS simulator head (unsigned)
+        run: |
+          dotnet build Fujify.iOS/Fujify.iOS.csproj -f net10.0-ios -c Release -r iossimulator-arm64 \
+            -p:EnableCodeSigning=false -p:CodesignKey="-" -p:ValidateXcodeVersion=false \
+            -p:_SuppressXcodeRequirementCheck=true -p:Registrar=dynamic \
+            -p:DynamicRegistrationSupported=true -p:MtouchEnableDsym=false
+
+      - name: Confirm greycard_ffi is statically linked on iOS
+        run: |
+          APP=$(find Fujify.iOS/bin/Release/net10.0-ios/ios-arm64 -maxdepth 2 -name "*.app" -type d | head -1)
+          if [ -z "$APP" ]; then echo "no .app produced"; exit 1; fi
+          BIN=$(find "$APP" -maxdepth 1 -type f -perm -111 | head -1)
+          echo "app=$APP binary=$BIN"
+          nm -gU "$BIN" | grep -E "_gc_(abi_version|preview_region)" | head -5

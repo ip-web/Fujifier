@@ -1660,9 +1660,15 @@ mod tests {
             );
             assert_eq!((p.display_width, p.display_height), expect_display);
             assert!(p.display_width <= w.max(1) && p.display_height <= h.max(1));
+            // Mirror gc_viewport_plan's own gates, including the integrated
+            // adapter's source cap, so the expected mode follows the host
+            // (a discrete Windows GPU and an integrated Apple one differ).
+            let source_past_cap = source_cap_for(info.adapter_type)
+                .is_some_and(|cap| w as u64 * h as u64 > cap);
             if info.adapter_present == 1
                 && info.shader_compiled == 1
                 && info.limits_adequate == 1
+                && !source_past_cap
                 && p.display_width <= info.max_texture_2d
                 && p.display_height <= info.max_texture_2d
             {

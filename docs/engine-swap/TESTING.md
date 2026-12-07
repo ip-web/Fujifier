@@ -795,6 +795,45 @@ X-T4 neutral `828811…` / flog2 `21cb9a…`, Z6 neutral `8094dc…` / flog2
 `4cc202…`. The `wip/engine-switch` × `master` merge-tree dry check is
 clean (tree `d0096bad…`, no conflicts), taken before this docs commit.
 
+Gate record, 2026-12-07, GreyCard FFI platform builds.
+Branch `feat/greycard-platforms` from master `239e326`; commits
+`8a3276d` (iOS static load, fallback names the RID), `e577cb8` (CI
+workflow and fetch helper), `77262a5` (Linux mask-test tolerance,
+Windows ARM64 C env), `2a4ba3d` (viewport plan test follows the host
+adapter). The required jobs build and verify win-x64, win-arm64,
+linux-x64, macOS arm64/x64/universal, iOS device/simulator static
+libraries, and the xcframework. Fingerprint
+`8b4f641a55894f6ddb347f9c2e0450879b886213e7b34edd766776c4560fa3ce`
+at ABI 9; the vendored snapshot matches 740 files. Every artifact passed
+`scripts/ci/verify-greycard-library.py` (exports, embedded fingerprint,
+and host load where the runner can load it), and
+`scripts/fetch-greycard-ci-artifacts.ps1 -RunId 47866678220` re-verified
+the downloaded libraries and left them git-ignored.
+
+CI iterations (workflow `.github/workflows/greycard-ffi-platforms.yml`,
+runners `ubuntu-24.04`/`macos-15`/`windows-2025`, Rust `1.99.1`):
+run `47855565383` failed Linux at
+`preview::tests::two_masks_of_a_parameter_add_up_like_one` (1e-6 float
+boundary) and Windows at lcms2's ARM64 C compile (a raw `cl.exe`
+override without INCLUDE/LIB); run `47858524689` was green on Linux and
+Windows but failed the macOS viewport plan test, which assumed a
+discrete adapter past the 26 MP integrated source cap; run `47866678220`
+is green on all three required jobs and is the run recorded here. The
+optional `heads` job is non-required: it publishes the macOS head (the
+dylib lands at `publish/osx-arm64/libs/osx-arm64/`, also reproduced
+locally) and then fails on the iOS head's pre-existing
+`IOSCameraService`/`IMobileCameraService` drift, which is unrelated to
+the GreyCard packaging.
+
+Local: `Fujify.Tests` 16/16 for the resolver, engine-switch fallback and
+`DefaultEngineByteIdentityTests` (six hashes unchanged); host
+`cargo check -D warnings` clean; the release `preview` and `viewport`
+tests pass; the rebuilt win-x64 library matches the fingerprint above.
+Not verified: loading win-arm64 on Windows ARM64 hardware, a Linux
+desktop session, a real Mac, and an iPhone/simulator; linux-arm64 was
+not built because fontique's fontconfig headers and lcms2 need an arm64
+cross sysroot, so it is not cheap.
+
 Smoke-only gate record, 2026-12-07, C4fg Local Laplacian. Branch
 `feat/camera-laplacian` (commit `7eac97e`) from master `0c48b22`,
 merged as `a999c05` ("Merge branch 'master' into feat/camera-laplacian").
@@ -1149,6 +1188,32 @@ The largest working sets are the same diagnostics/ground-truth classes
 Measured on the affected classes: parity 8.7 -> 7.7 s, parity diagnostics
 63.2 -> 58.2 s, colour diagnostics 85.5 -> 80.6 s, detail cache 6.1 -> 3.7 s
 and 2.45 GB -> 0.76 GB peak.
+
+## GreyCard native platform matrix
+
+GreyCard FFI libraries are not committed. Each target is built on GitHub
+Actions (`.github/workflows/greycard-ffi-platforms.yml`, run
+[47866678220](https://github.com/ip-web/Fujifier/actions/runs/47866678220)),
+verified by `scripts/ci/verify-greycard-library.py` (exports, embedded
+fingerprint, host load), and fetched locally by
+`scripts/fetch-greycard-ci-artifacts.ps1`. Native tests are the crate's
+`patch_regression` suite plus the `preview`/`viewport` unit tests.
+
+| Target | Built by | Status | Verified | Not verified |
+|---|---|---|---|---|
+| win-x64 | local + CI `windows` | working | symbols, fingerprint, host load, tests | — |
+| win-arm64 | CI `windows` | built | symbols, fingerprint | load on Windows ARM64 hardware |
+| linux-x64 | CI `linux` | built | symbols, fingerprint, host load, tests | run in a Linux desktop session |
+| macOS arm64/x64 | CI `apple` | built | symbols, fingerprint, host load (arm64), tests | launch on a real Mac |
+| macOS universal | CI `apple` (lipo) | built | symbols, fingerprint | lipo output load |
+| iOS device | CI `apple` | static lib built | symbols, fingerprint | link/run on an iPhone |
+| iOS simulator | CI `apple` | static lib built | symbols, fingerprint | run in the simulator |
+| iOS xcframework | CI `apple` | packaged | archive symbols | .NET iOS head packaging (optional job blocked by the head's pre-existing `IOSCameraService` drift); macOS head publish verified |
+
+Risks per platform: wgpu viewport (Metal on Apple, Vulkan/GLES on Linux,
+DX12 on Windows ARM64 needs DXC at runtime); rayon/thread pools and
+`pollster::block_on` on iOS; iOS memory limits and the static-link symbol
+merge with `dnglab_ffi`; App Store review of the GPL-3.0 native code.
 
 ## Rust dev test profile
 

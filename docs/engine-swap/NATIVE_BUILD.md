@@ -50,27 +50,83 @@ producing `Fujify.Android/libs/arm64-v8a/libgreycard_ffi.so`, which the
 Android head packages like the other natives. Pass `-Targets arm64-v8a,x86_64`
 for the emulator ABI too.
 
-## iOS — Mac steps (not attempted here)
+## macOS, Linux, win-arm64, iOS — CI builds
 
-From the mobile spike report, on a Mac with Xcode installed:
+`.github/workflows/greycard-ffi-platforms.yml` builds every target this
+machine cannot, on hosted runners, and verifies each library before
+publishing it. It runs on a push to `feat/greycard-platforms` (paths
+`native/**`, `scripts/**`, the workflow) and on a pull request touching
+`native/**`; `workflow_dispatch` re-runs it from the default branch once
+the file is merged. Runner images are pinned (`ubuntu-24.04`, `macos-15`,
+`windows-2025`), Rust is pinned to `1.99.1`, and the job needs only
+`contents: read`.
 
-```sh
-rustup target add aarch64-apple-ios
-cargo build --manifest-path native/greycard_ffi/Cargo.toml \
-  --target aarch64-apple-ios --release
-# or, statically linked:
-cargo rustc --manifest-path native/greycard_ffi/Cargo.toml \
-  --target aarch64-apple-ios --release --lib --crate-type staticlib
+| Target | Cargo target | Artifact | Job |
+|---|---|---|---|
+| win-x64 | `x86_64-pc-windows-msvc` | `greycard_ffi.dll` | `windows` |
+| win-arm64 | `aarch64-pc-windows-msvc` | `greycard_ffi.dll` | `windows` |
+| linux-x64 | `x86_64-unknown-linux-gnu` | `libgreycard_ffi.so`, `.a` | `linux` |
+| macOS arm64 | `aarch64-apple-darwin` | `libgreycard_ffi.dylib`, `.a` | `apple` |
+| macOS x64 | `x86_64-apple-darwin` | `libgreycard_ffi.dylib`, `.a` | `apple` |
+| macOS universal | lipo of the two | `libgreycard_ffi.dylib`, `.a` | `apple` |
+| iOS device | `aarch64-apple-ios` | `libgreycard_ffi.a` | `apple` |
+| iOS simulator | `aarch64-apple-ios-sim`, `x86_64-apple-ios` | `libgreycard_ffi.a` (universal) | `apple` |
+| iOS xcframework | device + simulator archives | `GreyCardFFI.xcframework` | `apple` |
+
+Each job builds with `RUSTFLAGS=-D warnings` for `greycard_ffi` (vendored
+dependencies keep cargo's cap-lints allow), runs the native
+`patch_regression` tests, runs `scripts/check-greycard-snapshot.ps1`, and
+verifies exports and the embedded fingerprint with
+`scripts/ci/verify-greycard-library.py` — `gc_abi_version`,
+`gc_build_fingerprint` equal to `FINGERPRINT.txt`, and `gc_preview_region`
+present. The host target of each runner also loads its library and calls
+the exports. The only C dependency is lcms2 (vendored C through the target
+compiler); Linux additionally needs `pkg-config` and `libfontconfig1-dev`
+for fontique.
+
+The `heads` job is optional and non-required (`continue-on-error: true`):
+it publishes the macOS head unsigned (the dylib lands under
+`publish/osx-arm64/libs/osx-arm64/`) and builds the .NET iOS device and
+simulator heads to prove the csproj packaging. It needs
+`dotnet workload install ios` and Xcode. The iOS head currently does not
+compile on master — `IOSCameraService` is missing several
+`IMobileCameraService` members — so that part of the job fails on a
+pre-existing drift unrelated to GreyCard; the macOS publication is the
+usable evidence.
+
+Fetch the latest successful run's libraries into the git-ignored locations
+the heads load from (nothing is committed):
+
+```powershell
+pwsh scripts/fetch-greycard-ci-artifacts.ps1            # latest success on the branch
+pwsh scripts/fetch-greycard-ci-artifacts.ps1 -RunId 123456789
 ```
 
-Artifacts: `native/greycard_ffi/target/aarch64-apple-ios/release/libgreycard_ffi.a`
-(or `.dylib` from the first form). To ship it, add the archive as a
-`NativeReference` in `Fujify.iOS/Fujify.iOS.csproj` and link it into the app;
-iOS forbids `dlopen` of the build's shared libraries, so the static archive is
-the intended form and `DllImport("greycard_ffi")` resolves inside the
-executable once the symbols are linked (`__Internal` semantics). The spike
-verified only the cross-compile on Windows; the Mac build and the
-NativeReference wiring are unverified.
+It places `win-*`, `linux-x64`, `osx-*` under `Fujify/libs/<RID>/`, the
+iOS archives and dylibs under `Fujify.iOS/Frameworks/`, the simulator
+archives as `libgreycard_ffi_sim.a`, and the xcframework as
+`GreyCardFFI.xcframework/`, verifying each with the same script and
+failing if anything it wrote is not git-ignored.
+
+### iOS static linking
+
+`Fujify.iOS.csproj` adds `Frameworks/libgreycard_ffi.a` as a `Static`
+`NativeReference` for `ios-arm64` and `libgreycard_ffi_sim.a` for
+`iossimulator-*` when they exist. `NativeLibraryResolver` probes
+`gc_abi_version` in the main program (`NativeLibrary.GetMainProgramHandle`)
+before any bundle dylib, so the statically linked exports resolve without
+`__Internal` and the bundle-dylib path is unchanged on the other heads.
+
+## Re-running CI
+
+```bash
+gh workflow run greycard-ffi-platforms.yml --ref feat/greycard-platforms
+gh run list --workflow greycard-ffi-platforms.yml --limit 3
+gh run watch <id>
+```
+
+A `workflow_dispatch` run needs the workflow on the default branch; until
+the branch is merged, push to it to trigger a run.
 
 ## Memory measurement
 

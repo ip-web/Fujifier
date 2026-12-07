@@ -9,8 +9,7 @@
 // caller blends the replacement under the patch's cover and opacity, so
 // the result is the old `ContentAwareFillBox` + blend, to the formula.
 
-use greycard_core::develop::retouch as core_retouch;
-use greycard_edit::retouch::{self, Patch};
+use greycard_edit::retouch::Patch;
 use greycard_core::image::WorkingImage;
 
 /// The fill's box in full-frame pixels, clamped at the frame: every
@@ -237,6 +236,7 @@ fn distance_to_polyline(p: (f32, f32), pts: &[(f32, f32)]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use greycard_core::develop::retouch as core_retouch;
     use greycard_edit::retouch::{Method, Stroke};
 
     fn picture(w: usize, h: usize) -> WorkingImage {

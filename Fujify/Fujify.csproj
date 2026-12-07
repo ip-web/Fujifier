@@ -47,11 +47,12 @@
     <Folder Include="Models\" />
     <AvaloniaResource Include="Assets\**" />
     <AvaloniaResource Remove="Assets\Lensfun\**" />
-    <!-- Include all platform libs when building without a specific RID (e.g. IDE/tests); otherwise bundle only the target RID -->
-    <Content Include="libs\**" Condition="'$(TargetPlatformIdentifier)' == '' and '$(RuntimeIdentifier)' == ''">
+    <!-- Include all platform libs when building without a specific RID (e.g. IDE/tests); otherwise bundle only the target RID.
+         Heads that package their own natives (iOS static archive) set FujifyBundleNativeLibs=false. -->
+    <Content Include="libs\**" Condition="'$(TargetPlatformIdentifier)' == '' and '$(RuntimeIdentifier)' == '' and '$(FujifyBundleNativeLibs)' != 'false'">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="libs\$(RuntimeIdentifier)\**" Condition="'$(TargetPlatformIdentifier)' == '' and '$(RuntimeIdentifier)' != '' and Exists('libs\$(RuntimeIdentifier)')">
+    <Content Include="libs\$(RuntimeIdentifier)\**" Condition="'$(TargetPlatformIdentifier)' == '' and '$(RuntimeIdentifier)' != '' and '$(FujifyBundleNativeLibs)' != 'false' and Exists('libs\$(RuntimeIdentifier)')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>

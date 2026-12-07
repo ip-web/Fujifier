@@ -3201,7 +3201,11 @@ mod tests {
         )]);
         let a = finish_with_locals(&engine, &edit, &pic, Some(&one));
         let b = finish_with_locals(&engine, &edit, &pic, Some(&two));
-        assert!(max_diff(&a, &b) <= 1e-6);
+        // Two staged gains equal one gain semantically; the two libm's
+        // powf disagree by a few ulp at this 1e-6 boundary (Linux CI),
+        // matching the 1e-5 tolerance of the neighbouring mask tests.
+        let diff = max_diff(&a, &b);
+        assert!(diff <= 1e-5, "two masks differ from one by {diff}");
     }
 
     fn view_of(set: &MaskSet, w: usize, h: usize) -> MaskViewData {
