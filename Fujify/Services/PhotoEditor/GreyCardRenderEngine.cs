@@ -784,9 +784,8 @@ namespace Fujify.Services.PhotoEditor
             {
                 throw new InvalidOperationException(error ?? "The RAW could not be decoded for the base lift.");
             }
-            var renderer = new RawPhotoRenderEngine();
             return await Task.Run(
-                () => renderer.ComputeNormalizedBaseLiftEv(rawPath, decoded, fujiDevelopmentDr), ct)
+                () => RenderSupport.ComputeNormalizedBaseLiftEv(rawPath, decoded, fujiDevelopmentDr), ct)
                 .ConfigureAwait(false);
         }
 
@@ -1390,9 +1389,8 @@ namespace Fujify.Services.PhotoEditor
             {
                 return 0f;
             }
-            var renderer = new RawPhotoRenderEngine();
             return await Task.Run(
-                () => renderer.ComputeNormalizedBaseLiftEv(rawPath, decoded, fujiDevelopmentDr), ct)
+                () => RenderSupport.ComputeNormalizedBaseLiftEv(rawPath, decoded, fujiDevelopmentDr), ct)
                 .ConfigureAwait(false);
         }
 

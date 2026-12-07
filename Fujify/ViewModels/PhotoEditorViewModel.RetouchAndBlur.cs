@@ -493,8 +493,8 @@ namespace Fujify.ViewModels
             float cH = !IsCropMode && snapshot.HasCrop ? snapshot.CropHeight : 1f;
 
             var detected = detectBlemishes
-                ? RetouchAndLensBlurEngine.DetectBlemishes(srgb, linear.Width, linear.Height, 60f, cL, cT, cW, cH)
-                : RetouchAndLensBlurEngine.DetectDustSpots(srgb, linear.Width, linear.Height, 60f, cL, cT, cW, cH);
+                ? SpotDetection.DetectBlemishes(srgb, linear.Width, linear.Height, 60f, cL, cT, cW, cH)
+                : SpotDetection.DetectDustSpots(srgb, linear.Width, linear.Height, 60f, cL, cT, cW, cH);
 
             if (detected.Count == 0)
             {

@@ -2070,7 +2070,7 @@ namespace Fujify.Tests
                     dustPx[i3] = dustPx[i3 + 1] = dustPx[i3 + 2] = v;
                 }
             }
-            var detectedDust = Fujify.Services.PhotoEditor.RetouchAndLensBlurEngine.DetectDustSpots(
+            var detectedDust = Fujify.Services.PhotoEditor.SpotDetection.DetectDustSpots(
                 dustPx, dw, dh, sensitivity: 70f, 0f, 0f, 1f, 1f);
             Assert.NotEmpty(detectedDust);
 
