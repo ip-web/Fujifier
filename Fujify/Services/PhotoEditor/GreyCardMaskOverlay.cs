@@ -169,7 +169,7 @@ namespace Fujify.Services.PhotoEditor
             {
                 int idx = i * 4;
                 float lum = 0.2126f * bgra[idx + 2] + 0.7152f * bgra[idx + 1] + 0.0722f * bgra[idx];
-                logLuma[i] = MathF.Log(MathF.Max(1e-5f, lum / 255f));
+                logLuma[i] = MathF.Log2(MathF.Max(1e-5f, lum / 255f));
             }
             return logLuma;
         }
