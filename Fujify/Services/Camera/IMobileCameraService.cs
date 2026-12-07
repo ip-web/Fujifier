@@ -38,7 +38,9 @@ namespace Fujify.Services.Camera
         float HighlightDiffusion,
         float Halation,
         float Fade,
-        float GrainAmount);
+        float GrainAmount,
+        float Flash = 0f,
+        float SrgbSharpness = 0f);
 
     public sealed record CameraLensOption(
         string Id,

@@ -84,18 +84,43 @@ Per-file statements for the camera CPU colour batch in
   Luminance ±100 map to -1..1 and SkinAdjustment likewise; baked into the
   composite cube; the sky, density and LUT-mask classifier branches are
   omitted.
+- `app/src/main/java/com/hinnka/mycamera/lut/DirectFlashShader.kt` — the
+  radial axial-flash brightening was reimplemented independently in C#
+  (`CameraDisplayOperators.ApplyDirectFlash`) and as our own GLSL ES 2.0
+  term in the Android viewfinder. Changes: Kotlin/GLSL to C# and ES2;
+  our Flash 0..100 maps to 0..1; the falloff is normalised to the frame
+  corner so it is aspect-aware, and the boost is scaled by the remaining
+  headroom so highlights converge to white without clipping; evaluated
+  per displayed pixel after the composite cube (it is position-dependent,
+  not bakeable into the cube); no neighbour taps or extra textures.
+- `app/src/main/java/com/hinnka/mycamera/lut/SrgbSharpnessShader.kt` — the
+  signed display sharpen/soften was reimplemented independently in C#
+  (`CameraDisplayOperators.ApplySrgbSharpness`) and as our own GLSL ES 2.0
+  term. Changes: Kotlin/GLSL to C# and ES2; our SrgbSharpness -100..100
+  maps to -1..1; a 4-neighbour cross average forms the unsharp blur and
+  the signed detail is scaled by a shared gain then clamped to gamut.
+  This is the camera's display sharpness, distinct from the editor's
+  GreyCardSharpenAmount and legacy Sharpness controls. Upstream branches
+  not ported: none of the upstream sampler/LUT-localisation scaffolding
+  is used — the taps cube-sample the same composite cube the rest of the
+  viewfinder uses, keeping the fragment-uniform budget inside the ES2
+  floor. A low-end device that cannot link the shader falls back to the
+  existing software path (flash/sharpness skipped) rather than shipping a
+  failing program.
 
 The Android GL viewfinder that consumes this bake
 (`Fujify.Android/AndroidCameraPreviewGlView.cs`) samples the same 33^3
-composite cube instead of re-running the operators in GLSL, so the C4b
-CPU reimplementation above is the single implementation of those stages
-(CPU/GL split: all Photon-derived math stays in the C# bake; the GLSL
-only samples the baked cube atlas). This is our own ES2-safe design; no
-upstream GLSL was copied, and the ES2 viewfinder keeps its existing
-uniform set. The unchanged legacy shader branches for direct LUT payload
-modes are not used for these controls and contain no Photon-derived
-GLSL; the upstream sky/density/mask/LUT-mask branches remain omitted as
-noted above.
+composite cube instead of re-running the pointwise operators in GLSL, so
+the C4b CPU reimplementation above is the single implementation of those
+stages. C4d flash and sharpness are position/neighbour-dependent and
+therefore run in both paths: the CPU capture pass applies the C# operators
+and the GLSL mirrors them with strengths injected from the same
+`CameraDisplayOperators` constants. This is our own ES2-safe design; no
+upstream GLSL was copied. The C4d additions raise the fragment uniform
+budget to 10 vectors (2 samplers + 8), still below the ES2 floor of 16.
+The unchanged legacy shader branches for direct LUT payload modes are not
+used for these controls and contain no Photon-derived GLSL; the upstream
+sky/density/mask/LUT-mask branches remain omitted as noted above.
 
 Test coverage for the reimplementation lives in
 `Fujify.Tests/CameraRenderParityTests.cs`.

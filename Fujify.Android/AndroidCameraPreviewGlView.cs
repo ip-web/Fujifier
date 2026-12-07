@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Android.Graphics;
@@ -98,6 +99,8 @@ namespace Fujify.Android
         private int _uHalationLoc;
         private int _uGrainLoc;
         private int _uTimeLoc;
+        private int _uFlashLoc;
+        private int _uSharpnessLoc;
         private int _aPosLoc;
         private int _aTexLoc;
 
@@ -856,6 +859,8 @@ namespace Fujify.Android
             GLES20.GlUniform1f(_uHalationLoc, p.Optical.Halation);
             GLES20.GlUniform1f(_uGrainLoc, p.Optical.GrainAmount);
             GLES20.GlUniform1f(_uTimeLoc, (float)((DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() % 10000L) * 0.001));
+            GLES20.GlUniform1f(_uFlashLoc, p.Optical.Flash);
+            GLES20.GlUniform1f(_uSharpnessLoc, p.Optical.SrgbSharpness);
 
             GLES20.GlBindBuffer(GLES20.GlArrayBuffer, _vboId);
             if (_aPosLoc >= 0)
@@ -1059,12 +1064,15 @@ namespace Fujify.Android
                 "    vTexCoord = (uSTMatrix * vec4(aTexCoord, 0.0, 1.0)).xy;\n" +
                 "}\n";
 
-            const string fragSrc =
+            const string fragSrcTemplate =
                 "#extension GL_OES_EGL_image_external : require\n" +
                 "precision highp float;\n" +
                 "// C4c: the viewfinder samples the 33^3 composite cube baked by\n" +
                 "// RealTimeFilmPreviewRenderer/CameraDisplayOperators. No Photon GLSL is\n" +
                 "// copied here; the CPU bake is the only implementation of the C4b batch.\n" +
+                "// C4d: DirectFlash and sRGB sharpness are post-cube display terms mirroring\n" +
+                "// the shared CameraDisplayOperators math; strengths are injected below from\n" +
+                "// those C# constants so the CPU and GL paths cannot drift.\n" +
                 "varying vec2 vTexCoord;\n" +
                 "uniform samplerExternalOES uCameraTexture;\n" +
                 "uniform sampler2D uLutTexture;\n" +
@@ -1074,10 +1082,26 @@ namespace Fujify.Android
                 "uniform float uHalation;\n" +
                 "uniform float uGrain;\n" +
                 "uniform float uTime;\n" +
+                "uniform float uFlash;\n" +
+                "uniform float uSharpness;\n" +
                 "float hash12(vec2 p) {\n" +
                 "    vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n" +
                 "    p3 += dot(p3, p3.yzx + 33.33);\n" +
                 "    return fract((p3.x + p3.y) * p3.z);\n" +
+                "}\n" +
+                "vec3 applyDirectFlash(vec3 c, vec2 uv) {\n" +
+                "    if (uFlash <= 0.0005) {\n" +
+                "        return c;\n" +
+                "    }\n" +
+                "    float aspect = uTexelSize.y / max(uTexelSize.x, 0.000001);\n" +
+                "    vec2 p = vec2((uv.x - 0.5) * aspect, uv.y - 0.5);\n" +
+                "    float cornerNorm = sqrt(0.25 * aspect * aspect + 0.25);\n" +
+                "    float radiusSq = clamp(dot(p, p) / (cornerNorm * cornerNorm), 0.0, 1.0);\n" +
+                "    float edge = 1.0 - radiusSq;\n" +
+                "    float falloff = edge * edge;\n" +
+                "    float boost = uFlash * __FLASH_BOOST__ * falloff;\n" +
+                "    vec3 headroom = clamp(vec3(1.0) - c, 0.0, 1.0);\n" +
+                "    return c + vec3(boost) * headroom;\n" +
                 "}\n" +
                 "vec3 sampleLut3D(vec3 c) {\n" +
                 "    vec3 cl = clamp(c, 0.0, 1.0);\n" +
@@ -1110,6 +1134,20 @@ namespace Fujify.Android
                 "    float preTri = tri * 0.75;\n" +
                 "    vec3 src = texture2D(uCameraTexture, vTexCoord).rgb;\n" +
                 "    vec3 color = evaluateColor(src, preTri);\n" +
+                "    color = applyDirectFlash(color, vTexCoord);\n" +
+                "    if (abs(uSharpness) > 0.0005) {\n" +
+                "        vec2 sd = uTexelSize * __SHARP_TAP_SCALE__;\n" +
+                "        vec2 uvE = clamp(vTexCoord + vec2(sd.x, 0.0), 0.0, 1.0);\n" +
+                "        vec2 uvW = clamp(vTexCoord - vec2(sd.x, 0.0), 0.0, 1.0);\n" +
+                "        vec2 uvS = clamp(vTexCoord + vec2(0.0, sd.y), 0.0, 1.0);\n" +
+                "        vec2 uvN = clamp(vTexCoord - vec2(0.0, sd.y), 0.0, 1.0);\n" +
+                "        vec3 cE = applyDirectFlash(evaluateColor(texture2D(uCameraTexture, uvE).rgb, 0.0), uvE);\n" +
+                "        vec3 cW = applyDirectFlash(evaluateColor(texture2D(uCameraTexture, uvW).rgb, 0.0), uvW);\n" +
+                "        vec3 cS = applyDirectFlash(evaluateColor(texture2D(uCameraTexture, uvS).rgb, 0.0), uvS);\n" +
+                "        vec3 cN = applyDirectFlash(evaluateColor(texture2D(uCameraTexture, uvN).rgb, 0.0), uvN);\n" +
+                "        vec3 blurred = (cE + cW + cS + cN) * 0.25;\n" +
+                "        color = clamp(color + uSharpness * __SHARP_GAIN__ * (color - blurred), 0.0, 1.0);\n" +
+                "    }\n" +
                 "    if (uHdf > 0.005 || uHalation > 0.005) {\n" +
                 "        vec2 d = uTexelSize * 8.0;\n" +
                 "        vec3 blur = vec3(0.0);\n" +
@@ -1138,6 +1176,11 @@ namespace Fujify.Android
                 "    color = clamp(color + vec3(tri), 0.0, 1.0);\n" +
                 "    gl_FragColor = vec4(color, 1.0);\n" +
                 "}\n";
+
+            string fragSrc = fragSrcTemplate
+                .Replace("__FLASH_BOOST__", GlslFloat(CameraDisplayOperators.FlashMaxBoost))
+                .Replace("__SHARP_TAP_SCALE__", GlslFloat(CameraDisplayOperators.SrgbSharpnessTapScale))
+                .Replace("__SHARP_GAIN__", GlslFloat(CameraDisplayOperators.SrgbSharpnessGain));
 
             int vs = CompileShader(GLES20.GlVertexShader, vertSrc);
             int fs = CompileShader(GLES20.GlFragmentShader, fragSrc);
@@ -1168,7 +1211,13 @@ namespace Fujify.Android
             _uHalationLoc = GLES20.GlGetUniformLocation(_programId, "uHalation");
             _uGrainLoc = GLES20.GlGetUniformLocation(_programId, "uGrain");
             _uTimeLoc = GLES20.GlGetUniformLocation(_programId, "uTime");
+            _uFlashLoc = GLES20.GlGetUniformLocation(_programId, "uFlash");
+            _uSharpnessLoc = GLES20.GlGetUniformLocation(_programId, "uSharpness");
         }
+
+        // GLSL ES has no "1f"; always emit a decimal point for float literals.
+        private static string GlslFloat(float value) =>
+            value.ToString("0.0###", CultureInfo.InvariantCulture);
 
         private static int CompileShader(int type, string src)
         {

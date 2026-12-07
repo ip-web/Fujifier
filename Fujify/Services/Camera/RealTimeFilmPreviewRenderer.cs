@@ -448,7 +448,9 @@ namespace Fujify.Services.Camera
                 Math.Clamp(p.HighlightDiffusion / 100f, 0f, 1f),
                 Math.Clamp(p.Halation / 100f, 0f, 1f),
                 Math.Clamp(p.Fade / 100f, 0f, 1f),
-                grain);
+                grain,
+                Math.Clamp(p.Flash / 100f, 0f, 1f),
+                Math.Clamp(p.SrgbSharpness / 100f, -1f, 1f));
 
             byte[]? curveBytes = null;
             if (curveRgb != null && curveR != null && curveG != null && curveB != null)
@@ -606,7 +608,9 @@ namespace Fujify.Services.Camera
                     Math.Clamp(_bakedParams.HighlightDiffusion / 100f, 0f, 1f),
                     Math.Clamp(_bakedParams.Halation / 100f, 0f, 1f),
                     Math.Clamp(_bakedParams.Fade / 100f, 0f, 1f),
-                    grain);
+                    grain,
+                    Math.Clamp(_bakedParams.Flash / 100f, 0f, 1f),
+                    Math.Clamp(_bakedParams.SrgbSharpness / 100f, -1f, 1f));
             }
         }
 
@@ -618,10 +622,18 @@ namespace Fujify.Services.Camera
             }
 
             float[] cube;
+            float flashAmount;
+            float sharpAmount;
             lock (_bakeLock)
             {
                 cube = _compositeCube;
+                flashAmount = Math.Clamp(_bakedParams.Flash, 0f, 100f) / 100f;
+                sharpAmount = Math.Clamp(_bakedParams.SrgbSharpness, -100f, 100f) / 100f;
             }
+
+            bool hasFlash = flashAmount > 0.0005f;
+            bool hasSharpness = MathF.Abs(sharpAmount) > 0.0005f;
+            float frameAspect = width / (float)height;
 
             if (lumaHistogram256 != null)
             {
@@ -651,6 +663,31 @@ namespace Fujify.Services.Camera
                         float r = srcBgra[pIdx + 2] * (1f / 255f);
 
                         SampleCubeTrilinear(cube, r, g, b, out float oR, out float oG, out float oB);
+
+                        // Display-space flash then sharpness, after the cube bake.
+                        if (hasFlash)
+                        {
+                            CameraDisplayOperators.ApplyDirectFlash(
+                                ref oR, ref oG, ref oB,
+                                (x + 0.5f) / width, (y + 0.5f) / height, frameAspect, flashAmount);
+                        }
+                        if (hasSharpness)
+                        {
+                            int xm = x > 0 ? x - 1 : 0;
+                            int xp = x + 1 < width ? x + 1 : width - 1;
+                            int ym = y > 0 ? y - 1 : 0;
+                            int yp = y + 1 < height ? y + 1 : height - 1;
+
+                            SampleFlashCubeAt(srcBgra, cube, width, height, xp, y, hasFlash, frameAspect, flashAmount, out float eR, out float eG, out float eB);
+                            SampleFlashCubeAt(srcBgra, cube, width, height, xm, y, hasFlash, frameAspect, flashAmount, out float wR, out float wG, out float wB);
+                            SampleFlashCubeAt(srcBgra, cube, width, height, x, yp, hasFlash, frameAspect, flashAmount, out float sR, out float sG, out float sB);
+                            SampleFlashCubeAt(srcBgra, cube, width, height, x, ym, hasFlash, frameAspect, flashAmount, out float nR, out float nG, out float nB);
+                            float blurR = (eR + wR + sR + nR) * 0.25f;
+                            float blurG = (eG + wG + sG + nG) * 0.25f;
+                            float blurB = (eB + wB + sB + nB) * 0.25f;
+                            CameraDisplayOperators.ApplySrgbSharpness(
+                                ref oR, ref oG, ref oB, blurR, blurG, blurB, sharpAmount);
+                        }
 
                         byte bR = (byte)Math.Clamp((int)(oR * 255f + 0.5f), 0, 255);
                         byte bG = (byte)Math.Clamp((int)(oG * 255f + 0.5f), 0, 255);
@@ -903,6 +940,26 @@ namespace Fujify.Services.Camera
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void SampleFlashCubeAt(
+            byte[] srcBgra, float[] cube, int width, int height, int x, int y,
+            bool hasFlash, float aspect, float flashAmount, out float outR, out float outG, out float outB)
+        {
+            int pIdx = (y * width + x) * 4;
+            SampleCubeTrilinear(
+                cube,
+                srcBgra[pIdx + 2] * (1f / 255f),
+                srcBgra[pIdx + 1] * (1f / 255f),
+                srcBgra[pIdx] * (1f / 255f),
+                out outR, out outG, out outB);
+            if (hasFlash)
+            {
+                CameraDisplayOperators.ApplyDirectFlash(
+                    ref outR, ref outG, ref outB,
+                    (x + 0.5f) / width, (y + 0.5f) / height, aspect, flashAmount);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void SampleCubeTrilinear(float[] cube, float r, float g, float b, out float outR, out float outG, out float outB)
         {
             const int n = CubeSize;
@@ -1070,17 +1127,71 @@ namespace Fujify.Services.Camera
         }
     }
 
-    // Display-domain pointwise operators reimplemented in C# from Photon Camera's
-    // GREEN GLSL modules (Apache-2.0, pin v1.29.2.3 / commit 666fb29):
-    // ContrastShader.kt (normalized algebraic sigmoid), ThreeWayColorGradingShader.kt
-    // (balance/blending tonal weights) and PreviewColorShaderModules.kt LCH_MIXER with
-    // its LCH_CLASSIFIERS helpers. Independently translated to C#: our -100..100 ranges
-    // are mapped to the upstream units and the operators are evaluated while baking the
-    // camera's 33^3 composite cube. Non-pointwise upstream branches (sky/density/mask/LUT
-    // localization) are omitted. See THIRD_PARTY_NOTICES.md (Photon Camera section).
-    internal static class CameraDisplayOperators
+    // Display-domain operators reimplemented in C# from Photon Camera's GREEN GLSL
+    // modules (Apache-2.0, pin v1.29.2.3 / commit 666fb29): ContrastShader.kt
+    // (normalized algebraic sigmoid), ThreeWayColorGradingShader.kt (balance/blending
+    // tonal weights), PreviewColorShaderModules.kt LCH_MIXER with its LCH_CLASSIFIERS
+    // helpers, DirectFlashShader.kt (radial axial-flash falloff) and
+    // SrgbSharpnessShader.kt (signed display sharpen/soften). Independently translated:
+    // our -100..100 ranges are mapped to the upstream units. Pointwise operators are
+    // evaluated while baking the camera's 33^3 composite cube; flash and sharpness are
+    // position/neighbour-dependent and run as a post-cube display stage in the capture
+    // pixel pass and in the Android GL viewfinder. Non-pointwise upstream branches
+    // (sky/density/mask/LUT localization) are omitted because there is no background
+    // segmentation here. See THIRD_PARTY_NOTICES.md (Photon Camera section).
+    public static class CameraDisplayOperators
     {
         private const float DegToRad = MathF.PI / 180f;
+
+        // Strength constants shared by the CPU capture pass and the Android GLSL
+        // viewfinder. The GL shader source is built from these values, so CPU and
+        // GL cannot drift apart.
+        public const float FlashMaxBoost = 0.35f;
+        public const float SrgbSharpnessGain = 1.25f;
+        public const float SrgbSharpnessTapScale = 1.0f;
+
+        // Radial axial-flash brightening from the frame center (DirectFlash).
+        // Position-dependent only: no neighbour taps. The falloff is aspect-aware
+        // (normalized to the frame corner) and highlight-safe: the boost scales
+        // with the remaining headroom, so it converges to white without clipping.
+        // amount is Flash/100 in [0..1]; amount == 0 is an exact no-op.
+        internal static void ApplyDirectFlash(
+            ref float r, ref float g, ref float b, float u, float v, float aspect, float amount)
+        {
+            if (amount <= 0f)
+            {
+                return;
+            }
+
+            float ax = (u - 0.5f) * aspect;
+            float ay = v - 0.5f;
+            float cornerNorm = MathF.Sqrt(0.25f * aspect * aspect + 0.25f);
+            float radiusSq = Math.Clamp((ax * ax + ay * ay) / (cornerNorm * cornerNorm), 0f, 1f);
+            float edge = 1f - radiusSq;
+            float falloff = edge * edge;
+            float boost = amount * FlashMaxBoost * falloff;
+            r += boost * Math.Clamp(1f - r, 0f, 1f);
+            g += boost * Math.Clamp(1f - g, 0f, 1f);
+            b += boost * Math.Clamp(1f - b, 0f, 1f);
+        }
+
+        // Signed display unsharp against a 4-neighbour cross average (SrgbSharpness).
+        // Positive amount sharpens, negative softens toward the local average; the
+        // result stays in [0..1]. amount is SrgbSharpness/100 in [-1..1]; 0 is an
+        // exact no-op. The GL path mirrors this against tap-sampled cube colors.
+        internal static void ApplySrgbSharpness(
+            ref float r, ref float g, ref float b, float blurR, float blurG, float blurB, float amount)
+        {
+            if (amount == 0f)
+            {
+                return;
+            }
+
+            float gain = amount * SrgbSharpnessGain;
+            r = Math.Clamp(r + gain * (r - blurR), 0f, 1f);
+            g = Math.Clamp(g + gain * (g - blurG), 0f, 1f);
+            b = Math.Clamp(b + gain * (b - blurB), 0f, 1f);
+        }
         private static readonly float[] LchBandCenters =
         [
             29f * DegToRad, 52f * DegToRad, 86f * DegToRad, 144f * DegToRad,
