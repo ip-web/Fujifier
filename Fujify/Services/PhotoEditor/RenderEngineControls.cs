@@ -205,7 +205,7 @@ namespace Fujify.Services.PhotoEditor
                     e.Tint = 0f;
                 }),
             new(EditControlGroup.WbFineShift, "WB fine shift",
-                "The Fujifilm R/B fine shift is not available with the GreyCard engine.",
+                "The Fujifilm R/B fine shift is a custom white balance target derived from the as-shot or preset temperature/tint.",
                 ["WbShiftRed", "WbShiftBlue"],
                 e => e.WbShiftRed != 0 || e.WbShiftBlue != 0,
                 e =>
@@ -573,7 +573,7 @@ namespace Fujify.Services.PhotoEditor
                 e => e.Masks.Count > 0,
                 e => e.Masks.Clear()),
             new(EditControlGroup.Retouch, "Retouch",
-                "Spot removal, healing and red-eye are not available with the GreyCard engine.",
+                "Spot removal, healing, clone and red-eye follow the engine's retouch support.",
                 ["Spots", "RedEyes"],
                 e => e.Spots.Count > 0 || e.RedEyes.Count > 0,
                 e =>

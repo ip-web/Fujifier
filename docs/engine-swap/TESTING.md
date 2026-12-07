@@ -1356,3 +1356,107 @@ merged or abandoned:
 
 `git worktree list` is the source of truth for what exists; the cleanup
 script never removes a worktree.
+
+Smoke-only gate record, 2026-12-07, C7a iOS camera head compile gate.
+Branch `feat/ios-camera` (commit `f0fb65d`) from master `239e326`, merged
+`--no-ff` as `3edfb4f`; the master tip did not move during the step. The
+iOS head had not compiled since `IMobileCameraService` grew the GPU-host,
+shader, RAW-burst, video, zoom, and level members: a clean build reported
+six CS0535 errors and 0 warnings. Each member is now implemented for the
+AVFoundation CPU-preview path. `LevelAngleChanged` uses CMMotionManager
+device motion (XArbitraryZVertical), derives the horizon from gravity with
+the Android sign convention, smooths at 0.25 per sample, dispatches at a
+40 ms threshold, clamps to +-180 degrees, and tolerates a missing motion
+sensor. `SetZoomAsync` sets `AVCaptureDevice.VideoZoomFactor` under a
+configuration lock, clamped to the device range with the UI cap at 10x,
+and returns rebuilt capabilities carrying the new current/min/max zoom.
+Video records through `AVCaptureMovieFileOutput` (Photo preset swapped to
+High for the duration and restored on stop; audio permission requested and
+the audio input added only when granted), and `StopVideoRecordingAsync`
+returns the finalized path, with a 10 s guard against a missing finish
+callback. RAW burst is an honest empty, logged result; `SetViewfinderHost`
+and `UpdatePreviewShader` are documented no-ops because the iOS preview is
+the managed CPU path (`PreviewFrameReceived` ->
+`RealTimeFilmPreviewRenderer`), not a GPU surface. `Info.plist` gains
+`NSMicrophoneUsageDescription`. The pre-existing
+`UIWindowScene.EffectiveGeometry` access that raised CA1416 on the iOS 15
+minimum is guarded to iOS 16+ with a portrait fallback. No shared core,
+editor, GreyCard, native, Android, or test file changed. The burst gap
+remains: iOS delivers BGRA preview frames, not the YUV/P010
+`CameraBurstFrame` contract, so `CaptureJpegBurstAsync` stays the interface
+default no-op.
+
+Tier-1 build-only smoke, no device: `Fujify.iOS` Release ios-arm64 0
+errors, 0 warnings (also rebuilt on the integrated tip); `Fujify` Debug
+win-x64 0 warnings, 0 errors. `DefaultEngineByteIdentityTests` ran 3/3
+(0 failed, 0 skipped) and the renderer source is byte-identical to master
+(`git diff 239e326..HEAD -- Fujify/ Fujify.Android/ Fujify.Tests/
+native/ tools/ presets/` empty), so the six SHA-256 hashes are unchanged
+from the `M2_MASKS.md` baseline (D60 neutral `662813...` / flog2
+`5cb590...`, X-T4 neutral `828811...` / flog2 `21cb9a...`, Z6 neutral
+`8094dc...` / flog2 `4cc202...`). Merge-tree dry checks: `wip/engine-switch`
+x `master` clean (`8e4e1c8...`); `master` x `feat/ios-camera` clean
+(`7a6ee23...`), equal to the actual merge tree. Device-unverified for the
+owner: zoom factor behaviour across physical lenses, level sign/axis and
+smoothing feel, video start/stop/finalize with and without audio, preset
+restore after recording, and the whole capture session on real iPhone
+hardware.
+
+Smoke-only gate record, 2026-12-07, C7b iOS burst contract and AVFoundation
+photo burst. Branch `feat/ios-burst` (commit `eede468`) from master `338c9bb`;
+master moved to `b0ec70e` (S48 stage 0 merge, viewport guard) during the step,
+and the branch merged `--no-ff` as `707e8ae`. The burst contract is extended
+additively for iOS, which delivers BGRA rather than YUV/P010:
+`CameraBurstSourceFormat` gains `Bgra8888 = 2` (the existing values 0/1 are
+unchanged), `CameraBurstFrame` documents that a BGRA frame is a single packed
+plane in `Y` with pixel stride 4 and `RowStride >= Width * 4` (U/V empty), and
+`CameraBurstYuvConverter` gains `CopyBgraPassthrough` plus a dispatch branch
+in `ConvertToBgra`; alpha is dropped to 255 and no YUV matrix runs.
+`CameraBurstProcessor` selects the conversion by each frame's `SourceFormat`.
+The YUV_420_888/P010 math is untouched: the BGRA branch early-returns before
+`ValidatePlanes`, and the processor's non-BGRA branch is the previous
+`ConvertToBgra` call byte-for-byte. No Android capture, editor, GreyCard,
+native/ABI, `PhotoCameraViewModel*`/`View.axaml`, or C6.3 camera UI/VM file
+changed; Android capabilities still default to
+`Yuv420888`/`SupportsJpegBurst=false`.
+
+iOS `IOSCameraService.CaptureJpegBurstAsync` queues up to
+`min(frameCount, 8)` `AVCapturePhotoOutput` requests on the session queue.
+Each request asks for a packed `kCVPixelFormatType_32BGRA` preview photo
+through `PreviewPhotoFormat` (only when `AvailablePreviewPhotoPixelFormatTypes`
+lists BGRA), scaled to at most 2016 px on the long side from the active
+format's video dimensions to bound per-frame memory. Frames are collected in
+the existing `DidFinishProcessingPhoto` delegate with a row-stride-respecting
+copy into `CameraBurstFrame(Bgra8888, ...)`; when no preview pixel buffer
+arrives the processed JPEG is decoded via SkiaSharp at a bounded power-of-two
+scale instead (never fabricated frames). AE/AWB are locked best-effort only
+when the device reports support and restored after the burst; an 8 s timeout
+(or cancellation, stop, or capture error) returns the frames received so far.
+As-shot ISO/exposure come from the photo's Exif (`photo.Properties.Exif`);
+neutral RGB is a best-effort inverse of the device WB gains (there is no
+sensor neutral point on iOS) and gains are `[R, G, G, B]`. Capabilities now
+report `SupportsJpegBurst=true`, `MaxJpegBurstFrames=8`,
+`JpegBurstSourceFormat=Bgra8888`; `CaptureRawBurstAsync` keeps its honest
+not-supported empty result, and the regular still capture path is unchanged
+(burst handling engages only while a burst TCS is active).
+
+Tier-1 build-only smoke, no device: on the integrated tip `Fujify.iOS`
+Release ios-arm64 0 errors / 0 warnings and `Fujify` Debug win-x64 0
+warnings / 0 errors; Android Debug arm64 built on the branch tip with 0
+warnings / 0 errors (no Android file differs from master). Fast headless
+filter `CameraBurst|DefaultEngineByteIdentityTests` ran 26/26 (0 failed, 0
+skipped) including the six new BGRA tests (passthrough identity with padded
+row stride and alpha drop, wrong-stride and short-plane rejection, processor
+grading and exposure lift through the shared path, enum numbering stability).
+`DefaultEngineByteIdentityTests` stayed 3/3 with the six SHA-256 hashes
+identical to the `M2_MASKS.md` baseline, unchanged by the concurrent S48
+merge: D60 neutral `662813ef...` / flog2 `5cb59070...`, X-T4 neutral
+`82881108...` / flog2 `21cb9ad7...`, Z6 neutral `8094dc71...` / flog2
+`4cc2025b...`. Merge-tree dry checks: `wip/engine-switch` x `master` clean
+(`8e4e1c8...`); `master` x `feat/ios-burst` clean (`5e43d0dc...`), equal to
+the actual merge tree; the concurrent `S48_STAGE0.md` and GreyCard editor
+files are retained. Device-unverified for the owner: whether iPhones honour
+the BGRA preview photo at the requested size, per-frame callback count and
+timing, AE/AWB lock/restore feel, as-shot Exif and WB-gain values, the Skia
+JPEG fallback on devices without BGRA preview, and the whole burst ->
+grading -> gallery flow on real iPhone hardware.

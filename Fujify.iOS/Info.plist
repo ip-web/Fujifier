@@ -181,6 +181,8 @@
     <string>Fujifier needs permission to save converted DNG photos to your photo library.</string>
     <key>NSCameraUsageDescription</key>
     <string>Fujifier needs access to the camera to preview film simulations live and capture photos.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Fujifier needs microphone access to record audio together with video when audio recording is enabled.</string>
     <key>LSApplicationQueriesSchemes</key>
     <array>
         <string>lightroom</string>

@@ -89,6 +89,7 @@ namespace Fujify.Tests
 
             Assert.True(controls.IsEnabled(EditControlGroup.Light));
             Assert.True(controls.IsEnabled(EditControlGroup.WhiteBalance));
+            Assert.True(controls.IsEnabled(EditControlGroup.WbFineShift));
             Assert.True(controls.IsEnabled(EditControlGroup.ColorGlobal));
             Assert.True(controls.IsEnabled(EditControlGroup.FilmSimulation));
             Assert.True(controls.IsEnabled(EditControlGroup.Geometry));
@@ -117,7 +118,6 @@ namespace Fujify.Tests
 
             foreach (EditControlGroup group in new[]
                      {
-                         EditControlGroup.WbFineShift,
                          EditControlGroup.SharpenDetail,
                          EditControlGroup.NoiseDetail,
                          EditControlGroup.ColorNoise,

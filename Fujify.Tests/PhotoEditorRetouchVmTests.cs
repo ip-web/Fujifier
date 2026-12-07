@@ -75,7 +75,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public async Task FillSpot_IsAdded_AndTheNoticeNamesFill()
+        public async Task FillSpot_IsAdded_AndTheNoticeNoLongerNamesIt()
         {
             var vm = CreateVm(out RecordingFakeSeam seam, PathWithExtension());
             vm.ActiveSpotMode = SpotMode.Fill;
@@ -90,8 +90,8 @@ namespace Fujify.Tests
 
             Assert.NotNull(vm.RetouchUnsupportedNotice);
             string notice = vm.RetouchUnsupportedNotice!;
-            Assert.Contains("Fill", notice, StringComparison.Ordinal);
-            Assert.Contains("RedEye", notice, StringComparison.Ordinal);
+            Assert.DoesNotContain("Fill", notice, StringComparison.Ordinal);
+            Assert.DoesNotContain("RedEye", notice, StringComparison.Ordinal);
             Assert.Contains("LensBlur", notice, StringComparison.Ordinal);
         }
 
@@ -124,16 +124,16 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void RedEye_IsUnsupported_OnTheGreyCardSeam()
+        public void RedEye_IsSupported_OnTheGreyCardSeam()
         {
             var vm = CreateVm(out _, PathWithExtension());
-            Assert.False(vm.SupportsRedEye);
+            Assert.True(vm.SupportsRedEye);
 
             vm.IsRedEyeMode = true;
-            Assert.False(vm.IsRedEyeMode);
+            Assert.True(vm.IsRedEyeMode);
 
             vm.AddRedEyeAtNormalized(0.5f, 0.5f);
-            Assert.Equal(0, vm.RedEyesCount);
+            Assert.Equal(1, vm.RedEyesCount);
         }
 
         [Fact]

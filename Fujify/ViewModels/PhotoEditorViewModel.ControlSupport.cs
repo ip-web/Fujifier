@@ -241,6 +241,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(IsRenderEngineLimited));
             OnPropertyChanged(nameof(EngineLimitationsSummary));
             OnPropertyChanged(nameof(EngineBadgeTooltip));
+            RaiseGreyCardBrushBindings();
             RefreshUnappliedControls();
         }
 

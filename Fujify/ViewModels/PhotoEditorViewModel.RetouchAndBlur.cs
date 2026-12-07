@@ -23,6 +23,7 @@ using System.Linq;
 using System.Threading;
 using System.Windows.Input;
 using CommunityToolkit.Mvvm.Input;
+using Fujify.Localization;
 using Fujify.Services.PhotoEditor;
 
 namespace Fujify.ViewModels
@@ -154,11 +155,13 @@ namespace Fujify.ViewModels
             _renderEngineSeam.Kind == RenderEngineKind.GreyCard &&
             !(_renderEngineSeam is FallbackRenderEngine { IsFallbackActive: true });
 
-        public bool SupportsRedEye => !IsGreyCardRetouchEngine;
+        public bool SupportsRedEye => Controls.RetouchEnabled;
 
-        public string? RetouchUnsupportedNotice => IsGreyCardRetouchEngine
-            ? $"Not supported on this engine: {GreyCardRetouch.UnsupportedNotice}"
-            : null;
+        public string? RetouchUnsupportedNotice =>
+            IsGreyCardRetouchEngine && GreyCardRetouch.Unsupported.Count > 0
+                ? LocalizationManager.TrFormat(
+                    "EditorGcRetouchUnsupported", GreyCardRetouch.UnsupportedNotice)
+                : null;
 
         // ---- Red-Eye / Pet-Eye Tool ----
         private float _redEyePupilSize = 50f;
@@ -493,8 +496,8 @@ namespace Fujify.ViewModels
             float cH = !IsCropMode && snapshot.HasCrop ? snapshot.CropHeight : 1f;
 
             var detected = detectBlemishes
-                ? RetouchAndLensBlurEngine.DetectBlemishes(srgb, linear.Width, linear.Height, 60f, cL, cT, cW, cH)
-                : RetouchAndLensBlurEngine.DetectDustSpots(srgb, linear.Width, linear.Height, 60f, cL, cT, cW, cH);
+                ? SpotDetection.DetectBlemishes(srgb, linear.Width, linear.Height, 60f, cL, cT, cW, cH)
+                : SpotDetection.DetectDustSpots(srgb, linear.Width, linear.Height, 60f, cL, cT, cW, cH);
 
             if (detected.Count == 0)
             {

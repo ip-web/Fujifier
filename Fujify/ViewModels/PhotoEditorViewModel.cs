@@ -1335,7 +1335,8 @@ namespace Fujify.ViewModels
             }
             ScheduleFitPreviewForViewportChange(prevLong, nextLong);
 
-            if (grewSignificantly && _activeFullRaw != null && IsFitZoom && SelectedPhoto != null && !_isExplicitSliderDrag)
+            if (grewSignificantly && _activeFullRaw != null && IsFitZoom && SelectedPhoto != null &&
+                !_isExplicitSliderDrag && !IsGreyCardPreviewActive)
             {
                 int target = GetDisplayTargetLongEdge();
                 int curEdge = _activeDisplayRaw != null ? Math.Max(_activeDisplayRaw.Width, _activeDisplayRaw.Height) : 0;

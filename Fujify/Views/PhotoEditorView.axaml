@@ -1585,11 +1585,13 @@
                                     </Grid>
                                     <Slider Classes="editor-slider" Minimum="5" Maximum="100" Value="{Binding BrushFlow}" Tag="100"/>
                                     <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="Density" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                        <TextBlock Text="{loc:Loc EditorMaskDensity}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                         <TextBlock Grid.Column="1" Text="{Binding BrushDensity, StringFormat='{}{0:F0}%'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                     </Grid>
                                     <Slider Classes="editor-slider" Minimum="5" Maximum="100" Value="{Binding BrushDensity}" Tag="100"/>
                                     <CheckBox IsChecked="{Binding BrushAutoMask}" Content="Auto Mask (edge-aware)" FontSize="9.5" MinHeight="22" Padding="6,0,0,0" ToolTip.Tip="Constrain brush strokes to matching color/luma edges; hold Shift to connect lines"/>
+                                    <TextBlock Text="{Binding BrushAutoMaskNotice}" IsVisible="{Binding IsBrushAutoMaskDropped}"
+                                               FontSize="8.5" Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
                                 </StackPanel>
 
                                 <!-- Radial Gradient Feather -->
