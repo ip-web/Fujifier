@@ -410,6 +410,19 @@ namespace Fujify.Localization
             dict["CamBurstFailed"] = "Burst failed: {0}";
             dict["CamBurstNoFrames"] = "Burst captured no frames.";
             dict["CamBurstCancelled"] = "Burst cancelled.";
+            dict["CamOptionsBtn"] = "Options";
+            dict["CamOptionsHeader"] = "CAMERA OPTIONS";
+            dict["CamOptionsClose"] = "Close";
+            dict["CamOptionsVideo"] = "Video mode";
+            dict["CamOptionsRaw"] = "RAW (DNG)";
+            dict["CamOptionsRawBurst"] = "RAW burst";
+            dict["CamOptionsUltraHdr"] = "Ultra HDR";
+            dict["CamOptionsFlash"] = "Flash";
+            dict["CamOptionsGrid"] = "Grid";
+            dict["CamOptionsLevel"] = "Level";
+            dict["CamOptionsAppSettings"] = "App settings";
+            dict["CamOptionsOn"] = "ON";
+            dict["CamOptionsOff"] = "OFF";
             _translations["zh"] = dict;
         }
     }
