@@ -1,7 +1,8 @@
 # Rebases the vendored GreyCard copy onto a newer source checkout and
-# re-applies patches 0001, 0002, 0004, 0005, 0010, 0013, 0014, 0016, 0018,
-# 0019, 0020 and 0021. Patches 0003, 0007, 0008, 0009, 0011, 0012, 0015 and 0017
-# are the FFI's own plumbing and are not applied to the vendored crates.
+# re-applies patches 0001, 0002, 0004, 0005, 0006, 0010, 0013, 0014,
+# 0016, 0018–0026. Patches 0003, 0007, 0008, 0009, 0011, 0012, 0015 and
+# 0017 are the FFI's own plumbing and are not applied to the vendored
+# crates.
 #
 # The new tree must be a full GreyCard checkout with the same six
 # crates. The script copies only those crates and the workspace files,
@@ -61,14 +62,20 @@ $patches = @(
     "0002-gpu-limits.patch",
     "0004-export-finish-first.patch",
     "0005-local-contrast-at-frame-size.patch",
-"0010-color-chrome-finish.patch",
+    "0006-vendored-test-scope.patch",
+    "0010-color-chrome-finish.patch",
     "0013-lens-no-downloader.patch",
     "0014-fujifilm-viewport.patch",
     "0016-vendored-golden-crlf.patch",
-"0018-viewport-two-pass.patch",
+    "0018-viewport-two-pass.patch",
     "0019-brush-planes.patch",
     "0020-viewport-split-only.patch",
-    "0021-viewport-strips-deadline.patch"
+    "0021-viewport-strips-deadline.patch",
+    "0022-optical-finish.patch",
+    "0023-retouch-dirty-region.patch",
+    "0024-dynamic-range.patch",
+    "0025-camera-calibration.patch",
+    "0026-point-color.patch"
 )
 foreach ($name in $patches) {
     $patch = Join-Path $root "native/greycard_ffi/patches/$name"

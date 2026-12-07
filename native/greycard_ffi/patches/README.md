@@ -196,10 +196,31 @@ vendored tree is the copy's current state with these patches already applied.
   display values after the output sharpen and before the grain. The
   FFI reads the four fields from the edit JSON and the C# mapper writes
   them, scaled to 0..1.
+- `0024-dynamic-range.patch` — S45. The vendored `greycard-edit` gains
+  `Tone.dynamic_range` (100..400, absent/100 is off), left out of the
+  sidecar at none, and `greycard-render` applies Fujify's rational
+  highlight knee after the highlights and before the white point on the
+  working space's luminance. The FFI and the ABI are unchanged; the C#
+  mapper writes the field inside `light.tone`.
+- `0025-camera-calibration.patch` — S45. The vendored `greycard-edit`
+  gains `Edit.calibration` (the seven Lightroom sliders, neutral at
+  zero and left out of the sidecar), its census and feature level (19),
+  and `greycard-render` applies Fujify's sRGB-basis primary matrix and
+  shadow tint once per pixel after the exposure and before the Oklab
+  pass. The FFI and the ABI are unchanged; the C# mapper writes the
+  top-level `calibration` object.
+- `0026-point-color.patch` — S46. The vendored `greycard-edit` gains
+  `Edit.point_color` (sampled OkLCh targets with Fujify's four shifts
+  and four ranges, neutral swatches left out and the section omitted at
+  empty), its census and feature level (20), and `greycard-render`
+  applies the targets in list order after the look table and before the
+  vignette shown. The FFI and the ABI are unchanged; the C# mapper
+  writes the active swatches and the range preview composites on the
+  C# preview.
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013, 0014, 0015,
-0016, 0017, 0018, 0019, 0020, 0021, 0022 or 0023 loses its marker on an upstream bump. 0003,
+0016, 0017, 0018, 0019, 0020, 0021, 0022, 0023, 0024, 0025 or 0026 loses its marker on an upstream bump. 0003,
 0007, 0008, 0009, 0011, 0012, 0015 and 0017 are the FFI itself and are
 covered by their exports and markers; 0013, 0014, 0018, 0019, 0020, 0021, 0022 and
 0023 carry both vendored-crate and FFI changes.

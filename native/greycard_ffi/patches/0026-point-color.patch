@@ -1,0 +1,733 @@
+diff --git a/greycard-master/crates/greycard-edit/src/edit.rs b/greycard-master/crates/greycard-edit/src/edit.rs
+index 97f0a15..d029a4c 100644
+--- a/greycard-master/crates/greycard-edit/src/edit.rs
++++ b/greycard-master/crates/greycard-edit/src/edit.rs
+@@ -162,6 +162,15 @@ pub struct Edit {
+     /// an edit that never used it keeps the bytes it always wrote.
+     #[serde(default, skip_serializing_if = "CameraCalibration::is_neutral")]
+     pub calibration: CameraCalibration,
++    /// S46: Fujify's Point Color, targeted OkLCh adjustments on the
++    /// display-referred picture after the look table. Each swatch names
++    /// a sampled Oklab target and a range around it; a swatch with every
++    /// shift at zero (within 0.05, as Fujify's neutral test) is kept for
++    /// the panel but does not act. Empty or all-neutral is left out of
++    /// the sidecar, so an edit that never used it keeps the bytes it
++    /// always wrote.
++    #[serde(default, skip_serializing_if = "PointColor::is_neutral")]
++    pub point_color: PointColor,
+ }
+ 
+ fn optics_zero(value: &f32) -> bool {
+@@ -199,6 +208,73 @@ impl CameraCalibration {
+     }
+ }
+ 
++/// S46: Fujify's Point Color. A target is the sampled color in Oklab
++/// (`lum`, `chroma`, `hue` in degrees) and four shifts, −100..100, with
++/// the hue, chroma and lightness ranges, 0..100, that place the target's
++/// weight in the picture. The stage applies the active swatches in list
++/// order; Fujify's compiler acts on the first eight.
++#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
++#[serde(default)]
++pub struct PointColor {
++    pub swatches: Vec<PointSwatch>,
++}
++
++impl PointColor {
++    /// Whether no swatch would change a pixel: empty, or every swatch
++    /// neutral as Fujify's own test reads one.
++    pub fn is_neutral(&self) -> bool {
++        self.swatches.iter().all(PointSwatch::is_neutral)
++    }
++}
++
++/// One Point Color target: the sampled Oklab color and its adjustments.
++#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct PointSwatch {
++    /// The sampled Oklab lightness, chroma, and hue (degrees).
++    pub lum: f32,
++    pub chroma: f32,
++    pub hue: f32,
++    /// Hue, saturation and lightness shifts, −100..100, and the settle
++    /// toward the target, −100..100.
++    pub hue_shift: f32,
++    pub sat_shift: f32,
++    pub lum_shift: f32,
++    pub variance: f32,
++    /// The range around the target, 0..100: the whole target's, and the
++    /// hue, chroma and lightness extents.
++    pub range: f32,
++    pub hue_range: f32,
++    pub sat_range: f32,
++    pub lum_range: f32,
++}
++
++impl PointSwatch {
++    pub fn is_neutral(&self) -> bool {
++        [self.hue_shift, self.sat_shift, self.lum_shift, self.variance]
++            .iter()
++            .all(|v| v.abs() < 0.05)
++    }
++}
++
++impl Default for PointSwatch {
++    fn default() -> Self {
++        Self {
++            lum: 0.5,
++            chroma: 0.1,
++            hue: 0.0,
++            hue_shift: 0.0,
++            sat_shift: 0.0,
++            lum_shift: 0.0,
++            variance: 0.0,
++            range: 50.0,
++            hue_range: 50.0,
++            sat_range: 50.0,
++            lum_range: 50.0,
++        }
++    }
++}
++
+ fn is_unturned(turn: &u8) -> bool {
+     *turn == 0
+ }
+@@ -711,6 +787,7 @@ impl Default for Edit {
+             highlight_diffusion: 0.0,
+             halation: 0.0,
+             calibration: CameraCalibration::default(),
++            point_color: PointColor::default(),
+         }
+     }
+ }
+diff --git a/greycard-master/crates/greycard-edit/src/levels.rs b/greycard-master/crates/greycard-edit/src/levels.rs
+index 866f9dc..c9bcb60 100644
+--- a/greycard-master/crates/greycard-edit/src/levels.rs
++++ b/greycard-master/crates/greycard-edit/src/levels.rs
+@@ -99,6 +99,13 @@ pub const LEVELS: &[Level] = &[
+         name: "calibration",
+         holds: |e| !e.calibration.is_neutral(),
+     },
++    // S46: Point Color. A build at 19 has no stage and would drop the
++    // swatches from every state it writes.
++    Level {
++        level: 20,
++        name: "point_color",
++        holds: |e| !e.point_color.is_neutral(),
++    },
+ ];
+ 
+ /// The highest level this build reads and writes under: the table's
+diff --git a/greycard-master/crates/greycard-edit/src/lib.rs b/greycard-master/crates/greycard-edit/src/lib.rs
+index 1791842..321b17c 100644
+--- a/greycard-master/crates/greycard-edit/src/lib.rs
++++ b/greycard-master/crates/greycard-edit/src/lib.rs
+@@ -77,7 +77,8 @@ pub use vignette::Vignette;
+ pub use white::{LocalWhite, WhiteShift};
+ 
+ pub use edit::{
+-    Adjustment, CameraCalibration, DetailWants, Edit, Look, MAX_MASKS, overlay_changes,
++    Adjustment, CameraCalibration, DetailWants, Edit, Look, MAX_MASKS, PointColor, PointSwatch,
++    overlay_changes,
+ };
+ pub use frames::{
+     apply_preset_into, apply_preset_to_line, meta_into, sync_into, sync_learned, turn_into,
+diff --git a/greycard-master/crates/greycard-edit/src/sections.rs b/greycard-master/crates/greycard-edit/src/sections.rs
+index ebaf441..856da08 100644
+--- a/greycard-master/crates/greycard-edit/src/sections.rs
++++ b/greycard-master/crates/greycard-edit/src/sections.rs
+@@ -794,6 +794,33 @@ impl Demosaic {
+ #[cfg(test)]
+ mod tests {
+     use super::WhiteBalance;
++    use crate::{PointColor, PointSwatch};
++
++    /// S46: an edit with no active Point Color writes none, so every
++    /// state made before the stage keeps its bytes; an active swatch is
++    /// written and reads back, and raises the write floor to its level.
++    #[test]
++    fn point_color_at_none_is_not_written_and_reads_back() {
++        let mut edit = Edit::default();
++        let json = serde_json::to_string(&edit).unwrap();
++        assert!(!json.contains("point_color"), "{json}");
++        edit.point_color = PointColor {
++            swatches: vec![PointSwatch::default()],
++        };
++        let json = serde_json::to_string(&edit).unwrap();
++        assert!(!json.contains("point_color"), "a neutral swatch acts not: {json}");
++        edit.point_color = PointColor {
++            swatches: vec![PointSwatch {
++                hue_shift: 30.0,
++                ..PointSwatch::default()
++            }],
++        };
++        let json = serde_json::to_string(&edit).unwrap();
++        assert!(json.contains("\"point_color\""), "{json}");
++        let back: Edit = serde_json::from_str(&json).unwrap();
++        assert_eq!(back.point_color, edit.point_color);
++        assert_eq!(crate::levels::write_floor([&edit]), 20);
++    }
+ 
+     /// Midtones came in with no new version: at zero it is not
+     /// written, so a tone serializes as it did before it, byte for
+diff --git a/greycard-master/crates/greycard-edit/src/sparse/census.rs b/greycard-master/crates/greycard-edit/src/sparse/census.rs
+index 0a89fab..c6d3e3a 100644
+--- a/greycard-master/crates/greycard-edit/src/sparse/census.rs
++++ b/greycard-master/crates/greycard-edit/src/sparse/census.rs
+@@ -56,8 +56,8 @@ use crate::sections::{WhiteMode, WhiteOffset, WhiteWire};
+ use crate::{
+     Adjustment, BlackWhite, Camera, CameraCalibration, Color, Curves, Demosaic, Detail, DisplayCurve,
+     Edit, Grading, Learned, Lens, LensChoice, Light, LocalGrain, LocalWhite, Look, LookLut, Mixer,
+-    Noise, OutputSharpen, Parametric, Sharpen, Tint, Tone, VERSION, Vignette, WhiteBalance,
+-    camera::ProfileChoice, grading::Wheel, grain::Grain, look::LutChoice,
++    Noise, OutputSharpen, Parametric, PointColor, PointSwatch, Sharpen, Tint, Tone, VERSION,
++    Vignette, WhiteBalance, camera::ProfileChoice, grading::Wheel, grain::Grain, look::LutChoice,
+ };
+ 
+ /// The fields and variants added since schema 10, each with the
+@@ -112,6 +112,8 @@ pub(crate) const LATER: &[(&str, u32, &str)] = &[
+     ("calibration.green_saturation", 19, "0.0"),
+     ("calibration.blue_hue", 19, "0.0"),
+     ("calibration.blue_saturation", 19, "0.0"),
++    // S46: Point Color, a section of swatches added whole.
++    ("point_color", 20, "{}"),
+ ];
+ 
+ /// What a reader fills at 10, and the variants at 10: with their paths
+@@ -463,6 +465,7 @@ pub(crate) fn tree(edit: &Edit) -> Value {
+         highlight_diffusion,
+         halation,
+         calibration => calibration_tree,
++        point_color => point_color_tree,
+     } never { unturned })
+ }
+ 
+@@ -506,6 +509,30 @@ fn calibration_tree(c: &CameraCalibration) -> Value {
+     )
+ }
+ 
++/// S46: Point Color and its swatches, taken apart.
++fn point_color_tree(p: &PointColor) -> Value {
++    take!(p, PointColor { swatches => list_of(point_swatch_tree) })
++}
++
++fn point_swatch_tree(s: &PointSwatch) -> Value {
++    take!(
++        s,
++        PointSwatch {
++            lum,
++            chroma,
++            hue,
++            hue_shift,
++            sat_shift,
++            lum_shift,
++            variance,
++            range,
++            hue_range,
++            sat_range,
++            lum_range,
++        }
++    )
++}
++
+ fn white_balance_tree(w: &WhiteBalance) -> Value {
+     note(white_balance_enum(), w);
+     let wire = WhiteWire::from(w.clone());
+@@ -1003,6 +1030,21 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
+         blue_hue: 6.0,
+         blue_saturation: 7.0,
+     };
++    e.point_color = PointColor {
++        swatches: vec![PointSwatch {
++            lum: 0.62,
++            chroma: 0.12,
++            hue: 35.0,
++            hue_shift: 15.0,
++            sat_shift: -40.0,
++            lum_shift: 10.0,
++            variance: 20.0,
++            range: 60.0,
++            hue_range: 45.0,
++            sat_range: 55.0,
++            lum_range: 65.0,
++        }],
++    };
+     e.lens.chosen = LensChoice::Database("A lens".into());
+     e.look_lut.lut = LutChoice::Named("A look".into());
+     e.highlight_fill = Some("hl-1".into());
+diff --git a/greycard-master/crates/greycard-edit/src/sparse/tests.rs b/greycard-master/crates/greycard-edit/src/sparse/tests.rs
+index 05cfb7d..d7b74d4 100644
+--- a/greycard-master/crates/greycard-edit/src/sparse/tests.rs
++++ b/greycard-master/crates/greycard-edit/src/sparse/tests.rs
+@@ -677,6 +677,7 @@ curve.rs: pub red: Vec<Point>,
+ curve.rs: pub red_green: Vec<Point>,
+ curve.rs: pub rgb: Vec<Point>,
+ edit.rs: pub adjustments: Vec<Adjustment>,
++edit.rs: pub swatches: Vec<PointSwatch>,
+ geometry.rs: #[serde(tag = \"kind\", rename_all = \"snake_case\")] pub enum Aspect
+ geometry.rs: enum Aspect: struct variant Ratio
+ geometry.rs: pub axis: Option<Guide>,
+diff --git a/greycard-master/crates/greycard-render/src/finish.rs b/greycard-master/crates/greycard-render/src/finish.rs
+index e56f414..47f0d1e 100644
+--- a/greycard-master/crates/greycard-render/src/finish.rs
++++ b/greycard-master/crates/greycard-render/src/finish.rs
+@@ -18,7 +18,7 @@ use greycard_edit::mixer::{BANDS, MEAN_RADIUS, confidence};
+ use greycard_edit::output_sharpen::{RADIUS_MAX, RADIUS_MIN, SHARE_MAX, SHARE_MIN, THRESHOLD_MAX};
+ use greycard_edit::{
+     BlackWhite, CameraCalibration, Color, DisplayCurve, Edit, Grain, Light, Look, Mask, Mixer,
+-    OutputSharpen, Tint, WhiteShift,
++    OutputSharpen, PointColor, PointSwatch, Tint, WhiteShift,
+ };
+ use rayon::prelude::*;
+ 
+@@ -148,6 +148,113 @@ fn calibration_matrix(cal: &CameraCalibration) -> Matrix3 {
+     m
+ }
+ 
++/// S46: Fujify's Point Color, baked once. Each swatch is a sampled Oklab
++/// target with a hue/chroma/lightness weight around it and hue,
++/// saturation and lightness shifts, applied in list order. The working
++/// space's Oklab is Ottosson's through the space's matrix, so a physical
++/// color reads the same L, C and hue the old engine's sRGB Oklab read.
++#[derive(Debug, Clone, PartialEq)]
++pub struct PointColorPlan {
++    swatches: Vec<PointSwatchPlan>,
++}
++
++/// One compiled target: Fujify's `CompiledPointTarget`, field for field.
++#[derive(Debug, Clone, Copy, PartialEq)]
++struct PointSwatchPlan {
++    l: f32,
++    c: f32,
++    hue: f32,
++    dh: f32,
++    sat: f32,
++    dl: f32,
++    var: f32,
++    wh: f32,
++    wc: f32,
++    wl: f32,
++}
++
++impl PointColorPlan {
++    fn of(pc: &PointColor) -> Option<Self> {
++        let swatches: Vec<PointSwatchPlan> = pc
++            .swatches
++            .iter()
++            .filter(|s| !s.is_neutral())
++            .take(8)
++            .map(PointSwatchPlan::of)
++            .collect();
++        (!swatches.is_empty()).then_some(Self { swatches })
++    }
++
++    #[inline]
++    fn pixel(&self, c: [f32; 3]) -> [f32; 3] {
++        let lab = oklab(c);
++        let mut l = lab[0];
++        let mut chroma = lab[1].hypot(lab[2]);
++        let mut hue = lab[2].atan2(lab[1]);
++        for swatch in &self.swatches {
++            swatch.apply(&mut l, &mut chroma, &mut hue);
++        }
++        let (sin, cos) = hue.sin_cos();
++        OKLAB.with(|ok| ok.to_rgb([l, chroma * cos, chroma * sin]))
++    }
++}
++
++impl PointSwatchPlan {
++    fn of(s: &PointSwatch) -> Self {
++        let k = (s.range.clamp(0.0, 100.0) / 50.0).max(0.05);
++        Self {
++            l: s.lum,
++            c: s.chroma.max(0.0),
++            hue: s.hue.to_radians(),
++            dh: s.hue_shift.clamp(-100.0, 100.0) / 100.0 * 0.50,
++            sat: s.sat_shift.clamp(-100.0, 100.0) / 100.0,
++            dl: s.lum_shift.clamp(-100.0, 100.0) / 100.0 * 0.20,
++            var: s.variance.clamp(-100.0, 100.0) / 100.0 * 0.80,
++            wh: (0.10 + 0.60 * (s.hue_range.clamp(0.0, 100.0) / 100.0)) * k,
++            wc: (0.02 + 0.12 * (s.sat_range.clamp(0.0, 100.0) / 100.0)) * k,
++            wl: (0.05 + 0.40 * (s.lum_range.clamp(0.0, 100.0) / 100.0)) * k,
++        }
++    }
++
++    #[inline]
++    fn weight(&self, l: f32, c: f32, h: f32) -> f32 {
++        let wh = if self.c < 0.02 {
++            1.0
++        } else {
++            (1.0 - smoothstep(0.5 * self.wh, self.wh, wrap_angle(h - self.hue).abs()))
++                * smoothstep(0.005, 0.025, c)
++        };
++        if wh <= 0.0 {
++            return 0.0;
++        }
++        let wc = 1.0 - smoothstep(0.5 * self.wc, self.wc, (c - self.c).abs());
++        let wl = 1.0 - smoothstep(0.5 * self.wl, self.wl, (l - self.l).abs());
++        wh * wc * wl
++    }
++
++    #[inline]
++    fn apply(&self, l: &mut f32, c: &mut f32, h: &mut f32) {
++        let w = self.weight(*l, *c, *h);
++        if w <= 0.0 {
++            return;
++        }
++        *h += w * (self.var * wrap_angle(*h - self.hue) + self.dh);
++        *c += w * self.var * (*c - self.c);
++        *c = (*c * (1.0 + w * self.sat)).max(0.0);
++        *l += w * (self.var * (*l - self.l) + self.dl);
++    }
++}
++
++#[inline]
++fn wrap_angle(angle: f32) -> f32 {
++    let two_pi = 2.0 * std::f32::consts::PI;
++    let mut r = (angle + std::f32::consts::PI) % two_pi;
++    if r < 0.0 {
++        r += two_pi;
++    }
++    r - std::f32::consts::PI
++}
++
+ /// S41: the whole-frame glow at a quarter of each side, as the old
+ /// engine's `ApplyOpticalAndFilmEffects` builds it: the encoded display
+ /// color masked by its squared highlight term, box-blurred separably.
+@@ -319,6 +426,10 @@ pub struct Baked {
+     /// S45: the camera calibration stage ([`CalibrationPlan`]). Global
+     /// only: a mask carries a look, not the camera's calibration.
+     pub calibration: Option<CalibrationPlan>,
++    /// S46: the Point Color stage ([`PointColorPlan`]). Global only, as
++    /// the calibration is: targeted adjustments are the picture's, and a
++    /// mask carries a look.
++    pub point_color: Option<PointColorPlan>,
+ }
+ 
+ /// What the finish is handed. A raw's develop is a scene, which the
+@@ -604,6 +715,7 @@ impl Baked {
+             fujifilm: None,
+             optics: Optics::default(),
+             calibration: None,
++            point_color: None,
+         }
+     }
+ 
+@@ -628,6 +740,7 @@ impl Baked {
+                 halation: edit.halation.clamp(0.0, 1.0),
+             },
+             calibration: CalibrationPlan::of(&edit.calibration),
++            point_color: PointColorPlan::of(&edit.point_color),
+             ..Self::of(&edit.look())
+         }
+     }
+@@ -1449,6 +1562,14 @@ pub fn finish_pixel_display(
+             crate::gamut::look_kept(look, c)
+         };
+     }
++    // S46: Point Color after the look table, the old engine's post-LUT
++    // slot. The targets were sampled from the displayed picture, so the
++    // stage runs where the picture is display-referred, after every
++    // curve and the look, and before the vignette shown. It is pointwise:
++    // a region gets the same pixels as the crop of the whole develop.
++    if let Some(plan) = &global.point_color {
++        c = plan.pixel(c);
++    }
+     // The vignette on the picture as shown: after the display curve,
+     // every point and color curve and the look table, so a bright edge
+     // darkens with the rest, and before the output sharpen and the
+@@ -3633,6 +3754,7 @@ mod tests {
+             grain: 0.0,
+             optics: Optics::default(),
+             calibration: None,
++            point_color: None,
+         };
+         finish_pixel(px, &global, &[], m)
+     }
+@@ -3666,6 +3788,7 @@ mod tests {
+             grain: 0.0,
+             optics: Optics::default(),
+             calibration: None,
++            point_color: None,
+         }
+     }
+ 
+@@ -4796,6 +4919,7 @@ mod tests {
+                 grain: 0.0,
+                 optics: Optics::default(),
+                 calibration: None,
++                point_color: None,
+             };
+             let mut last = -1.0;
+             for i in 0..=1400 {
+@@ -5484,6 +5608,7 @@ mod tests {
+             grain: 0.0,
+             optics: Optics::default(),
+             calibration: None,
++            point_color: None,
+         };
+         let g = guide.map(|g| (g.at(x as f32 + 0.5, y as f32 + 0.5), g.range));
+         let px = image.pixel(x, y);
+@@ -6591,6 +6716,7 @@ mod tests {
+             grain: 0.0,
+             optics: Optics::default(),
+             calibration: None,
++            point_color: None,
+         };
+         let m = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+         let out = finish_pixel(px, &global, &[], &m);
+@@ -6642,6 +6768,7 @@ mod tests {
+             grain: 0.0,
+             optics: Optics::default(),
+             calibration: None,
++            point_color: None,
+         };
+         let bare = Baked {
+             fujifilm: None,
+@@ -6736,6 +6863,7 @@ mod tests {
+             grain: 0.0,
+             optics: Optics::default(),
+             calibration: None,
++            point_color: None,
+         };
+         let local = Baked {
+             fujifilm: None,
+@@ -8922,3 +9050,238 @@ mod s45_calibration_tests {
+         }
+     }
+ }
++
++/// S46: the Point Color stage. The reference repeats Fujify's
++/// `CompiledPointTarget` in the sRGB-basis Oklab the old engine used;
++/// the plan reads the working space's, the same physical color's.
++#[cfg(test)]
++mod s46_point_color_tests {
++    use super::*;
++    use greycard_core::color::{invert3, Oklab, SRGB_TO_LMS};
++
++    fn swatch(lum: f32, chroma: f32, hue: f32) -> PointSwatch {
++        PointSwatch {
++            lum,
++            chroma,
++            hue,
++            ..PointSwatch::default()
++        }
++    }
++
++    fn old_pixel(c: [f32; 3], pc: &PointColor) -> [f32; 3] {
++        // The old engine's sRGB Oklab, reached from the working pixel.
++        let ok = Oklab {
++            to_lms: SRGB_TO_LMS,
++            from_lms: invert3(SRGB_TO_LMS).unwrap(),
++        };
++        let to_srgb = crate::fujifilm::working_to_srgb_rows();
++        let from_srgb = invert3(to_srgb).unwrap();
++        let lab = ok.of(apply3(&to_srgb, c));
++        let mut l = lab[0];
++        let mut chroma = lab[1].hypot(lab[2]);
++        let mut hue = lab[2].atan2(lab[1]);
++        for s in pc.swatches.iter().filter(|s| !s.is_neutral()).take(8) {
++            let k = (s.range.clamp(0.0, 100.0) / 50.0).max(0.05);
++            let target = s.chroma.max(0.0);
++            let h = s.hue.to_radians();
++            let dh = s.hue_shift.clamp(-100.0, 100.0) / 100.0 * 0.50;
++            let sat = s.sat_shift.clamp(-100.0, 100.0) / 100.0;
++            let dl = s.lum_shift.clamp(-100.0, 100.0) / 100.0 * 0.20;
++            let var = s.variance.clamp(-100.0, 100.0) / 100.0 * 0.80;
++            let wh = (0.10 + 0.60 * (s.hue_range.clamp(0.0, 100.0) / 100.0)) * k;
++            let wc = (0.02 + 0.12 * (s.sat_range.clamp(0.0, 100.0) / 100.0)) * k;
++            let wl = (0.05 + 0.40 * (s.lum_range.clamp(0.0, 100.0) / 100.0)) * k;
++            let hue_gate = if target < 0.02 {
++                1.0
++            } else {
++                (1.0 - smoothstep(0.5 * wh, wh, wrap_angle(hue - h).abs()))
++                    * smoothstep(0.005, 0.025, chroma)
++            };
++            let w = if hue_gate <= 0.0 {
++                0.0
++            } else {
++                hue_gate
++                    * (1.0 - smoothstep(0.5 * wc, wc, (chroma - target).abs()))
++                    * (1.0 - smoothstep(0.5 * wl, wl, (l - s.lum).abs()))
++            };
++            if w <= 0.0 {
++                continue;
++            }
++            hue += w * (var * wrap_angle(hue - h) + dh);
++            chroma += w * var * (chroma - target);
++            chroma = (chroma * (1.0 + w * sat)).max(0.0);
++            l += w * (var * (l - s.lum) + dl);
++        }
++        let (sin, cos) = hue.sin_cos();
++        apply3(&from_srgb, ok.to_rgb([l, chroma * cos, chroma * sin]))
++    }
++
++    #[test]
++    fn neutral_or_empty_is_absent() {
++        assert!(PointColorPlan::of(&PointColor::default()).is_none());
++        let neutral = PointColor {
++            swatches: vec![PointSwatch::default(), swatch(0.4, 0.2, 120.0)],
++        };
++        assert!(neutral.is_neutral());
++        assert!(PointColorPlan::of(&neutral).is_none());
++    }
++
++    #[test]
++    fn matches_the_old_formula_and_is_deterministic() {
++        let mut first = swatch(0.62, 0.12, 35.0);
++        first.hue_shift = 15.0;
++        first.sat_shift = -40.0;
++        first.lum_shift = 10.0;
++        first.variance = 20.0;
++        first.range = 60.0;
++        first.hue_range = 45.0;
++        first.sat_range = 55.0;
++        first.lum_range = 65.0;
++        let mut second = swatch(0.4, 0.08, 200.0);
++        second.hue_shift = -25.0;
++        second.sat_shift = 30.0;
++        second.variance = -10.0;
++        second.range = 40.0;
++        let pc = PointColor {
++            swatches: vec![first, second],
++        };
++        let plan = PointColorPlan::of(&pc).unwrap();
++        for c in [
++            [0.02, 0.03, 0.01],
++            [0.18, 0.18, 0.18],
++            [0.2, 0.35, 0.1],
++            [0.8, 0.6, 0.4],
++        ] {
++            let got = plan.pixel(c);
++            let old = old_pixel(c, &pc);
++            for i in 0..3 {
++                assert!((got[i] - old[i]).abs() < 1e-5, "{c:?}: {got:?} {old:?}");
++            }
++            assert_eq!(got, plan.pixel(c));
++        }
++    }
++
++    #[test]
++    fn a_target_moves_its_color_and_leaves_a_far_hue() {
++        let mut target = swatch(0.6, 0.15, 40.0);
++        target.sat_shift = -100.0;
++        let pc = PointColor {
++            swatches: vec![target],
++        };
++        let plan = PointColorPlan::of(&pc).unwrap();
++        // A working-space orange near the target loses chroma.
++        let orange = [0.5, 0.2, 0.03];
++        let moved = plan.pixel(orange);
++        let before = oklab(orange);
++        let after = oklab(moved);
++        assert!(
++            before[1].hypot(before[2]) > after[1].hypot(after[2]) + 1e-3,
++            "{before:?} {after:?}"
++        );
++        // A blue far in hue does not move beyond the Oklab round trip.
++        let blue = [0.02, 0.05, 0.6];
++        let round_trip = PointColorPlan {
++            swatches: Vec::new(),
++        }
++        .pixel(blue);
++        let out = plan.pixel(blue);
++        for i in 0..3 {
++            assert!((out[i] - round_trip[i]).abs() < 1e-6, "{out:?} {round_trip:?}");
++            assert!((out[i] - blue[i]).abs() < 1e-4, "{out:?} {blue:?}");
++        }
++    }
++
++    #[test]
++    fn swatches_apply_in_list_order() {
++        let c = [0.4, 0.1, 0.02];
++        let lab = oklab(c);
++        let hue = lab[2].atan2(lab[1]).to_degrees();
++        let chroma = lab[1].hypot(lab[2]);
++        let mut first = swatch(lab[0], chroma, hue);
++        first.hue_shift = 50.0;
++        let mut second = swatch(lab[0], chroma, hue);
++        second.hue_shift = -50.0;
++        second.variance = 80.0;
++        for s in [&mut first, &mut second] {
++            s.range = 100.0;
++            s.hue_range = 100.0;
++            s.sat_range = 100.0;
++            s.lum_range = 100.0;
++        }
++        let forward = PointColorPlan::of(&PointColor {
++            swatches: vec![first.clone(), second.clone()],
++        })
++        .unwrap()
++        .pixel(c);
++        let backward = PointColorPlan::of(&PointColor {
++            swatches: vec![second, first],
++        })
++        .unwrap()
++        .pixel(c);
++        assert_ne!(forward, backward);
++    }
++
++    #[test]
++    fn only_the_first_eight_active_swatches_act() {
++        let mut active = swatch(0.5, 0.1, 0.0);
++        active.hue_shift = 10.0;
++        let pc = PointColor {
++            swatches: (0..10).map(|_| active.clone()).collect(),
++        };
++        assert_eq!(PointColorPlan::of(&pc).unwrap().swatches.len(), 8);
++    }
++
++    #[test]
++    fn bands_and_the_whole_frame_agree_with_point_color() {
++        let (w, h) = (5, 3);
++        let mut image = WorkingImage::new(w, h);
++        for (i, v) in image.data.iter_mut().enumerate() {
++            *v = ((i * 2654435761) % 997) as f32 / 997.0 * 0.6 + 0.01;
++        }
++        let mut edit = Edit::default();
++        let mut s = swatch(0.5, 0.1, 30.0);
++        s.sat_shift = 50.0;
++        s.hue_shift = 10.0;
++        edit.point_color = PointColor { swatches: vec![s] };
++        let global = Baked::global(&edit, Source::SCENE);
++        assert!(global.point_color.is_some());
++        let to_out = crate::export::Space::Srgb.matrix();
++        let run = |band: usize| {
++            finish_in_bands(
++                band,
++                &image,
++                1.0,
++                None,
++                &global,
++                &[],
++                |x, y| ((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32),
++                |_, _| (0.0, None),
++                None,
++                None,
++                None,
++                &to_out,
++                |[r, g, b]: [f32; 3], x, y| [r, g, b, x as f32, y as f32],
++            )
++        };
++        let whole = run(h);
++        assert_eq!(run(1), whole);
++        for (i, px) in whole.as_chunks::<5>().0.iter().enumerate() {
++            let (x, y) = (i % w, i / w);
++            let direct = finish_pixel_display(
++                image.pixel(x, y),
++                &global,
++                &[],
++                0.0,
++                None,
++                None,
++                None,
++                None,
++            );
++            assert_eq!(
++                [px[0], px[1], px[2]],
++                finish_pixel_output(direct, &global, None, &to_out),
++                "at {x},{y}"
++            );
++        }
++    }
++}

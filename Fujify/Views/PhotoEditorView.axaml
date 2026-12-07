@@ -2400,10 +2400,11 @@
 
                                 <StackPanel Spacing="6" IsVisible="{Binding IsRecipeToneSectionExpanded}">
 
-                                <!-- Dynamic Range -->
+                                <!-- Dynamic Range: Fujify's DR steps, GreyCard's continuous shoulder -->
                                 <Grid ColumnDefinitions="Auto,*" VerticalAlignment="Center">
                                     <TextBlock Grid.Column="0" Text="{loc:Loc EditorDynamicRange}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                     <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8"
+                                            IsVisible="{Binding IsRenderEngineFujifyActive}"
                                             IsEnabled="{Binding Controls.DynamicRangeEnabled}" ToolTip.Tip="{Binding Controls.DynamicRangeReason}">
                                         <Grid ColumnDefinitions="*,*,*">
                                             <Button Grid.Column="0" Classes="seg-btn" Classes.active="{Binding IsDr100}" Command="{Binding SetDynamicRangeCommand}" CommandParameter="100" Content="DR100"/>
@@ -2411,6 +2412,11 @@
                                             <Button Grid.Column="2" Classes="seg-btn" Classes.active="{Binding IsDr400}" Command="{Binding SetDynamicRangeCommand}" CommandParameter="400" Content="DR400"/>
                                         </Grid>
                                     </Border>
+                                    <Grid Grid.Column="1" ColumnDefinitions="*,Auto" IsVisible="{Binding IsRenderEngineGreyCardActive}">
+                                        <Slider Grid.Column="0" Classes="editor-slider" Minimum="100" Maximum="400" Value="{Binding GreyCardDynamicRange}"
+                                                IsEnabled="{Binding Controls.DynamicRangeEnabled}" ToolTip.Tip="{Binding Controls.DynamicRangeReason}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardDynamicRange, StringFormat='DR {0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                    </Grid>
                                 </Grid>
 
                                 <Grid ColumnDefinitions="*,Auto">
@@ -3099,7 +3105,7 @@
                                     </Button>
                                     <Button Grid.Column="1" Command="{Binding TogglePickPointColorCommand}"
                                             Classes="seg-btn" Classes.active="{Binding IsPickingPointColor}"
-                                            Padding="8,2" FontSize="10" Margin="0,0,6,0" Content="+ Pick"
+                                            Padding="8,2" FontSize="10" Margin="0,0,6,0" Content="{loc:Loc EditorPointColorPick}"
                                             IsEnabled="{Binding Controls.PointColorEnabled}"/>
                                     <Button Grid.Column="2" Command="{Binding ResetPointColorsCommand}" Classes="hyperlink" Content="{loc:Loc EditorReset}" FontSize="10"
                                             IsEnabled="{Binding Controls.PointColorEnabled}"/>
@@ -3127,23 +3133,23 @@
                                 <StackPanel Spacing="6" IsVisible="{Binding HasSelectedPointColor}">
                                     <Grid ColumnDefinitions="*,Auto">
                                         <CheckBox Classes="editor-check" IsChecked="{Binding VisualizePointColorRange}" Content="{loc:Loc EditorPointColorVisualize}"/>
-                                        <Button Grid.Column="1" Command="{Binding RemoveSelectedPointColorCommand}" Classes="hyperlink" Content="Remove" FontSize="10"/>
+                                        <Button Grid.Column="1" Command="{Binding RemoveSelectedPointColorCommand}" Classes="hyperlink" Content="{loc:Loc EditorPointColorRemove}" FontSize="10"/>
                                     </Grid>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Hue Shift" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointHueShift, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorPointColorHueShift}" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointHueShift, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding SelectedPointHueShift}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Sat Shift" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointSatShift, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorPointColorSatShift}" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointSatShift, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding SelectedPointSatShift}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Lum Shift" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointLumShift, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorPointColorLumShift}" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointLumShift, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding SelectedPointLumShift}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Variance" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointVariance, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorPointColorVariance}" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointVariance, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding SelectedPointVariance}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Range" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointRange, StringFormat='{}{0:F0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorPointColorRange}" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointRange, StringFormat='{}{0:F0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding SelectedPointRange}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Hue Range" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointHueRange, StringFormat='{}{0:F0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorPointColorHueRange}" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointHueRange, StringFormat='{}{0:F0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding SelectedPointHueRange}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Sat Range" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointSatRange, StringFormat='{}{0:F0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorPointColorSatRange}" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointSatRange, StringFormat='{}{0:F0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding SelectedPointSatRange}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Lum Range" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointLumRange, StringFormat='{}{0:F0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorPointColorLumRange}" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointLumRange, StringFormat='{}{0:F0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding SelectedPointLumRange}"/>
                                 </StackPanel>
                                 </StackPanel>
@@ -3232,7 +3238,7 @@
                                             <PathIcon Data="M8.59 16.59 13.17 12 8.59 7.41 10 6l6 6-6 6z"
                                                       Width="9" Height="9" Foreground="{DynamicResource AppTextSecondaryBrush}"
                                                       IsVisible="{Binding !IsCalibrationSectionExpanded}"/>
-                                            <TextBlock Text="CALIBRATION" Classes="editor-section-title" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                            <TextBlock Text="{loc:Loc EditorCalibration}" Classes="editor-section-title" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}"/>
                                         </StackPanel>
                                     </Button>
                                     <Button Grid.Column="1" Command="{Binding ResetCalibrationCommand}" Classes="hyperlink" Content="{loc:Loc EditorReset}" FontSize="10"/>
@@ -3240,22 +3246,22 @@
 
                                 <StackPanel Spacing="6" IsVisible="{Binding IsCalibrationSectionExpanded}"
                                         IsEnabled="{Binding Controls.CalibrationEnabled}" ToolTip.Tip="{Binding Controls.CalibrationReason}">
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Shadow Tint" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding CalShadowTint, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorCalShadowTint}" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding CalShadowTint, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding CalShadowTint}"/>
 
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Red Primary Hue" Classes="editor-label" Foreground="#FFFF6B6B"/><TextBlock Grid.Column="1" Text="{Binding CalRedHue, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorCalRedHue}" Classes="editor-label" Foreground="#FFFF6B6B"/><TextBlock Grid.Column="1" Text="{Binding CalRedHue, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding CalRedHue}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Red Primary Sat" Classes="editor-label" Foreground="#FFFF9A9A"/><TextBlock Grid.Column="1" Text="{Binding CalRedSaturation, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorCalRedSat}" Classes="editor-label" Foreground="#FFFF9A9A"/><TextBlock Grid.Column="1" Text="{Binding CalRedSaturation, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding CalRedSaturation}"/>
 
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Green Primary Hue" Classes="editor-label" Foreground="#FF6BFF95"/><TextBlock Grid.Column="1" Text="{Binding CalGreenHue, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorCalGreenHue}" Classes="editor-label" Foreground="#FF6BFF95"/><TextBlock Grid.Column="1" Text="{Binding CalGreenHue, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding CalGreenHue}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Green Primary Sat" Classes="editor-label" Foreground="#FF9DFFB8"/><TextBlock Grid.Column="1" Text="{Binding CalGreenSaturation, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorCalGreenSat}" Classes="editor-label" Foreground="#FF9DFFB8"/><TextBlock Grid.Column="1" Text="{Binding CalGreenSaturation, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding CalGreenSaturation}"/>
 
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Blue Primary Hue" Classes="editor-label" Foreground="#FF6EB8FF"/><TextBlock Grid.Column="1" Text="{Binding CalBlueHue, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorCalBlueHue}" Classes="editor-label" Foreground="#FF6EB8FF"/><TextBlock Grid.Column="1" Text="{Binding CalBlueHue, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding CalBlueHue}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Blue Primary Sat" Classes="editor-label" Foreground="#FFA3D2FF"/><TextBlock Grid.Column="1" Text="{Binding CalBlueSaturation, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorCalBlueSat}" Classes="editor-label" Foreground="#FFA3D2FF"/><TextBlock Grid.Column="1" Text="{Binding CalBlueSaturation, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding CalBlueSaturation}"/>
                                 </StackPanel>
                             </StackPanel>

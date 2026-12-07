@@ -195,6 +195,175 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void ContinuousDynamicRangeInheritsAndRoundTrips()
+        {
+            static JsonElement Tone(string json)
+            {
+                using var doc = JsonDocument.Parse(json);
+                return doc.RootElement.GetProperty("light").GetProperty("tone").Clone();
+            }
+
+            // A neutral edit writes no shoulder, as before S45.
+            Assert.False(Tone(GreyCardEditMapper.ToJson(new RawEditParameters()))
+                .TryGetProperty("dynamic_range", out _));
+
+            // Fujify's step is inherited by GreyCard until the slider moves.
+            Assert.Equal(200f, Tone(GreyCardEditMapper.ToJson(
+                new RawEditParameters { DynamicRange = 200 }))
+                .GetProperty("dynamic_range").GetSingle(), 3);
+
+            var moved = new RawEditParameters
+            {
+                DynamicRange = 400,
+                GreyCardDynamicRange = 137f
+            };
+            Assert.Equal(137f, Tone(GreyCardEditMapper.ToJson(moved))
+                .GetProperty("dynamic_range").GetSingle(), 3);
+            var back = GreyCardEditMapper.FromJson(GreyCardEditMapper.ToJson(moved));
+            Assert.NotNull(back);
+            Assert.Equal(137f, back!.Edit.GreyCardDynamicRange!.Value, 3);
+
+            // An explicit 100 is off and overrides the inherited DR400 step.
+            var off = new RawEditParameters
+            {
+                DynamicRange = 400,
+                GreyCardDynamicRange = 100f
+            };
+            Assert.False(Tone(GreyCardEditMapper.ToJson(off))
+                .TryGetProperty("dynamic_range", out _));
+            var offBack = GreyCardEditMapper.FromJson(GreyCardEditMapper.ToJson(off));
+            Assert.Null(offBack!.Edit.GreyCardDynamicRange);
+        }
+
+        [Fact]
+        public void CalibrationRoundTripsAndIsOmittedWhenNeutral()
+        {
+            using (var neutralDoc = JsonDocument.Parse(
+                       GreyCardEditMapper.ToJson(new RawEditParameters())))
+            {
+                Assert.False(neutralDoc.RootElement.TryGetProperty("calibration", out _));
+            }
+
+            var edit = new RawEditParameters();
+            edit.Calibration.ShadowTint = -20f;
+            edit.Calibration.RedHue = 15f;
+            edit.Calibration.RedSaturation = 30f;
+            edit.Calibration.GreenHue = -10f;
+            edit.Calibration.GreenSaturation = 40f;
+            edit.Calibration.BlueHue = 5f;
+            edit.Calibration.BlueSaturation = -25f;
+
+            string json = GreyCardEditMapper.ToJson(edit);
+            using (var doc = JsonDocument.Parse(json))
+            {
+                JsonElement cal = doc.RootElement.GetProperty("calibration");
+                Assert.Equal(-20f, cal.GetProperty("shadow_tint").GetSingle(), 3);
+                Assert.Equal(15f, cal.GetProperty("red_hue").GetSingle(), 3);
+                Assert.Equal(30f, cal.GetProperty("red_saturation").GetSingle(), 3);
+                Assert.Equal(-10f, cal.GetProperty("green_hue").GetSingle(), 3);
+                Assert.Equal(40f, cal.GetProperty("green_saturation").GetSingle(), 3);
+                Assert.Equal(5f, cal.GetProperty("blue_hue").GetSingle(), 3);
+                Assert.Equal(-25f, cal.GetProperty("blue_saturation").GetSingle(), 3);
+            }
+
+            var back = GreyCardEditMapper.FromJson(json);
+            Assert.NotNull(back);
+            Assert.Equal(-20f, back!.Edit.Calibration.ShadowTint, 3);
+            Assert.Equal(15f, back.Edit.Calibration.RedHue, 3);
+            Assert.Equal(30f, back.Edit.Calibration.RedSaturation, 3);
+            Assert.Equal(-10f, back.Edit.Calibration.GreenHue, 3);
+            Assert.Equal(40f, back.Edit.Calibration.GreenSaturation, 3);
+            Assert.Equal(5f, back.Edit.Calibration.BlueHue, 3);
+            Assert.Equal(-25f, back.Edit.Calibration.BlueSaturation, 3);
+        }
+
+        [Fact]
+        public void PointColorRoundTripsAndIsOmittedWhenEmptyOrNeutral()
+        {
+            using (var empty = JsonDocument.Parse(
+                       GreyCardEditMapper.ToJson(new RawEditParameters())))
+            {
+                Assert.False(empty.RootElement.TryGetProperty("point_color", out _));
+            }
+
+            var neutral = new RawEditParameters();
+            neutral.PointColors.Add(new PointColorTarget
+            {
+                Lum = 0.6f,
+                Chroma = 0.2f,
+                HueDeg = 30f
+            });
+            using (var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(neutral)))
+            {
+                Assert.False(doc.RootElement.TryGetProperty("point_color", out _),
+                    "a swatch with every shift at zero acts on no pixel");
+            }
+
+            var edit = new RawEditParameters();
+            edit.PointColors.Add(new PointColorTarget
+            {
+                Lum = 0.62f,
+                Chroma = 0.13f,
+                HueDeg = 35f,
+                HueShift = 15f,
+                SatShift = -40f,
+                LumShift = 10f,
+                Variance = 20f,
+                Range = 60f,
+                HueRange = 45f,
+                SatRange = 55f,
+                LumRange = 65f
+            });
+            edit.PointColors.Add(new PointColorTarget
+            {
+                Lum = 0.3f,
+                Chroma = 0.05f,
+                HueDeg = 210f,
+                HueShift = -25f,
+                SatShift = 30f,
+                Variance = -10f,
+                Range = 40f
+            });
+
+            string json = GreyCardEditMapper.ToJson(edit);
+            using (var doc = JsonDocument.Parse(json))
+            {
+                JsonElement swatches = doc.RootElement
+                    .GetProperty("point_color").GetProperty("swatches");
+                Assert.Equal(2, swatches.GetArrayLength());
+                JsonElement first = swatches[0];
+                Assert.Equal(0.62f, first.GetProperty("lum").GetSingle(), 4);
+                Assert.Equal(0.13f, first.GetProperty("chroma").GetSingle(), 4);
+                Assert.Equal(35f, first.GetProperty("hue").GetSingle(), 4);
+                Assert.Equal(15f, first.GetProperty("hue_shift").GetSingle(), 4);
+                Assert.Equal(-40f, first.GetProperty("sat_shift").GetSingle(), 4);
+                Assert.Equal(10f, first.GetProperty("lum_shift").GetSingle(), 4);
+                Assert.Equal(20f, first.GetProperty("variance").GetSingle(), 4);
+                Assert.Equal(60f, first.GetProperty("range").GetSingle(), 4);
+                Assert.Equal(45f, first.GetProperty("hue_range").GetSingle(), 4);
+                Assert.Equal(55f, first.GetProperty("sat_range").GetSingle(), 4);
+                Assert.Equal(65f, first.GetProperty("lum_range").GetSingle(), 4);
+            }
+
+            var back = GreyCardEditMapper.FromJson(json);
+            Assert.NotNull(back);
+            Assert.Equal(2, back!.Edit.PointColors.Count);
+            Assert.Equal(0.62f, back.Edit.PointColors[0].Lum, 4);
+            Assert.Equal(0.13f, back.Edit.PointColors[0].Chroma, 4);
+            Assert.Equal(35f, back.Edit.PointColors[0].HueDeg, 4);
+            Assert.Equal(15f, back.Edit.PointColors[0].HueShift, 4);
+            Assert.Equal(-40f, back.Edit.PointColors[0].SatShift, 4);
+            Assert.Equal(10f, back.Edit.PointColors[0].LumShift, 4);
+            Assert.Equal(20f, back.Edit.PointColors[0].Variance, 4);
+            Assert.Equal(60f, back.Edit.PointColors[0].Range, 4);
+            Assert.Equal(45f, back.Edit.PointColors[0].HueRange, 4);
+            Assert.Equal(55f, back.Edit.PointColors[0].SatRange, 4);
+            Assert.Equal(65f, back.Edit.PointColors[0].LumRange, 4);
+            Assert.Equal(210f, back.Edit.PointColors[1].HueDeg, 4);
+            Assert.Equal(-25f, back.Edit.PointColors[1].HueShift, 4);
+        }
+
+        [Fact]
         public void DetailUnitsAndRoundTrip()
         {
             var edit = new RawEditParameters

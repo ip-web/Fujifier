@@ -155,10 +155,124 @@ pub struct Edit {
     pub highlight_diffusion: f32,
     #[serde(default, skip_serializing_if = "optics_zero")]
     pub halation: f32,
+    /// S45: Lightroom camera calibration, the R/G/B primary hue and
+    /// saturation and the shadow tint, each -100..100. A pointwise stage
+    /// on the exposed scene, before the mixer and the tone, in linear
+    /// sRGB as Fujify builds it. Neutral is left out of the sidecar, so
+    /// an edit that never used it keeps the bytes it always wrote.
+    #[serde(default, skip_serializing_if = "CameraCalibration::is_neutral")]
+    pub calibration: CameraCalibration,
+    /// S46: Fujify's Point Color, targeted OkLCh adjustments on the
+    /// display-referred picture after the look table. Each swatch names
+    /// a sampled Oklab target and a range around it; a swatch with every
+    /// shift at zero (within 0.05, as Fujify's neutral test) is kept for
+    /// the panel but does not act. Empty or all-neutral is left out of
+    /// the sidecar, so an edit that never used it keeps the bytes it
+    /// always wrote.
+    #[serde(default, skip_serializing_if = "PointColor::is_neutral")]
+    pub point_color: PointColor,
 }
 
 fn optics_zero(value: &f32) -> bool {
     *value == 0.0
+}
+
+/// S45: Lightroom's Camera Calibration panel. The seven sliders are
+/// -100..100; all at zero (within 0.05, as Fujify's own neutral test)
+/// leaves the picture untouched and is not written.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CameraCalibration {
+    pub shadow_tint: f32,
+    pub red_hue: f32,
+    pub red_saturation: f32,
+    pub green_hue: f32,
+    pub green_saturation: f32,
+    pub blue_hue: f32,
+    pub blue_saturation: f32,
+}
+
+impl CameraCalibration {
+    pub fn is_neutral(&self) -> bool {
+        [
+            self.shadow_tint,
+            self.red_hue,
+            self.red_saturation,
+            self.green_hue,
+            self.green_saturation,
+            self.blue_hue,
+            self.blue_saturation,
+        ]
+        .iter()
+        .all(|v| v.abs() < 0.05)
+    }
+}
+
+/// S46: Fujify's Point Color. A target is the sampled color in Oklab
+/// (`lum`, `chroma`, `hue` in degrees) and four shifts, −100..100, with
+/// the hue, chroma and lightness ranges, 0..100, that place the target's
+/// weight in the picture. The stage applies the active swatches in list
+/// order; Fujify's compiler acts on the first eight.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PointColor {
+    pub swatches: Vec<PointSwatch>,
+}
+
+impl PointColor {
+    /// Whether no swatch would change a pixel: empty, or every swatch
+    /// neutral as Fujify's own test reads one.
+    pub fn is_neutral(&self) -> bool {
+        self.swatches.iter().all(PointSwatch::is_neutral)
+    }
+}
+
+/// One Point Color target: the sampled Oklab color and its adjustments.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PointSwatch {
+    /// The sampled Oklab lightness, chroma, and hue (degrees).
+    pub lum: f32,
+    pub chroma: f32,
+    pub hue: f32,
+    /// Hue, saturation and lightness shifts, −100..100, and the settle
+    /// toward the target, −100..100.
+    pub hue_shift: f32,
+    pub sat_shift: f32,
+    pub lum_shift: f32,
+    pub variance: f32,
+    /// The range around the target, 0..100: the whole target's, and the
+    /// hue, chroma and lightness extents.
+    pub range: f32,
+    pub hue_range: f32,
+    pub sat_range: f32,
+    pub lum_range: f32,
+}
+
+impl PointSwatch {
+    pub fn is_neutral(&self) -> bool {
+        [self.hue_shift, self.sat_shift, self.lum_shift, self.variance]
+            .iter()
+            .all(|v| v.abs() < 0.05)
+    }
+}
+
+impl Default for PointSwatch {
+    fn default() -> Self {
+        Self {
+            lum: 0.5,
+            chroma: 0.1,
+            hue: 0.0,
+            hue_shift: 0.0,
+            sat_shift: 0.0,
+            lum_shift: 0.0,
+            variance: 0.0,
+            range: 50.0,
+            hue_range: 50.0,
+            sat_range: 50.0,
+            lum_range: 50.0,
+        }
+    }
 }
 
 fn is_unturned(turn: &u8) -> bool {
@@ -672,6 +786,8 @@ impl Default for Edit {
             fade: 0.0,
             highlight_diffusion: 0.0,
             halation: 0.0,
+            calibration: CameraCalibration::default(),
+            point_color: PointColor::default(),
         }
     }
 }

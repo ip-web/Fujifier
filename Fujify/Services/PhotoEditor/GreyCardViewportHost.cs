@@ -19,6 +19,7 @@
 
 using System;
 using System.Globalization;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -516,6 +517,11 @@ namespace Fujify.Services.PhotoEditor
                 return ViewportHostResult.Fallback(
                     "masks are active; the CPU preview renders them");
             }
+            if (!FinishIsGpuCompatible(request.Edit))
+            {
+                return ViewportHostResult.Fallback(
+                    "the dynamic-range shoulder, camera calibration or point color acts; the CPU finish renders it");
+            }
 
             lock (_renderLock)
             {
@@ -724,7 +730,7 @@ namespace Fujify.Services.PhotoEditor
             RawEditParameters e = request.Edit;
             return string.Create(CultureInfo.InvariantCulture,
                 $"{e.WhiteBalance}|{e.TemperatureKelvin:F2}|{e.Tint:F2}|{e.WbShiftRed}|{e.WbShiftBlue}|" +
-                $"{e.MonoFilter}|{e.DynamicRange}|" +
+                $"{e.MonoFilter}|" +
                 $"{e.Clarity:F2}|{e.Texture:F2}|{e.Structure:F2}|{e.Dehaze:F2}|{e.Defringe:F2}|" +
                 $"{e.NoiseReduction:F2}|{e.NoiseReductionDetail:F2}|{e.NoiseReductionContrast:F2}|" +
                 $"{e.ColorNoiseReduction:F2}|{e.ColorNoiseReductionDetail:F2}|{e.ColorNoiseReductionSmoothness:F2}|" +
@@ -743,7 +749,16 @@ namespace Fujify.Services.PhotoEditor
         /// visible region in the open image's coordinates. Crop, turns,
         /// flips, straighten and perspective stay on the CPU path until
         /// that mapping is exercised.</summary>
-        internal static bool GeometryIsIdentity(RawEditParameters e) =>
+        /// <summary>S45/S46: the WGSL view has no Dynamic range shoulder,
+/// Camera calibration or Point Color stage. While any acts the host
+/// keeps the CPU finish; all are pointwise, so this is a stage-coverage
+/// fallback, not a parity compromise.</summary>
+internal static bool FinishIsGpuCompatible(RawEditParameters e) =>
+    (e.GreyCardDynamicRange ?? (e.DynamicRange > 100 ? e.DynamicRange : 100f)) <= 100f &&
+    e.Calibration.IsNeutral &&
+    !e.PointColors.Any(p => !p.IsNeutral);
+
+internal static bool GeometryIsIdentity(RawEditParameters e) =>
             e.Rotation90Steps % 4 == 0 &&
             !e.FlipHorizontal && !e.FlipVertical &&
             Math.Abs(e.StraightenAngleDeg) < 1e-3f &&

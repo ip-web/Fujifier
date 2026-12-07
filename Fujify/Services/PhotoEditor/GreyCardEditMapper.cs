@@ -110,6 +110,15 @@ namespace Fujify.Services.PhotoEditor
                 writer.WriteNumber("shadows", Stops(edit.Shadows, ShadowsStops));
                 writer.WriteNumber("whites", Stops(edit.Whites, WhitesStops));
                 writer.WriteNumber("blacks", Clamp(edit.Blacks, -100f, 100f) / 100f * BlacksFraction);
+                // S45: a continuous DR100..400 shoulder. Null inherits the
+                // Fujify step, so a DR200/400 recipe keeps its look after
+                // the engine switch; 100 is off and is left out.
+                float? gcDr = edit.GreyCardDynamicRange
+                    ?? (edit.DynamicRange > 100 ? edit.DynamicRange : null);
+                if (gcDr is float dr && dr > 100f)
+                {
+                    writer.WriteNumber("dynamic_range", Clamp(dr, 100f, 400f));
+                }
                 writer.WriteEndObject();
                 writer.WriteEndObject();
 
@@ -132,6 +141,8 @@ namespace Fujify.Services.PhotoEditor
                 WriteVignette(writer, edit);
                 WriteGrain(writer, edit);
                 WriteOptics(writer, edit);
+                WriteCalibration(writer, edit);
+                WritePointColor(writer, edit);
                 GreyCardRetouch.WriteJson(writer, edit, frameAspect);
 
                 writer.WriteStartObject("fujifilm");
@@ -190,6 +201,11 @@ namespace Fujify.Services.PhotoEditor
                         edit.Whites = StopsInverse(ReadFloat(tone, "whites", 0f), WhitesStops);
                         edit.Blacks = Clamp(
                             ReadFloat(tone, "blacks", 0f) / BlacksFraction * 100f, -100f, 100f);
+                        if (tone.TryGetProperty("dynamic_range", out JsonElement dr) &&
+                            dr.ValueKind == JsonValueKind.Number)
+                        {
+                            edit.GreyCardDynamicRange = Clamp(dr.GetSingle(), 100f, 400f);
+                        }
                     }
                 }
                 ReadWhiteBalance(root, edit);
@@ -205,6 +221,8 @@ namespace Fujify.Services.PhotoEditor
                 ReadBlackWhite(root, edit);
                 ReadVignette(root, edit);
                 ReadGrain(root, edit);
+                ReadCalibration(root, edit);
+                ReadPointColor(root, edit);
                 if (root.TryGetProperty("geometry", out JsonElement geometry) &&
                     geometry.ValueKind == JsonValueKind.Object)
                 {
@@ -909,6 +927,125 @@ namespace Fujify.Services.PhotoEditor
             writer.WriteNumber("fade", fade);
             writer.WriteNumber("highlight_diffusion", diffusion);
             writer.WriteNumber("halation", halation);
+        }
+
+        private static void WriteCalibration(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            // S45: the seven Lightroom calibration sliders, -100..100, as
+            // native snake_case. Neutral is left out so an edit that never
+            // used the panel keeps the JSON it always wrote.
+            CameraCalibrationSettings cal = edit.Calibration;
+            if (cal.IsNeutral) return;
+            writer.WriteStartObject("calibration");
+            writer.WriteNumber("shadow_tint", Clamp(cal.ShadowTint, -100f, 100f));
+            writer.WriteNumber("red_hue", Clamp(cal.RedHue, -100f, 100f));
+            writer.WriteNumber("red_saturation", Clamp(cal.RedSaturation, -100f, 100f));
+            writer.WriteNumber("green_hue", Clamp(cal.GreenHue, -100f, 100f));
+            writer.WriteNumber("green_saturation", Clamp(cal.GreenSaturation, -100f, 100f));
+            writer.WriteNumber("blue_hue", Clamp(cal.BlueHue, -100f, 100f));
+            writer.WriteNumber("blue_saturation", Clamp(cal.BlueSaturation, -100f, 100f));
+            writer.WriteEndObject();
+        }
+
+        /// <summary>S46: Fujify's Point Color, active swatches only, in list
+        /// order. A neutral swatch changes no pixel, so it is left out;
+        /// an edit with none active therefore keeps its JSON bytes.</summary>
+        private static void WritePointColor(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            List<PointColorTarget> active = edit.PointColors
+                .Where(p => !p.IsNeutral)
+                .Take(8)
+                .ToList();
+            if (active.Count == 0) return;
+            writer.WriteStartObject("point_color");
+            writer.WriteStartArray("swatches");
+            foreach (PointColorTarget p in active)
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("lum", p.Lum);
+                writer.WriteNumber("chroma", MathF.Max(0f, p.Chroma));
+                writer.WriteNumber("hue", p.HueDeg);
+                writer.WriteNumber("hue_shift", Clamp(p.HueShift, -100f, 100f));
+                writer.WriteNumber("sat_shift", Clamp(p.SatShift, -100f, 100f));
+                writer.WriteNumber("lum_shift", Clamp(p.LumShift, -100f, 100f));
+                writer.WriteNumber("variance", Clamp(p.Variance, -100f, 100f));
+                writer.WriteNumber("range", Clamp(p.Range, 0f, 100f));
+                writer.WriteNumber("hue_range", Clamp(p.HueRange, 0f, 100f));
+                writer.WriteNumber("sat_range", Clamp(p.SatRange, 0f, 100f));
+                writer.WriteNumber("lum_range", Clamp(p.LumRange, 0f, 100f));
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        }
+
+        private static void ReadPointColor(JsonElement root, RawEditParameters edit)
+        {
+            if (!root.TryGetProperty("point_color", out JsonElement pc) ||
+                pc.ValueKind != JsonValueKind.Object ||
+                !pc.TryGetProperty("swatches", out JsonElement swatches) ||
+                swatches.ValueKind != JsonValueKind.Array)
+            {
+                return;
+            }
+            edit.PointColors.Clear();
+            foreach (JsonElement s in swatches.EnumerateArray())
+            {
+                if (edit.PointColors.Count >= 8) break;
+                if (s.ValueKind != JsonValueKind.Object) continue;
+                float lum = ReadFloat(s, "lum", 0.5f);
+                float chroma = MathF.Max(0f, ReadFloat(s, "chroma", 0.1f));
+                float hue = ReadFloat(s, "hue", 0f);
+                edit.PointColors.Add(new PointColorTarget
+                {
+                    Lum = lum,
+                    Chroma = chroma,
+                    HueDeg = hue,
+                    SwatchHex = SwatchHexFromOklch(lum, chroma, hue),
+                    HueShift = Clamp(ReadFloat(s, "hue_shift", 0f), -100f, 100f),
+                    SatShift = Clamp(ReadFloat(s, "sat_shift", 0f), -100f, 100f),
+                    LumShift = Clamp(ReadFloat(s, "lum_shift", 0f), -100f, 100f),
+                    Variance = Clamp(ReadFloat(s, "variance", 0f), -100f, 100f),
+                    Range = Clamp(ReadFloat(s, "range", 50f), 0f, 100f),
+                    HueRange = Clamp(ReadFloat(s, "hue_range", 50f), 0f, 100f),
+                    SatRange = Clamp(ReadFloat(s, "sat_range", 50f), 0f, 100f),
+                    LumRange = Clamp(ReadFloat(s, "lum_range", 50f), 0f, 100f)
+                });
+            }
+        }
+
+        /// <summary>The picked color a target names, for the swatch
+        /// button: the Oklab target back in display sRGB. The native
+        /// schema carries no label, only the color the stage reads.</summary>
+        private static string SwatchHexFromOklch(float l, float chroma, float hueDeg)
+        {
+            float h = hueDeg * (MathF.PI / 180f);
+            OkLabColorMath.OklabToLinearSrgb(
+                l, chroma * MathF.Cos(h), chroma * MathF.Sin(h),
+                out float lr, out float lg, out float lb);
+            byte r = ChannelByte(FLog2ColorPipeline.LinearToSrgbChannel(Clamp(lr, 0f, 1f)));
+            byte g = ChannelByte(FLog2ColorPipeline.LinearToSrgbChannel(Clamp(lg, 0f, 1f)));
+            byte b = ChannelByte(FLog2ColorPipeline.LinearToSrgbChannel(Clamp(lb, 0f, 1f)));
+            return $"#{r:X2}{g:X2}{b:X2}";
+        }
+
+        private static byte ChannelByte(float srgb) =>
+            (byte)Math.Clamp((int)MathF.Round(srgb * 255f), 0, 255);
+
+        private static void ReadCalibration(JsonElement root, RawEditParameters edit)
+        {
+            if (!root.TryGetProperty("calibration", out JsonElement cal) ||
+                cal.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+            edit.Calibration.ShadowTint = Clamp(ReadFloat(cal, "shadow_tint", 0f), -100f, 100f);
+            edit.Calibration.RedHue = Clamp(ReadFloat(cal, "red_hue", 0f), -100f, 100f);
+            edit.Calibration.RedSaturation = Clamp(ReadFloat(cal, "red_saturation", 0f), -100f, 100f);
+            edit.Calibration.GreenHue = Clamp(ReadFloat(cal, "green_hue", 0f), -100f, 100f);
+            edit.Calibration.GreenSaturation = Clamp(ReadFloat(cal, "green_saturation", 0f), -100f, 100f);
+            edit.Calibration.BlueHue = Clamp(ReadFloat(cal, "blue_hue", 0f), -100f, 100f);
+            edit.Calibration.BlueSaturation = Clamp(ReadFloat(cal, "blue_saturation", 0f), -100f, 100f);
         }
 
         private static void ReadDetail(JsonElement root, RawEditParameters edit)

@@ -1,0 +1,746 @@
+diff --git a/greycard-master/crates/greycard-edit/src/edit.rs b/greycard-master/crates/greycard-edit/src/edit.rs
+index ff5ada7..97f0a15 100644
+--- a/greycard-master/crates/greycard-edit/src/edit.rs
++++ b/greycard-master/crates/greycard-edit/src/edit.rs
+@@ -155,12 +155,50 @@ pub struct Edit {
+     pub highlight_diffusion: f32,
+     #[serde(default, skip_serializing_if = "optics_zero")]
+     pub halation: f32,
++    /// S45: Lightroom camera calibration, the R/G/B primary hue and
++    /// saturation and the shadow tint, each -100..100. A pointwise stage
++    /// on the exposed scene, before the mixer and the tone, in linear
++    /// sRGB as Fujify builds it. Neutral is left out of the sidecar, so
++    /// an edit that never used it keeps the bytes it always wrote.
++    #[serde(default, skip_serializing_if = "CameraCalibration::is_neutral")]
++    pub calibration: CameraCalibration,
+ }
+ 
+ fn optics_zero(value: &f32) -> bool {
+     *value == 0.0
+ }
+ 
++/// S45: Lightroom's Camera Calibration panel. The seven sliders are
++/// -100..100; all at zero (within 0.05, as Fujify's own neutral test)
++/// leaves the picture untouched and is not written.
++#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
++#[serde(default)]
++pub struct CameraCalibration {
++    pub shadow_tint: f32,
++    pub red_hue: f32,
++    pub red_saturation: f32,
++    pub green_hue: f32,
++    pub green_saturation: f32,
++    pub blue_hue: f32,
++    pub blue_saturation: f32,
++}
++
++impl CameraCalibration {
++    pub fn is_neutral(&self) -> bool {
++        [
++            self.shadow_tint,
++            self.red_hue,
++            self.red_saturation,
++            self.green_hue,
++            self.green_saturation,
++            self.blue_hue,
++            self.blue_saturation,
++        ]
++        .iter()
++        .all(|v| v.abs() < 0.05)
++    }
++}
++
+ fn is_unturned(turn: &u8) -> bool {
+     *turn == 0
+ }
+@@ -672,6 +710,7 @@ impl Default for Edit {
+             fade: 0.0,
+             highlight_diffusion: 0.0,
+             halation: 0.0,
++            calibration: CameraCalibration::default(),
+         }
+     }
+ }
+diff --git a/greycard-master/crates/greycard-edit/src/levels.rs b/greycard-master/crates/greycard-edit/src/levels.rs
+index 5dca8a0..866f9dc 100644
+--- a/greycard-master/crates/greycard-edit/src/levels.rs
++++ b/greycard-master/crates/greycard-edit/src/levels.rs
+@@ -58,6 +58,47 @@ pub const LEVELS: &[Level] = &[
+         name: "lift",
+         holds: |e| e.lift.is_some(),
+     },
++    // S41: the optical finish. A build at 13 reads it as zero and would
++    // drop the field from every state it writes.
++    Level {
++        level: 14,
++        name: "bleach_bypass",
++        holds: |e| e.bleach_bypass != 0.0,
++    },
++    Level {
++        level: 15,
++        name: "fade",
++        holds: |e| e.fade != 0.0,
++    },
++    Level {
++        level: 16,
++        name: "highlight_diffusion",
++        holds: |e| e.highlight_diffusion != 0.0,
++    },
++    Level {
++        level: 17,
++        name: "halation",
++        holds: |e| e.halation != 0.0,
++    },
++    // S45: the Dynamic range shoulder, on the global tone or a mask
++    // look's copy. A build at 17 reads it as none and would drop it.
++    Level {
++        level: 18,
++        name: "light.tone.dynamic_range",
++        holds: |e| {
++            e.light.tone.dynamic_range.is_some()
++                || e.adjustments
++                    .iter()
++                    .any(|a| a.look.light.tone.dynamic_range.is_some())
++        },
++    },
++    // S45: the camera calibration. A build at 18 reads it as neutral
++    // and would drop the seven sliders.
++    Level {
++        level: 19,
++        name: "calibration",
++        holds: |e| !e.calibration.is_neutral(),
++    },
+ ];
+ 
+ /// The highest level this build reads and writes under: the table's
+diff --git a/greycard-master/crates/greycard-edit/src/lib.rs b/greycard-master/crates/greycard-edit/src/lib.rs
+index 3ff0cd9..1791842 100644
+--- a/greycard-master/crates/greycard-edit/src/lib.rs
++++ b/greycard-master/crates/greycard-edit/src/lib.rs
+@@ -76,7 +76,9 @@ pub use versions::{LineMut, Version};
+ pub use vignette::Vignette;
+ pub use white::{LocalWhite, WhiteShift};
+ 
+-pub use edit::{Adjustment, DetailWants, Edit, Look, MAX_MASKS, overlay_changes};
++pub use edit::{
++    Adjustment, CameraCalibration, DetailWants, Edit, Look, MAX_MASKS, overlay_changes,
++};
+ pub use frames::{
+     apply_preset_into, apply_preset_to_line, meta_into, sync_into, sync_learned, turn_into,
+ };
+diff --git a/greycard-master/crates/greycard-edit/src/sidecar/floors_tests.rs b/greycard-master/crates/greycard-edit/src/sidecar/floors_tests.rs
+index 89f759e..e688d28 100644
+--- a/greycard-master/crates/greycard-edit/src/sidecar/floors_tests.rs
++++ b/greycard-master/crates/greycard-edit/src/sidecar/floors_tests.rs
+@@ -9,6 +9,9 @@ use crate::sync::{Stamp, join};
+ use crate::testing::{exposed, scratch};
+ use crate::{Error, VERSION};
+ 
++/// A write floor past every level this build knows: a newer build's.
++const NEWER: u32 = crate::levels::KNOWN + 1;
++
+ fn read(json: &str) -> Result<Sidecar> {
+     Sidecar::from_json(json, &Edit::default())
+ }
+@@ -55,9 +58,9 @@ fn schema_14(write: u32) -> String {
+ /// opens with what this build knows of it, and read-only.
+ #[test]
+ fn a_newer_build_s_file_opens_read_only() {
+-    let s = read(&schema_14(14)).unwrap();
++    let s = read(&schema_14(NEWER)).unwrap();
+     assert!(s.read_only());
+-    assert_eq!(s.newer, Some(14));
++    assert_eq!(s.newer, Some(NEWER));
+     assert_eq!(s.current().light.exposure, 0.5);
+     assert_eq!(s.history[0].edit().light.exposure, 0.25);
+     assert_eq!(s.meta.rating, 3);
+@@ -67,7 +70,7 @@ fn a_newer_build_s_file_opens_read_only() {
+         "an unknown value reads as the default"
+     );
+     assert_eq!(s.current().retouch.patches[0].method, Default::default());
+-    assert!(matches!(s.writable(), Err(Error::ReadOnly(14))));
++    assert!(matches!(s.writable(), Err(Error::ReadOnly(NEWER))));
+ }
+ 
+ /// A file whose write floor is this build's own is read and written as
+@@ -184,16 +187,16 @@ fn a_roughness_only_in_the_start_raises_nothing() {
+ /// holds what this build would read wrongly.
+ #[test]
+ fn a_read_floor_past_ours_is_refused() {
+-    let mut json: serde_json::Value = serde_json::from_str(&schema_14(14)).unwrap();
+-    json["floors"]["read"] = 14.into();
+-    assert!(matches!(read(&json.to_string()), Err(Error::Newer(14))));
++    let mut json: serde_json::Value = serde_json::from_str(&schema_14(NEWER)).unwrap();
++    json["floors"]["read"] = NEWER.into();
++    assert!(matches!(read(&json.to_string()), Err(Error::Newer(NEWER))));
+ }
+ 
+ /// A file with no floors is judged by its states, as before floors: one
+ /// past this schema is refused.
+ #[test]
+ fn a_file_with_no_floors_is_judged_by_its_states() {
+-    let mut json: serde_json::Value = serde_json::from_str(&schema_14(14)).unwrap();
++    let mut json: serde_json::Value = serde_json::from_str(&schema_14(NEWER)).unwrap();
+     json.as_object_mut().unwrap().remove("floors");
+     assert!(matches!(read(&json.to_string()), Err(Error::Newer(14))));
+ }
+@@ -207,7 +210,7 @@ fn nothing_writes_a_newer_build_s_file() {
+     let raw = dir.join("IMG_0001.CR3");
+     std::fs::write(&raw, b"raw").unwrap();
+     let path = Sidecar::path_for(&raw);
+-    let text = schema_14(14);
++    let text = schema_14(NEWER);
+     std::fs::write(&path, &text).unwrap();
+     let mut s = Sidecar::load(&raw, &Edit::default()).unwrap().unwrap();
+     assert!(!s.record(exposed(2.0)), "a step is refused");
+@@ -215,7 +218,7 @@ fn nothing_writes_a_newer_build_s_file() {
+     s.turn_by(1, Some(1.5));
+     assert!(matches!(
+         s.save_unchecked(&raw, Placement::Beside),
+-        Err(Error::ReadOnly(14))
++        Err(Error::ReadOnly(NEWER))
+     ));
+     let stamp = Stamp {
+         at: 1,
+@@ -223,10 +226,10 @@ fn nothing_writes_a_newer_build_s_file() {
+     };
+     assert!(matches!(
+         s.save_checked(&raw, Placement::Beside, &stamp),
+-        Err(Error::ReadOnly(14))
++        Err(Error::ReadOnly(NEWER))
+     ));
+     let elsewhere = dir.join("copy.gcd");
+-    assert!(matches!(s.write_to(&elsewhere), Err(Error::ReadOnly(14))));
++    assert!(matches!(s.write_to(&elsewhere), Err(Error::ReadOnly(NEWER))));
+     assert!(!elsewhere.exists());
+     assert_eq!(
+         std::fs::read_to_string(&path).unwrap(),
+@@ -250,7 +253,7 @@ fn a_newer_file_on_disk_or_in_a_join_is_not_written_over() {
+     let mut ours = Sidecar::load(&raw, &Edit::default()).unwrap().unwrap();
+     // A newer build saves the frame meanwhile.
+     let path = Sidecar::path_for(&raw);
+-    let text = schema_14(14);
++    let text = schema_14(NEWER);
+     std::fs::write(&path, &text).unwrap();
+     ours.record(exposed(1.5));
+     let stamp = Stamp {
+@@ -259,7 +262,7 @@ fn a_newer_file_on_disk_or_in_a_join_is_not_written_over() {
+     };
+     assert!(matches!(
+         ours.save_checked(&raw, Placement::Beside, &stamp),
+-        Err(Error::ReadOnly(14))
++        Err(Error::ReadOnly(NEWER))
+     ));
+     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+     let theirs = read(&text).unwrap();
+@@ -295,7 +298,7 @@ fn a_newer_build_s_copy_in_the_other_place_is_never_removed() {
+         ours.save_unchecked(&raw, ours_at).unwrap();
+         let newer = Sidecar::path_in(&raw, newer_at);
+         std::fs::create_dir_all(newer.parent().unwrap()).unwrap();
+-        let text = schema_14(14);
++        let text = schema_14(NEWER);
+         std::fs::write(&newer, &text).unwrap();
+         assert_eq!(Sidecar::find(&raw), Some(newer.clone()), "{newer_at:?}");
+         let s = Sidecar::load(&raw, &Edit::default()).unwrap().unwrap();
+@@ -333,7 +336,7 @@ fn a_copy_s_verdict_is_read_fresh_and_floors_from_the_head() {
+     let dir = scratch("floors-verdict");
+     let raw = dir.join("IMG_0001.CR3");
+     let path = Sidecar::path_for(&raw);
+-    std::fs::write(&path, schema_14(14)).unwrap();
++    std::fs::write(&path, schema_14(NEWER)).unwrap();
+     assert_eq!(Sidecar::copy_is(&path), crate::CopyIs::Kept);
+     assert!(super::by_newer_build(&path));
+     let mut ours = Sidecar::default();
+@@ -354,12 +357,12 @@ fn a_copy_s_verdict_is_read_fresh_and_floors_from_the_head() {
+     // Ours, then a newer build's of the same length in its place.
+     std::fs::write(&path, &text).unwrap();
+     assert_eq!(Sidecar::copy_is(&path), crate::CopyIs::Ours);
+-    let newer = schema_14(14);
++    let newer = schema_14(NEWER);
+     let newer = format!("{newer:<width$}", width = text.len().max(newer.len()));
+     std::fs::write(&path, &newer).unwrap();
+     assert_eq!(Sidecar::copy_is(&path), crate::CopyIs::Kept);
+     // A newer build's cut off mid-write.
+-    std::fs::write(&path, &schema_14(14)[..80]).unwrap();
++    std::fs::write(&path, &schema_14(NEWER)[..80]).unwrap();
+     assert_eq!(Sidecar::copy_is(&path), crate::CopyIs::Kept);
+     greycard_core::testing::remove_dir_retry(&dir);
+ }
+@@ -378,7 +381,7 @@ fn a_save_over_a_newer_file_keeps_ours_beside_it_and_goes_read_only() {
+     ours.save_unchecked(&raw, Placement::Beside).unwrap();
+     let mut ours = Sidecar::load(&raw, &Edit::default()).unwrap().unwrap();
+     let path = Sidecar::path_for(&raw);
+-    let text = schema_14(14);
++    let text = schema_14(NEWER);
+     std::fs::write(&path, &text).unwrap();
+     assert!(ours.record(exposed(1.75)));
+     let stamp = Stamp {
+@@ -388,7 +391,7 @@ fn a_save_over_a_newer_file_keeps_ours_beside_it_and_goes_read_only() {
+     let e = ours
+         .save_checked_said(&raw, Placement::Beside, &stamp)
+         .unwrap_err();
+-    assert!(matches!(e.error, Error::ReadOnly(14)));
++    assert!(matches!(e.error, Error::ReadOnly(NEWER)));
+     assert_eq!(e.asides.kept.len(), 1, "ours kept aside");
+     let kept = Sidecar::read_as_file(&e.asides.kept[0]).unwrap();
+     assert_eq!(kept.current().light.exposure, 1.75);
+diff --git a/greycard-master/crates/greycard-edit/src/sparse/census.rs b/greycard-master/crates/greycard-edit/src/sparse/census.rs
+index c485128..0a89fab 100644
+--- a/greycard-master/crates/greycard-edit/src/sparse/census.rs
++++ b/greycard-master/crates/greycard-edit/src/sparse/census.rs
+@@ -54,9 +54,9 @@ use crate::mask::{Component, LandscapeGroup, Mask, Person, Pick, Route, Shape, S
+ use crate::retouch::{self, Patch, Retouch};
+ use crate::sections::{WhiteMode, WhiteOffset, WhiteWire};
+ use crate::{
+-    Adjustment, BlackWhite, Camera, Color, Curves, Demosaic, Detail, DisplayCurve, Edit, Grading,
+-    Learned, Lens, LensChoice, Light, LocalGrain, LocalWhite, Look, LookLut, Mixer, Noise,
+-    OutputSharpen, Parametric, Sharpen, Tint, Tone, VERSION, Vignette, WhiteBalance,
++    Adjustment, BlackWhite, Camera, CameraCalibration, Color, Curves, Demosaic, Detail, DisplayCurve,
++    Edit, Grading, Learned, Lens, LensChoice, Light, LocalGrain, LocalWhite, Look, LookLut, Mixer,
++    Noise, OutputSharpen, Parametric, Sharpen, Tint, Tone, VERSION, Vignette, WhiteBalance,
+     camera::ProfileChoice, grading::Wheel, grain::Grain, look::LutChoice,
+ };
+ 
+@@ -95,6 +95,23 @@ pub(crate) const LATER: &[(&str, u32, &str)] = &[
+     ),
+     ("enum Shape::Depth {..}", 12, "variant"),
+     ("lift", 13, "null"),
++    // S41: the optical finish, four top-level fields.
++    ("bleach_bypass", 14, "0.0"),
++    ("fade", 15, "0.0"),
++    ("highlight_diffusion", 16, "0.0"),
++    ("halation", 17, "0.0"),
++    // S45: the global tone shoulder and a mask look's copy.
++    ("light.tone.dynamic_range", 18, "null"),
++    ("adjustments[].look.light.tone.dynamic_range", 18, "null"),
++    // S45: camera calibration, the section and its seven fields.
++    ("calibration", 19, "{}"),
++    ("calibration.shadow_tint", 19, "0.0"),
++    ("calibration.red_hue", 19, "0.0"),
++    ("calibration.red_saturation", 19, "0.0"),
++    ("calibration.green_hue", 19, "0.0"),
++    ("calibration.green_saturation", 19, "0.0"),
++    ("calibration.blue_hue", 19, "0.0"),
++    ("calibration.blue_saturation", 19, "0.0"),
+ ];
+ 
+ /// What a reader fills at 10, and the variants at 10: with their paths
+@@ -445,6 +462,7 @@ pub(crate) fn tree(edit: &Edit) -> Value {
+         fade,
+         highlight_diffusion,
+         halation,
++        calibration => calibration_tree,
+     } never { unturned })
+ }
+ 
+@@ -473,6 +491,21 @@ fn tone_tree(t: &Tone) -> Value {
+ }
+ 
+ /// A white balance as its wire, taken apart.
++fn calibration_tree(c: &CameraCalibration) -> Value {
++    take!(
++        c,
++        CameraCalibration {
++            shadow_tint,
++            red_hue,
++            red_saturation,
++            green_hue,
++            green_saturation,
++            blue_hue,
++            blue_saturation,
++        }
++    )
++}
++
+ fn white_balance_tree(w: &WhiteBalance) -> Value {
+     note(white_balance_enum(), w);
+     let wire = WhiteWire::from(w.clone());
+@@ -941,6 +974,7 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
+     e.display_curve = DisplayCurve::Agx;
+     e.light.baseline = Some(0.4);
+     e.light.tone.midtones = 0.2;
++    e.light.tone.dynamic_range = Some(250.0);
+     e.noise.learned_chroma_strength = 0.6;
+     e.detail.structure = 0.3;
+     e.detail.sharpen = 0.2;
+@@ -960,6 +994,15 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
+     e.fade = 0.25;
+     e.highlight_diffusion = 0.75;
+     e.halation = 0.5;
++    e.calibration = CameraCalibration {
++        shadow_tint: 1.0,
++        red_hue: 2.0,
++        red_saturation: 3.0,
++        green_hue: 4.0,
++        green_saturation: 5.0,
++        blue_hue: 6.0,
++        blue_saturation: 7.0,
++    };
+     e.lens.chosen = LensChoice::Database("A lens".into());
+     e.look_lut.lut = LutChoice::Named("A look".into());
+     e.highlight_fill = Some("hl-1".into());
+@@ -976,6 +1019,7 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
+     a.look.tint.enabled = false;
+     a.look.light.baseline = Some(0.2);
+     a.look.light.tone.midtones = -0.1;
++    a.look.light.tone.dynamic_range = Some(150.0);
+     a.look.detail = Detail {
+         enabled: false,
+         texture: 0.1,
+@@ -1519,7 +1563,7 @@ fn write_the_filled_defaults() {
+ fn an_edit_without_a_lift_keeps_its_floor_and_writes_none() {
+     for (name, mut e) in edits() {
+         e.lift = None;
+-        assert!(crate::levels::write_floor([&e]) < 13, "{name}");
++        assert_ne!(crate::levels::write_floor([&e]), 13, "{name}");
+         let json = serde_json::to_value(&e).unwrap();
+         assert!(json.get("lift").is_none(), "{name}");
+         let mut s = crate::Sidecar::default();
+diff --git a/greycard-master/crates/greycard-render/src/finish.rs b/greycard-master/crates/greycard-render/src/finish.rs
+index 8a1d4d7..e56f414 100644
+--- a/greycard-master/crates/greycard-render/src/finish.rs
++++ b/greycard-master/crates/greycard-render/src/finish.rs
+@@ -8,7 +8,7 @@ use crate::detail::DetailMeta;
+ use crate::profile_tone::ProfileTone;
+ use std::sync::Arc;
+ 
+-use greycard_core::color::Matrix3;
++use greycard_core::color::{invert3, mul3, Matrix3};
+ use greycard_core::image::WorkingImage;
+ use greycard_core::lut;
+ use greycard_edit::brush::{Raster, Raster16};
+@@ -17,8 +17,8 @@ use greycard_edit::mask::Sample;
+ use greycard_edit::mixer::{BANDS, MEAN_RADIUS, confidence};
+ use greycard_edit::output_sharpen::{RADIUS_MAX, RADIUS_MIN, SHARE_MAX, SHARE_MIN, THRESHOLD_MAX};
+ use greycard_edit::{
+-    BlackWhite, Color, DisplayCurve, Edit, Grain, Light, Look, Mask, Mixer, OutputSharpen, Tint,
+-    WhiteShift,
++    BlackWhite, CameraCalibration, Color, DisplayCurve, Edit, Grain, Light, Look, Mask, Mixer,
++    OutputSharpen, Tint, WhiteShift,
+ };
+ use rayon::prelude::*;
+ 
+@@ -52,6 +52,102 @@ impl Optics {
+     }
+ }
+ 
++/// S45: the Lightroom camera calibration stage, baked once. Fujify
++/// builds its 3x3 in linear sRGB; the working space is Rec.2020, so the
++/// matrix is conjugated by the two space matrices, and the shadow tint
++/// keeps the sRGB luma and per-channel gains the old engine defined.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct CalibrationPlan {
++    matrix: Matrix3,
++    to_srgb: Matrix3,
++    from_srgb: Matrix3,
++    shadow_tint: f32,
++}
++
++impl CalibrationPlan {
++    fn of(cal: &CameraCalibration) -> Option<Self> {
++        if cal.is_neutral() {
++            return None;
++        }
++        let to_srgb = crate::fujifilm::working_to_srgb_rows();
++        let from_srgb = invert3(to_srgb)?;
++        let matrix = mul3(from_srgb, mul3(calibration_matrix(cal), to_srgb));
++        Some(Self {
++            matrix,
++            to_srgb,
++            from_srgb,
++            shadow_tint: cal.shadow_tint.clamp(-100.0, 100.0) / 100.0 * 0.045,
++        })
++    }
++
++    #[inline]
++    fn pixel(&self, c: [f32; 3]) -> [f32; 3] {
++        let calibrated = apply3(&self.matrix, c);
++        let out = if self.shadow_tint != 0.0 {
++            let s = apply3(&self.to_srgb, calibrated);
++            let lum = (0.2126 * s[0] + 0.7152 * s[1] + 0.0722 * s[2]).max(0.0);
++            let st = self.shadow_tint / (1.0 + lum * 8.0);
++            apply3(
++                &self.from_srgb,
++                [
++                    s[0] * (1.0 + 0.5 * st),
++                    s[1] * (1.0 - st),
++                    s[2] * (1.0 + 0.5 * st),
++                ],
++            )
++        } else {
++            calibrated
++        };
++        out.map(|v| v.max(0.0))
++    }
++}
++
++/// Fujify's `BuildCalibrationMatrix`, row for row: the primaries moved
++/// around neutral by a chroma offset (hue ±0.35 of the opponent) and a
++/// saturation scale (0.55..1.45), then every row normalised so white is
++/// strictly neutral.
++fn calibration_matrix(cal: &CameraCalibration) -> Matrix3 {
++    fn shift(idx: usize, hue: f32, sat: f32) -> [f32; 3] {
++        let base = match idx {
++            0 => [1.0, 0.0, 0.0],
++            1 => [0.0, 1.0, 0.0],
++            _ => [0.0, 0.0, 1.0],
++        };
++        let lum = 0.2126 * base[0] + 0.7152 * base[1] + 0.0722 * base[2];
++        let chroma = [base[0] - lum, base[1] - lum, base[2] - lum];
++        let ortho = match idx {
++            0 => [0.0, 0.75, -0.75],
++            1 => [-0.70, 0.0, 0.70],
++            _ => [0.75, -0.75, 0.0],
++        };
++        let sat = 1.0 + sat.clamp(-100.0, 100.0) / 100.0 * 0.45;
++        let hue = hue.clamp(-100.0, 100.0) / 100.0 * 0.35;
++        [
++            lum + sat * (chroma[0] + hue * ortho[0]),
++            lum + sat * (chroma[1] + hue * ortho[1]),
++            lum + sat * (chroma[2] + hue * ortho[2]),
++        ]
++    }
++
++    let cr = shift(0, cal.red_hue, cal.red_saturation);
++    let cg = shift(1, cal.green_hue, cal.green_saturation);
++    let cb = shift(2, cal.blue_hue, cal.blue_saturation);
++    let mut m = [
++        [cr[0], cg[0], cb[0]],
++        [cr[1], cg[1], cb[1]],
++        [cr[2], cg[2], cb[2]],
++    ];
++    for row in &mut m {
++        let sum = row[0] + row[1] + row[2];
++        if sum.abs() > 1e-5 {
++            row[0] /= sum;
++            row[1] /= sum;
++            row[2] /= sum;
++        }
++    }
++    m
++}
++
+ /// S41: the whole-frame glow at a quarter of each side, as the old
+ /// engine's `ApplyOpticalAndFilmEffects` builds it: the encoded display
+ /// color masked by its squared highlight term, box-blurred separably.
+@@ -220,6 +316,9 @@ pub struct Baked {
+     /// S41: the optical finish ([`Optics`]). Global only, as the grain
+     /// is: the glow is the picture's own frame, so a mask carries none.
+     pub optics: Optics,
++    /// S45: the camera calibration stage ([`CalibrationPlan`]). Global
++    /// only: a mask carries a look, not the camera's calibration.
++    pub calibration: Option<CalibrationPlan>,
+ }
+ 
+ /// What the finish is handed. A raw's develop is a scene, which the
+@@ -504,6 +603,7 @@ impl Baked {
+             grain: look.grain.acting(),
+             fujifilm: None,
+             optics: Optics::default(),
++            calibration: None,
+         }
+     }
+ 
+@@ -527,6 +627,7 @@ impl Baked {
+                 highlight_diffusion: edit.highlight_diffusion.clamp(0.0, 1.0),
+                 halation: edit.halation.clamp(0.0, 1.0),
+             },
++            calibration: CalibrationPlan::of(&edit.calibration),
+             ..Self::of(&edit.look())
+         }
+     }
+@@ -1257,6 +1358,11 @@ pub fn finish_pixel_display(
+     t.contrast = t.contrast.max(MIN_CONTRAST);
+     let gain = 2f32.powf(exposure);
+     let mut c = px.map(|v| v * gain);
++    // S45: camera calibration after the exposure and before the Oklab
++    // mixer, the old engine's slot before the scene tone and the LUT.
++    if let Some(plan) = &global.calibration {
++        c = plan.pixel(c);
++    }
+     // The black and white is the picture's, not a local's: a mask
+     // carries a look, and half a mono picture is not one.
+     let bw = global.bw.effective();
+@@ -3526,6 +3632,7 @@ mod tests {
+             vignette_shown: false,
+             grain: 0.0,
+             optics: Optics::default(),
++            calibration: None,
+         };
+         finish_pixel(px, &global, &[], m)
+     }
+@@ -3558,6 +3665,7 @@ mod tests {
+             vignette_shown: false,
+             grain: 0.0,
+             optics: Optics::default(),
++            calibration: None,
+         }
+     }
+ 
+@@ -4687,6 +4795,7 @@ mod tests {
+                 vignette_shown: false,
+                 grain: 0.0,
+                 optics: Optics::default(),
++                calibration: None,
+             };
+             let mut last = -1.0;
+             for i in 0..=1400 {
+@@ -5374,6 +5483,7 @@ mod tests {
+             vignette_shown: false,
+             grain: 0.0,
+             optics: Optics::default(),
++            calibration: None,
+         };
+         let g = guide.map(|g| (g.at(x as f32 + 0.5, y as f32 + 0.5), g.range));
+         let px = image.pixel(x, y);
+@@ -6480,6 +6590,7 @@ mod tests {
+             vignette_shown: false,
+             grain: 0.0,
+             optics: Optics::default(),
++            calibration: None,
+         };
+         let m = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+         let out = finish_pixel(px, &global, &[], &m);
+@@ -6530,6 +6641,7 @@ mod tests {
+             vignette_shown: false,
+             grain: 0.0,
+             optics: Optics::default(),
++            calibration: None,
+         };
+         let bare = Baked {
+             fujifilm: None,
+@@ -6623,6 +6735,7 @@ mod tests {
+             vignette_shown: false,
+             grain: 0.0,
+             optics: Optics::default(),
++            calibration: None,
+         };
+         let local = Baked {
+             fujifilm: None,
+@@ -8686,3 +8799,126 @@ mod s45_dynamic_range_tests {
+         assert_eq!(out, dynamic_range_pixel(c, 200.0));
+     }
+ }
++
++/// S45: the Camera calibration stage. The reference repeats Fujify's
++/// `BuildCalibrationMatrix` / `ApplyCalibrationPixel` in linear sRGB.
++#[cfg(test)]
++mod s45_calibration_tests {
++    use super::*;
++    use greycard_core::color::{apply3, invert3};
++
++    fn old_matrix(cal: &CameraCalibration) -> Matrix3 {
++        fn shift(idx: usize, hue: f32, sat: f32) -> [f32; 3] {
++            let base: [f32; 3] = match idx {
++                0 => [1.0, 0.0, 0.0],
++                1 => [0.0, 1.0, 0.0],
++                _ => [0.0, 0.0, 1.0],
++            };
++            let lum = 0.2126 * base[0] + 0.7152 * base[1] + 0.0722 * base[2];
++            let chroma = [base[0] - lum, base[1] - lum, base[2] - lum];
++            let ortho: [f32; 3] = match idx {
++                0 => [0.0, 0.75, -0.75],
++                1 => [-0.70, 0.0, 0.70],
++                _ => [0.75, -0.75, 0.0],
++            };
++            let s = 1.0 + sat.clamp(-100.0, 100.0) / 100.0 * 0.45;
++            let h = hue.clamp(-100.0, 100.0) / 100.0 * 0.35;
++            [lum + s * (chroma[0] + h * ortho[0]),
++             lum + s * (chroma[1] + h * ortho[1]),
++             lum + s * (chroma[2] + h * ortho[2])]
++        }
++        let cr = shift(0, cal.red_hue, cal.red_saturation);
++        let cg = shift(1, cal.green_hue, cal.green_saturation);
++        let cb = shift(2, cal.blue_hue, cal.blue_saturation);
++        let mut m = [
++            [cr[0], cg[0], cb[0]],
++            [cr[1], cg[1], cb[1]],
++            [cr[2], cg[2], cb[2]],
++        ];
++        for row in &mut m {
++            let sum = row[0] + row[1] + row[2];
++            if sum.abs() > 1e-5 {
++                for v in row {
++                    *v /= sum;
++                }
++            }
++        }
++        m
++    }
++
++    fn old_pixel(c: [f32; 3], cal: &CameraCalibration) -> [f32; 3] {
++        let to_srgb = crate::fujifilm::working_to_srgb_rows();
++        let from_srgb = invert3(to_srgb).unwrap();
++        let mut s = apply3(&old_matrix(cal), apply3(&to_srgb, c));
++        let t = cal.shadow_tint.clamp(-100.0, 100.0) / 100.0 * 0.045;
++        if t != 0.0 {
++            let lum = (0.2126 * s[0] + 0.7152 * s[1] + 0.0722 * s[2]).max(0.0);
++            let st = t / (1.0 + lum * 8.0);
++            s[0] *= 1.0 + 0.5 * st;
++            s[1] *= 1.0 - st;
++            s[2] *= 1.0 + 0.5 * st;
++        }
++        apply3(&from_srgb, s).map(|v| v.max(0.0))
++    }
++
++    #[test]
++    fn neutral_is_absent_and_white_stays_neutral() {
++        assert!(CalibrationPlan::of(&CameraCalibration::default()).is_none());
++        let cal = CameraCalibration {
++            red_hue: 100.0,
++            red_saturation: -100.0,
++            green_hue: -80.0,
++            green_saturation: 90.0,
++            blue_hue: 60.0,
++            blue_saturation: 70.0,
++            ..CameraCalibration::default()
++        };
++        let plan = CalibrationPlan::of(&cal).unwrap();
++        for v in plan.pixel([1.0, 1.0, 1.0]) {
++            assert!((v - 1.0).abs() < 1e-4);
++        }
++        for v in plan.pixel([0.18, 0.18, 0.18]) {
++            assert!((v - 0.18).abs() < 1e-5);
++        }
++    }
++
++    #[test]
++    fn shadow_tint_is_magenta_at_black_and_fades_with_luma() {
++        let cal = CameraCalibration {
++            shadow_tint: 100.0,
++            ..CameraCalibration::default()
++        };
++        let plan = CalibrationPlan::of(&cal).unwrap();
++        let dark = plan.pixel([0.01, 0.01, 0.01]);
++        assert!(dark[0] > dark[1] && dark[2] > dark[1]);
++        let bright = plan.pixel([0.8, 0.8, 0.8]);
++        assert!(dark[0] / dark[1] > bright[0] / bright[1]);
++    }
++
++    #[test]
++    fn matches_the_old_formula_and_is_deterministic() {
++        let cal = CameraCalibration {
++            shadow_tint: 35.0,
++            red_hue: 20.0,
++            red_saturation: 40.0,
++            green_hue: -15.0,
++            green_saturation: 30.0,
++            blue_hue: 10.0,
++            blue_saturation: -20.0,
++        };
++        let plan = CalibrationPlan::of(&cal).unwrap();
++        for c in [
++            [0.02, 0.03, 0.01],
++            [0.18, 0.18, 0.18],
++            [0.2, 0.35, 0.1],
++            [0.8, 0.6, 0.4],
++        ] {
++            let got = plan.pixel(c);
++            let old = old_pixel(c, &cal);
++            for i in 0..3 {
++                assert!((got[i] - old[i]).abs() < 1e-5, "{c:?}: {got:?} {old:?}");
++            }
++            assert_eq!(got, plan.pixel(c));
++        }
++    }
++}

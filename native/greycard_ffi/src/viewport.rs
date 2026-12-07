@@ -1580,7 +1580,7 @@ mod tests {
     /// CPU finish answers instead of.
     #[test]
     fn the_adapter_is_reported_before_any_render() {
-        assert_eq!(gc_abi_version(), 7);
+        assert_eq!(gc_abi_version(), crate::GC_ABI_VERSION);
         let info = adapter_info(false);
         let name = {
             let end = info.adapter_name.iter().position(|b| *b == 0).unwrap_or(128);

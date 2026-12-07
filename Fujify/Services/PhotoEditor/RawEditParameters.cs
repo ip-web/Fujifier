@@ -347,6 +347,13 @@ namespace Fujify.Services.PhotoEditor
         public float Whites { get; set; } = 0f; // -100..100
         public float Blacks { get; set; } = 0f; // -100..100
         public int DynamicRange { get; set; } = 100; // 100, 200, 400
+        // S45: the GreyCard continuous shoulder, 100..400, where 100 is
+        // off. Null inherits DynamicRange, so a DR200/400 recipe still
+        // acts after the engine switch without touching the old field.
+        // Left out of the saved JSON at null so existing edits are
+        // unchanged.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public float? GreyCardDynamicRange { get; set; }
         public float Tonality { get; set; } = 0f; // -100..100; Photon BasicTone axis (rendering deferred)
 
         public float Saturation { get; set; } = 0f; // -100..100
@@ -567,6 +574,7 @@ namespace Fujify.Services.PhotoEditor
             Whites = 0f;
             Blacks = 0f;
             DynamicRange = 100;
+            GreyCardDynamicRange = null;
             Tonality = 0f;
             Saturation = 0f;
             Vibrance = 0f;

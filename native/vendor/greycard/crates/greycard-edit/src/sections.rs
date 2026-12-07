@@ -205,6 +205,13 @@ pub struct Tone {
     /// out through the mid-tones (`black_point` in `finish.rs`). Zero
     /// is the scene's own.
     pub blacks: f32,
+    /// S45: Fujify's DR100/200/400 shoulder, continuous from 100 to 400.
+    /// A rational knee above middle grey, applied by luminance after the
+    /// highlights and before the whites; 100 or absent is off. Left out
+    /// of the sidecar at none, so an edit that never sets it keeps the
+    /// bytes it always wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_range: Option<f32>,
 }
 
 impl Default for Tone {
@@ -216,6 +223,7 @@ impl Default for Tone {
             shadows: 0.0,
             whites: 0.0,
             blacks: 0.0,
+            dynamic_range: None,
         }
     }
 }
@@ -786,11 +794,53 @@ impl Demosaic {
 #[cfg(test)]
 mod tests {
     use super::WhiteBalance;
+    use crate::{PointColor, PointSwatch};
+
+    /// S46: an edit with no active Point Color writes none, so every
+    /// state made before the stage keeps its bytes; an active swatch is
+    /// written and reads back, and raises the write floor to its level.
+    #[test]
+    fn point_color_at_none_is_not_written_and_reads_back() {
+        let mut edit = Edit::default();
+        let json = serde_json::to_string(&edit).unwrap();
+        assert!(!json.contains("point_color"), "{json}");
+        edit.point_color = PointColor {
+            swatches: vec![PointSwatch::default()],
+        };
+        let json = serde_json::to_string(&edit).unwrap();
+        assert!(!json.contains("point_color"), "a neutral swatch acts not: {json}");
+        edit.point_color = PointColor {
+            swatches: vec![PointSwatch {
+                hue_shift: 30.0,
+                ..PointSwatch::default()
+            }],
+        };
+        let json = serde_json::to_string(&edit).unwrap();
+        assert!(json.contains("\"point_color\""), "{json}");
+        let back: Edit = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.point_color, edit.point_color);
+        assert_eq!(crate::levels::write_floor([&edit]), 20);
+    }
 
     /// Midtones came in with no new version: at zero it is not
     /// written, so a tone serializes as it did before it, byte for
     /// byte, and an edit from before it reads with it at zero and
     /// writes back the same; set, it is written and read back.
+    #[test]
+    fn dynamic_range_at_none_is_not_written_and_reads_back() {
+        let none = super::Tone::default();
+        let json = serde_json::to_string(&none).unwrap();
+        assert!(!json.contains("dynamic_range"), "{json}");
+        let tone = super::Tone {
+            dynamic_range: Some(250.0),
+            ..super::Tone::default()
+        };
+        let json = serde_json::to_string(&tone).unwrap();
+        assert!(json.contains("\"dynamic_range\":250.0"), "{json}");
+        let back: super::Tone = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.dynamic_range, Some(250.0));
+    }
+
     #[test]
     fn midtones_at_zero_is_not_written_and_the_tone_is_as_before() {
         let tone = super::Tone {

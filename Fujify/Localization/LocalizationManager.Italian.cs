@@ -375,6 +375,28 @@ namespace Fujify.Localization
             dict["EditorGcNoticeTitle"] = "GreyCard engine";
             dict["EditorGcNoticeMessage"] = "Saved controls not applied by the GreyCard engine: {0}. Their values are kept; nothing was rewritten.";
             dict["EditorGcNoticeDismiss"] = "Dismiss";
+            dict["EditorDynamicRange"] = "DRange";
+            dict["EditorCalibration"] = "CALIBRATION";
+            dict["EditorCalShadowTint"] = "Shadow Tint";
+            dict["EditorCalRedHue"] = "Red Primary Hue";
+            dict["EditorCalRedSat"] = "Red Primary Sat";
+            dict["EditorCalGreenHue"] = "Green Primary Hue";
+            dict["EditorCalGreenSat"] = "Green Primary Sat";
+            dict["EditorCalBlueHue"] = "Blue Primary Hue";
+            dict["EditorCalBlueSat"] = "Blue Primary Sat";
+            dict["EditorPointColor"] = "POINT COLOR";
+            dict["EditorPointColorPick"] = "Pick Color";
+            dict["EditorPointColorPicking"] = "Click Photo...";
+            dict["EditorPointColorVisualize"] = "Visualize Range";
+            dict["EditorPointColorRemove"] = "Remove";
+            dict["EditorPointColorHueShift"] = "Hue Shift";
+            dict["EditorPointColorSatShift"] = "Sat Shift";
+            dict["EditorPointColorLumShift"] = "Lum Shift";
+            dict["EditorPointColorVariance"] = "Variance";
+            dict["EditorPointColorRange"] = "Range";
+            dict["EditorPointColorHueRange"] = "Hue Range";
+            dict["EditorPointColorSatRange"] = "Sat Range";
+            dict["EditorPointColorLumRange"] = "Lum Range";
             _translations["it"] = dict;
         }
     }

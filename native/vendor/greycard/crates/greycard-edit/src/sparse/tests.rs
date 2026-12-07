@@ -677,6 +677,7 @@ curve.rs: pub red: Vec<Point>,
 curve.rs: pub red_green: Vec<Point>,
 curve.rs: pub rgb: Vec<Point>,
 edit.rs: pub adjustments: Vec<Adjustment>,
+edit.rs: pub swatches: Vec<PointSwatch>,
 geometry.rs: #[serde(tag = \"kind\", rename_all = \"snake_case\")] pub enum Aspect
 geometry.rs: enum Aspect: struct variant Ratio
 geometry.rs: pub axis: Option<Guide>,

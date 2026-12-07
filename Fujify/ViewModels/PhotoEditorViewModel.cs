@@ -2919,6 +2919,7 @@ namespace Fujify.ViewModels
                     OnPropertyChanged(nameof(IsDr100));
                     OnPropertyChanged(nameof(IsDr200));
                     OnPropertyChanged(nameof(IsDr400));
+                    OnPropertyChanged(nameof(GreyCardDynamicRange));
                     ScheduleRender();
                 }
             }
@@ -4173,6 +4174,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(ExposureEv));
             OnPropertyChanged(nameof(Contrast));
             OnPropertyChanged(nameof(DynamicRange));
+            OnPropertyChanged(nameof(GreyCardDynamicRange));
             OnPropertyChanged(nameof(IsDr100));
             OnPropertyChanged(nameof(IsDr200));
             OnPropertyChanged(nameof(IsDr400));

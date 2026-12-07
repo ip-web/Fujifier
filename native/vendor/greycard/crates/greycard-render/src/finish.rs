@@ -8,7 +8,7 @@ use crate::detail::DetailMeta;
 use crate::profile_tone::ProfileTone;
 use std::sync::Arc;
 
-use greycard_core::color::Matrix3;
+use greycard_core::color::{invert3, mul3, Matrix3};
 use greycard_core::image::WorkingImage;
 use greycard_core::lut;
 use greycard_edit::brush::{Raster, Raster16};
@@ -17,8 +17,8 @@ use greycard_edit::mask::Sample;
 use greycard_edit::mixer::{BANDS, MEAN_RADIUS, confidence};
 use greycard_edit::output_sharpen::{RADIUS_MAX, RADIUS_MIN, SHARE_MAX, SHARE_MIN, THRESHOLD_MAX};
 use greycard_edit::{
-    BlackWhite, Color, DisplayCurve, Edit, Grain, Light, Look, Mask, Mixer, OutputSharpen, Tint,
-    WhiteShift,
+    BlackWhite, CameraCalibration, Color, DisplayCurve, Edit, Grain, Light, Look, Mask, Mixer,
+    OutputSharpen, PointColor, PointSwatch, Tint, WhiteShift,
 };
 use rayon::prelude::*;
 
@@ -50,6 +50,209 @@ impl Optics {
     pub fn spatial(&self) -> bool {
         self.highlight_diffusion > 0.005 || self.halation > 0.005
     }
+}
+
+/// S45: the Lightroom camera calibration stage, baked once. Fujify
+/// builds its 3x3 in linear sRGB; the working space is Rec.2020, so the
+/// matrix is conjugated by the two space matrices, and the shadow tint
+/// keeps the sRGB luma and per-channel gains the old engine defined.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CalibrationPlan {
+    matrix: Matrix3,
+    to_srgb: Matrix3,
+    from_srgb: Matrix3,
+    shadow_tint: f32,
+}
+
+impl CalibrationPlan {
+    fn of(cal: &CameraCalibration) -> Option<Self> {
+        if cal.is_neutral() {
+            return None;
+        }
+        let to_srgb = crate::fujifilm::working_to_srgb_rows();
+        let from_srgb = invert3(to_srgb)?;
+        let matrix = mul3(from_srgb, mul3(calibration_matrix(cal), to_srgb));
+        Some(Self {
+            matrix,
+            to_srgb,
+            from_srgb,
+            shadow_tint: cal.shadow_tint.clamp(-100.0, 100.0) / 100.0 * 0.045,
+        })
+    }
+
+    #[inline]
+    fn pixel(&self, c: [f32; 3]) -> [f32; 3] {
+        let calibrated = apply3(&self.matrix, c);
+        let out = if self.shadow_tint != 0.0 {
+            let s = apply3(&self.to_srgb, calibrated);
+            let lum = (0.2126 * s[0] + 0.7152 * s[1] + 0.0722 * s[2]).max(0.0);
+            let st = self.shadow_tint / (1.0 + lum * 8.0);
+            apply3(
+                &self.from_srgb,
+                [
+                    s[0] * (1.0 + 0.5 * st),
+                    s[1] * (1.0 - st),
+                    s[2] * (1.0 + 0.5 * st),
+                ],
+            )
+        } else {
+            calibrated
+        };
+        out.map(|v| v.max(0.0))
+    }
+}
+
+/// Fujify's `BuildCalibrationMatrix`, row for row: the primaries moved
+/// around neutral by a chroma offset (hue ±0.35 of the opponent) and a
+/// saturation scale (0.55..1.45), then every row normalised so white is
+/// strictly neutral.
+fn calibration_matrix(cal: &CameraCalibration) -> Matrix3 {
+    fn shift(idx: usize, hue: f32, sat: f32) -> [f32; 3] {
+        let base = match idx {
+            0 => [1.0, 0.0, 0.0],
+            1 => [0.0, 1.0, 0.0],
+            _ => [0.0, 0.0, 1.0],
+        };
+        let lum = 0.2126 * base[0] + 0.7152 * base[1] + 0.0722 * base[2];
+        let chroma = [base[0] - lum, base[1] - lum, base[2] - lum];
+        let ortho = match idx {
+            0 => [0.0, 0.75, -0.75],
+            1 => [-0.70, 0.0, 0.70],
+            _ => [0.75, -0.75, 0.0],
+        };
+        let sat = 1.0 + sat.clamp(-100.0, 100.0) / 100.0 * 0.45;
+        let hue = hue.clamp(-100.0, 100.0) / 100.0 * 0.35;
+        [
+            lum + sat * (chroma[0] + hue * ortho[0]),
+            lum + sat * (chroma[1] + hue * ortho[1]),
+            lum + sat * (chroma[2] + hue * ortho[2]),
+        ]
+    }
+
+    let cr = shift(0, cal.red_hue, cal.red_saturation);
+    let cg = shift(1, cal.green_hue, cal.green_saturation);
+    let cb = shift(2, cal.blue_hue, cal.blue_saturation);
+    let mut m = [
+        [cr[0], cg[0], cb[0]],
+        [cr[1], cg[1], cb[1]],
+        [cr[2], cg[2], cb[2]],
+    ];
+    for row in &mut m {
+        let sum = row[0] + row[1] + row[2];
+        if sum.abs() > 1e-5 {
+            row[0] /= sum;
+            row[1] /= sum;
+            row[2] /= sum;
+        }
+    }
+    m
+}
+
+/// S46: Fujify's Point Color, baked once. Each swatch is a sampled Oklab
+/// target with a hue/chroma/lightness weight around it and hue,
+/// saturation and lightness shifts, applied in list order. The working
+/// space's Oklab is Ottosson's through the space's matrix, so a physical
+/// color reads the same L, C and hue the old engine's sRGB Oklab read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointColorPlan {
+    swatches: Vec<PointSwatchPlan>,
+}
+
+/// One compiled target: Fujify's `CompiledPointTarget`, field for field.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PointSwatchPlan {
+    l: f32,
+    c: f32,
+    hue: f32,
+    dh: f32,
+    sat: f32,
+    dl: f32,
+    var: f32,
+    wh: f32,
+    wc: f32,
+    wl: f32,
+}
+
+impl PointColorPlan {
+    fn of(pc: &PointColor) -> Option<Self> {
+        let swatches: Vec<PointSwatchPlan> = pc
+            .swatches
+            .iter()
+            .filter(|s| !s.is_neutral())
+            .take(8)
+            .map(PointSwatchPlan::of)
+            .collect();
+        (!swatches.is_empty()).then_some(Self { swatches })
+    }
+
+    #[inline]
+    fn pixel(&self, c: [f32; 3]) -> [f32; 3] {
+        let lab = oklab(c);
+        let mut l = lab[0];
+        let mut chroma = lab[1].hypot(lab[2]);
+        let mut hue = lab[2].atan2(lab[1]);
+        for swatch in &self.swatches {
+            swatch.apply(&mut l, &mut chroma, &mut hue);
+        }
+        let (sin, cos) = hue.sin_cos();
+        OKLAB.with(|ok| ok.to_rgb([l, chroma * cos, chroma * sin]))
+    }
+}
+
+impl PointSwatchPlan {
+    fn of(s: &PointSwatch) -> Self {
+        let k = (s.range.clamp(0.0, 100.0) / 50.0).max(0.05);
+        Self {
+            l: s.lum,
+            c: s.chroma.max(0.0),
+            hue: s.hue.to_radians(),
+            dh: s.hue_shift.clamp(-100.0, 100.0) / 100.0 * 0.50,
+            sat: s.sat_shift.clamp(-100.0, 100.0) / 100.0,
+            dl: s.lum_shift.clamp(-100.0, 100.0) / 100.0 * 0.20,
+            var: s.variance.clamp(-100.0, 100.0) / 100.0 * 0.80,
+            wh: (0.10 + 0.60 * (s.hue_range.clamp(0.0, 100.0) / 100.0)) * k,
+            wc: (0.02 + 0.12 * (s.sat_range.clamp(0.0, 100.0) / 100.0)) * k,
+            wl: (0.05 + 0.40 * (s.lum_range.clamp(0.0, 100.0) / 100.0)) * k,
+        }
+    }
+
+    #[inline]
+    fn weight(&self, l: f32, c: f32, h: f32) -> f32 {
+        let wh = if self.c < 0.02 {
+            1.0
+        } else {
+            (1.0 - smoothstep(0.5 * self.wh, self.wh, wrap_angle(h - self.hue).abs()))
+                * smoothstep(0.005, 0.025, c)
+        };
+        if wh <= 0.0 {
+            return 0.0;
+        }
+        let wc = 1.0 - smoothstep(0.5 * self.wc, self.wc, (c - self.c).abs());
+        let wl = 1.0 - smoothstep(0.5 * self.wl, self.wl, (l - self.l).abs());
+        wh * wc * wl
+    }
+
+    #[inline]
+    fn apply(&self, l: &mut f32, c: &mut f32, h: &mut f32) {
+        let w = self.weight(*l, *c, *h);
+        if w <= 0.0 {
+            return;
+        }
+        *h += w * (self.var * wrap_angle(*h - self.hue) + self.dh);
+        *c += w * self.var * (*c - self.c);
+        *c = (*c * (1.0 + w * self.sat)).max(0.0);
+        *l += w * (self.var * (*l - self.l) + self.dl);
+    }
+}
+
+#[inline]
+fn wrap_angle(angle: f32) -> f32 {
+    let two_pi = 2.0 * std::f32::consts::PI;
+    let mut r = (angle + std::f32::consts::PI) % two_pi;
+    if r < 0.0 {
+        r += two_pi;
+    }
+    r - std::f32::consts::PI
 }
 
 /// S41: the whole-frame glow at a quarter of each side, as the old
@@ -220,6 +423,13 @@ pub struct Baked {
     /// S41: the optical finish ([`Optics`]). Global only, as the grain
     /// is: the glow is the picture's own frame, so a mask carries none.
     pub optics: Optics,
+    /// S45: the camera calibration stage ([`CalibrationPlan`]). Global
+    /// only: a mask carries a look, not the camera's calibration.
+    pub calibration: Option<CalibrationPlan>,
+    /// S46: the Point Color stage ([`PointColorPlan`]). Global only, as
+    /// the calibration is: targeted adjustments are the picture's, and a
+    /// mask carries a look.
+    pub point_color: Option<PointColorPlan>,
 }
 
 /// What the finish is handed. A raw's develop is a scene, which the
@@ -504,6 +714,8 @@ impl Baked {
             grain: look.grain.acting(),
             fujifilm: None,
             optics: Optics::default(),
+            calibration: None,
+            point_color: None,
         }
     }
 
@@ -527,6 +739,8 @@ impl Baked {
                 highlight_diffusion: edit.highlight_diffusion.clamp(0.0, 1.0),
                 halation: edit.halation.clamp(0.0, 1.0),
             },
+            calibration: CalibrationPlan::of(&edit.calibration),
+            point_color: PointColorPlan::of(&edit.point_color),
             ..Self::of(&edit.look())
         }
     }
@@ -1257,6 +1471,11 @@ pub fn finish_pixel_display(
     t.contrast = t.contrast.max(MIN_CONTRAST);
     let gain = 2f32.powf(exposure);
     let mut c = px.map(|v| v * gain);
+    // S45: camera calibration after the exposure and before the Oklab
+    // mixer, the old engine's slot before the scene tone and the LUT.
+    if let Some(plan) = &global.calibration {
+        c = plan.pixel(c);
+    }
     // The black and white is the picture's, not a local's: a mask
     // carries a look, and half a mono picture is not one.
     let bw = global.bw.effective();
@@ -1342,6 +1561,14 @@ pub fn finish_pixel_display(
         } else {
             crate::gamut::look_kept(look, c)
         };
+    }
+    // S46: Point Color after the look table, the old engine's post-LUT
+    // slot. The targets were sampled from the displayed picture, so the
+    // stage runs where the picture is display-referred, after every
+    // curve and the look, and before the vignette shown. It is pointwise:
+    // a region gets the same pixels as the crop of the whole develop.
+    if let Some(plan) = &global.point_color {
+        c = plan.pixel(c);
     }
     // The vignette on the picture as shown: after the display curve,
     // every point and color curve and the look table, so a bright edge
@@ -2233,6 +2460,27 @@ fn shape_at(
     shape_rolled(c, t, guide, span, kept, white_stops, true)
 }
 
+/// S45: Fujify's DR shoulder, a rational knee above middle grey. `dr`
+/// is 100..400; 100 and below, or a non-finite value, leaves the pixel
+/// alone. The luminance is the working space's, so the scale is the
+/// same physical luminance the old engine's sRGB luma gave.
+#[inline]
+fn dynamic_range_pixel(c: [f32; 3], dr: f32) -> [f32; 3] {
+    if !dr.is_finite() || dr <= 100.0 {
+        return c;
+    }
+    let ratio = dr.clamp(100.0, 400.0) / 100.0;
+    let k = (ratio - 1.0) / ((ratio - MID_GREY) * (1.0 - MID_GREY));
+    let lum = LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
+    if lum <= MID_GREY || !lum.is_finite() {
+        return c;
+    }
+    let excess = lum - MID_GREY;
+    let target = MID_GREY + excess / (1.0 + k * excess);
+    let scale = target / lum;
+    c.map(|v| v * scale)
+}
+
 /// [`shape_at`], its roll over white taken or not: not, it is the white
 /// point alone, as 0.12 had it, which the tests hold the roll against.
 #[inline]
@@ -2271,8 +2519,12 @@ fn shape_rolled(
     };
     let shifted = read + highlights * highlights_weight(read, ramp_span);
     let gain = 2f32.powf(shifted - g);
+    let pointed = c.map(|v| v * gain);
+    let pointed = t
+        .dynamic_range
+        .map_or(pointed, |dr| dynamic_range_pixel(pointed, dr));
     let pointed = white_point(
-        c.map(|v| v * gain),
+        pointed,
         t.whites,
         whites_pivot(span),
         white_stops,
@@ -3501,6 +3753,8 @@ mod tests {
             vignette_shown: false,
             grain: 0.0,
             optics: Optics::default(),
+            calibration: None,
+            point_color: None,
         };
         finish_pixel(px, &global, &[], m)
     }
@@ -3533,6 +3787,8 @@ mod tests {
             vignette_shown: false,
             grain: 0.0,
             optics: Optics::default(),
+            calibration: None,
+            point_color: None,
         }
     }
 
@@ -4156,6 +4412,7 @@ mod tests {
             shadows: 0.8,
             whites: 0.5,
             blacks: -0.1,
+            dynamic_range: None,
         };
         assert_ne!(render(&set), render(&plain));
         set.light.enabled = false;
@@ -4661,6 +4918,8 @@ mod tests {
                 vignette_shown: false,
                 grain: 0.0,
                 optics: Optics::default(),
+                calibration: None,
+                point_color: None,
             };
             let mut last = -1.0;
             for i in 0..=1400 {
@@ -5348,6 +5607,8 @@ mod tests {
             vignette_shown: false,
             grain: 0.0,
             optics: Optics::default(),
+            calibration: None,
+            point_color: None,
         };
         let g = guide.map(|g| (g.at(x as f32 + 0.5, y as f32 + 0.5), g.range));
         let px = image.pixel(x, y);
@@ -6454,6 +6715,8 @@ mod tests {
             vignette_shown: false,
             grain: 0.0,
             optics: Optics::default(),
+            calibration: None,
+            point_color: None,
         };
         let m = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let out = finish_pixel(px, &global, &[], &m);
@@ -6504,6 +6767,8 @@ mod tests {
             vignette_shown: false,
             grain: 0.0,
             optics: Optics::default(),
+            calibration: None,
+            point_color: None,
         };
         let bare = Baked {
             fujifilm: None,
@@ -6597,6 +6862,8 @@ mod tests {
             vignette_shown: false,
             grain: 0.0,
             optics: Optics::default(),
+            calibration: None,
+            point_color: None,
         };
         let local = Baked {
             fujifilm: None,
@@ -8608,5 +8875,413 @@ mod depth_tests {
             }
         }
         [r, g, b]
+    }
+}
+
+/// S45: the continuous Dynamic range shoulder. The old engine's formula
+/// on the working space's luminance; 100 or absent is a no-op.
+#[cfg(test)]
+mod s45_dynamic_range_tests {
+    use super::*;
+
+    #[test]
+    fn absent_or_100_is_identity() {
+        let c = [0.3, 0.4, 0.2];
+        assert_eq!(dynamic_range_pixel(c, 100.0), c);
+        assert_eq!(dynamic_range_pixel(c, 50.0), c);
+        assert_eq!(dynamic_range_pixel(c, f32::NAN), c);
+    }
+
+    #[test]
+    fn only_the_bright_side_moves_and_hue_is_held() {
+        let shadow = [0.1, 0.06, 0.03];
+        let mid = [MID_GREY, MID_GREY, MID_GREY];
+        let high = [0.8, 0.4, 0.2];
+        for dr in [200.0, 400.0] {
+            assert_eq!(dynamic_range_pixel(shadow, dr), shadow);
+            assert_eq!(dynamic_range_pixel(mid, dr), mid);
+            let out = dynamic_range_pixel(high, dr);
+            for i in 0..3 {
+                assert!(out[i] < high[i]);
+                assert!((out[i] / out[1] - high[i] / high[1]).abs() < 1e-6);
+                assert!(out[i] > 0.0);
+            }
+        }
+        assert!(
+            dynamic_range_pixel(high, 400.0)[0] < dynamic_range_pixel(high, 200.0)[0]
+        );
+    }
+
+    #[test]
+    fn matches_the_old_knee_and_is_deterministic() {
+        let c = [0.6, 0.4, 0.2];
+        let lum = LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
+        let ratio = 2.0;
+        let k = (ratio - 1.0) / ((ratio - MID_GREY) * (1.0 - MID_GREY));
+        let target = MID_GREY + (lum - MID_GREY) / (1.0 + k * (lum - MID_GREY));
+        let out = dynamic_range_pixel(c, 200.0);
+        let expected = c.map(|v| v * (target / lum));
+        for i in 0..3 {
+            assert!((out[i] - expected[i]).abs() < 1e-6);
+        }
+        assert_eq!(out, dynamic_range_pixel(c, 200.0));
+    }
+}
+
+/// S45: the Camera calibration stage. The reference repeats Fujify's
+/// `BuildCalibrationMatrix` / `ApplyCalibrationPixel` in linear sRGB.
+#[cfg(test)]
+mod s45_calibration_tests {
+    use super::*;
+    use greycard_core::color::{apply3, invert3};
+
+    fn old_matrix(cal: &CameraCalibration) -> Matrix3 {
+        fn shift(idx: usize, hue: f32, sat: f32) -> [f32; 3] {
+            let base: [f32; 3] = match idx {
+                0 => [1.0, 0.0, 0.0],
+                1 => [0.0, 1.0, 0.0],
+                _ => [0.0, 0.0, 1.0],
+            };
+            let lum = 0.2126 * base[0] + 0.7152 * base[1] + 0.0722 * base[2];
+            let chroma = [base[0] - lum, base[1] - lum, base[2] - lum];
+            let ortho: [f32; 3] = match idx {
+                0 => [0.0, 0.75, -0.75],
+                1 => [-0.70, 0.0, 0.70],
+                _ => [0.75, -0.75, 0.0],
+            };
+            let s = 1.0 + sat.clamp(-100.0, 100.0) / 100.0 * 0.45;
+            let h = hue.clamp(-100.0, 100.0) / 100.0 * 0.35;
+            [lum + s * (chroma[0] + h * ortho[0]),
+             lum + s * (chroma[1] + h * ortho[1]),
+             lum + s * (chroma[2] + h * ortho[2])]
+        }
+        let cr = shift(0, cal.red_hue, cal.red_saturation);
+        let cg = shift(1, cal.green_hue, cal.green_saturation);
+        let cb = shift(2, cal.blue_hue, cal.blue_saturation);
+        let mut m = [
+            [cr[0], cg[0], cb[0]],
+            [cr[1], cg[1], cb[1]],
+            [cr[2], cg[2], cb[2]],
+        ];
+        for row in &mut m {
+            let sum = row[0] + row[1] + row[2];
+            if sum.abs() > 1e-5 {
+                for v in row {
+                    *v /= sum;
+                }
+            }
+        }
+        m
+    }
+
+    fn old_pixel(c: [f32; 3], cal: &CameraCalibration) -> [f32; 3] {
+        let to_srgb = crate::fujifilm::working_to_srgb_rows();
+        let from_srgb = invert3(to_srgb).unwrap();
+        let mut s = apply3(&old_matrix(cal), apply3(&to_srgb, c));
+        let t = cal.shadow_tint.clamp(-100.0, 100.0) / 100.0 * 0.045;
+        if t != 0.0 {
+            let lum = (0.2126 * s[0] + 0.7152 * s[1] + 0.0722 * s[2]).max(0.0);
+            let st = t / (1.0 + lum * 8.0);
+            s[0] *= 1.0 + 0.5 * st;
+            s[1] *= 1.0 - st;
+            s[2] *= 1.0 + 0.5 * st;
+        }
+        apply3(&from_srgb, s).map(|v| v.max(0.0))
+    }
+
+    #[test]
+    fn neutral_is_absent_and_white_stays_neutral() {
+        assert!(CalibrationPlan::of(&CameraCalibration::default()).is_none());
+        let cal = CameraCalibration {
+            red_hue: 100.0,
+            red_saturation: -100.0,
+            green_hue: -80.0,
+            green_saturation: 90.0,
+            blue_hue: 60.0,
+            blue_saturation: 70.0,
+            ..CameraCalibration::default()
+        };
+        let plan = CalibrationPlan::of(&cal).unwrap();
+        for v in plan.pixel([1.0, 1.0, 1.0]) {
+            assert!((v - 1.0).abs() < 1e-4);
+        }
+        for v in plan.pixel([0.18, 0.18, 0.18]) {
+            assert!((v - 0.18).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn shadow_tint_is_magenta_at_black_and_fades_with_luma() {
+        let cal = CameraCalibration {
+            shadow_tint: 100.0,
+            ..CameraCalibration::default()
+        };
+        let plan = CalibrationPlan::of(&cal).unwrap();
+        let dark = plan.pixel([0.01, 0.01, 0.01]);
+        assert!(dark[0] > dark[1] && dark[2] > dark[1]);
+        let bright = plan.pixel([0.8, 0.8, 0.8]);
+        assert!(dark[0] / dark[1] > bright[0] / bright[1]);
+    }
+
+    #[test]
+    fn matches_the_old_formula_and_is_deterministic() {
+        let cal = CameraCalibration {
+            shadow_tint: 35.0,
+            red_hue: 20.0,
+            red_saturation: 40.0,
+            green_hue: -15.0,
+            green_saturation: 30.0,
+            blue_hue: 10.0,
+            blue_saturation: -20.0,
+        };
+        let plan = CalibrationPlan::of(&cal).unwrap();
+        for c in [
+            [0.02, 0.03, 0.01],
+            [0.18, 0.18, 0.18],
+            [0.2, 0.35, 0.1],
+            [0.8, 0.6, 0.4],
+        ] {
+            let got = plan.pixel(c);
+            let old = old_pixel(c, &cal);
+            for i in 0..3 {
+                assert!((got[i] - old[i]).abs() < 1e-5, "{c:?}: {got:?} {old:?}");
+            }
+            assert_eq!(got, plan.pixel(c));
+        }
+    }
+}
+
+/// S46: the Point Color stage. The reference repeats Fujify's
+/// `CompiledPointTarget` in the sRGB-basis Oklab the old engine used;
+/// the plan reads the working space's, the same physical color's.
+#[cfg(test)]
+mod s46_point_color_tests {
+    use super::*;
+    use greycard_core::color::{invert3, Oklab, SRGB_TO_LMS};
+
+    fn swatch(lum: f32, chroma: f32, hue: f32) -> PointSwatch {
+        PointSwatch {
+            lum,
+            chroma,
+            hue,
+            ..PointSwatch::default()
+        }
+    }
+
+    fn old_pixel(c: [f32; 3], pc: &PointColor) -> [f32; 3] {
+        // The old engine's sRGB Oklab, reached from the working pixel.
+        let ok = Oklab {
+            to_lms: SRGB_TO_LMS,
+            from_lms: invert3(SRGB_TO_LMS).unwrap(),
+        };
+        let to_srgb = crate::fujifilm::working_to_srgb_rows();
+        let from_srgb = invert3(to_srgb).unwrap();
+        let lab = ok.of(apply3(&to_srgb, c));
+        let mut l = lab[0];
+        let mut chroma = lab[1].hypot(lab[2]);
+        let mut hue = lab[2].atan2(lab[1]);
+        for s in pc.swatches.iter().filter(|s| !s.is_neutral()).take(8) {
+            let k = (s.range.clamp(0.0, 100.0) / 50.0).max(0.05);
+            let target = s.chroma.max(0.0);
+            let h = s.hue.to_radians();
+            let dh = s.hue_shift.clamp(-100.0, 100.0) / 100.0 * 0.50;
+            let sat = s.sat_shift.clamp(-100.0, 100.0) / 100.0;
+            let dl = s.lum_shift.clamp(-100.0, 100.0) / 100.0 * 0.20;
+            let var = s.variance.clamp(-100.0, 100.0) / 100.0 * 0.80;
+            let wh = (0.10 + 0.60 * (s.hue_range.clamp(0.0, 100.0) / 100.0)) * k;
+            let wc = (0.02 + 0.12 * (s.sat_range.clamp(0.0, 100.0) / 100.0)) * k;
+            let wl = (0.05 + 0.40 * (s.lum_range.clamp(0.0, 100.0) / 100.0)) * k;
+            let hue_gate = if target < 0.02 {
+                1.0
+            } else {
+                (1.0 - smoothstep(0.5 * wh, wh, wrap_angle(hue - h).abs()))
+                    * smoothstep(0.005, 0.025, chroma)
+            };
+            let w = if hue_gate <= 0.0 {
+                0.0
+            } else {
+                hue_gate
+                    * (1.0 - smoothstep(0.5 * wc, wc, (chroma - target).abs()))
+                    * (1.0 - smoothstep(0.5 * wl, wl, (l - s.lum).abs()))
+            };
+            if w <= 0.0 {
+                continue;
+            }
+            hue += w * (var * wrap_angle(hue - h) + dh);
+            chroma += w * var * (chroma - target);
+            chroma = (chroma * (1.0 + w * sat)).max(0.0);
+            l += w * (var * (l - s.lum) + dl);
+        }
+        let (sin, cos) = hue.sin_cos();
+        apply3(&from_srgb, ok.to_rgb([l, chroma * cos, chroma * sin]))
+    }
+
+    #[test]
+    fn neutral_or_empty_is_absent() {
+        assert!(PointColorPlan::of(&PointColor::default()).is_none());
+        let neutral = PointColor {
+            swatches: vec![PointSwatch::default(), swatch(0.4, 0.2, 120.0)],
+        };
+        assert!(neutral.is_neutral());
+        assert!(PointColorPlan::of(&neutral).is_none());
+    }
+
+    #[test]
+    fn matches_the_old_formula_and_is_deterministic() {
+        let mut first = swatch(0.62, 0.12, 35.0);
+        first.hue_shift = 15.0;
+        first.sat_shift = -40.0;
+        first.lum_shift = 10.0;
+        first.variance = 20.0;
+        first.range = 60.0;
+        first.hue_range = 45.0;
+        first.sat_range = 55.0;
+        first.lum_range = 65.0;
+        let mut second = swatch(0.4, 0.08, 200.0);
+        second.hue_shift = -25.0;
+        second.sat_shift = 30.0;
+        second.variance = -10.0;
+        second.range = 40.0;
+        let pc = PointColor {
+            swatches: vec![first, second],
+        };
+        let plan = PointColorPlan::of(&pc).unwrap();
+        for c in [
+            [0.02, 0.03, 0.01],
+            [0.18, 0.18, 0.18],
+            [0.2, 0.35, 0.1],
+            [0.8, 0.6, 0.4],
+        ] {
+            let got = plan.pixel(c);
+            let old = old_pixel(c, &pc);
+            for i in 0..3 {
+                assert!((got[i] - old[i]).abs() < 1e-5, "{c:?}: {got:?} {old:?}");
+            }
+            assert_eq!(got, plan.pixel(c));
+        }
+    }
+
+    #[test]
+    fn a_target_moves_its_color_and_leaves_a_far_hue() {
+        let mut target = swatch(0.6, 0.15, 40.0);
+        target.sat_shift = -100.0;
+        let pc = PointColor {
+            swatches: vec![target],
+        };
+        let plan = PointColorPlan::of(&pc).unwrap();
+        // A working-space orange near the target loses chroma.
+        let orange = [0.5, 0.2, 0.03];
+        let moved = plan.pixel(orange);
+        let before = oklab(orange);
+        let after = oklab(moved);
+        assert!(
+            before[1].hypot(before[2]) > after[1].hypot(after[2]) + 1e-3,
+            "{before:?} {after:?}"
+        );
+        // A blue far in hue does not move beyond the Oklab round trip.
+        let blue = [0.02, 0.05, 0.6];
+        let round_trip = PointColorPlan {
+            swatches: Vec::new(),
+        }
+        .pixel(blue);
+        let out = plan.pixel(blue);
+        for i in 0..3 {
+            assert!((out[i] - round_trip[i]).abs() < 1e-6, "{out:?} {round_trip:?}");
+            assert!((out[i] - blue[i]).abs() < 1e-4, "{out:?} {blue:?}");
+        }
+    }
+
+    #[test]
+    fn swatches_apply_in_list_order() {
+        let c = [0.4, 0.1, 0.02];
+        let lab = oklab(c);
+        let hue = lab[2].atan2(lab[1]).to_degrees();
+        let chroma = lab[1].hypot(lab[2]);
+        let mut first = swatch(lab[0], chroma, hue);
+        first.hue_shift = 50.0;
+        let mut second = swatch(lab[0], chroma, hue);
+        second.hue_shift = -50.0;
+        second.variance = 80.0;
+        for s in [&mut first, &mut second] {
+            s.range = 100.0;
+            s.hue_range = 100.0;
+            s.sat_range = 100.0;
+            s.lum_range = 100.0;
+        }
+        let forward = PointColorPlan::of(&PointColor {
+            swatches: vec![first.clone(), second.clone()],
+        })
+        .unwrap()
+        .pixel(c);
+        let backward = PointColorPlan::of(&PointColor {
+            swatches: vec![second, first],
+        })
+        .unwrap()
+        .pixel(c);
+        assert_ne!(forward, backward);
+    }
+
+    #[test]
+    fn only_the_first_eight_active_swatches_act() {
+        let mut active = swatch(0.5, 0.1, 0.0);
+        active.hue_shift = 10.0;
+        let pc = PointColor {
+            swatches: (0..10).map(|_| active.clone()).collect(),
+        };
+        assert_eq!(PointColorPlan::of(&pc).unwrap().swatches.len(), 8);
+    }
+
+    #[test]
+    fn bands_and_the_whole_frame_agree_with_point_color() {
+        let (w, h) = (5, 3);
+        let mut image = WorkingImage::new(w, h);
+        for (i, v) in image.data.iter_mut().enumerate() {
+            *v = ((i * 2654435761) % 997) as f32 / 997.0 * 0.6 + 0.01;
+        }
+        let mut edit = Edit::default();
+        let mut s = swatch(0.5, 0.1, 30.0);
+        s.sat_shift = 50.0;
+        s.hue_shift = 10.0;
+        edit.point_color = PointColor { swatches: vec![s] };
+        let global = Baked::global(&edit, Source::SCENE);
+        assert!(global.point_color.is_some());
+        let to_out = crate::export::Space::Srgb.matrix();
+        let run = |band: usize| {
+            finish_in_bands(
+                band,
+                &image,
+                1.0,
+                None,
+                &global,
+                &[],
+                |x, y| ((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32),
+                |_, _| (0.0, None),
+                None,
+                None,
+                None,
+                &to_out,
+                |[r, g, b]: [f32; 3], x, y| [r, g, b, x as f32, y as f32],
+            )
+        };
+        let whole = run(h);
+        assert_eq!(run(1), whole);
+        for (i, px) in whole.as_chunks::<5>().0.iter().enumerate() {
+            let (x, y) = (i % w, i / w);
+            let direct = finish_pixel_display(
+                image.pixel(x, y),
+                &global,
+                &[],
+                0.0,
+                None,
+                None,
+                None,
+                None,
+            );
+            assert_eq!(
+                [px[0], px[1], px[2]],
+                finish_pixel_output(direct, &global, None, &to_out),
+                "at {x},{y}"
+            );
+        }
     }
 }
