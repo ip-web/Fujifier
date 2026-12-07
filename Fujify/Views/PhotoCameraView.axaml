@@ -600,8 +600,9 @@
                     </Button>
 
                     <!-- Center: Dual-Ring Photo Shutter / Video Rec Button -->
-                    <Button Grid.Column="1" Command="{Binding PrimaryShutterCommand}"
+                    <Button x:Name="ShutterButton" Grid.Column="1" Command="{Binding PrimaryShutterCommand}"
                             Background="Transparent" BorderThickness="0" Padding="0"
+                            ToolTip.Tip="{loc:Loc CamBurstHoldHint}"
                             Width="72" Height="72" HorizontalAlignment="Center" VerticalAlignment="Center">
                         <Grid>
                             <Ellipse Width="70" Height="70" Stroke="#FFFFFFFF" StrokeThickness="3.5" Fill="Transparent"/>
