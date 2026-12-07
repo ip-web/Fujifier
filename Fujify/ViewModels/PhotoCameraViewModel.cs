@@ -196,6 +196,10 @@ namespace Fujify.ViewModels
             {
                 if (Enum.TryParse<EffectStrength>(val, true, out var gs)) Grain = gs;
             });
+            SetGrainSizeCommand = new RelayCommand<string>(val =>
+            {
+                if (Enum.TryParse<GrainSizeOption>(val, true, out var size)) GrainSize = size;
+            });
             SetMonoFilterCommand = new RelayCommand<string>(val =>
             {
                 if (Enum.TryParse<MonoColorFilter>(val, true, out var mf)) MonoFilter = mf;
@@ -248,6 +252,7 @@ namespace Fujify.ViewModels
         public ICommand ToggleAutoWhiteBalanceCommand { get; }
         public ICommand SetDynamicRangeCommand { get; }
         public ICommand SetGrainCommand { get; }
+        public ICommand SetGrainSizeCommand { get; }
         public ICommand SetMonoFilterCommand { get; }
         public ICommand SelectApertureCommand { get; }
         public ICommand ResetRecipeCommand { get; }
@@ -843,6 +848,21 @@ namespace Fujify.ViewModels
             }
         }
 
+        public float Tint
+        {
+            get => _recipe.Tint;
+            set
+            {
+                float c = Math.Clamp(value, -100f, 100f);
+                if (MathF.Abs(_recipe.Tint - c) > 0.1f)
+                {
+                    _recipe.Tint = c;
+                    OnPropertyChanged();
+                    BakeRecipe();
+                }
+            }
+        }
+
         public int WbShiftRed
         {
             get => _recipe.WbShiftRed;
@@ -1012,6 +1032,23 @@ namespace Fujify.ViewModels
         public bool IsGrainOff => Grain == EffectStrength.Off;
         public bool IsGrainWeak => Grain == EffectStrength.Weak;
         public bool IsGrainStrong => Grain == EffectStrength.Strong;
+
+        public GrainSizeOption GrainSize
+        {
+            get => _recipe.GrainSize;
+            set
+            {
+                if (_recipe.GrainSize != value)
+                {
+                    _recipe.GrainSize = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(IsGrainSizeSmall));
+                    OnPropertyChanged(nameof(IsGrainSizeLarge));
+                }
+            }
+        }
+        public bool IsGrainSizeSmall => GrainSize == GrainSizeOption.Small;
+        public bool IsGrainSizeLarge => GrainSize == GrainSizeOption.Large;
 
         public MonoColorFilter MonoFilter
         {
@@ -1599,6 +1636,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(IsDr200));
             OnPropertyChanged(nameof(IsDr400));
             OnPropertyChanged(nameof(TemperatureKelvin));
+            OnPropertyChanged(nameof(Tint));
             OnPropertyChanged(nameof(WbShiftRed));
             OnPropertyChanged(nameof(WbShiftBlue));
             OnPropertyChanged(nameof(Highlights));
@@ -1609,6 +1647,9 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(IsGrainOff));
             OnPropertyChanged(nameof(IsGrainWeak));
             OnPropertyChanged(nameof(IsGrainStrong));
+            OnPropertyChanged(nameof(GrainSize));
+            OnPropertyChanged(nameof(IsGrainSizeSmall));
+            OnPropertyChanged(nameof(IsGrainSizeLarge));
             OnPropertyChanged(nameof(HighlightDiffusion));
             OnPropertyChanged(nameof(Halation));
             OnPropertyChanged(nameof(BleachBypass));
