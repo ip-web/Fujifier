@@ -862,6 +862,57 @@ passed 20/20 (3 + 14 + 3), with the six SHA-256 hashes matching the
 merge tree is `7c851ae1…`, identical to the dry run. Next: C6.2 grading
 queue/output, then C6.3 hold-to-burst UI.
 
+Smoke-only gate record, 2026-12-07, C6.2 graded JPEG burst processor.
+Branch `feat/camera-burst-grading` (commit `3e8cb4e`) from master `d14ff20`,
+merged as `98a298d` on top of master `9363ede` (the concurrent GreyCard mask
+completion merge; its files are retained and the actual merge tree
+`236ed6b…` equals the dry run). This step consumes the existing C6.1
+`CameraBurstFrame` planes; Android capture, GL, UI, editor, ABI, GreyCard,
+native code, and the RAW stacker are untouched.
+
+`CameraBurstYuvConverter` is a pure row-wise converter to opaque BGRA.
+YUV_420_888 defaults to the Android legacy BT.601 full-range matrix; P010
+defaults to BT.2020 NCL limited range because C6.1 carries no colour-space
+signal (a future signalled HLG transfer is not invented here). P010 10-bit
+samples are read from the high bits of little-endian words, range-expanded
+from Y=64..940 and C=512+-448, matrixed in float and rounded once to 8-bit;
+a plain >>2 is rejected because it would leave limited levels washed out.
+Chroma is sampled nearest per 2x2 block using each plane's own row/pixel
+stride, covering planar and semi-planar buffers. Black/white stay within
+1 LSB and primaries within 2 LSB on the synthetic vectors; on-device
+burst-vs-preview colour remains an owner check.
+
+`CameraBurstProcessor` clones the `RawEditParameters` snapshot once, bakes
+the composite cube once per burst, then converts, grades, and encodes one
+frame at a time with the same post-decode CPU capture path as
+`ApplyRecipeToJpegFileAsync` (cube -> Local Laplacian -> flash/sharpness ->
+soft light -> optical bloom/halation -> grain -> Skia JPEG). It stages
+`FUJI_{group}_{NNN}.jpg` in the output directory, returns the list plus
+group id and first-frame main path, and invokes an optional per-frame
+callback; gallery registration is deferred to C6.3. No catalog sidecar is
+written. The processor owns at most one BGRA frame and returns pooled
+buffers; source plane buffers stay caller-owned. A mid-burst recipe
+mutation is proven ineffective by test. The renderer gained a prepared-cube
+BGRA->JPEG entry point; `ApplyRecipeToJpegFileAsync` now shares the same
+post-decode helper with no behaviour change.
+
+Tests: `CameraBurstGradingConverterTests` (5: BT.601 vectors, padded and
+pixel-strided planes, BT.2020 vectors, interleaved P010, malformed plane)
+and `CameraBurstGradingProcessorTests` (5: per-frame staging/group/main,
+frozen recipe, neutral ~ ungraded, exposure lift brightens, one-frame
+ownership). Tier-1 smoke only: `Fujify` Debug win-x64 and `Fujify.Tests`
+Release 0 warnings; `Fujify.Android` Debug android-arm64 0 errors with the
+4 pre-existing XA4301 packaging warnings. Filter
+(`CameraBurstGrading|CameraBurstContractTests|CameraRenderParityTests|CameraModeFixTests|DefaultEngineByteIdentityTests`)
+ran 75/75, 0 failed, 0 skipped; the six hashes are unchanged (D60 neutral
+`662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` / flog2 `21cb9a…`, Z6
+neutral `8094dc…` / flog2 `4cc202…`). Merge-tree dry checks:
+`wip/engine-switch` x `master` clean (`98cd67d…`), `master` x
+`feat/camera-burst-grading` clean (`236ed6b…`), equal to the actual merge
+tree. Next: C6.3 wires the caller, gallery, and trigger; owner device
+checks cover burst JPEG vs preview/still colour and frame count/rate/
+memory/thermal.
+
 ## Commands
 
 | Loop | Command | What runs |
