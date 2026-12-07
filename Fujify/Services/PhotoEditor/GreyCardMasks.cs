@@ -337,6 +337,12 @@ namespace Fujify.Services.PhotoEditor
         [JsonPropertyName("vibrance")]
         public double Vibrance { get; set; }
 
+        /// <summary>A uniform Oklab hue rotation, degrees, -180..180.
+        /// The absent field is zero.</summary>
+        [JsonPropertyName("hue_shift")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public double HueShift { get; set; }
+
         /// <summary>-1 to 1.</summary>
         [JsonPropertyName("texture")]
         public double Texture { get; set; }

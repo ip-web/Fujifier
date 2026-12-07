@@ -2968,6 +2968,39 @@ mod tests {
     }
 
     #[test]
+    fn a_local_hue_shift_rotates_the_picture_and_zero_is_plain() {
+        let engine = GcEngine::for_test();
+        let edit = Edit::default();
+        let pic = picture(16, 12);
+        let plain = finish_with_locals(&engine, &edit, &pic, None);
+        let set = |hue_shift: f32| {
+            set_of(vec![entry(
+                LocalLook {
+                    hue_shift,
+                    ..Default::default()
+                },
+                all_one(10.0),
+            )])
+        };
+        let zero = finish_with_locals(&engine, &edit, &pic, Some(&set(0.0)));
+        let shifted = finish_with_locals(&engine, &edit, &pic, Some(&set(60.0)));
+        assert!(
+            max_diff(&plain, &zero) < 1e-5,
+            "a zero hue shift differs by {}",
+            max_diff(&plain, &zero)
+        );
+        assert!(!bits(&plain, &shifted), "a hue shift changed nothing");
+
+        let uniform = crate::mask::convert::look(&LocalLook {
+            hue_shift: 25.0,
+            ..Default::default()
+        });
+        assert!(uniform.mixer.enabled);
+        assert_eq!(uniform.mixer.hue, [25.0; greycard_edit::mixer::BANDS]);
+        assert!(!crate::mask::convert::look(&LocalLook::default()).mixer.enabled);
+    }
+
+    #[test]
     fn two_masks_of_a_parameter_add_up_like_one() {
         let engine = GcEngine::for_test();
         let pic = picture(8, 6);

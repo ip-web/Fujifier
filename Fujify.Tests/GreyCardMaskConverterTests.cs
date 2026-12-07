@@ -161,6 +161,26 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void HueShiftMapsToTheLookAndIsReportedAsApproximate()
+        {
+            var mask = Mask();
+            mask.Adjustments.HueShiftDeg = 30f;
+
+            var (set, unsupported) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+
+            GreyCardMaskLook look = Assert.Single(set.Masks).Look;
+            Assert.Equal(30.0, look.HueShift, 6);
+            Assert.Contains("\"hue_shift\":30", set.ToJson(), System.StringComparison.Ordinal);
+            Assert.Contains(unsupported, u => u.Field == "adjustments.hue");
+
+            mask.Adjustments.HueShiftDeg = 0f;
+            var (plain, _) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+            Assert.DoesNotContain("\"hue_shift\"", plain.ToJson(), System.StringComparison.Ordinal);
+        }
+
+        [Fact]
         public void TheSerializedSetIsStableForTheSameMasks()
         {
             var masks = new List<ImageMask> { Mask() };

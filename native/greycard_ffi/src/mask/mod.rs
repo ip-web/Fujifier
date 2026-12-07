@@ -331,6 +331,10 @@ pub struct LocalLook {
     pub tint: f64,
     pub saturation: f32,
     pub vibrance: f32,
+    /// A uniform Oklab hue rotation, degrees, −180…180. The vendored
+    /// mixer's eight bands all turn by it, so the shift is the same at
+    /// every hue.
+    pub hue_shift: f32,
     pub texture: f32,
     pub clarity: f32,
     pub structure: f32,
@@ -359,6 +363,7 @@ impl Default for LocalLook {
             tint: 0.0,
             saturation: 0.0,
             vibrance: 0.0,
+            hue_shift: 0.0,
             texture: 0.0,
             clarity: 0.0,
             structure: 0.0,
@@ -385,6 +390,7 @@ impl LocalLook {
             self.blacks,
             self.saturation,
             self.vibrance,
+            self.hue_shift,
             self.texture,
             self.clarity,
             self.structure,

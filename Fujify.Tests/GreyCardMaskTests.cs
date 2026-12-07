@@ -73,6 +73,7 @@ namespace Fujify.Tests
             Assert.DoesNotContain("\"temperature\":null", json, StringComparison.Ordinal);
             Assert.DoesNotContain("\"sharpen_radius\":null", json, StringComparison.Ordinal);
             Assert.Contains("\"refine\":0.35", json, StringComparison.Ordinal);
+            Assert.Contains("\"hue_shift\":24.5", json, StringComparison.Ordinal);
         }
 
         [Fact]
@@ -250,6 +251,7 @@ namespace Fujify.Tests
                 Tint = 0.006,
                 Saturation = 0.2,
                 Vibrance = -0.3,
+                HueShift = 24.5,
                 Texture = 0.4,
                 Clarity = -0.2,
                 Structure = 0.1,
@@ -366,6 +368,7 @@ namespace Fujify.Tests
             Assert.Equal(expected.Tint, actual.Tint);
             Assert.Equal(expected.Saturation, actual.Saturation);
             Assert.Equal(expected.Vibrance, actual.Vibrance);
+            Assert.Equal(expected.HueShift, actual.HueShift);
             Assert.Equal(expected.Texture, actual.Texture);
             Assert.Equal(expected.Clarity, actual.Clarity);
             Assert.Equal(expected.Structure, actual.Structure);

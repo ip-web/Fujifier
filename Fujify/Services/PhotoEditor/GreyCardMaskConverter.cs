@@ -247,6 +247,7 @@ namespace Fujify.Services.PhotoEditor
                 Whites = adj.Whites / 100.0 * WhitesStops,
                 Blacks = adj.Blacks / 100.0 * BlacksFraction,
                 Saturation = adj.Saturation / 100.0,
+                HueShift = Math.Clamp(adj.HueShiftDeg, -180f, 180f),
                 Texture = adj.Texture / 100.0,
                 Clarity = adj.Clarity / 100.0,
                 Dehaze = adj.Dehaze / 100.0,
@@ -264,6 +265,12 @@ namespace Fujify.Services.PhotoEditor
                     "Fujify's shift is relative and GreyCard's temperature is absolute Kelvin; the offset is approximate."));
             }
 
+            if (Math.Abs(adj.HueShiftDeg) > 0.1f)
+            {
+                unsupported.Add(new UnsupportedMask(
+                    maskId, "adjustments.hue",
+                    "GreyCard turns the hue in Oklab and Fujify in HSL; the angle is the same."));
+            }
             if (Math.Abs(adj.Moire) > 0.1f)
             {
                 unsupported.Add(new UnsupportedMask(

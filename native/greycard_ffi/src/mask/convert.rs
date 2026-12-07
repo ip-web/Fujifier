@@ -14,6 +14,7 @@ use std::sync::Arc;
 use greycard_core::image::WorkingImage;
 use greycard_edit::brush::{Raster, Stroke as GcStroke};
 use greycard_edit::mask as gc;
+use greycard_edit::mixer::BANDS;
 use greycard_edit::output_sharpen::{RADIUS_MAX, RADIUS_MIN, SHARE_MAX, SHARE_MIN, THRESHOLD_MAX};
 use greycard_edit::white::LocalWhite;
 use greycard_edit::{Adjustment, Color, Detail, Light, Look, Mixer, Tone};
@@ -146,7 +147,8 @@ pub fn look(l: &LocalLook) -> Look {
         },
         curves: Default::default(),
         mixer: Mixer {
-            enabled: false,
+            enabled: l.hue_shift.abs() > 1e-6,
+            hue: [l.hue_shift; BANDS],
             ..Default::default()
         },
         color: Color {
