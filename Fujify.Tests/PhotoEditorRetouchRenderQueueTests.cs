@@ -152,7 +152,7 @@ namespace Fujify.Tests
             var method = typeof(PhotoEditorViewModel).GetMethod(
                 "RenderActivePreviewAsync", BindingFlags.Instance | BindingFlags.NonPublic)
                 ?? throw new MissingMethodException("RenderActivePreviewAsync");
-            return (Task)method.Invoke(vm, new object?[] { gen, false })!;
+            return (Task)method.Invoke(vm, new object?[] { gen, false, false })!;
         }
 
         private static void PumpUntil(Func<bool> condition, TimeSpan timeout)

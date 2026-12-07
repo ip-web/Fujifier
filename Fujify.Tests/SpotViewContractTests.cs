@@ -48,6 +48,7 @@ namespace Fujify.Tests
     /// (greycard-edit/src/geometry.rs, to_source/to_plane) on normalized
     /// coordinates; the mapper must write what it answers.
     /// </summary>
+    [Collection("RenderEngineContract")]
     [Trait("Category", "Fast")]
     public class SpotViewContractTests
     {
@@ -228,7 +229,7 @@ namespace Fujify.Tests
                 "RenderActivePreviewAsync", BindingFlags.Instance | BindingFlags.NonPublic)
                 ?? throw new MissingMethodException("RenderActivePreviewAsync");
             long gen = CurrentGeneration(vm);
-            var task = (Task)method.Invoke(vm, new object?[] { gen, useFullRes })!;
+            var task = (Task)method.Invoke(vm, new object?[] { gen, useFullRes, false })!;
             await task;
             PumpUi();
         }
@@ -241,7 +242,7 @@ namespace Fujify.Tests
                 ?? throw new MissingMethodException("RenderRegionPreviewAsync");
             _ = gen;
             long current = CurrentGeneration(vm);
-            var task = (Task)method.Invoke(vm, new object?[] { current, x, y, w, h })!;
+            var task = (Task)method.Invoke(vm, new object?[] { current, x, y, w, h, false })!;
             await task;
             PumpUi();
         }

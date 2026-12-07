@@ -1501,6 +1501,7 @@ namespace Fujify.ViewModels
                 !ReferenceEquals(oldFull, preview) &&
                 !ReferenceEquals(oldFull, full))
             {
+                ReleaseRetouchSourceForImage(oldFull);
                 oldFull.Dispose();
             }
         }
@@ -1539,6 +1540,7 @@ namespace Fujify.ViewModels
                 !ReferenceEquals(oldFull, _activePreviewOpenImage) &&
                 !ReferenceEquals(oldFull, _activeFullOpenImage))
             {
+                ReleaseRetouchSourceForImage(oldFull);
                 oldFull.Dispose();
             }
         }
@@ -5898,6 +5900,10 @@ namespace Fujify.ViewModels
 
         private void ScheduleRender(bool immediate = false, bool skipDebounce = false, bool saveToCatalog = true)
         {
+            // S43: a new edit supersedes the idle whole-frame settle an
+            // incremental spot update scheduled.
+            CancellationTokenSource? retouchSettle = Interlocked.Exchange(ref _retouchSettleCts, null);
+            try { retouchSettle?.Cancel(); } catch { }
             RefreshUnappliedControls();
             if (!_suppressRender && saveToCatalog && SelectedPhoto != null && !_isExplicitSliderDrag)
             {
@@ -6171,9 +6177,11 @@ namespace Fujify.ViewModels
             }, ct);
         }
 
-        private async Task RenderRegionPreviewAsync(long gen, int roiX, int roiY, int roiW, int roiH)
+        private async Task RenderRegionPreviewAsync(
+            long gen, int roiX, int roiY, int roiW, int roiH, bool forceRetouchFull = false)
         {
-            if (await TryRenderRetouchRegionPreviewAsync(gen, roiX, roiY, roiW, roiH).ConfigureAwait(false))
+            if (await TryRenderRetouchRegionPreviewAsync(
+                    gen, roiX, roiY, roiW, roiH, forceRetouchFull).ConfigureAwait(false))
             {
                 return;
             }
@@ -6359,12 +6367,13 @@ namespace Fujify.ViewModels
             return wb;
         }
 
-        private async Task RenderActivePreviewAsync(long gen, bool useFullRes)
+        private async Task RenderActivePreviewAsync(
+            long gen, bool useFullRes, bool forceRetouchFull = false)
         {
             // S40 follow-up: with a retouch the one full-develop render is
             // kept and every view derives from it; no edit means the
             // reduced preview path below is untouched.
-            if (await TryRenderRetouchFitPreviewAsync(gen).ConfigureAwait(false))
+            if (await TryRenderRetouchFitPreviewAsync(gen, forceRetouchFull).ConfigureAwait(false))
             {
                 return;
             }
