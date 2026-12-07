@@ -221,6 +221,24 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void AmountScalesTheMaskOpacityUpToOneHundredPercent()
+        {
+            var mask = Mask(opacity: 80f);
+            mask.Adjustments.Amount = 50f;
+
+            var (set, unsupported) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+            Assert.Equal(0.4, Assert.Single(set.Masks).Opacity, 6);
+            Assert.DoesNotContain(unsupported, u => u.Field == "adjustments.amount");
+
+            mask.Adjustments.Amount = 150f;
+            var (over, overUnsupported) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+            Assert.Equal(0.8, Assert.Single(over.Masks).Opacity, 6);
+            Assert.Contains(overUnsupported, u => u.Field == "adjustments.amount");
+        }
+
+        [Fact]
         public void TheSerializedSetIsStableForTheSameMasks()
         {
             var masks = new List<ImageMask> { Mask() };

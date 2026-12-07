@@ -67,18 +67,29 @@ namespace Fujify.Services.PhotoEditor
                     continue;
                 }
 
+                double opacity = Math.Clamp(mask.Opacity / 100.0, 0.0, 1.0);
+                // Fujify's Amount scales the mask weight after its
+                // opacity; below 100% that is the opacity itself, since
+                // both clamps sit at the same ends.
+                double amount = Math.Clamp(mask.Adjustments.Amount / 100.0, 0.0, 2.0);
                 var entry = new GreyCardMaskEntry
                 {
                     Id = StableId(mask.Id),
                     Name = mask.Name,
                     Enabled = true,
-                    Opacity = Math.Clamp(mask.Opacity / 100.0, 0.0, 1.0),
+                    Opacity = Math.Clamp(opacity * Math.Min(amount, 1.0), 0.0, 1.0),
                     Mask = new GreyCardMask
                     {
                         Invert = mask.IsInverted,
                         Refine = Math.Clamp(mask.RefineEdges / 100.0, 0.0, 1.0)
                     }
                 };
+                if (amount > 1.001)
+                {
+                    unsupported.Add(new UnsupportedMask(
+                        mask.Id, "adjustments.amount",
+                        "GreyCard scales the mask only by its weight and opacity; amounts over 100% clamp to the mask's opacity."));
+                }
 
                 for (int c = 0; c < mask.Components.Count; c++)
                 {
@@ -294,13 +305,6 @@ namespace Fujify.Services.PhotoEditor
                     maskId, "adjustments.lensblur",
                     "Lens blur is not available with the GreyCard engine; it is not sent."));
             }
-            if (Math.Abs(adj.Amount - 100f) > 0.1f)
-            {
-                unsupported.Add(new UnsupportedMask(
-                    maskId, "adjustments.amount",
-                    "GreyCard blends a local look by the mask weight and mask opacity; there is no per-mask amount."));
-            }
-
             return look;
         }
 
