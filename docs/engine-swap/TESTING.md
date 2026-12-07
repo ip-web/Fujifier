@@ -616,6 +616,39 @@ per process). Manual checks remain: switching with a photo open both
 ways, during a spot drag or zoom render, during the first decode, after
 a restart, and with the GreyCard DLL absent.
 
+Milestone gate record, 2026-12-07, C4 camera core. This is the first full
+gate since the ABI 9 bump (`f85242b`, merged `0b47d29`) set
+`GreyCardNative.AbiVersion = 9`; it was blocked by three deterministic
+viewport-test failures that still pinned ABI 8. Branch `fix/abi9-viewport`
+(commit `780f281`) repairs only the two test files: the viewport-status
+case now asserts `AbiVersion >= 8` (the two status codes stay pinned at
+8/9, they are not the ABI), and the two viewport cases assert
+`gc_abi_version() == GreyCardNative.AbiVersion` plus `>= 8`, so a stale
+DLL still fails while a healthy ABI bump does not. The fix merged
+`--no-ff` as `2b1e6e5` on top of `53d3757`; the integrated tip is
+`2b1e6e5` (tree `92d2cc88…`), byte-identical to the `wip/engine-switch` ×
+`master` merge-tree (`92d2cc88…`, `wip/engine-switch` at `c526041`,
+already fully merged) and the tree did not move during the gate.
+`pwsh scripts/run-tests-batched.ps1 -All` exited 0: 109 class runs in
+695.0 s, 972 discovered cases, 961 passed, 0 failed, 11 skipped (the
+static visual-inspection skips: 7 `ScreenshotVerificationTests`, 3
+`WindowDecorationsTests`, 1 `RightSidebarScrollTests`). The native
+category ran 45 cases across 16 classes with 0 skipped, and all 25 Study
+classes executed for real (ground truth 35.1 s, retouch latency 31.5 s,
+viewport host/split timing 24.9 s / 21.0 s). `SpotViewContractTests` is
+green under the per-class batching, as is the retouch render queue.
+`DefaultEngineByteIdentityTests` ran 3/3 with the six SHA-256 hashes
+matching the `M2_MASKS.md` baseline unchanged (D60 neutral `662813…` /
+flog2 `5cb590…`, X-T4 neutral `828811…` / flog2 `21cb9a…`, Z6 neutral
+`8094dc…` / flog2 `4cc202…`). A first attempt was discarded: an external
+solution-wide clean removed the test project's `bin/obj` at the
+light→heavy phase boundary, aborting `FeatureEnhancementsTests` with
+MSB4019 and leaving the heavy phase unexecuted; the gate above re-ran on
+the settled tip. C4a–e: camera UI Tint + Grain Size, CPU pointwise
+operators, GL viewfinder parity, flash + sharpness, and SoftLight.
+C4f/g (Local Laplacian) and C4h (65³ LUT) remain deferred pending the
+owner's on-device check.
+
 ## Commands
 
 | Loop | Command | What runs |
@@ -686,6 +719,7 @@ parallelism and the shared fixtures.
 | Smoke (`SMOKE` + touched retouch/mask/optical, 18 classes) | 18 | — | 58.8 s | 2026-12-07, 182 tests, 182 passed, 0 failed, 0 skipped; native 21/0 skipped; ABI 9 |
 | Zoom region (`PhotoEditorZoomRegionTests`) | 1 | — | 4.9 s | 2026-12-05, 11 tests, 0 failures |
 | Viewport host status (`GreyCardViewportHostTests`) | 1 | — | 154 ms | 2026-12-05, 15/15 stress runs under `--blame-hang` |
+| Full gate (`-All`, C4 camera-core milestone) | 109 | — | 695.0 s | 2026-12-07, exit 0; 972 discovered, 961 passed, 0 failed, 11 skipped; native 45/0 skipped; Study 25 classes executed; six byte-identity hashes unchanged; SpotView green |
 
 The fast loop is dominated by the five serial heavy `Fast` classes (~37 s);
 the other 34 classes finish in about 60 s at three-way parallelism instead of
