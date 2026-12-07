@@ -990,33 +990,67 @@ namespace Fujify.Services.Camera
                 byte[] dstBytes = new byte[w * h * 4];
                 ApplyToPreviewBgra(srcBytes, w, h, dstBytes);
                 ct.ThrowIfCancellationRequested();
-
-                if (recipe.HighlightDiffusion > 0.5f || recipe.Halation > 0.5f)
-                {
-                    ApplyOpticalBloomAndHalationBgra(dstBytes, w, h, recipe.HighlightDiffusion / 100f, recipe.Halation / 100f);
-                }
-
-                if (recipe.Grain != EffectStrength.Off)
-                {
-                    ApplySubtleJpegGrain(dstBytes, w, h, recipe.Grain, recipe.GrainSize);
-                }
-
-                var info = new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Opaque);
-                using var outBitmap = new SKBitmap(info);
-                System.Runtime.InteropServices.Marshal.Copy(dstBytes, 0, outBitmap.GetPixels(), dstBytes.Length);
-                using var image = SKImage.FromBitmap(outBitmap);
-                using var data = image.Encode(SKEncodedImageFormat.Jpeg, Math.Clamp(jpegQuality, 60, 100));
-                byte[] jpegBytes = data.ToArray();
-                if (exportUltraHdr)
-                {
-                    jpegBytes = UltraHdrJpegEncoder.EncodeFromSdrBytes(jpegBytes, dstBytes, w, h);
-                }
-                string? dir = Path.GetDirectoryName(outputJpegPath);
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                File.WriteAllBytes(outputJpegPath, jpegBytes);
+                ApplyCapturePostStagesAndEncode(dstBytes, w, h, outputJpegPath, recipe, jpegQuality, exportUltraHdr);
             }, ct).ConfigureAwait(false);
 
             return outputJpegPath;
+        }
+
+        /// <summary>
+        /// Grades an already-decoded BGRA frame with the cube prepared by the last
+        /// <see cref="RebuildCompositeLut"/> call, then applies the same optical/grain
+        /// stages and JPEG encode as the still capture path. The caller prepares once
+        /// with the burst recipe snapshot, so queued frames cannot observe a later
+        /// recipe change.
+        /// </summary>
+        public async Task<string> ApplyPreparedRecipeToBgraJpegFileAsync(
+            byte[] srcBgra,
+            int width,
+            int height,
+            string outputJpegPath,
+            RawEditParameters recipe,
+            int jpegQuality = 95,
+            bool exportUltraHdr = false,
+            CancellationToken ct = default)
+        {
+            await Task.Run(() =>
+            {
+                byte[] dstBytes = new byte[width * height * 4];
+                ApplyToPreviewBgra(srcBgra, width, height, dstBytes);
+                ct.ThrowIfCancellationRequested();
+                ApplyCapturePostStagesAndEncode(dstBytes, width, height, outputJpegPath, recipe, jpegQuality, exportUltraHdr);
+            }, ct).ConfigureAwait(false);
+
+            return outputJpegPath;
+        }
+
+        private static void ApplyCapturePostStagesAndEncode(
+            byte[] dstBytes, int w, int h, string outputJpegPath,
+            RawEditParameters recipe, int jpegQuality, bool exportUltraHdr)
+        {
+            if (recipe.HighlightDiffusion > 0.5f || recipe.Halation > 0.5f)
+            {
+                ApplyOpticalBloomAndHalationBgra(dstBytes, w, h, recipe.HighlightDiffusion / 100f, recipe.Halation / 100f);
+            }
+
+            if (recipe.Grain != EffectStrength.Off)
+            {
+                ApplySubtleJpegGrain(dstBytes, w, h, recipe.Grain, recipe.GrainSize);
+            }
+
+            var info = new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Opaque);
+            using var outBitmap = new SKBitmap(info);
+            System.Runtime.InteropServices.Marshal.Copy(dstBytes, 0, outBitmap.GetPixels(), dstBytes.Length);
+            using var image = SKImage.FromBitmap(outBitmap);
+            using var data = image.Encode(SKEncodedImageFormat.Jpeg, Math.Clamp(jpegQuality, 60, 100));
+            byte[] jpegBytes = data.ToArray();
+            if (exportUltraHdr)
+            {
+                jpegBytes = UltraHdrJpegEncoder.EncodeFromSdrBytes(jpegBytes, dstBytes, w, h);
+            }
+            string? dir = Path.GetDirectoryName(outputJpegPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllBytes(outputJpegPath, jpegBytes);
         }
 
         private static SKBitmap ApplyEncodedOrigin(SKBitmap bitmap, SKEncodedOrigin origin)
