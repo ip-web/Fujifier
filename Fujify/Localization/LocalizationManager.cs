@@ -620,6 +620,15 @@ namespace Fujify.Localization
                 ["EditorPointColorPick"] = "Pick Color",
                 ["EditorPointColorPicking"] = "Click Photo...",
                 ["EditorPointColorVisualize"] = "Visualize Range",
+                ["EditorPointColorRemove"] = "Remove",
+                ["EditorPointColorHueShift"] = "Hue Shift",
+                ["EditorPointColorSatShift"] = "Sat Shift",
+                ["EditorPointColorLumShift"] = "Lum Shift",
+                ["EditorPointColorVariance"] = "Variance",
+                ["EditorPointColorRange"] = "Range",
+                ["EditorPointColorHueRange"] = "Hue Range",
+                ["EditorPointColorSatRange"] = "Sat Range",
+                ["EditorPointColorLumRange"] = "Lum Range",
                 ["EditorColorGrading"] = "COLOR GRADING",
                 ["EditorGradingBlending"] = "Blending",
                 ["EditorGradingBalance"] = "Balance",
@@ -1068,6 +1077,19 @@ namespace Fujify.Localization
             fr["EditorCalGreenSat"] = "Green Primary Sat";
             fr["EditorCalBlueHue"] = "Blue Primary Hue";
             fr["EditorCalBlueSat"] = "Blue Primary Sat";
+            fr["EditorPointColor"] = "POINT COLOR";
+            fr["EditorPointColorPick"] = "Pick Color";
+            fr["EditorPointColorPicking"] = "Click Photo...";
+            fr["EditorPointColorVisualize"] = "Visualize Range";
+            fr["EditorPointColorRemove"] = "Remove";
+            fr["EditorPointColorHueShift"] = "Hue Shift";
+            fr["EditorPointColorSatShift"] = "Sat Shift";
+            fr["EditorPointColorLumShift"] = "Lum Shift";
+            fr["EditorPointColorVariance"] = "Variance";
+            fr["EditorPointColorRange"] = "Range";
+            fr["EditorPointColorHueRange"] = "Hue Range";
+            fr["EditorPointColorSatRange"] = "Sat Range";
+            fr["EditorPointColorLumRange"] = "Lum Range";
             _translations["fr"] = fr;
 
             // Spanish (Español)
@@ -1406,6 +1428,19 @@ namespace Fujify.Localization
             es["EditorCalGreenSat"] = "Green Primary Sat";
             es["EditorCalBlueHue"] = "Blue Primary Hue";
             es["EditorCalBlueSat"] = "Blue Primary Sat";
+            es["EditorPointColor"] = "POINT COLOR";
+            es["EditorPointColorPick"] = "Pick Color";
+            es["EditorPointColorPicking"] = "Click Photo...";
+            es["EditorPointColorVisualize"] = "Visualize Range";
+            es["EditorPointColorRemove"] = "Remove";
+            es["EditorPointColorHueShift"] = "Hue Shift";
+            es["EditorPointColorSatShift"] = "Sat Shift";
+            es["EditorPointColorLumShift"] = "Lum Shift";
+            es["EditorPointColorVariance"] = "Variance";
+            es["EditorPointColorRange"] = "Range";
+            es["EditorPointColorHueRange"] = "Hue Range";
+            es["EditorPointColorSatRange"] = "Sat Range";
+            es["EditorPointColorLumRange"] = "Lum Range";
             _translations["es"] = es;
 
             // German (Deutsch)
@@ -1744,6 +1779,19 @@ namespace Fujify.Localization
             de["EditorCalGreenSat"] = "Green Primary Sat";
             de["EditorCalBlueHue"] = "Blue Primary Hue";
             de["EditorCalBlueSat"] = "Blue Primary Sat";
+            de["EditorPointColor"] = "POINT COLOR";
+            de["EditorPointColorPick"] = "Pick Color";
+            de["EditorPointColorPicking"] = "Click Photo...";
+            de["EditorPointColorVisualize"] = "Visualize Range";
+            de["EditorPointColorRemove"] = "Remove";
+            de["EditorPointColorHueShift"] = "Hue Shift";
+            de["EditorPointColorSatShift"] = "Sat Shift";
+            de["EditorPointColorLumShift"] = "Lum Shift";
+            de["EditorPointColorVariance"] = "Variance";
+            de["EditorPointColorRange"] = "Range";
+            de["EditorPointColorHueRange"] = "Hue Range";
+            de["EditorPointColorSatRange"] = "Sat Range";
+            de["EditorPointColorLumRange"] = "Lum Range";
             _translations["de"] = de;
 
             RegisterItalian();

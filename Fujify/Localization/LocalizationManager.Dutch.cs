@@ -384,6 +384,19 @@ namespace Fujify.Localization
             dict["EditorCalGreenSat"] = "Green Primary Sat";
             dict["EditorCalBlueHue"] = "Blue Primary Hue";
             dict["EditorCalBlueSat"] = "Blue Primary Sat";
+            dict["EditorPointColor"] = "POINT COLOR";
+            dict["EditorPointColorPick"] = "Pick Color";
+            dict["EditorPointColorPicking"] = "Click Photo...";
+            dict["EditorPointColorVisualize"] = "Visualize Range";
+            dict["EditorPointColorRemove"] = "Remove";
+            dict["EditorPointColorHueShift"] = "Hue Shift";
+            dict["EditorPointColorSatShift"] = "Sat Shift";
+            dict["EditorPointColorLumShift"] = "Lum Shift";
+            dict["EditorPointColorVariance"] = "Variance";
+            dict["EditorPointColorRange"] = "Range";
+            dict["EditorPointColorHueRange"] = "Hue Range";
+            dict["EditorPointColorSatRange"] = "Sat Range";
+            dict["EditorPointColorLumRange"] = "Lum Range";
             _translations["nl"] = dict;
         }
     }
