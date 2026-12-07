@@ -7,6 +7,7 @@ using Avalonia;
 using Avalonia.Android;
 using Avalonia.Skia;
 using Fujify.Services;
+using Fujify.Services.Camera;
 using Fujify.ViewModels;
 using System;
 using System.Collections.Generic;
@@ -156,11 +157,85 @@ public class MainActivity : AvaloniaMainActivity
         AdManager.Instance.Initialize(this);
     }
 
+    /// <summary>
+    /// Flat, app-private directory holding the camera outputs (<c>FUJI_*</c>). Prefers the external files
+    /// directory so the files survive cache eviction and app updates; falls back to internal
+    /// <c>files/Documents</c>. The directory is created on demand and stays a flat list of files, which the
+    /// in-app gallery (<see cref="CameraCaptureGalleryService"/>) relies on.
+    /// </summary>
+    private string ResolveCameraCaptureDirectory()
+    {
+        try
+        {
+            string? external = GetExternalFilesDir(global::Android.OS.Environment.DirectoryDocuments)?.AbsolutePath;
+            string? files = FilesDir?.AbsolutePath;
+            string directory = !string.IsNullOrWhiteSpace(external)
+                ? external!
+                : !string.IsNullOrWhiteSpace(files)
+                    ? Path.Combine(files!, "Documents")
+                    : Path.Combine(CacheDir?.AbsolutePath ?? Path.GetTempPath(), "Documents");
+
+            Directory.CreateDirectory(directory);
+            return directory;
+        }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Warn("Fujifier", $"Could not resolve camera capture directory: {ex.Message}");
+            return FilesDir?.AbsolutePath ?? CacheDir?.AbsolutePath ?? "";
+        }
+    }
+
+    /// <summary>
+    /// Moves camera captures written by older builds into the cache staging directory to the persistent
+    /// capture directory. Runs in the background and is idempotent; only <c>FUJI_*</c> camera outputs move.
+    /// </summary>
+    private void MigrateLegacyCameraCaptures(string? legacyDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(legacyDirectory))
+        {
+            return;
+        }
+
+        string target = ResolveCameraCaptureDirectory();
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            return;
+        }
+
+        string legacy = legacyDirectory!;
+        if (string.Equals(
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(legacy)),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(target)),
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var result = CameraCaptureStorage.MigrateLegacyCaptures(legacy, target);
+                if (result.Total > 0)
+                {
+                    global::Android.Util.Log.Info(
+                        "Fujifier",
+                        $"Camera capture migration: moved={result.Moved}, skipped={result.Skipped}.");
+                }
+            }
+            catch (Exception ex)
+            {
+                global::Android.Util.Log.Warn("Fujifier", $"Camera capture migration failed: {ex.Message}");
+            }
+        });
+    }
+
     private void WirePlatformStorageAndCameraBridges()
     {
-        // Configure persistent writable staging directory for Android
-        DialogService.PlatformStagingDirectoryResolver = () =>
-            CacheDir?.AbsolutePath ?? FilesDir?.AbsolutePath ?? "";
+        // Camera captures live in an app-private, persistent Documents directory (not the evictable cache dir).
+        // Both the camera output path and the in-app gallery resolve this same flat directory.
+        DialogService.PlatformStagingDirectoryResolver = ResolveCameraCaptureDirectory;
+        MigrateLegacyCameraCaptures(CacheDir?.AbsolutePath);
 
         // Wire folder resolver to translate Android SAF tree URIs into real POSIX storage paths
         DialogService.PlatformFolderResolver = (uri) =>
