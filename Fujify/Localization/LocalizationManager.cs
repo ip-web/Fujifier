@@ -742,6 +742,18 @@ namespace Fujify.Localization
                 ["CamBurstFailed"] = "Burst failed: {0}",
                 ["CamBurstNoFrames"] = "Burst captured no frames.",
                 ["CamBurstCancelled"] = "Burst cancelled.",
+                ["CameraGalleryTitle"] = "Camera Gallery",
+                ["CameraGallerySubtitle"] = "Recent captures",
+                ["CameraGalleryRefresh"] = "Refresh",
+                ["CameraGalleryClose"] = "Close",
+                ["CameraGalleryEmpty"] = "No photos yet. Capture with the camera and they will appear here.",
+                ["CameraGalleryOpenInEditor"] = "Open in Editor",
+                ["CameraGalleryShare"] = "Share",
+                ["CameraGalleryBackToGrid"] = "Back to grid",
+                ["CameraGalleryKindJpeg"] = "JPEG",
+                ["CameraGalleryKindDng"] = "DNG",
+                ["CameraGalleryKindVideo"] = "VIDEO",
+                ["CameraGalleryNoPreview"] = "No preview",
                 ["EditorImportCustomLutBtn"] = "+ Import LUT",
                 ["EditorFujiSectionHeader"] = "FUJIFILM SIMULATIONS",
                 ["EditorCustomSectionHeader"] = "CUSTOM LUTs",
@@ -1116,6 +1128,18 @@ namespace Fujify.Localization
             fr["CamBurstFailed"] = "Burst failed: {0}";
             fr["CamBurstNoFrames"] = "Burst captured no frames.";
             fr["CamBurstCancelled"] = "Burst cancelled.";
+            fr["CameraGalleryTitle"] = "Galerie photo";
+            fr["CameraGallerySubtitle"] = "Captures récentes";
+            fr["CameraGalleryRefresh"] = "Actualiser";
+            fr["CameraGalleryClose"] = "Fermer";
+            fr["CameraGalleryEmpty"] = "Aucune photo pour l'instant. Capturez avec l'appareil photo et elles apparaîtront ici.";
+            fr["CameraGalleryOpenInEditor"] = "Ouvrir dans l'éditeur";
+            fr["CameraGalleryShare"] = "Partager";
+            fr["CameraGalleryBackToGrid"] = "Retour à la grille";
+            fr["CameraGalleryKindJpeg"] = "JPEG";
+            fr["CameraGalleryKindDng"] = "DNG";
+            fr["CameraGalleryKindVideo"] = "VIDÉO";
+            fr["CameraGalleryNoPreview"] = "Aucun aperçu";
             _translations["fr"] = fr;
 
             // Spanish (Español)
@@ -1480,6 +1504,18 @@ namespace Fujify.Localization
             es["CamBurstFailed"] = "Burst failed: {0}";
             es["CamBurstNoFrames"] = "Burst captured no frames.";
             es["CamBurstCancelled"] = "Burst cancelled.";
+            es["CameraGalleryTitle"] = "Galería de cámara";
+            es["CameraGallerySubtitle"] = "Capturas recientes";
+            es["CameraGalleryRefresh"] = "Actualizar";
+            es["CameraGalleryClose"] = "Cerrar";
+            es["CameraGalleryEmpty"] = "Aún no hay fotos. Captura con la cámara y aparecerán aquí.";
+            es["CameraGalleryOpenInEditor"] = "Abrir en el editor";
+            es["CameraGalleryShare"] = "Compartir";
+            es["CameraGalleryBackToGrid"] = "Volver a la cuadrícula";
+            es["CameraGalleryKindJpeg"] = "JPEG";
+            es["CameraGalleryKindDng"] = "DNG";
+            es["CameraGalleryKindVideo"] = "VÍDEO";
+            es["CameraGalleryNoPreview"] = "Sin vista previa";
             _translations["es"] = es;
 
             // German (Deutsch)
@@ -1844,6 +1880,18 @@ namespace Fujify.Localization
             de["CamBurstFailed"] = "Burst failed: {0}";
             de["CamBurstNoFrames"] = "Burst captured no frames.";
             de["CamBurstCancelled"] = "Burst cancelled.";
+            de["CameraGalleryTitle"] = "Kamera-Galerie";
+            de["CameraGallerySubtitle"] = "Letzte Aufnahmen";
+            de["CameraGalleryRefresh"] = "Aktualisieren";
+            de["CameraGalleryClose"] = "Schließen";
+            de["CameraGalleryEmpty"] = "Noch keine Fotos. Nimm mit der Kamera auf, dann erscheinen sie hier.";
+            de["CameraGalleryOpenInEditor"] = "Im Editor öffnen";
+            de["CameraGalleryShare"] = "Teilen";
+            de["CameraGalleryBackToGrid"] = "Zurück zum Raster";
+            de["CameraGalleryKindJpeg"] = "JPEG";
+            de["CameraGalleryKindDng"] = "DNG";
+            de["CameraGalleryKindVideo"] = "VIDEO";
+            de["CameraGalleryNoPreview"] = "Keine Vorschau";
             _translations["de"] = de;
 
             RegisterItalian();

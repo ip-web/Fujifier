@@ -254,6 +254,7 @@ public class MainActivity : AvaloniaMainActivity
         {
             SaveConvertedPhotoToGallery(this, filePath);
         };
+        Fujify.Services.Camera.MobileCameraServiceRegistry.PlatformShareFileCallback = ShareCameraFile;
 
         // Wire Open in Lightroom handler
         MainViewModel.PlatformOpenInLightroomCallback = OpenInLightroom;
@@ -901,6 +902,45 @@ public class MainActivity : AvaloniaMainActivity
             cleaned = cleaned.Replace(c, '_');
         }
         return cleaned;
+    }
+
+    private void ShareCameraFile(Fujify.Services.Camera.CameraShareFile request)
+    {
+        if (request == null || string.IsNullOrWhiteSpace(request.FilePath)) return;
+
+        try
+        {
+            var javaFile = new Java.IO.File(request.FilePath);
+            if (!javaFile.Exists()) return;
+
+            var contentUri = AndroidX.Core.Content.FileProvider.GetUriForFile(
+                this,
+                "com.ipweb.fujifier.fileprovider",
+                javaFile);
+            if (contentUri == null) return;
+
+            string mime = string.IsNullOrWhiteSpace(request.MimeType) ? "application/octet-stream" : request.MimeType;
+            var intent = new Intent(Intent.ActionSend);
+            intent.SetType(mime);
+            intent.PutExtra(Intent.ExtraStream, contentUri);
+            intent.ClipData = ClipData.NewRawUri(request.DisplayName ?? "Fujifier", contentUri);
+            intent.AddFlags(ActivityFlags.GrantReadUriPermission);
+
+            var chooser = Intent.CreateChooser(intent, request.DisplayName ?? string.Empty);
+            if (chooser != null)
+            {
+                chooser.AddFlags(ActivityFlags.GrantReadUriPermission);
+                StartActivity(chooser);
+            }
+            else
+            {
+                StartActivity(intent);
+            }
+        }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Error("Fujifier", $"Error sharing camera capture {request.FilePath}: {ex}");
+        }
     }
 
     public static void SaveConvertedPhotoToGallery(Context context, string filePath)

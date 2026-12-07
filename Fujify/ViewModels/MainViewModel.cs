@@ -171,7 +171,31 @@ namespace Fujify.ViewModels
                     }
                 },
                 closeCameraCallback: () => IsCameraActive = false);
-            SelectCameraModeCommand = new RelayCommand(() => IsCameraActive = true);
+            CameraGallery = new CameraGalleryViewModel(
+                openInEditor: path =>
+                {
+                    IsCameraGalleryOpen = false;
+                    IsCameraActive = false;
+                    if (IsPhoneLayout)
+                    {
+                        IsLibraryOpen = false;
+                    }
+                    PhotoEditor.OpenPaths(new[] { path }, selectFirst: true);
+                    IsPhotoEditorActive = true;
+                },
+                closeRequested: () => IsCameraGalleryOpen = false);
+            OpenCameraGalleryCommand = new RelayCommand(() =>
+            {
+                IsCameraActive = false;
+                IsCameraGalleryOpen = true;
+                _ = CameraGallery.RefreshAsync();
+            });
+            CloseCameraGalleryCommand = new RelayCommand(() => IsCameraGalleryOpen = false);
+            SelectCameraModeCommand = new RelayCommand(() =>
+            {
+                IsCameraGalleryOpen = false;
+                IsCameraActive = true;
+            });
             CloseCameraModeCommand = new RelayCommand(() => IsCameraActive = false);
             if (_isPhotoEditorActive)
             {
@@ -484,6 +508,7 @@ namespace Fujify.ViewModels
         public PhotoEditorViewModel PhotoEditor { get; }
         public LibraryViewModel Library { get; }
         public PhotoCameraViewModel Camera { get; }
+        public CameraGalleryViewModel CameraGallery { get; }
         public ICommand SelectBatchModeCommand { get; }
         public ICommand SelectEditorModeCommand { get; }
         public ICommand ToggleLibraryCommand { get; }
@@ -491,6 +516,8 @@ namespace Fujify.ViewModels
         public ICommand SelectCameraModeCommand { get; }
         public ICommand CloseCameraModeCommand { get; }
         public ICommand OpenInPhotoEditorCommand { get; }
+        public ICommand OpenCameraGalleryCommand { get; }
+        public ICommand CloseCameraGalleryCommand { get; }
 
         private bool _isLibraryOpen;
         public bool IsLibraryOpen
@@ -519,12 +546,26 @@ namespace Fujify.ViewModels
                     RaiseMobileNavProperties();
                     if (value)
                     {
+                        IsCameraGalleryOpen = false;
                         _ = Camera.StartCameraSessionAsync();
                     }
                     else
                     {
                         _ = Camera.StopCameraSessionAsync();
                     }
+                }
+            }
+        }
+
+        private bool _isCameraGalleryOpen;
+        public bool IsCameraGalleryOpen
+        {
+            get => _isCameraGalleryOpen;
+            set
+            {
+                if (SetProperty(ref _isCameraGalleryOpen, value))
+                {
+                    RaiseMobileNavProperties();
                 }
             }
         }
@@ -574,11 +615,14 @@ namespace Fujify.ViewModels
         public bool ShowPhoneConvertClear => HasFiles && IsMobileConvertNavActive;
         public bool ShowPhoneFloatingNav => IsPhoneLayout
             && !IsCameraActive
+            && !IsCameraGalleryOpen
             && !IsPreferencesModal
             && !IsAboutModal
             && !IsMultiSelectMode
             && !IsMobileSidebarOpen
             && !IsBottomSheetOpen;
+
+        public bool ShowPhoneCameraGallery => IsPhoneLayout && IsCameraGalleryOpen;
 
         public string PhoneTopTitleText => IsLibraryOpen
             ? "Library"
@@ -600,6 +644,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(ShowPhoneHeaderBar));
             OnPropertyChanged(nameof(ShowPhoneConvertClear));
             OnPropertyChanged(nameof(ShowPhoneFloatingNav));
+            OnPropertyChanged(nameof(ShowPhoneCameraGallery));
             OnPropertyChanged(nameof(PhoneTopTitleText));
             OnPropertyChanged(nameof(PhoneTopSubtitleText));
         }
@@ -2403,6 +2448,20 @@ namespace Fujify.ViewModels
             if (IsCameraActive)
             {
                 IsCameraActive = false;
+                return true;
+            }
+
+            // 0.6 If the camera gallery is open, close its detail overlay first, then the gallery itself
+            if (IsCameraGalleryOpen)
+            {
+                if (CameraGallery.IsDetailOpen)
+                {
+                    CameraGallery.CloseDetailCommand.Execute(null);
+                }
+                else
+                {
+                    IsCameraGalleryOpen = false;
+                }
                 return true;
             }
 

@@ -410,6 +410,18 @@ namespace Fujify.Localization
             dict["CamBurstFailed"] = "Burst failed: {0}";
             dict["CamBurstNoFrames"] = "Burst captured no frames.";
             dict["CamBurstCancelled"] = "Burst cancelled.";
+            dict["CameraGalleryTitle"] = "Camera Gallery";
+            dict["CameraGallerySubtitle"] = "Recent captures";
+            dict["CameraGalleryRefresh"] = "Refresh";
+            dict["CameraGalleryClose"] = "Close";
+            dict["CameraGalleryEmpty"] = "No photos yet. Capture with the camera and they will appear here.";
+            dict["CameraGalleryOpenInEditor"] = "Open in Editor";
+            dict["CameraGalleryShare"] = "Share";
+            dict["CameraGalleryBackToGrid"] = "Back to grid";
+            dict["CameraGalleryKindJpeg"] = "JPEG";
+            dict["CameraGalleryKindDng"] = "DNG";
+            dict["CameraGalleryKindVideo"] = "VIDEO";
+            dict["CameraGalleryNoPreview"] = "No preview";
             _translations["pl"] = dict;
         }
     }

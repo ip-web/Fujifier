@@ -206,6 +206,9 @@ namespace Fujify.Services.Camera
         Task<string?> StopVideoRecordingAsync(CancellationToken ct = default);
     }
 
+    /// <summary>A camera output handed to the platform share sheet.</summary>
+    public sealed record CameraShareFile(string FilePath, string MimeType, string DisplayName);
+
     public static class MobileCameraServiceRegistry
     {
         /// <summary>
@@ -217,6 +220,12 @@ namespace Fujify.Services.Camera
         /// Optional platform hook to save/register captured photos or videos into the device Photo Library / Gallery.
         /// </summary>
         public static Action<string>? PlatformSaveToGalleryCallback { get; set; }
+
+        /// <summary>
+        /// Optional platform hook to share a camera output through the system share sheet.
+        /// When null, the camera gallery hides its Share action.
+        /// </summary>
+        public static Action<CameraShareFile>? PlatformShareFileCallback { get; set; }
 
         public static IMobileCameraService CreateService() =>
             PlatformFactory?.Invoke() ?? new UnsupportedMobileCameraService();
