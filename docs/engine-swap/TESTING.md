@@ -1395,3 +1395,31 @@ the BGRA preview photo at the requested size, per-frame callback count and
 timing, AE/AWB lock/restore feel, as-shot Exif and WB-gain values, the Skia
 JPEG fallback on devices without BGRA preview, and the whole burst ->
 grading -> gallery flow on real iPhone hardware.
+
+Camera UX overhaul milestone (2026-12-07). The camera chain landed on
+`master` through `b55108b` (options-sheet shell + level sign, video
+selector + gallery entry + persisted camera defaults, in-app gallery with
+share, camera/LUT/recipe settings on desktop and mobile, pause/resume and
+device-lost recovery, in-place pinch zoom, landscape HUD). Headless
+verification on the integrated tip: `Fujify` Debug win-x64, the Android
+Release android-arm64 APK and `Fujify.iOS` Release ios-arm64 (signing
+disabled) all build with 0 warnings / 0 errors. The full canonical gate
+`pwsh scripts/run-tests-batched.ps1 -All` ran 125 class processes in
+728.9 s: 124 exit 0 (including `CameraLevelMathTests`,
+`CameraCaptureGalleryServiceTests`, `PreferencesCameraSettingsTests`,
+`CameraLifecycleRecoveryTests`, `CameraZoomPumpTests`,
+`CameraBurstUiTests`, `CameraModeFixTests`), and
+`DefaultEngineByteIdentityTests` kept the six SHA-256 hashes identical to
+the baseline (D60 662813ef.../5cb59070..., X-T4 82881108.../21cb9ad7...,
+Z6 8094dc71.../4cc2025b...). One failure is pre-existing and unrelated:
+`GreyCardMigrationNoticeTests.InertFieldNamesListsRetiredAndOldOnlyFields`
+expects `WbShiftRed` to be inert, but `76113cc` made the Fujifilm R/B fine
+shift a supported GreyCard control; the same test fails on the session's
+base tree, so it is not a regression from the camera work and is left for
+the editor track to update. Device-unverified for the owner: the level
+direction on real hardware, the modal sheet and options entry over the
+live preview, recording with the Photo/Video selector, gallery share
+intent and thumbnail loading, the Android share chooser, camera
+settings visuals on a phone, camera defaults taking effect, lock/unlock
+and camera-stealing recovery, real pinch-zoom feel (including physical
+lens hops), and the landscape HUD on notch phones.
