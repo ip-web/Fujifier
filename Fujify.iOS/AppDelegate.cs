@@ -48,6 +48,11 @@ public class AppDelegate : AvaloniaAppDelegate<App>
     private static ASWebAuthenticationSession? _activeAuthSession;
     private static WebAuthPresentationContextProvider? _activePresentationProvider;
 
+    // App-lifecycle camera recovery: release AVFoundation in the background and reopen it on return.
+    // The delegate lives for the whole app, so the tokens are only removed from Dispose.
+    private NSObject? _didEnterBackgroundObserver;
+    private NSObject? _willEnterForegroundObserver;
+
     protected override AppBuilder CustomizeAppBuilder(AppBuilder builder)
     {
         // Global unhandled exception handler
@@ -162,6 +167,8 @@ public class AppDelegate : AvaloniaAppDelegate<App>
             // Initialize Google Mobile Ads (Banner, Splash Video, Interstitial)
             AdManager.Instance.Initialize(Window);
 
+            ObserveCameraAppLifecycle();
+
             if (launchOptions != null && launchOptions.ContainsKey(UIApplication.LaunchOptionsUrlKey))
             {
                 var launchUrl = launchOptions[UIApplication.LaunchOptionsUrlKey] as NSUrl;
@@ -182,6 +189,80 @@ public class AppDelegate : AvaloniaAppDelegate<App>
     public new bool OpenUrl(UIApplication app, NSUrl url, NSDictionary options)
     {
         return HandleIncomingUrl(url);
+    }
+
+    /// <summary>
+    /// Releases the camera when the app goes to the background (screen lock, app switcher, another
+    /// app claiming the camera) and reopens it when it returns, but only while the camera workspace
+    /// is the active screen. The view model serializes its own opens, so the hooks are fire-and-forget.
+    /// </summary>
+    private void ObserveCameraAppLifecycle()
+    {
+        if (_didEnterBackgroundObserver != null) return;
+
+        _didEnterBackgroundObserver = NSNotificationCenter.DefaultCenter.AddObserver(
+            UIApplication.DidEnterBackgroundNotification,
+            _ => NotifyCameraAppLifecycle(paused: true));
+        _willEnterForegroundObserver = NSNotificationCenter.DefaultCenter.AddObserver(
+            UIApplication.WillEnterForegroundNotification,
+            _ => NotifyCameraAppLifecycle(paused: false));
+    }
+
+    private void NotifyCameraAppLifecycle(bool paused)
+    {
+        void Invoke()
+        {
+            var main = MainViewModel.Instance;
+            if (main == null || !main.IsCameraActive) return;
+
+            var camera = main.Camera;
+            Task Hook() => paused ? camera.HandleAppPausedAsync() : camera.HandleAppResumedAsync();
+            _ = RunCameraLifecycleHookAsync(Hook, paused ? "pause" : "resume");
+        }
+
+        if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+        {
+            Invoke();
+        }
+        else
+        {
+            Avalonia.Threading.Dispatcher.UIThread.Post(Invoke);
+        }
+    }
+
+    private static async Task RunCameraLifecycleHookAsync(Func<Task> hook, string name)
+    {
+        try
+        {
+            await hook().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[Fujify iOS] Camera {name} lifecycle hook failed: {ex}");
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            try
+            {
+                if (_didEnterBackgroundObserver != null)
+                {
+                    NSNotificationCenter.DefaultCenter.RemoveObserver(_didEnterBackgroundObserver);
+                    _didEnterBackgroundObserver = null;
+                }
+                if (_willEnterForegroundObserver != null)
+                {
+                    NSNotificationCenter.DefaultCenter.RemoveObserver(_willEnterForegroundObserver);
+                    _willEnterForegroundObserver = null;
+                }
+            }
+            catch { }
+        }
+
+        base.Dispose(disposing);
     }
 
     [Export("application:openURL:sourceApplication:annotation:")]

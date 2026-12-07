@@ -115,6 +115,7 @@ namespace Fujify.Android
         private byte[]? _uDataPool;
         private byte[]? _vDataPool;
         private volatile bool _isClosing;
+        private volatile bool _sessionLost;
         private int _cachedDisplayRotationDeg;
         private int _cachedDeviceOrientationDeg;
         private bool _hasDeviceOrientationSample;
@@ -123,6 +124,7 @@ namespace Fujify.Android
         public event Action<byte[], int, int>? PreviewFrameReceived;
         public event Action<MobileCameraCapabilities>? CapabilitiesChanged;
         public event Action<double>? LevelAngleChanged;
+        public event Action<string>? SessionLost;
 
         public AndroidCameraService(MainActivity activity)
         {
@@ -188,6 +190,7 @@ namespace Fujify.Android
         public async Task<MobileCameraCapabilities> StartAsync(string? preferredLensId = null, CancellationToken ct = default)
         {
             _isClosing = false;
+            _sessionLost = false;
             RefreshCachedDisplayRotation();
 
             bool granted = await _activity.RequestCameraPermissionAsync();
@@ -211,6 +214,15 @@ namespace Fujify.Android
                    ?? lenses[0].Id);
 
             await OpenCameraInternalAsync(targetId, lenses, ct);
+
+            // A device that closed while opening (OnDisconnected/OnError before or during the open)
+            // leaves no session behind: report it as unavailable so the caller can decide to retry
+            // instead of showing a frozen preview over a dead device.
+            if (_device == null || _session == null)
+            {
+                _capabilities = new MobileCameraCapabilities { IsAvailable = false };
+            }
+
             CapabilitiesChanged?.Invoke(_capabilities);
             return _capabilities;
         }
@@ -348,7 +360,9 @@ namespace Fujify.Android
             {
                 if (_device == null || _session == null || _jpegReader == null || _bgHandler == null)
                 {
-                    return new CameraCaptureResult(false, ErrorMessage: "Camera is not active.");
+                    return new CameraCaptureResult(false, ErrorMessage: _sessionLost
+                        ? "Camera disconnected. Reopen the camera."
+                        : "Camera is not active.");
                 }
 
                 tcs = new TaskCompletionSource<CameraCaptureResult>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1256,6 +1270,53 @@ namespace Fujify.Android
                 _jpegBurstReader = null;
                 _jpegBurstListener = null;
                 FinalizeJpegBurstLocked();
+            }
+        }
+
+        /// <summary>
+        /// Handles a camera that the platform took away while we were using it (another app grabbed
+        /// it, the device disconnected, or a driver error). Releases the stale Camera2 objects so a
+        /// later <see cref="StartAsync"/> rebuilds the whole pipeline, and notifies the view model so
+        /// it can reopen. Runs on the camera background thread; never for app-initiated closes.
+        /// </summary>
+        private void HandleDeviceLost(string reason)
+        {
+            _sessionLost = true;
+            _isClosing = true;
+
+            // Resolve an in-flight still capture before tearing the pipeline down: the session
+            // callbacks that would normally complete it never arrive once the device is gone.
+            try { OnCaptureFailed("Camera disconnected."); } catch { }
+            try { FailPendingBurst(); } catch { }
+
+            try { CloseCameraInternal(); } catch { }
+            Log.Warn("FujifierCamera", $"Camera session lost: {reason}");
+            try
+            {
+                SessionLost?.Invoke(reason);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("FujifierCamera", $"SessionLost handler failed: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Resolves an in-flight RAW burst with whatever frames arrived, so a lost device does not
+        /// leave the shutter waiting for the burst timeout.
+        /// </summary>
+        private void FailPendingBurst()
+        {
+            lock (_sync)
+            {
+                if (_burstTcs == null) return;
+
+                var tcs = _burstTcs;
+                var partial = _burstFrames?.ToArray() ?? Array.Empty<CameraRawFrame>();
+                _burstTcs = null;
+                _burstFrames = null;
+                _isCapturingBurst = false;
+                tcs.TrySetResult(partial);
             }
         }
 
@@ -2365,15 +2426,41 @@ namespace Fujify.Android
             public override void OnOpened(CameraDevice camera) => _tcs.TrySetResult(camera);
             public override void OnDisconnected(CameraDevice camera)
             {
-                _owner._isClosing = true;
+                // A device that was already handed to us (open completed) and is now taken away by
+                // the platform is a lost session; a close we issued ourselves arrives here only for
+                // a stale instance, which must not reset the closing state of a fresh reopen.
+                bool liveDevice = ReferenceEquals(_owner._device, camera);
+                bool opening = !_tcs.Task.IsCompleted;
                 try { camera.Close(); } catch { }
                 _tcs.TrySetResult(null);
+
+                if (liveDevice)
+                {
+                    _owner.HandleDeviceLost("Camera device disconnected");
+                }
+                else if (opening)
+                {
+                    _owner._isClosing = true;
+                }
             }
             public override void OnError(CameraDevice camera, global::Android.Hardware.Camera2.CameraError error)
             {
-                _owner._isClosing = true;
+                bool liveDevice = ReferenceEquals(_owner._device, camera);
+                bool opening = !_tcs.Task.IsCompleted;
                 try { camera.Close(); } catch { }
-                _tcs.TrySetException(new InvalidOperationException($"Camera error: {error}"));
+
+                if (liveDevice)
+                {
+                    _owner.HandleDeviceLost($"Camera device error: {error}");
+                }
+                else
+                {
+                    _owner._isClosing = true;
+                    if (opening)
+                    {
+                        _tcs.TrySetException(new InvalidOperationException($"Camera error: {error}"));
+                    }
+                }
             }
         }
 

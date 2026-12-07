@@ -410,6 +410,8 @@ namespace Fujify.Localization
             dict["CamBurstFailed"] = "Burst failed: {0}";
             dict["CamBurstNoFrames"] = "Burst captured no frames.";
             dict["CamBurstCancelled"] = "Burst cancelled.";
+            dict["CamSessionPaused"] = "Camera paused.";
+            dict["CamSessionLost"] = "Camera lost — reopen the camera";
             dict["CamOptionsBtn"] = "Options";
             dict["CamOptionsHeader"] = "CAMERA OPTIONS";
             dict["CamOptionsClose"] = "Close";

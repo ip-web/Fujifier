@@ -83,6 +83,7 @@ public sealed class CameraBurstContractTests
         public event Action<byte[], int, int>? PreviewFrameReceived { add { } remove { } }
         public event Action<MobileCameraCapabilities>? CapabilitiesChanged { add { } remove { } }
         public event Action<double>? LevelAngleChanged { add { } remove { } }
+        public event Action<string>? SessionLost { add { } remove { } }
 
         public void SetViewfinderHost(ICameraViewfinderHost? host) { }
         public void UpdatePreviewShader(float[] rgbCube17, OpticalShaderParams optical) { }

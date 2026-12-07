@@ -2619,6 +2619,7 @@ namespace Fujify.Tests
             public event Action<byte[], int, int>? PreviewFrameReceived;
             public event Action<Fujify.Services.Camera.MobileCameraCapabilities>? CapabilitiesChanged;
             public event Action<double>? LevelAngleChanged;
+            public event Action<string>? SessionLost { add { } remove { } }
 
             public TestMobileCameraService(string dir) => _dir = dir;
 

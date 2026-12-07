@@ -60,9 +60,14 @@ namespace Fujify.iOS
         private string? _capturedJpegPath;
         private string? _capturedDngPath;
 
+        private NSObject? _interruptionObserver;
+        private NSObject? _interruptionEndedObserver;
+        private volatile bool _isStopping;
+
         public event Action<byte[], int, int>? PreviewFrameReceived;
         public event Action<MobileCameraCapabilities>? CapabilitiesChanged;
         public event Action<double>? LevelAngleChanged;
+        public event Action<string>? SessionLost;
 
         public ICameraViewfinderHost? ViewfinderHost { get; private set; }
 
@@ -82,6 +87,7 @@ namespace Fujify.iOS
 
         public async Task<MobileCameraCapabilities> StartAsync(string? preferredLensId = null, CancellationToken ct = default)
         {
+            _isStopping = false;
             var status = AVCaptureDevice.GetAuthorizationStatus(AVAuthorizationMediaType.Video);
             if (status == AVAuthorizationStatus.NotDetermined)
             {
@@ -130,6 +136,7 @@ namespace Fujify.iOS
 
         public async Task StopAsync()
         {
+            _isStopping = true;
             await StopVideoRecordingAsync().ConfigureAwait(false);
             var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             _sessionQueue.DispatchAsync(() =>
@@ -138,6 +145,7 @@ namespace Fujify.iOS
                 {
                     FinalizeJpegBurst();
                     StopLevelUpdates();
+                    RemoveSessionObservers();
                     if (_session != null && _session.Running)
                     {
                         _session.StopRunning();
@@ -666,6 +674,80 @@ namespace Fujify.iOS
             }
         }
 
+        /// <summary>
+        /// Observes the system taking the session away (phone call, another app claiming the
+        /// camera, capture-device being reconfigured). The session object itself is replaced on the
+        /// next <see cref="StartAsync"/>, so reopening after an interruption is a normal reopen.
+        /// </summary>
+        private void AddSessionObservers(AVCaptureSession session)
+        {
+            RemoveSessionObservers();
+            try
+            {
+                _interruptionObserver = NSNotificationCenter.DefaultCenter.AddObserver(
+                    AVCaptureSession.WasInterruptedNotification,
+                    OnSessionInterrupted,
+                    session);
+                _interruptionEndedObserver = NSNotificationCenter.DefaultCenter.AddObserver(
+                    AVCaptureSession.InterruptionEndedNotification,
+                    OnSessionInterruptionEnded,
+                    session);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Fujify iOS Camera] Interruption observers unavailable: {ex}");
+            }
+        }
+
+        private void RemoveSessionObservers()
+        {
+            try
+            {
+                if (_interruptionObserver != null)
+                {
+                    NSNotificationCenter.DefaultCenter.RemoveObserver(_interruptionObserver);
+                    _interruptionObserver = null;
+                }
+                if (_interruptionEndedObserver != null)
+                {
+                    NSNotificationCenter.DefaultCenter.RemoveObserver(_interruptionEndedObserver);
+                    _interruptionEndedObserver = null;
+                }
+            }
+            catch { }
+        }
+
+        private void OnSessionInterrupted(NSNotification notification)
+        {
+            if (_isStopping) return;
+
+            int reasonCode = -1;
+            try
+            {
+                if (notification.UserInfo is { } info &&
+                    info[AVCaptureSession.InterruptionReasonKey] is NSNumber number)
+                {
+                    reasonCode = number.Int32Value;
+                }
+            }
+            catch { }
+
+            System.Diagnostics.Debug.WriteLine($"[Fujify iOS Camera] Session interrupted (reason {reasonCode}).");
+            try
+            {
+                SessionLost?.Invoke($"AVCaptureSession interrupted (reason {reasonCode})");
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Fujify iOS Camera] SessionLost handler failed: {ex}");
+            }
+        }
+
+        private void OnSessionInterruptionEnded(NSNotification notification)
+        {
+            System.Diagnostics.Debug.WriteLine("[Fujify iOS Camera] Session interruption ended.");
+        }
+
         private void DiscoverDevices()
         {
             var types = new List<AVCaptureDeviceType>
@@ -694,6 +776,7 @@ namespace Fujify.iOS
             {
                 SessionPreset = AVCaptureSession.PresetPhoto
             };
+            AddSessionObservers(_session);
 
             _session.BeginConfiguration();
             _device = device;
