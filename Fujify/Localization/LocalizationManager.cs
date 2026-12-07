@@ -735,6 +735,8 @@ namespace Fujify.Localization
                 ["CamOptionsHeader"] = "CAMERA OPTIONS",
                 ["CamOptionsClose"] = "Close",
                 ["CamOptionsVideo"] = "Video mode",
+                ["CamModePhoto"] = "Photo",
+                ["CamModeVideo"] = "Video",
                 ["CamOptionsRaw"] = "RAW (DNG)",
                 ["CamOptionsRawBurst"] = "RAW burst",
                 ["CamOptionsUltraHdr"] = "Ultra HDR",
@@ -1180,6 +1182,8 @@ namespace Fujify.Localization
             fr["CamOptionsHeader"] = "CAMERA OPTIONS";
             fr["CamOptionsClose"] = "Close";
             fr["CamOptionsVideo"] = "Video mode";
+            fr["CamModePhoto"] = "Photo";
+            fr["CamModeVideo"] = "Vidéo";
             fr["CamOptionsRaw"] = "RAW (DNG)";
             fr["CamOptionsRawBurst"] = "RAW burst";
             fr["CamOptionsUltraHdr"] = "Ultra HDR";
@@ -1610,6 +1614,8 @@ namespace Fujify.Localization
             es["CamOptionsHeader"] = "CAMERA OPTIONS";
             es["CamOptionsClose"] = "Close";
             es["CamOptionsVideo"] = "Video mode";
+            es["CamModePhoto"] = "Foto";
+            es["CamModeVideo"] = "Vídeo";
             es["CamOptionsRaw"] = "RAW (DNG)";
             es["CamOptionsRawBurst"] = "RAW burst";
             es["CamOptionsUltraHdr"] = "Ultra HDR";
@@ -2040,6 +2046,8 @@ namespace Fujify.Localization
             de["CamOptionsHeader"] = "CAMERA OPTIONS";
             de["CamOptionsClose"] = "Close";
             de["CamOptionsVideo"] = "Video mode";
+            de["CamModePhoto"] = "Foto";
+            de["CamModeVideo"] = "Video";
             de["CamOptionsRaw"] = "RAW (DNG)";
             de["CamOptionsRawBurst"] = "RAW burst";
             de["CamOptionsUltraHdr"] = "Ultra HDR";
