@@ -71,6 +71,35 @@ namespace Fujify.Services.Camera
         public string Model { get; init; } = "Mobile RAW";
     }
 
+    /// <summary>Source pixel format of a JPEG-burst frame delivered by <see cref="IMobileCameraService.CaptureJpegBurstAsync"/>.</summary>
+    public enum CameraBurstSourceFormat
+    {
+        Yuv420888,
+        P010
+    }
+
+    /// <summary>One image plane copied into managed memory, with the strides needed to interpret it.</summary>
+    public sealed record CameraBurstPlane(byte[] Data, int RowStride, int PixelStride);
+
+    /// <summary>As-shot white-balance/exposure snapshot captured at burst start, consumed by later grading.</summary>
+    public sealed record CameraBurstAsShot(
+        int Iso,
+        long ExposureTimeNs,
+        float[] NeutralRgb,
+        float[] ColorCorrectionGains);
+
+    public sealed class CameraBurstFrame
+    {
+        public CameraBurstSourceFormat SourceFormat { get; init; }
+        public int Width { get; init; }
+        public int Height { get; init; }
+        public CameraBurstPlane Y { get; init; } = new(Array.Empty<byte>(), 0, 0);
+        public CameraBurstPlane U { get; init; } = new(Array.Empty<byte>(), 0, 0);
+        public CameraBurstPlane V { get; init; } = new(Array.Empty<byte>(), 0, 0);
+        public long TimestampNs { get; init; }
+        public CameraBurstAsShot? AsShot { get; init; }
+    }
+
     public sealed class MobileCameraCapabilities
     {
         public bool IsAvailable { get; init; } = true;
@@ -97,6 +126,10 @@ namespace Fujify.Services.Camera
         public bool SupportsRawCapture { get; init; }
         public bool SupportsFlash { get; init; }
         public bool SupportsLinearTonemap { get; init; }
+
+        public bool SupportsJpegBurst { get; init; }
+        public int MaxJpegBurstFrames { get; init; }
+        public CameraBurstSourceFormat JpegBurstSourceFormat { get; init; } = CameraBurstSourceFormat.Yuv420888;
 
         public IReadOnlyList<CameraLensOption> Lenses { get; init; } = Array.Empty<CameraLensOption>();
         public string ActiveLensId { get; init; } = string.Empty;
@@ -154,6 +187,8 @@ namespace Fujify.Services.Camera
         void ApplySettings(MobileCameraSettings settings);
         Task<CameraCaptureResult> CapturePhotoAsync(bool captureRaw, CancellationToken ct = default);
         Task<IReadOnlyList<CameraRawFrame>> CaptureRawBurstAsync(int frameCount, CancellationToken ct = default);
+        Task<IReadOnlyList<CameraBurstFrame>> CaptureJpegBurstAsync(int frameCount, CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<CameraBurstFrame>>(Array.Empty<CameraBurstFrame>());
         Task<bool> StartVideoRecordingAsync(string outputPath, bool recordAudio, CancellationToken ct = default);
         Task<string?> StopVideoRecordingAsync(CancellationToken ct = default);
     }
