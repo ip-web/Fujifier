@@ -424,6 +424,9 @@ namespace Fujify.Localization
             dict["CamOptionsFlash"] = "Flash";
             dict["CamOptionsGrid"] = "Grid";
             dict["CamOptionsLevel"] = "Level";
+            dict["CamOptionsPreviewQuality"] = "预览画质";
+            dict["CamOptionsStabilizeBurst"] = "稳定连拍";
+            dict["CamOptionsAppliesOnReopen"] = "重新打开相机后生效";
             dict["CamOptionsAppSettings"] = "App settings";
             dict["CamOptionsOn"] = "ON";
             dict["CamOptionsOff"] = "OFF";

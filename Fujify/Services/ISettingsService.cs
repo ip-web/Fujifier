@@ -166,6 +166,10 @@ namespace Fujify.Services
         public bool Flash { get; set; } = false;
         public bool RecordAudio { get; set; } = true;
 
+        // Opt-in hardware video stabilization on the JPEG burst frames. Default off: it crops and
+        // resamples the still pipeline, so the identical-pixel capture path stays the default.
+        public bool StabilizeBurst { get; set; } = false;
+
         // Preview defaults
         public string GridMode { get; set; } = "RuleOfThirds"; // see GridModes
         public bool ShowLevel { get; set; } = true;

@@ -743,6 +743,9 @@ namespace Fujify.Localization
                 ["CamOptionsFlash"] = "Flash",
                 ["CamOptionsGrid"] = "Grid",
                 ["CamOptionsLevel"] = "Level",
+                ["CamOptionsPreviewQuality"] = "Preview quality",
+                ["CamOptionsStabilizeBurst"] = "Stabilize burst",
+                ["CamOptionsAppliesOnReopen"] = "Applies when the camera reopens",
                 ["CamOptionsAppSettings"] = "App settings",
                 ["CamOptionsOn"] = "ON",
                 ["CamOptionsOff"] = "OFF",
@@ -1192,6 +1195,9 @@ namespace Fujify.Localization
             fr["CamOptionsFlash"] = "Flash";
             fr["CamOptionsGrid"] = "Grid";
             fr["CamOptionsLevel"] = "Level";
+            fr["CamOptionsPreviewQuality"] = "Qualité d'aperçu";
+            fr["CamOptionsStabilizeBurst"] = "Stabiliser la rafale";
+            fr["CamOptionsAppliesOnReopen"] = "S'applique à la réouverture de l'appareil";
             fr["CamOptionsAppSettings"] = "App settings";
             fr["CamOptionsOn"] = "ON";
             fr["CamOptionsOff"] = "OFF";
@@ -1626,6 +1632,9 @@ namespace Fujify.Localization
             es["CamOptionsFlash"] = "Flash";
             es["CamOptionsGrid"] = "Grid";
             es["CamOptionsLevel"] = "Level";
+            es["CamOptionsPreviewQuality"] = "Calidad de vista previa";
+            es["CamOptionsStabilizeBurst"] = "Estabilizar ráfaga";
+            es["CamOptionsAppliesOnReopen"] = "Se aplica al reabrir la cámara";
             es["CamOptionsAppSettings"] = "App settings";
             es["CamOptionsOn"] = "ON";
             es["CamOptionsOff"] = "OFF";
@@ -2060,6 +2069,9 @@ namespace Fujify.Localization
             de["CamOptionsFlash"] = "Flash";
             de["CamOptionsGrid"] = "Grid";
             de["CamOptionsLevel"] = "Level";
+            de["CamOptionsPreviewQuality"] = "Vorschauqualität";
+            de["CamOptionsStabilizeBurst"] = "Serienbild stabilisieren";
+            de["CamOptionsAppliesOnReopen"] = "Gilt beim erneuten Öffnen der Kamera";
             de["CamOptionsAppSettings"] = "App settings";
             de["CamOptionsOn"] = "ON";
             de["CamOptionsOff"] = "OFF";

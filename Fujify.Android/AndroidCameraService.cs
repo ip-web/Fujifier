@@ -1002,8 +1002,8 @@ namespace Fujify.Android
 
             // Cap GPU preview to Camera2 mandatory PREVIEW bounds (<= 1920x1080, i.e. 1440x1080 for 4:3)
             // so concurrent JPEG + RAW_SENSOR + physical-lens streams never exceed HAL limits.
-            int maxPreviewW = useGpuPreview ? 1920 : 640;
-            int maxPreviewH = useGpuPreview ? 1080 : 480;
+            // The persisted PreviewQuality level only tightens these caps for the preview stream.
+            var (maxPreviewW, maxPreviewH) = GetPreviewSizeCaps(useGpuPreview);
 
             Size previewSize = PickBestSizeMatchingAspect(streamPool, maxW: maxPreviewW, maxH: maxPreviewH, targetAspect: sensorAspect)
                 ?? PickBestSize(streamPool, maxW: maxPreviewW, maxH: maxPreviewH)
@@ -1098,8 +1098,9 @@ namespace Fujify.Android
                 Size[]? gpuPool = map?.GetOutputSizes(Java.Lang.Class.FromType(typeof(SurfaceTexture)))
                     ?? map?.GetOutputSizes((int)ImageFormatType.Yuv420888);
                 streamPool = gpuPool;
-                previewSize = PickBestSizeMatchingAspect(gpuPool, maxW: 1920, maxH: 1080, targetAspect: sensorAspect)
-                    ?? PickBestSize(gpuPool, maxW: 1920, maxH: 1080)
+                var (lateMaxW, lateMaxH) = GetPreviewSizeCaps(gpu: true);
+                previewSize = PickBestSizeMatchingAspect(gpuPool, maxW: lateMaxW, maxH: lateMaxH, targetAspect: sensorAspect)
+                    ?? PickBestSize(gpuPool, maxW: lateMaxW, maxH: lateMaxH)
                     ?? new Size(1440, 1080);
                 _gpuPreviewW = swap ? previewSize.Height : previewSize.Width;
                 _gpuPreviewH = swap ? previewSize.Width : previewSize.Height;
@@ -1298,6 +1299,7 @@ namespace Fujify.Android
             SupportsJpegBurst = src.SupportsJpegBurst,
             MaxJpegBurstFrames = src.MaxJpegBurstFrames,
             JpegBurstSourceFormat = src.JpegBurstSourceFormat,
+            SupportsStabilization = src.SupportsStabilization,
             Lenses = lenses,
             ActiveLensId = activeLensId,
             MinZoomRatio = src.MinZoomRatio,
@@ -1332,6 +1334,7 @@ namespace Fujify.Android
             SupportsJpegBurst = src.SupportsJpegBurst,
             MaxJpegBurstFrames = src.MaxJpegBurstFrames,
             JpegBurstSourceFormat = src.JpegBurstSourceFormat,
+            SupportsStabilization = src.SupportsStabilization,
             Lenses = src.Lenses,
             ActiveLensId = src.ActiveLensId,
             MinZoomRatio = src.MinZoomRatio,
@@ -1366,6 +1369,7 @@ namespace Fujify.Android
             SupportsJpegBurst = false,
             MaxJpegBurstFrames = 0,
             JpegBurstSourceFormat = src.JpegBurstSourceFormat,
+            SupportsStabilization = src.SupportsStabilization,
             Lenses = src.Lenses,
             ActiveLensId = src.ActiveLensId,
             MinZoomRatio = src.MinZoomRatio,
@@ -1481,6 +1485,16 @@ namespace Fujify.Android
             bool hasFlash = false;
             try { hasFlash = (chars.Get(CameraCharacteristics.FlashInfoAvailable) as Java.Lang.Boolean)?.BooleanValue() ?? false; } catch { }
 
+            // Hardware video stabilization is usable only when the device advertises ON.
+            bool supportsStabilization = false;
+            try
+            {
+                int[]? stabModes = GetCharIntArray(chars, CameraCharacteristics.ControlAvailableVideoStabilizationModes);
+                supportsStabilization = stabModes != null
+                    && stabModes.Contains((int)global::Android.Hardware.Camera2.ControlVideoStabilizationMode.On);
+            }
+            catch { supportsStabilization = false; }
+
             var burstConfig = PickJpegBurstConfiguration(chars.Get(CameraCharacteristics.ScalerStreamConfigurationMap) as StreamConfigurationMap);
 
             // Keep Camera2 ISP on HighQuality/Fast so vendor ADRC/LTM maintain accurate midtone
@@ -1560,6 +1574,7 @@ namespace Fujify.Android
                 SupportsJpegBurst = burstConfig != null,
                 MaxJpegBurstFrames = burstConfig != null ? JpegBurstMaxFrames : 0,
                 JpegBurstSourceFormat = burstConfig?.SourceFormat ?? CameraBurstSourceFormat.Yuv420888,
+                SupportsStabilization = supportsStabilization,
                 Lenses = lenses,
                 ActiveLensId = id,
                 MinZoomRatio = MathF.Max(0.2f, minZoomCap),
@@ -1570,8 +1585,19 @@ namespace Fujify.Android
             };
         }
 
-        private void ConfigureBuilder(CaptureRequest.Builder builder, MobileCameraSettings s)
+        /// <summary>
+        /// Writes the shared preview/still request keys. <paramref name="allowStabilization"/> is
+        /// false for the RAW sensor burst, which must stay untouched by video stabilization.
+        /// </summary>
+        private void ConfigureBuilder(CaptureRequest.Builder builder, MobileCameraSettings s, bool allowStabilization = true)
         {
+            if (allowStabilization && s.StabilizeBurst && _capabilities.SupportsStabilization &&
+                CaptureRequest.ControlVideoStabilizationMode != null)
+            {
+                builder.Set(CaptureRequest.ControlVideoStabilizationMode,
+                    (int)global::Android.Hardware.Camera2.ControlVideoStabilizationMode.On);
+            }
+
             if (s.AutoExposure || !_capabilities.SupportsManualIso || !_capabilities.SupportsManualShutter)
             {
                 builder.Set(CaptureRequest.ControlAeMode!, (int)ControlAEMode.On);
@@ -2008,7 +2034,7 @@ namespace Fujify.Android
                     {
                         var rb = _device.CreateCaptureRequest(CameraTemplate.StillCapture);
                         rb.AddTarget(_rawReader.Surface);
-                        ConfigureBuilder(rb, _lastSettings);
+                        ConfigureBuilder(rb, _lastSettings, allowStabilization: false);
                         if (CaptureRequest.ControlAeLock != null) rb.Set(CaptureRequest.ControlAeLock, true);
                         if (CaptureRequest.ControlAwbLock != null) rb.Set(CaptureRequest.ControlAwbLock, true);
                         requests.Add(rb.Build());
@@ -2489,6 +2515,33 @@ namespace Fujify.Android
                 .Where(s => s.Width <= maxW && s.Height <= maxH)
                 .OrderByDescending(s => s.Width * s.Height)
                 .FirstOrDefault() ?? sizes.OrderBy(s => s.Width * s.Height).First();
+        }
+
+        /// <summary>
+        /// Preview stream bounding box for the persisted PreviewQuality level. "Auto" and "High"
+        /// return today's mandatory Camera2 PREVIEW caps; "Balanced"/"Performance" step the
+        /// preview stream down. This only sizes the preview output: JPEG, RAW and burst readers
+        /// keep their own sizes and stay byte-identical across quality levels.
+        /// </summary>
+        private (int MaxW, int MaxH) GetPreviewSizeCaps(bool gpu)
+        {
+            string quality = Fujify.Services.CameraSettings.NormalizePreviewQuality(_lastSettings.PreviewQuality);
+            if (gpu)
+            {
+                return quality switch
+                {
+                    "Balanced" => (1280, 720),
+                    "Performance" => (960, 540),
+                    _ => (1920, 1080)
+                };
+            }
+
+            return quality switch
+            {
+                "Balanced" => (512, 384),
+                "Performance" => (320, 240),
+                _ => (640, 480)
+            };
         }
 
         private static Size? PickBestSizeMatchingAspect(Size[]? sizes, int maxW, int maxH, double targetAspect)

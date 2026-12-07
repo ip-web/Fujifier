@@ -822,6 +822,27 @@
                                         </Panel>
                                     </Button>
                                 </Grid>
+
+                                <!-- Preview quality (cycles Auto / High / Balanced / Performance; preview stream only) -->
+                                <Grid ColumnDefinitions="*,Auto" Height="38">
+                                    <TextBlock Text="{loc:Loc CamOptionsPreviewQuality}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding IsPreviewQualityCustom}"
+                                            Command="{Binding CyclePreviewQualityCommand}" Width="74" Height="28"
+                                            Content="{Binding PreviewQualityLabel}" FontSize="9.5"/>
+                                </Grid>
+
+                                <!-- Stabilize burst: hardware video stabilization on preview + JPEG requests.
+                                     Hidden on platforms without a real stabilization control. -->
+                                <Grid ColumnDefinitions="*,Auto" Height="38" IsVisible="{Binding SupportsStabilization}">
+                                    <TextBlock Text="{loc:Loc CamOptionsStabilizeBurst}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding StabilizeBurst}"
+                                            Command="{Binding ToggleStabilizeBurstCommand}" Width="74" Height="28">
+                                        <Panel>
+                                            <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding StabilizeBurst}" FontSize="9.5" FontWeight="Bold"/>
+                                            <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !StabilizeBurst}" FontSize="9.5" FontWeight="Bold"/>
+                                        </Panel>
+                                    </Button>
+                                </Grid>
                             </StackPanel>
                         </ScrollViewer>
 

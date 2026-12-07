@@ -255,6 +255,8 @@ namespace Fujify.ViewModels
             ResetRecipeCommand = new RelayCommand(ResetRecipe);
             CycleGridModeCommand = new RelayCommand(CycleGridMode);
             ToggleLevelCommand = new RelayCommand(() => ShowLevel = !ShowLevel);
+            CyclePreviewQualityCommand = new RelayCommand(CyclePreviewQuality);
+            ToggleStabilizeBurstCommand = new RelayCommand(() => StabilizeBurst = !StabilizeBurst);
             ToggleAutoFocusCommand = new RelayCommand(() => IsAutoFocus = !IsAutoFocus);
             SetHyperfocalFocusCommand = new RelayCommand(ApplyHyperfocalFocus);
             CycleRawBurstModeCommand = new RelayCommand(CycleRawBurstMode);
@@ -312,6 +314,8 @@ namespace Fujify.ViewModels
         public ICommand ResetRecipeCommand { get; }
         public ICommand CycleGridModeCommand { get; }
         public ICommand ToggleLevelCommand { get; }
+        public ICommand CyclePreviewQualityCommand { get; }
+        public ICommand ToggleStabilizeBurstCommand { get; }
         public ICommand ToggleAutoFocusCommand { get; }
         public ICommand SetHyperfocalFocusCommand { get; }
         public ICommand CycleRawBurstModeCommand { get; }
@@ -676,6 +680,111 @@ namespace Fujify.ViewModels
         {
             get => _showLevel;
             set => SetProperty(ref _showLevel, value);
+        }
+
+        /// <summary>
+        /// Persisted preview quality level (see <see cref="CameraSettings.PreviewQualities"/>).
+        /// Preview only: Android tightens the Camera2 preview stream and CPU platforms decimate the
+        /// graded frame. Stills, RAW and burst capture are never affected by this value.
+        /// </summary>
+        public string PreviewQuality
+        {
+            get => CameraSettings.NormalizePreviewQuality(_hwSettings.PreviewQuality);
+            set
+            {
+                string norm = CameraSettings.NormalizePreviewQuality(value);
+                if (string.Equals(_hwSettings.PreviewQuality, norm, StringComparison.Ordinal)) return;
+
+                _hwSettings.PreviewQuality = norm;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(PreviewQualityLabel));
+                OnPropertyChanged(nameof(PreviewQualityIndex));
+                OnPropertyChanged(nameof(IsPreviewQualityCustom));
+                PersistCameraSettings(camera => camera.PreviewQuality = norm);
+                PushHardwareSettings();
+
+                // The GPU viewfinder size comes from the Camera2 preview session, which cannot be
+                // resized without reopening the camera; say so instead of silently ignoring it.
+                // CPU preview frames are decimated by this view model and apply immediately.
+                if (UseGpuViewfinder && _isRunning)
+                {
+                    string note = Localization.LocalizationManager.Tr("CamOptionsAppliesOnReopen");
+                    StatusMessage = note;
+                    ShowToast(note);
+                }
+            }
+        }
+
+        /// <summary>True when the sheet pill should render accent-filled (a non-default level).</summary>
+        public bool IsPreviewQualityCustom => !string.Equals(PreviewQuality, "Auto", StringComparison.Ordinal);
+
+        public string PreviewQualityLabel => PreviewQuality switch
+        {
+            "High" => Localization.LocalizationManager.Tr("CamQualityHigh"),
+            "Balanced" => Localization.LocalizationManager.Tr("CamQualityBalanced"),
+            "Performance" => Localization.LocalizationManager.Tr("CamQualityPerformance"),
+            _ => Localization.LocalizationManager.Tr("CamQualityAuto")
+        };
+
+        public int PreviewQualityIndex
+        {
+            get
+            {
+                for (int i = 0; i < CameraSettings.PreviewQualities.Count; i++)
+                {
+                    if (string.Equals(CameraSettings.PreviewQualities[i], PreviewQuality, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return i;
+                    }
+                }
+                return 0;
+            }
+        }
+
+        private void CyclePreviewQuality()
+        {
+            int idx = PreviewQualityIndex;
+            PreviewQuality = CameraSettings.PreviewQualities[(idx + 1) % CameraSettings.PreviewQualities.Count];
+        }
+
+        /// <summary>
+        /// True when the platform can stabilize the preview and JPEG burst requests. RAW output is
+        /// never stabilized; iOS reports false because its burst comes from the photo output.
+        /// </summary>
+        public bool SupportsStabilization => _capabilities.SupportsStabilization;
+
+        /// <summary>Apply hardware video stabilization to the preview / still / burst JPEG requests.</summary>
+        public bool StabilizeBurst
+        {
+            get => _hwSettings.StabilizeBurst;
+            set
+            {
+                if (_hwSettings.StabilizeBurst == value) return;
+                _hwSettings.StabilizeBurst = value;
+                OnPropertyChanged();
+                PersistCameraSettings(camera => camera.StabilizeBurst = value);
+                PushHardwareSettings();
+            }
+        }
+
+        /// <summary>
+        /// Writes one persisted camera default and saves settings.json. A host without a settings
+        /// service (tests, embedded callers) keeps the in-session value only.
+        /// </summary>
+        private void PersistCameraSettings(Action<CameraSettings> apply)
+        {
+            var settings = _settingsService?.Settings;
+            if (settings?.Camera == null) return;
+
+            try
+            {
+                apply(settings.Camera);
+                _settingsService!.Save();
+            }
+            catch
+            {
+                // Persistence is best-effort; the live session keeps the new value.
+            }
         }
 
         /// <summary>Set by the camera view from its own bounds (width &gt; height * 1.15) so the HUD can
@@ -1411,6 +1520,10 @@ namespace Fujify.ViewModels
             {
                 _cameraService.SetViewfinderHost(_viewfinderHost);
             }
+
+            // The platform reads PreviewQuality / StabilizeBurst while it builds the first capture
+            // session, so the settings have to be pushed before StartAsync.
+            PushHardwareSettings();
 
             try
             {
@@ -2533,6 +2646,13 @@ namespace Fujify.ViewModels
             // Preview defaults
             GridMode = ParsePersistedGridMode(camera.GridMode);
             ShowLevel = camera.ShowLevel;
+            _hwSettings.PreviewQuality = CameraSettings.NormalizePreviewQuality(camera.PreviewQuality);
+            OnPropertyChanged(nameof(PreviewQuality));
+            OnPropertyChanged(nameof(PreviewQualityLabel));
+            OnPropertyChanged(nameof(PreviewQualityIndex));
+            OnPropertyChanged(nameof(IsPreviewQualityCustom));
+            _hwSettings.StabilizeBurst = camera.StabilizeBurst;
+            OnPropertyChanged(nameof(StabilizeBurst));
 
             // Exposure defaults
             IsAutoExposure = camera.AutoExposure;
@@ -2663,6 +2783,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(SupportsJpegBurst));
             OnPropertyChanged(nameof(BurstFrameCount));
             OnPropertyChanged(nameof(SupportsFlash));
+            OnPropertyChanged(nameof(SupportsStabilization));
             OnPropertyChanged(nameof(HasMultipleLenses));
             OnPropertyChanged(nameof(HasMultipleBackLenses));
             OnPropertyChanged(nameof(HasCanFlipCamera));
@@ -2776,6 +2897,13 @@ namespace Fujify.ViewModels
             if (rawBgra.Length < needed) return;
             if (Interlocked.CompareExchange(ref _frameProcessingBusy, 1, 0) != 0) return;
 
+            // Preview quality only decides how many pixels this CPU path grades and uploads.
+            // "Auto"/"High" keep the platform frame size untouched (today's behaviour).
+            var target = PreviewQualityMath.TargetSize(width, height, PreviewQuality);
+            int workWidth = target.Width;
+            int workHeight = target.Height;
+            int workBytes = workWidth * workHeight * 4;
+
             byte[]? srcCopy = null;
             try
             {
@@ -2792,18 +2920,27 @@ namespace Fujify.ViewModels
             _ = Task.Run(() =>
             {
                 byte[]? rentedForUi = null;
+                byte[]? decimated = null;
                 try
                 {
                     if (!_isRunning) return;
 
-                    if (_gradedFrameBuf == null || _gradedFrameBuf.Length != needed)
+                    byte[] gradedSource = srcCopy;
+                    if (workWidth != width || workHeight != height)
                     {
-                        _gradedFrameBuf = new byte[needed];
+                        decimated = ArrayPool<byte>.Shared.Rent(workBytes);
+                        PreviewQualityMath.DecimateBgra(srcCopy, width, height, decimated, workWidth, workHeight);
+                        gradedSource = decimated;
                     }
 
-                    _previewRenderer.ApplyToPreviewBgra(srcCopy, width, height, _gradedFrameBuf, null);
-                    rentedForUi = ArrayPool<byte>.Shared.Rent(needed);
-                    Buffer.BlockCopy(_gradedFrameBuf, 0, rentedForUi, 0, needed);
+                    if (_gradedFrameBuf == null || _gradedFrameBuf.Length != workBytes)
+                    {
+                        _gradedFrameBuf = new byte[workBytes];
+                    }
+
+                    _previewRenderer.ApplyToPreviewBgra(gradedSource, workWidth, workHeight, _gradedFrameBuf, null);
+                    rentedForUi = ArrayPool<byte>.Shared.Rent(workBytes);
+                    Buffer.BlockCopy(_gradedFrameBuf, 0, rentedForUi, 0, workBytes);
                     byte[] frameBytes = rentedForUi;
                     rentedForUi = null;
 
@@ -2816,12 +2953,12 @@ namespace Fujify.ViewModels
                             _viewfinderPoolIdx ^= 1;
                             var wb = _viewfinderPool[_viewfinderPoolIdx];
                             if (wb == null ||
-                                wb.PixelSize.Width != width ||
-                                wb.PixelSize.Height != height)
+                                wb.PixelSize.Width != workWidth ||
+                                wb.PixelSize.Height != workHeight)
                             {
                                 wb?.Dispose();
                                 wb = new WriteableBitmap(
-                                    new PixelSize(width, height),
+                                    new PixelSize(workWidth, workHeight),
                                     new Vector(96, 96),
                                     PixelFormat.Bgra8888,
                                     AlphaFormat.Opaque);
@@ -2830,14 +2967,14 @@ namespace Fujify.ViewModels
 
                             using (var fb = wb.Lock())
                             {
-                                int rowBytes = width * 4;
+                                int rowBytes = workWidth * 4;
                                 if (fb.RowBytes == rowBytes)
                                 {
-                                    Marshal.Copy(frameBytes, 0, fb.Address, needed);
+                                    Marshal.Copy(frameBytes, 0, fb.Address, workBytes);
                                 }
                                 else
                                 {
-                                    for (int y = 0; y < height; y++)
+                                    for (int y = 0; y < workHeight; y++)
                                     {
                                         Marshal.Copy(frameBytes, y * rowBytes, fb.Address + y * fb.RowBytes, Math.Min(rowBytes, fb.RowBytes));
                                     }
@@ -2845,8 +2982,8 @@ namespace Fujify.ViewModels
                             }
 
                             ViewfinderBitmap = wb;
-                            PreviewFrameWidth = width;
-                            PreviewFrameHeight = height;
+                            PreviewFrameWidth = workWidth;
+                            PreviewFrameHeight = workHeight;
                         }
                         catch
                         {
@@ -2867,6 +3004,7 @@ namespace Fujify.ViewModels
                 }
                 finally
                 {
+                    if (decimated != null) ArrayPool<byte>.Shared.Return(decimated);
                     ArrayPool<byte>.Shared.Return(srcCopy);
                     Interlocked.Exchange(ref _frameProcessingBusy, 0);
                 }

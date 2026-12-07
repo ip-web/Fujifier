@@ -144,6 +144,15 @@ namespace Fujify.Services.Camera
         public int MaxJpegBurstFrames { get; init; }
         public CameraBurstSourceFormat JpegBurstSourceFormat { get; init; } = CameraBurstSourceFormat.Yuv420888;
 
+        /// <summary>
+        /// True when the platform can apply hardware video stabilization to the preview and the
+        /// JPEG/JPEG-burst requests. RAW sensor output is never stabilized. Android answers this
+        /// from <c>CameraCharacteristics.ControlAvailableVideoStabilizationModes</c>; iOS reports
+        /// false because its BGRA burst comes from the photo output, which has no stabilization
+        /// control.
+        /// </summary>
+        public bool SupportsStabilization { get; init; }
+
         public IReadOnlyList<CameraLensOption> Lenses { get; init; } = Array.Empty<CameraLensOption>();
         public string ActiveLensId { get; init; } = string.Empty;
         public float MinZoomRatio { get; init; } = 1.0f;
@@ -167,6 +176,15 @@ namespace Fujify.Services.Camera
         public bool FlashEnabled { get; set; }
         public bool CaptureRawDng { get; set; }
         public string? LensId { get; set; }
+
+        /// <summary>Preview quality level ("Auto","High","Balanced","Performance"); see
+        /// <see cref="Fujify.Services.CameraSettings.PreviewQualities"/>. Preview only: it changes
+        /// the preview stream/frame size, never the still capture outputs.</summary>
+        public string PreviewQuality { get; set; } = "Auto";
+
+        /// <summary>Apply hardware video stabilization to the burst/still JPEG requests when the
+        /// platform advertises it. Preview and JPEG only; RAW output is untouched.</summary>
+        public bool StabilizeBurst { get; set; }
     }
 
     public sealed record CameraCaptureResult(
