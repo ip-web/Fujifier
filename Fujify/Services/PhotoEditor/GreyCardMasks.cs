@@ -277,6 +277,13 @@ namespace Fujify.Services.PhotoEditor
         [JsonPropertyName("invert")]
         public bool Invert { get; set; }
 
+        /// <summary>The edge snapped to the developed picture, 0 to 1,
+        /// the native guided filter's amount. The absent field is zero,
+        /// so a set written before it stays byte-identical.</summary>
+        [JsonPropertyName("refine")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public double Refine { get; set; }
+
         [JsonPropertyName("components")]
         public List<GreyCardMaskComponent> Components { get; set; } = new();
     }

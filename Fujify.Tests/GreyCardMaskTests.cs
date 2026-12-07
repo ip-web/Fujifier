@@ -72,6 +72,7 @@ namespace Fujify.Tests
             Assert.Contains("\"sharpen_threshold\"", json, StringComparison.Ordinal);
             Assert.DoesNotContain("\"temperature\":null", json, StringComparison.Ordinal);
             Assert.DoesNotContain("\"sharpen_radius\":null", json, StringComparison.Ordinal);
+            Assert.Contains("\"refine\":0.35", json, StringComparison.Ordinal);
         }
 
         [Fact]
@@ -178,6 +179,7 @@ namespace Fujify.Tests
             var mask = new GreyCardMask
             {
                 Invert = true,
+                Refine = 0.35,
                 Components =
                 {
                     new GreyCardMaskComponent
@@ -285,6 +287,7 @@ namespace Fujify.Tests
                 Assert.Equal(e.Enabled, a.Enabled);
                 Assert.Equal(e.Opacity, a.Opacity);
                 Assert.Equal(e.Mask.Invert, a.Mask.Invert);
+                Assert.Equal(e.Mask.Refine, a.Mask.Refine);
                 Assert.Equal(e.Mask.Components.Count, a.Mask.Components.Count);
                 for (int c = 0; c < e.Mask.Components.Count; c++)
                 {

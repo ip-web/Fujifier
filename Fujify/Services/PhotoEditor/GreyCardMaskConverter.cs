@@ -73,7 +73,11 @@ namespace Fujify.Services.PhotoEditor
                     Name = mask.Name,
                     Enabled = true,
                     Opacity = Math.Clamp(mask.Opacity / 100.0, 0.0, 1.0),
-                    Mask = new GreyCardMask { Invert = mask.IsInverted }
+                    Mask = new GreyCardMask
+                    {
+                        Invert = mask.IsInverted,
+                        Refine = Math.Clamp(mask.RefineEdges / 100.0, 0.0, 1.0)
+                    }
                 };
 
                 for (int c = 0; c < mask.Components.Count; c++)

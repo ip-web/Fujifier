@@ -144,6 +144,23 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void RefineEdgesMapsToTheNativeRefineAmountAndStaysOutOfTheJsonAtZero()
+        {
+            var mask = Mask();
+            var (plain, _) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+            string plainJson = plain.ToJson();
+            Assert.Equal(0.0, Assert.Single(plain.Masks).Mask.Refine, 6);
+            Assert.DoesNotContain("\"refine\"", plainJson, System.StringComparison.Ordinal);
+
+            mask.RefineEdges = 60f;
+            var (refined, _) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+            Assert.Equal(0.6, Assert.Single(refined.Masks).Mask.Refine, 6);
+            Assert.Contains("\"refine\":0.6", refined.ToJson(), System.StringComparison.Ordinal);
+        }
+
+        [Fact]
         public void TheSerializedSetIsStableForTheSameMasks()
         {
             var masks = new List<ImageMask> { Mask() };

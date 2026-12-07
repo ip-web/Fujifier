@@ -165,6 +165,7 @@ mod tests {
         Mask {
             components: vec![a, b],
             invert: false,
+            refine: 0.0,
         }
     }
 
@@ -197,6 +198,7 @@ mod tests {
                 ..Default::default()
             }],
             invert: false,
+            refine: 0.0,
         };
         assert_eq!(mask.weight(0.0, 0.5, None, &[]), 1.0);
         assert!((mask.weight(0.5, 0.5, None, &[]) - 0.5).abs() < 1e-6);
@@ -225,6 +227,7 @@ mod tests {
         let mut mask = Mask {
             components: vec![disc([0.5, 0.5], [0.2, 0.2])],
             invert: false,
+            refine: 0.0,
         };
         mask.components[0].invert = true;
         assert_eq!(mask.weight(0.5, 0.5, None, &[]), 0.0);
@@ -242,6 +245,7 @@ mod tests {
                 ..Default::default()
             }],
             invert: false,
+            refine: 0.0,
         }
     }
 
@@ -279,6 +283,7 @@ mod tests {
                 },
             ],
             invert: false,
+            refine: 0.0,
         };
         let rasters = mask.rasterize_brushes(1.0);
         assert!(mask.weight(0.5, 0.5, None, &rasters) < 0.02);
@@ -305,6 +310,7 @@ mod tests {
                 ..Default::default()
             }],
             invert: false,
+            refine: 0.0,
         };
         let bright = Flat(Sample {
             lightness: 0.9,
@@ -355,6 +361,7 @@ mod tests {
                 },
             ],
             invert: false,
+            refine: 0.0,
         }
     }
 
@@ -563,5 +570,39 @@ mod tests {
         assert_eq!(back, set);
         assert!(MaskSet::from_json(r#"{"version":2,"masks":[]}"#).is_err());
         assert!(MaskSet::from_json(r#"{"version":1,"masks":[{"mask":{"components":[{"shape":{"kind":"radial","center":[0,0],"radius":[0,0],"feather":0}}]}}]}"#).is_err());
+    }
+
+    #[test]
+    fn a_refine_edge_round_trips_and_zero_stays_out_of_the_document() {
+        let mut mask = mixed_mask();
+        let set = MaskSet {
+            version: crate::mask::MASK_SET_VERSION,
+            masks: vec![MaskEntry {
+                id: 4,
+                name: "edge".into(),
+                enabled: true,
+                opacity: 1.0,
+                mask: mask.clone(),
+                look: LocalLook::default(),
+            }],
+        };
+        let plain = serde_json::to_string(&set).unwrap();
+        assert!(!plain.contains("refine"), "zero refine was written: {plain}");
+
+        mask.refine = 0.4;
+        let set = MaskSet {
+            masks: vec![MaskEntry {
+                mask,
+                ..set.masks[0].clone()
+            }],
+            ..set
+        };
+        let json = serde_json::to_string(&set).unwrap();
+        assert!(json.contains("\"refine\":0.4"), "{json}");
+        let back = MaskSet::from_json(&json).unwrap();
+        assert!((back.masks[0].mask.refine - 0.4).abs() < 1e-6);
+
+        let out_of_range = json.replace("\"refine\":0.4", "\"refine\":1.4");
+        assert!(MaskSet::from_json(&out_of_range).is_err());
     }
 }

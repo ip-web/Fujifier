@@ -88,12 +88,21 @@ impl MaskEntry {
 }
 
 /// A weight field: shapes in order, joined by their modes, the whole
-/// optionally inverted.
+/// optionally inverted, its edge optionally snapped to the picture.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Mask {
     pub components: Vec<Component>,
     pub invert: bool,
+    /// Refine edge, 0 to 1: the composed weight put through the guided
+    /// filter against the developed picture. Left out of the document
+    /// at zero, so a set written before it stays byte-identical.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub refine: f32,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 /// One shape in a mask, and how it joins what is before it.
@@ -181,8 +190,11 @@ impl Mask {
     }
 
     /// Reject what the engine cannot evaluate: a radial with no
-    /// radius, and any non-finite number.
+    /// radius, a refine edge outside 0…1, and any non-finite number.
     fn validate(&self) -> Result<(), String> {
+        if !self.refine.is_finite() || !(0.0..=1.0).contains(&self.refine) {
+            return Err("a mask refine edge must be 0 to 1".into());
+        }
         for c in &self.components {
             if let Shape::Radial { radius, .. } = &c.shape {
                 if !(radius[0] > 0.0 && radius[1] > 0.0) {

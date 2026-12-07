@@ -1843,11 +1843,18 @@ pub unsafe extern "C" fn gc_export(
         };
         // M2: masks ride the finish as locals; the no-mask rail keeps
         // the vendored `render_finish_first` untouched.
-        let locals = prepared
+        let mut locals = prepared
             .masks
             .as_ref()
             .map(|v| mask::convert::locals(&v.set, prepared.white.as_ref(), &v.rasters))
             .unwrap_or_default();
+        mask::convert::refine_locals(
+            &mut locals,
+            &prepared.source,
+            prepared.source.height as f32 / prepared.source.width.max(1) as f32,
+            baked.light.exposure,
+            baked.light.exposure,
+        );
         let rendered = if locals.is_empty() {
             let frame = preview::frame_closure(&edit, picture.width, picture.height);
             export::render_finish_first(picture, &baked, &settings, frame, &mut hook)
