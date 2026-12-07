@@ -29,7 +29,6 @@ concurrency:
 env:
   RUSTUP_TOOLCHAIN: "1.99.1"
   CARGO_TERM_COLOR: always
-  GC_TEST_TARGET: ""
   CARGO_INCREMENTAL: "0"
 
 defaults:
@@ -222,18 +221,15 @@ jobs:
           rustup target add --toolchain "$RUSTUP_TOOLCHAIN" \
             x86_64-pc-windows-msvc aarch64-pc-windows-msvc
 
-      - name: Locate MSVC ARM64 C compiler
+      - name: Report MSVC ARM64 compiler
         run: |
           VSWHERE="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
-          VS="$("$VSWHERE" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath)"
-          if [ -z "$VS" ]; then
-            echo "MSVC ARM64 tools not found; the aarch64 build may fall back to the default cl.exe" >&2
-            exit 0
+          VS="$("$VSWHERE" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath 2>/dev/null)"
+          if [ -n "$VS" ]; then
+            find "$VS" -path '*Hostx64/arm64/cl.exe' | head -1
+          else
+            echo "MSVC ARM64 component not reported; cc will fall aback to its registry probe" >&2
           fi
-          CL=$(find "$VS" -path '*Hostx64/arm64/cl.exe' | head -1)
-          echo "ARM64 cl.exe: $CL"
-          echo "CC_aarch64_pc_windows_msvc=$CL" >> "$GITHUB_ENV"
-          echo "CXX_aarch64_pc_windows_msvc=$CL" >> "$GITHUB_ENV"
 
       - name: Cache cargo and greycard_ffi target
         uses: actions/cache@v4
