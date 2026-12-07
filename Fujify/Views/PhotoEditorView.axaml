@@ -588,7 +588,12 @@
                                     ToolTip.Tip="{Binding EngineBadgeTooltip}">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <TextBlock Text="{loc:Loc EditorEngineLabel}" FontSize="9.5" Foreground="{DynamicResource AppTextSecondaryBrush}" VerticalAlignment="Center"/>
-                                    <TextBlock Text="{Binding ActiveRenderEngineName}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center"/>
+                                    <Button Classes="seg-btn" Classes.active="{Binding IsRenderEngineFujifyActive}"
+                                            Command="{Binding SwitchRenderEngineCommand}" CommandParameter="Fujify"
+                                            Content="Fujify" Height="20" Padding="6,1" FontSize="9" CornerRadius="8"/>
+                                    <Button Classes="seg-btn" Classes.active="{Binding IsRenderEngineGreyCardActive}"
+                                            Command="{Binding SwitchRenderEngineCommand}" CommandParameter="GreyCard"
+                                            Content="GreyCard" Height="20" Padding="5,1" FontSize="8.5" CornerRadius="8"/>
                                     <TextBlock Text="{Binding UnappliedControlsBadge}" FontSize="9.5" FontWeight="SemiBold" Foreground="#FFF5A623"
                                                VerticalAlignment="Center" IsVisible="{Binding HasUnappliedControls}"/>
                                 </StackPanel>
