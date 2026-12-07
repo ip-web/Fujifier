@@ -33,7 +33,7 @@ namespace Fujify.Android
     /// offscreen FBO texture drawn by Skia underneath all camera HUD controls, grids, level, and shutters,
     /// plus simultaneous hardware MediaCodec pass when recording video.
     /// </summary>
-    internal sealed class AndroidCameraPreviewGlView : Java.Lang.Object,
+    internal sealed partial class AndroidCameraPreviewGlView : Java.Lang.Object,
         SurfaceTexture.IOnFrameAvailableListener,
         ICameraViewfinderSkiaHost
     {
@@ -54,6 +54,8 @@ namespace Fujify.Android
             public int AtlasW;
             public int AtlasH;
             public OpticalShaderParams Optical;
+            public float Highlights;
+            public float Shadows;
         }
 
         private sealed class GlRenderTarget
@@ -203,6 +205,41 @@ namespace Fujify.Android
         private int _displayFboId;
         private int _cachedOutputTexId;
 
+        // C4fg Local Laplacian Highlights/Shadows multi-pass. Cube unchanged; when
+        // the sliders are active these passes build three log2-luma levels plus 1x1
+        // stats, remap with the same CameraLocalTone math as the CPU capture pass,
+        // and a display pass applies flash/sharpness to the toned frame. Each
+        // program stays inside the ES2 16-vec4 fragment uniform floor. If the
+        // pyramid/apply stages fail, the same CPU operator runs on a readback.
+        private int _toneCubeProgram;
+        private int _toneDownProgram;
+        private int _toneStatsProgram;
+        private int _toneApplyProgram;
+        private int _toneDisplayProgram;
+        private int _toneCubePosLoc, _toneCubeCoordLoc, _toneCubeStLoc;
+        private int _toneCubeCamLoc, _toneCubeLutLoc, _toneCubeTexelLoc, _toneCubeLutDimLoc;
+        private int _toneDownPosLoc, _toneDownCoordLoc, _toneDownSourceLoc, _toneDownSourceTexelLoc, _toneDownFromColorLoc;
+        private int _toneStatsPosLoc, _toneStatsCoordLoc, _toneStatsSourceLoc;
+        private int _toneApplyPosLoc, _toneApplyCoordLoc, _toneApplyColorLoc, _toneApplyB1Loc, _toneApplyB2Loc, _toneApplyB3Loc, _toneApplyStatsLoc;
+        private int _toneApplyB1SizeLoc, _toneApplyB2SizeLoc, _toneApplyB3SizeLoc, _toneApplyHighlightsLoc, _toneApplyShadowsLoc;
+        private int _toneDisplayPosLoc, _toneDisplayCoordLoc, _toneDisplayInputLoc, _toneDisplayTexelLoc;
+        private int _toneDisplayFlashLoc, _toneDisplaySharpnessLoc, _toneDisplayHdfLoc, _toneDisplayHalationLoc, _toneDisplayGrainLoc, _toneDisplayTimeLoc;
+        private readonly GlRenderTarget _toneColorTarget = new();
+        private readonly GlRenderTarget _toneAdjustedTarget = new();
+        private readonly GlRenderTarget _toneB1Target = new();
+        private readonly GlRenderTarget _toneB2Target = new();
+        private readonly GlRenderTarget _toneB3Target = new();
+        private readonly GlRenderTarget _toneStatsTarget = new();
+        private readonly GlRenderTarget _videoToneColorTarget = new();
+        private readonly GlRenderTarget _videoToneAdjustedTarget = new();
+        private readonly GlRenderTarget _videoToneB1Target = new();
+        private readonly GlRenderTarget _videoToneB2Target = new();
+        private readonly GlRenderTarget _videoToneB3Target = new();
+        private readonly GlRenderTarget _videoToneStatsTarget = new();
+        private bool _toneUnavailable;
+        private byte[]? _toneReadbackRgba;
+        private float[]? _toneCpuRgb;
+
         private SurfaceTexture? _surfaceTexture;
         private Surface? _previewSurface;
         private GRContext? _cachedSkiaGrContext;
@@ -329,9 +366,12 @@ namespace Fujify.Android
             lock (_stateLock)
             {
                 // The viewfinder samples the composite cube pushed by UpdateLutAndOpticalParams.
-                // The payload's LUT/tone fields describe that same CPU bake, already fused into
-                // the cube, so applying them again in GLSL would double-process and could drift.
+                // The payload's pointwise tone fields are already fused into the cube; the
+                // spatial Local Laplacian Highlights/Shadows are the exception and run as a
+                // post-cube multi-pass with the values carried here.
                 _shaderParams.Optical = payload.Optical;
+                _shaderParams.Highlights = payload.Highlights;
+                _shaderParams.Shadows = payload.Shadows;
                 _opticalDirty = true;
             }
             TriggerInvalidate();
@@ -378,6 +418,7 @@ namespace Fujify.Android
             ReleaseVideoEglSurface();
             ReleaseOutputSkImage();
             ForgetSoftLightTargets();
+            ForgetToneTargets();
             _displayTexId = 0;
             _displayFboId = 0;
 
@@ -725,11 +766,19 @@ namespace Fujify.Android
             _softLightCompositeProgram = 0;
             _softLightUnavailable = false;
             ForgetSoftLightTargets();
+            _toneCubeProgram = 0;
+            _toneDownProgram = 0;
+            _toneStatsProgram = 0;
+            _toneApplyProgram = 0;
+            _toneDisplayProgram = 0;
+            _toneUnavailable = false;
+            ForgetToneTargets();
             _displayTexId = 0;
             _displayFboId = 0;
 
             CompileProgram();
             CompileSoftLightPrograms();
+            CompileTonePrograms();
             InitQuadVbo();
 
             int[] tex = new int[3];
@@ -1009,7 +1058,10 @@ namespace Fujify.Android
             GLES20.GlViewport(0, 0, width, height);
             GLES20.GlClearColor(0f, 0f, 0f, 1f);
             GLES20.GlClear(GLES20.GlColorBufferBit);
-            DrawQuadPass(width, height, p);
+            if (!RenderToneAwarePass(width, height, p, _fboId, false))
+            {
+                DrawQuadPass(width, height, p);
+            }
             _displayTexId = _outputTexId;
             _displayFboId = _fboId;
         }
@@ -1033,12 +1085,15 @@ namespace Fujify.Android
 
             while (GLES20.GlGetError() != GLES20.GlNoError) { }
 
-            // Cube + flash + sharpness into the existing output target.
+            // Cube -> local tone -> flash + sharpness into the existing output target.
             GLES20.GlBindFramebuffer(GLES20.GlFramebuffer, _fboId);
             GLES20.GlViewport(0, 0, width, height);
             GLES20.GlClearColor(0f, 0f, 0f, 1f);
             GLES20.GlClear(GLES20.GlColorBufferBit);
-            DrawQuadPass(width, height, p);
+            if (!RenderToneAwarePass(width, height, p, _fboId, false))
+            {
+                DrawQuadPass(width, height, p);
+            }
 
             DrawSoftLightBlurPass(
                 _softLightWorkH, _outputTexId,
@@ -1075,7 +1130,10 @@ namespace Fujify.Android
             GLES20.GlViewport(0, 0, width, height);
             GLES20.GlClearColor(0f, 0f, 0f, 1f);
             GLES20.GlClear(GLES20.GlColorBufferBit);
-            DrawQuadPass(width, height, p);
+            if (!RenderToneAwarePass(width, height, p, 0, true))
+            {
+                DrawQuadPass(width, height, p);
+            }
         }
 
         private bool TryRenderSoftLightVideo(int width, int height, GpuShaderParams p, float strength)
@@ -1101,7 +1159,10 @@ namespace Fujify.Android
             GLES20.GlViewport(0, 0, width, height);
             GLES20.GlClearColor(0f, 0f, 0f, 1f);
             GLES20.GlClear(GLES20.GlColorBufferBit);
-            DrawQuadPass(width, height, p);
+            if (!RenderToneAwarePass(width, height, p, _videoCube.Framebuffer, true))
+            {
+                DrawQuadPass(width, height, p);
+            }
 
             DrawSoftLightBlurPass(
                 _videoWorkH, _videoCube.Texture,

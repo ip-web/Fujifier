@@ -995,6 +995,345 @@ namespace Fujify.Tests
                 plane[i00 + 2] * w00 + plane[i10 + 2] * w10 + plane[i01 + 2] * w01 + plane[i11 + 2] * w11);
         }
 
+        // (t) C4fg Local Laplacian H/S: zero is an exact no-op and the neutral
+        // frame hash is unchanged from the pre-C4fg pipeline.
+        [Fact]
+        public void LocalTone_Zero_IsExactNoOp_AndFrameGoldenHash()
+        {
+            byte[] frame = BlockFrame(32, 16, 0.35f, 0.25f, 0.65f, 0.75f);
+            byte[] plain = ApplyFrame(Bake(Neutral()), frame, 32, 16);
+            byte[] zero = ApplyFrame(Bake(NeutralWith(p =>
+            {
+                p.Highlights = 0f;
+                p.Shadows = 0f;
+            })), frame, 32, 16);
+            Assert.Equal(plain, zero);
+
+            string hash = Convert.ToHexString(SHA256.HashData(zero)).ToLowerInvariant();
+            Assert.Equal("800c4a0e4637a1c91267e9a3d4fb5025bf5ea00a54cf72fe810931a6ed833c0b", hash);
+        }
+
+        // (u) Highlights raise the bright side only; the inverse lowers it and
+        // leaves the shadow side untouched.
+        [Fact]
+        public void Highlights_LiftHighlights_NotShadows()
+        {
+            const int w = 64, h = 32;
+            byte[] frame = EdgeFrame(w, h, 40, 235);
+            byte[] neutral = ApplyFrame(Bake(Neutral()), frame, w, h);
+            byte[] up = ApplyFrame(Bake(NeutralWith(p => p.Highlights = 100f)), frame, w, h);
+            byte[] down = ApplyFrame(Bake(NeutralWith(p => p.Highlights = -100f)), frame, w, h);
+
+            const int y = 16;
+            int bright = GreenAt(neutral, w, 56, y);
+            int dark = GreenAt(neutral, w, 8, y);
+            Assert.True(GreenAt(up, w, 56, y) > bright + 2,
+                $"highlights +100 must brighten highlights: {GreenAt(up, w, 56, y)} > {bright}");
+            Assert.True(GreenAt(down, w, 56, y) < bright - 2,
+                $"highlights -100 must darken highlights: {GreenAt(down, w, 56, y)} < {bright}");
+            Assert.InRange(GreenAt(up, w, 8, y), dark - 1, dark + 1);
+            Assert.InRange(GreenAt(down, w, 8, y), dark - 1, dark + 1);
+        }
+
+        // (v) Shadows raise the dark side only; the inverse lowers it and leaves
+        // the highlight side untouched.
+        [Fact]
+        public void Shadows_LiftShadows_NotHighlights()
+        {
+            const int w = 64, h = 32;
+            byte[] frame = EdgeFrame(w, h, 40, 235);
+            byte[] neutral = ApplyFrame(Bake(Neutral()), frame, w, h);
+            byte[] up = ApplyFrame(Bake(NeutralWith(p => p.Shadows = 100f)), frame, w, h);
+            byte[] down = ApplyFrame(Bake(NeutralWith(p => p.Shadows = -100f)), frame, w, h);
+
+            const int y = 16;
+            int dark = GreenAt(neutral, w, 8, y);
+            int bright = GreenAt(neutral, w, 56, y);
+            Assert.True(GreenAt(up, w, 8, y) > dark + 1,
+                $"shadows +100 must brighten shadows: {GreenAt(up, w, 8, y)} > {dark}");
+            Assert.True(GreenAt(down, w, 8, y) < dark - 1,
+                $"shadows -100 must darken shadows: {GreenAt(down, w, 8, y)} < {dark}");
+            Assert.InRange(GreenAt(up, w, 56, y), bright - 1, bright + 1);
+            Assert.InRange(GreenAt(down, w, 56, y), bright - 1, bright + 1);
+        }
+
+        private static byte[] PatchFrame(int w, int h, byte field, byte patch, float left, float top, float right, float bottom)
+        {
+            byte[] src = new byte[w * h * 4];
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    float u = (x + 0.5f) / w;
+                    float v = (y + 0.5f) / h;
+                    byte value = u >= left && u < right && v >= top && v < bottom ? patch : field;
+                    int o = (y * w + x) * 4;
+                    src[o] = src[o + 1] = src[o + 2] = value;
+                    src[o + 3] = 255;
+                }
+            }
+            return src;
+        }
+
+        // (w) Locality: the same dark patch responds differently when it sits on a
+        // bright field than when the frame's own dark end is near that level.
+        [Fact]
+        public void LocalTone_Locality_DependsOnSurroundingField()
+        {
+            const int w = 64, h = 64;
+            byte[] onBright = PatchFrame(w, h, 235, 40, 0.42f, 0.42f, 0.58f, 0.58f);
+            byte[] onDark = PatchFrame(w, h, 12, 40, 0.42f, 0.42f, 0.58f, 0.58f);
+            var recipe = NeutralWith(p => p.Shadows = 100f);
+
+            byte[] brightResult = ApplyFrame(Bake(recipe), onBright, w, h);
+            byte[] darkResult = ApplyFrame(Bake(recipe), onDark, w, h);
+            byte[] brightNeutral = ApplyFrame(Bake(Neutral()), onBright, w, h);
+            byte[] darkNeutral = ApplyFrame(Bake(Neutral()), onDark, w, h);
+
+            int brightLift = GreenAt(brightResult, w, 32, 32) - GreenAt(brightNeutral, w, 32, 32);
+            int darkLift = GreenAt(darkResult, w, 32, 32) - GreenAt(darkNeutral, w, 32, 32);
+            Assert.True(Math.Abs(brightLift - darkLift) >= 2,
+                $"tone lift must depend on the neighbourhood: bright-field {brightLift} vs dark-field {darkLift}");
+        }
+
+        // (x) GL runtime is device-only; mirror the ES2 multi-pass with RGBA8
+        // color storage, 16-bit encoded level textures and 8-bit stats, then
+        // compare with the float CPU capture stage.
+        [Theory]
+        [InlineData(100f, 0f)]
+        [InlineData(0f, 100f)]
+        [InlineData(-100f, 0f)]
+        [InlineData(0f, -100f)]
+        [InlineData(60f, 60f)]
+        [InlineData(-60f, -60f)]
+        public void LocalTone_GlStorageMirror_MatchesCpu(float highlights, float shadows)
+        {
+            const int w = 48, h = 32;
+            byte[] scene = BlockFrame(w, h, 0.35f, 0.25f, 0.65f, 0.75f);
+            byte[] cubeFrame = ApplyFrame(Bake(Neutral()), scene, w, h);
+            byte[] cpu = ApplyFrame(Bake(NeutralWith(p =>
+            {
+                p.Highlights = highlights;
+                p.Shadows = shadows;
+            })), scene, w, h);
+            byte[] gl = MirrorGlLocalTone(cubeFrame, w, h, highlights, shadows);
+
+            for (int i = 0; i < w * h; i++)
+            {
+                int o = i * 4;
+                Assert.True(Math.Abs(gl[o + 2] - cpu[o + 2]) <= 6 &&
+                            Math.Abs(gl[o + 1] - cpu[o + 1]) <= 6 &&
+                            Math.Abs(gl[o] - cpu[o]) <= 6,
+                    $"pixel {i % w},{i / w} cpu=({cpu[o + 2]},{cpu[o + 1]},{cpu[o]}) " +
+                    $"gl=({gl[o + 2]},{gl[o + 1]},{gl[o]}) H={highlights} S={shadows}");
+            }
+        }
+
+        private static float ToneQ16(float level)
+        {
+            float t = Math.Clamp((level - CameraLocalTone.LevelMin) / CameraLocalTone.LevelRange, 0f, 1f);
+            float v = MathF.Floor(t * 65535f + 0.5f);
+            return v / 65535f * CameraLocalTone.LevelRange + CameraLocalTone.LevelMin;
+        }
+
+        private static float ToneQ8(float level)
+        {
+            float t = Math.Clamp((level - CameraLocalTone.LevelMin) / CameraLocalTone.LevelRange, 0f, 1f);
+            float v = MathF.Floor(t * 255f + 0.5f);
+            return v / 255f * CameraLocalTone.LevelRange + CameraLocalTone.LevelMin;
+        }
+
+        private static float ToneLog2(float r, float g, float b) =>
+            MathF.Log2(CameraLocalTone.Flare + 0.2126f * r + 0.7152f * g + 0.0722f * b);
+
+        private static float SampleToneLevel(float[] plane, int pw, int ph, float u, float v)
+        {
+            float x = Math.Clamp(u, 0f, 1f) * pw - 0.5f;
+            float y = Math.Clamp(v, 0f, 1f) * ph - 0.5f;
+            int x0 = Math.Clamp((int)MathF.Floor(x), 0, pw - 1);
+            int y0 = Math.Clamp((int)MathF.Floor(y), 0, ph - 1);
+            int x1 = Math.Min(x0 + 1, pw - 1);
+            int y1 = Math.Min(y0 + 1, ph - 1);
+            float fx = Math.Clamp(x - x0, 0f, 1f);
+            float fy = Math.Clamp(y - y0, 0f, 1f);
+            float top = plane[y0 * pw + x0] * (1f - fx) + plane[y0 * pw + x1] * fx;
+            float bot = plane[y1 * pw + x0] * (1f - fx) + plane[y1 * pw + x1] * fx;
+            return top * (1f - fy) + bot * fy;
+        }
+
+        private static float JointToneQ16(float[] plane, int pw, int ph, float u, float v, float level)
+        {
+            float px = Math.Clamp(u, 0f, 1f) * pw - 0.5f;
+            float py = Math.Clamp(v, 0f, 1f) * ph - 0.5f;
+            int x0 = Math.Clamp((int)MathF.Floor(px), 0, pw - 1);
+            int y0 = Math.Clamp((int)MathF.Floor(py), 0, ph - 1);
+            int x1 = Math.Min(x0 + 1, pw - 1);
+            int y1 = Math.Min(y0 + 1, ph - 1);
+            float fx = px - MathF.Floor(px);
+            float fy = py - MathF.Floor(py);
+            float Weight(float b)
+            {
+                float d = (b - level) / CameraLocalTone.UpsampleRange;
+                return MathF.Exp(-0.5f * d * d) + CameraLocalTone.UpsampleFloor;
+            }
+            float w00 = (1f - fx) * (1f - fy) * Weight(plane[y0 * pw + x0]);
+            float w10 = fx * (1f - fy) * Weight(plane[y0 * pw + x1]);
+            float w01 = (1f - fx) * fy * Weight(plane[y1 * pw + x0]);
+            float w11 = fx * fy * Weight(plane[y1 * pw + x1]);
+            float sum = w00 + w10 + w01 + w11;
+            if (sum <= 1e-8f) return level;
+            return (plane[y0 * pw + x0] * w00 + plane[y0 * pw + x1] * w10 +
+                    plane[y1 * pw + x0] * w01 + plane[y1 * pw + x1] * w11) / sum;
+        }
+
+        private static byte[] MirrorGlLocalTone(byte[] cube, int w, int h, float highlights, float shadows)
+        {
+            float hAmt = Math.Clamp(highlights / 100f, -1f, 1f);
+            float sAmt = Math.Clamp(shadows / 100f, -1f, 1f);
+            float[] color = new float[w * h * 3];
+            float[] luma = new float[w * h];
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int s = (y * w + x) * 4, d = (y * w + x) * 3;
+                    float r = cube[s + 2] / 255f, g = cube[s + 1] / 255f, b = cube[s] / 255f;
+                    color[d] = r; color[d + 1] = g; color[d + 2] = b;
+                    luma[y * w + x] = ToneLog2(r, g, b);
+                }
+            }
+
+            var (b1W, b1H) = CameraLocalTone.LevelSize(w, h, 0);
+            var (b2W, b2H) = CameraLocalTone.LevelSize(w, h, 1);
+            var (b3W, b3H) = CameraLocalTone.LevelSize(w, h, 2);
+            float[] b1 = new float[b1W * b1H];
+            float[] b2 = new float[b2W * b2H];
+            float[] b3 = new float[b3W * b3H];
+            float sx = 0.5f / w, sy = 0.5f / h;
+            for (int y = 0; y < b1H; y++)
+            {
+                for (int x = 0; x < b1W; x++)
+                {
+                    float u = (x + 0.5f) / b1W, v = (y + 0.5f) / b1H;
+                    float sum = 0f;
+                    for (int tap = 0; tap < 4; tap++)
+                    {
+                        float du = (tap & 1) == 0 ? -sx : sx;
+                        float dv = (tap & 2) == 0 ? -sy : sy;
+                        float tu = Math.Clamp(u + du, 0f, 1f), tv = Math.Clamp(v + dv, 0f, 1f);
+                        float fx = tu * w - 0.5f, fy = tv * h - 0.5f;
+                        int x0 = Math.Clamp((int)MathF.Floor(fx), 0, w - 1);
+                        int y0 = Math.Clamp((int)MathF.Floor(fy), 0, h - 1);
+                        int x1 = Math.Min(x0 + 1, w - 1), y1 = Math.Min(y0 + 1, h - 1);
+                        float ax = Math.Clamp(fx - x0, 0f, 1f), ay = Math.Clamp(fy - y0, 0f, 1f);
+                        float top = luma[y0 * w + x0] * (1f - ax) + luma[y0 * w + x1] * ax;
+                        float bot = luma[y1 * w + x0] * (1f - ax) + luma[y1 * w + x1] * ax;
+                        sum += top * (1f - ay) + bot * ay;
+                    }
+                    b1[y * b1W + x] = ToneQ16(sum * 0.25f);
+                }
+            }
+            DownsampleMirror(b1, b1W, b1H, b2, b2W, b2H);
+            DownsampleMirror(b2, b2W, b2H, b3, b3W, b3H);
+
+            float low = 1e9f, high = -1e9f;
+            for (int y = 0; y < CameraLocalTone.StatsGrid; y++)
+            {
+                for (int x = 0; x < CameraLocalTone.StatsGrid; x++)
+                {
+                    float value = SampleToneLevel(b3, b3W, b3H,
+                        (x + 0.5f) / CameraLocalTone.StatsGrid, (y + 0.5f) / CameraLocalTone.StatsGrid);
+                    low = MathF.Min(low, value);
+                    high = MathF.Max(high, value);
+                }
+            }
+
+            float statsLow = ToneQ8(low);
+            float statsHigh = ToneQ8(high);
+            bool valid = statsHigh > statsLow && statsHigh > -11f;
+            float shift = valid ? MathF.Min(statsHigh - CameraLocalTone.ReferenceHigh, 0f) : 0f;
+            float highlightKnee = CameraLocalTone.HighlightKnee + shift;
+            float shadowKnee = CameraLocalTone.ShadowKnee + shift;
+            float blackLevel = valid
+                ? Math.Clamp(statsLow, CameraLocalTone.BlackLevel, CameraLocalTone.BlackFloor)
+                : CameraLocalTone.BlackLevel;
+            float fillLow = CameraLocalTone.FillGateLow + shift;
+            float fillHigh = CameraLocalTone.FillGateHigh + shift;
+
+            byte[] result = new byte[w * h * 4];
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int d = (y * w + x) * 3;
+                    float r = color[d], g = color[d + 1], b = color[d + 2];
+                    float luminance = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                    int o = (y * w + x) * 4;
+                    result[o + 3] = 255;
+                    if (luminance <= 0f)
+                    {
+                        result[o] = ToByte(b);
+                        result[o + 1] = ToByte(g);
+                        result[o + 2] = ToByte(r);
+                        continue;
+                    }
+
+                    float u = (x + 0.5f) / w, v = (y + 0.5f) / h;
+                    float level = luma[y * w + x];
+                    float base1 = JointToneQ16(b1, b1W, b1H, u, v, level);
+                    float base2 = JointToneQ16(b2, b2W, b2H, u, v, level);
+                    float base3 = JointToneQ16(b3, b3W, b3H, u, v, level);
+
+                    float blackGate = Smooth(blackLevel, blackLevel + CameraLocalTone.BlackFade, level);
+                    float shadowGate = sAmt > 0f ? blackGate : 1f;
+                    float fillGate = Smooth(fillLow, fillHigh, level);
+                    float local = Band(base1 - base2, sAmt * fillGate * CameraLocalTone.BandAmountScale, CameraLocalTone.BandSigma1)
+                        + Band(base2 - base3, sAmt * fillGate * CameraLocalTone.BandAmountScale, CameraLocalTone.BandSigma2);
+                    float tonal =
+                        CameraLocalTone.HighlightScale * hAmt * Knee(level - highlightKnee, CameraLocalTone.HighlightWidth)
+                        + CameraLocalTone.ShadowScale * sAmt * shadowGate * Knee(shadowKnee - level, CameraLocalTone.ShadowWidth);
+                    float adjusted = MathF.Pow(2f, level + tonal + local) - CameraLocalTone.Flare;
+                    float gain = Math.Clamp(adjusted / luminance, CameraLocalTone.MinGain, CameraLocalTone.MaxGain);
+                    result[o] = ToByte(b * gain);
+                    result[o + 1] = ToByte(g * gain);
+                    result[o + 2] = ToByte(r * gain);
+                }
+            }
+            return result;
+        }
+
+        private static void DownsampleMirror(float[] src, int sw, int sh, float[] dst, int dw, int dh)
+        {
+            for (int y = 0; y < dh; y++)
+            {
+                for (int x = 0; x < dw; x++)
+                {
+                    float u = (x + 0.5f) / dw, v = (y + 0.5f) / dh;
+                    float hx = 0.5f / sw, hy = 0.5f / sh;
+                    float sum = SampleToneLevel(src, sw, sh, u - hx, v - hy)
+                        + SampleToneLevel(src, sw, sh, u + hx, v - hy)
+                        + SampleToneLevel(src, sw, sh, u - hx, v + hy)
+                        + SampleToneLevel(src, sw, sh, u + hx, v + hy);
+                    dst[y * dw + x] = ToneQ16(sum * 0.25f);
+                }
+            }
+        }
+
+        private static float Smooth(float edge0, float edge1, float x)
+        {
+            float t = Math.Clamp((x - edge0) / (edge1 - edge0), 0f, 1f);
+            return t * t * (3f - 2f * t);
+        }
+
+        private static float Knee(float distance, float width) =>
+            width * (1f - MathF.Exp(-MathF.Max(distance, 0f) / width));
+
+        private static float Band(float band, float amount, float sigma)
+        {
+            float magnitude = MathF.Max(-band, 0f);
+            return amount * magnitude * magnitude / (magnitude + sigma);
+        }
+
         private static RawEditParameters NeutralWith(Action<RawEditParameters> mutate)
         {
             var p = Neutral();

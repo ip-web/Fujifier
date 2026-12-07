@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
@@ -147,8 +148,7 @@ namespace Fujify.Services.Camera
             // Guards keep every neutral setting an exact no-op inside the 33^3 bake.
             bool hasContrast = MathF.Abs(p.Contrast) > 0.05f;
             float contrastSigmoidSlope = 1f + Math.Clamp(p.Contrast, -100f, 100f) / 200f;
-            bool hasToneSliders = MathF.Abs(p.Highlights) > 0.05f ||
-                MathF.Abs(p.Shadows) > 0.05f || MathF.Abs(p.Whites) > 0.05f || MathF.Abs(p.Blacks) > 0.05f;
+            bool hasToneSliders = MathF.Abs(p.Whites) > 0.05f || MathF.Abs(p.Blacks) > 0.05f;
             var gradingParams = new CameraDisplayOperators.GradingParams(p.ColorGrading);
             var lchParams = new CameraDisplayOperators.LchParams(p.ColorMixer, p.SkinAdjustment);
 
@@ -291,7 +291,8 @@ namespace Fujify.Services.Camera
                             outB = baseB + lutBlend * (stB - baseB);
                         }
 
-                        // 4. Display contrast sigmoid, then tone sliders (Highlights, Shadows, Whites, Blacks)
+                        // 4. Display contrast sigmoid, then the pointwise White/Black trims.
+                        // Highlights/Shadows are spatial and run after the cube.
                         if (hasContrast)
                         {
                             outR = CameraDisplayOperators.ApplyContrastSigmoid(outR, contrastSigmoidSlope);
@@ -304,16 +305,9 @@ namespace Fujify.Services.Camera
                             if (dLum > 1e-5f)
                             {
                                 float tLum = dLum;
-                                if (MathF.Abs(p.Shadows) > 0.05f)
-                                {
-                                    float wS = (1f - tLum) * (1f - tLum);
-                                    tLum = Math.Clamp(tLum + (p.Shadows / 100f) * 0.28f * wS, 0f, 1f);
-                                }
-                                if (MathF.Abs(p.Highlights) > 0.05f)
-                                {
-                                    float wH = tLum * tLum;
-                                    tLum = Math.Clamp(tLum + (p.Highlights / 100f) * 0.26f * wH, 0f, 1f);
-                                }
+                                // Highlights/Shadows are the spatial local-Laplacian
+                                // stage after the cube (they cannot be baked into a 3D
+                                // LUT). Only Whites/Blacks stay pointwise here.
                                 if (MathF.Abs(p.Blacks) > 0.05f)
                                 {
                                     float wB = MathF.Pow(1f - tLum, 3f);
@@ -630,16 +624,21 @@ namespace Fujify.Services.Camera
             float flashAmount;
             float sharpAmount;
             float softLightAmount;
+            float highlights;
+            float shadows;
             lock (_bakeLock)
             {
                 cube = _compositeCube;
                 flashAmount = Math.Clamp(_bakedParams.Flash, 0f, 100f) / 100f;
                 sharpAmount = Math.Clamp(_bakedParams.SrgbSharpness, -100f, 100f) / 100f;
                 softLightAmount = Math.Clamp(_bakedParams.SoftLight, 0f, 100f) / 100f;
+                highlights = _bakedParams.Highlights;
+                shadows = _bakedParams.Shadows;
             }
 
             bool hasFlash = flashAmount > 0.0005f;
             bool hasSharpness = MathF.Abs(sharpAmount) > 0.0005f;
+            bool hasTone = CameraLocalTone.IsActive(highlights, shadows);
             float frameAspect = width / (float)height;
 
             if (lumaHistogram256 != null)
@@ -653,6 +652,36 @@ namespace Fujify.Services.Camera
             int chunkRows = Math.Max(16, height / processorCount);
             int numChunks = (height + chunkRows - 1) / chunkRows;
 
+            // Display pipeline order (matches the Android GL viewfinder):
+            // cube -> Local Laplacian Highlights/Shadows -> flash -> sharpness.
+            float[] frame = ArrayPool<float>.Shared.Rent(width * height * 3);
+            try
+            {
+            Parallel.For(0, height, y =>
+            {
+                int row = y * width * 4;
+                int oRow = y * width * 3;
+                for (int x = 0; x < width; x++)
+                {
+                    int pIdx = row + x * 4;
+                    SampleCubeTrilinear(
+                        cube,
+                        srcBgra[pIdx + 2] * (1f / 255f),
+                        srcBgra[pIdx + 1] * (1f / 255f),
+                        srcBgra[pIdx] * (1f / 255f),
+                        out float cR, out float cG, out float cB);
+                    int o = oRow + x * 3;
+                    frame[o] = cR;
+                    frame[o + 1] = cG;
+                    frame[o + 2] = cB;
+                }
+            });
+
+            if (hasTone)
+            {
+                CameraLocalTone.ApplyToRgb(frame, width, height, highlights, shadows);
+            }
+
             Parallel.For(0, numChunks, chunk =>
             {
                 int yStart = chunk * chunkRows;
@@ -665,13 +694,12 @@ namespace Fujify.Services.Camera
                     for (int x = 0; x < width; x++)
                     {
                         int pIdx = row + x * 4;
-                        float b = srcBgra[pIdx] * (1f / 255f);
-                        float g = srcBgra[pIdx + 1] * (1f / 255f);
-                        float r = srcBgra[pIdx + 2] * (1f / 255f);
+                        int tIdx = (y * width + x) * 3;
+                        float oR = frame[tIdx];
+                        float oG = frame[tIdx + 1];
+                        float oB = frame[tIdx + 2];
 
-                        SampleCubeTrilinear(cube, r, g, b, out float oR, out float oG, out float oB);
-
-                        // Display-space flash then sharpness, after the cube bake.
+                        // Display-space flash then sharpness, after the tone stage.
                         if (hasFlash)
                         {
                             CameraDisplayOperators.ApplyDirectFlash(
@@ -685,10 +713,10 @@ namespace Fujify.Services.Camera
                             int ym = y > 0 ? y - 1 : 0;
                             int yp = y + 1 < height ? y + 1 : height - 1;
 
-                            SampleFlashCubeAt(srcBgra, cube, width, height, xp, y, hasFlash, frameAspect, flashAmount, out float eR, out float eG, out float eB);
-                            SampleFlashCubeAt(srcBgra, cube, width, height, xm, y, hasFlash, frameAspect, flashAmount, out float wR, out float wG, out float wB);
-                            SampleFlashCubeAt(srcBgra, cube, width, height, x, yp, hasFlash, frameAspect, flashAmount, out float sR, out float sG, out float sB);
-                            SampleFlashCubeAt(srcBgra, cube, width, height, x, ym, hasFlash, frameAspect, flashAmount, out float nR, out float nG, out float nB);
+                            ReadToneFrameTap(frame, width, height, xp, y, hasFlash, frameAspect, flashAmount, out float eR, out float eG, out float eB);
+                            ReadToneFrameTap(frame, width, height, xm, y, hasFlash, frameAspect, flashAmount, out float wR, out float wG, out float wB);
+                            ReadToneFrameTap(frame, width, height, x, yp, hasFlash, frameAspect, flashAmount, out float sR, out float sG, out float sB);
+                            ReadToneFrameTap(frame, width, height, x, ym, hasFlash, frameAspect, flashAmount, out float nR, out float nG, out float nB);
                             float blurR = (eR + wR + sR + nR) * 0.25f;
                             float blurG = (eG + wG + sG + nG) * 0.25f;
                             float blurB = (eB + wB + sB + nB) * 0.25f;
@@ -724,6 +752,11 @@ namespace Fujify.Services.Camera
                     }
                 }
             });
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(frame);
+            }
 
             if (softLightAmount >= CameraDisplayOperators.SoftLightMinStrength)
             {
@@ -1144,17 +1177,14 @@ namespace Fujify.Services.Camera
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static void SampleFlashCubeAt(
-            byte[] srcBgra, float[] cube, int width, int height, int x, int y,
+        private static void ReadToneFrameTap(
+            float[] frame, int width, int height, int x, int y,
             bool hasFlash, float aspect, float flashAmount, out float outR, out float outG, out float outB)
         {
-            int pIdx = (y * width + x) * 4;
-            SampleCubeTrilinear(
-                cube,
-                srcBgra[pIdx + 2] * (1f / 255f),
-                srcBgra[pIdx + 1] * (1f / 255f),
-                srcBgra[pIdx] * (1f / 255f),
-                out outR, out outG, out outB);
+            int o = (y * width + x) * 3;
+            outR = frame[o];
+            outG = frame[o + 1];
+            outB = frame[o + 2];
             if (hasFlash)
             {
                 CameraDisplayOperators.ApplyDirectFlash(
@@ -1340,12 +1370,14 @@ namespace Fujify.Services.Camera
     // the soft-light blur/composite shaders in Shaders.kt (screen-blend diffusion of
     // a reduced-resolution blurred copy). Independently translated:
     // our -100..100 ranges are mapped to the upstream units. Pointwise operators are
-    // evaluated while baking the camera's 33^3 composite cube; flash, sharpness and
-    // soft light are position/neighbour-dependent and run as post-cube display stages
-    // in the capture pixel pass and in the Android GL viewfinder. Non-pointwise
-    // upstream branches (sky/density/mask/LUT localization, HDF bloom/halation mixing
-    // inside the soft-light composite) are omitted because there is no background
-    // segmentation here. See THIRD_PARTY_NOTICES.md (Photon Camera section).
+    // evaluated while baking the camera's 33^3 composite cube. The display-domain
+    // order is cube -> Local Laplacian Highlights/Shadows (CameraLocalTone, spatial,
+    // cannot live in a 3D LUT) -> direct flash -> sRGB sharpness -> soft light; it
+    // runs identically in the CPU capture pixel pass and in the Android GL
+    // multi-pass. Non-pointwise upstream branches (sky/density/mask/LUT
+    // localization, HDF bloom/halation mixing inside the soft-light composite) are
+    // omitted because there is no background segmentation here. See
+    // THIRD_PARTY_NOTICES.md (Photon Camera section).
     public static class CameraDisplayOperators
     {
         private const float DegToRad = MathF.PI / 180f;

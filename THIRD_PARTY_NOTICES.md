@@ -148,6 +148,42 @@ sky/density/mask/LUT-mask branches remain omitted as noted above.
 Test coverage for the reimplementation lives in
 `Fujify.Tests/CameraRenderParityTests.cs`.
 
+Per-file statements for the C4fg Local Laplacian Highlights/Shadows
+stage (pin above; public math per Paris/Hasinoff/Kautz 2011, MIT, and
+Aubry et al. 2014; also BGU fit-and-slice, Apache-2.0):
+
+- `app/src/main/java/com/hinnka/mycamera/lut/ShadowsHighlightsShader.kt`
+  — the log2-luminance local Laplacian remap was reimplemented in C#
+  and GLSL ES 2.0. Changes: Kotlin host bindings and GLES30 GLSL to a
+  pure-math C# operator (`CameraLocalTone.ApplyToRgb`) plus an ES2
+  multi-pass (`AndroidCameraPreviewGlView.Tone.cs`); the operator runs
+  in the display domain after the composite cube (the upstream stage
+  runs on linear light before output encode), so the knees, black fade,
+  fill gates and band scales are recalibrated for sRGB-encoded luma;
+  amounts remain functions of the pixel's own level and the only
+  spatial term is the dark-side band fill, gated to dark pixels;
+  omitted upstream branches: the host colour-pass `uToneBaseOnly`
+  mode (our cube pass writes the colour target and the first downsample
+  reads it), sky/density/mask/LUT localization (there is no background
+  segmentation here), and the GLES30 program/context management.
+- `app/src/main/java/com/hinnka/mycamera/lut/ToneBaseGl.kt` — the
+  log2-luminance pyramid host was reimplemented independently as a C#
+  pyramid and as ES2 framebuffer passes. Changes: three box levels at
+  1/2, 1/4 and 1/8 of the working frame instead of 1/4, 1/8 and 1/16
+  (the cube output is the level input), levels stored as 16-bit fixed
+  point across two RGBA8 channels instead of RGBA16F, four-tap joint-
+  bilateral upsample via ES2 texel-center sampling instead of
+  `texelFetch`/`textureSize`, a 32x32 bilinear 1x1 statistics pass, and
+  the same constants injected from `CameraLocalTone` into every shader
+  so CPU capture and GL preview cannot drift. Each added program stays
+  inside the ES2 16-vec4 fragment uniform floor. If the pyramid or
+  apply programs/targets fail, the cube output is read back and the
+  same C# operator runs on the CPU before the display pass; the plain
+  single pass is the last resort only when no tone program exists at
+  all. Upstream branches not ported: the separate RGBA16F stats target,
+  the GLES30 downsample shader's integer texture store, and the host's
+  GLES30 level-0 colour mode. No upstream GLSL or Kotlin was copied.
+
 Future ported files will be listed in this section with a per-file
 statement of the changes made to them.
 
