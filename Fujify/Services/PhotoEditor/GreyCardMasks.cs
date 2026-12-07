@@ -251,6 +251,19 @@ namespace Fujify.Services.PhotoEditor
         /// <summary>How much the stroke lays down or takes away, 0 to 1.</summary>
         [JsonPropertyName("flow")]
         public double Flow { get; set; } = 1.0;
+
+        /// <summary>S49: one pressure per point, 0.05 to 1, the old dab
+        /// painter's. Null (or absent) is every point at full pressure,
+        /// which keeps a stroke's JSON as it was before the port.</summary>
+        [JsonPropertyName("pressures")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<double>? Pressures { get; set; }
+
+        /// <summary>S49: the stroke's per-texel ceiling, 0 to 1. Null is
+        /// no cap, the value a stroke before the port had.</summary>
+        [JsonPropertyName("density")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public double? Density { get; set; }
     }
 
     /// <summary>M2: one shape in a mask, and how it joins what is

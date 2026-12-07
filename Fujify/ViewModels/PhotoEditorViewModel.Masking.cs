@@ -29,6 +29,7 @@ using Avalonia;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Fujify.Localization;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
 
@@ -437,7 +438,13 @@ namespace Fujify.ViewModels
         public bool BrushAutoMask
         {
             get => _brushAutoMask;
-            set => SetProperty(ref _brushAutoMask, value);
+            set
+            {
+                if (SetProperty(ref _brushAutoMask, value))
+                {
+                    OnPropertyChanged(nameof(IsBrushAutoMaskDropped));
+                }
+            }
         }
 
         public string SelectedMaskName
@@ -1426,7 +1433,9 @@ namespace Fujify.ViewModels
                 {
                     string[] fields = unsupported
                         .Where(u => string.Equals(u.MaskId, mask.Id, StringComparison.Ordinal))
-                        .Select(u => u.Field)
+                        .Select(u => string.Equals(u.Field, "brush.stroke.automask", StringComparison.Ordinal)
+                            ? LocalizationManager.Tr("EditorGcBrushAutoMask")
+                            : u.Field)
                         .Distinct()
                         .ToArray();
                     if (fields.Length > 0)

@@ -256,6 +256,8 @@ mod tests {
             radius: 0.05,
             feather: 0.0,
             flow: 1.0,
+            pressures: Vec::new(),
+            density: 1.0,
         }
     }
 
@@ -354,6 +356,8 @@ mod tests {
                             radius: 0.08,
                             feather: 0.5,
                             flow: 1.0,
+                            pressures: Vec::new(),
+                            density: 1.0,
                         }],
                     },
                     mode: Mode::Subtract,
@@ -489,6 +493,8 @@ mod tests {
             radius: 0.08,
             feather: 0.6,
             flow: 0.8,
+            pressures: Vec::new(),
+            density: 1.0,
         };
         let bmp = Bitmap::of(std::slice::from_ref(&stroke), 1.0);
         let vendored =

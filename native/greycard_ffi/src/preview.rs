@@ -42,6 +42,7 @@ use greycard_render::fujifilm::{working_to_srgb_rows, FujifilmFinish};
 use greycard_render::geometry;
 use greycard_render::lanczos::resize;
 
+use crate::redeye::RedEye;
 use crate::{CachedDevelop, GcEngine, GcImage, GcImageData};
 
 /// S-L2: what a lens database is asked of a file. Kept with the open
@@ -691,17 +692,24 @@ pub fn develop_working(
         .base_lift
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    // S49: the red-eye corrections are part of the same scene-linear
+    // retouch, after the patches, so they own the same cache rules.
+    let red_eyes = engine
+        .red_eyes
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     // S40: the retouch changes the developed picture as a patch is
     // dragged or its source is chosen, so the S22 entry is never read
     // or written while a patch exists; the whole-frame develop keeps
     // the ROI and the export on the same picture.
-    let retouch_acts = !edit.retouch.is_empty();
+    let retouch_acts = !edit.retouch.is_empty() || !red_eyes.is_empty();
     if !retouch_acts {
         // S43: the dirty-region base is reachable only through the
         // patches; without them it is a whole frame held for nothing.
         clear_retouch_base(image);
     }
-    if detail_stages_act(edit, sharpen_on) || mask_develop {
+    if detail_stages_act(edit, sharpen_on) || mask_develop || !red_eyes.is_empty() {
         let frame = (picture.width, picture.height);
         // A develop-side mask or a retouch changes the developed
         // picture, so the S22 result can never serve it: no read and
@@ -719,17 +727,17 @@ pub fn develop_working(
                 apply_noise(&mut base, edit)?;
                 let base = Arc::new(base);
                 let (staged, globals) = apply_detail_stages_from_noise(
-                    (*base).clone(), edit, None, view, base_lift, (0, 0), frame, sharpen_on,
-                    true,
+                    (*base).clone(), edit, None, view, &red_eyes, base_lift, (0, 0), frame,
+                    sharpen_on, true,
                 )?;
-                store_retouch_base(engine, image, edit, base_lift, base, globals);
+                store_retouch_base(engine, image, edit, base_lift, base, globals, &red_eyes);
                 return Ok(Developed {
                     picture: Arc::new(staged),
                     white,
                 });
             }
-            let staged = apply_detail_stages_for_frame(
-                &picture, edit, None, view, base_lift, (0, 0), frame, sharpen_on,
+            let staged = apply_detail_stages_with_red_eyes(
+                &picture, edit, None, view, &red_eyes, base_lift, (0, 0), frame, sharpen_on,
             )?;
             return Ok(Developed {
                 picture: Arc::new(staged),
@@ -763,8 +771,8 @@ pub fn develop_working(
         stats.misses += 1;
         drop(stats);
 
-        let staged = apply_detail_stages_for_frame(
-            &picture, edit, None, view, base_lift, (0, 0), frame, sharpen_on,
+        let staged = apply_detail_stages_with_red_eyes(
+            &picture, edit, None, view, &red_eyes, base_lift, (0, 0), frame, sharpen_on,
         )?;
         let bytes = (staged.data.len() * std::mem::size_of::<f32>()) as u64;
         let budget = *engine
@@ -804,10 +812,11 @@ fn detail_stages_act(edit: &Edit, capture_sharpen: bool) -> bool {
 
 /// S43: the edit the whole-frame base was developed from: every field
 /// but the patches, with the base lift the finish adds.
-pub fn retouch_upstream_key(edit: &Edit, base_lift: f32) -> String {
+pub fn retouch_upstream_key(edit: &Edit, base_lift: f32, red_eyes: &[RedEye]) -> String {
     let mut upstream = edit.clone();
     upstream.retouch = greycard_edit::retouch::Retouch::default();
-    format!("{base_lift:.6}|{}", upstream.to_json())
+    let eyes = serde_json::to_string(red_eyes).unwrap_or_default();
+    format!("{base_lift:.6}|{}|{eyes}", upstream.to_json())
 }
 
 fn store_retouch_base(
@@ -817,6 +826,7 @@ fn store_retouch_base(
     base_lift: f32,
     base: Arc<WorkingImage>,
     globals: StageGlobals,
+    red_eyes: &[RedEye],
 ) {
     let bytes = (base.data.capacity() * std::mem::size_of::<f32>()) as u64
         + globals
@@ -833,7 +843,7 @@ fn store_retouch_base(
         .unwrap_or_else(|e| e.into_inner());
     if budget > 0 && bytes <= budget {
         *cache = Some(RetouchBaseCache {
-            upstream: retouch_upstream_key(edit, base_lift),
+            upstream: retouch_upstream_key(edit, base_lift, red_eyes),
             image: base,
             lstar: globals.lstar,
             retouch: globals.retouch,
@@ -867,10 +877,30 @@ pub(crate) fn apply_detail_stages_for_frame(
     mask_frame: (usize, usize),
     capture_sharpen: bool,
 ) -> Result<WorkingImage, String> {
+    apply_detail_stages_with_red_eyes(
+        picture, edit, frame, view, &[], base_lift, origin, mask_frame, capture_sharpen,
+    )
+}
+
+/// S49: [`apply_detail_stages_for_frame`] with the edit's red-eye
+/// corrections. A crop call leaves them empty: the crop rail grows for
+/// a patch's source and a stage's reach, not for an eye's window, and
+/// [`crop_path_wanted`] keeps the full develop while eyes exist.
+fn apply_detail_stages_with_red_eyes(
+    picture: &WorkingImage,
+    edit: &Edit,
+    frame: Option<(usize, usize)>,
+    view: Option<&MaskViewData>,
+    red_eyes: &[RedEye],
+    base_lift: f32,
+    origin: (usize, usize),
+    mask_frame: (usize, usize),
+    capture_sharpen: bool,
+) -> Result<WorkingImage, String> {
     let mut image = picture.clone();
     apply_noise(&mut image, edit)?;
     let (staged, _) = apply_detail_stages_from_noise(
-        image, edit, frame, view, base_lift, origin, mask_frame, capture_sharpen, false,
+        image, edit, frame, view, red_eyes, base_lift, origin, mask_frame, capture_sharpen, false,
     )?;
     Ok(staged)
 }
@@ -906,6 +936,7 @@ fn apply_detail_stages_from_noise(
     edit: &Edit,
     frame: Option<(usize, usize)>,
     view: Option<&MaskViewData>,
+    red_eyes: &[RedEye],
     base_lift: f32,
     origin: (usize, usize),
     mask_frame: (usize, usize),
@@ -924,10 +955,20 @@ fn apply_detail_stages_from_noise(
     if frame.is_none() && !edit.retouch.is_empty() {
         let chosen = edit.retouch.choose_sources(&image);
         let retouch = edit.retouch.with_sources(&chosen);
-        retouch.apply(&mut image);
+        retouch.apply_with(&mut image, |patch, _region, image| {
+            crate::fill::replacement(image, (0, 0), (image.width, image.height), patch)
+        });
         if collect_lstar {
             globals.retouch = Some(retouch.clone());
         }
+    }
+
+    // S49: the red-eye corrections, after the patches, as the old
+    // engine's Spots then RedEyes order. The eye's math is local to its
+    // window, so a region crop carrying the window gives the whole
+    // frame's pixels.
+    if !red_eyes.is_empty() {
+        crate::redeye::apply_at(&mut image, origin, mask_frame, red_eyes);
     }
 
     if let Some(options) = edit.detail.options() {
@@ -1681,7 +1722,15 @@ fn crop_path_wanted(engine: &GcEngine, image: &GcImage, edit: &Edit) -> bool {
     // S40: a patch's source may lie outside any crop that holds it,
     // and its automatic source is chosen from the whole frame: the
     // ROI uses the whole develop, exactly as the export does.
-    if !edit.retouch.is_empty() {
+    // S49: an eye's detection needs its whole window, which the crop's
+    // stage margin does not carry, so the same rule holds for eyes.
+    if !edit.retouch.is_empty()
+        || !engine
+            .red_eyes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    {
         return false;
     }
     // S38: the capture sharpen's automatic threshold and blend are the
@@ -1968,7 +2017,13 @@ fn region_eligible(
     if !matches!(image.data, crate::GcImageData::Full(_)) {
         return Err(RegionError::Fallback("the picture is a reduced open"));
     }
-    if edit.retouch.is_empty() {
+    if edit.retouch.is_empty()
+        && engine
+            .red_eyes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    {
         return Err(RegionError::Fallback("no patches"));
     }
     if !geometry_is_identity(&edit.geometry) {
@@ -1996,7 +2051,12 @@ fn region_eligible(
     let Some(cache) = cache.as_ref() else {
         return Err(RegionError::Fallback("no whole-frame base"));
     };
-    if cache.upstream != retouch_upstream_key(edit, base_lift) {
+    let red_eyes = engine
+        .red_eyes
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if cache.upstream != retouch_upstream_key(edit, base_lift, &red_eyes) {
         return Err(RegionError::Fallback("another edit's base"));
     }
     if edit.sharpen.enabled && edit.sharpen.auto_threshold && cache.lstar.is_none() {
@@ -2025,6 +2085,11 @@ pub fn render_retouch_region(
     if target != (roi.2, roi.3) {
         return Err(RegionError::Fallback("the ROI is resized"));
     }
+    let red_eyes = engine
+        .red_eyes
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let (base, mut lstar, previous) = {
         let mut cache = image
             .retouch_base
@@ -2043,6 +2108,7 @@ pub fn render_retouch_region(
         engine,
         &base,
         &edit,
+        &red_eyes,
         lstar.as_mut(),
         previous.as_ref(),
         fujifilm,
@@ -2069,6 +2135,7 @@ fn retouch_region_bytes(
     engine: &GcEngine,
     base: &WorkingImage,
     edit: &Edit,
+    red_eyes: &[RedEye],
     mut lstar: Option<&mut Vec<f32>>,
     previous: Option<&greycard_edit::retouch::Retouch>,
     fujifilm: FujifilmRequest,
@@ -2148,7 +2215,8 @@ fn retouch_region_bytes(
     loop {
         let mut changed = false;
         for (i, patch) in retouch.patches.iter().enumerate() {
-            if included[i] || patch.method.engine().is_none() {
+            let fill = matches!(patch.method, greycard_edit::retouch::Method::Fill);
+            if included[i] || (patch.method.engine().is_none() && !fill) {
                 continue;
             }
             let Some(region) = &regions[i] else {
@@ -2171,6 +2239,19 @@ fn retouch_region_bytes(
                 crop.2.max(dest.2),
                 crop.3.max(dest.3),
             );
+            if fill {
+                // S49: the fill reads its whole 3.2-radius box as seeds,
+                // so the crop must carry it even when the cover window
+                // alone would fit.
+                if let Some((x0, y0, x1, y1)) = crate::fill::boxed(patch, full) {
+                    crop = (
+                        crop.0.min(x0.max(0) as usize),
+                        crop.1.min(y0.max(0) as usize),
+                        crop.2.max((x1 as usize).min(full.0)),
+                        crop.3.max((y1 as usize).min(full.1)),
+                    );
+                }
+            }
             if let Some(source) = patch.source {
                 let (dx, dy) = (
                     (source[0] * full.0 as f32).round() as i64,
@@ -2182,6 +2263,22 @@ fn retouch_region_bytes(
                     crop.2.max((dest.2 as i64 + dx).clamp(0, full.0 as i64) as usize),
                     crop.3.max((dest.3 as i64 + dy).clamp(0, full.1 as i64) as usize),
                 );
+            }
+        }
+        for eye in red_eyes {
+            if let Some((x0, y0, x1, y1)) = crate::redeye::window(eye, full)
+                && intersects(crop, (x0, y0, x1, y1))
+            {
+                let grown = (
+                    crop.0.min(x0),
+                    crop.1.min(y0),
+                    crop.2.max(x1),
+                    crop.3.max(y1),
+                );
+                if grown != crop {
+                    crop = grown;
+                    changed = true;
+                }
             }
         }
         if !changed {
@@ -2202,25 +2299,37 @@ fn retouch_region_bytes(
         let Some(region) = &regions[i] else {
             continue;
         };
-        let Some(method) = patch.method.engine() else {
-            continue;
-        };
-        let Some(source) = patch.source else {
-            continue;
-        };
-        let offset = (
-            (source[0] * full.0 as f32).round() as i32,
-            (source[1] * full.0 as f32).round() as i32,
-        );
-        greycard_core::develop::retouch::apply_at(
-            &mut staged,
-            region,
-            (cx, cy),
-            offset,
-            method,
-            patch.opacity,
-        );
+        if let Some(method) = patch.method.engine() {
+            let Some(source) = patch.source else {
+                continue;
+            };
+            let offset = (
+                (source[0] * full.0 as f32).round() as i32,
+                (source[1] * full.0 as f32).round() as i32,
+            );
+            greycard_core::develop::retouch::apply_at(
+                &mut staged,
+                region,
+                (cx, cy),
+                offset,
+                method,
+                patch.opacity,
+            );
+        } else if let Some(replacement) = crate::fill::replacement(&staged, (cx, cy), full, patch)
+        {
+            greycard_core::develop::retouch::apply_replacement_at(
+                &mut staged,
+                region,
+                (cx, cy),
+                &replacement,
+                patch.opacity,
+            );
+        }
     }
+    // S49: the eyes after every patch, as the whole develop applies
+    // them. A crop carrying each intersecting eye's window gives the
+    // whole pass's detection samples and pixels.
+    crate::redeye::apply_at(&mut staged, (cx, cy), full, red_eyes);
     // The source windows were only read; the stages and the finish
     // run over the ROI and its margin.
     let (vx, vy) = (view.0, view.1);
@@ -3446,7 +3555,7 @@ mod tests {
     fn full_develop_bytes(engine: &GcEngine, base: &WorkingImage, edit: &Edit) -> (Vec<u8>, StageGlobals) {
         let (w, h) = (base.width, base.height);
         let (staged, globals) = apply_detail_stages_from_noise(
-            base.clone(), edit, None, None, 0.0, (0, 0), (w, h), true, true,
+            base.clone(), edit, None, None, &[], 0.0, (0, 0), (w, h), true, true,
         )
         .expect("the full develop");
         let encoded = finish_region(
@@ -3554,7 +3663,7 @@ mod tests {
             };
             let previous = globals.retouch.as_ref();
             let region = retouch_region_bytes(
-                &engine, &base, &edit, globals.lstar.as_mut(), previous,
+                &engine, &base, &edit, &[], globals.lstar.as_mut(), previous,
                 FujifilmRequest::default(), 0.0,
                 (roi.2 as u32, roi.3 as u32),
                 (roi.0 as u32, roi.1 as u32, roi.2 as u32, roi.3 as u32),
@@ -3584,7 +3693,7 @@ mod tests {
             let roi = region_of(&edit, &base);
             let previous = globals.retouch.as_ref();
             let region = retouch_region_bytes(
-                &engine, &base, &edit, globals.lstar.as_mut(), previous,
+                &engine, &base, &edit, &[], globals.lstar.as_mut(), previous,
                 FujifilmRequest::default(), 0.0,
                 (roi.2 as u32, roi.3 as u32),
                 (roi.0 as u32, roi.1 as u32, roi.2 as u32, roi.3 as u32),
@@ -3606,7 +3715,7 @@ mod tests {
         let previous = globals.retouch.take();
         let serve = |edit: &Edit, plane: &mut Option<Vec<f32>>| {
             retouch_region_bytes(
-                &engine, &base, edit, plane.as_mut(), previous.as_ref(),
+                &engine, &base, edit, &[], plane.as_mut(), previous.as_ref(),
                 FujifilmRequest::default(), 0.0,
                 (16, 16), (240, 160, 16, 16),
             )
@@ -3627,7 +3736,7 @@ mod tests {
         auto.sharpen.auto_threshold = true;
         let mut missing = None;
         let refused = retouch_region_bytes(
-            &engine, &base, &auto, missing.as_mut(), previous.as_ref(),
+            &engine, &base, &auto, &[], missing.as_mut(), previous.as_ref(),
             FujifilmRequest::default(), 0.0,
             (16, 16), (24, 18, 16, 16),
         );
