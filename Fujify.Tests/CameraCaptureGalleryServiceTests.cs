@@ -20,6 +20,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using Fujify.Services;
 using Fujify.Services.Camera;
 using Xunit;
 
@@ -127,6 +128,34 @@ public sealed class CameraCaptureGalleryServiceTests : IDisposable
         Assert.Equal(2, entries.Count);
         Assert.Equal("FUJI_20240102_120000_000_classic_chrome_stack", entries[0].DisplayName);
         Assert.Equal("FUJI_20240101_120000_000_classic_chrome", entries[1].DisplayName);
+    }
+
+    [Fact]
+    public void GetCaptures_DefaultServiceReadsResolverDocumentsDirectoryNotCache()
+    {
+        string documents = Path.Combine(_tempDirectory, "documents");
+        string cache = Path.Combine(_tempDirectory, "cache");
+        Directory.CreateDirectory(documents);
+        Directory.CreateDirectory(cache);
+        File.WriteAllText(Path.Combine(documents, "FUJI_20240101_120000_000_classic_chrome.jpg"), "documents");
+        File.WriteAllText(Path.Combine(cache, "FUJI_20240102_120000_000_acros.dng"), "cache");
+
+        Func<string>? previous = DialogService.PlatformStagingDirectoryResolver;
+        try
+        {
+            DialogService.PlatformStagingDirectoryResolver = () => documents;
+
+            var entries = new CameraCaptureGalleryService().GetCaptures();
+
+            var entry = Assert.Single(entries);
+            Assert.Equal(Path.Combine(documents, "FUJI_20240101_120000_000_classic_chrome.jpg"), entry.FilePath);
+            Assert.Equal(CameraCaptureKind.Jpeg, entry.Kind);
+            Assert.True(File.Exists(Path.Combine(cache, "FUJI_20240102_120000_000_acros.dng")));
+        }
+        finally
+        {
+            DialogService.PlatformStagingDirectoryResolver = previous;
+        }
     }
 
     [Theory]
