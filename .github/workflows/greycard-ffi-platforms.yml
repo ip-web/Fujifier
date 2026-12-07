@@ -321,6 +321,15 @@ jobs:
           rm -f global.json
           dotnet workload install ios
 
+      - name: Build macOS head
+        run: |
+          dotnet publish Fujify/Fujify.csproj -f net10.0 -c Release -r osx-arm64 \
+            --self-contained true -o publish/osx-arm64
+          test -f publish/osx-arm64/libs/osx-arm64/libgreycard_ffi.dylib
+
+      # The iOS head currently does not compile on master (IOSCameraService
+      # is short of IMobileCameraService members); that is unrelated to the
+      # native packaging this optional job proves for macOS.
       - name: Build iOS device head (unsigned)
         run: |
           dotnet build Fujify.iOS/Fujify.iOS.csproj -f net10.0-ios -c Release -r ios-arm64 \
@@ -334,12 +343,6 @@ jobs:
             -p:EnableCodeSigning=false -p:CodesignKey="-" -p:ValidateXcodeVersion=false \
             -p:_SuppressXcodeRequirementCheck=true -p:Registrar=dynamic \
             -p:DynamicRegistrationSupported=true -p:MtouchEnableDsym=false
-
-      - name: Build macOS head
-        run: |
-          dotnet publish Fujify/Fujify.csproj -f net10.0 -c Release -r osx-arm64 \
-            --self-contained true -o publish/osx-arm64
-          test -f publish/osx-arm64/libgreycard_ffi.dylib
 
       - name: Confirm greycard_ffi is statically linked on iOS
         run: |

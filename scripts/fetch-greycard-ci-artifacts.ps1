@@ -61,12 +61,14 @@ foreach ($name in $artifactNames) {
     if ($LASTEXITCODE -ne 0) { throw "Artifact download failed: $name (run $RunId)." }
 }
 
+$runtimeInformation = [System.Runtime.InteropServices.RuntimeInformation]
+$architecture = [System.Runtime.InteropServices.Architecture]
 $hostRid = if ($IsWindows) {
-    if ([RuntimeInformation]::ProcessArchitecture -eq [Architecture]::Arm64) { "win-arm64" } else { "win-x64" }
+    if ($runtimeInformation::ProcessArchitecture -eq $architecture::Arm64) { "win-arm64" } else { "win-x64" }
 } elseif ($IsLinux) {
-    if ([RuntimeInformation]::ProcessArchitecture -eq [Architecture]::Arm64) { "linux-arm64" } else { "linux-x64" }
+    if ($runtimeInformation::ProcessArchitecture -eq $architecture::Arm64) { "linux-arm64" } else { "linux-x64" }
 } elseif ($IsMacOS) {
-    if ([RuntimeInformation]::ProcessArchitecture -eq [Architecture]::Arm64) { "osx-arm64" } else { "osx-x64" }
+    if ($runtimeInformation::ProcessArchitecture -eq $architecture::Arm64) { "osx-arm64" } else { "osx-x64" }
 } else {
     "unknown"
 }
@@ -80,9 +82,7 @@ $placements = @(
     @{ Source = "greycard-ffi-osx-x64/libgreycard_ffi.dylib";             Destination = "Fujify/libs/osx-x64/libgreycard_ffi.dylib";           Rid = "osx-x64" },
     @{ Source = "greycard-ffi-osx-universal/libgreycard_ffi.dylib";       Destination = "Fujify/libs/osx-universal/libgreycard_ffi.dylib";     Rid = "osx-universal" },
     @{ Source = "greycard-ffi-ios-arm64/libgreycard_ffi.a";               Destination = "Fujify.iOS/Frameworks/libgreycard_ffi.a";             Rid = "ios-arm64" },
-    @{ Source = "greycard-ffi-ios-arm64/libgreycard_ffi.dylib";           Destination = "Fujify.iOS/Frameworks/libgreycard_ffi.dylib";         Rid = "ios-arm64" },
-    @{ Source = "greycard-ffi-iossim-universal/libgreycard_ffi.a";        Destination = "Fujify.iOS/Frameworks/libgreycard_ffi_sim.a";         Rid = "iossim-universal" },
-    @{ Source = "greycard-ffi-iossim-universal/libgreycard_ffi.dylib";    Destination = "Fujify.iOS/Frameworks/libgreycard_ffi_sim.dylib";     Rid = "iossim-universal" }
+    @{ Source = "greycard-ffi-iossim-universal/libgreycard_ffi.a";        Destination = "Fujify.iOS/Frameworks/libgreycard_ffi_sim.a";         Rid = "iossim-universal" }
 )
 
 foreach ($entry in $placements) {
