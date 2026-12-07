@@ -56,6 +56,39 @@
             <Setter Property="Background" Value="#2BC4B5FD"/>
             <Setter Property="BorderBrush" Value="#FFC4B5FD"/>
         </Style>
+        <!-- Photo | Video segmented selector (track + moving accent pill + segment buttons) -->
+        <Style Selector="Border.cam-mode-track">
+            <Setter Property="Background" Value="#B412121A"/>
+            <Setter Property="BorderBrush" Value="#26FFFFFF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="999"/>
+        </Style>
+        <Style Selector="Border.cam-mode-highlight">
+            <Setter Property="Background" Value="#FFC4B5FD"/>
+            <Setter Property="CornerRadius" Value="999"/>
+        </Style>
+        <Style Selector="Button.cam-mode-seg">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="CornerRadius" Value="999"/>
+            <Setter Property="FontSize" Value="10.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="#FFC2C2D2"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <!-- Inactive segment greys out when the selector is locked (recording); the active
+             segment keeps its dark-on-accent label because it is declared last. -->
+        <Style Selector="Button.cam-mode-seg:disabled">
+            <Setter Property="Foreground" Value="#667C7C8E"/>
+        </Style>
+        <Style Selector="Button.cam-mode-seg.active">
+            <Setter Property="Foreground" Value="#FF0D0B14"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+        </Style>
     </UserControl.Styles>
 
     <Grid RowDefinitions="*">
@@ -570,14 +603,20 @@
 
                 <!-- Shutter Row -->
                 <Grid ColumnDefinitions="*,Auto,*" VerticalAlignment="Center" Margin="10,2,10,4">
-                    <!-- Left: Last Captured Photo -> Open in Editor -->
-                    <Button Grid.Column="0" Command="{Binding OpenLastPhotoCommand}"
-                            IsVisible="{Binding HasLastCapturedPhoto}"
+                    <!-- Left: in-app gallery entry (live thumbnail once a frame exists, neutral icon before) -->
+                    <Button Grid.Column="0" Command="{Binding OpenGalleryCommand}"
                             Background="#CC141620" BorderBrush="#66FFFFFF" BorderThickness="1.5"
                             Width="46" Height="46" CornerRadius="10" Padding="0" ClipToBounds="True"
                             HorizontalAlignment="Left" VerticalAlignment="Center"
-                            ToolTip.Tip="Open captured photo in Editor">
-                        <Image Source="{Binding LastCapturedThumbnail}" Stretch="UniformToFill"/>
+                            ToolTip.Tip="{loc:Loc CameraGalleryTitle}">
+                        <Panel>
+                            <Image Source="{Binding LastCapturedThumbnail}" Stretch="UniformToFill"
+                                   IsVisible="{Binding HasLastCapturedPhoto}"/>
+                            <PathIcon IsVisible="{Binding !HasLastCapturedPhoto}"
+                                      Data="M 20 5 H 4 c -1.1 0 -1.99 .9 -1.99 2 L 2 17 c 0 1.1 .9 2 2 2 h 16 c 1.1 0 2 -.9 2 -2 V 7 c 0 -1.1 -.9 -2 -2 -2 z m 0 12 H 4 l 5 -6.5 4 5.01 L 15.5 12 l 4.5 5 z"
+                                      Width="18" Height="18" Foreground="#FF8A8A9A"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Panel>
                     </Button>
 
                     <!-- Center: Dual-Ring Photo Shutter / Video Rec Button -->
@@ -605,6 +644,33 @@
                                   Width="20" Height="20" Foreground="#FFFFFFFF"/>
                     </Button>
                 </Grid>
+
+                <!-- Photo | Video segmented selector: slides the accent pill between segments.
+                     Locked while recording, with the live REC readout attached to it. -->
+                <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Border Classes="cam-mode-track" Padding="2">
+                        <Grid ColumnDefinitions="*,*" Width="132" Height="26">
+                            <!-- Accent pill: one per segment, only the active mode renders it -->
+                            <Border Grid.Column="0" Classes="cam-mode-highlight" Margin="1" IsVisible="{Binding IsPhotoMode}"/>
+                            <Border Grid.Column="1" Classes="cam-mode-highlight" Margin="1" IsVisible="{Binding IsVideoMode}"/>
+                            <Button Grid.Column="0" Classes="cam-mode-seg" Classes.active="{Binding IsPhotoMode}"
+                                    Command="{Binding SetPhotoModeCommand}"
+                                    Content="{loc:Loc CamModePhoto}"/>
+                            <Button Grid.Column="1" Classes="cam-mode-seg" Classes.active="{Binding IsVideoMode}"
+                                    Command="{Binding SetVideoModeCommand}"
+                                    Content="{loc:Loc CamModeVideo}"/>
+                        </Grid>
+                    </Border>
+
+                    <Border IsVisible="{Binding IsRecordingVideo}" Background="#DCDC2626" CornerRadius="999"
+                            Padding="9,3" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <Ellipse Width="7" Height="7" Fill="#FFFFFFFF" VerticalAlignment="Center"/>
+                            <TextBlock Text="{Binding RecordingDurationText}" FontSize="10" FontWeight="Bold"
+                                       Foreground="#FFFFFFFF" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
             </StackPanel>
         </Grid>
 
@@ -634,18 +700,6 @@
 
                         <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" MaxHeight="360">
                             <StackPanel Spacing="2">
-                                <!-- Video mode -->
-                                <Grid ColumnDefinitions="*,Auto" Height="38">
-                                    <TextBlock Text="{loc:Loc CamOptionsVideo}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
-                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding IsVideoMode}"
-                                            Command="{Binding ToggleVideoModeCommand}" Width="74" Height="28">
-                                        <Panel>
-                                            <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding IsVideoMode}" FontSize="9.5" FontWeight="Bold"/>
-                                            <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !IsVideoMode}" FontSize="9.5" FontWeight="Bold"/>
-                                        </Panel>
-                                    </Button>
-                                </Grid>
-
                                 <!-- RAW (DNG) -->
                                 <Grid ColumnDefinitions="*,Auto" Height="38" IsVisible="{Binding SupportsRawCapture}">
                                     <TextBlock Text="{loc:Loc CamOptionsRaw}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>

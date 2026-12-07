@@ -127,6 +127,13 @@ namespace Fujify.ViewModels
         private CancellationTokenSource? _recordingTimerCts;
         private DateTime _recordingStartUtc;
 
+        /// <summary>
+        /// Set once the capability-dependent persisted defaults have been clamped against the
+        /// hardware ranges of the current session. Reset by <see cref="StartCameraSessionAsync"/>
+        /// so a new session re-reads the persisted defaults, while in-session edits are kept.
+        /// </summary>
+        private bool _sessionDefaultsApplied;
+
         public ObservableCollection<EditorFilmOption> FilmOptions { get; } = new();
         public ObservableCollection<SavedFilmRecipeItem> SavedRecipes { get; } = new();
         public ObservableCollection<CameraLensOptionViewModel> Lenses { get; } = new();
@@ -231,10 +238,17 @@ namespace Fujify.ViewModels
             SetHyperfocalFocusCommand = new RelayCommand(ApplyHyperfocalFocus);
             CycleRawBurstModeCommand = new RelayCommand(CycleRawBurstMode);
             ToggleUltraHdrCommand = new RelayCommand(() => CaptureUltraHdr = !CaptureUltraHdr);
-            ToggleVideoModeCommand = new RelayCommand(() =>
-            {
-                if (!IsRecordingVideo) IsVideoMode = !IsVideoMode;
-            });
+            ToggleVideoModeCommand = new RelayCommand(
+                () =>
+                {
+                    if (!IsRecordingVideo) IsVideoMode = !IsVideoMode;
+                },
+                () => !IsRecordingVideo);
+            // Direct segment taps of the Photo | Video selector below the shutter. Both are
+            // disabled while recording so the capture mode can never change mid-clip.
+            SetPhotoModeCommand = new RelayCommand(SetPhotoMode, () => !IsRecordingVideo);
+            SetVideoModeCommand = new RelayCommand(SetVideoMode, () => !IsRecordingVideo);
+            OpenGalleryCommand = new RelayCommand(OpenGallery);
             ToggleAudioRecordingCommand = new RelayCommand(() => RecordAudioEnabled = !RecordAudioEnabled);
             PrimaryShutterCommand = new AsyncRelayCommand(ExecutePrimaryShutterAsync, () => (!IsCapturing && !IsStarting && !IsBurstCapturing) || IsVideoMode);
             StartBurstCommand = new AsyncRelayCommand(StartBurstAsync, () =>
@@ -282,6 +296,9 @@ namespace Fujify.ViewModels
         public ICommand CycleRawBurstModeCommand { get; }
         public ICommand ToggleUltraHdrCommand { get; }
         public ICommand ToggleVideoModeCommand { get; }
+        public ICommand SetPhotoModeCommand { get; }
+        public ICommand SetVideoModeCommand { get; }
+        public ICommand OpenGalleryCommand { get; }
         public ICommand ToggleAudioRecordingCommand { get; }
         public ICommand PrimaryShutterCommand { get; }
         public ICommand StartBurstCommand { get; }
@@ -547,6 +564,41 @@ namespace Fujify.ViewModels
             }
         }
 
+        /// <summary>
+        /// Opens the in-app camera gallery owned by <see cref="MainViewModel"/>. That command
+        /// deactivates the camera (which stops the session) and shows the gallery; this VM only
+        /// closes the options sheet and forwards the request on the UI thread.
+        /// </summary>
+        private void OpenGallery()
+        {
+            var main = MainViewModel.Instance;
+            if (main == null) return;
+
+            IsCameraOptionsOpen = false;
+            void Open() => main.OpenCameraGalleryCommand.Execute(null);
+
+            if (Dispatcher.UIThread.CheckAccess() || Application.Current?.ApplicationLifetime == null)
+            {
+                Open();
+            }
+            else
+            {
+                Dispatcher.UIThread.Post(Open);
+            }
+        }
+
+        private void SetPhotoMode()
+        {
+            if (IsRecordingVideo) return;
+            IsVideoMode = false;
+        }
+
+        private void SetVideoMode()
+        {
+            if (IsRecordingVideo) return;
+            IsVideoMode = true;
+        }
+
         private bool _showGrid = true;
         public bool ShowGrid
         {
@@ -677,7 +729,16 @@ namespace Fujify.ViewModels
         public bool IsRecordingVideo
         {
             get => _isRecordingVideo;
-            private set => SetProperty(ref _isRecordingVideo, value);
+            private set
+            {
+                if (SetProperty(ref _isRecordingVideo, value))
+                {
+                    // The Photo | Video selector must be locked for the whole clip.
+                    (ToggleVideoModeCommand as RelayCommand)?.NotifyCanExecuteChanged();
+                    (SetPhotoModeCommand as RelayCommand)?.NotifyCanExecuteChanged();
+                    (SetVideoModeCommand as RelayCommand)?.NotifyCanExecuteChanged();
+                }
+            }
         }
 
         private bool _recordAudioEnabled = true;
@@ -1253,11 +1314,13 @@ namespace Fujify.ViewModels
             {
                 if (_isRunning) return;
                 _isRunning = true;
+                _sessionDefaultsApplied = false;
                 IsStarting = true;
                 ViewfinderBitmap = null;
                 StatusMessage = "Starting film camera...";
 
                 LoadSavedRecipes();
+                ApplyPersistedCameraDefaults();
                 _cameraService ??= MobileCameraServiceRegistry.CreateService();
                 _cameraService.PreviewFrameReceived -= OnCameraFrameReceived;
                 _cameraService.CapabilitiesChanged -= OnCapabilitiesUpdated;
@@ -2007,6 +2070,89 @@ namespace Fujify.ViewModels
             Dispatcher.UIThread.Post(() => ApplyCapabilities(caps));
         }
 
+        /// <summary>
+        /// Seeds the session from the persisted <see cref="CameraSettings"/> defaults. Called once
+        /// per session start, before the camera is opened, so the very first preview already uses
+        /// them. Hardware ranges are unknown at this point: ISO, burst length and shutter speed are
+        /// written as-is and clamped later by <see cref="ApplyCapabilityClampedDefaults"/>.
+        /// A null settings service (tests, hosts without preferences) keeps the built-in defaults.
+        /// </summary>
+        private void ApplyPersistedCameraDefaults()
+        {
+            var camera = _settingsService?.Settings?.Camera;
+            if (camera == null) return;
+
+            try { camera.Normalize(); }
+            catch { return; }
+
+            // Capture defaults
+            _hwSettings.CaptureRawDng = camera.CaptureRaw;
+            OnPropertyChanged(nameof(CaptureRawDng));
+            OnPropertyChanged(nameof(FormatBadgeText));
+            CaptureUltraHdr = camera.UltraHdr;
+            _burstFrameCount = CameraSettings.ClampBurstFrameCount(camera.BurstFrameCount);
+            OnPropertyChanged(nameof(BurstFrameCount));
+            _hwSettings.FlashEnabled = camera.Flash;
+            OnPropertyChanged(nameof(FlashEnabled));
+            RecordAudioEnabled = camera.RecordAudio;
+
+            // Preview defaults
+            GridMode = ParsePersistedGridMode(camera.GridMode);
+            ShowLevel = camera.ShowLevel;
+
+            // Exposure defaults
+            IsAutoExposure = camera.AutoExposure;
+            _hwSettings.ExposureCompensationEv = Math.Clamp(camera.ExposureCompensationEv, -5f, 5f);
+            OnPropertyChanged(nameof(ExposureCompensationEv));
+            OnPropertyChanged(nameof(EvDisplayText));
+            IsAutoWhiteBalance = camera.WhiteBalanceAuto;
+            _hwSettings.WhiteBalanceKelvin = camera.WhiteBalanceKelvin;
+            if (!camera.WhiteBalanceAuto)
+            {
+                // Manual WB restores the persisted Kelvin on the film recipe too.
+                TemperatureKelvin = camera.WhiteBalanceKelvin;
+            }
+            _hwSettings.Iso = camera.Iso;
+            OnPropertyChanged(nameof(Iso));
+            OnPropertyChanged(nameof(IsoDisplayText));
+            _hwSettings.ShutterSeconds = camera.ShutterSeconds;
+
+            PushHardwareSettings();
+        }
+
+        /// <summary>
+        /// Re-applies the persisted defaults that depend on the hardware ranges (ISO, burst length,
+        /// shutter stop). Runs exactly once per session from the first <see cref="ApplyCapabilities"/>,
+        /// so zoom/lens refreshes and the user's in-session edits are never overwritten.
+        /// </summary>
+        private void ApplyCapabilityClampedDefaults()
+        {
+            var camera = _settingsService?.Settings?.Camera;
+            if (camera == null) return;
+
+            BurstFrameCount = camera.BurstFrameCount;
+            Iso = camera.Iso;
+
+            if (AvailableShutterStops.Count > 0)
+            {
+                int closest = 0;
+                double bestDiff = double.MaxValue;
+                for (int i = 0; i < AvailableShutterStops.Count; i++)
+                {
+                    double diff = Math.Abs(AvailableShutterStops[i].Seconds - camera.ShutterSeconds);
+                    if (diff < bestDiff) { bestDiff = diff; closest = i; }
+                }
+                _hwSettings.ShutterSeconds = AvailableShutterStops[closest].Seconds;
+                ShutterStopIndex = closest;
+                OnPropertyChanged(nameof(ShutterDisplayText));
+            }
+        }
+
+        private static FrameGridMode ParsePersistedGridMode(string? value) =>
+            Enum.TryParse<FrameGridMode>(CameraSettings.NormalizeGridMode(value), ignoreCase: true, out var mode)
+                ? mode
+                : FrameGridMode.RuleOfThirds;
+
         private void ApplyCapabilities(MobileCameraCapabilities caps)
         {
             _capabilities = caps;
@@ -2060,6 +2206,12 @@ namespace Fujify.ViewModels
 
             if (!caps.SupportsRawCapture) CaptureRawDng = false;
             RestoreFocusMemoryForActiveLens(caps.ActiveLensId);
+
+            if (!_sessionDefaultsApplied)
+            {
+                _sessionDefaultsApplied = true;
+                ApplyCapabilityClampedDefaults();
+            }
 
             OnPropertyChanged(nameof(SupportsManualIso));
             OnPropertyChanged(nameof(MinIso));

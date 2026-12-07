@@ -414,6 +414,8 @@ namespace Fujify.Localization
             dict["CamOptionsHeader"] = "CAMERA OPTIONS";
             dict["CamOptionsClose"] = "Close";
             dict["CamOptionsVideo"] = "Video mode";
+            dict["CamModePhoto"] = "照片";
+            dict["CamModeVideo"] = "视频";
             dict["CamOptionsRaw"] = "RAW (DNG)";
             dict["CamOptionsRawBurst"] = "RAW burst";
             dict["CamOptionsUltraHdr"] = "Ultra HDR";
