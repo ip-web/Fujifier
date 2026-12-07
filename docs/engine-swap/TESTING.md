@@ -1291,3 +1291,48 @@ merged or abandoned:
 
 `git worktree list` is the source of truth for what exists; the cleanup
 script never removes a worktree.
+
+Smoke-only gate record, 2026-12-07, C7a iOS camera head compile gate.
+Branch `feat/ios-camera` (commit `f0fb65d`) from master `239e326`, merged
+`--no-ff` as `3edfb4f`; the master tip did not move during the step. The
+iOS head had not compiled since `IMobileCameraService` grew the GPU-host,
+shader, RAW-burst, video, zoom, and level members: a clean build reported
+six CS0535 errors and 0 warnings. Each member is now implemented for the
+AVFoundation CPU-preview path. `LevelAngleChanged` uses CMMotionManager
+device motion (XArbitraryZVertical), derives the horizon from gravity with
+the Android sign convention, smooths at 0.25 per sample, dispatches at a
+40 ms threshold, clamps to +-180 degrees, and tolerates a missing motion
+sensor. `SetZoomAsync` sets `AVCaptureDevice.VideoZoomFactor` under a
+configuration lock, clamped to the device range with the UI cap at 10x,
+and returns rebuilt capabilities carrying the new current/min/max zoom.
+Video records through `AVCaptureMovieFileOutput` (Photo preset swapped to
+High for the duration and restored on stop; audio permission requested and
+the audio input added only when granted), and `StopVideoRecordingAsync`
+returns the finalized path, with a 10 s guard against a missing finish
+callback. RAW burst is an honest empty, logged result; `SetViewfinderHost`
+and `UpdatePreviewShader` are documented no-ops because the iOS preview is
+the managed CPU path (`PreviewFrameReceived` ->
+`RealTimeFilmPreviewRenderer`), not a GPU surface. `Info.plist` gains
+`NSMicrophoneUsageDescription`. The pre-existing
+`UIWindowScene.EffectiveGeometry` access that raised CA1416 on the iOS 15
+minimum is guarded to iOS 16+ with a portrait fallback. No shared core,
+editor, GreyCard, native, Android, or test file changed. The burst gap
+remains: iOS delivers BGRA preview frames, not the YUV/P010
+`CameraBurstFrame` contract, so `CaptureJpegBurstAsync` stays the interface
+default no-op.
+
+Tier-1 build-only smoke, no device: `Fujify.iOS` Release ios-arm64 0
+errors, 0 warnings (also rebuilt on the integrated tip); `Fujify` Debug
+win-x64 0 warnings, 0 errors. `DefaultEngineByteIdentityTests` ran 3/3
+(0 failed, 0 skipped) and the renderer source is byte-identical to master
+(`git diff 239e326..HEAD -- Fujify/ Fujify.Android/ Fujify.Tests/
+native/ tools/ presets/` empty), so the six SHA-256 hashes are unchanged
+from the `M2_MASKS.md` baseline (D60 neutral `662813...` / flog2
+`5cb590...`, X-T4 neutral `828811...` / flog2 `21cb9a...`, Z6 neutral
+`8094dc...` / flog2 `4cc202...`). Merge-tree dry checks: `wip/engine-switch`
+x `master` clean (`8e4e1c8...`); `master` x `feat/ios-camera` clean
+(`7a6ee23...`), equal to the actual merge tree. Device-unverified for the
+owner: zoom factor behaviour across physical lenses, level sign/axis and
+smoothing feel, video start/stop/finalize with and without audio, preset
+restore after recording, and the whole capture session on real iPhone
+hardware.
