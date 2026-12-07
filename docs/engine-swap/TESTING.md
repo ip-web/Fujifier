@@ -816,6 +816,52 @@ Z6 neutral `8094dc…` / flog2 `4cc202…`). The full `-All` gate is at the
 next milestone. Owner's on-device check of the H/S lift in the ES2
 viewfinder and capture remains.
 
+Smoke-only gate record, 2026-12-07, C6.1 JPEG burst capture contract.
+Branch `feat/camera-burst` (commits `b64d185` C4fg docs, `86da3a5`
+feature) from master `5c5308f`, merged as `c490a39` on top of master
+`e9933b3` (the concurrent test-only S45 dynamic-range study repair,
+retained: its file is byte-identical to `e9933b3`). The merge applies
+the contract and the Android capture implementation; grading, file
+writes, UI, and the trigger are not in this step, and the RAW stacker,
+RAW reader, `CaptureRawBurstAsync`, and `PhotoEditor*` are untouched.
+
+Contract: `IMobileCameraService` gains a defaulted
+`CaptureJpegBurstAsync(int, CancellationToken)` no-op returning an
+empty list, so `IOSCameraService` and `UnsupportedMobileCameraService`
+need no implementation; `CameraBurstFrame` carries the source-format
+enum (`Yuv420888`, `P010`), width/height, per-plane managed data plus
+row/pixel stride, timestamp, and the `CameraBurstAsShot` snapshot (ISO,
+exposure ns, neutral RGB, color-correction gains). `MobileCameraCapabilities`
+gains `SupportsJpegBurst`, `MaxJpegBurstFrames`, and
+`JpegBurstSourceFormat`. Android: YUV_420_888, or P010 on API 31+
+when advertised, `ImageReader` sized for 8 frames and added to the
+capture session as an optional surface with a burst-free retry; requests
+clamp to 1..8 (owner press default 6 at the future caller), AE/AWB lock
+only in auto mode when the characteristic is advertised, the first
+completed request forms the as-shot snapshot, and an 8 s timeout
+returns the frames received. No device run: frame count/rate verification
+is deferred to the C6.3 trigger/UI step.
+
+Tier-1 smoke only, not the full suite: `Fujify` Debug win-x64 and
+`Fujify.Tests` Release both 0 warnings, 0 errors; `Fujify.Android` Debug
+android-arm64 0 errors (4 pre-existing XA4301 packaging warnings: the
+three tracked `.so` files plus the local ignored `libgreycard_ffi.so`).
+The iOS head does not build in this environment for pre-existing
+reasons (`IOSCameraService` has lacked `SetViewfinderHost`,
+`LevelAngleChanged`, `UpdatePreviewShader`, `CaptureRawBurstAsync`, and
+the video members since `146ce23`; zero local diff), so its compile was
+not forced; the new method is default-implemented and a non-implementing
+fake compiles in the test project. Filtered run
+(`CameraBurstContractTests|CameraModeFixTests|DefaultEngineByteIdentityTests`)
+passed 20/20 (3 + 14 + 3), with the six SHA-256 hashes matching the
+`M2_MASKS.md` baseline unchanged (D60 neutral `662813…` / flog2
+`5cb590…`, X-T4 neutral `828811…` / flog2 `21cb9a…`, Z6 neutral
+`8094dc…` / flog2 `4cc202…`). Merge-tree dry checks: `wip/engine-switch`
+× `master` clean (tree `56e550f9…`, equal to `e9933b3`'s tree);
+`master` × `feat/camera-burst` clean (tree `7c851ae1…`); the actual
+merge tree is `7c851ae1…`, identical to the dry run. Next: C6.2 grading
+queue/output, then C6.3 hold-to-burst UI.
+
 ## Commands
 
 | Loop | Command | What runs |
