@@ -418,6 +418,52 @@ matching the `M2_MASKS.md` baseline unchanged (editor untouched). Merge-tree
 dry-checks: `wip/engine-switch` × `master` clean (`95a5a026…`) and `master` ×
 `feat/camera-c4c` clean (`f55f825f…`).
 
+Coverage check and gate record, 2026-12-07, after the C4d camera flash and
+sharpness merge: branch `feat/camera-c4d` (commit `366e95b`), merged as
+`3af1c62` on top of `0b47d29`. Master moved during the branch (concurrent
+`merge(perf)` retouch dirty-region / GreyCard ABI 9); the 3-way merge
+retained all concurrent files (GreyCard native patches, retouch preview VM,
+engine), the merged tree is `8349bcf5…` identical to the `master` ×
+`feat/camera-c4d` dry-check, and Tier-1 was re-run on the integrated tip.
+The CPU capture pixel pass (`ApplyToPreviewBgra`, shared with
+`ApplyRecipeToJpegFileAsync`) and the Android ES2 viewfinder now both run
+two post-cube display stages, flash before sharpness: DirectFlash is a
+position-dependent radial axial-flash brightening (aspect-aware falloff
+normalized to the frame corner, boost scaled by remaining headroom so
+highlights converge to white without clipping, no neighbour taps);
+sRGB sharpness is a signed 4-neighbour cross unsharp (positive sharpens,
+negative softens toward the local average, clamped to gamut), distinct
+from GreyCardSharpenAmount and legacy Sharpness. GL uses the single
+existing pass with 5 taps (4 neighbours plus center, each cube-sampled);
+no second pass. Strengths are injected into the GLSL from the shared
+`CameraDisplayOperators` constants (`FlashMaxBoost`, `SrgbSharpnessGain`,
+`SrgbSharpnessTapScale`), so CPU and GL cannot drift. Fragment uniforms
+are 10 vectors (2 samplers + 8: uTexelSize, uLutDim, and six scalars
+including uFlash/uSharpness), below the ES2 floor of 16; a device that
+still fails to link falls back to the existing software path, skipping
+sharpness, instead of running a failing program. Neutral settings remain
+byte-identical: the golden Neutral cube hash (`ee835f01…805f54a`) still
+passes, and the six default-engine hashes match the S14 values in
+`M2_MASKS.md` unchanged. Fourteen new C4d cases in
+`Fujify.Tests/CameraRenderParityTests.cs` cover flash no-op, radial profile
+on 4:3 and 16:9, extreme/headroom safety, signed and monotone sharpness,
+gamut safety, and a headless CPU/GL math-consistency mirror (half-float
+atlas + flash + 5-tap sharpness). Attribution for DirectFlashShader.kt and
+SrgbSharpnessShader.kt (Kotlin→C#/ES2 adaptation, CPU/GL split, omitted
+branches) is added to the Photon section of `THIRD_PARTY_NOTICES.md`; no
+upstream GLSL was copied. This is smoke-only; the full `-All` gate is at
+the next milestone. Tier-1 smoke: the Debug win-x64 app rebuilt at 0
+warnings and the Android head at 0 errors (three pre-existing XA4301
+duplicate-native-lib packaging notices); filter
+`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~DefaultEngineByteIdentityTests`
+ran 61 tests, exit 0, 61 passed, 0 failed (47 prior + 14 new C4d cases) both
+on the branch and again on the integrated tip. Merge-tree dry-checks:
+`wip/engine-switch` × `master` clean (`52891def…`) and `master` ×
+`feat/camera-c4d` clean (`8349bcf5…`). Device-only checks remain: GL
+runtime on the ES2 floor, sharpness tap cost/thermal on a long session,
+video frames, low-end shader compile, plus owner visual checks (edge
+chart, 4:3 vs 16:9, front/back, flash aspect).
+
 ## Commands
 
 | Loop | Command | What runs |
