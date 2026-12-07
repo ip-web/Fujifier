@@ -34,6 +34,12 @@ namespace Fujify.Views
 {
     public partial class PhotoCameraView : UserControl
     {
+        /// <summary>Width/height ratio above which the HUD reflows into its landscape layout. The margin
+        /// keeps a nearly square viewport from flip-flopping between the two arrangements.</summary>
+        private const double LandscapeAspectThreshold = 1.15;
+
+        private const string LandscapeLayoutClass = "landscape";
+
         private Panel? _gpuViewfinderSlot;
         private Grid? _hudOverlayGrid;
         private Grid? _viewfinderRootGrid;
@@ -41,9 +47,17 @@ namespace Fujify.Views
         private Panel? _viewfinderTouchLayer;
         private Border? _optionsScrim;
         private Border? _optionsSheetPanel;
+        private ScrollViewer? _optionsScrollViewer;
         private Border? _toastHost;
         private Button? _shutterButton;
         private PhotoCameraViewModel? _attachedVm;
+
+        private bool _isLandscapeLayout;
+        private bool _hasSafeAreaInsets;
+        private double _safeAreaLeft;
+        private double _safeAreaTop;
+        private double _safeAreaRight;
+        private double _safeAreaBottom;
 
         private readonly Dictionary<int, Point> _activePointers = new();
         private double _pinchStartDistance;
@@ -64,6 +78,7 @@ namespace Fujify.Views
             _shutterButton = this.FindControl<Button>("ShutterButton");
             _optionsScrim = this.FindControl<Border>("CameraOptionsScrim");
             _optionsSheetPanel = this.FindControl<Border>("CameraOptionsSheetPanel");
+            _optionsScrollViewer = this.FindControl<ScrollViewer>("CameraOptionsScrollViewer");
             _toastHost = this.FindControl<Border>("CameraToastHost");
 
             if (_optionsScrim != null)
@@ -76,9 +91,39 @@ namespace Fujify.Views
                 _viewfinderRootGrid.SizeChanged += (_, _) => UpdatePreviewOverlayBounds();
             }
 
+            SizeChanged += OnViewSizeChanged;
             AttachPinchZoomHandlers();
             AttachShutterBurstGesture();
             TouchSliderScrollGuard.Attach(this);
+        }
+
+        /// <summary>Plain bounds-based orientation detection: the platform heads already allow rotation and
+        /// no orientation is forced. Both dimensions must be measured before the layout can be chosen.
+        /// The class goes on the HUD grid (a descendant of this view) because Avalonia cannot match a style
+        /// host as the ancestor of its own descendant selectors.</summary>
+        private void OnViewSizeChanged(object? sender, SizeChangedEventArgs e)
+        {
+            UpdateOrientationLayout(force: false);
+        }
+
+        private void UpdateOrientationLayout(bool force)
+        {
+            double width = Bounds.Width;
+            double height = Bounds.Height;
+            if (width <= 0 || height <= 0) return;
+
+            bool isLandscape = width > height * LandscapeAspectThreshold;
+            if (!force && isLandscape == _isLandscapeLayout) return;
+
+            _isLandscapeLayout = isLandscape;
+            StyledElement styleHost = _hudOverlayGrid ?? (StyledElement)this;
+            styleHost.Classes.Set(LandscapeLayoutClass, isLandscape);
+            if (_attachedVm != null)
+            {
+                _attachedVm.IsLandscapeLayout = isLandscape;
+            }
+            ApplyLayoutInsets();
+            ApplyOptionsSheetChrome();
         }
 
         private void AttachPinchZoomHandlers()
@@ -154,6 +199,13 @@ namespace Fujify.Views
             e.Handled = true;
         }
 
+        protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+        {
+            base.OnAttachedToVisualTree(e);
+            // Re-apply the cached orientation: the view can be detached and re-attached without resizing.
+            UpdateOrientationLayout(force: true);
+        }
+
         protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
         {
             base.OnDetachedFromVisualTree(e);
@@ -168,6 +220,11 @@ namespace Fujify.Views
             {
                 _isMultiPointerPinching = false;
                 _attachedVm?.EndPinchZoom();
+            }
+            // The orientation describes this view's rendered layout, so it must not linger on the VM.
+            if (_attachedVm != null)
+            {
+                _attachedVm.IsLandscapeLayout = false;
             }
         }
 
@@ -184,6 +241,7 @@ namespace Fujify.Views
             if (_attachedVm != null)
             {
                 _attachedVm.PropertyChanged += OnViewModelPropertyChanged;
+                _attachedVm.IsLandscapeLayout = _isLandscapeLayout;
             }
             UpdatePreviewOverlayBounds();
         }
@@ -281,19 +339,59 @@ namespace Fujify.Views
 
         public void ApplyMobileSafeArea(double leftInset, double topInset, double rightInset, double bottomInset)
         {
+            _safeAreaLeft = leftInset;
+            _safeAreaTop = topInset;
+            _safeAreaRight = rightInset;
+            _safeAreaBottom = bottomInset;
+            _hasSafeAreaInsets = true;
+            ApplyLayoutInsets();
+            ApplyOptionsSheetChrome();
+        }
+
+        /// <summary>Applies the HUD, options sheet and toast margins for the current orientation. Safe-area
+        /// insets are stored so a rotation can re-apply them without the head calling back in.</summary>
+        private void ApplyLayoutInsets()
+        {
+            if (!_hasSafeAreaInsets) return;
+
+            double left = 12 + _safeAreaLeft;
+            double right = 12 + _safeAreaRight;
+            double top = (_isLandscapeLayout ? 4 : 6) + _safeAreaTop;
+            double bottom = (_isLandscapeLayout ? 8 : 14) + _safeAreaBottom;
+
             if (_hudOverlayGrid != null)
             {
-                _hudOverlayGrid.Margin = new Thickness(12 + leftInset, 6 + topInset, 12 + rightInset, 14 + bottomInset);
+                _hudOverlayGrid.Margin = new Thickness(left, top, right, bottom);
             }
 
             // The modal sheet, scrim and toast live outside the HUD grid, so they need the safe area too.
             if (_optionsSheetPanel != null)
             {
-                _optionsSheetPanel.Margin = new Thickness(12 + leftInset, 12, 12 + rightInset, 16 + bottomInset);
+                _optionsSheetPanel.Margin = new Thickness(12 + _safeAreaLeft, 12 + _safeAreaTop,
+                    12 + _safeAreaRight, (_isLandscapeLayout ? 12 : 16) + _safeAreaBottom);
             }
             if (_toastHost != null)
             {
-                _toastHost.Margin = new Thickness(16 + leftInset, 0, 16 + rightInset, 184 + bottomInset);
+                _toastHost.Margin = new Thickness(16 + _safeAreaLeft, 0, 16 + _safeAreaRight,
+                    (_isLandscapeLayout ? 20 : 184) + _safeAreaBottom);
+            }
+        }
+
+        /// <summary>Keeps the options sheet inside a short landscape viewport: centred instead of docked to
+        /// the bottom, with a scroll area capped to the remaining height.</summary>
+        private void ApplyOptionsSheetChrome()
+        {
+            if (_optionsSheetPanel != null)
+            {
+                _optionsSheetPanel.VerticalAlignment = _isLandscapeLayout
+                    ? Avalonia.Layout.VerticalAlignment.Center
+                    : Avalonia.Layout.VerticalAlignment.Bottom;
+            }
+            if (_optionsScrollViewer != null)
+            {
+                _optionsScrollViewer.MaxHeight = _isLandscapeLayout && Bounds.Height > 0
+                    ? Math.Clamp(Bounds.Height - 170, 96, 360)
+                    : 360;
             }
         }
 
