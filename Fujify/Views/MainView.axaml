@@ -3665,5 +3665,12 @@
                                IsVisible="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).IsCameraActive}"
                                DataContext="{Binding Camera}"
                                ZIndex="450"/>
+
+        <!-- FULL-SCREEN MOBILE CAMERA GALLERY (Android / iPhone), above all phone screens -->
+        <views:CameraGalleryView x:Name="MobileCameraGalleryView"
+                                 Grid.Row="1"
+                                 IsVisible="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).ShowPhoneCameraGallery}"
+                                 DataContext="{Binding CameraGallery}"
+                                 ZIndex="460"/>
     </Grid>
 </UserControl>
