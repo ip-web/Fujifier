@@ -584,6 +584,38 @@ remain: GL runtime for the multi-pass on the ES2 floor, low-end
 FBO/shader compile, video frames, thermal cost on a long session, plus
 owner visual checks (glow look, 4:3 vs 16:9, front/back, edge cases).
 
+Coverage check and gate record, 2026-12-07, after the live engine switch
+merge (S44): branch `feat/engine-switch` (commits `85a881c`, `6726db3`;
+master merges `d967824` and `1cc9d28`), merged as `84a049c` on top of
+`4d72c7d`, and the merge applied cleanly. The branch adds the editor
+header's segmented Fujify/GreyCard buttons, `SwitchRenderEngineCommand`
+with the `RenderEngineFactoryOverride` test hook, the control-support
+notifications for masks, retouch, LCP import and the fallback
+properties, and `_decodeTask` tracking so a live switch drains the
+decode and the whole-frame retouch settle before disposing the old
+native engine. It adds four status keys to all twelve languages,
+`PhotoEditorEngineSwitchTests` (Fast, five cases) and
+`docs/engine-swap/S44_ENGINE_SWITCH.md`. The switch only writes
+`EditorRenderEngine` on a user click, so the default engine is
+unchanged: `DefaultEngineByteIdentityTests` ran 3/3 with the six
+SHA-256 hashes matching the `M2_MASKS.md` baseline unchanged (D60
+neutral `662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` / flog2
+`21cb9a…`, Z6 neutral `8094dc…` / flog2 `4cc202…`). This is smoke-only;
+the full `-All` gate is at the next milestone. Tier-1 smoke on the
+integrated tip: the Debug win-x64 app and the Release test project both
+at 0 warnings; filter
+`PhotoEditorEngineSwitchTests|RenderEngineControlSupportTests|RenderEngineSeamTests|PhotoEditorTests|MultilingualLocalizationTests|CameraRenderParityTests|CameraModeFixTests|PhotonRecipeMapperTests|DefaultEngineByteIdentityTests`
+ran 208 tests in 14 s, exit 0, 0 failed (the five switch cases and the
+nine C4e SoftLight parity cases included).
+`PhotoEditorInitialPreviewTests` 12/12 and
+`PhotoEditorRetouchRenderQueueTests` 1/1 pass in isolation; a
+single-process mix of the retouch, viewport-host, initial-preview,
+optical and contract classes shows 11 order-dependent failures that are
+identical on untouched `4d72c7d` (the official runner keeps one class
+per process). Manual checks remain: switching with a photo open both
+ways, during a spot drag or zoom render, during the first decode, after
+a restart, and with the GreyCard DLL absent.
+
 ## Commands
 
 | Loop | Command | What runs |
