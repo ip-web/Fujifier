@@ -377,9 +377,8 @@ jobs:
             --self-contained true -o publish/osx-arm64
           test -f publish/osx-arm64/libs/osx-arm64/libgreycard_ffi.dylib
 
-      # The iOS head currently does not compile on master (IOSCameraService
-      # is short of IMobileCameraService members); that is unrelated to the
-      # native packaging this optional job proves for macOS.
+      # The iOS head is built unsigned here: it proves the native packaging
+      # and the static GreyCard link, not a signed app bundle.
       - name: Build iOS device head (unsigned)
         run: |
           dotnet build Fujify.iOS/Fujify.iOS.csproj -f net10.0-ios -c Release -r ios-arm64 \
