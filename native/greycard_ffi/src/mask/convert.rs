@@ -112,6 +112,7 @@ pub fn look(l: &LocalLook) -> Look {
                 shadows: l.shadows,
                 whites: l.whites,
                 blacks: l.blacks,
+                dynamic_range: None,
             },
             baseline: None,
         },
