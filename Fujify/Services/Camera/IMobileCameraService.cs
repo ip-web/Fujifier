@@ -40,7 +40,8 @@ namespace Fujify.Services.Camera
         float Fade,
         float GrainAmount,
         float Flash = 0f,
-        float SrgbSharpness = 0f);
+        float SrgbSharpness = 0f,
+        float SoftLight = 0f);
 
     public sealed record CameraLensOption(
         string Id,

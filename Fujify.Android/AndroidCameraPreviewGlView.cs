@@ -56,6 +56,83 @@ namespace Fujify.Android
             public OpticalShaderParams Optical;
         }
 
+        private sealed class GlRenderTarget
+        {
+            public int Texture;
+            public int Framebuffer;
+            public int Width;
+            public int Height;
+
+            public void Release()
+            {
+                if (Texture != 0)
+                {
+                    GLES20.GlDeleteTextures(1, new[] { Texture }, 0);
+                    Texture = 0;
+                }
+                if (Framebuffer != 0)
+                {
+                    GLES20.GlDeleteFramebuffers(1, new[] { Framebuffer }, 0);
+                    Framebuffer = 0;
+                }
+                Width = 0;
+                Height = 0;
+            }
+
+            // Drops the handles without GL calls; used when the owning context is gone.
+            public void Forget()
+            {
+                Texture = 0;
+                Framebuffer = 0;
+                Width = 0;
+                Height = 0;
+            }
+
+            public bool Ensure(int width, int height)
+            {
+                width = Math.Max(1, width);
+                height = Math.Max(1, height);
+                if (Texture != 0 && Framebuffer != 0 && Width == width && Height == height)
+                {
+                    return true;
+                }
+
+                Release();
+                int[] ids = new int[1];
+                GLES20.GlGenTextures(1, ids, 0);
+                Texture = ids[0];
+                GLES20.GlBindTexture(GLES20.GlTexture2d, Texture);
+                GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMinFilter, GLES20.GlLinear);
+                GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMagFilter, GLES20.GlLinear);
+                GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapS, GLES20.GlClampToEdge);
+                GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapT, GLES20.GlClampToEdge);
+                GLES20.GlTexImage2D(
+                    GLES20.GlTexture2d, 0, GLES20.GlRgba,
+                    width, height, 0,
+                    GLES20.GlRgba, GLES20.GlUnsignedByte, null);
+                GLES20.GlBindTexture(GLES20.GlTexture2d, 0);
+
+                GLES20.GlGenFramebuffers(1, ids, 0);
+                Framebuffer = ids[0];
+                GLES20.GlBindFramebuffer(GLES20.GlFramebuffer, Framebuffer);
+                GLES20.GlFramebufferTexture2D(
+                    GLES20.GlFramebuffer, GLES20.GlColorAttachment0,
+                    GLES20.GlTexture2d, Texture, 0);
+                int status = GLES20.GlCheckFramebufferStatus(GLES20.GlFramebuffer);
+                GLES20.GlBindFramebuffer(GLES20.GlFramebuffer, 0);
+                if (status != GLES20.GlFramebufferComplete)
+                {
+                    Log.Warn(LogTag, $"Soft-light framebuffer incomplete ({status}) at {width}x{height}");
+                    Release();
+                    return false;
+                }
+
+                Width = width;
+                Height = height;
+                return true;
+            }
+        }
+
         private readonly object _stateLock = new();
         private readonly float[] _stMatrix = new float[16];
         private ushort[]? _pendingLutRgba16f;
@@ -103,6 +180,28 @@ namespace Fujify.Android
         private int _uSharpnessLoc;
         private int _aPosLoc;
         private int _aTexLoc;
+
+        // C4e soft-light diffusion: our own ES2 multi-pass (no upstream GLSL copied).
+        // Pass 1 renders cube+flash+sharpness into the existing output target; passes 2
+        // and 3 blur a reduced-resolution working copy (separable taps shared with the
+        // CPU stage); pass 4 screen-blends the result into a second full-size target.
+        // Every program stays inside the ES2 16-vec4 fragment uniform floor (2 vectors
+        // for the blur, 3 for the composite). If either program or a target cannot be
+        // created, the viewfinder degrades to the existing single pass (no SoftLight).
+        private int _softLightBlurProgram;
+        private int _softLightCompositeProgram;
+        private int _softBlurPosLoc, _softBlurTexLoc, _softBlurInputLoc, _softBlurStepLoc;
+        private int _softCompPosLoc, _softCompTexLoc, _softCompOriginalLoc, _softCompBlurLoc, _softCompAmountLoc;
+        private readonly GlRenderTarget _softLightFinal = new();
+        private readonly GlRenderTarget _softLightWorkH = new();
+        private readonly GlRenderTarget _softLightWorkV = new();
+        private readonly GlRenderTarget _videoCube = new();
+        private readonly GlRenderTarget _videoWorkH = new();
+        private readonly GlRenderTarget _videoWorkV = new();
+        private bool _softLightUnavailable;
+        private int _displayTexId;
+        private int _displayFboId;
+        private int _cachedOutputTexId;
 
         private SurfaceTexture? _surfaceTexture;
         private Surface? _previewSurface;
@@ -278,6 +377,9 @@ namespace Fujify.Android
             PreviewSurfaceDestroyed?.Invoke();
             ReleaseVideoEglSurface();
             ReleaseOutputSkImage();
+            ForgetSoftLightTargets();
+            _displayTexId = 0;
+            _displayFboId = 0;
 
             var surf = _previewSurface;
             _previewSurface = null;
@@ -420,14 +522,11 @@ namespace Fujify.Android
                     if (shouldReleaseVideoSurf && rec == null)
                     {
                         ReleaseVideoEglSurface();
+                        ReleaseVideoSoftLightTargets();
                     }
 
                     PrepareCleanGlPassState();
-                    GLES20.GlBindFramebuffer(GLES20.GlFramebuffer, _fboId);
-                    GLES20.GlViewport(0, 0, _outputW, _outputH);
-                    GLES20.GlClearColor(0f, 0f, 0f, 1f);
-                    GLES20.GlClear(GLES20.GlColorBufferBit);
-                    DrawQuadPass(_outputW, _outputH, shaderParams);
+                    RenderPreviewScene(_outputW, _outputH, shaderParams);
                     _hasRenderedOutput = true;
 
                     if (rec?.InputSurface != null && _eglConfig != null && curDraw != null && curRead != null)
@@ -477,7 +576,7 @@ namespace Fujify.Android
                 }
                 int[] prevFbo = new int[1];
                 GLES20.GlGetIntegerv(GLES20.GlFramebufferBinding, prevFbo, 0);
-                GLES20.GlBindFramebuffer(GLES20.GlFramebuffer, _fboId);
+                GLES20.GlBindFramebuffer(GLES20.GlFramebuffer, _displayFboId != 0 ? _displayFboId : _fboId);
                 using var bb = ByteBuffer.Wrap(_swReadPixelsBuf);
                 bb.Position(0);
                 GLES20.GlReadPixels(0, 0, _outputW, _outputH, GLES20.GlRgba, GLES20.GlUnsignedByte, bb);
@@ -547,11 +646,7 @@ namespace Fujify.Android
                     }
 
                     PrepareCleanGlPassState();
-                    GLES20.GlBindFramebuffer(GLES20.GlFramebuffer, _fboId);
-                    GLES20.GlViewport(0, 0, _outputW, _outputH);
-                    GLES20.GlClearColor(0f, 0f, 0f, 1f);
-                    GLES20.GlClear(GLES20.GlColorBufferBit);
-                    DrawQuadPass(_outputW, _outputH, shaderParams);
+                    RenderPreviewScene(_outputW, _outputH, shaderParams);
                     GLES20.GlFinish();
 
                     int needed = _outputW * _outputH * 4;
@@ -561,6 +656,7 @@ namespace Fujify.Android
                     }
                     using var bb = ByteBuffer.Wrap(_swReadPixelsBuf);
                     bb.Position(0);
+                    GLES20.GlBindFramebuffer(GLES20.GlFramebuffer, _displayFboId != 0 ? _displayFboId : _fboId);
                     GLES20.GlReadPixels(0, 0, _outputW, _outputH, GLES20.GlRgba, GLES20.GlUnsignedByte, bb);
 
                     if (_swFallbackBitmap == null || _swFallbackBitmap.Width != _outputW || _swFallbackBitmap.Height != _outputH)
@@ -624,7 +720,16 @@ namespace Fujify.Android
             string? glVer = GLES20.GlGetString(GLES20.GlVersion);
             _useHalfFloatLut = !string.IsNullOrEmpty(glVer) && glVer.Contains("OpenGL ES 3.", StringComparison.OrdinalIgnoreCase);
 
+            // Handles belong to the previous context (if any); drop them without GL calls.
+            _softLightBlurProgram = 0;
+            _softLightCompositeProgram = 0;
+            _softLightUnavailable = false;
+            ForgetSoftLightTargets();
+            _displayTexId = 0;
+            _displayFboId = 0;
+
             CompileProgram();
+            CompileSoftLightPrograms();
             InitQuadVbo();
 
             int[] tex = new int[3];
@@ -636,6 +741,8 @@ namespace Fujify.Android
             int[] fbos = new int[1];
             GLES20.GlGenFramebuffers(1, fbos, 0);
             _fboId = fbos[0];
+            _displayTexId = _outputTexId;
+            _displayFboId = _fboId;
 
             GLES20.GlBindTexture(GLES11Ext.GlTextureExternalOes, _cameraTexId);
             GLES20.GlTexParameteri(GLES11Ext.GlTextureExternalOes, GLES20.GlTextureMinFilter, GLES20.GlLinear);
@@ -738,24 +845,28 @@ namespace Fujify.Android
 
         private SKImage? EnsureCachedOutputSkImage(GRContext grContext)
         {
-            if (_cachedOutputSkImage != null && ReferenceEquals(_cachedSkiaGrContext, grContext))
+            int displayTex = _displayTexId != 0 ? _displayTexId : _outputTexId;
+            if (_cachedOutputSkImage != null &&
+                ReferenceEquals(_cachedSkiaGrContext, grContext) &&
+                _cachedOutputTexId == displayTex)
             {
                 return _cachedOutputSkImage;
             }
 
             ReleaseOutputSkImage();
-            if (_outputTexId == 0 || _outputW <= 0 || _outputH <= 0) return null;
+            if (displayTex == 0 || _outputW <= 0 || _outputH <= 0) return null;
 
-            var glInfo = new GRGlTextureInfo(GlTexture2dTarget, (uint)_outputTexId, GlRgba8SizedFormat);
+            var glInfo = new GRGlTextureInfo(GlTexture2dTarget, (uint)displayTex, GlRgba8SizedFormat);
             using var backendTex = new GRBackendTexture(_outputW, _outputH, false, glInfo);
             _cachedOutputSkImage = SKImage.FromTexture(grContext, backendTex, GRSurfaceOrigin.BottomLeft, SKColorType.Rgba8888);
             if (_cachedOutputSkImage == null)
             {
-                var unsizedInfo = new GRGlTextureInfo(GlTexture2dTarget, (uint)_outputTexId, (uint)GLES20.GlRgba);
+                var unsizedInfo = new GRGlTextureInfo(GlTexture2dTarget, (uint)displayTex, (uint)GLES20.GlRgba);
                 using var unsizedBackend = new GRBackendTexture(_outputW, _outputH, false, unsizedInfo);
                 _cachedOutputSkImage = SKImage.FromTexture(grContext, unsizedBackend, GRSurfaceOrigin.BottomLeft, SKColorType.Rgba8888);
             }
             _cachedSkiaGrContext = grContext;
+            _cachedOutputTexId = displayTex;
             return _cachedOutputSkImage;
         }
 
@@ -764,6 +875,7 @@ namespace Fujify.Android
             _cachedOutputSkImage?.Dispose();
             _cachedOutputSkImage = null;
             _cachedSkiaGrContext = null;
+            _cachedOutputTexId = 0;
         }
 
         private bool UploadPendingLutIfDirty()
@@ -880,6 +992,214 @@ namespace Fujify.Android
             GLES20.GlActiveTexture(GLES20.GlTexture0);
         }
 
+        // Preview scene: plain single pass when SoftLight is off, multi-pass otherwise.
+        // The final (composited) texture is recorded for the Skia draw and readback.
+        private void RenderPreviewScene(int width, int height, GpuShaderParams p)
+        {
+            float strength = Math.Clamp(p.Optical.SoftLight, 0f, 1f);
+            if (strength >= CameraDisplayOperators.SoftLightMinStrength &&
+                TryRenderSoftLightPreview(width, height, p, strength))
+            {
+                _displayTexId = _softLightFinal.Texture;
+                _displayFboId = _softLightFinal.Framebuffer;
+                return;
+            }
+
+            GLES20.GlBindFramebuffer(GLES20.GlFramebuffer, _fboId);
+            GLES20.GlViewport(0, 0, width, height);
+            GLES20.GlClearColor(0f, 0f, 0f, 1f);
+            GLES20.GlClear(GLES20.GlColorBufferBit);
+            DrawQuadPass(width, height, p);
+            _displayTexId = _outputTexId;
+            _displayFboId = _fboId;
+        }
+
+        private bool TryRenderSoftLightPreview(int width, int height, GpuShaderParams p, float strength)
+        {
+            if (_softLightUnavailable || _softLightBlurProgram == 0 || _softLightCompositeProgram == 0)
+            {
+                return false;
+            }
+
+            var (workingW, workingH) = CameraDisplayOperators.SoftLightWorkingSize(width, height);
+            if (!_softLightFinal.Ensure(width, height) ||
+                !_softLightWorkH.Ensure(workingW, workingH) ||
+                !_softLightWorkV.Ensure(workingW, workingH))
+            {
+                _softLightUnavailable = true;
+                ReleasePreviewSoftLightTargets();
+                return false;
+            }
+
+            while (GLES20.GlGetError() != GLES20.GlNoError) { }
+
+            // Cube + flash + sharpness into the existing output target.
+            GLES20.GlBindFramebuffer(GLES20.GlFramebuffer, _fboId);
+            GLES20.GlViewport(0, 0, width, height);
+            GLES20.GlClearColor(0f, 0f, 0f, 1f);
+            GLES20.GlClear(GLES20.GlColorBufferBit);
+            DrawQuadPass(width, height, p);
+
+            DrawSoftLightBlurPass(
+                _softLightWorkH, _outputTexId,
+                CameraDisplayOperators.SoftLightHorizontalSpread / workingW, 0f);
+            DrawSoftLightBlurPass(
+                _softLightWorkV, _softLightWorkH.Texture,
+                0f, CameraDisplayOperators.SoftLightVerticalSpread / workingH);
+            DrawSoftLightCompositePass(
+                _outputTexId, _softLightWorkV.Texture,
+                _softLightFinal.Framebuffer, width, height, strength);
+
+            if (GLES20.GlGetError() != GLES20.GlNoError)
+            {
+                Log.Warn(LogTag, "Soft-light preview pass failed; falling back to the single pass");
+                _softLightUnavailable = true;
+                ReleasePreviewSoftLightTargets();
+                return false;
+            }
+            return true;
+        }
+
+        private void RenderVideoScene(AndroidCameraVideoRecorder rec, GpuShaderParams p)
+        {
+            int width = Math.Max(1, rec.VideoWidth);
+            int height = Math.Max(1, rec.VideoHeight);
+            float strength = Math.Clamp(p.Optical.SoftLight, 0f, 1f);
+            if (strength >= CameraDisplayOperators.SoftLightMinStrength &&
+                TryRenderSoftLightVideo(width, height, p, strength))
+            {
+                return;
+            }
+
+            GLES20.GlBindFramebuffer(GLES20.GlFramebuffer, 0);
+            GLES20.GlViewport(0, 0, width, height);
+            GLES20.GlClearColor(0f, 0f, 0f, 1f);
+            GLES20.GlClear(GLES20.GlColorBufferBit);
+            DrawQuadPass(width, height, p);
+        }
+
+        private bool TryRenderSoftLightVideo(int width, int height, GpuShaderParams p, float strength)
+        {
+            if (_softLightUnavailable || _softLightBlurProgram == 0 || _softLightCompositeProgram == 0)
+            {
+                return false;
+            }
+
+            var (workingW, workingH) = CameraDisplayOperators.SoftLightWorkingSize(width, height);
+            if (!_videoCube.Ensure(width, height) ||
+                !_videoWorkH.Ensure(workingW, workingH) ||
+                !_videoWorkV.Ensure(workingW, workingH))
+            {
+                _softLightUnavailable = true;
+                ReleaseVideoSoftLightTargets();
+                return false;
+            }
+
+            while (GLES20.GlGetError() != GLES20.GlNoError) { }
+
+            GLES20.GlBindFramebuffer(GLES20.GlFramebuffer, _videoCube.Framebuffer);
+            GLES20.GlViewport(0, 0, width, height);
+            GLES20.GlClearColor(0f, 0f, 0f, 1f);
+            GLES20.GlClear(GLES20.GlColorBufferBit);
+            DrawQuadPass(width, height, p);
+
+            DrawSoftLightBlurPass(
+                _videoWorkH, _videoCube.Texture,
+                CameraDisplayOperators.SoftLightHorizontalSpread / workingW, 0f);
+            DrawSoftLightBlurPass(
+                _videoWorkV, _videoWorkH.Texture,
+                0f, CameraDisplayOperators.SoftLightVerticalSpread / workingH);
+            DrawSoftLightCompositePass(
+                _videoCube.Texture, _videoWorkV.Texture, 0, width, height, strength);
+
+            if (GLES20.GlGetError() != GLES20.GlNoError)
+            {
+                Log.Warn(LogTag, "Soft-light video pass failed; falling back to the single pass");
+                _softLightUnavailable = true;
+                ReleaseVideoSoftLightTargets();
+                return false;
+            }
+            return true;
+        }
+
+        private void DrawSoftLightBlurPass(GlRenderTarget target, int sourceTexture, float stepX, float stepY)
+        {
+            GLES20.GlBindFramebuffer(GLES20.GlFramebuffer, target.Framebuffer);
+            GLES20.GlViewport(0, 0, target.Width, target.Height);
+            GLES20.GlClearColor(0f, 0f, 0f, 1f);
+            GLES20.GlClear(GLES20.GlColorBufferBit);
+            GLES20.GlUseProgram(_softLightBlurProgram);
+            GLES20.GlActiveTexture(GLES20.GlTexture0);
+            GLES20.GlBindTexture(GLES20.GlTexture2d, sourceTexture);
+            GLES20.GlUniform1i(_softBlurInputLoc, 0);
+            GLES20.GlUniform2f(_softBlurStepLoc, stepX, stepY);
+            DrawSoftLightQuad(_softBlurPosLoc, _softBlurTexLoc);
+        }
+
+        private void DrawSoftLightCompositePass(
+            int originalTexture, int blurTexture, int destFramebuffer,
+            int width, int height, float strength)
+        {
+            GLES20.GlBindFramebuffer(GLES20.GlFramebuffer, destFramebuffer);
+            GLES20.GlViewport(0, 0, width, height);
+            GLES20.GlClearColor(0f, 0f, 0f, 1f);
+            GLES20.GlClear(GLES20.GlColorBufferBit);
+            GLES20.GlUseProgram(_softLightCompositeProgram);
+            GLES20.GlActiveTexture(GLES20.GlTexture0);
+            GLES20.GlBindTexture(GLES20.GlTexture2d, originalTexture);
+            GLES20.GlUniform1i(_softCompOriginalLoc, 0);
+            GLES20.GlActiveTexture(GLES20.GlTexture1);
+            GLES20.GlBindTexture(GLES20.GlTexture2d, blurTexture);
+            GLES20.GlUniform1i(_softCompBlurLoc, 1);
+            GLES20.GlUniform1f(_softCompAmountLoc, strength);
+            DrawSoftLightQuad(_softCompPosLoc, _softCompTexLoc);
+            GLES20.GlActiveTexture(GLES20.GlTexture0);
+        }
+
+        private void DrawSoftLightQuad(int positionLoc, int texCoordLoc)
+        {
+            if (_vboId == 0) return;
+            GLES20.GlBindBuffer(GLES20.GlArrayBuffer, _vboId);
+            if (positionLoc >= 0)
+            {
+                GLES20.GlEnableVertexAttribArray(positionLoc);
+                GLES20.GlVertexAttribPointer(positionLoc, 2, GLES20.GlFloat, false, 16, 0);
+            }
+            if (texCoordLoc >= 0)
+            {
+                GLES20.GlEnableVertexAttribArray(texCoordLoc);
+                GLES20.GlVertexAttribPointer(texCoordLoc, 2, GLES20.GlFloat, false, 16, 8);
+            }
+            GLES20.GlDrawArrays(GLES20.GlTriangleStrip, 0, 4);
+            if (positionLoc >= 0) GLES20.GlDisableVertexAttribArray(positionLoc);
+            if (texCoordLoc >= 0) GLES20.GlDisableVertexAttribArray(texCoordLoc);
+            GLES20.GlBindBuffer(GLES20.GlArrayBuffer, 0);
+        }
+
+        private void ReleasePreviewSoftLightTargets()
+        {
+            _softLightFinal.Release();
+            _softLightWorkH.Release();
+            _softLightWorkV.Release();
+        }
+
+        private void ReleaseVideoSoftLightTargets()
+        {
+            _videoCube.Release();
+            _videoWorkH.Release();
+            _videoWorkV.Release();
+        }
+
+        private void ForgetSoftLightTargets()
+        {
+            _softLightFinal.Forget();
+            _softLightWorkH.Forget();
+            _softLightWorkV.Forget();
+            _videoCube.Forget();
+            _videoWorkH.Forget();
+            _videoWorkV.Forget();
+        }
+
         private void RenderVideoEncoderFrame(
             global::Android.Opengl.EGLDisplay disp,
             global::Android.Opengl.EGLSurface restoreDraw,
@@ -902,11 +1222,7 @@ namespace Fujify.Android
                     if (EGL14.EglMakeCurrent(disp, _videoEglSurface, _videoEglSurface, ctx))
                     {
                         PrepareCleanGlPassState();
-                        GLES20.GlBindFramebuffer(GLES20.GlFramebuffer, 0);
-                        GLES20.GlViewport(0, 0, rec.VideoWidth, rec.VideoHeight);
-                        GLES20.GlClearColor(0f, 0f, 0f, 1f);
-                        GLES20.GlClear(GLES20.GlColorBufferBit);
-                        DrawQuadPass(rec.VideoWidth, rec.VideoHeight, shaderParams);
+                        RenderVideoScene(rec, shaderParams);
                         EGL14.EglSwapBuffers(disp, _videoEglSurface);
                     }
                 }
@@ -1215,9 +1531,134 @@ namespace Fujify.Android
             _uSharpnessLoc = GLES20.GlGetUniformLocation(_programId, "uSharpness");
         }
 
+        private void CompileSoftLightPrograms()
+        {
+            const string vertSrc =
+                "attribute vec2 aPosition;\n" +
+                "attribute vec2 aTexCoord;\n" +
+                "varying vec2 vTexCoord;\n" +
+                "void main() {\n" +
+                "    gl_Position = vec4(aPosition, 0.0, 1.0);\n" +
+                "    vTexCoord = aTexCoord;\n" +
+                "}\n";
+
+            _softLightBlurProgram = LinkSoftLightProgram(vertSrc, BuildSoftLightBlurFragmentSource());
+            if (_softLightBlurProgram != 0)
+            {
+                _softBlurPosLoc = GLES20.GlGetAttribLocation(_softLightBlurProgram, "aPosition");
+                _softBlurTexLoc = GLES20.GlGetAttribLocation(_softLightBlurProgram, "aTexCoord");
+                _softBlurInputLoc = GLES20.GlGetUniformLocation(_softLightBlurProgram, "uInputTexture");
+                _softBlurStepLoc = GLES20.GlGetUniformLocation(_softLightBlurProgram, "uBlurStep");
+            }
+
+            _softLightCompositeProgram = LinkSoftLightProgram(vertSrc, BuildSoftLightCompositeFragmentSource());
+            if (_softLightCompositeProgram != 0)
+            {
+                _softCompPosLoc = GLES20.GlGetAttribLocation(_softLightCompositeProgram, "aPosition");
+                _softCompTexLoc = GLES20.GlGetAttribLocation(_softLightCompositeProgram, "aTexCoord");
+                _softCompOriginalLoc = GLES20.GlGetUniformLocation(_softLightCompositeProgram, "uOriginalTexture");
+                _softCompBlurLoc = GLES20.GlGetUniformLocation(_softLightCompositeProgram, "uSoftLightTexture");
+                _softCompAmountLoc = GLES20.GlGetUniformLocation(_softLightCompositeProgram, "uSoftLight");
+            }
+
+            if (_softLightBlurProgram == 0 || _softLightCompositeProgram == 0)
+            {
+                _softLightUnavailable = true;
+            }
+        }
+
+        private int LinkSoftLightProgram(string vertexSource, string fragmentSource)
+        {
+            int vs = CompileShader(GLES20.GlVertexShader, vertexSource);
+            int fs = CompileShader(GLES20.GlFragmentShader, fragmentSource);
+            if (vs == 0 || fs == 0)
+            {
+                if (vs != 0) GLES20.GlDeleteShader(vs);
+                if (fs != 0) GLES20.GlDeleteShader(fs);
+                return 0;
+            }
+
+            int program = GLES20.GlCreateProgram();
+            GLES20.GlAttachShader(program, vs);
+            GLES20.GlAttachShader(program, fs);
+            GLES20.GlLinkProgram(program);
+            int[] linked = new int[1];
+            GLES20.GlGetProgramiv(program, GLES20.GlLinkStatus, linked, 0);
+            GLES20.GlDeleteShader(vs);
+            GLES20.GlDeleteShader(fs);
+            if (linked[0] == 0)
+            {
+                Log.Error(LogTag, $"Soft-light program link error: {GLES20.GlGetProgramInfoLog(program)}");
+                GLES20.GlDeleteProgram(program);
+                return 0;
+            }
+            return program;
+        }
+
+        private static string BuildSoftLightBlurFragmentSource()
+        {
+            string taps = "";
+            float[] offsets = CameraDisplayOperators.SoftLightBlurOffsets;
+            float[] weights = CameraDisplayOperators.SoftLightBlurWeights;
+            for (int i = 0; i < offsets.Length; i++)
+            {
+                string offset = GlslFloatPrecise(offsets[i]);
+                string weight = GlslFloatPrecise(weights[i]);
+                taps +=
+                    "    sum += texture2D(uInputTexture, clamp(vTexCoord + " + offset + " * uBlurStep, 0.0, 1.0)).rgb * " + weight + ";\n" +
+                    "    sum += texture2D(uInputTexture, clamp(vTexCoord - " + offset + " * uBlurStep, 0.0, 1.0)).rgb * " + weight + ";\n";
+            }
+
+            return
+                "precision highp float;\n" +
+                "// C4e own ES2 separable soft-light blur: one axis per pass, taps and\n" +
+                "// weights injected from CameraDisplayOperators (shared with the CPU).\n" +
+                "varying vec2 vTexCoord;\n" +
+                "uniform sampler2D uInputTexture;\n" +
+                "uniform vec2 uBlurStep;\n" +
+                "void main() {\n" +
+                "    vec3 sum = texture2D(uInputTexture, vTexCoord).rgb * " +
+                GlslFloatPrecise(CameraDisplayOperators.SoftLightBlurCenterWeight) + ";\n" +
+                taps +
+                "    gl_FragColor = vec4(sum, 1.0);\n" +
+                "}\n";
+        }
+
+        private static string BuildSoftLightCompositeFragmentSource()
+        {
+            return
+                "precision highp float;\n" +
+                "// C4e own ES2 screen-blend composite; constants injected from\n" +
+                "// CameraDisplayOperators so CPU and GL cannot drift.\n" +
+                "varying vec2 vTexCoord;\n" +
+                "uniform sampler2D uOriginalTexture;\n" +
+                "uniform sampler2D uSoftLightTexture;\n" +
+                "uniform float uSoftLight;\n" +
+                "void main() {\n" +
+                "    vec4 color = texture2D(uOriginalTexture, vTexCoord);\n" +
+                "    vec3 softBlur = texture2D(uSoftLightTexture, vTexCoord).rgb;\n" +
+                "    vec3 screen = vec3(1.0) - (vec3(1.0) - color.rgb) * (vec3(1.0) - softBlur);\n" +
+                "    vec3 softGlow = mix(color.rgb, screen, " +
+                GlslFloatPrecise(CameraDisplayOperators.SoftLightScreenMix) + ");\n" +
+                "    color.rgb = mix(color.rgb, softGlow, uSoftLight * " +
+                GlslFloatPrecise(CameraDisplayOperators.SoftLightStrengthScale) + ");\n" +
+                "    float softLuma = dot(softBlur, vec3(0.2126, 0.7152, 0.0722));\n" +
+                "    color.rgb += vec3(softLuma) * (uSoftLight * " +
+                GlslFloatPrecise(CameraDisplayOperators.SoftLightLumaLift) + ");\n" +
+                "    color.rgb = (color.rgb - vec3(0.5)) * (vec3(1.0 - uSoftLight * " +
+                GlslFloatPrecise(CameraDisplayOperators.SoftLightContrastSoften) + ")) + vec3(0.5);\n" +
+                "    gl_FragColor = vec4(clamp(color.rgb, 0.0, 1.0), 1.0);\n" +
+                "}\n";
+        }
+
         // GLSL ES has no "1f"; always emit a decimal point for float literals.
         private static string GlslFloat(float value) =>
             value.ToString("0.0###", CultureInfo.InvariantCulture);
+
+        // Soft-light taps include a 0.000005 weight; keep enough digits to survive
+        // the round-trip into GLSL float literals.
+        private static string GlslFloatPrecise(float value) =>
+            value.ToString("0.0#######", CultureInfo.InvariantCulture);
 
         private static int CompileShader(int type, string src)
         {

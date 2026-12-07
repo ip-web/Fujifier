@@ -107,6 +107,29 @@ Per-file statements for the camera CPU colour batch in
   floor. A low-end device that cannot link the shader falls back to the
   existing software path (flash/sharpness skipped) rather than shipping a
   failing program.
+- `app/src/main/java/com/hinnka/mycamera/lut/SoftLightGl.kt`, with the
+  soft-light shaders in
+  `app/src/main/java/com/hinnka/mycamera/lut/Shaders.kt`
+  (`SOFT_LIGHT_PREVIEW_BLUR_H`, the vertical Gaussian in
+  `HDF_PREVIEW_BLUR_V`, and the soft-light branch of
+  `HDF_PREVIEW_COMPOSITE`) — the screen-blend diffusion of a blurred copy
+  was reimplemented independently in C#
+  (`RealTimeFilmPreviewRenderer` soft-light stage) and as our own GLSL
+  ES 2.0 multi-pass in the Android viewfinder. Changes: Kotlin/GLSL to
+  C# and ES2; our SoftLight 0..100 maps to 0..1; the blurred copy is
+  rendered at a fixed working long edge (480, or the source long edge
+  when smaller) so the diffusion radius is a fraction of the frame; the
+  CPU stage runs a separable 9-tap blur over the display copy and the GL
+  path splits it into a reduced-resolution horizontal pass, a vertical
+  pass and a full-size screen-blend composite (two extra programs, 2 and
+  3 uniform vectors, inside the ES2 16-vec4 floor; an RGBA8 working
+  target pair replaces the upstream RGBA16F targets). Upstream branches
+  not ported: the HDF bloom/halation mix that shares the composite
+  shader (we keep separate HDF/halation stages), the soft-light sampler
+  scaffolding, and the GLES30 video/export context management (our ES2
+  viewfinder retains its own framebuffers and falls back to the single
+  pass when the extra programs or targets cannot be created). No
+  upstream GLSL or Kotlin was copied.
 
 The Android GL viewfinder that consumes this bake
 (`Fujify.Android/AndroidCameraPreviewGlView.cs`) samples the same 33^3
