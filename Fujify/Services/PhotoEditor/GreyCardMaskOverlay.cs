@@ -149,7 +149,7 @@ namespace Fujify.Services.PhotoEditor
                     }
                     else
                     {
-                        float ov = Math.Clamp(alpha * 0.50f, 0f, 0.60f);
+                        float ov = Math.Clamp(alpha * 0.50f, 0f, 0.55f);
                         r = r * (1f - ov) + 0.96f * ov;
                         g = g * (1f - ov) + 0.14f * ov;
                         b = b * (1f - ov) + 0.20f * ov;
