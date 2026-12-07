@@ -715,6 +715,34 @@ release run. Visual checks remain: the GreyCard slider at 100/200/400
 and the seven calibration sliders on a high-contrast and a saturated
 frame, fit/zoom/export parity, and the compare frame clearing both.
 
+Gate record, 2026-12-07, S46 Point Color.
+Branch `feat/greycard-point-color` (commits `23884ef`, `38774f7`,
+`43db7a3`, `d157291`, `7b56b34`), fast-forwarded as `7b56b34` on top of
+master `be4eb19`. The merged tree `c051acde…` is identical to the
+`wip/engine-switch` × `master` dry-check (`c051acde…`, clean). The branch
+adds Point Color (`point_color`, level 20; patch 0026) as an OkLCh
+targeted stage after the look table, the C# mapper writing active
+swatches, the C# range preview, the control-support flip and the
+supporting locale/XAML wiring. It also repairs a stale viewport ABI-7
+probe and the vendor rebase list, which had stopped at 0021.
+
+Native: `cargo test -p greycard-edit` ran 773 tests (764 passed, 9
+ignored, 0 failed); `cargo test -p greycard-render s46` ran 6/6; the FFI
+suite ran 80/0 (2 ignored) and the patch regression 27/27, including the
+0026 markers. C#: the touched four classes (edit mapper, control
+support, range visualizer, byte identity) ran 57/57; the compare-native
+case ran 1/1 with an active swatch, its neutral frame matching a fresh
+default; the 18-class SMOKE set exited 0 in 34.8 s with the native
+classes' 18 cases executed and 0 skipped. `DefaultEngineByteIdentityTests`
+kept the six hashes unchanged: D60 neutral `662813…` / flog2 `5cb590…`,
+X-T4 neutral `828811…` / flog2 `21cb9a…`, Z6 neutral `8094dc…` / flog2
+`4cc202…`. The vendored snapshot matched 740 files, `greycard_ffi.dll`
+was rebuilt and verified, and the fingerprint is `07b01889…` at ABI 9.
+This is a targeted gate, not the full `-All` release run. Visual checks
+remain: picking swatches on saturated fabric, foliage and sky, the
+range preview's grey-out and the mask overlay over it, multiple swatches
+in list order, compare dropping them, and fit/zoom/export parity.
+
 ## Commands
 
 | Loop | Command | What runs |
@@ -783,6 +811,7 @@ parallelism and the shared fixtures.
 | Full gate (`-All`, after C2a camera recipe schema) | 100 | — | 690.7 s | 2026-12-06, exit 0; 883 cases, 872 passed, 0 failed, 11 skipped; native 42/0 skipped; six byte-identity hashes unchanged |
 | Full gate (`-All`, after C2b camera recipe mapper) | 103 | — | 837.9 s | 2026-12-07, exit 0, 0 failures; 903 cases (885 + 18 new), 892 passed, 11 skipped; mapper 18, retouch queue + latency retained and green, SpotView 57, native 42/0 skipped; six hashes unchanged |
 | Smoke (`SMOKE` + touched retouch/mask/optical, 18 classes) | 18 | — | 58.8 s | 2026-12-07, 182 tests, 182 passed, 0 failed, 0 skipped; native 21/0 skipped; ABI 9 |
+| Smoke (18 classes, S46) | 18 | — | 34.8 s | 2026-12-07, 18 class exits 0; native 18/0 skipped; ABI 9 |
 | Zoom region (`PhotoEditorZoomRegionTests`) | 1 | — | 4.9 s | 2026-12-05, 11 tests, 0 failures |
 | Viewport host status (`GreyCardViewportHostTests`) | 1 | — | 154 ms | 2026-12-05, 15/15 stress runs under `--blame-hang` |
 | Full gate (`-All`, C4 camera-core milestone) | 109 | — | 695.0 s | 2026-12-07, exit 0; 972 discovered, 961 passed, 0 failed, 11 skipped; native 45/0 skipped; Study 25 classes executed; six byte-identity hashes unchanged; SpotView green |
