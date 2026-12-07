@@ -197,8 +197,8 @@ fn patch_0015_viewport_abi_remains() {
     let ffi = read("native/greycard_ffi/src/lib.rs");
     assert!(ffi.contains("pub mod viewport;"), "0015 lost: the module");
     assert!(
-        ffi.contains("pub const GC_ABI_VERSION: u32 = 8;"),
-        "0015 lost: the ABI, now 8 with the viewport plan and M2's masks"
+        ffi.contains("pub const GC_ABI_VERSION: u32 = 9;"),
+        "0015 lost: the ABI, now 9 with the viewport plan, M2's masks and the region rail"
     );
     assert!(
         read("native/greycard_ffi/src/preview.rs").contains("pub fn fujifilm_finish("),
@@ -403,8 +403,8 @@ fn patch_0017_viewport_plan_remains() {
         assert!(viewport.contains(marker), "0017 lost: {marker}");
     }
     assert!(
-        read("native/greycard_ffi/src/lib.rs").contains("pub const GC_ABI_VERSION: u32 = 8;"),
-        "0017 lost: ABI 8"
+        read("native/greycard_ffi/src/lib.rs").contains("pub const GC_ABI_VERSION: u32 = 9;"),
+        "0017 lost: ABI 9"
     );
     assert!(patch("0017-viewport-plan.patch").contains("gc_viewport_plan"));
 }
@@ -529,4 +529,41 @@ fn patch_0023_retouch_dirty_region_markers_remain() {
         assert!(ffi.contains(marker), "0023 lost: {marker}");
     }
     assert!(patch("0023-retouch-dirty-region.patch").contains("RetouchBaseCache"));
+}
+
+#[test]
+fn patch_0024_dynamic_range_markers_remain() {
+    let sections = read("native/vendor/greycard/crates/greycard-edit/src/sections.rs");
+    assert!(sections.contains("pub dynamic_range: Option<f32>"), "0024 lost");
+    let census = read("native/vendor/greycard/crates/greycard-edit/src/sparse/census.rs");
+    assert!(census.contains("dynamic_range,"), "0024 lost");
+    let finish = read("native/vendor/greycard/crates/greycard-render/src/finish.rs");
+    for marker in [
+        "fn dynamic_range_pixel(",
+        "dynamic_range_pixel(pointed, dr)",
+    ] {
+        assert!(finish.contains(marker), "0024 lost: {marker}");
+    }
+    assert!(patch("0024-dynamic-range.patch").contains("dynamic_range_pixel"));
+}
+
+#[test]
+fn patch_0025_camera_calibration_markers_remain() {
+    let edit = read("native/vendor/greycard/crates/greycard-edit/src/edit.rs");
+    for marker in [
+        "pub calibration: CameraCalibration",
+        "pub struct CameraCalibration",
+        "pub fn is_neutral(&self) -> bool",
+    ] {
+        assert!(edit.contains(marker), "0025 lost: {marker}");
+    }
+    let finish = read("native/vendor/greycard/crates/greycard-render/src/finish.rs");
+    for marker in [
+        "pub struct CalibrationPlan",
+        "fn calibration_matrix(",
+        "plan.pixel(c)",
+    ] {
+        assert!(finish.contains(marker), "0025 lost: {marker}");
+    }
+    assert!(patch("0025-camera-calibration.patch").contains("CameraCalibration"));
 }

@@ -232,10 +232,14 @@ namespace Fujify.Services.PhotoEditor
                     e.Blacks = 0f;
                 }),
             new(EditControlGroup.DynamicRange, "Dynamic range",
-                "Dynamic range is not available with the GreyCard engine.",
-                ["DynamicRange"],
-                e => e.DynamicRange != 100,
-                e => e.DynamicRange = 100),
+                "Dynamic range maps to GreyCard's continuous scene-linear highlight shoulder; Fujify keeps DR100/200/400.",
+                ["DynamicRange", "GreyCardDynamicRange"],
+                e => e.DynamicRange != 100 || e.GreyCardDynamicRange != null,
+                e =>
+                {
+                    e.DynamicRange = 100;
+                    e.GreyCardDynamicRange = null;
+                }),
             new(EditControlGroup.ColorGlobal, "Color",
                 "Global saturation and vibrance.",
                 ["Saturation", "Vibrance"],

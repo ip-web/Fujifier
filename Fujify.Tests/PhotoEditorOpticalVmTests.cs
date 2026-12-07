@@ -134,6 +134,104 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task DynamicRangeSlider_InheritsTheDrStepAndClamps()
+        {
+            var vm = CreateVm(out RecordingFakeSeam seam, PathWithExtension());
+
+            vm.DynamicRange = 200;
+            Assert.Equal(200f, vm.GreyCardDynamicRange);
+
+            vm.GreyCardDynamicRange = 137f;
+            Assert.Equal(137f, vm.GreyCardDynamicRange);
+            Assert.Equal(137f, vm.SelectedPhoto!.EditParameters.GreyCardDynamicRange);
+            Assert.True(await seam.WaitForAsync(
+                    r => r.Edit.GreyCardDynamicRange == 137f,
+                    TimeSpan.FromSeconds(5)),
+                "the continuous Dynamic range slider must reach the engine");
+
+            vm.GreyCardDynamicRange = 50f;
+            Assert.Equal(100f, vm.GreyCardDynamicRange);
+            vm.GreyCardDynamicRange = 500f;
+            Assert.Equal(400f, vm.GreyCardDynamicRange);
+        }
+
+        [Fact]
+        public void CatalogReset_ClearsBothDynamicRangeFields()
+        {
+            EditControlDefinition definition =
+                EditControlCatalog.Get(EditControlGroup.DynamicRange);
+            var edit = new RawEditParameters
+            {
+                DynamicRange = 400,
+                GreyCardDynamicRange = 250f
+            };
+            Assert.True(definition.IsModified(edit));
+
+            definition.Reset(edit);
+
+            Assert.Equal(100, edit.DynamicRange);
+            Assert.Null(edit.GreyCardDynamicRange);
+            Assert.False(definition.IsModified(edit));
+        }
+
+        [Fact]
+        public async Task CalibrationSliders_ReachTheGreyCardEngine()
+        {
+            var vm = CreateVm(out RecordingFakeSeam seam, PathWithExtension());
+            Assert.True(vm.Controls.CalibrationEnabled);
+
+            vm.CalShadowTint = 20f;
+            vm.CalRedHue = 15f;
+            vm.CalBlueSaturation = -30f;
+
+            RawEditParameters edit = vm.SelectedPhoto!.EditParameters;
+            Assert.Equal(20f, edit.Calibration.ShadowTint);
+            Assert.Equal(15f, edit.Calibration.RedHue);
+            Assert.Equal(-30f, edit.Calibration.BlueSaturation);
+            Assert.True(await seam.WaitForAsync(
+                    r => r.Edit.Calibration.ShadowTint == 20f &&
+                         r.Edit.Calibration.RedHue == 15f &&
+                         r.Edit.Calibration.BlueSaturation == -30f,
+                    TimeSpan.FromSeconds(5)),
+                "the calibration sliders must reach the next engine edit");
+
+            vm.ResetCalibrationCommand.Execute(null);
+            Assert.True(edit.Calibration.IsNeutral);
+        }
+
+        [Fact]
+        public void CatalogReset_ClearsCalibration()
+        {
+            EditControlDefinition definition =
+                EditControlCatalog.Get(EditControlGroup.Calibration);
+            var edit = new RawEditParameters();
+            edit.Calibration.RedSaturation = 20f;
+            Assert.True(definition.IsModified(edit));
+
+            definition.Reset(edit);
+
+            Assert.True(edit.Calibration.IsNeutral);
+            Assert.False(definition.IsModified(edit));
+        }
+
+        [Fact]
+        public async Task Compare_NeutralFrameDropsTheDynamicRangeShoulder()
+        {
+            var vm = CreateVm(out RecordingFakeSeam seam, PathWithExtension());
+            vm.GreyCardDynamicRange = 250f;
+
+            vm.IsComparingOriginal = true;
+            Assert.True(await seam.WaitForAsync(
+                    r => r.Request.ForceNeutralCompare,
+                    TimeSpan.FromSeconds(5)),
+                "compare must request the neutral frame");
+
+            RawEditParameters neutral = seam.Last(r => r.Request.ForceNeutralCompare).Edit;
+            Assert.Equal(100, neutral.DynamicRange);
+            Assert.Null(neutral.GreyCardDynamicRange);
+        }
+
+        [Fact]
         public async Task Compare_NeutralFrameDropsTheOpticalFinish()
         {
             var vm = CreateVm(out RecordingFakeSeam seam, PathWithExtension());

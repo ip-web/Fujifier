@@ -54,9 +54,9 @@ use crate::mask::{Component, LandscapeGroup, Mask, Person, Pick, Route, Shape, S
 use crate::retouch::{self, Patch, Retouch};
 use crate::sections::{WhiteMode, WhiteOffset, WhiteWire};
 use crate::{
-    Adjustment, BlackWhite, Camera, Color, Curves, Demosaic, Detail, DisplayCurve, Edit, Grading,
-    Learned, Lens, LensChoice, Light, LocalGrain, LocalWhite, Look, LookLut, Mixer, Noise,
-    OutputSharpen, Parametric, Sharpen, Tint, Tone, VERSION, Vignette, WhiteBalance,
+    Adjustment, BlackWhite, Camera, CameraCalibration, Color, Curves, Demosaic, Detail, DisplayCurve,
+    Edit, Grading, Learned, Lens, LensChoice, Light, LocalGrain, LocalWhite, Look, LookLut, Mixer,
+    Noise, OutputSharpen, Parametric, Sharpen, Tint, Tone, VERSION, Vignette, WhiteBalance,
     camera::ProfileChoice, grading::Wheel, grain::Grain, look::LutChoice,
 };
 
@@ -95,6 +95,23 @@ pub(crate) const LATER: &[(&str, u32, &str)] = &[
     ),
     ("enum Shape::Depth {..}", 12, "variant"),
     ("lift", 13, "null"),
+    // S41: the optical finish, four top-level fields.
+    ("bleach_bypass", 14, "0.0"),
+    ("fade", 15, "0.0"),
+    ("highlight_diffusion", 16, "0.0"),
+    ("halation", 17, "0.0"),
+    // S45: the global tone shoulder and a mask look's copy.
+    ("light.tone.dynamic_range", 18, "null"),
+    ("adjustments[].look.light.tone.dynamic_range", 18, "null"),
+    // S45: camera calibration, the section and its seven fields.
+    ("calibration", 19, "{}"),
+    ("calibration.shadow_tint", 19, "0.0"),
+    ("calibration.red_hue", 19, "0.0"),
+    ("calibration.red_saturation", 19, "0.0"),
+    ("calibration.green_hue", 19, "0.0"),
+    ("calibration.green_saturation", 19, "0.0"),
+    ("calibration.blue_hue", 19, "0.0"),
+    ("calibration.blue_saturation", 19, "0.0"),
 ];
 
 /// What a reader fills at 10, and the variants at 10: with their paths
@@ -445,6 +462,7 @@ pub(crate) fn tree(edit: &Edit) -> Value {
         fade,
         highlight_diffusion,
         halation,
+        calibration => calibration_tree,
     } never { unturned })
 }
 
@@ -467,11 +485,27 @@ fn tone_tree(t: &Tone) -> Value {
             shadows,
             whites,
             blacks,
+            dynamic_range,
         }
     )
 }
 
 /// A white balance as its wire, taken apart.
+fn calibration_tree(c: &CameraCalibration) -> Value {
+    take!(
+        c,
+        CameraCalibration {
+            shadow_tint,
+            red_hue,
+            red_saturation,
+            green_hue,
+            green_saturation,
+            blue_hue,
+            blue_saturation,
+        }
+    )
+}
+
 fn white_balance_tree(w: &WhiteBalance) -> Value {
     note(white_balance_enum(), w);
     let wire = WhiteWire::from(w.clone());
@@ -940,6 +974,7 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
     e.display_curve = DisplayCurve::Agx;
     e.light.baseline = Some(0.4);
     e.light.tone.midtones = 0.2;
+    e.light.tone.dynamic_range = Some(250.0);
     e.noise.learned_chroma_strength = 0.6;
     e.detail.structure = 0.3;
     e.detail.sharpen = 0.2;
@@ -959,6 +994,15 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
     e.fade = 0.25;
     e.highlight_diffusion = 0.75;
     e.halation = 0.5;
+    e.calibration = CameraCalibration {
+        shadow_tint: 1.0,
+        red_hue: 2.0,
+        red_saturation: 3.0,
+        green_hue: 4.0,
+        green_saturation: 5.0,
+        blue_hue: 6.0,
+        blue_saturation: 7.0,
+    };
     e.lens.chosen = LensChoice::Database("A lens".into());
     e.look_lut.lut = LutChoice::Named("A look".into());
     e.highlight_fill = Some("hl-1".into());
@@ -975,6 +1019,7 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
     a.look.tint.enabled = false;
     a.look.light.baseline = Some(0.2);
     a.look.light.tone.midtones = -0.1;
+    a.look.light.tone.dynamic_range = Some(150.0);
     a.look.detail = Detail {
         enabled: false,
         texture: 0.1,
@@ -1518,7 +1563,7 @@ fn write_the_filled_defaults() {
 fn an_edit_without_a_lift_keeps_its_floor_and_writes_none() {
     for (name, mut e) in edits() {
         e.lift = None;
-        assert!(crate::levels::write_floor([&e]) < 13, "{name}");
+        assert_ne!(crate::levels::write_floor([&e]), 13, "{name}");
         let json = serde_json::to_value(&e).unwrap();
         assert!(json.get("lift").is_none(), "{name}");
         let mut s = crate::Sidecar::default();

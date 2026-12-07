@@ -8,7 +8,7 @@ use crate::detail::DetailMeta;
 use crate::profile_tone::ProfileTone;
 use std::sync::Arc;
 
-use greycard_core::color::Matrix3;
+use greycard_core::color::{invert3, mul3, Matrix3};
 use greycard_core::image::WorkingImage;
 use greycard_core::lut;
 use greycard_edit::brush::{Raster, Raster16};
@@ -17,8 +17,8 @@ use greycard_edit::mask::Sample;
 use greycard_edit::mixer::{BANDS, MEAN_RADIUS, confidence};
 use greycard_edit::output_sharpen::{RADIUS_MAX, RADIUS_MIN, SHARE_MAX, SHARE_MIN, THRESHOLD_MAX};
 use greycard_edit::{
-    BlackWhite, Color, DisplayCurve, Edit, Grain, Light, Look, Mask, Mixer, OutputSharpen, Tint,
-    WhiteShift,
+    BlackWhite, CameraCalibration, Color, DisplayCurve, Edit, Grain, Light, Look, Mask, Mixer,
+    OutputSharpen, Tint, WhiteShift,
 };
 use rayon::prelude::*;
 
@@ -50,6 +50,102 @@ impl Optics {
     pub fn spatial(&self) -> bool {
         self.highlight_diffusion > 0.005 || self.halation > 0.005
     }
+}
+
+/// S45: the Lightroom camera calibration stage, baked once. Fujify
+/// builds its 3x3 in linear sRGB; the working space is Rec.2020, so the
+/// matrix is conjugated by the two space matrices, and the shadow tint
+/// keeps the sRGB luma and per-channel gains the old engine defined.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CalibrationPlan {
+    matrix: Matrix3,
+    to_srgb: Matrix3,
+    from_srgb: Matrix3,
+    shadow_tint: f32,
+}
+
+impl CalibrationPlan {
+    fn of(cal: &CameraCalibration) -> Option<Self> {
+        if cal.is_neutral() {
+            return None;
+        }
+        let to_srgb = crate::fujifilm::working_to_srgb_rows();
+        let from_srgb = invert3(to_srgb)?;
+        let matrix = mul3(from_srgb, mul3(calibration_matrix(cal), to_srgb));
+        Some(Self {
+            matrix,
+            to_srgb,
+            from_srgb,
+            shadow_tint: cal.shadow_tint.clamp(-100.0, 100.0) / 100.0 * 0.045,
+        })
+    }
+
+    #[inline]
+    fn pixel(&self, c: [f32; 3]) -> [f32; 3] {
+        let calibrated = apply3(&self.matrix, c);
+        let out = if self.shadow_tint != 0.0 {
+            let s = apply3(&self.to_srgb, calibrated);
+            let lum = (0.2126 * s[0] + 0.7152 * s[1] + 0.0722 * s[2]).max(0.0);
+            let st = self.shadow_tint / (1.0 + lum * 8.0);
+            apply3(
+                &self.from_srgb,
+                [
+                    s[0] * (1.0 + 0.5 * st),
+                    s[1] * (1.0 - st),
+                    s[2] * (1.0 + 0.5 * st),
+                ],
+            )
+        } else {
+            calibrated
+        };
+        out.map(|v| v.max(0.0))
+    }
+}
+
+/// Fujify's `BuildCalibrationMatrix`, row for row: the primaries moved
+/// around neutral by a chroma offset (hue ±0.35 of the opponent) and a
+/// saturation scale (0.55..1.45), then every row normalised so white is
+/// strictly neutral.
+fn calibration_matrix(cal: &CameraCalibration) -> Matrix3 {
+    fn shift(idx: usize, hue: f32, sat: f32) -> [f32; 3] {
+        let base = match idx {
+            0 => [1.0, 0.0, 0.0],
+            1 => [0.0, 1.0, 0.0],
+            _ => [0.0, 0.0, 1.0],
+        };
+        let lum = 0.2126 * base[0] + 0.7152 * base[1] + 0.0722 * base[2];
+        let chroma = [base[0] - lum, base[1] - lum, base[2] - lum];
+        let ortho = match idx {
+            0 => [0.0, 0.75, -0.75],
+            1 => [-0.70, 0.0, 0.70],
+            _ => [0.75, -0.75, 0.0],
+        };
+        let sat = 1.0 + sat.clamp(-100.0, 100.0) / 100.0 * 0.45;
+        let hue = hue.clamp(-100.0, 100.0) / 100.0 * 0.35;
+        [
+            lum + sat * (chroma[0] + hue * ortho[0]),
+            lum + sat * (chroma[1] + hue * ortho[1]),
+            lum + sat * (chroma[2] + hue * ortho[2]),
+        ]
+    }
+
+    let cr = shift(0, cal.red_hue, cal.red_saturation);
+    let cg = shift(1, cal.green_hue, cal.green_saturation);
+    let cb = shift(2, cal.blue_hue, cal.blue_saturation);
+    let mut m = [
+        [cr[0], cg[0], cb[0]],
+        [cr[1], cg[1], cb[1]],
+        [cr[2], cg[2], cb[2]],
+    ];
+    for row in &mut m {
+        let sum = row[0] + row[1] + row[2];
+        if sum.abs() > 1e-5 {
+            row[0] /= sum;
+            row[1] /= sum;
+            row[2] /= sum;
+        }
+    }
+    m
 }
 
 /// S41: the whole-frame glow at a quarter of each side, as the old
@@ -220,6 +316,9 @@ pub struct Baked {
     /// S41: the optical finish ([`Optics`]). Global only, as the grain
     /// is: the glow is the picture's own frame, so a mask carries none.
     pub optics: Optics,
+    /// S45: the camera calibration stage ([`CalibrationPlan`]). Global
+    /// only: a mask carries a look, not the camera's calibration.
+    pub calibration: Option<CalibrationPlan>,
 }
 
 /// What the finish is handed. A raw's develop is a scene, which the
@@ -504,6 +603,7 @@ impl Baked {
             grain: look.grain.acting(),
             fujifilm: None,
             optics: Optics::default(),
+            calibration: None,
         }
     }
 
@@ -527,6 +627,7 @@ impl Baked {
                 highlight_diffusion: edit.highlight_diffusion.clamp(0.0, 1.0),
                 halation: edit.halation.clamp(0.0, 1.0),
             },
+            calibration: CalibrationPlan::of(&edit.calibration),
             ..Self::of(&edit.look())
         }
     }
@@ -1257,6 +1358,11 @@ pub fn finish_pixel_display(
     t.contrast = t.contrast.max(MIN_CONTRAST);
     let gain = 2f32.powf(exposure);
     let mut c = px.map(|v| v * gain);
+    // S45: camera calibration after the exposure and before the Oklab
+    // mixer, the old engine's slot before the scene tone and the LUT.
+    if let Some(plan) = &global.calibration {
+        c = plan.pixel(c);
+    }
     // The black and white is the picture's, not a local's: a mask
     // carries a look, and half a mono picture is not one.
     let bw = global.bw.effective();
@@ -2233,6 +2339,27 @@ fn shape_at(
     shape_rolled(c, t, guide, span, kept, white_stops, true)
 }
 
+/// S45: Fujify's DR shoulder, a rational knee above middle grey. `dr`
+/// is 100..400; 100 and below, or a non-finite value, leaves the pixel
+/// alone. The luminance is the working space's, so the scale is the
+/// same physical luminance the old engine's sRGB luma gave.
+#[inline]
+fn dynamic_range_pixel(c: [f32; 3], dr: f32) -> [f32; 3] {
+    if !dr.is_finite() || dr <= 100.0 {
+        return c;
+    }
+    let ratio = dr.clamp(100.0, 400.0) / 100.0;
+    let k = (ratio - 1.0) / ((ratio - MID_GREY) * (1.0 - MID_GREY));
+    let lum = LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
+    if lum <= MID_GREY || !lum.is_finite() {
+        return c;
+    }
+    let excess = lum - MID_GREY;
+    let target = MID_GREY + excess / (1.0 + k * excess);
+    let scale = target / lum;
+    c.map(|v| v * scale)
+}
+
 /// [`shape_at`], its roll over white taken or not: not, it is the white
 /// point alone, as 0.12 had it, which the tests hold the roll against.
 #[inline]
@@ -2271,8 +2398,12 @@ fn shape_rolled(
     };
     let shifted = read + highlights * highlights_weight(read, ramp_span);
     let gain = 2f32.powf(shifted - g);
+    let pointed = c.map(|v| v * gain);
+    let pointed = t
+        .dynamic_range
+        .map_or(pointed, |dr| dynamic_range_pixel(pointed, dr));
     let pointed = white_point(
-        c.map(|v| v * gain),
+        pointed,
         t.whites,
         whites_pivot(span),
         white_stops,
@@ -3501,6 +3632,7 @@ mod tests {
             vignette_shown: false,
             grain: 0.0,
             optics: Optics::default(),
+            calibration: None,
         };
         finish_pixel(px, &global, &[], m)
     }
@@ -3533,6 +3665,7 @@ mod tests {
             vignette_shown: false,
             grain: 0.0,
             optics: Optics::default(),
+            calibration: None,
         }
     }
 
@@ -4156,6 +4289,7 @@ mod tests {
             shadows: 0.8,
             whites: 0.5,
             blacks: -0.1,
+            dynamic_range: None,
         };
         assert_ne!(render(&set), render(&plain));
         set.light.enabled = false;
@@ -4661,6 +4795,7 @@ mod tests {
                 vignette_shown: false,
                 grain: 0.0,
                 optics: Optics::default(),
+                calibration: None,
             };
             let mut last = -1.0;
             for i in 0..=1400 {
@@ -5348,6 +5483,7 @@ mod tests {
             vignette_shown: false,
             grain: 0.0,
             optics: Optics::default(),
+            calibration: None,
         };
         let g = guide.map(|g| (g.at(x as f32 + 0.5, y as f32 + 0.5), g.range));
         let px = image.pixel(x, y);
@@ -6454,6 +6590,7 @@ mod tests {
             vignette_shown: false,
             grain: 0.0,
             optics: Optics::default(),
+            calibration: None,
         };
         let m = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let out = finish_pixel(px, &global, &[], &m);
@@ -6504,6 +6641,7 @@ mod tests {
             vignette_shown: false,
             grain: 0.0,
             optics: Optics::default(),
+            calibration: None,
         };
         let bare = Baked {
             fujifilm: None,
@@ -6597,6 +6735,7 @@ mod tests {
             vignette_shown: false,
             grain: 0.0,
             optics: Optics::default(),
+            calibration: None,
         };
         let local = Baked {
             fujifilm: None,
@@ -8608,5 +8747,178 @@ mod depth_tests {
             }
         }
         [r, g, b]
+    }
+}
+
+/// S45: the continuous Dynamic range shoulder. The old engine's formula
+/// on the working space's luminance; 100 or absent is a no-op.
+#[cfg(test)]
+mod s45_dynamic_range_tests {
+    use super::*;
+
+    #[test]
+    fn absent_or_100_is_identity() {
+        let c = [0.3, 0.4, 0.2];
+        assert_eq!(dynamic_range_pixel(c, 100.0), c);
+        assert_eq!(dynamic_range_pixel(c, 50.0), c);
+        assert_eq!(dynamic_range_pixel(c, f32::NAN), c);
+    }
+
+    #[test]
+    fn only_the_bright_side_moves_and_hue_is_held() {
+        let shadow = [0.1, 0.06, 0.03];
+        let mid = [MID_GREY, MID_GREY, MID_GREY];
+        let high = [0.8, 0.4, 0.2];
+        for dr in [200.0, 400.0] {
+            assert_eq!(dynamic_range_pixel(shadow, dr), shadow);
+            assert_eq!(dynamic_range_pixel(mid, dr), mid);
+            let out = dynamic_range_pixel(high, dr);
+            for i in 0..3 {
+                assert!(out[i] < high[i]);
+                assert!((out[i] / out[1] - high[i] / high[1]).abs() < 1e-6);
+                assert!(out[i] > 0.0);
+            }
+        }
+        assert!(
+            dynamic_range_pixel(high, 400.0)[0] < dynamic_range_pixel(high, 200.0)[0]
+        );
+    }
+
+    #[test]
+    fn matches_the_old_knee_and_is_deterministic() {
+        let c = [0.6, 0.4, 0.2];
+        let lum = LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
+        let ratio = 2.0;
+        let k = (ratio - 1.0) / ((ratio - MID_GREY) * (1.0 - MID_GREY));
+        let target = MID_GREY + (lum - MID_GREY) / (1.0 + k * (lum - MID_GREY));
+        let out = dynamic_range_pixel(c, 200.0);
+        let expected = c.map(|v| v * (target / lum));
+        for i in 0..3 {
+            assert!((out[i] - expected[i]).abs() < 1e-6);
+        }
+        assert_eq!(out, dynamic_range_pixel(c, 200.0));
+    }
+}
+
+/// S45: the Camera calibration stage. The reference repeats Fujify's
+/// `BuildCalibrationMatrix` / `ApplyCalibrationPixel` in linear sRGB.
+#[cfg(test)]
+mod s45_calibration_tests {
+    use super::*;
+    use greycard_core::color::{apply3, invert3};
+
+    fn old_matrix(cal: &CameraCalibration) -> Matrix3 {
+        fn shift(idx: usize, hue: f32, sat: f32) -> [f32; 3] {
+            let base: [f32; 3] = match idx {
+                0 => [1.0, 0.0, 0.0],
+                1 => [0.0, 1.0, 0.0],
+                _ => [0.0, 0.0, 1.0],
+            };
+            let lum = 0.2126 * base[0] + 0.7152 * base[1] + 0.0722 * base[2];
+            let chroma = [base[0] - lum, base[1] - lum, base[2] - lum];
+            let ortho: [f32; 3] = match idx {
+                0 => [0.0, 0.75, -0.75],
+                1 => [-0.70, 0.0, 0.70],
+                _ => [0.75, -0.75, 0.0],
+            };
+            let s = 1.0 + sat.clamp(-100.0, 100.0) / 100.0 * 0.45;
+            let h = hue.clamp(-100.0, 100.0) / 100.0 * 0.35;
+            [lum + s * (chroma[0] + h * ortho[0]),
+             lum + s * (chroma[1] + h * ortho[1]),
+             lum + s * (chroma[2] + h * ortho[2])]
+        }
+        let cr = shift(0, cal.red_hue, cal.red_saturation);
+        let cg = shift(1, cal.green_hue, cal.green_saturation);
+        let cb = shift(2, cal.blue_hue, cal.blue_saturation);
+        let mut m = [
+            [cr[0], cg[0], cb[0]],
+            [cr[1], cg[1], cb[1]],
+            [cr[2], cg[2], cb[2]],
+        ];
+        for row in &mut m {
+            let sum = row[0] + row[1] + row[2];
+            if sum.abs() > 1e-5 {
+                for v in row {
+                    *v /= sum;
+                }
+            }
+        }
+        m
+    }
+
+    fn old_pixel(c: [f32; 3], cal: &CameraCalibration) -> [f32; 3] {
+        let to_srgb = crate::fujifilm::working_to_srgb_rows();
+        let from_srgb = invert3(to_srgb).unwrap();
+        let mut s = apply3(&old_matrix(cal), apply3(&to_srgb, c));
+        let t = cal.shadow_tint.clamp(-100.0, 100.0) / 100.0 * 0.045;
+        if t != 0.0 {
+            let lum = (0.2126 * s[0] + 0.7152 * s[1] + 0.0722 * s[2]).max(0.0);
+            let st = t / (1.0 + lum * 8.0);
+            s[0] *= 1.0 + 0.5 * st;
+            s[1] *= 1.0 - st;
+            s[2] *= 1.0 + 0.5 * st;
+        }
+        apply3(&from_srgb, s).map(|v| v.max(0.0))
+    }
+
+    #[test]
+    fn neutral_is_absent_and_white_stays_neutral() {
+        assert!(CalibrationPlan::of(&CameraCalibration::default()).is_none());
+        let cal = CameraCalibration {
+            red_hue: 100.0,
+            red_saturation: -100.0,
+            green_hue: -80.0,
+            green_saturation: 90.0,
+            blue_hue: 60.0,
+            blue_saturation: 70.0,
+            ..CameraCalibration::default()
+        };
+        let plan = CalibrationPlan::of(&cal).unwrap();
+        for v in plan.pixel([1.0, 1.0, 1.0]) {
+            assert!((v - 1.0).abs() < 1e-4);
+        }
+        for v in plan.pixel([0.18, 0.18, 0.18]) {
+            assert!((v - 0.18).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn shadow_tint_is_magenta_at_black_and_fades_with_luma() {
+        let cal = CameraCalibration {
+            shadow_tint: 100.0,
+            ..CameraCalibration::default()
+        };
+        let plan = CalibrationPlan::of(&cal).unwrap();
+        let dark = plan.pixel([0.01, 0.01, 0.01]);
+        assert!(dark[0] > dark[1] && dark[2] > dark[1]);
+        let bright = plan.pixel([0.8, 0.8, 0.8]);
+        assert!(dark[0] / dark[1] > bright[0] / bright[1]);
+    }
+
+    #[test]
+    fn matches_the_old_formula_and_is_deterministic() {
+        let cal = CameraCalibration {
+            shadow_tint: 35.0,
+            red_hue: 20.0,
+            red_saturation: 40.0,
+            green_hue: -15.0,
+            green_saturation: 30.0,
+            blue_hue: 10.0,
+            blue_saturation: -20.0,
+        };
+        let plan = CalibrationPlan::of(&cal).unwrap();
+        for c in [
+            [0.02, 0.03, 0.01],
+            [0.18, 0.18, 0.18],
+            [0.2, 0.35, 0.1],
+            [0.8, 0.6, 0.4],
+        ] {
+            let got = plan.pixel(c);
+            let old = old_pixel(c, &cal);
+            for i in 0..3 {
+                assert!((got[i] - old[i]).abs() < 1e-5, "{c:?}: {got:?} {old:?}");
+            }
+            assert_eq!(got, plan.pixel(c));
+        }
     }
 }
