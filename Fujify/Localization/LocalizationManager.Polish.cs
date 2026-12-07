@@ -369,6 +369,7 @@ namespace Fujify.Localization
             dict["EditorGcNoticeTitle"] = "GreyCard engine";
             dict["EditorGcNoticeMessage"] = "Saved controls not applied by the GreyCard engine: {0}. Their values are kept; nothing was rewritten.";
             dict["EditorGcNoticeDismiss"] = "Dismiss";
+            dict["EditorDynamicRange"] = "DRange";
             dict["EditorCalibration"] = "CALIBRATION";
             dict["EditorCalShadowTint"] = "Shadow Tint";
             dict["EditorCalRedHue"] = "Red Primary Hue";

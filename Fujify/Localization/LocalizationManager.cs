@@ -1047,6 +1047,7 @@ namespace Fujify.Localization
                 ["AutoOpenInCaptureOneDesc"] = "Lance automatiquement Capture One avec les fichiers RAF traités",
             };
             fr["EditorExportWideGamutNote"] = "Les exports à gamme étendue convertissent des pixels issus d'un résultat limité au sRGB d'affichage ; les nouvelles couleurs hors sRGB ne sont pas récupérées.";
+            fr["EditorDynamicRange"] = "DRange";
             fr["EditorCalibration"] = "CALIBRATION";
             fr["EditorCalShadowTint"] = "Shadow Tint";
             fr["EditorCalRedHue"] = "Red Primary Hue";
@@ -1378,6 +1379,7 @@ namespace Fujify.Localization
                 ["AutoOpenInCaptureOneDesc"] = "Inicia Capture One automáticamente con los archivos RAF procesados",
             };
             es["EditorExportWideGamutNote"] = "Las exportaciones de gama amplia convierten píxeles de un resultado limitado al sRGB de pantalla; el color nuevo fuera de sRGB no se recupera.";
+            es["EditorDynamicRange"] = "DRange";
             es["EditorCalibration"] = "CALIBRATION";
             es["EditorCalShadowTint"] = "Shadow Tint";
             es["EditorCalRedHue"] = "Red Primary Hue";
@@ -1709,6 +1711,7 @@ namespace Fujify.Localization
                 ["AutoOpenInCaptureOneDesc"] = "Startet Capture One automatisch mit verarbeiteten RAF-Dateien",
             };
             de["EditorExportWideGamutNote"] = "Exporte mit großem Farbraum wandeln Pixel aus einem auf Anzeige-sRGB begrenzten Ergebnis um; neue Farben außerhalb von sRGB werden nicht zurückgewonnen.";
+            de["EditorDynamicRange"] = "DRange";
             de["EditorCalibration"] = "CALIBRATION";
             de["EditorCalShadowTint"] = "Shadow Tint";
             de["EditorCalRedHue"] = "Red Primary Hue";
