@@ -35,7 +35,8 @@ namespace Fujify.Tests
         {
             Assert.Equal(8, GreyCardNative.ErrViewportTimeout);
             Assert.Equal(9, GreyCardNative.ErrViewportDeviceLost);
-            Assert.Equal(8u, GreyCardNative.AbiVersion);
+            Assert.True(GreyCardNative.AbiVersion >= 8u,
+                "the viewport statuses exist since ABI 8; later bumps must keep them");
         }
 
         [Fact]
