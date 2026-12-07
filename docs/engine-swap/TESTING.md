@@ -743,6 +743,58 @@ remain: picking swatches on saturated fabric, foliage and sky, the
 range preview's grey-out and the mask overlay over it, multiple swatches
 in list order, compare dropping them, and fit/zoom/export parity.
 
+Gate record, 2026-12-07, release gate at master `0c48b22`.
+One full-fledged release gate on the current `master` tip
+`0c48b22a5824631f4fc4b45d9bda807560f2451d`, with no fixes made. The
+tracked tree was clean at start and end (untracked `PROJECT_HANDOFF.md`,
+`cpde_review.txt` and `fuji_samples/` only). An active `Fujify.Android`
+Debug build and its MSBuild/compiler servers were present at the start;
+that build finished on its own, and `dotnet build-server shutdown` then
+left no cargo, rustc, rust-analyzer, dotnet or testhost process. The
+vendored snapshot matches 740 files; the lensfun snapshot matches 56
+files, 1062 cameras, 1580 lenses and 52 mounts.
+`verify-greycard-ffi.ps1` found `Fujify/libs/win-x64/greycard_ffi.dll`
+stale or missing, rebuilt it with `build-greycard-ffi.ps1`, and then
+matched `FINGERPRINT.txt`
+`07b01889300c255d98c61a46ddb7450e341fc1c6b119fd04977a52890b211c58` at
+ABI 9.
+
+Native (rustc 1.99.1): `cargo test -p greycard-edit` ran 773 tests
+(764 passed, 9 ignored, 0 failed) plus one doc-test pass;
+`cargo test -p greycard-render` ran 311 passed, 5 ignored, 0 failed in
+the test binaries, with two doc-test targets carrying 1 ignored each;
+`cargo test` in `native/greycard_ffi` ran the FFI suite 80 passed /
+2 ignored / 0 failed and the patch regression 27/27.
+
+C#: `pwsh scripts/run-tests-batched.ps1 -All` exited 1 in 665.2 s across
+110 class runs (41 serial, 69 light at 3 parallel; 991 discovered cases
+by `--list-tests`): 977 passed, 3 failed, 11 skipped. The only failure
+is `GreyCardDynamicRangeStudyTests` (Study, S32), 3 of its 6 cases:
+`GreyCardPreviewDoesNotReadDynamicRange` failed for all three RAWs at
+`Assert.Equal(dr100, dr200)` (D60 byte 104 blue 203 -> 202; X-T4
+position 460 212,209,198 -> 206,203,191; Z6 position 0
+240,245,255 -> 224,231,244). The S32 study asserts the GreyCard preview
+is byte-identical at DR 100/200/400, but the S45 dynamic-range merge
+(`4e74bab`) deliberately made the GreyCard rail honor
+`light.tone.dynamic_range`; the study is stale and the owner is S45
+dynamic range, not the default engine. On the previous green full gate
+(`2b1e6e5`, C4 milestone, 109 class runs, 0 failures) this class existed
+with the same `Study` trait and passed; `2b1e6e5` is an ancestor of both
+`4e74bab` and `7b56b34`, so the failure is new to this gate (determined
+from history and the recorded gate, not by re-running the old checkout).
+The 11 skipped cases are the static visual-inspection stubs:
+`ScreenshotVerificationTests` 7 (manual artifact generation; headless
+rendering deadlocks and runner path issues), `WindowDecorationsTests` 3
+and `RightSidebarScrollTests` 1 (need the headless platform runner in
+Avalonia 12). No native case was skipped: the DLL and `test_files/` were
+present.
+
+`DefaultEngineByteIdentityTests` ran 3/3 and the six SHA-256 hashes
+match S33/S14 byte-for-byte: D60 neutral `662813…` / flog2 `5cb590…`,
+X-T4 neutral `828811…` / flog2 `21cb9a…`, Z6 neutral `8094dc…` / flog2
+`4cc202…`. The `wip/engine-switch` × `master` merge-tree dry check is
+clean (tree `d0096bad…`, no conflicts), taken before this docs commit.
+
 ## Commands
 
 | Loop | Command | What runs |
