@@ -35,6 +35,57 @@ namespace Fujify.Services
         private static bool _resolverRegistered;
         private static readonly object _initLock = new();
 
+        private static readonly HashSet<string> KnownLibraries = new(StringComparer.Ordinal)
+        {
+            "dnglab_ffi",
+            "raw2raf_ffi",
+            "render_gpu_ffi",
+            "greycard_ffi"
+        };
+
+        internal static bool IsKnownLibrary(string libraryName) => KnownLibraries.Contains(libraryName);
+
+        internal static string LibraryFileName(string libraryName, bool windows, bool apple) =>
+            windows ? $"{libraryName}.dll" : apple ? $"lib{libraryName}.dylib" : $"lib{libraryName}.so";
+
+        /// <summary>
+        /// The export probed to decide whether a library was statically linked
+        /// into the iOS main program instead of shipped as a bundle dylib.
+        /// </summary>
+        internal static string? IOSStaticProbeSymbol(string libraryName) =>
+            libraryName == "greycard_ffi" ? "gc_abi_version" : null;
+
+        internal static bool TryIOSStaticHandle(string libraryName, out IntPtr handle)
+        {
+            handle = IntPtr.Zero;
+            if (!OperatingSystem.IsIOS())
+            {
+                return false;
+            }
+
+            string? probe = IOSStaticProbeSymbol(libraryName);
+            if (probe is null)
+            {
+                return false;
+            }
+
+            try
+            {
+                IntPtr main = NativeLibrary.GetMainProgramHandle();
+                if (main != IntPtr.Zero && NativeLibrary.TryGetExport(main, probe, out _))
+                {
+                    handle = main;
+                    return true;
+                }
+            }
+            catch
+            {
+                // The runtime may not expose a main program handle here.
+            }
+
+            return false;
+        }
+
         public static void EnsureRegistered()
         {
             lock (_initLock)
@@ -54,9 +105,16 @@ namespace Fujify.Services
 
         public static IntPtr DllImportResolver(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
         {
-            if (libraryName != "dnglab_ffi" && libraryName != "raw2raf_ffi" && libraryName != "render_gpu_ffi" && libraryName != "greycard_ffi")
+            if (!IsKnownLibrary(libraryName))
             {
                 return IntPtr.Zero;
+            }
+
+            // 0. iOS: a statically linked library lives in the main program,
+            // not in a loadable bundle dylib.
+            if (TryIOSStaticHandle(libraryName, out IntPtr iosStaticHandle))
+            {
+                return iosStaticHandle;
             }
 
             // 1. Direct try via standard dynamic linker
@@ -66,25 +124,8 @@ namespace Fujify.Services
             }
 
             string baseDir = AppContext.BaseDirectory ?? AppDomain.CurrentDomain.BaseDirectory;
-            string osExt;
-            string prefix = "";
-
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
-                osExt = ".dll";
-            }
-            else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX) || OperatingSystem.IsIOS() || OperatingSystem.IsMacCatalyst())
-            {
-                osExt = ".dylib";
-                prefix = "lib";
-            }
-            else
-            {
-                osExt = ".so";
-                prefix = "lib";
-            }
-
-            string fileName = $"{prefix}{libraryName}{osExt}";
+            bool apple = RuntimeInformation.IsOSPlatform(OSPlatform.OSX) || OperatingSystem.IsIOS() || OperatingSystem.IsMacCatalyst();
+            string fileName = LibraryFileName(libraryName, RuntimeInformation.IsOSPlatform(OSPlatform.Windows), apple);
 
             if (NativeLibrary.TryLoad(fileName, assembly, searchPath, out directHandle))
             {

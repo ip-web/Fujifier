@@ -19,6 +19,7 @@
 
 using System;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -67,7 +68,7 @@ namespace Fujify.Services.PhotoEditor
                 Kind = primary.Kind,
                 FallbackReason = primary.IsAvailable
                     ? $"{primary.Kind} preview is not implemented; using the Fujify fallback."
-                    : $"{primary.Kind} render engine is unavailable; using the Fujify fallback."
+                    : $"{primary.Kind} render engine is unavailable on {RuntimeInformation.RuntimeIdentifier}; using the Fujify fallback."
             };
         }
 
