@@ -308,9 +308,7 @@ jobs:
           mkdir -p Fujify/libs/osx-arm64 Fujify.iOS/Frameworks
           cp artifacts/osx-arm64/libgreycard_ffi.dylib Fujify/libs/osx-arm64/
           cp artifacts/ios-arm64/libgreycard_ffi.a Fujify.iOS/Frameworks/libgreycard_ffi.a
-          cp artifacts/ios-arm64/libgreycard_ffi.dylib Fujify.iOS/Frameworks/
           cp artifacts/iossim-universal/libgreycard_ffi.a Fujify.iOS/Frameworks/libgreycard_ffi_sim.a
-          cp artifacts/iossim-universal/libgreycard_ffi.dylib Fujify.iOS/Frameworks/libgreycard_ffi_sim.dylib
           ls -l Fujify/libs/osx-arm64 Fujify.iOS/Frameworks
 
       - name: Set up .NET
@@ -350,4 +348,3 @@ jobs:
           BIN=$(find "$APP" -maxdepth 1 -type f -perm -111 | head -1)
           echo "app=$APP binary=$BIN"
           nm -gU "$BIN" | grep -E "_gc_(abi_version|preview_region)" | head -5
-          test -f "$APP/Frameworks/libgreycard_ffi.dylib"
