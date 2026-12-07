@@ -1488,3 +1488,34 @@ intent and thumbnail loading, the Android share chooser, camera
 settings visuals on a phone, camera defaults taking effect, lock/unlock
 and camera-stealing recovery, real pinch-zoom feel (including physical
 lens hops), and the landscape HUD on notch phones.
+
+GreyCard FFI platform CI and iOS head (2026-12-07). Branch
+`feat/greycard-platforms` merged into `master` as `c19feb7` (merge commit;
+`master` had advanced to `ee5a97c` with the camera UX milestone, so a
+fast-forward was not possible; the merge tree `4ef6a931...` equals the
+dry-run tree and the `wip/engine-switch` x `master` dry-check is clean at
+the same tree). The merge brought `master` `5ddfd84`; only
+`native/greycard_ffi/FINGERPRINT.txt` and `VENDORED_SNAPSHOT.sha256`
+conflicted and both were regenerated with `scripts/update-greycard-*.ps1`
+after the source merge rather than hand-merged. The final fingerprint is
+`b99ad6dc...` at ABI 9, the vendored snapshot matches 742 files, and the
+win-x64 DLL rebuilt with `scripts/build-greycard-ffi.ps1` matches it. The
+merge exposed two unused imports in `native/greycard_ffi/src/fill.rs` from
+the red-eye/fill port; they moved into the test module so the CI
+`RUSTFLAGS=-D warnings` build passes. CI run `47921689900` at `731444f`:
+Linux x64, Linux arm64 (native `ubuntu-24.04-arm`, no cross-compile),
+macOS/iOS and Windows all green. The optional heads job now builds the
+macOS head and both unsigned iOS device and simulator heads after
+`Fujify.iOS.csproj` passes `FujifyBundleNativeLibs=false` to the core
+project; its final `nm -gU` static-symbol probe remains red because
+`-U` lists only undefined symbols, a false negative, so the job stays
+optional. The push-triggered run needed three `gh run rerun --failed`
+attempts for macOS runner acquisition (infrastructure) before the heads
+job got a runner. Local gate: Debug win-x64 0 warnings, Release test
+project 0 warnings, 26 touched/SMOKE classes exit 0 in 45.1 s,
+`DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes identical
+to the baseline (D60 `662813ef...`/`5cb59070...`, X-T4
+`82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`), and the FFI
+crate's 96 lib tests plus 27 patch-regression tests pass locally.
+Device-unverified: a real iPhone load of the statically linked `gc_*`
+exports, and the camera head on hardware.
