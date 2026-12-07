@@ -35,6 +35,7 @@ namespace Fujify.Android
         private ImageReader? _previewReader;
         private ImageReader? _jpegReader;
         private ImageReader? _rawReader;
+        private ImageReader? _jpegBurstReader;
 
         private string _activeCameraId = string.Empty;
         private string _activeLensId = string.Empty;
@@ -56,6 +57,7 @@ namespace Fujify.Android
         private PreviewListener? _previewListener;
         private StillJpegListener? _jpegListener;
         private StillRawListener? _rawListener;
+        private JpegBurstListener? _jpegBurstListener;
 
         private TaskCompletionSource<CameraCaptureResult>? _captureTcs;
         private TotalCaptureResult? _pendingCaptureResult;
@@ -67,6 +69,13 @@ namespace Fujify.Android
         private List<CameraRawFrame>? _burstFrames;
         private int _burstTargetCount;
         private bool _isCapturingBurst;
+
+        private const int JpegBurstMaxFrames = 8;
+        private TaskCompletionSource<IReadOnlyList<CameraBurstFrame>>? _jpegBurstTcs;
+        private List<JpegBurstFrameData>? _jpegBurstFrames;
+        private int _jpegBurstTargetCount;
+        private CameraBurstAsShot? _jpegBurstAsShot;
+        private CameraBurstSourceFormat _jpegBurstSourceFormat = CameraBurstSourceFormat.Yuv420888;
 
         private AndroidCameraPreviewGlView? _glView;
         private Surface? _activePreviewTargetSurface;
@@ -795,6 +804,7 @@ namespace Fujify.Android
 
             var map = capChars.Get(CameraCharacteristics.ScalerStreamConfigurationMap) as StreamConfigurationMap
                 ?? (_activeChars.Get(CameraCharacteristics.ScalerStreamConfigurationMap) as StreamConfigurationMap);
+            var burstConfig = PickJpegBurstConfiguration(map);
             Size jpegSize = PickBestSize(map?.GetOutputSizes((int)ImageFormatType.Jpeg), maxW: 4096, maxH: 3072) ?? new Size(1920, 1080);
             double sensorAspect = jpegSize.Height > 0 ? (double)jpegSize.Width / jpegSize.Height : (4.0 / 3.0);
             if (capChars.Get(CameraCharacteristics.SensorInfoActiveArraySize) is global::Android.Graphics.Rect activeRect &&
@@ -894,6 +904,25 @@ namespace Fujify.Android
                 }
             }
 
+            if (burstConfig is { } burst)
+            {
+                try
+                {
+                    _jpegBurstReader = ImageReader.NewInstance(burst.Size.Width, burst.Size.Height, burst.ImageFormat, JpegBurstMaxFrames);
+                    _jpegBurstListener = new JpegBurstListener(this);
+                    _jpegBurstReader.SetOnImageAvailableListener(_jpegBurstListener, _bgHandler);
+                    _jpegBurstSourceFormat = burst.SourceFormat;
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("FujifierCamera", $"JPEG burst ImageReader disabled: {ex.Message}");
+                    try { _jpegBurstReader?.Close(); } catch { }
+                    _jpegBurstReader = null;
+                    _jpegBurstListener = null;
+                    _capabilities = CloneWithoutJpegBurst(_capabilities);
+                }
+            }
+
             var openTcs = new TaskCompletionSource<CameraDevice?>(TaskCreationOptions.RunContinuationsAsynchronously);
             _manager.OpenCamera(_activeCameraId, new DeviceStateCallback(openTcs, this), _bgHandler);
 
@@ -926,10 +955,31 @@ namespace Fujify.Android
             var baseSurfaces = new List<Surface> { previewTargetSurface, _jpegReader.Surface! };
             var allSurfaces = new List<Surface>(baseSurfaces);
             if (_rawReader?.Surface != null) allSurfaces.Add(_rawReader.Surface);
+            var surfacesWithoutJpegBurst = new List<Surface>(allSurfaces);
+            if (_jpegBurstReader?.Surface != null) allSurfaces.Add(_jpegBurstReader.Surface);
 
             try
             {
-                _session = await CreateCaptureSessionWithFallbackAsync(_device, allSurfaces, _activePhysicalCameraId, ct).ConfigureAwait(false);
+                if (_jpegBurstReader != null)
+                {
+                    try
+                    {
+                        _session = await CreateCaptureSessionWithFallbackAsync(_device, allSurfaces, _activePhysicalCameraId, ct).ConfigureAwait(false);
+                    }
+                    catch when (!ct.IsCancellationRequested && !_isClosing)
+                    {
+                        Log.Warn("FujifierCamera", "Retrying Camera2 capture session without the JPEG burst surface.");
+                        try { _jpegBurstReader.Close(); } catch { }
+                        _jpegBurstReader = null;
+                        _jpegBurstListener = null;
+                        _capabilities = CloneWithoutJpegBurst(_capabilities);
+                        _session = await CreateCaptureSessionWithFallbackAsync(_device, surfacesWithoutJpegBurst, _activePhysicalCameraId, ct).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    _session = await CreateCaptureSessionWithFallbackAsync(_device, surfacesWithoutJpegBurst, _activePhysicalCameraId, ct).ConfigureAwait(false);
+                }
             }
             catch when (_rawReader != null && !ct.IsCancellationRequested && !_isClosing)
             {
@@ -948,7 +998,7 @@ namespace Fujify.Android
                         _glView.SetFrameGeometry(_gpuPreviewW, _gpuPreviewH, _isFront);
                         try
                         {
-                            _session = await CreateCaptureSessionWithFallbackAsync(_device, allSurfaces, _activePhysicalCameraId, ct).ConfigureAwait(false);
+                            _session = await CreateCaptureSessionWithFallbackAsync(_device, surfacesWithoutJpegBurst, _activePhysicalCameraId, ct).ConfigureAwait(false);
                             steppedDownPreview = _session != null;
                         }
                         catch { steppedDownPreview = false; }
@@ -1086,6 +1136,9 @@ namespace Fujify.Android
             SupportsRawCapture = src.SupportsRawCapture,
             SupportsFlash = src.SupportsFlash,
             SupportsLinearTonemap = src.SupportsLinearTonemap,
+            SupportsJpegBurst = src.SupportsJpegBurst,
+            MaxJpegBurstFrames = src.MaxJpegBurstFrames,
+            JpegBurstSourceFormat = src.JpegBurstSourceFormat,
             Lenses = lenses,
             ActiveLensId = activeLensId,
             MinZoomRatio = src.MinZoomRatio,
@@ -1117,6 +1170,43 @@ namespace Fujify.Android
             SupportsRawCapture = false,
             SupportsFlash = src.SupportsFlash,
             SupportsLinearTonemap = src.SupportsLinearTonemap,
+            SupportsJpegBurst = src.SupportsJpegBurst,
+            MaxJpegBurstFrames = src.MaxJpegBurstFrames,
+            JpegBurstSourceFormat = src.JpegBurstSourceFormat,
+            Lenses = src.Lenses,
+            ActiveLensId = src.ActiveLensId,
+            MinZoomRatio = src.MinZoomRatio,
+            MaxZoomRatio = src.MaxZoomRatio,
+            CurrentZoomRatio = src.CurrentZoomRatio,
+            PreviewWidth = src.PreviewWidth,
+            PreviewHeight = src.PreviewHeight
+        };
+
+        private static MobileCameraCapabilities CloneWithoutJpegBurst(MobileCameraCapabilities src) => new()
+        {
+            IsAvailable = src.IsAvailable,
+            SupportsManualIso = src.SupportsManualIso,
+            MinIso = src.MinIso,
+            MaxIso = src.MaxIso,
+            SupportsManualShutter = src.SupportsManualShutter,
+            MinShutterSeconds = src.MinShutterSeconds,
+            MaxShutterSeconds = src.MaxShutterSeconds,
+            SupportsVariableAperture = src.SupportsVariableAperture,
+            AvailableApertures = src.AvailableApertures,
+            CurrentApertureFStop = src.CurrentApertureFStop,
+            SupportsExposureCompensation = src.SupportsExposureCompensation,
+            MinEvBias = src.MinEvBias,
+            MaxEvBias = src.MaxEvBias,
+            EvBiasStep = src.EvBiasStep,
+            SupportsManualWhiteBalance = src.SupportsManualWhiteBalance,
+            SupportsManualFocus = src.SupportsManualFocus,
+            MinimumFocusDistanceDiopters = src.MinimumFocusDistanceDiopters,
+            SupportsRawCapture = src.SupportsRawCapture,
+            SupportsFlash = src.SupportsFlash,
+            SupportsLinearTonemap = src.SupportsLinearTonemap,
+            SupportsJpegBurst = false,
+            MaxJpegBurstFrames = 0,
+            JpegBurstSourceFormat = src.JpegBurstSourceFormat,
             Lenses = src.Lenses,
             ActiveLensId = src.ActiveLensId,
             MinZoomRatio = src.MinZoomRatio,
@@ -1143,6 +1233,10 @@ namespace Fujify.Android
                 _rawReader = null;
                 _pendingRawImage?.Close();
                 _pendingRawImage = null;
+                try { _jpegBurstReader?.Close(); } catch { }
+                _jpegBurstReader = null;
+                _jpegBurstListener = null;
+                FinalizeJpegBurstLocked();
             }
         }
 
@@ -1179,6 +1273,8 @@ namespace Fujify.Android
 
             bool hasFlash = false;
             try { hasFlash = (chars.Get(CameraCharacteristics.FlashInfoAvailable) as Java.Lang.Boolean)?.BooleanValue() ?? false; } catch { }
+
+            var burstConfig = PickJpegBurstConfiguration(chars.Get(CameraCharacteristics.ScalerStreamConfigurationMap) as StreamConfigurationMap);
 
             // Keep Camera2 ISP on HighQuality/Fast so vendor ADRC/LTM maintain accurate midtone
             // exposure and shadow lift; overriding ContrastCurve disables ADRC and drops exposure ~2 EV.
@@ -1254,6 +1350,9 @@ namespace Fujify.Android
                 SupportsRawCapture = supportsRaw,
                 SupportsFlash = hasFlash,
                 SupportsLinearTonemap = false,
+                SupportsJpegBurst = burstConfig != null,
+                MaxJpegBurstFrames = burstConfig != null ? JpegBurstMaxFrames : 0,
+                JpegBurstSourceFormat = burstConfig?.SourceFormat ?? CameraBurstSourceFormat.Yuv420888,
                 Lenses = lenses,
                 ActiveLensId = id,
                 MinZoomRatio = MathF.Max(0.2f, minZoomCap),
@@ -1739,6 +1838,209 @@ namespace Fujify.Android
             return await tcs.Task.ConfigureAwait(false);
         }
 
+        public async Task<IReadOnlyList<CameraBurstFrame>> CaptureJpegBurstAsync(int frameCount, CancellationToken ct = default)
+        {
+            int count = Math.Clamp(frameCount, 1, JpegBurstMaxFrames);
+            TaskCompletionSource<IReadOnlyList<CameraBurstFrame>> tcs;
+
+            lock (_sync)
+            {
+                if (_device == null || _session == null || _jpegBurstReader?.Surface == null || _bgHandler == null ||
+                    _isClosing || !_capabilities.SupportsJpegBurst || _jpegBurstTcs != null)
+                {
+                    return Array.Empty<CameraBurstFrame>();
+                }
+
+                tcs = new TaskCompletionSource<IReadOnlyList<CameraBurstFrame>>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _jpegBurstTcs = tcs;
+                _jpegBurstFrames = new List<JpegBurstFrameData>(count);
+                _jpegBurstTargetCount = count;
+                _jpegBurstAsShot = null;
+
+                var lockChars = _physicalChars ?? _activeChars;
+                bool aeLockAvailable = false;
+                bool awbLockAvailable = false;
+                try { aeLockAvailable = (lockChars?.Get(CameraCharacteristics.ControlAeLockAvailable) as Java.Lang.Boolean)?.BooleanValue() == true; } catch { }
+                try { awbLockAvailable = (lockChars?.Get(CameraCharacteristics.ControlAwbLockAvailable) as Java.Lang.Boolean)?.BooleanValue() == true; } catch { }
+                // The lock flags only apply while the matching control runs in auto mode.
+                bool autoExposure = _lastSettings.AutoExposure || !_capabilities.SupportsManualIso || !_capabilities.SupportsManualShutter;
+                bool autoWhiteBalance = _lastSettings.AutoWhiteBalance || !_capabilities.SupportsManualWhiteBalance;
+
+                try
+                {
+                    var requests = new List<CaptureRequest>(count);
+                    for (int i = 0; i < count; i++)
+                    {
+                        var rb = _device.CreateCaptureRequest(CameraTemplate.StillCapture);
+                        rb.AddTarget(_jpegBurstReader.Surface);
+                        ConfigureBuilder(rb, _lastSettings);
+                        if (autoExposure && aeLockAvailable && CaptureRequest.ControlAeLock != null) rb.Set(CaptureRequest.ControlAeLock, true);
+                        if (autoWhiteBalance && awbLockAvailable && CaptureRequest.ControlAwbLock != null) rb.Set(CaptureRequest.ControlAwbLock, true);
+                        requests.Add(rb.Build());
+                    }
+                    _session.CaptureBurst(requests, new JpegBurstDoneCallback(this), _bgHandler);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("FujifierCamera", $"CaptureJpegBurstAsync error: {ex.Message}");
+                    _jpegBurstTcs = null;
+                    _jpegBurstFrames = null;
+                    return Array.Empty<CameraBurstFrame>();
+                }
+            }
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(8));
+            using var reg = timeoutCts.Token.Register(() => FinalizeJpegBurst(tcs));
+            return await tcs.Task.ConfigureAwait(false);
+        }
+
+        private void OnJpegBurstImageAvailable(ImageReader reader)
+        {
+            Image? img = null;
+            try
+            {
+                // AcquireNextImage, not AcquireLatestImage: every frame of the burst must arrive.
+                img = reader.AcquireNextImage();
+                if (img == null) return;
+                var planes = img.GetPlanes();
+                if (planes == null || planes.Length < 3) return;
+
+                var data = new JpegBurstFrameData(
+                    _jpegBurstSourceFormat,
+                    img.Width,
+                    img.Height,
+                    CopyJpegBurstPlane(planes[0]),
+                    CopyJpegBurstPlane(planes[1]),
+                    CopyJpegBurstPlane(planes[2]),
+                    img.Timestamp);
+
+                lock (_sync)
+                {
+                    if (_jpegBurstTcs == null || _jpegBurstFrames == null) return;
+                    _jpegBurstFrames.Add(data);
+                    if (_jpegBurstFrames.Count >= _jpegBurstTargetCount)
+                    {
+                        FinalizeJpegBurstLocked();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("FujifierCamera", $"JPEG burst image warning: {ex.Message}");
+            }
+            finally
+            {
+                if (img != null)
+                {
+                    try { img.Close(); } catch { }
+                    try { img.Dispose(); } catch { }
+                }
+            }
+        }
+
+        private static CameraBurstPlane CopyJpegBurstPlane(Image.Plane plane)
+        {
+            var buf = plane.Buffer;
+            if (buf == null) return new CameraBurstPlane(Array.Empty<byte>(), 0, 0);
+            buf.Rewind();
+            byte[] data = new byte[buf.Remaining()];
+            buf.Get(data);
+            return new CameraBurstPlane(data, plane.RowStride, plane.PixelStride);
+        }
+
+        private void OnJpegBurstCaptureCompleted(TotalCaptureResult result)
+        {
+            lock (_sync)
+            {
+                // The first completed request carries the burst-start as-shot state; AE/AWB are locked from then on.
+                if (_jpegBurstTcs == null || _jpegBurstAsShot != null) return;
+                _jpegBurstAsShot = BuildJpegBurstAsShot(result);
+            }
+        }
+
+        private CameraBurstAsShot BuildJpegBurstAsShot(TotalCaptureResult res)
+        {
+            int iso = _lastSettings.Iso;
+            long expNs = (long)(_lastSettings.ShutterSeconds * 1_000_000_000.0);
+            float[] neutral = [0.5f, 1f, 0.6f];
+            float[] gains = [1f, 1f, 1f, 1f];
+
+            try
+            {
+                if (CaptureResult.SensorSensitivity != null && res.Get(CaptureResult.SensorSensitivity) is Java.Lang.Integer sIso)
+                    iso = sIso.IntValue();
+            }
+            catch { }
+            try
+            {
+                if (CaptureResult.SensorExposureTime != null && res.Get(CaptureResult.SensorExposureTime) is Java.Lang.Long sExp)
+                    expNs = sExp.LongValue();
+            }
+            catch { }
+            try
+            {
+                if (CaptureResult.SensorNeutralColorPoint != null && res.Get(CaptureResult.SensorNeutralColorPoint) is Java.Lang.Object nObj)
+                {
+                    var rats = JNIEnv.GetArray<Rational>(nObj.Handle);
+                    if (rats is { Length: >= 3 })
+                    {
+                        neutral = [rats[0].FloatValue(), rats[1].FloatValue(), rats[2].FloatValue()];
+                    }
+                }
+            }
+            catch { }
+            try
+            {
+                if (CaptureResult.ColorCorrectionGains != null && res.Get(CaptureResult.ColorCorrectionGains) is RggbChannelVector gainsVec)
+                {
+                    gains = [gainsVec.Red, gainsVec.GreenEven, gainsVec.GreenOdd, gainsVec.Blue];
+                }
+            }
+            catch { }
+
+            return new CameraBurstAsShot(iso, expNs, neutral, gains);
+        }
+
+        private void FinalizeJpegBurst(TaskCompletionSource<IReadOnlyList<CameraBurstFrame>> expected)
+        {
+            lock (_sync)
+            {
+                if (_jpegBurstTcs == expected) FinalizeJpegBurstLocked();
+            }
+        }
+
+        private void FinalizeJpegBurstLocked()
+        {
+            var tcs = _jpegBurstTcs;
+            if (tcs == null) return;
+
+            var asShot = _jpegBurstAsShot ?? new CameraBurstAsShot(
+                _lastSettings.Iso,
+                (long)(_lastSettings.ShutterSeconds * 1_000_000_000.0),
+                [0.5f, 1f, 0.6f],
+                [1f, 1f, 1f, 1f]);
+
+            var result = _jpegBurstFrames == null
+                ? Array.Empty<CameraBurstFrame>()
+                : _jpegBurstFrames.Select(f => new CameraBurstFrame
+                {
+                    SourceFormat = f.Format,
+                    Width = f.Width,
+                    Height = f.Height,
+                    Y = f.Y,
+                    U = f.U,
+                    V = f.V,
+                    TimestampNs = f.TimestampNs,
+                    AsShot = asShot
+                }).ToArray();
+
+            _jpegBurstTcs = null;
+            _jpegBurstFrames = null;
+            _jpegBurstAsShot = null;
+            tcs.TrySetResult(result);
+        }
+
         private CameraRawFrame? UnpackRawImage(Image img, TotalCaptureResult? res)
         {
             var planes = img.GetPlanes();
@@ -1962,6 +2264,18 @@ namespace Fujify.Android
             }
         }
 
+        private static (ImageFormatType ImageFormat, CameraBurstSourceFormat SourceFormat, Size Size)? PickJpegBurstConfiguration(StreamConfigurationMap? map)
+        {
+            if (map == null) return null;
+            if (OperatingSystem.IsAndroidVersionAtLeast(31))
+            {
+                var p010 = PickBestSize(map.GetOutputSizes((int)ImageFormatType.YcbcrP010), maxW: 4096, maxH: 3072);
+                if (p010 != null) return (ImageFormatType.YcbcrP010, CameraBurstSourceFormat.P010, p010);
+            }
+            var yuv = PickBestSize(map.GetOutputSizes((int)ImageFormatType.Yuv420888), maxW: 4096, maxH: 3072);
+            return yuv != null ? (ImageFormatType.Yuv420888, CameraBurstSourceFormat.Yuv420888, yuv) : null;
+        }
+
         private static Size? PickBestSize(Size[]? sizes, int maxW, int maxH)
         {
             if (sizes == null || sizes.Length == 0) return null;
@@ -2073,6 +2387,32 @@ namespace Fujify.Android
             public StillRawListener(AndroidCameraService owner) => _owner = owner;
             public void OnImageAvailable(ImageReader? reader) { if (reader != null) _owner.OnRawAvailable(reader); }
         }
+
+        private sealed class JpegBurstListener : Java.Lang.Object, ImageReader.IOnImageAvailableListener
+        {
+            private readonly AndroidCameraService _owner;
+            public JpegBurstListener(AndroidCameraService owner) => _owner = owner;
+            public void OnImageAvailable(ImageReader? reader) { if (reader != null) _owner.OnJpegBurstImageAvailable(reader); }
+        }
+
+        private sealed class JpegBurstDoneCallback : CameraCaptureSession.CaptureCallback
+        {
+            private readonly AndroidCameraService _owner;
+            public JpegBurstDoneCallback(AndroidCameraService owner) => _owner = owner;
+            public override void OnCaptureCompleted(CameraCaptureSession session, CaptureRequest request, TotalCaptureResult result)
+                => _owner.OnJpegBurstCaptureCompleted(result);
+            public override void OnCaptureFailed(CameraCaptureSession session, CaptureRequest request, CaptureFailure failure)
+                => Log.Warn("FujifierCamera", $"JPEG burst capture failed: {failure.Reason}");
+        }
+
+        private sealed record JpegBurstFrameData(
+            CameraBurstSourceFormat Format,
+            int Width,
+            int Height,
+            CameraBurstPlane Y,
+            CameraBurstPlane U,
+            CameraBurstPlane V,
+            long TimestampNs);
 
         private sealed class CaptureDoneCallback : CameraCaptureSession.CaptureCallback
         {
