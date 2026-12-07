@@ -53,6 +53,41 @@ compatible capability, YUV output sizes, logical multi-camera and
 zoom-ratio routing) before it is exposed as a lens, and the surrounding
 service is our own code.
 
+Per-file statements for the camera CPU colour batch in
+`Fujify/Services/Camera/RealTimeFilmPreviewRenderer.cs` (pin above):
+
+- `app/src/main/java/com/hinnka/mycamera/lut/ContrastShader.kt` — the
+  normalized algebraic sigmoid contrast curve was reimplemented in C#.
+  Changes: GLSL to C#; our Contrast -100..100 is mapped to the upstream
+  0.5..1.5 slope; the curve is evaluated per cube entry while baking the
+  33^3 composite cube instead of per viewfinder pixel; the GLSL sampler
+  branch is omitted.
+- `app/src/main/java/com/hinnka/mycamera/lut/ThreeWayColorGradingShader.kt`
+  — the shadow/midtone/highlight wheel grading (hue vector, tonal
+  weights from balance/blending, luminance shift) was reimplemented in
+  C#. Changes: GLSL to C#; our hue degrees map to upstream 0..1 turns,
+  Saturation 0..100 to amount 0..1, Luminance -100..100 to -1..1, Balance
+  -100..100 to -1..1, Blending 0..100 to 0..1; our extra Global wheel is
+  applied as a uniform shift in the same math (upstream has no Global
+  wheel); baked into the composite cube; all non-pointwise upstream
+  branches are omitted.
+- `app/src/main/java/com/hinnka/mycamera/lut/ColorRecipeGl.kt` — the
+  host shader was consulted only for the relative stage order
+  (contrast, then LCH mixer, then three-way grading). It is not ported:
+  its other stages are non-GREEN hosts or already implemented by our
+  own pipeline.
+- `app/src/main/java/com/hinnka/mycamera/lut/PreviewColorShaderModules.kt`
+  (LCH_MIXER and LCH_CLASSIFIERS, roughly lines 78-253) — the 8-band
+  OkLab LCh hue/chroma/lightness mixer and the skin-band classifier in
+  CIE Lab were reimplemented in C#. Changes: GLSL to C#; band centres
+  and coverage weights unchanged; our ColorMixer Hue/Saturation/
+  Luminance ±100 map to -1..1 and SkinAdjustment likewise; baked into the
+  composite cube; the sky, density and LUT-mask classifier branches are
+  omitted.
+
+Test coverage for the reimplementation lives in
+`Fujify.Tests/CameraRenderParityTests.cs`.
+
 Future ported files will be listed in this section with a per-file
 statement of the changes made to them.
 
