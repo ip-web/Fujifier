@@ -863,6 +863,51 @@ namespace Fujify.ViewModels
             }
         }
 
+        public float FlashEffect
+        {
+            get => _recipe.Flash;
+            set
+            {
+                float c = Math.Clamp(value, 0f, 100f);
+                if (MathF.Abs(_recipe.Flash - c) > 0.1f)
+                {
+                    _recipe.Flash = c;
+                    OnPropertyChanged();
+                    BakeRecipe();
+                }
+            }
+        }
+
+        public float SoftLight
+        {
+            get => _recipe.SoftLight;
+            set
+            {
+                float c = Math.Clamp(value, 0f, 100f);
+                if (MathF.Abs(_recipe.SoftLight - c) > 0.1f)
+                {
+                    _recipe.SoftLight = c;
+                    OnPropertyChanged();
+                    BakeRecipe();
+                }
+            }
+        }
+
+        public float SrgbSharpness
+        {
+            get => _recipe.SrgbSharpness;
+            set
+            {
+                float c = Math.Clamp(value, -100f, 100f);
+                if (MathF.Abs(_recipe.SrgbSharpness - c) > 0.1f)
+                {
+                    _recipe.SrgbSharpness = c;
+                    OnPropertyChanged();
+                    BakeRecipe();
+                }
+            }
+        }
+
         public int WbShiftRed
         {
             get => _recipe.WbShiftRed;
@@ -1637,6 +1682,9 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(IsDr400));
             OnPropertyChanged(nameof(TemperatureKelvin));
             OnPropertyChanged(nameof(Tint));
+            OnPropertyChanged(nameof(FlashEffect));
+            OnPropertyChanged(nameof(SoftLight));
+            OnPropertyChanged(nameof(SrgbSharpness));
             OnPropertyChanged(nameof(WbShiftRed));
             OnPropertyChanged(nameof(WbShiftBlue));
             OnPropertyChanged(nameof(Highlights));
