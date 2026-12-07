@@ -75,7 +75,13 @@ namespace Fujify.Services.Camera
     public enum CameraBurstSourceFormat
     {
         Yuv420888,
-        P010
+        P010,
+
+        /// <summary>
+        /// Packed 8-bit BGRA, already display-referred sRGB. Delivered in a single plane with
+        /// pixel stride 4 (see <see cref="CameraBurstFrame.Y"/>); no YUV matrix is applied.
+        /// </summary>
+        Bgra8888
     }
 
     /// <summary>One image plane copied into managed memory, with the strides needed to interpret it.</summary>
@@ -88,6 +94,13 @@ namespace Fujify.Services.Camera
         float[] NeutralRgb,
         float[] ColorCorrectionGains);
 
+    /// <summary>
+    /// One burst frame. For <see cref="CameraBurstSourceFormat.Yuv420888"/> and
+    /// <see cref="CameraBurstSourceFormat.P010"/> the Y/U/V fields are the three YUV planes.
+    /// For <see cref="CameraBurstSourceFormat.Bgra8888"/> the frame is a single plane: the packed
+    /// BGRA bytes live in <see cref="Y"/> with <c>PixelStride = 4</c> and
+    /// <c>RowStride &gt;= Width * 4</c>; <see cref="U"/> and <see cref="V"/> stay empty.
+    /// </summary>
     public sealed class CameraBurstFrame
     {
         public CameraBurstSourceFormat SourceFormat { get; init; }
