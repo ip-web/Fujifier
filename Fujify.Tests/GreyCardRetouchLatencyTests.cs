@@ -105,27 +105,45 @@ namespace Fujify.Tests
                 (tSpot - tPlain).TotalMilliseconds, (tSpot - tNoSharpen).TotalMilliseconds,
                 (tNoise - tSpot).TotalMilliseconds, (tClarity - tSpot).TotalMilliseconds);
 
+            // S43: one dirty region on its own, against the base the last spot
+            // render left cached.
+            var regionEdit = spot.Clone();
+            regionEdit.Spots.Add(Spot(0.6f, 0.5f));
+            // The last engine phases changed the upstream edit; restore
+            // the base the spot edit makes before timing its region.
+            await TimeEngine(engine, image, spot, lift, request);
+            var (rx, ry, rw, rh) = SpotRect(regionEdit.Spots[1], w, h);
+            var swRegion = Stopwatch.StartNew();
+            byte[]? regionBytes = await engine.RenderRetouchRegionAsync(
+                image, regionEdit, lift, 5500f, 0f, rx, ry, rw, rh, CancellationToken.None);
+            swRegion.Stop();
+            _output.WriteLine(
+                "engine dirty region: {0:F0} ms over {1}x{2}{3}",
+                swRegion.Elapsed.TotalMilliseconds, rw, rh,
+                regionBytes == null ? " (fallback)" : "");
+
             // The editor's real single-source path, with the same engine
             // and image the app keeps. After SetupWithoutStarting every
             // continuation would post to Avalonia's dispatcher, so this
             // phase is driven synchronously with RunJobs instead of awaits.
             EnsureAvalonia();
-            var counter = new CountingEngine(engine);
-            var vm = CreateVm(counter, raw, image, spot.Clone(), w, h);
+            var vm = CreateVm(engine, raw, image, spot.Clone(), w, h);
             var sw = new Stopwatch();
 
             double Scenario(string name, Action<RawEditParameters> change)
             {
                 change(vm.SelectedPhoto!.EditParameters);
-                long before = counter.RenderCount;
+                int regionsBefore = engine.RetouchRegionRenders;
                 sw.Restart();
                 Task render = InvokeRender(vm);
                 PumpUntil(() => render.IsCompleted, TimeSpan.FromSeconds(300));
-                long after = counter.RenderCount;
+                int regions = engine.RetouchRegionRenders - regionsBefore;
+                CancelSettle(vm);
                 sw.Stop();
                 _output.WriteLine(
-                    "{0}: {1:F0} ms (engine calls {2}), preview {3}",
-                    name, sw.Elapsed.TotalMilliseconds, after - before,
+                    "{0}: {1:F0} ms ({2}), preview {3}",
+                    name, sw.Elapsed.TotalMilliseconds,
+                    regions > 0 ? "dirty region" : "whole develop",
                     vm.PreviewBitmap == null ? "null" : $"{vm.PreviewBitmap.PixelSize.Width}x{vm.PreviewBitmap.PixelSize.Height}");
                 return sw.Elapsed.TotalMilliseconds;
             }
@@ -157,6 +175,32 @@ namespace Fujify.Tests
             return sw.Elapsed;
         }
 
+        private static (int X, int Y, int W, int H) SpotRect(
+            SpotAdjustment spot, int width, int height)
+        {
+            float aspect = width / (float)Math.Max(1, height);
+            double radius =
+                SpotCoordinateMapper.NativeRadiusPixels(spot.Size, aspect, width) + 4.0;
+            double minX = double.MaxValue, minY = double.MaxValue;
+            double maxX = double.MinValue, maxY = double.MinValue;
+            foreach (MaskStrokePoint point in spot.Points)
+            {
+                (float nx, float ny) = SpotCoordinateMapper.PlaneToNative(
+                    new RawEditParameters(), point.X, point.Y, aspect);
+                double px = nx * width;
+                double py = ny * width;
+                minX = Math.Min(minX, px - radius);
+                minY = Math.Min(minY, py - radius);
+                maxX = Math.Max(maxX, px + radius);
+                maxY = Math.Max(maxY, py + radius);
+            }
+            int x0 = Math.Clamp((int)Math.Floor(minX), 0, width - 1);
+            int y0 = Math.Clamp((int)Math.Floor(minY), 0, height - 1);
+            int x1 = Math.Clamp((int)Math.Ceiling(maxX), x0 + 1, width);
+            int y1 = Math.Clamp((int)Math.Ceiling(maxY), y0 + 1, height);
+            return (x0, y0, x1 - x0, y1 - y0);
+        }
+
         private static SpotAdjustment Spot(float ux, float uy) => new()
         {
             Mode = SpotMode.Heal,
@@ -166,8 +210,22 @@ namespace Fujify.Tests
             Points = [new MaskStrokePoint(ux, uy)]
         };
 
+        private static void CancelSettle(PhotoEditorViewModel vm)
+        {
+            var cts = (CancellationTokenSource?)typeof(PhotoEditorViewModel)
+                .GetField("_retouchSettleCts", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(vm);
+            try { cts?.Cancel(); } catch { }
+            if (typeof(PhotoEditorViewModel)
+                    .GetField("_retouchSettleTask", BindingFlags.Instance | BindingFlags.NonPublic)?
+                    .GetValue(vm) is Task settle)
+            {
+                PumpUntil(() => settle.IsCompleted, TimeSpan.FromSeconds(30));
+            }
+        }
+
         private static PhotoEditorViewModel CreateVm(
-            CountingEngine seam, string path, IOpenImage image, RawEditParameters edit,
+            GreyCardRenderEngine seam, string path, IOpenImage image, RawEditParameters edit,
             int w, int h)
         {
             var vm = new PhotoEditorViewModel(
@@ -207,7 +265,7 @@ namespace Fujify.Tests
             long gen = (long)typeof(PhotoEditorViewModel)
                 .GetField("_renderGeneration", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .GetValue(vm)!;
-            return (Task)method.Invoke(vm, new object?[] { gen, false })!;
+            return (Task)method.Invoke(vm, new object?[] { gen, false, false })!;
         }
 
         private static void PumpUntil(Func<bool> condition, TimeSpan timeout)

@@ -501,3 +501,32 @@ fn patch_0022_optical_finish_remains() {
     }
     assert!(patch("0022-optical-finish.patch").contains("pub struct Optics"));
 }
+
+#[test]
+fn patch_0023_retouch_dirty_region_markers_remain() {
+    let sharpen = read("native/vendor/greycard/crates/greycard-core/src/develop/sharpen.rs");
+    for marker in [
+        "pub fn lstar_of",
+        "pub fn auto_threshold_of",
+        "pub fn sharpen_with_lstar",
+    ] {
+        assert!(sharpen.contains(marker), "0023 lost: {marker}");
+    }
+    let retouch = read("native/vendor/greycard/crates/greycard-core/src/develop/retouch.rs");
+    for marker in ["pub fn apply_at", "pub fn apply_replacement_at"] {
+        assert!(retouch.contains(marker), "0023 lost: {marker}");
+    }
+    let preview = read("native/greycard_ffi/src/preview.rs");
+    for marker in [
+        "pub struct RetouchBaseCache",
+        "pub fn render_retouch_region",
+        "REGION_MAX_FRACTION",
+    ] {
+        assert!(preview.contains(marker), "0023 lost: {marker}");
+    }
+    let ffi = read("native/greycard_ffi/src/lib.rs");
+    for marker in ["gc_preview_region", "GC_ERR_REGION_FALLBACK"] {
+        assert!(ffi.contains(marker), "0023 lost: {marker}");
+    }
+    assert!(patch("0023-retouch-dirty-region.patch").contains("RetouchBaseCache"));
+}

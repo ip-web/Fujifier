@@ -223,3 +223,148 @@ can change pixels outside the box, and when capture sharpen's
 whole-frame automatic threshold/blend is not available from a cached
 full-frame pass. Until that lands, the queue is single-flight and the
 editor shows the refining chip while the old picture stays visible.
+
+## Dirty-region spot updates (S43)
+
+Status: implemented on branch `perf/retouch-dirty-region`. A spot edit
+still renders one full-resolution develop the first time; every later
+add, move, resize, opacity change, mode toggle or delete re-renders
+only the pixels it can change and composites them into the one source
+bitmap. The coordinate contract, the single-source zoom, the initial
+preview fix and the single-flight gate are unchanged. Zero-patch output
+and the saved edit JSON are unchanged.
+
+### What is cached and what re-runs
+
+While a retouch is active, the whole-frame develop keeps, on the open
+GreyCard image:
+
+- the scene-linear working picture **before the retouch** (after white
+  balance, lens, mono filter and noise; 12 bytes a pixel);
+- the capture sharpen's whole-frame **L\* plane**, when its automatic
+  threshold is on (4 bytes a pixel);
+- the patches with the sources the whole-frame pass chose.
+
+The region rail (FFI `gc_preview_region`, ABI 9) crops that base at the
+dirty rectangle plus the reach of everything after the retouch, applies
+every patch whose window meets the crop with `retouch::apply_at` (the
+full frame's window, cover and ring, indexed into the crop), then runs
+local contrast, defringe and capture sharpen on the crop with the
+frame's own radii and L\* threshold, finishes it with the frame's
+vignette/grain positions, and returns BGRA of the requested rectangle.
+The source windows of heal/clone are carried only for the retouch read;
+the stages and finish run on the ROI and its margin after a shrink.
+
+Exactness measures:
+
+- `retouch::apply_at` computes the same cover, ring, source window and
+  box blurs as the whole-frame `apply`, so the retouch pixels are the
+  full develop's, to the bit.
+- capture sharpen tiles start at the crop's edge; the crop is aligned
+  to the frame's tile grid (`tile_for(frame height)`, 16 at least), and
+  its margin is `border + iterations × kernel half + 8`, so the padded
+  tiles and the blend mask are the frame's.
+- the automatic threshold is recomputed from the cached L\* plane with
+  the region's pixels spliced in, so it is the current edit's, not the
+  previous edit's.
+- sources are chosen on the whole frame for a moved/resized/added
+  patch; unchanged patches keep the full pass's chosen source.
+
+### Tolerance and the eventual full render
+
+The region result is held to the full develop within **2 codes of 255
+per channel**. Measured on `Canon-EOS-D60.CRW` with the default capture
+sharpen (auto radius, auto threshold) and local contrast off or at
+texture/clarity/structure: max **1 code**, every scenario (add, move,
+resize, opacity, toggle heal/clone, delete, two overlapping spots, a
+spot at the frame edge). With local contrast on, every band and all
+three at once also measured 1 code.
+
+Any difference is closed by one low-priority whole-frame render 450 ms
+after the last spot edit; if its bytes are the same as the shown
+bitmap it is kept, otherwise the bitmap is replaced silently. Export
+always uses the full develop.
+
+### Fallbacks (whole-frame render)
+
+- a crop, a quarter turn, a mirror, a straighten or a keystone
+  (`geometry_is_identity` false);
+- dehaze (its whole-frame transmission model is fitted on the picture
+  the edit makes; a region would reuse a stale airlight);
+- diffusion or halation glow (the whole-frame glow pre-pass);
+- any mask (the mask finish and develop deltas are not region-shaped
+  yet);
+- an edit whose upstream fields changed (white balance, exposure,
+  lens, noise, detail, sharpen, geometry, base lift, as-shot, overlays);
+- a missing whole-frame base or L\* plane (reduced open, over budget,
+  first edit, or a full render with a different upstream);
+- a region past 35% of the frame, or a stage reach past 2048 px;
+- a fixed capture-sharpen threshold needs no plane, but an automatic
+  one without the cached plane is refused.
+
+Masks and glow are also what the old S42 note expected the next step
+to fall back on; dehaze is refused rather than approximated because its
+airlight is a whole-frame statistic that a spot can move.
+
+### Measurements (30.1 MP, Canon-5D-Mark-IV.CR2, Release)
+
+Same RAW and scenarios as the S42 table, through the editor's real
+single-source path (`GreyCardRetouchLatencyTests`, run 2026-12-07):
+
+| editor step | S42 (full develop) | S43 |
+|---|---:|---:|
+| add first spot (whole develop, fills the caches) | 2437 ms | 2580 ms |
+| add second spot | 2929 ms | 483 ms |
+| move second spot | 2966 ms | 533 ms |
+| opacity change | 2921 ms | 494 ms |
+| radius change (0.05 → 0.08) | 3588 ms | 1551 ms |
+| toggle heal/clone (at 0.08) | 2647 ms | 641 ms |
+
+The first add is the same whole develop plus filling the caches
+(about +0.1-0.2 s). At a 0.05 spot the add, move and opacity edits are
+483-533 ms, 5.6-6.1× faster; the toggle at 0.08 is 641 ms (4.1×). A
+0.08-of-long-edge spot (radius 537 px) is 2.3× faster at 1.55 s
+because its region is 0.35 of the frame; larger spots fall back. A directly timed engine region for a new 0.05 spot
+measured 812 ms, the source search included; the editor's adds/moves
+measured 483-533 ms. The remaining region cost is the heal source
+search on the whole frame and the whole-frame L\* threshold scan;
+neither is approximated.
+
+### Memory and release
+
+The extra cache at 30.1 MP is 361.3 MB (pre-retouch linear base,
+6720×4480×12 B) plus 120.4 MB (L\* plane, 4 B a pixel), 481.7 MB in
+total, held only while it fits the engine's 512 MiB interactive detail
+budget. At 45 MP (542 MB + 181 MB) it does not fit and the rail is not
+used. The shown BGRA bitmap remains 120.4 MB. The cache is released
+when the last spot is cleared, when the image is replaced or disposed,
+and whenever a whole-frame develop runs without a retouch.
+
+### ABI, vendoring and builds
+
+ABI 9 adds `gc_preview_region` and `gc_retouch_cache_clear`; the C#
+binding, `GreyCardMaskTests`'s ABI check and `verify-greycard-ffi.ps1`
+(now reads the ABI from `lib.rs`) moved together. Vendored changes are
+`native/greycard_ffi/patches/0023-retouch-dirty-region.patch`:
+`greycard-core`'s sharpen keeps/returns its L\* plane and its retouch
+applies a full-frame region to a crop. `FINGERPRINT.txt` and
+`VENDORED_SNAPSHOT.sha256` are refreshed; the DLL was rebuilt with
+`scripts/build-greycard-ffi.ps1`. Android `.so` files must be rebuilt
+with `scripts/build-greycard-ffi-android.ps1` before phone testing.
+
+### Tests
+
+- Rust (`cargo test --lib region`): the dirty region against the full
+  develop for add, move, resize, opacity, toggle, delete, two
+  overlapping spots and an edge spot; local contrast tolerance; the
+  fallback refusals (dehaze, glow, geometry, a missing measurement,
+  and a fixed threshold needing none). `patch_regression` holds 0023's
+  markers.
+- C# `GreyCardRetouchRegionParityTests` (Native, real D60): the same
+  scenarios against a from-scratch full render, within 2 codes, and
+  each fallback case (geometry, glow, dehaze, masks, upstream edit, no
+  base).
+- C# `PhotoEditorRetouchRegionVmTests` (Native, real D60): moving a
+  spot keeps the same bitmap, serves one region render, and changes
+  zero pixels outside the composited rectangle (measured: 45,040
+  changed pixels inside, 0 outside, 68 ms).

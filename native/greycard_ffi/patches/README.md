@@ -199,11 +199,23 @@ vendored tree is the copy's current state with these patches already applied.
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013, 0014, 0015,
-0016, 0017, 0018, 0019, 0020, 0021 or 0022 loses its marker on an upstream bump. 0003,
+0016, 0017, 0018, 0019, 0020, 0021, 0022 or 0023 loses its marker on an upstream bump. 0003,
 0007, 0008, 0009, 0011, 0012, 0015 and 0017 are the FFI itself and are
-covered by their exports and markers; 0013, 0014, 0018, 0019, 0020, 0021 and
-0022 carry both vendored-crate and FFI changes.
+covered by their exports and markers; 0013, 0014, 0018, 0019, 0020, 0021, 0022 and
+0023 carry both vendored-crate and FFI changes.
 
 The spike's workspace-member additions are not in this series: the
 vendored workspace lists six crates now — the five Fujify embeds plus
 `greycard-lens`.
+
+- `0023-retouch-dirty-region.patch` — S43. The vendored `greycard-edit`
+  needs nothing; `greycard-core`'s sharpen keeps the whole-frame L*
+  plane it already computes (`sharpen_with_lstar`, `lstar_of`,
+  `auto_threshold_of`) and its retouch applies a full-frame region to a
+  crop (`apply_at`, `apply_replacement_at`), so a dirty region is the
+  whole develop's retouch and sharpen arithmetic, not an approximation.
+  The FFI keeps the pre-retouch picture, the L* plane and the chosen
+  sources on the open image, serves `gc_preview_region` (ABI 9) and
+  `gc_retouch_cache_clear`, and falls back to the whole frame for
+  geometry, dehaze, diffusion/halation, masks, another upstream edit,
+  a missing whole-frame measurement or a region past 35%.

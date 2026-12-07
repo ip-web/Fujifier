@@ -124,6 +124,9 @@ namespace Fujify.Services.PhotoEditor
         private readonly long _interactiveDetailBudgetBytes;
         private long _exportGeneration;
         private long _activeExportGeneration;
+        /// <summary>S43: how many dirty-region renders the rail
+        /// served, for the tests.</summary>
+        internal int RetouchRegionRenders { get; private set; }
         private sealed class ExportProgressContext
         {
             public IProgress<RenderProgress>? Progress;
@@ -889,6 +892,102 @@ namespace Fujify.Services.PhotoEditor
                     width / (double)roiW,
                     histogram, null, request.Generation);
             }, ct);
+        }
+
+        /// <summary>
+        /// S43: a dirty region of the current edit's develop, from the
+        /// cached whole-frame develop before the retouch. Null means
+        /// the region rail cannot serve this request and the caller
+        /// renders the whole frame. The ROI is in canvas pixels and
+        /// the returned BGRA is its own size.
+        /// </summary>
+        public Task<byte[]?> RenderRetouchRegionAsync(
+            IOpenImage image,
+            RawEditParameters edit,
+            float baseLiftEv,
+            float asShotKelvin,
+            float asShotTint,
+            int roiX,
+            int roiY,
+            int roiW,
+            int roiH,
+            CancellationToken ct = default)
+        {
+            if (image is not GreyCardOpenImage grey) throw new ArgumentException("Expected a GreyCard image.", nameof(image));
+            ThrowIfUnavailable();
+            return Task.Run(() =>
+            {
+                ct.ThrowIfCancellationRequested();
+                if (HasMasks)
+                {
+                    return null;
+                }
+                SyncEdit(edit, baseLiftEv, (float)grey.Width / Math.Max(1, grey.Height),
+                    asShotKelvin: asShotKelvin, asShotTint: asShotTint);
+                int w = Math.Max(1, roiW);
+                int h = Math.Max(1, roiH);
+                byte[] bgra = new byte[checked(w * h * 4)];
+                var desc = new GreyCardNative.GcPreviewDesc
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcPreviewDesc>(),
+                    AbiVersion = GreyCardNative.AbiVersion,
+                    TargetWidth = (uint)w,
+                    TargetHeight = (uint)h,
+                    RoiX = (uint)Math.Max(0, roiX),
+                    RoiY = (uint)Math.Max(0, roiY),
+                    RoiWidth = (uint)w,
+                    RoiHeight = (uint)h,
+                    Format = 1,
+                    Generation = 0
+                };
+                var info = new GreyCardNative.GcPreviewInfo
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcPreviewInfo>(),
+                    AbiVersion = GreyCardNative.AbiVersion
+                };
+                byte[] error = new byte[4096];
+                var handle = GCHandle.Alloc(bgra, GCHandleType.Pinned);
+                try
+                {
+                    int code = GreyCardNative.gc_preview_region(
+                        _engine, grey.Handle, ref desc, handle.AddrOfPinnedObject(),
+                        (UIntPtr)bgra.Length, ref info, error, (UIntPtr)error.Length);
+                    if (code == GreyCardNative.Ok)
+                    {
+                        RetouchRegionRenders++;
+                        return bgra;
+                    }
+                    if (code != GreyCardNative.ErrRegionFallback)
+                    {
+                        Debug.WriteLine(
+                            $"[GreyCard] region render: {GreyCardNative.ErrorText(error)}");
+                    }
+                    return null;
+                }
+                finally
+                {
+                    handle.Free();
+                }
+            }, ct);
+        }
+
+        /// <summary>
+        /// S43: release the whole-frame base the dirty-region rail keeps.
+        /// </summary>
+        public void ReleaseRetouchCache(IOpenImage image)
+        {
+            if (image is not GreyCardOpenImage grey)
+            {
+                return;
+            }
+            try
+            {
+                GreyCardNative.gc_retouch_cache_clear(_engine, grey.Handle);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[GreyCard] retouch cache release: {ex.Message}");
+            }
         }
 
         public Task<(int Width, int Height)> GetPreviewSizeAsync(

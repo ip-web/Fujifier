@@ -29,7 +29,7 @@ namespace Fujify.Services.PhotoEditor
     internal static class GreyCardNative
     {
         public const string LibraryName = "greycard_ffi";
-        public const uint AbiVersion = 8;
+        public const uint AbiVersion = 9;
         public const int Ok = 0;
         public const int ErrInvalidArgument = 1;
         public const int ErrNotImplemented = 2;
@@ -38,6 +38,9 @@ namespace Fujify.Services.PhotoEditor
         public const int ErrIo = 5;
         public const int ErrAbi = 6;
         public const int ErrCancelled = 7;
+        /// <summary>S43: the dirty-region rail cannot serve the
+        /// request; the caller renders the whole frame.</summary>
+        public const int ErrRegionFallback = 10;
         /// <summary>V2: the viewport frame did not finish within its
         /// deadline; the viewport is failed and the host takes the CPU
         /// path.</summary>
@@ -428,6 +431,25 @@ namespace Fujify.Services.PhotoEditor
             ref GcPreviewInfo info,
             byte[] error,
             UIntPtr errorLen);
+
+        /// <summary>S43: a dirty region of the develop from the cached
+        /// whole-frame base; <see cref="ErrRegionFallback"/> means the
+        /// caller renders the whole frame.</summary>
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_preview_region(
+            IntPtr engine,
+            IntPtr image,
+            ref GcPreviewDesc desc,
+            IntPtr dst,
+            UIntPtr dstLen,
+            ref GcPreviewInfo info,
+            byte[] error,
+            UIntPtr errorLen);
+
+        /// <summary>S43: release the whole-frame base the dirty-region
+        /// rail keeps for this image.</summary>
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern int gc_retouch_cache_clear(IntPtr engine, IntPtr image);
 
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int gc_scopes(

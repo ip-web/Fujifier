@@ -510,6 +510,21 @@ pub fn sharpen_with_delta(
     (d.stats, d.blend, deltas)
 }
 
+/// [`sharpen`], and the L* plane its automatic threshold and blend
+/// mask read: a caller keeping the whole frame's measurement across
+/// renders (S43's dirty-region rail) updates the plane with a region's
+/// pixels and recomputes the threshold, without measuring twice.
+pub fn sharpen_with_lstar(
+    image: &mut WorkingImage,
+    options: &SharpenOptions,
+    measured: Option<f32>,
+    clip_level: f32,
+) -> (SharpenStats, Vec<f32>) {
+    let d = deconvolved(image, None, options, measured, clip_level);
+    scale(image, &d.luminance, &d.sharpened, d.pedestal);
+    (d.stats, d.lstar)
+}
+
 /// The plane [`sharpen_with_delta`] makes, with the picture left as
 /// it was: what the sharpen would have done.
 pub fn sharpen_delta(
@@ -550,6 +565,8 @@ struct Deconvolved {
     /// The luminance on its pedestal, before and after.
     luminance: Vec<f32>,
     sharpened: Vec<f32>,
+    /// The L* the threshold and the blend mask were read from.
+    lstar: Vec<f32>,
     /// The pedestal they are on, in the picture's levels.
     pedestal: f32,
 }
@@ -632,6 +649,7 @@ fn deconvolved(
         blend,
         luminance,
         sharpened,
+        lstar,
         pedestal: k,
     }
 }
@@ -670,6 +688,21 @@ pub fn l_star(y: f32) -> f32 {
         7.787 * y + 16.0 / 116.0
     };
     116.0 * f - 16.0
+}
+
+/// The L* of a picture's luminance, one value a pixel: the plane the
+/// automatic threshold and the blend mask read in [`deconvolved`], for
+/// a caller that keeps the whole frame's measurement across renders
+/// (S43's dirty-region rail).
+pub fn lstar_of(image: &WorkingImage) -> Vec<f32> {
+    let mut lstar = vec![0f32; image.width * image.height];
+    lstar
+        .par_iter_mut()
+        .zip(image.data.par_chunks(3))
+        .for_each(|(l, px)| {
+            *l = l_star(LUMA[0] * px[0] + LUMA[1] * px[1] + LUMA[2] * px[2]);
+        });
+    lstar
 }
 
 /// Local contrast as RawTherapee measures it: the root of the summed
@@ -846,6 +879,14 @@ fn auto_threshold(lstar: &[f32], w: usize, h: usize) -> f32 {
         }
         _ => 0.0,
     }
+}
+
+/// The automatic contrast threshold of a whole-frame L* plane, as
+/// [`deconvolved`] reads it when its threshold is Auto: the value a
+/// caller keeping the frame's measurement across renders (S43's
+/// dirty-region rail) recomputes after a region changed. Shared.
+pub fn auto_threshold_of(lstar: &[f32], w: usize, h: usize) -> f32 {
+    auto_threshold(lstar, w, h)
 }
 
 /// The smallest threshold, in hundredths, at which the sigmoid over a
