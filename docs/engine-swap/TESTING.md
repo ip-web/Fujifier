@@ -1336,3 +1336,62 @@ owner: zoom factor behaviour across physical lenses, level sign/axis and
 smoothing feel, video start/stop/finalize with and without audio, preset
 restore after recording, and the whole capture session on real iPhone
 hardware.
+
+Smoke-only gate record, 2026-12-07, C7b iOS burst contract and AVFoundation
+photo burst. Branch `feat/ios-burst` (commit `eede468`) from master `338c9bb`;
+master moved to `b0ec70e` (S48 stage 0 merge, viewport guard) during the step,
+and the branch merged `--no-ff` as `707e8ae`. The burst contract is extended
+additively for iOS, which delivers BGRA rather than YUV/P010:
+`CameraBurstSourceFormat` gains `Bgra8888 = 2` (the existing values 0/1 are
+unchanged), `CameraBurstFrame` documents that a BGRA frame is a single packed
+plane in `Y` with pixel stride 4 and `RowStride >= Width * 4` (U/V empty), and
+`CameraBurstYuvConverter` gains `CopyBgraPassthrough` plus a dispatch branch
+in `ConvertToBgra`; alpha is dropped to 255 and no YUV matrix runs.
+`CameraBurstProcessor` selects the conversion by each frame's `SourceFormat`.
+The YUV_420_888/P010 math is untouched: the BGRA branch early-returns before
+`ValidatePlanes`, and the processor's non-BGRA branch is the previous
+`ConvertToBgra` call byte-for-byte. No Android capture, editor, GreyCard,
+native/ABI, `PhotoCameraViewModel*`/`View.axaml`, or C6.3 camera UI/VM file
+changed; Android capabilities still default to
+`Yuv420888`/`SupportsJpegBurst=false`.
+
+iOS `IOSCameraService.CaptureJpegBurstAsync` queues up to
+`min(frameCount, 8)` `AVCapturePhotoOutput` requests on the session queue.
+Each request asks for a packed `kCVPixelFormatType_32BGRA` preview photo
+through `PreviewPhotoFormat` (only when `AvailablePreviewPhotoPixelFormatTypes`
+lists BGRA), scaled to at most 2016 px on the long side from the active
+format's video dimensions to bound per-frame memory. Frames are collected in
+the existing `DidFinishProcessingPhoto` delegate with a row-stride-respecting
+copy into `CameraBurstFrame(Bgra8888, ...)`; when no preview pixel buffer
+arrives the processed JPEG is decoded via SkiaSharp at a bounded power-of-two
+scale instead (never fabricated frames). AE/AWB are locked best-effort only
+when the device reports support and restored after the burst; an 8 s timeout
+(or cancellation, stop, or capture error) returns the frames received so far.
+As-shot ISO/exposure come from the photo's Exif (`photo.Properties.Exif`);
+neutral RGB is a best-effort inverse of the device WB gains (there is no
+sensor neutral point on iOS) and gains are `[R, G, G, B]`. Capabilities now
+report `SupportsJpegBurst=true`, `MaxJpegBurstFrames=8`,
+`JpegBurstSourceFormat=Bgra8888`; `CaptureRawBurstAsync` keeps its honest
+not-supported empty result, and the regular still capture path is unchanged
+(burst handling engages only while a burst TCS is active).
+
+Tier-1 build-only smoke, no device: on the integrated tip `Fujify.iOS`
+Release ios-arm64 0 errors / 0 warnings and `Fujify` Debug win-x64 0
+warnings / 0 errors; Android Debug arm64 built on the branch tip with 0
+warnings / 0 errors (no Android file differs from master). Fast headless
+filter `CameraBurst|DefaultEngineByteIdentityTests` ran 26/26 (0 failed, 0
+skipped) including the six new BGRA tests (passthrough identity with padded
+row stride and alpha drop, wrong-stride and short-plane rejection, processor
+grading and exposure lift through the shared path, enum numbering stability).
+`DefaultEngineByteIdentityTests` stayed 3/3 with the six SHA-256 hashes
+identical to the `M2_MASKS.md` baseline, unchanged by the concurrent S48
+merge: D60 neutral `662813ef...` / flog2 `5cb59070...`, X-T4 neutral
+`82881108...` / flog2 `21cb9ad7...`, Z6 neutral `8094dc71...` / flog2
+`4cc2025b...`. Merge-tree dry checks: `wip/engine-switch` x `master` clean
+(`8e4e1c8...`); `master` x `feat/ios-burst` clean (`5e43d0dc...`), equal to
+the actual merge tree; the concurrent `S48_STAGE0.md` and GreyCard editor
+files are retained. Device-unverified for the owner: whether iPhones honour
+the BGRA preview photo at the requested size, per-frame callback count and
+timing, AE/AWB lock/restore feel, as-shot Exif and WB-gain values, the Skia
+JPEG fallback on devices without BGRA preview, and the whole burst ->
+grading -> gallery flow on real iPhone hardware.
