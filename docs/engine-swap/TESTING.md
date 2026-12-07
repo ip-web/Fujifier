@@ -217,6 +217,24 @@ category ran 42 cases, 0 skipped; `DefaultEngineByteIdentityTests` ran
 unchanged. The `wip/engine-switch` merge-tree dry-check was clean before
 (`3e553a0…`) and after (`950e1ad…`) the merge.
 
+Coverage check and gate record, 2026-12-07, after the retouch latency
+merge: branch `perf/retouch-latency` (`8c6c1d3`, `06ddd1d`, `814e1d6`,
+`fa5fc3a`), merged as `96587c2` on top of `8c75b84`, C# and docs only.
+The branch adds `PhotoEditorRetouchRenderQueueTests` (Fast, 1 case:
+five quick spot edits reach the engine once in flight and once for the
+latest state, the old bitmap stays and `IsRetouchRefining` is set) and
+`GreyCardRetouchLatencyTests` (Study, 1 case; 30.1 MP Canon-5D-Mark-IV
+timings). The full gate (`-All`) ran 102 class runs in 871.7 s, exit 0,
+0 failures; 885 cases, 874 passed, 11 skipped (the visual-inspection
+`[Fact(Skip)]` cases). `PhotoEditorInitialPreviewTests` ran 12,
+`SpotViewContractTests` 57, `GreyCardRetouchViewNativeTests` 6 with the
+real D60 bodies, `GreyCardRetouchParityTests` 2,
+`GreyCardRetouchNativeTests` 2, and `DefaultEngineByteIdentityTests`
+3/3 with the six hashes matching S33 unchanged. The native category
+ran 42 cases, 0 skipped. Snapshot 736 files and DLL fingerprint
+`40cde2d…` unchanged (no Rust change). The `wip/engine-switch`
+merge-tree dry-check is clean (`5a3b4649…`).
+
 ## Commands
 
 | Loop | Command | What runs |
@@ -281,6 +299,7 @@ parallelism and the shared fixtures.
 | Full gate (`-All`, S36 re-run) | 84 | — | 721.9 s | 2026-12-06, 797 tests, 0 failures |
 | Full gate (`-All`, after C1 + Study repair) | 95 | — | 726.9 s | 2026-12-06, 838 passed, 0 failed, 11 skipped; native 36/0 skipped; six byte-identity hashes unchanged |
 | Full gate (`-All`, after the initial-preview fix) | 100 | — | 770.7 s | 2026-12-06, exit 0, 0 failures; initial-preview 12, SpotView 57, retouch view native 6 (executed), retouch native 2; six hashes unchanged |
+| Full gate (`-All`, after the retouch latency merge) | 102 | — | 871.7 s | 2026-12-07, exit 0, 0 failures; queue test 1, latency Study 41.4 s, retouch classes green; six hashes unchanged |
 | Full gate (`-All`, after C2a camera recipe schema) | 100 | — | 690.7 s | 2026-12-06, exit 0; 883 cases, 872 passed, 0 failed, 11 skipped; native 42/0 skipped; six byte-identity hashes unchanged |
 | Zoom region (`PhotoEditorZoomRegionTests`) | 1 | — | 4.9 s | 2026-12-05, 11 tests, 0 failures |
 | Viewport host status (`GreyCardViewportHostTests`) | 1 | — | 154 ms | 2026-12-05, 15/15 stress runs under `--blame-hang` |
