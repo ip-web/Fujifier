@@ -43,8 +43,7 @@ namespace Fujify.Tests
                 GrainAmount = 40f,
                 GrainSizeNumeric = 60f,
                 GrainRoughness = 80f,
-                RemoveHotPixels = false,
-                WbShiftRed = 4
+                RemoveHotPixels = false
             };
 
             IReadOnlyList<string> names = GreyCardMigrationNotice.InertFieldNames(
@@ -58,7 +57,7 @@ namespace Fujify.Tests
             Assert.Contains("GrainSizeNumeric", names);
             Assert.Contains("GrainRoughness", names);
             Assert.Contains("RemoveHotPixels", names);
-            Assert.Contains("WbShiftRed", names);
+            Assert.DoesNotContain("WbShiftRed", names);
         }
 
         [Fact]
