@@ -88,12 +88,21 @@ impl MaskEntry {
 }
 
 /// A weight field: shapes in order, joined by their modes, the whole
-/// optionally inverted.
+/// optionally inverted, its edge optionally snapped to the picture.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Mask {
     pub components: Vec<Component>,
     pub invert: bool,
+    /// Refine edge, 0 to 1: the composed weight put through the guided
+    /// filter against the developed picture. Left out of the document
+    /// at zero, so a set written before it stays byte-identical.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub refine: f32,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 /// One shape in a mask, and how it joins what is before it.
@@ -181,8 +190,11 @@ impl Mask {
     }
 
     /// Reject what the engine cannot evaluate: a radial with no
-    /// radius, and any non-finite number.
+    /// radius, a refine edge outside 0…1, and any non-finite number.
     fn validate(&self) -> Result<(), String> {
+        if !self.refine.is_finite() || !(0.0..=1.0).contains(&self.refine) {
+            return Err("a mask refine edge must be 0 to 1".into());
+        }
         for c in &self.components {
             if let Shape::Radial { radius, .. } = &c.shape {
                 if !(radius[0] > 0.0 && radius[1] > 0.0) {
@@ -319,6 +331,15 @@ pub struct LocalLook {
     pub tint: f64,
     pub saturation: f32,
     pub vibrance: f32,
+    /// A uniform Oklab hue rotation, degrees, −180…180. The vendored
+    /// mixer's eight bands all turn by it, so the shift is the same at
+    /// every hue.
+    pub hue_shift: f32,
+    /// Colorize: an Oklab hue, degrees, and how far toward it, 0…1.
+    #[serde(default)]
+    pub colorize_hue: f32,
+    #[serde(default)]
+    pub colorize_amount: f32,
     pub texture: f32,
     pub clarity: f32,
     pub structure: f32,
@@ -347,6 +368,9 @@ impl Default for LocalLook {
             tint: 0.0,
             saturation: 0.0,
             vibrance: 0.0,
+            hue_shift: 0.0,
+            colorize_hue: 0.0,
+            colorize_amount: 0.0,
             texture: 0.0,
             clarity: 0.0,
             structure: 0.0,
@@ -373,6 +397,9 @@ impl LocalLook {
             self.blacks,
             self.saturation,
             self.vibrance,
+            self.hue_shift,
+            self.colorize_hue,
+            self.colorize_amount,
             self.texture,
             self.clarity,
             self.structure,

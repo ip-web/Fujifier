@@ -84,6 +84,24 @@ namespace Fujify.Services.PhotoEditor
             int rw = Math.Max(1, roiW);
             int rh = Math.Max(1, roiH);
 
+            // A Refine-edges mask's footprint is the native guided
+            // result, not the raw shapes: build its alpha plane at the
+            // overlay's own pixels so the tint follows the rendered
+            // edge. The guide is the display picture here; the render
+            // refines against the developed linear one.
+            float[]? logLuma = null;
+            float[]?[] refinePlanes = new float[active.Count][];
+            for (int i = 0; i < active.Count; i++)
+            {
+                if (active[i].RefineEdges <= 0.5f) continue;
+                logLuma ??= BuildOverlayLogLuma(bgra, width, height);
+                refinePlanes[i] = ComputeOverlayAlphaPlane(
+                    active[i], bgra, logLuma, width, height,
+                    roiX, roiY, rw, rh, displayW, displayH,
+                    hasCrop, cropL, cropT, cropW, cropH,
+                    aspectScaleX, aspectScaleY);
+            }
+
             for (int y = 0; y < height; y++)
             {
                 float ny = (roiY + (y + 0.5f) * rh / height) / displayH;
@@ -103,8 +121,10 @@ namespace Fujify.Services.PhotoEditor
                     float alpha = 0f;
                     for (int i = 0; i < active.Count; i++)
                     {
-                        float a = MaskEvaluator.EvaluateMask(
-                            active[i], ux, uy, r, g, b, lum, aspectScaleX, aspectScaleY);
+                        float a = refinePlanes[i] is float[] plane
+                            ? plane[row + x]
+                            : MaskEvaluator.EvaluateMask(
+                                active[i], ux, uy, r, g, b, lum, aspectScaleX, aspectScaleY);
                         if (a > alpha)
                         {
                             alpha = a;
@@ -129,7 +149,7 @@ namespace Fujify.Services.PhotoEditor
                     }
                     else
                     {
-                        float ov = Math.Clamp(alpha * 0.50f, 0f, 0.60f);
+                        float ov = Math.Clamp(alpha * 0.50f, 0f, 0.55f);
                         r = r * (1f - ov) + 0.96f * ov;
                         g = g * (1f - ov) + 0.14f * ov;
                         b = b * (1f - ov) + 0.20f * ov;
@@ -140,6 +160,61 @@ namespace Fujify.Services.PhotoEditor
                     bgra[idx + 2] = ToByte(r);
                 }
             }
+        }
+
+        private static float[] BuildOverlayLogLuma(byte[] bgra, int width, int height)
+        {
+            var logLuma = new float[width * height];
+            for (int i = 0; i < logLuma.Length; i++)
+            {
+                int idx = i * 4;
+                float lum = 0.2126f * bgra[idx + 2] + 0.7152f * bgra[idx + 1] + 0.0722f * bgra[idx];
+                logLuma[i] = MathF.Log2(MathF.Max(1e-5f, lum / 255f));
+            }
+            return logLuma;
+        }
+
+        private static float[] ComputeOverlayAlphaPlane(
+            ImageMask mask,
+            byte[] bgra,
+            float[] logLuma,
+            int width,
+            int height,
+            int roiX,
+            int roiY,
+            int rw,
+            int rh,
+            int displayW,
+            int displayH,
+            bool hasCrop,
+            float cropL,
+            float cropT,
+            float cropW,
+            float cropH,
+            float aspectScaleX,
+            float aspectScaleY)
+        {
+            var plane = new float[width * height];
+            for (int y = 0; y < height; y++)
+            {
+                float ny = (roiY + (y + 0.5f) * rh / height) / displayH;
+                float uy = hasCrop ? cropT + ny * cropH : ny;
+                int row = y * width;
+                for (int x = 0; x < width; x++)
+                {
+                    float nx = (roiX + (x + 0.5f) * rw / width) / displayW;
+                    float ux = hasCrop ? cropL + nx * cropW : nx;
+                    int idx = (row + x) * 4;
+                    float b = bgra[idx] / 255f;
+                    float g = bgra[idx + 1] / 255f;
+                    float r = bgra[idx + 2] / 255f;
+                    float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                    plane[row + x] = MaskEvaluator.EvaluateMask(
+                        mask, ux, uy, r, g, b, lum, aspectScaleX, aspectScaleY);
+                }
+            }
+            LocalMaskEnhancements.RefineMaskAlphaGuided(plane, logLuma, width, height, mask.RefineEdges);
+            return plane;
         }
 
         private static byte ToByte(float value) =>

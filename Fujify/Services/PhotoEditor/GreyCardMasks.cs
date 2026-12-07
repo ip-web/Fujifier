@@ -277,6 +277,13 @@ namespace Fujify.Services.PhotoEditor
         [JsonPropertyName("invert")]
         public bool Invert { get; set; }
 
+        /// <summary>The edge snapped to the developed picture, 0 to 1,
+        /// the native guided filter's amount. The absent field is zero,
+        /// so a set written before it stays byte-identical.</summary>
+        [JsonPropertyName("refine")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public double Refine { get; set; }
+
         [JsonPropertyName("components")]
         public List<GreyCardMaskComponent> Components { get; set; } = new();
     }
@@ -329,6 +336,22 @@ namespace Fujify.Services.PhotoEditor
         /// <summary>-1 to 1.</summary>
         [JsonPropertyName("vibrance")]
         public double Vibrance { get; set; }
+
+        /// <summary>A uniform Oklab hue rotation, degrees, -180..180.
+        /// The absent field is zero.</summary>
+        [JsonPropertyName("hue_shift")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public double HueShift { get; set; }
+
+        /// <summary>Colorize: an Oklab hue, degrees, 0..360.</summary>
+        [JsonPropertyName("colorize_hue")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public double ColorizeHue { get; set; }
+
+        /// <summary>How far toward the colorize hue, 0..1.</summary>
+        [JsonPropertyName("colorize_amount")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public double ColorizeAmount { get; set; }
 
         /// <summary>-1 to 1.</summary>
         [JsonPropertyName("texture")]

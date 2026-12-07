@@ -67,14 +67,29 @@ namespace Fujify.Services.PhotoEditor
                     continue;
                 }
 
+                double opacity = Math.Clamp(mask.Opacity / 100.0, 0.0, 1.0);
+                // Fujify's Amount scales the mask weight after its
+                // opacity; below 100% that is the opacity itself, since
+                // both clamps sit at the same ends.
+                double amount = Math.Clamp(mask.Adjustments.Amount / 100.0, 0.0, 2.0);
                 var entry = new GreyCardMaskEntry
                 {
                     Id = StableId(mask.Id),
                     Name = mask.Name,
                     Enabled = true,
-                    Opacity = Math.Clamp(mask.Opacity / 100.0, 0.0, 1.0),
-                    Mask = new GreyCardMask { Invert = mask.IsInverted }
+                    Opacity = Math.Clamp(opacity * Math.Min(amount, 1.0), 0.0, 1.0),
+                    Mask = new GreyCardMask
+                    {
+                        Invert = mask.IsInverted,
+                        Refine = Math.Clamp(mask.RefineEdges / 100.0, 0.0, 1.0)
+                    }
                 };
+                if (amount > 1.001)
+                {
+                    unsupported.Add(new UnsupportedMask(
+                        mask.Id, "adjustments.amount",
+                        "GreyCard scales the mask only by its weight and opacity; amounts over 100% clamp to the mask's opacity."));
+                }
 
                 for (int c = 0; c < mask.Components.Count; c++)
                 {
@@ -243,6 +258,12 @@ namespace Fujify.Services.PhotoEditor
                 Whites = adj.Whites / 100.0 * WhitesStops,
                 Blacks = adj.Blacks / 100.0 * BlacksFraction,
                 Saturation = adj.Saturation / 100.0,
+                Vibrance = adj.Vibrance / 100.0,
+                HueShift = Math.Clamp(adj.HueShiftDeg, -180f, 180f),
+                ColorizeHue = adj.ColorSat > 0.1f
+                    ? ((adj.ColorHue % 360f) + 360f) % 360f
+                    : 0.0,
+                ColorizeAmount = Math.Clamp(adj.ColorSat / 100.0, 0.0, 1.0),
                 Texture = adj.Texture / 100.0,
                 Clarity = adj.Clarity / 100.0,
                 Dehaze = adj.Dehaze / 100.0,
@@ -260,6 +281,18 @@ namespace Fujify.Services.PhotoEditor
                     "Fujify's shift is relative and GreyCard's temperature is absolute Kelvin; the offset is approximate."));
             }
 
+            if (Math.Abs(adj.HueShiftDeg) > 0.1f)
+            {
+                unsupported.Add(new UnsupportedMask(
+                    maskId, "adjustments.hue",
+                    "GreyCard turns the hue in Oklab and Fujify in HSL; the angle is the same."));
+            }
+            if (adj.ColorSat > 0.1f)
+            {
+                unsupported.Add(new UnsupportedMask(
+                    maskId, "adjustments.colorize",
+                    "GreyCard pulls toward the hue in Oklab and Fujify blends toward HSL(1, 0.5); the strength is approximate."));
+            }
             if (Math.Abs(adj.Moire) > 0.1f)
             {
                 unsupported.Add(new UnsupportedMask(
@@ -272,13 +305,6 @@ namespace Fujify.Services.PhotoEditor
                     maskId, "adjustments.lensblur",
                     "Lens blur is not available with the GreyCard engine; it is not sent."));
             }
-            if (Math.Abs(adj.Amount - 100f) > 0.1f)
-            {
-                unsupported.Add(new UnsupportedMask(
-                    maskId, "adjustments.amount",
-                    "GreyCard blends a local look by the mask weight and mask opacity; there is no per-mask amount."));
-            }
-
             return look;
         }
 

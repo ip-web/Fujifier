@@ -432,6 +432,21 @@ fn mask_set_hash(set: &crate::mask::MaskSet) -> Option<u64> {
     Some(hasher.finish())
 }
 
+/// Whether a live mask asks for Refine edge. Its guide is the whole
+/// developed frame, so a region develop cannot make it.
+fn masks_refine(engine: &GcEngine) -> bool {
+    engine
+        .masks
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|s| {
+            s.masks.iter().any(|m| {
+                m.enabled && m.strength() > 0.0 && m.mask.refine > 0.0 && !m.mask.is_empty()
+            })
+        })
+}
+
 /// The engine's masks at a `width` by `height` frame, the brushes
 /// painted once per set and aspect. `None` when no entry is live, so
 /// the no-mask path stays the current one.
@@ -1370,6 +1385,7 @@ pub fn render(
         // play.
         && !(x0 == 0 && y0 == 0 && w == full_w && h == full_h)
         && crop_path_wanted(engine, image, &edit)
+        && !masks_refine(engine)
     {
         if let Ok((region, white)) =
             crate::crop::develop_crop(engine, image, &edit, x0, y0, w, h)
@@ -1407,11 +1423,19 @@ pub fn render(
     // the export reach the same finish unchanged.
     let spatial = edit.highlight_diffusion > 0.005 || edit.halation > 0.005;
     if spatial && !(x0 == 0 && y0 == 0 && w == working.width && h == working.height) {
-        let locals = prepared
+        let mut locals = prepared
             .masks
             .as_ref()
             .map(|v| crate::mask::convert::locals(&v.set, prepared.white.as_ref(), &v.rasters))
             .unwrap_or_default();
+        let stops = edit.light.exposure + base_lift;
+        crate::mask::convert::refine_locals(
+            &mut locals,
+            &prepared.source,
+            prepared.source.height as f32 / prepared.source.width.max(1) as f32,
+            stops,
+            stops,
+        );
         let full_position = mask_position(
             &edit,
             prepared.source.width as f32,
@@ -1466,11 +1490,19 @@ pub fn render(
         cropped = crop(working, x0, y0, w, h);
         &cropped
     };
-    let locals = prepared
+    let mut locals = prepared
         .masks
         .as_ref()
         .map(|v| crate::mask::convert::locals(&v.set, prepared.white.as_ref(), &v.rasters))
         .unwrap_or_default();
+    let stops = edit.light.exposure + base_lift;
+    crate::mask::convert::refine_locals(
+        &mut locals,
+        &prepared.source,
+        prepared.source.height as f32 / prepared.source.width.max(1) as f32,
+        stops,
+        stops,
+    );
     let position = mask_position(
         &edit,
         prepared.source.width as f32,
@@ -2584,6 +2616,7 @@ mod tests {
                 ..Default::default()
             }],
             invert: false,
+            refine: 0.0,
         }
     }
 
@@ -2761,10 +2794,12 @@ mod tests {
             *engine.masks.lock().unwrap() = Some(set.clone());
         }
         let view = mask_view(engine, working.width, working.height);
-        let locals = view
+        let mut locals = view
             .as_ref()
             .map(|v| crate::mask::convert::locals(&v.set, None, &v.rasters))
             .unwrap_or_default();
+        let aspect = working.height as f32 / working.width.max(1) as f32;
+        crate::mask::convert::refine_locals(&mut locals, working, aspect, 0.0, 0.0);
         let width = working.width as f32;
         let position = move |x: usize, y: usize| {
             ((x as f32 + 0.5) / width, (y as f32 + 0.5) / width)
@@ -2836,10 +2871,194 @@ mod tests {
             Mask {
                 components: vec![zero],
                 invert: false,
+                refine: 0.0,
             },
         )]);
         let masked = finish_with_locals(&engine, &edit, &pic, Some(&set));
         assert!(bits(&plain, &masked));
+    }
+
+    fn edge_picture(w: usize, h: usize) -> WorkingImage {
+        let mut data = Vec::with_capacity(w * h * 3);
+        for _y in 0..h {
+            for x in 0..w {
+                let t = ((x as f32 + 0.5 - w as f32 * 0.5) / 4.0).clamp(0.0, 1.0);
+                let dark = [0.03, 0.05, 0.02];
+                let light = [0.55, 0.30, 0.22];
+                for c in 0..3 {
+                    data.push(dark[c] + (light[c] - dark[c]) * t);
+                }
+            }
+        }
+        WorkingImage::from_data(w, h, data).unwrap()
+    }
+
+    fn right_of(u: f32, refine: f32) -> Mask {
+        Mask {
+            components: vec![Component {
+                shape: Shape::Linear {
+                    from: [u + 1e-4, 0.3],
+                    to: [u - 1e-4, 0.3],
+                },
+                ..Default::default()
+            }],
+            invert: false,
+            refine,
+        }
+    }
+
+    #[test]
+    fn a_refine_edge_moves_the_mask_toward_the_picture_boundary() {
+        let engine = GcEngine::for_test();
+        let pic = edge_picture(120, 80);
+        let bound = |refine: f32| {
+            let set = set_of(vec![entry(LocalLook::default(), right_of(0.49, refine))]);
+            *engine.masks.lock().unwrap() = Some(set);
+            let view = mask_view(&engine, 120, 80).expect("a live mask");
+            let mut locals = crate::mask::convert::locals(&view.set, None, &view.rasters);
+            crate::mask::convert::refine_locals(
+                &mut locals,
+                &pic,
+                80.0 / 120.0,
+                0.0,
+                0.0,
+            );
+            let local = &locals[0];
+            if refine == 0.0 {
+                assert!(local.refined.is_none(), "nothing at nothing");
+            } else {
+                assert!(local.refined.is_some(), "refined at {refine}");
+            }
+            let mut edge = 1.0;
+            for i in 0..=1000 {
+                let u = i as f32 / 1000.0;
+                if local.weight_sampled(u, 0.3, None) >= 0.5 {
+                    edge = u;
+                    break;
+                }
+            }
+            edge
+        };
+        let plain = bound(0.0);
+        let refined = bound(0.7);
+        assert!((plain - 0.49).abs() < 0.01, "plain edge {plain}");
+        assert!(refined > plain, "refined {refined} did not move from {plain}");
+        assert!(refined < 0.5, "refined {refined} passed the picture edge");
+    }
+
+    #[test]
+    fn a_refined_mask_render_is_deterministic_and_changes_the_pixels() {
+        let engine = GcEngine::for_test();
+        let edit = Edit::default();
+        let pic = edge_picture(120, 80);
+        let set = |refine: f32| {
+            set_of(vec![entry(
+                LocalLook {
+                    exposure: 1.0,
+                    ..Default::default()
+                },
+                right_of(0.42, refine),
+            )])
+        };
+        let raw = finish_with_locals(&engine, &edit, &pic, Some(&set(0.0)));
+        let refined = finish_with_locals(&engine, &edit, &pic, Some(&set(0.7)));
+        let again = finish_with_locals(&engine, &edit, &pic, Some(&set(0.7)));
+        assert!(bits(&refined, &again), "refine is not deterministic");
+        assert!(!bits(&raw, &refined), "refine changed nothing");
+    }
+
+    #[test]
+    fn a_local_hue_shift_rotates_the_picture_and_zero_is_plain() {
+        let engine = GcEngine::for_test();
+        let edit = Edit::default();
+        let pic = picture(16, 12);
+        let plain = finish_with_locals(&engine, &edit, &pic, None);
+        let set = |hue_shift: f32| {
+            set_of(vec![entry(
+                LocalLook {
+                    hue_shift,
+                    ..Default::default()
+                },
+                all_one(10.0),
+            )])
+        };
+        let zero = finish_with_locals(&engine, &edit, &pic, Some(&set(0.0)));
+        let shifted = finish_with_locals(&engine, &edit, &pic, Some(&set(60.0)));
+        assert!(
+            max_diff(&plain, &zero) < 1e-5,
+            "a zero hue shift differs by {}",
+            max_diff(&plain, &zero)
+        );
+        assert!(!bits(&plain, &shifted), "a hue shift changed nothing");
+
+        let uniform = crate::mask::convert::look(&LocalLook {
+            hue_shift: 25.0,
+            ..Default::default()
+        });
+        assert!(uniform.mixer.enabled);
+        assert_eq!(uniform.mixer.hue, [25.0; greycard_edit::mixer::BANDS]);
+        assert!(!crate::mask::convert::look(&LocalLook::default()).mixer.enabled);
+    }
+
+    #[test]
+    fn a_local_colorize_pulls_toward_its_hue_and_zero_is_plain() {
+        let engine = GcEngine::for_test();
+        let edit = Edit::default();
+        let pic = picture(16, 12);
+        let plain = finish_with_locals(&engine, &edit, &pic, None);
+        let set = |amount: f32| {
+            set_of(vec![entry(
+                LocalLook {
+                    colorize_hue: 210.0,
+                    colorize_amount: amount,
+                    ..Default::default()
+                },
+                all_one(10.0),
+            )])
+        };
+        let zero = finish_with_locals(&engine, &edit, &pic, Some(&set(0.0)));
+        let colorized = finish_with_locals(&engine, &edit, &pic, Some(&set(0.6)));
+        assert!(
+            max_diff(&plain, &zero) < 1e-5,
+            "a zero colorize differs by {}",
+            max_diff(&plain, &zero)
+        );
+        assert!(!bits(&plain, &colorized), "a colorize changed nothing");
+
+        let look = crate::mask::convert::look(&LocalLook {
+            colorize_hue: 210.0,
+            colorize_amount: 0.6,
+            ..Default::default()
+        });
+        assert!(look.tint.enabled);
+        assert!((look.tint.hue - 210.0).abs() < 1e-6);
+        assert!((look.tint.amount - 0.6).abs() < 1e-6);
+        assert!(crate::mask::convert::look(&LocalLook::default()).tint.is_identity());
+    }
+
+    #[test]
+    fn a_local_vibrance_scales_chroma_and_zero_is_plain() {
+        let engine = GcEngine::for_test();
+        let edit = Edit::default();
+        let pic = picture(16, 12);
+        let plain = finish_with_locals(&engine, &edit, &pic, None);
+        let set = |vibrance: f32| {
+            set_of(vec![entry(
+                LocalLook {
+                    vibrance,
+                    ..Default::default()
+                },
+                all_one(10.0),
+            )])
+        };
+        let zero = finish_with_locals(&engine, &edit, &pic, Some(&set(0.0)));
+        let vivid = finish_with_locals(&engine, &edit, &pic, Some(&set(0.6)));
+        assert!(
+            max_diff(&plain, &zero) < 1e-5,
+            "a zero vibrance differs by {}",
+            max_diff(&plain, &zero)
+        );
+        assert!(!bits(&plain, &vivid), "a vibrance changed nothing");
     }
 
     #[test]
@@ -2920,6 +3139,7 @@ mod tests {
                 ..Default::default()
             }],
             invert: false,
+            refine: 0.0,
         };
         let set = set_of(vec![entry(
             LocalLook {
@@ -2960,6 +3180,7 @@ mod tests {
                 ..Default::default()
             }],
             invert: false,
+            refine: 0.0,
         };
         let set = set_of(vec![entry(
             LocalLook {
@@ -3083,6 +3304,7 @@ mod tests {
                         ..Default::default()
                     }],
                     invert: false,
+                    refine: 0.0,
                 },
                 look: LocalLook {
                     exposure: 0.2,

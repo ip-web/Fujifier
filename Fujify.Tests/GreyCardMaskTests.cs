@@ -72,6 +72,10 @@ namespace Fujify.Tests
             Assert.Contains("\"sharpen_threshold\"", json, StringComparison.Ordinal);
             Assert.DoesNotContain("\"temperature\":null", json, StringComparison.Ordinal);
             Assert.DoesNotContain("\"sharpen_radius\":null", json, StringComparison.Ordinal);
+            Assert.Contains("\"refine\":0.35", json, StringComparison.Ordinal);
+            Assert.Contains("\"hue_shift\":24.5", json, StringComparison.Ordinal);
+            Assert.Contains("\"colorize_hue\":210", json, StringComparison.Ordinal);
+            Assert.Contains("\"colorize_amount\":0.6", json, StringComparison.Ordinal);
         }
 
         [Fact]
@@ -178,6 +182,7 @@ namespace Fujify.Tests
             var mask = new GreyCardMask
             {
                 Invert = true,
+                Refine = 0.35,
                 Components =
                 {
                     new GreyCardMaskComponent
@@ -248,6 +253,9 @@ namespace Fujify.Tests
                 Tint = 0.006,
                 Saturation = 0.2,
                 Vibrance = -0.3,
+                HueShift = 24.5,
+                ColorizeHue = 210.0,
+                ColorizeAmount = 0.6,
                 Texture = 0.4,
                 Clarity = -0.2,
                 Structure = 0.1,
@@ -285,6 +293,7 @@ namespace Fujify.Tests
                 Assert.Equal(e.Enabled, a.Enabled);
                 Assert.Equal(e.Opacity, a.Opacity);
                 Assert.Equal(e.Mask.Invert, a.Mask.Invert);
+                Assert.Equal(e.Mask.Refine, a.Mask.Refine);
                 Assert.Equal(e.Mask.Components.Count, a.Mask.Components.Count);
                 for (int c = 0; c < e.Mask.Components.Count; c++)
                 {
@@ -363,6 +372,9 @@ namespace Fujify.Tests
             Assert.Equal(expected.Tint, actual.Tint);
             Assert.Equal(expected.Saturation, actual.Saturation);
             Assert.Equal(expected.Vibrance, actual.Vibrance);
+            Assert.Equal(expected.HueShift, actual.HueShift);
+            Assert.Equal(expected.ColorizeHue, actual.ColorizeHue);
+            Assert.Equal(expected.ColorizeAmount, actual.ColorizeAmount);
             Assert.Equal(expected.Texture, actual.Texture);
             Assert.Equal(expected.Clarity, actual.Clarity);
             Assert.Equal(expected.Structure, actual.Structure);

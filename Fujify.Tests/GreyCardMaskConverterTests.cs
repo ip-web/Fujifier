@@ -144,6 +144,101 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void RefineEdgesMapsToTheNativeRefineAmountAndStaysOutOfTheJsonAtZero()
+        {
+            var mask = Mask();
+            var (plain, _) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+            string plainJson = plain.ToJson();
+            Assert.Equal(0.0, Assert.Single(plain.Masks).Mask.Refine, 6);
+            Assert.DoesNotContain("\"refine\"", plainJson, System.StringComparison.Ordinal);
+
+            mask.RefineEdges = 60f;
+            var (refined, _) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+            Assert.Equal(0.6, Assert.Single(refined.Masks).Mask.Refine, 6);
+            Assert.Contains("\"refine\":0.6", refined.ToJson(), System.StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void HueShiftMapsToTheLookAndIsReportedAsApproximate()
+        {
+            var mask = Mask();
+            mask.Adjustments.HueShiftDeg = 30f;
+
+            var (set, unsupported) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+
+            GreyCardMaskLook look = Assert.Single(set.Masks).Look;
+            Assert.Equal(30.0, look.HueShift, 6);
+            Assert.Contains("\"hue_shift\":30", set.ToJson(), System.StringComparison.Ordinal);
+            Assert.Contains(unsupported, u => u.Field == "adjustments.hue");
+
+            mask.Adjustments.HueShiftDeg = 0f;
+            var (plain, _) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+            Assert.DoesNotContain("\"hue_shift\"", plain.ToJson(), System.StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void VibranceMapsToTheNativeLocalColor()
+        {
+            var mask = Mask();
+            mask.Adjustments.Vibrance = 40f;
+
+            var (set, _) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+
+            GreyCardMaskLook look = Assert.Single(set.Masks).Look;
+            Assert.Equal(0.4, look.Vibrance, 6);
+            Assert.Contains("\"vibrance\":0.4", set.ToJson(), System.StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void ColorizeMapsToTheNativeTintAndIsReportedAsApproximate()
+        {
+            var mask = Mask();
+            mask.Adjustments.ColorHue = 210f;
+            mask.Adjustments.ColorSat = 60f;
+
+            var (set, unsupported) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+
+            GreyCardMaskLook look = Assert.Single(set.Masks).Look;
+            Assert.Equal(210.0, look.ColorizeHue, 6);
+            Assert.Equal(0.6, look.ColorizeAmount, 6);
+            string json = set.ToJson();
+            Assert.Contains("\"colorize_hue\":210", json, System.StringComparison.Ordinal);
+            Assert.Contains("\"colorize_amount\":0.6", json, System.StringComparison.Ordinal);
+            Assert.Contains(unsupported, u => u.Field == "adjustments.colorize");
+
+            mask.Adjustments.ColorSat = 0f;
+            var (plain, _) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+            string plainJson = plain.ToJson();
+            Assert.DoesNotContain("\"colorize_hue\"", plainJson, System.StringComparison.Ordinal);
+            Assert.DoesNotContain("\"colorize_amount\"", plainJson, System.StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void AmountScalesTheMaskOpacityUpToOneHundredPercent()
+        {
+            var mask = Mask(opacity: 80f);
+            mask.Adjustments.Amount = 50f;
+
+            var (set, unsupported) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+            Assert.Equal(0.4, Assert.Single(set.Masks).Opacity, 6);
+            Assert.DoesNotContain(unsupported, u => u.Field == "adjustments.amount");
+
+            mask.Adjustments.Amount = 150f;
+            var (over, overUnsupported) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1f);
+            Assert.Equal(0.8, Assert.Single(over.Masks).Opacity, 6);
+            Assert.Contains(overUnsupported, u => u.Field == "adjustments.amount");
+        }
+
+        [Fact]
         public void TheSerializedSetIsStableForTheSameMasks()
         {
             var masks = new List<ImageMask> { Mask() };

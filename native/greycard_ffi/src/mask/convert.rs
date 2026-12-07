@@ -11,11 +11,13 @@
 
 use std::sync::Arc;
 
+use greycard_core::image::WorkingImage;
 use greycard_edit::brush::{Raster, Stroke as GcStroke};
 use greycard_edit::mask as gc;
+use greycard_edit::mixer::BANDS;
 use greycard_edit::output_sharpen::{RADIUS_MAX, RADIUS_MIN, SHARE_MAX, SHARE_MIN, THRESHOLD_MAX};
 use greycard_edit::white::LocalWhite;
-use greycard_edit::{Adjustment, Color, Detail, Light, Look, Mixer, Tone};
+use greycard_edit::{Adjustment, Color, Detail, Light, Look, Mixer, Tint, Tone};
 use greycard_render::finish::{Local, RasterRef};
 
 use crate::mask::{Bitmap, LocalLook, MaskEntry, MaskSet, Shape, StrokeOp};
@@ -80,7 +82,34 @@ pub fn gc_mask(entry: &MaskEntry) -> gc::Mask {
     gc::Mask {
         components: entry.mask.components.iter().map(component).collect(),
         invert: entry.mask.invert,
-        refine: 0.0,
+        refine: entry.mask.refine,
+    }
+}
+
+/// Refine every local whose mask asks for it against `picture`, the
+/// developed frame its coordinates live in. The guide picture is made
+/// once; a local at refine zero is untouched, so the no-refine path
+/// stays the current one. `aspect` is the picture's height over width,
+/// `exposure` the finish's scene exposure and `stops` the picture's
+/// shown exposure, as the vendored export passes them.
+pub fn refine_locals(
+    locals: &mut [Local],
+    picture: &WorkingImage,
+    aspect: f32,
+    exposure: f32,
+    stops: f32,
+) {
+    if !locals
+        .iter()
+        .any(|l| l.enabled && l.mask.refine > 0.0)
+    {
+        return;
+    }
+    let guide = greycard_render::refine::mask_picture(picture);
+    for local in locals.iter_mut() {
+        if local.enabled && local.mask.refine > 0.0 {
+            local.refine(&guide, aspect, exposure, stops);
+        }
     }
 }
 
@@ -118,7 +147,8 @@ pub fn look(l: &LocalLook) -> Look {
         },
         curves: Default::default(),
         mixer: Mixer {
-            enabled: false,
+            enabled: l.hue_shift.abs() > 1e-6,
+            hue: [l.hue_shift; BANDS],
             ..Default::default()
         },
         color: Color {
@@ -127,7 +157,11 @@ pub fn look(l: &LocalLook) -> Look {
             vibrance: l.vibrance,
         },
         grading: Default::default(),
-        tint: Default::default(),
+        tint: if l.colorize_amount > 0.0 {
+            Tint::new(l.colorize_hue, l.colorize_amount.clamp(0.0, 1.0))
+        } else {
+            Tint::default()
+        },
         white_balance: match l.temperature {
             Some(temperature) => LocalWhite::Absolute {
                 temperature,

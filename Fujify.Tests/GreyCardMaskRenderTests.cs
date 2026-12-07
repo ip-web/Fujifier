@@ -123,6 +123,79 @@ namespace Fujify.Tests
             Assert.Equal(plain.BgraBytes, neutral.BgraBytes);
         }
 
+        [Fact]
+        public async Task RefineEdgesReachesTheRenderAndStaysDeterministic()
+        {
+            if (!GreyCardNative.IsAvailable)
+            {
+                return;
+            }
+            string? root = Environment.GetEnvironmentVariable("FUJIFY_TEST_RAW_ROOT") ?? FindRepoRoot();
+            if (root == null)
+            {
+                return;
+            }
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!File.Exists(raw))
+            {
+                return;
+            }
+
+            var rawMask = new ImageMask
+            {
+                Id = "soft-radial",
+                Opacity = 100f,
+                Components =
+                {
+                    new MaskComponent
+                    {
+                        Type = MaskComponentType.RadialGradient,
+                        CenterX = 0.5f,
+                        CenterY = 0.5f,
+                        RadiusX = 0.3f,
+                        RadiusY = 0.3f,
+                        Feather = 55f
+                    }
+                },
+                Adjustments = new MaskAdjustments { ExposureEv = 1.0f }
+            };
+            var edit = new RawEditParameters
+            {
+                FilmProfile = FilmProfileId.Neutral,
+                WhiteBalance = WhiteBalancePreset.AsShot,
+                LensCorrectionMode = LensCorrectionMode.Off,
+                Masks = { rawMask }
+            };
+            var refinedEdit = edit.Clone();
+            refinedEdit.Masks[0].RefineEdges = 70f;
+
+            await using var engine = new GreyCardRenderEngine();
+            using IOpenImage image = await engine.OpenAsync(
+                raw, new RenderOpenOptions(MaxEdge: 480));
+            float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
+
+            PreviewFrame plain = await engine.RenderPreviewAsync(
+                image, edit, lift, 5500f, 0f, new RenderPreviewRequest());
+            PreviewFrame refined = await engine.RenderPreviewAsync(
+                image, refinedEdit, lift, 5500f, 0f, new RenderPreviewRequest());
+            PreviewFrame again = await engine.RenderPreviewAsync(
+                image, refinedEdit, lift, 5500f, 0f, new RenderPreviewRequest());
+
+            Assert.Equal(refined.BgraBytes, again.BgraBytes);
+            int changed = 0;
+            for (int i = 0; i < refined.BgraBytes.Length; i++)
+            {
+                if (refined.BgraBytes[i] != plain.BgraBytes[i]) changed++;
+            }
+            Assert.True(changed > 0, "Refine edges changed nothing on a textured frame");
+
+            // The mask keeps the dirty-region rail off; a refined mask is
+            // spatial and needs the whole developed guide.
+            byte[]? region = await engine.RenderRetouchRegionAsync(
+                image, refinedEdit, lift, 5500f, 0f, 0, 0, 64, 64);
+            Assert.Null(region);
+        }
+
         private static string? FindRepoRoot()
         {
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
