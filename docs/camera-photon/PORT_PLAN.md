@@ -64,7 +64,7 @@ Public math only; verify each reference licence before use.
 
 - HDRNet — Gharbi 2017
 - RAISR — Romano 2016
-- multi-frame / Sab — Wronski 2019, Hasinoff 2016
+- multi-frame / Sabre — Wronski 2019, Hasinoff 2016
 - local tone — Paris 2011 MIT + Google BGU Apache + Halide MIT
 - denoise — Foi 2008 + own PSNR tuning
 
