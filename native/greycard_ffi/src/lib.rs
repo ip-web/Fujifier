@@ -28,6 +28,7 @@ use greycard_render::fujifilm::{FujifilmFinish, Lut3D, encode_flog2};
 mod crop;
 mod debug_stage;
 pub mod mask;
+mod redeye;
 mod preview;
 pub mod viewport;
 
@@ -270,6 +271,9 @@ pub struct GcEngine {
     /// M2: the painted brush rasters, keyed by the mask set's hash and
     /// the frame's aspect, so a preview drag repaints none.
     mask_cache: Mutex<Option<(u64, u32, Arc<preview::MaskViewData>)>>,
+    /// S49: the edit JSON's red-eye block, beside GreyCard's own fields.
+    /// Empty unless the app asked for corrections.
+    red_eyes: Mutex<Vec<redeye::RedEye>>,
 }
 
 impl GcEngine {
@@ -294,6 +298,7 @@ impl GcEngine {
             generation: Mutex::new(0),
             masks: Mutex::new(None),
             mask_cache: Mutex::new(None),
+            red_eyes: Mutex::new(Vec::new()),
         }
     }
 }
@@ -523,6 +528,7 @@ pub unsafe extern "C" fn gc_engine_create(
             generation: Mutex::new(0),
             masks: Mutex::new(None),
             mask_cache: Mutex::new(None),
+            red_eyes: Mutex::new(Vec::new()),
         });
         unsafe { *out_engine = Box::into_raw(engine) };
         GC_OK
@@ -563,14 +569,19 @@ pub unsafe extern "C" fn gc_edit_set_json(
         };
         match Edit::from_json(text) {
             Ok(edit) => {
-                let (fujifilm, base_lift) = match serde_json::from_str::<serde_json::Value>(text) {
-                    Ok(value) => preview::parse_fujifilm(&value),
-                    Err(_) => (preview::FujifilmRequest::default(), 0.0),
-                };
+                let (fujifilm, base_lift, red_eyes) =
+                    match serde_json::from_str::<serde_json::Value>(text) {
+                        Ok(value) => {
+                            let (fujifilm, base_lift) = preview::parse_fujifilm(&value);
+                            (fujifilm, base_lift, redeye::parse(&value))
+                        }
+                        Err(_) => (preview::FujifilmRequest::default(), 0.0, Vec::new()),
+                    };
                 let engine = unsafe { &*engine };
                 *engine.edit.lock().unwrap_or_else(|e| e.into_inner()) = Some(edit);
                 *engine.fujifilm.lock().unwrap_or_else(|e| e.into_inner()) = fujifilm;
                 *engine.base_lift.lock().unwrap_or_else(|e| e.into_inner()) = base_lift;
+                *engine.red_eyes.lock().unwrap_or_else(|e| e.into_inner()) = red_eyes;
                 GC_OK
             }
             Err(e) => {

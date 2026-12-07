@@ -145,6 +145,95 @@ namespace Fujify.Tests
             _output.WriteLine("fallbacks: geometry, glow, dehaze, masks, upstream and no base refused");
         }
 
+        [Fact]
+        public async Task ARedEyeEditServesItsRegionAndMasksRefuseIt()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            string? root = FindRepoRoot();
+            if (root == null) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!File.Exists(raw)) return;
+
+            using var engine = new GreyCardRenderEngine();
+            using IOpenImage image = await engine.OpenAsync(
+                raw, new RenderOpenOptions(DecodeFullResolution: true));
+            int w = image.Width, h = image.Height;
+            float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
+            var edit = new RawEditParameters
+            {
+                FilmProfile = FilmProfileId.Provia,
+                WhiteBalance = WhiteBalancePreset.AsShot,
+                LensCorrectionMode = LensCorrectionMode.Off
+            };
+            // A pet eye darkens its whole disc, so the test does not
+            // depend on a red pupil in the sample frame.
+            edit.RedEyes.Add(new RedEyeCorrection
+            {
+                CenterX = 0.5f,
+                CenterY = 0.5f,
+                RadiusX = 0.06f,
+                RadiusY = 0.05f,
+                PupilSize = 50f,
+                Darken = 65f,
+                IsPetEye = true,
+                AddCatchlight = true
+            });
+            (int X, int Y, int W, int H) rect = EyeRect(edit, edit.RedEyes[0], w, h);
+            byte[] expected = await RenderFullAsync(engine, image, edit, lift);
+            byte[]? region = await RegionOrNull(engine, image, edit, lift, rect);
+            Assert.NotNull(region);
+            float worst = WorstWithin(expected, region!, rect, w);
+            _output.WriteLine("red-eye region: max {0:F1} codes over {1}x{2}", worst, rect.W, rect.H);
+            Assert.True(worst <= Tolerance, $"red-eye region differs by {worst:F1}");
+
+            var masked = edit.Clone();
+            masked.Masks.Add(AllMask());
+            await RenderFullAsync(engine, image, masked, lift);
+            Assert.Null(await RegionOrNull(engine, image, masked, lift, rect));
+            engine.ClearMasks();
+        }
+
+        private static float WorstWithin(
+            byte[] full, byte[] region, (int X, int Y, int W, int H) rect, int width)
+        {
+            float worst = 0f;
+            for (int row = 0; row < rect.H; row++)
+            {
+                for (int col = 0; col < rect.W; col++)
+                {
+                    int f = ((rect.Y + row) * width + rect.X + col) * 4;
+                    int r = (row * rect.W + col) * 4;
+                    for (int c = 0; c < 3; c++)
+                    {
+                        worst = Math.Max(worst, Math.Abs(full[f + c] - region[r + c]));
+                    }
+                }
+            }
+            return worst;
+        }
+
+        private static (int X, int Y, int W, int H) EyeRect(
+            RawEditParameters edit, RedEyeCorrection eye, int width, int height)
+        {
+            float aspect = width / (float)Math.Max(1, height);
+            (float nx, float ny) = SpotCoordinateMapper.PlaneToNative(
+                edit, eye.CenterX, eye.CenterY, aspect);
+            double rx = SpotCoordinateMapper.NativeRadiusPixels(eye.RadiusX, aspect, width);
+            double ry = SpotCoordinateMapper.NativeRadiusPixels(eye.RadiusY, aspect, width);
+            double r = Math.Max(rx, ry);
+            double finalR = Math.Max(1.5, r * 1.15);
+            double reach = Math.Max(
+                1.4,
+                Math.Max(Math.Abs(eye.CatchlightOffsetX), Math.Abs(eye.CatchlightOffsetY)) + 0.22);
+            double half = r + finalR * reach + 4.0;
+            double px = nx * width, py = ny * width;
+            int x0 = Math.Clamp((int)Math.Floor(px - half), 0, width - 1);
+            int y0 = Math.Clamp((int)Math.Floor(py - half), 0, height - 1);
+            int x1 = Math.Clamp((int)Math.Ceiling(px + half), x0 + 1, width);
+            int y1 = Math.Clamp((int)Math.Ceiling(py + half), y0 + 1, height);
+            return (x0, y0, x1 - x0, y1 - y0);
+        }
+
         private async Task Check(
             string name,
             GreyCardRenderEngine cacheEngine, IOpenImage cacheImage,

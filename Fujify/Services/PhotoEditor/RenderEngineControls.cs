@@ -573,7 +573,7 @@ namespace Fujify.Services.PhotoEditor
                 e => e.Masks.Count > 0,
                 e => e.Masks.Clear()),
             new(EditControlGroup.Retouch, "Retouch",
-                "Spot removal, healing and red-eye are not available with the GreyCard engine.",
+                "Spot removal, healing, clone and red-eye follow the engine's retouch support.",
                 ["Spots", "RedEyes"],
                 e => e.Spots.Count > 0 || e.RedEyes.Count > 0,
                 e =>

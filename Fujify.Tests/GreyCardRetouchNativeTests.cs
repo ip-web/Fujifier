@@ -140,6 +140,53 @@ namespace Fujify.Tests
             }
         }
 
+        [Fact]
+        public async Task PetEyeDarkensTheCentreAndCompareDropsIt()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            string? root = FindRepoRoot();
+            if (root == null) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!File.Exists(raw)) return;
+
+            var edit = new RawEditParameters
+            {
+                FilmProfile = FilmProfileId.Provia,
+                WhiteBalance = WhiteBalancePreset.AsShot,
+                LensCorrectionMode = LensCorrectionMode.Off
+            };
+            edit.RedEyes.Add(new RedEyeCorrection
+            {
+                CenterX = 0.5f,
+                CenterY = 0.5f,
+                RadiusX = 0.08f,
+                RadiusY = 0.07f,
+                PupilSize = 50f,
+                Darken = 70f,
+                IsPetEye = true,
+                AddCatchlight = true
+            });
+            var without = edit.Clone();
+            without.RedEyes.Clear();
+            var moved = edit.Clone();
+            moved.RedEyes[0].CenterX = 0.42f;
+
+            using var engine = new GreyCardRenderEngine();
+            using IOpenImage image = await engine.OpenAsync(
+                raw, new RenderOpenOptions(MaxEdge: 320));
+            float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
+            byte[] neutral = await RenderAsync(engine, image, without, lift, neutralCompare: false);
+            byte[] touched = await RenderAsync(engine, image, edit, lift, neutralCompare: false);
+            Assert.False(neutral.AsSpan().SequenceEqual(touched),
+                "the pet eye changed no byte");
+
+            // Compare renders the before state: the corrections drop.
+            byte[] compareA = await RenderAsync(engine, image, edit, lift, neutralCompare: true);
+            byte[] compareB = await RenderAsync(engine, image, moved, lift, neutralCompare: true);
+            Assert.True(compareA.AsSpan().SequenceEqual(compareB),
+                "compare kept a correction");
+        }
+
         private static int ChangedBytes(byte[] a, byte[] b, int width, int cx, int cy, int half)
         {
             int changed = 0;
@@ -164,11 +211,13 @@ namespace Fujify.Tests
             GreyCardRenderEngine engine,
             IOpenImage image,
             RawEditParameters edit,
-            float lift)
+            float lift,
+            bool neutralCompare = false)
         {
             var frame = await engine.RenderPreviewAsync(
                 image, edit, lift, 5500f, 0f,
                 new RenderPreviewRequest(
+                    ForceNeutralCompare: neutralCompare,
                     TargetWidth: image.Width,
                     TargetHeight: image.Height));
             return frame.BgraBytes;

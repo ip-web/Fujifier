@@ -37,7 +37,6 @@ namespace Fujify.Services.PhotoEditor
         public static readonly IReadOnlyList<UnsupportedMask> Unsupported = new UnsupportedMask[]
         {
             new("retouch", "Fill", "Fill is not supported on this engine"),
-            new("retouch", "RedEye", "Red-eye correction is not supported on this engine"),
             new("retouch", "LensBlur", "Lens blur is not supported on this engine"),
         };
 
@@ -46,14 +45,22 @@ namespace Fujify.Services.PhotoEditor
 
         public static void WriteJson(Utf8JsonWriter writer, RawEditParameters edit, float frameAspect)
         {
-            if (edit.Spots.Count == 0)
-            {
-                return;
-            }
             if (frameAspect <= 0)
             {
                 frameAspect = 1f;
             }
+            if (edit.Spots.Count > 0)
+            {
+                WritePatches(writer, edit, frameAspect);
+            }
+            if (edit.RedEyes.Count > 0)
+            {
+                WriteRedEyes(writer, edit, frameAspect);
+            }
+        }
+
+        private static void WritePatches(Utf8JsonWriter writer, RawEditParameters edit, float frameAspect)
+        {
             writer.WriteStartObject("retouch");
             writer.WriteBoolean("enabled", true);
             writer.WriteStartArray("patches");
@@ -106,6 +113,70 @@ namespace Fujify.Services.PhotoEditor
             }
             writer.WriteEndArray();
             writer.WriteEndObject();
+        }
+
+        /// <summary>
+        /// S49: the red-eye block the FFI reads beside GreyCard's own
+        /// fields. Centers and radii are the retouch's width units, the
+        /// radius converted from a fraction of the plane's long edge as
+        /// a spot's is; sizes are 0..1. Omitted while no eye is set, so
+        /// a zero-feature edit writes what it always did.
+        /// </summary>
+        private static void WriteRedEyes(Utf8JsonWriter writer, RawEditParameters edit, float frameAspect)
+        {
+            bool any = false;
+            foreach (RedEyeCorrection eye in edit.RedEyes)
+            {
+                if (IsFinite(eye))
+                {
+                    any = true;
+                    break;
+                }
+            }
+            if (!any)
+            {
+                return;
+            }
+            writer.WriteStartObject("red_eye");
+            writer.WriteStartArray("eyes");
+            foreach (RedEyeCorrection eye in edit.RedEyes)
+            {
+                if (!IsFinite(eye))
+                {
+                    continue;
+                }
+                (float cx, float cy) = SpotCoordinateMapper.PlaneToNative(
+                    edit, eye.CenterX, eye.CenterY, frameAspect);
+                writer.WriteStartObject();
+                writer.WriteString("id", eye.Id);
+                writer.WriteStartArray("center");
+                writer.WriteNumberValue(cx);
+                writer.WriteNumberValue(cy);
+                writer.WriteEndArray();
+                writer.WriteStartArray("radius");
+                writer.WriteNumberValue(SpotCoordinateMapper.NativeRadius(eye.RadiusX, frameAspect));
+                writer.WriteNumberValue(SpotCoordinateMapper.NativeRadius(eye.RadiusY, frameAspect));
+                writer.WriteEndArray();
+                writer.WriteNumber("pupil", Math.Clamp(eye.PupilSize / 100f, 0f, 1f));
+                writer.WriteNumber("darken", Math.Clamp(eye.Darken / 100f, 0f, 1f));
+                writer.WriteBoolean("pet", eye.IsPetEye);
+                writer.WriteBoolean("catchlight", eye.AddCatchlight);
+                writer.WriteStartArray("catchlight_offset");
+                writer.WriteNumberValue(eye.CatchlightOffsetX);
+                writer.WriteNumberValue(eye.CatchlightOffsetY);
+                writer.WriteEndArray();
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        }
+
+        private static bool IsFinite(RedEyeCorrection eye)
+        {
+            static bool F(float v) => float.IsFinite(v);
+            return F(eye.CenterX) && F(eye.CenterY) && F(eye.RadiusX) && F(eye.RadiusY)
+                && F(eye.PupilSize) && F(eye.Darken)
+                && F(eye.CatchlightOffsetX) && F(eye.CatchlightOffsetY);
         }
 
         private static bool TryPatch(

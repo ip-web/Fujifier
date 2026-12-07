@@ -166,7 +166,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void UnsupportedItemsNameFillRedEyeAndLensBlur()
+        public void UnsupportedItemsNameFillAndLensBlur()
         {
             var fields = new List<string>();
             foreach (UnsupportedMask item in GreyCardRetouch.Unsupported)
@@ -174,7 +174,7 @@ namespace Fujify.Tests
                 fields.Add(item.Field);
             }
             Assert.Contains("Fill", fields);
-            Assert.Contains("RedEye", fields);
+            Assert.DoesNotContain("RedEye", fields);
             Assert.Contains("LensBlur", fields);
         }
 
@@ -231,6 +231,59 @@ namespace Fujify.Tests
             Assert.NotEqual(first, second);
             Assert.True(first <= (ulong)long.MaxValue);
             Assert.True(second <= (ulong)long.MaxValue);
+        }
+
+        [Fact]
+        public void RedEyesWriteAWidthUnitBlockAndAreOmittedAtZero()
+        {
+            var edit = new RawEditParameters();
+            using (JsonDocument zero = JsonDocument.Parse(GreyCardEditMapper.ToJson(edit)))
+            {
+                Assert.False(zero.RootElement.TryGetProperty("red_eye", out _));
+            }
+
+            edit.RedEyes.Add(new RedEyeCorrection
+            {
+                Id = "eye-a",
+                CenterX = 0.25f,
+                CenterY = 0.5f,
+                RadiusX = 0.03f,
+                RadiusY = 0.02f,
+                PupilSize = 60f,
+                Darken = 70f,
+                IsPetEye = true,
+                AddCatchlight = true,
+                CatchlightOffsetX = -0.3f,
+                CatchlightOffsetY = -0.2f
+            });
+            string json = GreyCardEditMapper.ToJson(edit, frameAspect: 1.5f);
+            using JsonDocument document = JsonDocument.Parse(json);
+            JsonElement eye = document.RootElement.GetProperty("red_eye").GetProperty("eyes")[0];
+            Assert.Equal("eye-a", eye.GetProperty("id").GetString());
+            Assert.Equal(0.25f, (float)eye.GetProperty("center")[0].GetDouble(), 5);
+            Assert.Equal(0.5f / 1.5f, (float)eye.GetProperty("center")[1].GetDouble(), 5);
+            Assert.Equal(0.03f, (float)eye.GetProperty("radius")[0].GetDouble(), 5);
+            Assert.Equal(0.02f, (float)eye.GetProperty("radius")[1].GetDouble(), 5);
+            Assert.Equal(0.6f, (float)eye.GetProperty("pupil").GetDouble(), 5);
+            Assert.Equal(0.7f, (float)eye.GetProperty("darken").GetDouble(), 5);
+            Assert.True(eye.GetProperty("pet").GetBoolean());
+            Assert.True(eye.GetProperty("catchlight").GetBoolean());
+            Assert.Equal(-0.3f, (float)eye.GetProperty("catchlight_offset")[0].GetDouble(), 5);
+            Assert.Equal(-0.2f, (float)eye.GetProperty("catchlight_offset")[1].GetDouble(), 5);
+            Assert.Equal(json, GreyCardEditMapper.ToJson(edit, frameAspect: 1.5f));
+        }
+
+        [Fact]
+        public void RedEyeRadiiGrowWithAPortraitFrameLikeASpots()
+        {
+            var edit = new RawEditParameters();
+            edit.RedEyes.Add(new RedEyeCorrection { RadiusX = 0.04f, RadiusY = 0.02f });
+            using JsonDocument document = JsonDocument.Parse(
+                GreyCardEditMapper.ToJson(edit, frameAspect: 0.75f));
+            JsonElement radius = document.RootElement.GetProperty("red_eye").GetProperty("eyes")[0]
+                .GetProperty("radius");
+            Assert.Equal(0.04f / 0.75f, (float)radius[0].GetDouble(), 5);
+            Assert.Equal(0.02f / 0.75f, (float)radius[1].GetDouble(), 5);
         }
 
         private static SpotAdjustment Spot(SpotMode mode) => new()
