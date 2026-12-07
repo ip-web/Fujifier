@@ -674,6 +674,327 @@ namespace Fujify.Tests
                 Math.Clamp(c.B + gain * (c.B - blurB), 0f, 1f));
         }
 
+        // C4e: a bright block on black so the diffusion direction is measurable.
+        // The block bounds are normalized so the same scene can be rendered at
+        // different frame sizes.
+        private static byte[] BlockFrame(int w, int h, float left, float top, float right, float bottom)
+        {
+            byte[] src = new byte[w * h * 4];
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    float u = (x + 0.5f) / w;
+                    float v = (y + 0.5f) / h;
+                    byte value = u >= left && u < right && v >= top && v < bottom ? (byte)255 : (byte)0;
+                    int o = (y * w + x) * 4;
+                    src[o] = src[o + 1] = src[o + 2] = value;
+                    src[o + 3] = 255;
+                }
+            }
+            return src;
+        }
+
+        private static int GreenAt(byte[] bgra, int w, int x, int y) => bgra[(y * w + x) * 4 + 1];
+
+        // (m) SoftLight zero is an exact no-op: the whole frame pass stays byte-identical.
+        [Fact]
+        public void SoftLight_Zero_IsExactNoOp()
+        {
+            byte[] frame = EdgeFrame(24, 16, 64, 192);
+            byte[] plain = ApplyFrame(Bake(Neutral()), frame, 24, 16);
+            byte[] zeroSoft = ApplyFrame(Bake(NeutralWith(p => p.SoftLight = 0f)), frame, 24, 16);
+            Assert.Equal(plain, zeroSoft);
+        }
+
+        // (n) Golden SHA-256 of a fixed frame with SoftLight=0; guards the no-op path.
+        [Fact]
+        public void SoftLight_Zero_FrameGoldenHash()
+        {
+            byte[] frame = BlockFrame(32, 16, 0.35f, 0.25f, 0.65f, 0.75f);
+            byte[] dst = ApplyFrame(Bake(NeutralWith(p => p.SoftLight = 0f)), frame, 32, 16);
+            string hash = Convert.ToHexString(SHA256.HashData(dst)).ToLowerInvariant();
+            Assert.Equal("800c4a0e4637a1c91267e9a3d4fb5025bf5ea00a54cf72fe810931a6ed833c0b", hash);
+        }
+
+        // (o) Glow direction: the blurred copy bleeds into dark neighbours of a
+        // highlight (screen-blend lift) and the block edge step softens, while a
+        // far corner outside the blur radius only carries the non-spatial contrast
+        // term (identical to a uniform black frame at the same strength).
+        [Fact]
+        public void SoftLight_LiftsNeighboursOfHighlights_AndSoftensContrast()
+        {
+            const int w = 192;
+            const int h = 96;
+            byte[] frame = BlockFrame(w, h, 0.40f, 0.30f, 0.60f, 0.70f);
+            byte[] neutral = ApplyFrame(Bake(Neutral()), frame, w, h);
+            var softRenderer = Bake(NeutralWith(p => p.SoftLight = 100f));
+            byte[] soft = ApplyFrame(softRenderer, frame, w, h);
+            byte[] uniformBlack = ApplyFrame(softRenderer, UniformFrame(w, h, 0), w, h);
+
+            // 5 px right of the block edge (block spans x 77..115 at y 48).
+            int lifted = GreenAt(soft, w, 120, 48);
+            int plain = GreenAt(neutral, w, 120, 48);
+            Assert.True(lifted > plain + 4, $"diffusion must lift dark neighbours: {lifted} > {plain}");
+
+            int neutralStep = GreenAt(neutral, w, 112, 48) - GreenAt(neutral, w, 120, 48);
+            int softStep = GreenAt(soft, w, 112, 48) - GreenAt(soft, w, 120, 48);
+            Assert.True(softStep < neutralStep, $"diffusion must soften the edge step: {softStep} < {neutralStep}");
+
+            int baseline = GreenAt(uniformBlack, w, 8, 8);
+            Assert.InRange(GreenAt(soft, w, 8, 8), baseline - 1, baseline + 1);
+        }
+
+        // (p) Strength is monotone: a nearer neighbour of the same highlight lifts
+        // strictly more as SoftLight grows.
+        [Fact]
+        public void SoftLight_Strength_IsMonotone()
+        {
+            const int w = 192;
+            const int h = 96;
+            byte[] frame = BlockFrame(w, h, 0.40f, 0.30f, 0.60f, 0.70f);
+
+            int LiftAt(float strength)
+            {
+                byte[] dst = ApplyFrame(Bake(NeutralWith(p => p.SoftLight = strength)), frame, w, h);
+                return GreenAt(dst, w, 120, 48);
+            }
+
+            int zero = LiftAt(0f);
+            int quarter = LiftAt(25f);
+            int half = LiftAt(50f);
+            int full = LiftAt(100f);
+            Assert.True(quarter > zero, $"25 must lift above 0: {quarter} vs {zero}");
+            Assert.True(half > quarter, $"50 must lift above 25: {half} vs {quarter}");
+            Assert.True(full > half, $"100 must lift above 50: {full} vs {half}");
+        }
+
+        // (q) The diffusion radius is a fraction of the frame, not of the encoded
+// resolution: the same scene at two source sizes (both above the 480 working
+// long edge, so both blur on the same working grid) matches within tolerance.
+        [Fact]
+        public void SoftLight_WorkingResolution_IsStableAcrossFrameSizes()
+        {
+            var recipe = NeutralWith(p => p.SoftLight = 60f);
+            const int smallW = 576, smallH = 288, largeW = 1152, largeH = 576;
+            byte[] small = ApplyFrame(Bake(recipe), BlockFrame(smallW, smallH, 0.40f, 0.30f, 0.60f, 0.70f), smallW, smallH);
+            byte[] large = ApplyFrame(Bake(recipe), BlockFrame(largeW, largeH, 0.40f, 0.30f, 0.60f, 0.70f), largeW, largeH);
+
+            float[] us = [0.68f, 0.50f, 0.72f, 0.10f, 0.50f, 0.90f];
+            float[] vs = [0.50f, 0.50f, 0.10f, 0.50f, 0.90f, 0.60f];
+            for (int i = 0; i < us.Length; i++)
+            {
+                int sx = Math.Clamp((int)(us[i] * smallW), 0, smallW - 1);
+                int sy = Math.Clamp((int)(vs[i] * smallH), 0, smallH - 1);
+                int lx = Math.Clamp((int)(us[i] * largeW), 0, largeW - 1);
+                int ly = Math.Clamp((int)(vs[i] * largeH), 0, largeH - 1);
+                int s = GreenAt(small, smallW, sx, sy);
+                int l = GreenAt(large, largeW, lx, ly);
+                Assert.InRange(l, s - 6, s + 6);
+            }
+        }
+
+        // (r) Extreme SoftLight stays in gamut and keeps opaque alpha.
+        [Fact]
+        public void SoftLight_Extreme_StaysFiniteAndInGamut()
+        {
+            var renderer = Bake(NeutralWith(p => p.SoftLight = 100f));
+            (byte[] Frame, int W, int H)[] frames =
+            [
+                (UniformFrame(16, 8, 0), 16, 8),
+                (UniformFrame(16, 8, 255), 16, 8),
+                (EdgeFrame(16, 8, 0, 255), 16, 8),
+                (BlockFrame(32, 16, 0.35f, 0.25f, 0.65f, 0.75f), 32, 16)
+            ];
+            foreach (var (frame, w, h) in frames)
+            {
+                byte[] dst = ApplyFrame(renderer, frame, w, h);
+                Assert.Equal(frame.Length, dst.Length);
+                for (int i = 0; i < w * h; i++)
+                {
+                    Assert.Equal(255, dst[i * 4 + 3]);
+                }
+            }
+        }
+
+        // (s) GL runtime is device-only; mirror the C4e multi-pass math with the
+        // RGBA8 storage precision of the ES2 working targets (H and V passes are
+        // quantized between passes, as an RGBA8 FBO stores them) and compare to
+        // the CPU stage with both active.
+        [Theory]
+        [InlineData(30f)]
+        [InlineData(60f)]
+        [InlineData(100f)]
+        public void SoftLight_GlMultiPassMirror_MatchesCpu(float softLight)
+        {
+            const int w = 48;
+            const int h = 32;
+            byte[] source = BlockFrame(w, h, 0.35f, 0.25f, 0.65f, 0.75f);
+            byte[] cpu = ApplyFrame(Bake(NeutralWith(p => p.SoftLight = softLight)), source, w, h);
+            byte[] display = ApplyFrame(Bake(Neutral()), source, w, h);
+            float strength = Math.Clamp(softLight / 100f, 0f, 1f);
+            byte[] gl = MirrorGlSoftLightPasses(display, w, h, strength);
+
+            for (int i = 0; i < w * h; i++)
+            {
+                int o = i * 4;
+                int dx = Math.Abs(gl[o + 2] - cpu[o + 2]);
+                int dy = Math.Abs(gl[o + 1] - cpu[o + 1]);
+                int dz = Math.Abs(gl[o] - cpu[o]);
+                Assert.True(dx <= 3 && dy <= 3 && dz <= 3,
+                    $"pixel {i % w},{i / w} cpu=({cpu[o + 2]},{cpu[o + 1]},{cpu[o]}) " +
+                    $"gl=({gl[o + 2]},{gl[o + 1]},{gl[o]}) strength={softLight}");
+            }
+        }
+
+        // Mirrors RenderPreviewScene: cube target (RGBA8 display frame) -> blur H
+        // target -> blur V target -> screen-blend composite. Each intermediate
+        // target is RGBA8, so the planes are re-quantized between passes.
+        private static byte[] MirrorGlSoftLightPasses(byte[] display, int w, int h, float strength)
+        {
+            var (ww, wh) = CameraDisplayOperators.SoftLightWorkingSize(w, h);
+            float[] offsets = CameraDisplayOperators.SoftLightBlurOffsets;
+            float[] weights = CameraDisplayOperators.SoftLightBlurWeights;
+            float center = CameraDisplayOperators.SoftLightBlurCenterWeight;
+
+            float[] hPlane = new float[ww * wh * 3];
+            for (int y = 0; y < wh; y++)
+            {
+                float v = (y + 0.5f) / wh;
+                for (int x = 0; x < ww; x++)
+                {
+                    float u = (x + 0.5f) / ww;
+                    var c = SampleTestFrame(display, w, h, u, v);
+                    float r = c.R * center, g = c.G * center, b = c.B * center;
+                    for (int tap = 0; tap < offsets.Length; tap++)
+                    {
+                        float off = offsets[tap] * CameraDisplayOperators.SoftLightHorizontalSpread / ww;
+                        float wgt = weights[tap];
+                        var p = SampleTestFrame(display, w, h, Math.Clamp(u + off, 0f, 1f), v);
+                        r += p.R * wgt; g += p.G * wgt; b += p.B * wgt;
+                        p = SampleTestFrame(display, w, h, Math.Clamp(u - off, 0f, 1f), v);
+                        r += p.R * wgt; g += p.G * wgt; b += p.B * wgt;
+                    }
+                    int o = (y * ww + x) * 3;
+                    hPlane[o] = Quantize(r);
+                    hPlane[o + 1] = Quantize(g);
+                    hPlane[o + 2] = Quantize(b);
+                }
+            }
+
+            float[] vPlane = new float[ww * wh * 3];
+            for (int y = 0; y < wh; y++)
+            {
+                float v = (y + 0.5f) / wh;
+                for (int x = 0; x < ww; x++)
+                {
+                    float u = (x + 0.5f) / ww;
+                    var c = SampleTestPlane(hPlane, ww, wh, u, v);
+                    float r = c.R * center, g = c.G * center, b = c.B * center;
+                    for (int tap = 0; tap < offsets.Length; tap++)
+                    {
+                        float off = offsets[tap] * CameraDisplayOperators.SoftLightVerticalSpread / wh;
+                        float wgt = weights[tap];
+                        var p = SampleTestPlane(hPlane, ww, wh, u, Math.Clamp(v + off, 0f, 1f));
+                        r += p.R * wgt; g += p.G * wgt; b += p.B * wgt;
+                        p = SampleTestPlane(hPlane, ww, wh, u, Math.Clamp(v - off, 0f, 1f));
+                        r += p.R * wgt; g += p.G * wgt; b += p.B * wgt;
+                    }
+                    int o = (y * ww + x) * 3;
+                    vPlane[o] = Quantize(r);
+                    vPlane[o + 1] = Quantize(g);
+                    vPlane[o + 2] = Quantize(b);
+                }
+            }
+
+            byte[] result = new byte[display.Length];
+            float screenMix = CameraDisplayOperators.SoftLightScreenMix;
+            float strengthScale = strength * CameraDisplayOperators.SoftLightStrengthScale;
+            float lumaLift = strength * CameraDisplayOperators.SoftLightLumaLift;
+            float contrastSoften = 1f - strength * CameraDisplayOperators.SoftLightContrastSoften;
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    var c = SampleTestFrame(display, w, h, (x + 0.5f) / w, (y + 0.5f) / h);
+                    var s = SampleTestPlane(vPlane, ww, wh, (x + 0.5f) / w, (y + 0.5f) / h);
+                    float luma = 0.2126f * s.R + 0.7152f * s.G + 0.0722f * s.B;
+                    float r = Screen(c.R, s.R, screenMix, strengthScale);
+                    float g = Screen(c.G, s.G, screenMix, strengthScale);
+                    float b = Screen(c.B, s.B, screenMix, strengthScale);
+                    int o = (y * w + x) * 4;
+                    result[o + 2] = ToByte((r + luma * lumaLift - 0.5f) * contrastSoften + 0.5f);
+                    result[o + 1] = ToByte((g + luma * lumaLift - 0.5f) * contrastSoften + 0.5f);
+                    result[o] = ToByte((b + luma * lumaLift - 0.5f) * contrastSoften + 0.5f);
+                    result[o + 3] = 255;
+                }
+            }
+            return result;
+        }
+
+        private static float Screen(float channel, float blurred, float mix, float strengthScale)
+        {
+            float screen = 1f - (1f - channel) * (1f - blurred);
+            float glow = channel + (screen - channel) * mix;
+            return channel + (glow - channel) * strengthScale;
+        }
+
+        private static float Quantize(float value) =>
+            MathF.Round(Math.Clamp(value, 0f, 1f) * 255f, MidpointRounding.AwayFromZero) / 255f;
+
+        private static byte ToByte(float value) =>
+            (byte)Math.Clamp((int)(Math.Clamp(value, 0f, 1f) * 255f + 0.5f), 0, 255);
+
+        private static (float R, float G, float B) SampleTestFrame(
+            byte[] bgra, int w, int h, float u, float v)
+        {
+            float x = Math.Clamp(u * w - 0.5f, 0f, w - 1f);
+            float y = Math.Clamp(v * h - 0.5f, 0f, h - 1f);
+            int x0 = (int)MathF.Floor(x);
+            int y0 = (int)MathF.Floor(y);
+            int x1 = Math.Min(x0 + 1, w - 1);
+            int y1 = Math.Min(y0 + 1, h - 1);
+            float fx = x - x0;
+            float fy = y - y0;
+            float w00 = (1f - fx) * (1f - fy);
+            float w10 = fx * (1f - fy);
+            float w01 = (1f - fx) * fy;
+            float w11 = fx * fy;
+            int i00 = (y0 * w + x0) * 4;
+            int i10 = (y0 * w + x1) * 4;
+            int i01 = (y1 * w + x0) * 4;
+            int i11 = (y1 * w + x1) * 4;
+            return (
+                (bgra[i00 + 2] * w00 + bgra[i10 + 2] * w10 + bgra[i01 + 2] * w01 + bgra[i11 + 2] * w11) / 255f,
+                (bgra[i00 + 1] * w00 + bgra[i10 + 1] * w10 + bgra[i01 + 1] * w01 + bgra[i11 + 1] * w11) / 255f,
+                (bgra[i00] * w00 + bgra[i10] * w10 + bgra[i01] * w01 + bgra[i11] * w11) / 255f);
+        }
+
+        private static (float R, float G, float B) SampleTestPlane(
+            float[] plane, int w, int h, float u, float v)
+        {
+            float x = Math.Clamp(u * w - 0.5f, 0f, w - 1f);
+            float y = Math.Clamp(v * h - 0.5f, 0f, h - 1f);
+            int x0 = (int)MathF.Floor(x);
+            int y0 = (int)MathF.Floor(y);
+            int x1 = Math.Min(x0 + 1, w - 1);
+            int y1 = Math.Min(y0 + 1, h - 1);
+            float fx = x - x0;
+            float fy = y - y0;
+            float w00 = (1f - fx) * (1f - fy);
+            float w10 = fx * (1f - fy);
+            float w01 = (1f - fx) * fy;
+            float w11 = fx * fy;
+            int i00 = (y0 * w + x0) * 3;
+            int i10 = (y0 * w + x1) * 3;
+            int i01 = (y1 * w + x0) * 3;
+            int i11 = (y1 * w + x1) * 3;
+            return (
+                plane[i00] * w00 + plane[i10] * w10 + plane[i01] * w01 + plane[i11] * w11,
+                plane[i00 + 1] * w00 + plane[i10 + 1] * w10 + plane[i01 + 1] * w01 + plane[i11 + 1] * w11,
+                plane[i00 + 2] * w00 + plane[i10 + 2] * w10 + plane[i01 + 2] * w01 + plane[i11 + 2] * w11);
+        }
+
         private static RawEditParameters NeutralWith(Action<RawEditParameters> mutate)
         {
             var p = Neutral();

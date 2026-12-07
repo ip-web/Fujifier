@@ -80,6 +80,9 @@ namespace Fujify.Services.Camera
         private readonly OfficialLutService _lutService;
         private readonly object _bakeLock = new();
         private readonly Dictionary<string, float[]> _convertedFLog2LutCache = new(StringComparer.Ordinal);
+        private readonly object _softLightScratchLock = new();
+        private float[]? _softLightBlurH;
+        private float[]? _softLightBlurV;
         private float[] _compositeCube;
         private RawEditParameters _bakedParams = new();
         private CameraGpuPipelinePayload _gpuPayload = new();
@@ -450,7 +453,8 @@ namespace Fujify.Services.Camera
                 Math.Clamp(p.Fade / 100f, 0f, 1f),
                 grain,
                 Math.Clamp(p.Flash / 100f, 0f, 1f),
-                Math.Clamp(p.SrgbSharpness / 100f, -1f, 1f));
+                Math.Clamp(p.SrgbSharpness / 100f, -1f, 1f),
+                Math.Clamp(p.SoftLight / 100f, 0f, 1f));
 
             byte[]? curveBytes = null;
             if (curveRgb != null && curveR != null && curveG != null && curveB != null)
@@ -610,7 +614,8 @@ namespace Fujify.Services.Camera
                     Math.Clamp(_bakedParams.Fade / 100f, 0f, 1f),
                     grain,
                     Math.Clamp(_bakedParams.Flash / 100f, 0f, 1f),
-                    Math.Clamp(_bakedParams.SrgbSharpness / 100f, -1f, 1f));
+                    Math.Clamp(_bakedParams.SrgbSharpness / 100f, -1f, 1f),
+                    Math.Clamp(_bakedParams.SoftLight / 100f, 0f, 1f));
             }
         }
 
@@ -624,11 +629,13 @@ namespace Fujify.Services.Camera
             float[] cube;
             float flashAmount;
             float sharpAmount;
+            float softLightAmount;
             lock (_bakeLock)
             {
                 cube = _compositeCube;
                 flashAmount = Math.Clamp(_bakedParams.Flash, 0f, 100f) / 100f;
                 sharpAmount = Math.Clamp(_bakedParams.SrgbSharpness, -100f, 100f) / 100f;
+                softLightAmount = Math.Clamp(_bakedParams.SoftLight, 0f, 100f) / 100f;
             }
 
             bool hasFlash = flashAmount > 0.0005f;
@@ -717,6 +724,203 @@ namespace Fujify.Services.Camera
                     }
                 }
             });
+
+            if (softLightAmount >= CameraDisplayOperators.SoftLightMinStrength)
+            {
+                ApplySoftLightDiffusionBgra(dstBgra, width, height, softLightAmount);
+            }
+        }
+
+        // Soft-light diffusion display stage: blur a reduced-resolution copy of the
+        // finished frame (fixed working long edge) and screen-blend it back. It runs
+        // after the cube bake, direct flash and sRGB sharpness; the HDF/halation and
+        // grain stages of the capture export stay after it, matching the GL order.
+        // amount is SoftLight/100 in [0..1]; below SoftLightMinStrength it is skipped.
+        private void ApplySoftLightDiffusionBgra(byte[] bgra, int width, int height, float amount)
+        {
+            var (workingW, workingH) = CameraDisplayOperators.SoftLightWorkingSize(width, height);
+            int stride = workingW * 3;
+            int planeLength = stride * workingH;
+
+            lock (_softLightScratchLock)
+            {
+                if (_softLightBlurH == null || _softLightBlurH.Length < planeLength)
+                {
+                    _softLightBlurH = new float[planeLength];
+                    _softLightBlurV = new float[planeLength];
+                }
+                float[] blurH = _softLightBlurH;
+                float[] blurV = _softLightBlurV!;
+
+                float[] offsets = CameraDisplayOperators.SoftLightBlurOffsets;
+                float[] weights = CameraDisplayOperators.SoftLightBlurWeights;
+                float centerWeight = CameraDisplayOperators.SoftLightBlurCenterWeight;
+
+                // Horizontal pass: 9-tap Gaussian over the full-resolution frame at
+                // the working grid (GL renders a working-sized target while sampling
+                // the full frame with linear filtering).
+                Parallel.For(0, workingH, dy =>
+                {
+                    float v = (dy + 0.5f) / workingH;
+                    int row = dy * stride;
+                    for (int dx = 0; dx < workingW; dx++)
+                    {
+                        float u = (dx + 0.5f) / workingW;
+                        SampleBgraBilinear(bgra, width, height, u, v, out float r, out float g, out float b);
+                        float sumR = r * centerWeight;
+                        float sumG = g * centerWeight;
+                        float sumB = b * centerWeight;
+                        for (int tap = 0; tap < offsets.Length; tap++)
+                        {
+                            float offset = offsets[tap] * CameraDisplayOperators.SoftLightHorizontalSpread / workingW;
+                            float weight = weights[tap];
+                            SampleBgraBilinear(bgra, width, height, u + offset, v, out r, out g, out b);
+                            sumR += r * weight; sumG += g * weight; sumB += b * weight;
+                            SampleBgraBilinear(bgra, width, height, u - offset, v, out r, out g, out b);
+                            sumR += r * weight; sumG += g * weight; sumB += b * weight;
+                        }
+                        int o = row + dx * 3;
+                        blurH[o] = sumR;
+                        blurH[o + 1] = sumG;
+                        blurH[o + 2] = sumB;
+                    }
+                });
+
+                // Vertical pass over the working grid.
+                Parallel.For(0, workingH, dy =>
+                {
+                    float v = (dy + 0.5f) / workingH;
+                    int row = dy * stride;
+                    for (int dx = 0; dx < workingW; dx++)
+                    {
+                        float u = (dx + 0.5f) / workingW;
+                        SamplePlaneBilinear(blurH, workingW, workingH, u, v, out float r, out float g, out float b);
+                        float sumR = r * centerWeight;
+                        float sumG = g * centerWeight;
+                        float sumB = b * centerWeight;
+                        for (int tap = 0; tap < offsets.Length; tap++)
+                        {
+                            float offset = offsets[tap] * CameraDisplayOperators.SoftLightVerticalSpread / workingH;
+                            float weight = weights[tap];
+                            SamplePlaneBilinear(blurH, workingW, workingH, u, v + offset, out r, out g, out b);
+                            sumR += r * weight; sumG += g * weight; sumB += b * weight;
+                            SamplePlaneBilinear(blurH, workingW, workingH, u, v - offset, out r, out g, out b);
+                            sumR += r * weight; sumG += g * weight; sumB += b * weight;
+                        }
+                        int o = row + dx * 3;
+                        blurV[o] = sumR;
+                        blurV[o + 1] = sumG;
+                        blurV[o + 2] = sumB;
+                    }
+                });
+
+                // Screen-blend composite at full resolution.
+                float screenMix = CameraDisplayOperators.SoftLightScreenMix;
+                float strengthScale = amount * CameraDisplayOperators.SoftLightStrengthScale;
+                float lumaLift = amount * CameraDisplayOperators.SoftLightLumaLift;
+                float contrastSoften = 1f - amount * CameraDisplayOperators.SoftLightContrastSoften;
+                Parallel.For(0, height, y =>
+                {
+                    float v = (y + 0.5f) / height;
+                    int row = y * width * 4;
+                    for (int x = 0; x < width; x++)
+                    {
+                        float u = (x + 0.5f) / width;
+                        SamplePlaneBilinear(blurV, workingW, workingH, u, v, out float sR, out float sG, out float sB);
+
+                        int p = row + x * 4;
+                        float cR = bgra[p + 2] * (1f / 255f);
+                        float cG = bgra[p + 1] * (1f / 255f);
+                        float cB = bgra[p] * (1f / 255f);
+
+                        float oR = ScreenBlendChannel(cR, sR, screenMix, strengthScale);
+                        float oG = ScreenBlendChannel(cG, sG, screenMix, strengthScale);
+                        float oB = ScreenBlendChannel(cB, sB, screenMix, strengthScale);
+                        float softLuma = 0.2126f * sR + 0.7152f * sG + 0.0722f * sB;
+                        oR = (oR + softLuma * lumaLift - 0.5f) * contrastSoften + 0.5f;
+                        oG = (oG + softLuma * lumaLift - 0.5f) * contrastSoften + 0.5f;
+                        oB = (oB + softLuma * lumaLift - 0.5f) * contrastSoften + 0.5f;
+
+                        bgra[p + 2] = (byte)Math.Clamp((int)(Math.Clamp(oR, 0f, 1f) * 255f + 0.5f), 0, 255);
+                        bgra[p + 1] = (byte)Math.Clamp((int)(Math.Clamp(oG, 0f, 1f) * 255f + 0.5f), 0, 255);
+                        bgra[p] = (byte)Math.Clamp((int)(Math.Clamp(oB, 0f, 1f) * 255f + 0.5f), 0, 255);
+                    }
+                });
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float ScreenBlendChannel(float channel, float blurred, float screenMix, float strengthScale)
+        {
+            float screen = 1f - (1f - channel) * (1f - blurred);
+            float glow = channel + (screen - channel) * screenMix;
+            return channel + (glow - channel) * strengthScale;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void SampleBgraBilinear(
+            byte[] bgra, int width, int height, float u, float v,
+            out float r, out float g, out float b)
+        {
+            // The GL taps clamp the texture coordinate before sampling, which is
+            // clamp-to-edge on the texel grid; mirror it so border taps agree.
+            u = Math.Clamp(u, 0f, 1f);
+            v = Math.Clamp(v, 0f, 1f);
+            float x = u * width - 0.5f;
+            float y = v * height - 0.5f;
+            int x0 = (int)MathF.Floor(x);
+            int y0 = (int)MathF.Floor(y);
+            float fx = x - x0;
+            float fy = y - y0;
+            if (x0 < 0) { x0 = 0; fx = 0f; }
+            else if (x0 >= width - 1) { x0 = width - 1; fx = 0f; }
+            if (y0 < 0) { y0 = 0; fy = 0f; }
+            else if (y0 >= height - 1) { y0 = height - 1; fy = 0f; }
+            int x1 = Math.Min(x0 + 1, width - 1);
+            int y1 = Math.Min(y0 + 1, height - 1);
+            int i00 = (y0 * width + x0) * 4;
+            int i10 = (y0 * width + x1) * 4;
+            int i01 = (y1 * width + x0) * 4;
+            int i11 = (y1 * width + x1) * 4;
+            float w00 = (1f - fx) * (1f - fy);
+            float w10 = fx * (1f - fy);
+            float w01 = (1f - fx) * fy;
+            float w11 = fx * fy;
+            b = (bgra[i00] * w00 + bgra[i10] * w10 + bgra[i01] * w01 + bgra[i11] * w11) * (1f / 255f);
+            g = (bgra[i00 + 1] * w00 + bgra[i10 + 1] * w10 + bgra[i01 + 1] * w01 + bgra[i11 + 1] * w11) * (1f / 255f);
+            r = (bgra[i00 + 2] * w00 + bgra[i10 + 2] * w10 + bgra[i01 + 2] * w01 + bgra[i11 + 2] * w11) * (1f / 255f);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void SamplePlaneBilinear(
+            float[] plane, int width, int height, float u, float v,
+            out float r, out float g, out float b)
+        {
+            u = Math.Clamp(u, 0f, 1f);
+            v = Math.Clamp(v, 0f, 1f);
+            float x = u * width - 0.5f;
+            float y = v * height - 0.5f;
+            int x0 = (int)MathF.Floor(x);
+            int y0 = (int)MathF.Floor(y);
+            float fx = x - x0;
+            float fy = y - y0;
+            if (x0 < 0) { x0 = 0; fx = 0f; }
+            else if (x0 >= width - 1) { x0 = width - 1; fx = 0f; }
+            if (y0 < 0) { y0 = 0; fy = 0f; }
+            else if (y0 >= height - 1) { y0 = height - 1; fy = 0f; }
+            int x1 = Math.Min(x0 + 1, width - 1);
+            int y1 = Math.Min(y0 + 1, height - 1);
+            int i00 = (y0 * width + x0) * 3;
+            int i10 = (y0 * width + x1) * 3;
+            int i01 = (y1 * width + x0) * 3;
+            int i11 = (y1 * width + x1) * 3;
+            float w00 = (1f - fx) * (1f - fy);
+            float w10 = fx * (1f - fy);
+            float w01 = (1f - fx) * fy;
+            float w11 = fx * fy;
+            r = plane[i00] * w00 + plane[i10] * w10 + plane[i01] * w01 + plane[i11] * w11;
+            g = plane[i00 + 1] * w00 + plane[i10 + 1] * w10 + plane[i01 + 1] * w01 + plane[i11 + 1] * w11;
+            b = plane[i00 + 2] * w00 + plane[i10 + 2] * w10 + plane[i01 + 2] * w01 + plane[i11 + 2] * w11;
         }
 
         public async Task<string> ApplyRecipeToJpegFileAsync(
@@ -1131,13 +1335,16 @@ namespace Fujify.Services.Camera
     // modules (Apache-2.0, pin v1.29.2.3 / commit 666fb29): ContrastShader.kt
     // (normalized algebraic sigmoid), ThreeWayColorGradingShader.kt (balance/blending
     // tonal weights), PreviewColorShaderModules.kt LCH_MIXER with its LCH_CLASSIFIERS
-    // helpers, DirectFlashShader.kt (radial axial-flash falloff) and
-    // SrgbSharpnessShader.kt (signed display sharpen/soften). Independently translated:
+    // helpers, DirectFlashShader.kt (radial axial-flash falloff),
+    // SrgbSharpnessShader.kt (signed display sharpen/soften) and SoftLightGl.kt with
+    // the soft-light blur/composite shaders in Shaders.kt (screen-blend diffusion of
+    // a reduced-resolution blurred copy). Independently translated:
     // our -100..100 ranges are mapped to the upstream units. Pointwise operators are
-    // evaluated while baking the camera's 33^3 composite cube; flash and sharpness are
-    // position/neighbour-dependent and run as a post-cube display stage in the capture
-    // pixel pass and in the Android GL viewfinder. Non-pointwise upstream branches
-    // (sky/density/mask/LUT localization) are omitted because there is no background
+    // evaluated while baking the camera's 33^3 composite cube; flash, sharpness and
+    // soft light are position/neighbour-dependent and run as post-cube display stages
+    // in the capture pixel pass and in the Android GL viewfinder. Non-pointwise
+    // upstream branches (sky/density/mask/LUT localization, HDF bloom/halation mixing
+    // inside the soft-light composite) are omitted because there is no background
     // segmentation here. See THIRD_PARTY_NOTICES.md (Photon Camera section).
     public static class CameraDisplayOperators
     {
@@ -1149,6 +1356,37 @@ namespace Fujify.Services.Camera
         public const float FlashMaxBoost = 0.35f;
         public const float SrgbSharpnessGain = 1.25f;
         public const float SrgbSharpnessTapScale = 1.0f;
+
+        // Soft-light diffusion (C4e): a screen blend of the display frame with a
+        // blurred copy rendered at a fixed working long edge, so the diffusion
+        // radius is a fraction of the frame independent of the frame resolution.
+        // Both the CPU stage and the Android GL multi-pass inject these values.
+        public const float SoftLightWorkingLongEdge = 480f;
+        public const float SoftLightScreenMix = 0.42f;
+        public const float SoftLightStrengthScale = 0.75f;
+        public const float SoftLightLumaLift = 0.025f;
+        public const float SoftLightContrastSoften = 0.05f;
+        public const float SoftLightMinStrength = 0.001f;
+        public const float SoftLightBlurCenterWeight = 0.204164f;
+        public const float SoftLightHorizontalSpread = 2.8f;
+        public const float SoftLightVerticalSpread = 2.0f;
+        public static readonly float[] SoftLightBlurOffsets = [1.407333f, 3.294215f, 5.176470f, 7.058823f];
+        public static readonly float[] SoftLightBlurWeights = [0.304005f, 0.093910f, 0.010416f, 0.000005f];
+
+        // Working-edge contract: the blur copy is the source frame scaled so its
+        // long edge is min(SoftLightWorkingLongEdge, source long edge), rounded
+        // half away from zero as the upstream Kotlin roundToInt does. Shared by
+        // the CPU stage and the GL target allocation so both sizes agree.
+        public static (int Width, int Height) SoftLightWorkingSize(int width, int height)
+        {
+            width = Math.Max(1, width);
+            height = Math.Max(1, height);
+            int longEdge = Math.Max(width, height);
+            float scale = Math.Min(1f, SoftLightWorkingLongEdge / longEdge);
+            int workingW = Math.Max(1, (int)MathF.Round(width * scale, MidpointRounding.AwayFromZero));
+            int workingH = Math.Max(1, (int)MathF.Round(height * scale, MidpointRounding.AwayFromZero));
+            return (workingW, workingH);
+        }
 
         // Radial axial-flash brightening from the frame center (DirectFlash).
         // Position-dependent only: no neighbour taps. The falloff is aspect-aware
