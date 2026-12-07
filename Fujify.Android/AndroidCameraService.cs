@@ -73,6 +73,18 @@ namespace Fujify.Android
         private readonly HashSet<string> _failedPhysicalOutputProfiles = new(StringComparer.Ordinal);
         private (string LensId, float TotalZoom, float HwZoom)? _pendingZoomOverride;
         private readonly SemaphoreSlim _zoomSwitchLock = new(1, 1);
+
+        /// <summary>Lens list/routes of the last full camera enumeration, reused by zoom ticks.</summary>
+        private List<CameraLensOption>? _cachedLenses;
+        private int _cachedLensesFailedProfileCount = -1;
+
+        /// <summary>Total zoom written by the last successful <see cref="ApplySettings"/>; NaN when unknown.</summary>
+        private float _lastAppliedTotalZoom = float.NaN;
+
+        /// <summary>Cancels a deferred zoom write when a newer one supersedes it.</summary>
+        private int _zoomApplyGeneration;
+        private const int DeferredZoomApplyDelayMs = 150;
+        private const float ZoomApplyDeadBandFraction = 0.005f;
         private PreviewListener? _previewListener;
         private StillJpegListener? _jpegListener;
         private StillRawListener? _rawListener;
@@ -201,7 +213,9 @@ namespace Fujify.Android
 
             StartBackgroundThread();
             StartLevelSensor();
-            var lenses = EnumerateLenses();
+            // A new session re-reads the camera topology: lenses can change between sessions and the
+            // failed physical-output profiles may have grown since the last enumeration.
+            var lenses = GetLenses(forceRefresh: true);
             if (lenses.Count == 0)
             {
                 return new MobileCameraCapabilities { IsAvailable = false };
@@ -297,28 +311,42 @@ namespace Fujify.Android
             if (_manager == null || string.IsNullOrWhiteSpace(lensId)) return _capabilities;
             RefreshCachedDisplayRotation();
 
-            var lenses = EnumerateLenses();
+            var lenses = GetLenses(forceRefresh: false);
             var matchedLens = lenses.FirstOrDefault(l => string.Equals(l.Id, lensId, StringComparison.Ordinal));
             float targetTotalZoom = zoomOverride.HasValue && string.Equals(zoomOverride.Value.LensId, lensId, StringComparison.Ordinal)
                 ? zoomOverride.Value.TotalZoom
                 : (matchedLens?.ZoomRatio ?? 1.0f);
 
-            bool gpuReadyWhileUsingCpu = _previewReader != null && (_glView?.IsGpuSurfaceReady == true);
-            if (!gpuReadyWhileUsingCpu &&
-                _lensRoutes.TryGetValue(lensId, out var route) &&
-                _device != null && _session != null && _previewBuilder != null &&
-                string.Equals(_activeCameraId, route.CameraId, StringComparison.Ordinal) &&
-                string.Equals(_activePhysicalCameraId, route.PhysicalCameraId, StringComparison.Ordinal))
+            // Zoom is carried by the repeating request (CONTROL_ZOOM_RATIO, or ScalerCropRegion on
+            // devices without it), never by the output surfaces. A route that is already open on the
+            // same camera + physical camera can therefore be reconfigured in place: no device close,
+            // no capture-session rebuild, and the GPU viewfinder SurfaceTexture keeps receiving
+            // frames. Only a real lens/physical-camera hop still needs a rebuild.
+            bool hasRoute = _lensRoutes.TryGetValue(lensId, out var route);
+            bool sessionReady = _device != null && _session != null && _previewBuilder != null;
+            bool sameCamera = hasRoute && sessionReady && string.Equals(_activeCameraId, route.CameraId, StringComparison.Ordinal);
+            bool sameRoute = sameCamera && string.Equals(_activePhysicalCameraId, route.PhysicalCameraId, StringComparison.Ordinal);
+            if (hasRoute && sameCamera && !sameRoute &&
+                string.Equals(_activeLensId, lensId, StringComparison.Ordinal) &&
+                string.IsNullOrEmpty(_activePhysicalCameraId) &&
+                !string.IsNullOrEmpty(route.PhysicalCameraId))
             {
-                _activeLensId = lensId;
-                _activeZoomRatio = zoomOverride.HasValue && string.Equals(zoomOverride.Value.LensId, lensId, StringComparison.Ordinal)
-                    ? zoomOverride.Value.HwZoom
-                    : route.ZoomRatio;
-                _activeTotalZoomRatio = targetTotalZoom;
-                _activeIsVirtualIsz = route.IsVirtualIsz;
-                _capabilities = CloneWithActiveLens(_capabilities, lensId, lenses, _gpuPreviewW, _gpuPreviewH, _activeTotalZoomRatio);
-                ApplySettings(_lastSettings);
-                CapabilitiesChanged?.Invoke(_capabilities);
+                // The session already fell back to the logical camera for this lens after the physical
+                // output profile failed once. Re-opening would fail the same way (and loop), so keep
+                // the running session and let the zoom land on the logical camera instead.
+                sameRoute = true;
+            }
+
+            // The single case that must still rebuild while the route matches: the camera is streaming
+            // into the YUV ImageReader fallback and a GL viewfinder surface has become available.
+            // Camera2 output surfaces can only be swapped by creating a new capture session.
+            Surface? readyGpuSurface = _glView?.PreviewSurface;
+            bool previewNeedsGpuUpgrade = readyGpuSurface is { IsValid: true } &&
+                !ReferenceEquals(_activePreviewTargetSurface, readyGpuSurface);
+
+            if (sameRoute && !previewNeedsGpuUpgrade)
+            {
+                ApplyZoomInPlace(lensId, route, targetTotalZoom, zoomOverride, lenses);
                 return _capabilities;
             }
 
@@ -333,9 +361,84 @@ namespace Fujify.Android
             return _capabilities;
         }
 
+        /// <summary>
+        /// Reconfigures the running capture session for a lens route that is already open. Only the
+        /// repeating request changes (<see cref="ConfigureBuilder"/> writes the new
+        /// <c>CONTROL_ZOOM_RATIO</c> / <c>ScalerCropRegion</c>), so the device, the capture session and
+        /// the preview surfaces (including the GL viewfinder SurfaceTexture) are all reused.
+        /// Must be called with <see cref="_zoomSwitchLock"/> held.
+        /// </summary>
+        private void ApplyZoomInPlace(
+            string lensId,
+            (string CameraId, float ZoomRatio, string? PhysicalCameraId, bool IsVirtualIsz) route,
+            float targetTotalZoom,
+            (string LensId, float TotalZoom, float HwZoom)? zoomOverride,
+            List<CameraLensOption> lenses)
+        {
+            bool routeFlagsChanged = _activeIsVirtualIsz != route.IsVirtualIsz;
+
+            _activeLensId = lensId;
+            _activeZoomRatio = zoomOverride.HasValue && string.Equals(zoomOverride.Value.LensId, lensId, StringComparison.Ordinal)
+                ? zoomOverride.Value.HwZoom
+                : route.ZoomRatio;
+            _activeTotalZoomRatio = targetTotalZoom;
+            _activeIsVirtualIsz = route.IsVirtualIsz;
+            _capabilities = CloneWithActiveLens(_capabilities, lensId, lenses, _gpuPreviewW, _gpuPreviewH, _activeTotalZoomRatio);
+
+            // A zoom move inside the perceptual dead band does not warrant another SetRepeatingRequest;
+            // the trailing apply below makes sure the value the user released on is still written.
+            float lastApplied = Volatile.Read(ref _lastAppliedTotalZoom);
+            bool zoomMovedEnough = float.IsNaN(lastApplied) ||
+                MathF.Abs(targetTotalZoom - lastApplied) >= MathF.Max(ZoomApplyDeadBandFraction, MathF.Abs(lastApplied) * ZoomApplyDeadBandFraction);
+
+            if (routeFlagsChanged || zoomMovedEnough)
+            {
+                ApplySettings(_lastSettings);
+            }
+            else
+            {
+                ScheduleDeferredZoomApply();
+            }
+
+            CapabilitiesChanged?.Invoke(_capabilities);
+        }
+
+        /// <summary>
+        /// Writes the pending (sub-threshold) zoom once the gesture settles, without overriding a newer
+        /// request that arrives in the meantime.
+        /// </summary>
+        private void ScheduleDeferredZoomApply()
+        {
+            int generation = Interlocked.Increment(ref _zoomApplyGeneration);
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(DeferredZoomApplyDelayMs).ConfigureAwait(false);
+                    if (generation != Volatile.Read(ref _zoomApplyGeneration)) return;
+                    if (_device == null || _session == null || _previewBuilder == null) return;
+
+                    float lastApplied = Volatile.Read(ref _lastAppliedTotalZoom);
+                    if (!float.IsNaN(lastApplied) &&
+                        MathF.Abs(_activeTotalZoomRatio - lastApplied) <= MathF.Abs(lastApplied) * ZoomApplyDeadBandFraction)
+                    {
+                        return;
+                    }
+
+                    ApplySettings(_lastSettings);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("FujifierCamera", $"Deferred zoom apply warning: {ex.Message}");
+                }
+            });
+        }
+
         public void ApplySettings(MobileCameraSettings settings)
         {
             _lastSettings = settings;
+            // A direct apply supersedes any deferred (sub-threshold) zoom write.
+            Interlocked.Increment(ref _zoomApplyGeneration);
             lock (_sync)
             {
                 if (_device == null || _session == null || _previewBuilder == null || _bgHandler == null)
@@ -345,6 +448,7 @@ namespace Fujify.Android
                 {
                     ConfigureBuilder(_previewBuilder, settings);
                     _session.SetRepeatingRequest(_previewBuilder.Build(), null, _bgHandler);
+                    Volatile.Write(ref _lastAppliedTotalZoom, _activeTotalZoomRatio);
                 }
                 catch (Exception ex)
                 {
@@ -524,6 +628,26 @@ namespace Fujify.Android
                 catch { }
             }
             return (1.0f, 1.0f);
+        }
+
+        /// <summary>
+        /// Lens list for the current session. A full <see cref="EnumerateLenses"/> walks every camera id
+        /// (plus the Samsung hidden ids) and each physical camera's characteristics, which is far too
+        /// expensive to repeat for every pinch tick, so the result is cached until a physical output
+        /// profile fails (which changes the routing) or the caller asks for a refresh.
+        /// </summary>
+        private List<CameraLensOption> GetLenses(bool forceRefresh)
+        {
+            if (_cachedLenses != null && !forceRefresh &&
+                _cachedLensesFailedProfileCount == _failedPhysicalOutputProfiles.Count)
+            {
+                return _cachedLenses;
+            }
+
+            var lenses = EnumerateLenses();
+            _cachedLenses = lenses;
+            _cachedLensesFailedProfileCount = _failedPhysicalOutputProfiles.Count;
+            return lenses;
         }
 
         private List<CameraLensOption> EnumerateLenses()
@@ -1083,6 +1207,8 @@ namespace Fujify.Android
                 _previewBuilder.AddTarget(previewTargetSurface);
                 ConfigureBuilder(_previewBuilder, _lastSettings);
                 _session.SetRepeatingRequest(_previewBuilder.Build(), null, _bgHandler);
+                Interlocked.Increment(ref _zoomApplyGeneration);
+                Volatile.Write(ref _lastAppliedTotalZoom, _activeTotalZoomRatio);
                 _capabilities = CloneWithActiveLens(
                     _capabilities,
                     _activeLensId,
@@ -1253,6 +1379,7 @@ namespace Fujify.Android
         {
             lock (_sync)
             {
+                Volatile.Write(ref _lastAppliedTotalZoom, float.NaN);
                 try { _session?.StopRepeating(); } catch { }
                 try { _session?.Close(); } catch { }
                 _session = null;
