@@ -675,6 +675,46 @@ flog2 `21cb9a…`, Z6 neutral `8094dc…` / flog2 `4cc202…`). Owner's
 on-device check remains: the three sliders drive flash radial, softlight
 glow, and edge sharpness live, and fit preview vs capture.
 
+Gate record, 2026-12-07, S45 Dynamic range and Camera calibration.
+Branch `feat/greycard-tone` (commits `427cb67`, `d8b3e04`, `9828e45`,
+`9823c5e`, `721f6a8`), merged as `4e74bab` on top of master `e28ce16`.
+The merge applied cleanly; the merged tree `8bbf0413…` is identical to
+the pre-merge `master` × `feat/greycard-tone` dry-check, and the
+`wip/engine-switch` × `master` dry-check produced the same clean tree
+(`8bbf0413…`). The branch adds the continuous GreyCard DR shoulder
+(`light.tone.dynamic_range`, 100..400, inherited from the Fujify step
+while unset; patch 0024), the seven-slider camera calibration stage
+(linear-sRGB matrix and shadow tint conjugated into the working space;
+patch 0025), and the supporting catalogue/UI/locale wiring. The S41
+optical fields also gain feature levels 14–17 so the census and sidecar
+floor are honest; calibration is 19, the shoulder 18.
+
+Native: `cargo test -p greycard-edit` ran 772 tests (763 passed, 9
+ignored, 0 failed) including the census, feature-level and floor tests;
+`cargo test -p greycard-render s45` ran the 3 DR and 3 calibration
+cases; the tone serialization case ran 1/1; the FFI patch regression ran
+26/26, including the new 0024/0025 markers. The two stale ABI-8 patch
+assertions were repaired to ABI 9. Eight C# Native cases
+(`GreyCardOpticalNativeTests` 7, `GreyCardCompareNativeTests` 1)
+executed with 0 skipped.
+
+C#: the touched five classes ran 117/117; the 11-class targeted gate
+(edit mapper, optical VM, control support, migration notice,
+localization, viewport host, engine switch, engine seam,
+`PhotoEditorTests`, optical native, compare native) exited 0 in 24.9 s;
+the 14-class retouch/mask/optical neighbour smoke exited 0 in 39.8 s.
+On the integrated master tip the eight touched classes re-ran at exit 0
+in 15.5 s. `DefaultEngineByteIdentityTests` ran 3/3 with the six
+SHA-256 hashes matching the `M2_MASKS.md` baseline unchanged: D60
+neutral `662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` / flog2
+`21cb9a…`, Z6 neutral `8094dc…` / flog2 `4cc202…`. The vendored
+snapshot matched 739 files, `greycard_ffi.dll` was rebuilt with
+`scripts/build-greycard-ffi.ps1`, and its fingerprint is
+`fffb77c…` at ABI 9. This is a targeted gate, not the full `-All`
+release run. Visual checks remain: the GreyCard slider at 100/200/400
+and the seven calibration sliders on a high-contrast and a saturated
+frame, fit/zoom/export parity, and the compare frame clearing both.
+
 ## Commands
 
 | Loop | Command | What runs |
