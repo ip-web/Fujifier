@@ -974,6 +974,45 @@ memory/thermal over a long session, gallery visibility/order/group id, and
 burst JPEG vs preview/still colour. The full `-All` gate is at the next
 milestone.
 
+Milestone gate record, 2026-12-07, Android camera parity. This is the first
+full gate after the C6 burst chain and C4fg Local Laplacian. Preceding it,
+the Part A polish (`88b39b5`, merged `--no-ff` as `fb70186`, tree
+`6bbd07e…`, equal to the `master` × `chore/c6-polish` dry check) localized
+the last four hardcoded camera labels (`EditorHdfBloom`,
+`EditorRedHalation` and `EditorMatteFade` added to all 12 dictionaries,
+`EditorBleachBypass` reused), put the GPLv3 header on
+`Fujify.Android/AndroidCameraService.cs`, and fixed the `PORT_PLAN.md`
+"Sab" -> "Sabre" typo; comment- and string-only, no behaviour, math,
+renderer, GL, Android capture, GreyCard, editor, or native change. Its own
+Tier-1 smoke was green: `Fujify` Debug win-x64 0 warnings, `Fujify.Android`
+Debug android-arm64 0 errors, filter 26/26 with the six hashes unchanged.
+The gate tip stayed at `fb70186` for the whole run; the
+`wip/engine-switch` × `master` merge-tree is clean (`6bbd07e…`,
+`wip/engine-switch` at `c526041`, fully merged, tree equal to master).
+`pwsh scripts/run-tests-batched.ps1 -All` exited 0: 114 class runs in
+738.4 s, 1014 discovered cases by `--list-tests`, 1003 passed, 0 failed,
+11 skipped (the static visual-inspection skips: 7
+`ScreenshotVerificationTests`, 3 `WindowDecorationsTests`, 1
+`RightSidebarScrollTests`). The native category ran 46 cases across 16
+classes with 0 skipped, and all 25 Study classes executed for real
+(ground truth 40.8 s, retouch latency 29.5 s, viewport host/split timing
+24.7 s / 21.3 s). `SpotViewContractTests` is green under the per-class
+batching, as is `PhotoEditorRetouchRenderQueueTests`. No run was
+discarded: no concurrent merge landed during the gate and no known flake
+appeared. `DefaultEngineByteIdentityTests` ran 3/3 with the six SHA-256
+hashes matching the `M2_MASKS.md` baseline unchanged (D60 neutral
+`662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` / flog2 `21cb9a…`,
+Z6 neutral `8094dc…` / flog2 `4cc202…`). C4fg: the camera
+highlight/shadow lift is a spatial log2-luminance pyramid shared by the
+CPU capture pass and the ES2 viewfinder shader, falling back to the same
+CPU operator on a cube readback. C6.1–C6.3: JPEG burst contract plus
+Android YUV_420_888/P010 capture, BT.601/BT.2020 grading to
+`FUJI_{group}_{NNN}.jpg` staging with a frozen recipe, and the 450 ms
+hold-to-burst trigger with gallery registration. Owner device checks
+remain: burst gesture/count/rate, memory/thermal over a long session,
+gallery visibility/order/group id, burst JPEG vs preview/still colour, and
+the C4fg H/S extremes in the viewfinder and capture.
+
 ## Commands
 
 | Loop | Command | What runs |
@@ -1046,6 +1085,7 @@ parallelism and the shared fixtures.
 | Zoom region (`PhotoEditorZoomRegionTests`) | 1 | — | 4.9 s | 2026-12-05, 11 tests, 0 failures |
 | Viewport host status (`GreyCardViewportHostTests`) | 1 | — | 154 ms | 2026-12-05, 15/15 stress runs under `--blame-hang` |
 | Full gate (`-All`, C4 camera-core milestone) | 109 | — | 695.0 s | 2026-12-07, exit 0; 972 discovered, 961 passed, 0 failed, 11 skipped; native 45/0 skipped; Study 25 classes executed; six byte-identity hashes unchanged; SpotView green |
+| Full gate (`-All`, Android camera parity milestone) | 114 | — | 738.4 s | 2026-12-07, exit 0; 1014 discovered, 1003 passed, 0 failed, 11 skipped; native 46/0 skipped; Study 25 classes executed; six byte-identity hashes unchanged; SpotView green |
 
 The fast loop is dominated by the five serial heavy `Fast` classes (~37 s);
 the other 34 classes finish in about 60 s at three-way parallelism instead of
