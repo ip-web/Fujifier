@@ -649,6 +649,32 @@ operators, GL viewfinder parity, flash + sharpness, and SoftLight.
 C4f/g (Local Laplacian) and C4h (65³ LUT) remain deferred pending the
 owner's on-device check.
 
+Smoke-only gate record, 2026-12-07, C4-UI2 camera UI exposure. Branch
+`feat/camera-ui2` (commit `e4c9228`) from master `870abe5` exposes the
+three camera controls whose render math landed in C4d/e: Flash effect
+(0..100, axial flash look, distinct from the hardware flash toggle),
+Soft light (0..100), and sRGB Sharpness (-100..100, display sharpen,
+not the editor's Fuji Sharpness). VM setters mirror the Tint clamp →
+recipe write → BakeRecipe pattern and are added to
+`RaiseAllRecipeBindings`; the camera panel gains two slider rows plus a
+full-width Sharpness row. The hardcoded grain Off/Weak/Strong pill labels
+are now localized, and six new keys (grain pills, flash effect, soft
+light, sRGB sharpness) exist in all 12 dictionaries. No renderer, math,
+`PhotoEditor*`, native, or ABI changes. `git merge-tree` dry checks for
+`master` × `wip/engine-switch` (`c526041`, tree `6483a2de`) and `master`
+× `feat/camera-ui2` (tree `eb8685a2`) were clean; the `--no-ff` merge is
+`2e16606` and its tree `eb8685a2` is identical to the tested branch tree
+(no concurrent merge landed). Tier-1 smoke only, not the full suite:
+`dotnet build` of `Fujify` Debug win-x64 and `Fujify.Tests` Release both
+0 warnings, 0 errors; the filtered run
+(`CameraModeFixTests|ObsidianGlassMobileUiTests|DefaultEngineByteIdentityTests`)
+passed 26/26 (14 + 9 + 3) with `DefaultEngineByteIdentityTests` 3/3 and
+the six SHA-256 hashes matching the `M2_MASKS.md` baseline unchanged
+(D60 neutral `662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` /
+flog2 `21cb9a…`, Z6 neutral `8094dc…` / flog2 `4cc202…`). Owner's
+on-device check remains: the three sliders drive flash radial, softlight
+glow, and edge sharpness live, and fit preview vs capture.
+
 ## Commands
 
 | Loop | Command | What runs |
