@@ -794,6 +794,33 @@ impl Demosaic {
 #[cfg(test)]
 mod tests {
     use super::WhiteBalance;
+    use crate::{PointColor, PointSwatch};
+
+    /// S46: an edit with no active Point Color writes none, so every
+    /// state made before the stage keeps its bytes; an active swatch is
+    /// written and reads back, and raises the write floor to its level.
+    #[test]
+    fn point_color_at_none_is_not_written_and_reads_back() {
+        let mut edit = Edit::default();
+        let json = serde_json::to_string(&edit).unwrap();
+        assert!(!json.contains("point_color"), "{json}");
+        edit.point_color = PointColor {
+            swatches: vec![PointSwatch::default()],
+        };
+        let json = serde_json::to_string(&edit).unwrap();
+        assert!(!json.contains("point_color"), "a neutral swatch acts not: {json}");
+        edit.point_color = PointColor {
+            swatches: vec![PointSwatch {
+                hue_shift: 30.0,
+                ..PointSwatch::default()
+            }],
+        };
+        let json = serde_json::to_string(&edit).unwrap();
+        assert!(json.contains("\"point_color\""), "{json}");
+        let back: Edit = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.point_color, edit.point_color);
+        assert_eq!(crate::levels::write_floor([&edit]), 20);
+    }
 
     /// Midtones came in with no new version: at zero it is not
     /// written, so a tone serializes as it did before it, byte for

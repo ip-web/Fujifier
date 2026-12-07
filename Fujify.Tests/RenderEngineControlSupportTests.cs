@@ -113,6 +113,7 @@ namespace Fujify.Tests
             Assert.True(controls.IsEnabled(EditControlGroup.OpticalEffects));
             Assert.True(controls.IsEnabled(EditControlGroup.DynamicRange));
             Assert.True(controls.IsEnabled(EditControlGroup.Calibration));
+            Assert.True(controls.IsEnabled(EditControlGroup.PointColor));
 
             foreach (EditControlGroup group in new[]
                      {
@@ -121,7 +122,6 @@ namespace Fujify.Tests
                          EditControlGroup.NoiseDetail,
                          EditControlGroup.ColorNoise,
                          EditControlGroup.HotPixels,
-                         EditControlGroup.PointColor,
                          EditControlGroup.GeometryFine,
                          EditControlGroup.LensBlur
                      })
@@ -180,6 +180,7 @@ namespace Fujify.Tests
                          EditControlGroup.Geometry,
                          EditControlGroup.DynamicRange,
                          EditControlGroup.Calibration,
+                         EditControlGroup.PointColor,
                          EditControlGroup.Detail,
                          EditControlGroup.Defringe,
                          EditControlGroup.Sharpen,

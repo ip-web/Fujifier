@@ -162,6 +162,15 @@ pub struct Edit {
     /// an edit that never used it keeps the bytes it always wrote.
     #[serde(default, skip_serializing_if = "CameraCalibration::is_neutral")]
     pub calibration: CameraCalibration,
+    /// S46: Fujify's Point Color, targeted OkLCh adjustments on the
+    /// display-referred picture after the look table. Each swatch names
+    /// a sampled Oklab target and a range around it; a swatch with every
+    /// shift at zero (within 0.05, as Fujify's neutral test) is kept for
+    /// the panel but does not act. Empty or all-neutral is left out of
+    /// the sidecar, so an edit that never used it keeps the bytes it
+    /// always wrote.
+    #[serde(default, skip_serializing_if = "PointColor::is_neutral")]
+    pub point_color: PointColor,
 }
 
 fn optics_zero(value: &f32) -> bool {
@@ -196,6 +205,73 @@ impl CameraCalibration {
         ]
         .iter()
         .all(|v| v.abs() < 0.05)
+    }
+}
+
+/// S46: Fujify's Point Color. A target is the sampled color in Oklab
+/// (`lum`, `chroma`, `hue` in degrees) and four shifts, −100..100, with
+/// the hue, chroma and lightness ranges, 0..100, that place the target's
+/// weight in the picture. The stage applies the active swatches in list
+/// order; Fujify's compiler acts on the first eight.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PointColor {
+    pub swatches: Vec<PointSwatch>,
+}
+
+impl PointColor {
+    /// Whether no swatch would change a pixel: empty, or every swatch
+    /// neutral as Fujify's own test reads one.
+    pub fn is_neutral(&self) -> bool {
+        self.swatches.iter().all(PointSwatch::is_neutral)
+    }
+}
+
+/// One Point Color target: the sampled Oklab color and its adjustments.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PointSwatch {
+    /// The sampled Oklab lightness, chroma, and hue (degrees).
+    pub lum: f32,
+    pub chroma: f32,
+    pub hue: f32,
+    /// Hue, saturation and lightness shifts, −100..100, and the settle
+    /// toward the target, −100..100.
+    pub hue_shift: f32,
+    pub sat_shift: f32,
+    pub lum_shift: f32,
+    pub variance: f32,
+    /// The range around the target, 0..100: the whole target's, and the
+    /// hue, chroma and lightness extents.
+    pub range: f32,
+    pub hue_range: f32,
+    pub sat_range: f32,
+    pub lum_range: f32,
+}
+
+impl PointSwatch {
+    pub fn is_neutral(&self) -> bool {
+        [self.hue_shift, self.sat_shift, self.lum_shift, self.variance]
+            .iter()
+            .all(|v| v.abs() < 0.05)
+    }
+}
+
+impl Default for PointSwatch {
+    fn default() -> Self {
+        Self {
+            lum: 0.5,
+            chroma: 0.1,
+            hue: 0.0,
+            hue_shift: 0.0,
+            sat_shift: 0.0,
+            lum_shift: 0.0,
+            variance: 0.0,
+            range: 50.0,
+            hue_range: 50.0,
+            sat_range: 50.0,
+            lum_range: 50.0,
+        }
     }
 }
 
@@ -711,6 +787,7 @@ impl Default for Edit {
             highlight_diffusion: 0.0,
             halation: 0.0,
             calibration: CameraCalibration::default(),
+            point_color: PointColor::default(),
         }
     }
 }

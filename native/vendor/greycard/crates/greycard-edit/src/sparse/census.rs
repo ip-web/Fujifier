@@ -56,8 +56,8 @@ use crate::sections::{WhiteMode, WhiteOffset, WhiteWire};
 use crate::{
     Adjustment, BlackWhite, Camera, CameraCalibration, Color, Curves, Demosaic, Detail, DisplayCurve,
     Edit, Grading, Learned, Lens, LensChoice, Light, LocalGrain, LocalWhite, Look, LookLut, Mixer,
-    Noise, OutputSharpen, Parametric, Sharpen, Tint, Tone, VERSION, Vignette, WhiteBalance,
-    camera::ProfileChoice, grading::Wheel, grain::Grain, look::LutChoice,
+    Noise, OutputSharpen, Parametric, PointColor, PointSwatch, Sharpen, Tint, Tone, VERSION,
+    Vignette, WhiteBalance, camera::ProfileChoice, grading::Wheel, grain::Grain, look::LutChoice,
 };
 
 /// The fields and variants added since schema 10, each with the
@@ -112,6 +112,8 @@ pub(crate) const LATER: &[(&str, u32, &str)] = &[
     ("calibration.green_saturation", 19, "0.0"),
     ("calibration.blue_hue", 19, "0.0"),
     ("calibration.blue_saturation", 19, "0.0"),
+    // S46: Point Color, a section of swatches added whole.
+    ("point_color", 20, "{}"),
 ];
 
 /// What a reader fills at 10, and the variants at 10: with their paths
@@ -463,6 +465,7 @@ pub(crate) fn tree(edit: &Edit) -> Value {
         highlight_diffusion,
         halation,
         calibration => calibration_tree,
+        point_color => point_color_tree,
     } never { unturned })
 }
 
@@ -502,6 +505,30 @@ fn calibration_tree(c: &CameraCalibration) -> Value {
             green_saturation,
             blue_hue,
             blue_saturation,
+        }
+    )
+}
+
+/// S46: Point Color and its swatches, taken apart.
+fn point_color_tree(p: &PointColor) -> Value {
+    take!(p, PointColor { swatches => list_of(point_swatch_tree) })
+}
+
+fn point_swatch_tree(s: &PointSwatch) -> Value {
+    take!(
+        s,
+        PointSwatch {
+            lum,
+            chroma,
+            hue,
+            hue_shift,
+            sat_shift,
+            lum_shift,
+            variance,
+            range,
+            hue_range,
+            sat_range,
+            lum_range,
         }
     )
 }
@@ -1002,6 +1029,21 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
         green_saturation: 5.0,
         blue_hue: 6.0,
         blue_saturation: 7.0,
+    };
+    e.point_color = PointColor {
+        swatches: vec![PointSwatch {
+            lum: 0.62,
+            chroma: 0.12,
+            hue: 35.0,
+            hue_shift: 15.0,
+            sat_shift: -40.0,
+            lum_shift: 10.0,
+            variance: 20.0,
+            range: 60.0,
+            hue_range: 45.0,
+            sat_range: 55.0,
+            lum_range: 65.0,
+        }],
     };
     e.lens.chosen = LensChoice::Database("A lens".into());
     e.look_lut.lut = LutChoice::Named("A look".into());

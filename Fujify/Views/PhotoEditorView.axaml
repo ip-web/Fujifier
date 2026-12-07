@@ -3105,7 +3105,7 @@
                                     </Button>
                                     <Button Grid.Column="1" Command="{Binding TogglePickPointColorCommand}"
                                             Classes="seg-btn" Classes.active="{Binding IsPickingPointColor}"
-                                            Padding="8,2" FontSize="10" Margin="0,0,6,0" Content="+ Pick"
+                                            Padding="8,2" FontSize="10" Margin="0,0,6,0" Content="{loc:Loc EditorPointColorPick}"
                                             IsEnabled="{Binding Controls.PointColorEnabled}"/>
                                     <Button Grid.Column="2" Command="{Binding ResetPointColorsCommand}" Classes="hyperlink" Content="{loc:Loc EditorReset}" FontSize="10"
                                             IsEnabled="{Binding Controls.PointColorEnabled}"/>
@@ -3133,23 +3133,23 @@
                                 <StackPanel Spacing="6" IsVisible="{Binding HasSelectedPointColor}">
                                     <Grid ColumnDefinitions="*,Auto">
                                         <CheckBox Classes="editor-check" IsChecked="{Binding VisualizePointColorRange}" Content="{loc:Loc EditorPointColorVisualize}"/>
-                                        <Button Grid.Column="1" Command="{Binding RemoveSelectedPointColorCommand}" Classes="hyperlink" Content="Remove" FontSize="10"/>
+                                        <Button Grid.Column="1" Command="{Binding RemoveSelectedPointColorCommand}" Classes="hyperlink" Content="{loc:Loc EditorPointColorRemove}" FontSize="10"/>
                                     </Grid>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Hue Shift" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointHueShift, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorPointColorHueShift}" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointHueShift, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding SelectedPointHueShift}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Sat Shift" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointSatShift, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorPointColorSatShift}" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointSatShift, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding SelectedPointSatShift}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Lum Shift" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointLumShift, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorPointColorLumShift}" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointLumShift, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding SelectedPointLumShift}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Variance" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointVariance, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorPointColorVariance}" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointVariance, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding SelectedPointVariance}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Range" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointRange, StringFormat='{}{0:F0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorPointColorRange}" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointRange, StringFormat='{}{0:F0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding SelectedPointRange}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Hue Range" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointHueRange, StringFormat='{}{0:F0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorPointColorHueRange}" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointHueRange, StringFormat='{}{0:F0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding SelectedPointHueRange}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Sat Range" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointSatRange, StringFormat='{}{0:F0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorPointColorSatRange}" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointSatRange, StringFormat='{}{0:F0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding SelectedPointSatRange}"/>
-                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Lum Range" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointLumRange, StringFormat='{}{0:F0}'}" Classes="editor-value"/></Grid>
+                                    <Grid ColumnDefinitions="*,Auto"><TextBlock Text="{loc:Loc EditorPointColorLumRange}" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding SelectedPointLumRange, StringFormat='{}{0:F0}'}" Classes="editor-value"/></Grid>
                                     <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding SelectedPointLumRange}"/>
                                 </StackPanel>
                                 </StackPanel>

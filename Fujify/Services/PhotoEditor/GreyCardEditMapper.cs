@@ -142,6 +142,7 @@ namespace Fujify.Services.PhotoEditor
                 WriteGrain(writer, edit);
                 WriteOptics(writer, edit);
                 WriteCalibration(writer, edit);
+                WritePointColor(writer, edit);
                 GreyCardRetouch.WriteJson(writer, edit, frameAspect);
 
                 writer.WriteStartObject("fujifilm");
@@ -221,6 +222,7 @@ namespace Fujify.Services.PhotoEditor
                 ReadVignette(root, edit);
                 ReadGrain(root, edit);
                 ReadCalibration(root, edit);
+                ReadPointColor(root, edit);
                 if (root.TryGetProperty("geometry", out JsonElement geometry) &&
                     geometry.ValueKind == JsonValueKind.Object)
                 {
@@ -944,6 +946,91 @@ namespace Fujify.Services.PhotoEditor
             writer.WriteNumber("blue_saturation", Clamp(cal.BlueSaturation, -100f, 100f));
             writer.WriteEndObject();
         }
+
+        /// <summary>S46: Fujify's Point Color, active swatches only, in list
+        /// order. A neutral swatch changes no pixel, so it is left out;
+        /// an edit with none active therefore keeps its JSON bytes.</summary>
+        private static void WritePointColor(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            List<PointColorTarget> active = edit.PointColors
+                .Where(p => !p.IsNeutral)
+                .Take(8)
+                .ToList();
+            if (active.Count == 0) return;
+            writer.WriteStartObject("point_color");
+            writer.WriteStartArray("swatches");
+            foreach (PointColorTarget p in active)
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("lum", p.Lum);
+                writer.WriteNumber("chroma", MathF.Max(0f, p.Chroma));
+                writer.WriteNumber("hue", p.HueDeg);
+                writer.WriteNumber("hue_shift", Clamp(p.HueShift, -100f, 100f));
+                writer.WriteNumber("sat_shift", Clamp(p.SatShift, -100f, 100f));
+                writer.WriteNumber("lum_shift", Clamp(p.LumShift, -100f, 100f));
+                writer.WriteNumber("variance", Clamp(p.Variance, -100f, 100f));
+                writer.WriteNumber("range", Clamp(p.Range, 0f, 100f));
+                writer.WriteNumber("hue_range", Clamp(p.HueRange, 0f, 100f));
+                writer.WriteNumber("sat_range", Clamp(p.SatRange, 0f, 100f));
+                writer.WriteNumber("lum_range", Clamp(p.LumRange, 0f, 100f));
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        }
+
+        private static void ReadPointColor(JsonElement root, RawEditParameters edit)
+        {
+            if (!root.TryGetProperty("point_color", out JsonElement pc) ||
+                pc.ValueKind != JsonValueKind.Object ||
+                !pc.TryGetProperty("swatches", out JsonElement swatches) ||
+                swatches.ValueKind != JsonValueKind.Array)
+            {
+                return;
+            }
+            edit.PointColors.Clear();
+            foreach (JsonElement s in swatches.EnumerateArray())
+            {
+                if (edit.PointColors.Count >= 8) break;
+                if (s.ValueKind != JsonValueKind.Object) continue;
+                float lum = ReadFloat(s, "lum", 0.5f);
+                float chroma = MathF.Max(0f, ReadFloat(s, "chroma", 0.1f));
+                float hue = ReadFloat(s, "hue", 0f);
+                edit.PointColors.Add(new PointColorTarget
+                {
+                    Lum = lum,
+                    Chroma = chroma,
+                    HueDeg = hue,
+                    SwatchHex = SwatchHexFromOklch(lum, chroma, hue),
+                    HueShift = Clamp(ReadFloat(s, "hue_shift", 0f), -100f, 100f),
+                    SatShift = Clamp(ReadFloat(s, "sat_shift", 0f), -100f, 100f),
+                    LumShift = Clamp(ReadFloat(s, "lum_shift", 0f), -100f, 100f),
+                    Variance = Clamp(ReadFloat(s, "variance", 0f), -100f, 100f),
+                    Range = Clamp(ReadFloat(s, "range", 50f), 0f, 100f),
+                    HueRange = Clamp(ReadFloat(s, "hue_range", 50f), 0f, 100f),
+                    SatRange = Clamp(ReadFloat(s, "sat_range", 50f), 0f, 100f),
+                    LumRange = Clamp(ReadFloat(s, "lum_range", 50f), 0f, 100f)
+                });
+            }
+        }
+
+        /// <summary>The picked color a target names, for the swatch
+        /// button: the Oklab target back in display sRGB. The native
+        /// schema carries no label, only the color the stage reads.</summary>
+        private static string SwatchHexFromOklch(float l, float chroma, float hueDeg)
+        {
+            float h = hueDeg * (MathF.PI / 180f);
+            OkLabColorMath.OklabToLinearSrgb(
+                l, chroma * MathF.Cos(h), chroma * MathF.Sin(h),
+                out float lr, out float lg, out float lb);
+            byte r = ChannelByte(FLog2ColorPipeline.LinearToSrgbChannel(Clamp(lr, 0f, 1f)));
+            byte g = ChannelByte(FLog2ColorPipeline.LinearToSrgbChannel(Clamp(lg, 0f, 1f)));
+            byte b = ChannelByte(FLog2ColorPipeline.LinearToSrgbChannel(Clamp(lb, 0f, 1f)));
+            return $"#{r:X2}{g:X2}{b:X2}";
+        }
+
+        private static byte ChannelByte(float srgb) =>
+            (byte)Math.Clamp((int)MathF.Round(srgb * 255f), 0, 255);
 
         private static void ReadCalibration(JsonElement root, RawEditParameters edit)
         {

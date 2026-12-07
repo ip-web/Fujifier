@@ -99,6 +99,13 @@ pub const LEVELS: &[Level] = &[
         name: "calibration",
         holds: |e| !e.calibration.is_neutral(),
     },
+    // S46: Point Color. A build at 19 has no stage and would drop the
+    // swatches from every state it writes.
+    Level {
+        level: 20,
+        name: "point_color",
+        holds: |e| !e.point_color.is_neutral(),
+    },
 ];
 
 /// The highest level this build reads and writes under: the table's

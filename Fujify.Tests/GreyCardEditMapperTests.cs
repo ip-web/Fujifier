@@ -278,6 +278,92 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void PointColorRoundTripsAndIsOmittedWhenEmptyOrNeutral()
+        {
+            using (var empty = JsonDocument.Parse(
+                       GreyCardEditMapper.ToJson(new RawEditParameters())))
+            {
+                Assert.False(empty.RootElement.TryGetProperty("point_color", out _));
+            }
+
+            var neutral = new RawEditParameters();
+            neutral.PointColors.Add(new PointColorTarget
+            {
+                Lum = 0.6f,
+                Chroma = 0.2f,
+                HueDeg = 30f
+            });
+            using (var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(neutral)))
+            {
+                Assert.False(doc.RootElement.TryGetProperty("point_color", out _),
+                    "a swatch with every shift at zero acts on no pixel");
+            }
+
+            var edit = new RawEditParameters();
+            edit.PointColors.Add(new PointColorTarget
+            {
+                Lum = 0.62f,
+                Chroma = 0.13f,
+                HueDeg = 35f,
+                HueShift = 15f,
+                SatShift = -40f,
+                LumShift = 10f,
+                Variance = 20f,
+                Range = 60f,
+                HueRange = 45f,
+                SatRange = 55f,
+                LumRange = 65f
+            });
+            edit.PointColors.Add(new PointColorTarget
+            {
+                Lum = 0.3f,
+                Chroma = 0.05f,
+                HueDeg = 210f,
+                HueShift = -25f,
+                SatShift = 30f,
+                Variance = -10f,
+                Range = 40f
+            });
+
+            string json = GreyCardEditMapper.ToJson(edit);
+            using (var doc = JsonDocument.Parse(json))
+            {
+                JsonElement swatches = doc.RootElement
+                    .GetProperty("point_color").GetProperty("swatches");
+                Assert.Equal(2, swatches.GetArrayLength());
+                JsonElement first = swatches[0];
+                Assert.Equal(0.62f, first.GetProperty("lum").GetSingle(), 4);
+                Assert.Equal(0.13f, first.GetProperty("chroma").GetSingle(), 4);
+                Assert.Equal(35f, first.GetProperty("hue").GetSingle(), 4);
+                Assert.Equal(15f, first.GetProperty("hue_shift").GetSingle(), 4);
+                Assert.Equal(-40f, first.GetProperty("sat_shift").GetSingle(), 4);
+                Assert.Equal(10f, first.GetProperty("lum_shift").GetSingle(), 4);
+                Assert.Equal(20f, first.GetProperty("variance").GetSingle(), 4);
+                Assert.Equal(60f, first.GetProperty("range").GetSingle(), 4);
+                Assert.Equal(45f, first.GetProperty("hue_range").GetSingle(), 4);
+                Assert.Equal(55f, first.GetProperty("sat_range").GetSingle(), 4);
+                Assert.Equal(65f, first.GetProperty("lum_range").GetSingle(), 4);
+            }
+
+            var back = GreyCardEditMapper.FromJson(json);
+            Assert.NotNull(back);
+            Assert.Equal(2, back!.Edit.PointColors.Count);
+            Assert.Equal(0.62f, back.Edit.PointColors[0].Lum, 4);
+            Assert.Equal(0.13f, back.Edit.PointColors[0].Chroma, 4);
+            Assert.Equal(35f, back.Edit.PointColors[0].HueDeg, 4);
+            Assert.Equal(15f, back.Edit.PointColors[0].HueShift, 4);
+            Assert.Equal(-40f, back.Edit.PointColors[0].SatShift, 4);
+            Assert.Equal(10f, back.Edit.PointColors[0].LumShift, 4);
+            Assert.Equal(20f, back.Edit.PointColors[0].Variance, 4);
+            Assert.Equal(60f, back.Edit.PointColors[0].Range, 4);
+            Assert.Equal(45f, back.Edit.PointColors[0].HueRange, 4);
+            Assert.Equal(55f, back.Edit.PointColors[0].SatRange, 4);
+            Assert.Equal(65f, back.Edit.PointColors[0].LumRange, 4);
+            Assert.Equal(210f, back.Edit.PointColors[1].HueDeg, 4);
+            Assert.Equal(-25f, back.Edit.PointColors[1].HueShift, 4);
+        }
+
+        [Fact]
         public void DetailUnitsAndRoundTrip()
         {
             var edit = new RawEditParameters

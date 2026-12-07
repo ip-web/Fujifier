@@ -869,6 +869,15 @@ namespace Fujify.Services.PhotoEditor
                     handle.Free();
                 }
 
+                // S46: the range preview on the display values, before the
+                // mask overlay, as the old engine desaturates what the
+                // selected target's weight does not reach. Display only:
+                // the export never gets this target.
+                if (!request.ForceNeutralCompare && request.VisualizePointColor is PointColorTarget visualise)
+                {
+                    GreyCardPointColorVisualizer.Apply(bgra, width, height, visualise);
+                }
+
                 if (!request.ForceNeutralCompare && request.OverlayMaskId != null)
                 {
                     GreyCardMaskOverlay.Composite(

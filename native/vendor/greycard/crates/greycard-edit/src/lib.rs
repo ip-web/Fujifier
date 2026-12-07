@@ -77,7 +77,8 @@ pub use vignette::Vignette;
 pub use white::{LocalWhite, WhiteShift};
 
 pub use edit::{
-    Adjustment, CameraCalibration, DetailWants, Edit, Look, MAX_MASKS, overlay_changes,
+    Adjustment, CameraCalibration, DetailWants, Edit, Look, MAX_MASKS, PointColor, PointSwatch,
+    overlay_changes,
 };
 pub use frames::{
     apply_preset_into, apply_preset_to_line, meta_into, sync_into, sync_learned, turn_into,

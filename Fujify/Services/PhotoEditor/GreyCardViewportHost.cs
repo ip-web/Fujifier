@@ -19,6 +19,7 @@
 
 using System;
 using System.Globalization;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -519,7 +520,7 @@ namespace Fujify.Services.PhotoEditor
             if (!FinishIsGpuCompatible(request.Edit))
             {
                 return ViewportHostResult.Fallback(
-                    "the dynamic-range shoulder or camera calibration acts; the CPU finish renders it");
+                    "the dynamic-range shoulder, camera calibration or point color acts; the CPU finish renders it");
             }
 
             lock (_renderLock)
@@ -748,13 +749,14 @@ namespace Fujify.Services.PhotoEditor
         /// visible region in the open image's coordinates. Crop, turns,
         /// flips, straighten and perspective stay on the CPU path until
         /// that mapping is exercised.</summary>
-        /// <summary>S45: the WGSL view has no Dynamic range shoulder or Camera
-/// calibration stage. While either acts the host keeps the CPU finish;
-/// both are pointwise, so this is a stage-coverage fallback, not a
-/// parity compromise.</summary>
+        /// <summary>S45/S46: the WGSL view has no Dynamic range shoulder,
+/// Camera calibration or Point Color stage. While any acts the host
+/// keeps the CPU finish; all are pointwise, so this is a stage-coverage
+/// fallback, not a parity compromise.</summary>
 internal static bool FinishIsGpuCompatible(RawEditParameters e) =>
     (e.GreyCardDynamicRange ?? (e.DynamicRange > 100 ? e.DynamicRange : 100f)) <= 100f &&
-    e.Calibration.IsNeutral;
+    e.Calibration.IsNeutral &&
+    !e.PointColors.Any(p => !p.IsNeutral);
 
 internal static bool GeometryIsIdentity(RawEditParameters e) =>
             e.Rotation90Steps % 4 == 0 &&

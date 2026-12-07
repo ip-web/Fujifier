@@ -56,6 +56,19 @@ namespace Fujify.Tests
                 Grain = EffectStrength.Strong,
                 GrainAmount = 40f
             };
+            // S46: an active Point Color swatch, so the edited render
+            // exercises the native stage through the mapper's JSON and
+            // the neutral frame proves the compare drops it.
+            edited.PointColors.Add(new PointColorTarget
+            {
+                Lum = 0.62f,
+                Chroma = 0.12f,
+                HueDeg = 35f,
+                HueShift = 20f,
+                SatShift = -40f,
+                Variance = 10f,
+                Range = 60f
+            });
 
             byte[] neutral;
             byte[] editedPixels;

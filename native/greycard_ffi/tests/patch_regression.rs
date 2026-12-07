@@ -567,3 +567,26 @@ fn patch_0025_camera_calibration_markers_remain() {
     }
     assert!(patch("0025-camera-calibration.patch").contains("CameraCalibration"));
 }
+
+#[test]
+fn patch_0026_point_color_markers_remain() {
+    let edit = read("native/vendor/greycard/crates/greycard-edit/src/edit.rs");
+    for marker in [
+        "pub point_color: PointColor",
+        "pub struct PointColor",
+        "pub struct PointSwatch",
+    ] {
+        assert!(edit.contains(marker), "0026 lost: {marker}");
+    }
+    let census = read("native/vendor/greycard/crates/greycard-edit/src/sparse/census.rs");
+    assert!(census.contains("point_color => point_color_tree"), "0026 lost");
+    let finish = read("native/vendor/greycard/crates/greycard-render/src/finish.rs");
+    for marker in [
+        "pub struct PointColorPlan",
+        "fn wrap_angle(",
+        "global.point_color",
+    ] {
+        assert!(finish.contains(marker), "0026 lost: {marker}");
+    }
+    assert!(patch("0026-point-color.patch").contains("PointColorPlan"));
+}
