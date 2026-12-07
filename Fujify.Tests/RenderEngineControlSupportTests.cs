@@ -42,6 +42,23 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class RenderEngineControlSupportTests
     {
+        // Camera-engine-only recipe fields: never sent to an editor render
+        // engine (see RecipeSchemaNoOpTests), so they are outside the editor
+        // control catalog.
+        private static readonly HashSet<string> CameraOnlyFields = new(StringComparer.Ordinal)
+        {
+            "Tonality",
+            "Flash",
+            "Bloom",
+            "SoftLight",
+            "Dispersion",
+            "AddedNoise",
+            "LowRes",
+            "SrgbSharpness",
+            "LutOverdrive",
+            "SkinAdjustment"
+        };
+
         [Fact]
         public void CatalogCoversEverySettableEditField()
         {
@@ -53,7 +70,7 @@ namespace Fujify.Tests
                 .GetProperties(BindingFlags.Public | BindingFlags.Instance)
                 .Where(p => p.CanWrite)
                 .Select(p => p.Name)
-                .Where(name => !covered.Contains(name))
+                .Where(name => !covered.Contains(name) && !CameraOnlyFields.Contains(name))
                 .ToList();
 
             Assert.True(missing.Count == 0,
@@ -67,6 +84,8 @@ namespace Fujify.Tests
             if (!GreyCardNative.IsAvailable) return;
             await using var engine = new GreyCardRenderEngine();
             RenderEngineControls controls = engine.Capabilities.Controls;
+
+            Assert.True(controls.UsesNativeDetailControls);
 
             Assert.True(controls.IsEnabled(EditControlGroup.Light));
             Assert.True(controls.IsEnabled(EditControlGroup.WhiteBalance));
@@ -88,6 +107,10 @@ namespace Fujify.Tests
             Assert.True(controls.IsApproximate(EditControlGroup.MonoFilter));
             Assert.True(controls.IsApproximate(EditControlGroup.ColorChrome));
             Assert.True(controls.IsApproximate(EditControlGroup.LensCorrection));
+            Assert.True(controls.IsApproximate(EditControlGroup.CustomLut));
+            Assert.True(controls.IsEnabled(EditControlGroup.Masks));
+            Assert.True(controls.IsEnabled(EditControlGroup.Retouch));
+            Assert.True(controls.IsEnabled(EditControlGroup.OpticalEffects));
 
             foreach (EditControlGroup group in new[]
                      {
@@ -99,11 +122,7 @@ namespace Fujify.Tests
                          EditControlGroup.HotPixels,
                          EditControlGroup.PointColor,
                          EditControlGroup.Calibration,
-                         EditControlGroup.CustomLut,
-                         EditControlGroup.OpticalEffects,
                          EditControlGroup.GeometryFine,
-                         EditControlGroup.Masks,
-                         EditControlGroup.Retouch,
                          EditControlGroup.LensBlur
                      })
             {
@@ -118,6 +137,7 @@ namespace Fujify.Tests
         {
             var controls = new FujifyRenderEngineAdapter(new RawPhotoRenderEngine())
                 .Capabilities.Controls;
+            Assert.False(controls.UsesNativeDetailControls);
             foreach (EditControlGroup group in Enum.GetValues<EditControlGroup>())
             {
                 Assert.True(controls.IsEnabled(group), $"{group} should be supported on Fujify.");
@@ -136,21 +156,6 @@ namespace Fujify.Tests
 
                 var edit = NeutralEdit();
                 Mutate(definition.Group, edit);
-
-                if (definition.Group == EditControlGroup.CustomLut)
-                {
-                    // A custom LUT has no GreyCard representation: the only
-                    // honest preview is Neutral. It is reported as unapplied,
-                    // and the caller's edit keeps the custom selection.
-                    RawEditParameters cleared = EditControlCatalog.ClearUnsupported(edit, grey);
-                    Assert.Equal(FilmProfileId.Neutral, cleared.FilmProfile);
-                    Assert.Null(cleared.CustomLutId);
-                    Assert.Equal(FilmProfileId.CustomLut, edit.FilmProfile);
-                    Assert.Contains(
-                        EditControlCatalog.Unapplied(edit, grey),
-                        d => d.Group == EditControlGroup.CustomLut);
-                    continue;
-                }
 
                 string mapped = GreyCardEditMapper.ToJson(edit);
                 Assert.True(baseline == mapped,
@@ -171,6 +176,7 @@ namespace Fujify.Tests
                          EditControlGroup.ColorGlobal,
                          EditControlGroup.ColorMixer,
                          EditControlGroup.FilmSimulation,
+                         EditControlGroup.CustomLut,
                          EditControlGroup.Geometry,
                          EditControlGroup.Detail,
                          EditControlGroup.Defringe,
@@ -282,6 +288,7 @@ namespace Fujify.Tests
                 Assert.True(greyVm.IsRenderEngineLimited);
                 Assert.True(greyVm.Controls.DetailEnabled);
                 Assert.True(greyVm.Controls.DetailApproximate);
+                Assert.True(greyVm.Controls.UsesNativeDetailControls);
                 Assert.True(greyVm.Controls.DefringeEnabled);
                 Assert.True(greyVm.Controls.SharpenEnabled);
                 Assert.True(greyVm.Controls.NoiseReductionEnabled);
@@ -328,7 +335,7 @@ namespace Fujify.Tests
                 Assert.True(greyVm.HasUnappliedControls);
                 Assert.DoesNotContain("Texture, clarity & structure", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
                 Assert.Contains("Sharpen detail", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
-                Assert.Contains("Optical effects", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
+                Assert.DoesNotContain("Optical effects", greyVm.UnappliedControlsSummary, StringComparison.Ordinal);
 
                 var fujiSettings = new SettingsService(Path.Combine(dir, "fuji.json"));
                 fujiSettings.Settings.EditorRenderEngine = "Fujify";
@@ -340,8 +347,50 @@ namespace Fujify.Tests
 
                 Assert.Equal("Fujify", fujiVm.ActiveRenderEngineName);
                 Assert.False(fujiVm.IsRenderEngineLimited);
+                Assert.False(fujiVm.Controls.UsesNativeDetailControls);
                 Assert.True(fujiVm.Controls.DetailEnabled);
                 Assert.True(fujiVm.Controls.DynamicRangeEnabled);
+            }
+            finally
+            {
+                try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task ViewModel_ShowsGreyCardMigrationNotice()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            string dir = Path.Combine(Path.GetTempPath(), $"fujify_s37_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var settings = new SettingsService(Path.Combine(dir, "grey.json"));
+                settings.Settings.EditorRenderEngine = "GreyCard";
+                var vm = new PhotoEditorViewModel(
+                    new NoopDialogService(), new ThumbnailService(), new MetadataService(),
+                    settingsService: settings);
+
+                string raw = Path.Combine(dir, "shot.ARW");
+                File.WriteAllBytes(raw, Array.Empty<byte>());
+                vm.OpenPaths(new[] { raw }, selectFirst: true);
+                Assert.NotNull(vm.SelectedPhoto);
+
+                vm.SelectedPhoto!.EditParameters.DynamicRange = 400;
+                vm.SelectedPhoto.EditParameters.Sharpness = 50f;
+                vm.SelectedPhoto.EditParameters.NoiseReduction = 30f;
+                vm.SelectedPhoto.EditParameters.GrainAmount = 40f;
+                vm.RefreshGreyCardMigrationNotice();
+
+                Assert.True(vm.IsGreyCardMigrationNoticeVisible);
+                Assert.Contains("DynamicRange", vm.GreyCardMigrationNoticeText, StringComparison.Ordinal);
+                Assert.Contains("Sharpness", vm.GreyCardMigrationNoticeText, StringComparison.Ordinal);
+                Assert.Contains("NoiseReduction", vm.GreyCardMigrationNoticeText, StringComparison.Ordinal);
+                Assert.Contains("GrainAmount", vm.GreyCardMigrationNoticeText, StringComparison.Ordinal);
+
+                vm.DismissGreyCardMigrationNoticeCommand.Execute(null);
+                Assert.True(settings.Settings.EditorGreyCardMigrationNoticeDismissed);
+                Assert.False(vm.IsGreyCardMigrationNoticeVisible);
             }
             finally
             {
@@ -376,12 +425,15 @@ namespace Fujify.Tests
                 case EditControlGroup.Detail: edit.Texture = 50f; break;
                 case EditControlGroup.Defringe: edit.Defringe = 40f; break;
                 case EditControlGroup.Sharpen:
-                    edit.Sharpness = 50f;
-                    edit.SharpenRadius = 2f;
-                    edit.SharpenMasking = 50f;
+                    edit.GreyCardSharpenAmount = 100f;
+                    edit.GreyCardSharpenRadius = 2f;
+                    edit.GreyCardSharpenThreshold = 5f;
                     break;
                 case EditControlGroup.SharpenDetail: edit.SharpenDetail = 70f; break;
-                case EditControlGroup.NoiseReduction: edit.NoiseReduction = 50f; break;
+                case EditControlGroup.NoiseReduction:
+                    edit.GreyCardNoiseEnabled = true;
+                    edit.GreyCardNoiseStrength = 2f;
+                    break;
                 case EditControlGroup.NoiseDetail: edit.NoiseReductionDetail = 70f; break;
                 case EditControlGroup.ColorNoise: edit.ColorNoiseReduction = 70f; break;
                 case EditControlGroup.HotPixels: edit.RemoveHotPixels = false; break;
@@ -408,8 +460,8 @@ namespace Fujify.Tests
                     break;
                 case EditControlGroup.Vignette: edit.Vignette = -50f; break;
                 case EditControlGroup.Grain:
-                    edit.Grain = EffectStrength.Weak;
-                    edit.GrainAmount = 50f;
+                    edit.GreyCardGrainAmount = 1f;
+                    edit.GreyCardGrainKind = GrainKind.Tabular;
                     break;
                 case EditControlGroup.OpticalEffects: edit.Halation = 50f; break;
                 case EditControlGroup.GeometryFine: edit.PerspectiveRotate = 5f; break;

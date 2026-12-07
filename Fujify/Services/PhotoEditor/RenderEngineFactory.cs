@@ -29,6 +29,16 @@ namespace Fujify.Services.PhotoEditor
     {
         public const string EnvironmentVariable = "FUJIFY_RENDER_ENGINE";
 
+        /// <summary>
+        /// Android's interactive FFI budget. The retouch rail's
+        /// whole-frame base and L* plane are 16 bytes a pixel, so
+        /// 192 MiB covers about a 12 MP frame; a larger phone RAW opens
+        /// reduced and the region rail is not admitted, instead of
+        /// holding the ~480 MB a 30 MP frame would need. Desktop keeps
+        /// the native 512 MiB default; iOS is unchanged for now.
+        /// </summary>
+        private const long AndroidInteractiveDetailBudgetBytes = 192L * 1024 * 1024;
+
         public static RenderEngineKind ResolveKind(AppSettings? settings = null)
         {
             string? requested = Environment.GetEnvironmentVariable(EnvironmentVariable);
@@ -66,7 +76,10 @@ namespace Fujify.Services.PhotoEditor
                 RenderEngineKind.Fujify => new FujifyRenderEngineAdapter(
                     fujifyEngine ?? new RawPhotoRenderEngine()),
                 RenderEngineKind.GreyCard => new FallbackRenderEngine(
-                    new GreyCardRenderEngine(),
+                    new GreyCardRenderEngine(
+                        interactiveDetailBudgetBytes: OperatingSystem.IsAndroid()
+                            ? AndroidInteractiveDetailBudgetBytes
+                            : long.MaxValue),
                     new FujifyRenderEngineAdapter(fujifyEngine ?? new RawPhotoRenderEngine())),
                 _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown render engine.")
             };

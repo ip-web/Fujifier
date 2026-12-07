@@ -409,7 +409,22 @@ namespace Fujify.Services.PhotoEditor
             }
 
             byte[] rawBytes = File.ReadAllBytes(sourceFilePath);
-            var cube = ParseAnyCube(rawBytes, out string? title);
+            LutCube3D cube;
+            string? title = null;
+            if (sourceFilePath.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || PngLutParser.LooksLikePng(rawBytes))
+            {
+                cube = PngLutParser.ParsePngLut(rawBytes);
+                rawBytes = PngLutParser.SerializeCube(cube);
+            }
+            else if (sourceFilePath.EndsWith(".xmp", StringComparison.OrdinalIgnoreCase) || XmpLutParser.LooksLikeXmp(rawBytes))
+            {
+                cube = XmpLutParser.ParseXmpLut(rawBytes, out title);
+                rawBytes = PngLutParser.SerializeCube(cube);
+            }
+            else
+            {
+                cube = ParseAnyCube(rawBytes, out title);
+            }
             string baseName = Path.GetFileNameWithoutExtension(sourceFilePath);
             if (string.IsNullOrWhiteSpace(baseName)) baseName = "CustomLUT";
             string safeBase = SanitizeFileStem(baseName);

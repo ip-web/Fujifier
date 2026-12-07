@@ -33,6 +33,15 @@ namespace Fujify.Localization
                 ["TaglineMain"] = "PERFIS DE IMAGEM FUJIFILM PARA TODOS",
                 ["TaglineSub"] = "Importe suas fotos RAW. Desbloqueie a simulação de filme Fujifilm. Aproveite",
                 ["Settings"] = "Configurações",
+                ["EditorOpticalEffects"] = "OPTICAL EFFECTS",
+                ["EditorHighlightDiffusion"] = "Highlight Diffusion",
+                ["EditorHalation"] = "Halation",
+                ["EditorBleachBypass"] = "Bleach Bypass",
+                ["EditorFade"] = "Fade",
+                ["EditorTint"] = "Matiz",
+                ["EditorGrainSize"] = "Tamanho do grão",
+                ["EditorGrainSmall"] = "Pequeno",
+                ["EditorGrainLarge"] = "Grande",
                 ["General"] = "Geral",
                 ["About"] = "Sobre",
                 ["Website"] = "Site",
@@ -337,6 +346,25 @@ namespace Fujify.Localization
                 ["AutoOpenInCaptureOneDesc"] = "Inicia automaticamente o Capture One com os RAFs processados",
             };
             dict["EditorExportWideGamutNote"] = "Exportações de gama ampla convertem pixels de um resultado limitado ao sRGB de exibição; cores novas fora do sRGB não são recuperadas.";
+            dict["EditorGcOutputSharpen"] = "Output sharpening";
+            dict["EditorGcAmount"] = "Amount";
+            dict["EditorGcRadius"] = "Radius";
+            dict["EditorGcThreshold"] = "Threshold";
+            dict["EditorGcCaptureSharpen"] = "Capture sharpening";
+            dict["EditorGcCaptureEnabled"] = "Enabled";
+            dict["EditorGcAutoRadius"] = "Auto radius";
+            dict["EditorGcAutoThreshold"] = "Auto threshold";
+            dict["EditorGcIterations"] = "Iterations";
+            dict["EditorGcNoiseReduction"] = "Noise reduction";
+            dict["EditorGcNoiseEnabled"] = "Enabled";
+            dict["EditorGcStrength"] = "Strength";
+            dict["EditorGcSize"] = "Size";
+            dict["EditorGcKind"] = "Kind";
+            dict["EditorGcKindCubic"] = "Cubic";
+            dict["EditorGcKindTabular"] = "Tabular";
+            dict["EditorGcNoticeTitle"] = "GreyCard engine";
+            dict["EditorGcNoticeMessage"] = "Saved controls not applied by the GreyCard engine: {0}. Their values are kept; nothing was rewritten.";
+            dict["EditorGcNoticeDismiss"] = "Dismiss";
             _translations["pt"] = dict;
         }
     }

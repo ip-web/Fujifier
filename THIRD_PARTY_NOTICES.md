@@ -33,6 +33,109 @@ GPL-3.0-or-later; the upstream `LICENSE` is vendored beside
 with its own XML reader and does not link liblensfun, so the LGPL-3.0
 obligations of that library do not attach to this binary.
 
+## Photon Camera
+
+The Photon Camera project and its contributors.
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+Full licence text: `LICENSES/Apache-2.0.txt`
+
+Source: https://github.com/bjzhou/PhotonCamera
+Pinned: tag `v1.29.2.3`, commit `666fb29acbcd306d5f3fea4eb82c5b3020b41eb`
+(`git describe 1.29.2.3-18-g666fb29ac`).
+
+Currently derived: the CameraDiscovery probe behaviour in
+`Fujify.Android/AndroidCameraService.cs` (probe IDs 0..5 plus Samsung
+hidden camera IDs 52/54/56/58). The candidate list was adapted from the
+upstream CameraDiscovery and extended by us: every probed ID is still
+filtered through our own camera-characteristics checks (backward-
+compatible capability, YUV output sizes, logical multi-camera and
+zoom-ratio routing) before it is exposed as a lens, and the surrounding
+service is our own code.
+
+Per-file statements for the camera CPU colour batch in
+`Fujify/Services/Camera/RealTimeFilmPreviewRenderer.cs` (pin above):
+
+- `app/src/main/java/com/hinnka/mycamera/lut/ContrastShader.kt` — the
+  normalized algebraic sigmoid contrast curve was reimplemented in C#.
+  Changes: GLSL to C#; our Contrast -100..100 is mapped to the upstream
+  0.5..1.5 slope; the curve is evaluated per cube entry while baking the
+  33^3 composite cube instead of per viewfinder pixel; the GLSL sampler
+  branch is omitted.
+- `app/src/main/java/com/hinnka/mycamera/lut/ThreeWayColorGradingShader.kt`
+  — the shadow/midtone/highlight wheel grading (hue vector, tonal
+  weights from balance/blending, luminance shift) was reimplemented in
+  C#. Changes: GLSL to C#; our hue degrees map to upstream 0..1 turns,
+  Saturation 0..100 to amount 0..1, Luminance -100..100 to -1..1, Balance
+  -100..100 to -1..1, Blending 0..100 to 0..1; our extra Global wheel is
+  applied as a uniform shift in the same math (upstream has no Global
+  wheel); baked into the composite cube; all non-pointwise upstream
+  branches are omitted.
+- `app/src/main/java/com/hinnka/mycamera/lut/ColorRecipeGl.kt` — the
+  host shader was consulted only for the relative stage order
+  (contrast, then LCH mixer, then three-way grading). It is not ported:
+  its other stages are non-GREEN hosts or already implemented by our
+  own pipeline.
+- `app/src/main/java/com/hinnka/mycamera/lut/PreviewColorShaderModules.kt`
+  (LCH_MIXER and LCH_CLASSIFIERS, roughly lines 78-253) — the 8-band
+  OkLab LCh hue/chroma/lightness mixer and the skin-band classifier in
+  CIE Lab were reimplemented in C#. Changes: GLSL to C#; band centres
+  and coverage weights unchanged; our ColorMixer Hue/Saturation/
+  Luminance ±100 map to -1..1 and SkinAdjustment likewise; baked into the
+  composite cube; the sky, density and LUT-mask classifier branches are
+  omitted.
+- `app/src/main/java/com/hinnka/mycamera/lut/DirectFlashShader.kt` — the
+  radial axial-flash brightening was reimplemented independently in C#
+  (`CameraDisplayOperators.ApplyDirectFlash`) and as our own GLSL ES 2.0
+  term in the Android viewfinder. Changes: Kotlin/GLSL to C# and ES2;
+  our Flash 0..100 maps to 0..1; the falloff is normalised to the frame
+  corner so it is aspect-aware, and the boost is scaled by the remaining
+  headroom so highlights converge to white without clipping; evaluated
+  per displayed pixel after the composite cube (it is position-dependent,
+  not bakeable into the cube); no neighbour taps or extra textures.
+- `app/src/main/java/com/hinnka/mycamera/lut/SrgbSharpnessShader.kt` — the
+  signed display sharpen/soften was reimplemented independently in C#
+  (`CameraDisplayOperators.ApplySrgbSharpness`) and as our own GLSL ES 2.0
+  term. Changes: Kotlin/GLSL to C# and ES2; our SrgbSharpness -100..100
+  maps to -1..1; a 4-neighbour cross average forms the unsharp blur and
+  the signed detail is scaled by a shared gain then clamped to gamut.
+  This is the camera's display sharpness, distinct from the editor's
+  GreyCardSharpenAmount and legacy Sharpness controls. Upstream branches
+  not ported: none of the upstream sampler/LUT-localisation scaffolding
+  is used — the taps cube-sample the same composite cube the rest of the
+  viewfinder uses, keeping the fragment-uniform budget inside the ES2
+  floor. A low-end device that cannot link the shader falls back to the
+  existing software path (flash/sharpness skipped) rather than shipping a
+  failing program.
+
+The Android GL viewfinder that consumes this bake
+(`Fujify.Android/AndroidCameraPreviewGlView.cs`) samples the same 33^3
+composite cube instead of re-running the pointwise operators in GLSL, so
+the C4b CPU reimplementation above is the single implementation of those
+stages. C4d flash and sharpness are position/neighbour-dependent and
+therefore run in both paths: the CPU capture pass applies the C# operators
+and the GLSL mirrors them with strengths injected from the same
+`CameraDisplayOperators` constants. This is our own ES2-safe design; no
+upstream GLSL was copied. The C4d additions raise the fragment uniform
+budget to 10 vectors (2 samplers + 8), still below the ES2 floor of 16.
+The unchanged legacy shader branches for direct LUT payload modes are not
+used for these controls and contain no Photon-derived GLSL; the upstream
+sky/density/mask/LUT-mask branches remain omitted as noted above.
+
+Test coverage for the reimplementation lives in
+`Fujify.Tests/CameraRenderParityTests.cs`.
+
+Future ported files will be listed in this section with a per-file
+statement of the changes made to them.
+
+Not covered by Apache-2.0: third-party material distributed inside
+Photon Camera that the Photon project cannot license is excluded from
+this port. That includes the MGC/Google extracted assets and assembly,
+the Phocus/Hasselblad-derived GLSL, Snapseed-derived diffusion shaders,
+Oplus tone tables, Apple Depth Pro 2, brand LUTs, and unlicensed fonts,
+audio and models. The Apache-2.0 grant applies only to material authored
+by the Photon Camera project.
+
 ## Other components
 
 The application also uses DNGLab/rawler, Avalonia UI, SkiaSharp and their

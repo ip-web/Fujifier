@@ -56,7 +56,12 @@ function Read-Fingerprint {
 }
 
 $actual = Read-Fingerprint
-$want = "8:$expected"
+$libRs = Get-Content (Join-Path $root "native/greycard_ffi/src/lib.rs") -Raw
+$abi = [regex]::Match($libRs, 'GC_ABI_VERSION: u32 = (\d+)').Groups[1].Value
+if (-not $abi) {
+    throw "could not read GC_ABI_VERSION from native/greycard_ffi/src/lib.rs"
+}
+$want = "${abi}:$expected"
 if ($actual -ne $want -and -not $NoRebuild) {
     $cargo = Get-Command cargo -ErrorAction SilentlyContinue
     if ($cargo) {

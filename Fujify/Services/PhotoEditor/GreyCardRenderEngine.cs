@@ -102,24 +102,31 @@ namespace Fujify.Services.PhotoEditor
     /// <summary>
     /// The GreyCard engine behind the seam: open (full, reduced or
     /// metadata), the neutral develop into a caller-owned BGRA buffer,
-    /// and the Fujifilm finish set through the one edit mapper. Preview
-    /// only; export, scopes, ROI, draft and compare stay false in the
-    /// capabilities, so the view model keeps them on the Fujify path or
-    /// its fallback.
+    /// and the Fujifilm finish set through the one edit mapper. Preview,
+    /// ROI, draft, scopes and compare follow the native engine's presence;
+    /// export falls back per capability for formats it does not write.
     /// </summary>
     public sealed class GreyCardRenderEngine : IRenderEngine, IDisposable
     {
         private readonly object _editLock = new();
         private readonly HashSet<FilmProfileId> _loadedLuts = new();
-        private readonly OfficialLutService _lutService = new();
+        private readonly OfficialLutService _lutService;
+        private readonly GreyCardCustomLutBinder _customLuts;
+        private readonly DngRawExport.DngConverter _dngConverter;
+        private string? _lastReportedCustomLutError;
+        private bool _notifiedWbShift;
         private RawEditParameters _edit = new();
         private readonly object _maskLock = new();
         private int _maskCount;
+        private string? _lastMaskHash;
         private IntPtr _engine;
         private readonly string? _initError;
         private readonly long _interactiveDetailBudgetBytes;
         private long _exportGeneration;
         private long _activeExportGeneration;
+        /// <summary>S43: how many dirty-region renders the rail
+        /// served, for the tests.</summary>
+        internal int RetouchRegionRenders { get; private set; }
         private sealed class ExportProgressContext
         {
             public IProgress<RenderProgress>? Progress;
@@ -148,9 +155,28 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        public GreyCardRenderEngine(long interactiveDetailBudgetBytes = long.MaxValue)
+        /// <summary>Raised with a user-facing message when a selected
+        /// custom LUT cannot be applied; the frame renders without it.</summary>
+        public event Action<string>? CustomLutError;
+
+        /// <summary>Raised with a user-facing message when the WB fine
+        /// shift cannot be applied; the frame renders without it.</summary>
+        public event Action<string>? Notice;
+
+        public GreyCardRenderEngine(
+            long interactiveDetailBudgetBytes = long.MaxValue,
+            OfficialLutService? lutService = null,
+            DngRawExport.DngConverter? dngConverter = null)
         {
             _interactiveDetailBudgetBytes = Math.Max(0, interactiveDetailBudgetBytes);
+            _lutService = lutService ?? new OfficialLutService();
+            _dngConverter = dngConverter ?? DngLabNative.ConvertFileAsync;
+            _customLuts = new GreyCardCustomLutBinder(
+                (kind, bytes) => GreyCardFujifilmStage.SetLut(
+                    _engine, (FilmProfileId)kind, bytes, out string? setError)
+                    ? null
+                    : setError ?? "GreyCard rejected the custom LUT.",
+                kind => GreyCardFujifilmStage.ClearLut(_engine, (FilmProfileId)kind));
             if (!GreyCardNative.IsAvailable)
             {
                 _initError = "GreyCard native library is not available.";
@@ -383,12 +409,12 @@ namespace Fujify.Services.PhotoEditor
             IsAvailable: _engine != IntPtr.Zero,
             SupportsRoi: _engine != IntPtr.Zero,
             SupportsDraft: _engine != IntPtr.Zero,
-            SupportsCompare: false,
-            SupportsMaskOverlay: false,
+            SupportsCompare: _engine != IntPtr.Zero,
+            SupportsMaskOverlay: _engine != IntPtr.Zero,
             SupportsScopes: _engine != IntPtr.Zero,
             // S26: JPEG, PNG, TIFF 16/8-bit are written by GreyCard;
             // HEIC and UltraHDR come back as RGB16 for the C# encoders.
-            // DNG stays on the Fujify rail and falls back per capability.
+            // DNG is also written by GreyCard as a raw-preserving container.
             SupportsExport: _engine != IntPtr.Zero,
             SupportsPreview: _engine != IntPtr.Zero)
         {
@@ -399,7 +425,8 @@ namespace Fujify.Services.PhotoEditor
                 PhotoExportFormat.Jpeg,
                 PhotoExportFormat.Png,
                 PhotoExportFormat.Tiff,
-                PhotoExportFormat.Heic
+                PhotoExportFormat.Heic,
+                PhotoExportFormat.Dng
             }
         };
 
@@ -716,6 +743,34 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
+        /// <summary>
+        /// M3: derive the mask set from the edit's current masks and hand it
+        /// to the native engine only when it changed. A set that carries no
+        /// usable mask clears the previous one.
+        /// </summary>
+        private void SetMasksFromEdit(RawEditParameters edit, int width, int height)
+        {
+            var (set, _) = GreyCardMaskConverter.Convert(
+                edit.Masks, width / (float)Math.Max(1, height));
+            if (set.Masks.Count == 0)
+            {
+                if (HasMasks)
+                {
+                    ClearMasks();
+                    _lastMaskHash = null;
+                }
+                return;
+            }
+
+            string hash = set.ToJson();
+            if (string.Equals(hash, _lastMaskHash, StringComparison.Ordinal))
+            {
+                return;
+            }
+            SetMasks(set);
+            _lastMaskHash = hash;
+        }
+
         public async Task<float> ComputeBaseLiftAsync(
             string rawPath,
             IOpenImage image,
@@ -753,7 +808,23 @@ namespace Fujify.Services.PhotoEditor
                 RawEditParameters previewEdit = request.ForceNeutralCompare
                     ? NeutralOf(edit)
                     : edit;
-                SyncEdit(previewEdit, baseLiftEv, (float)grey.Width / Math.Max(1, grey.Height));
+                SyncEdit(previewEdit, baseLiftEv, (float)grey.Width / Math.Max(1, grey.Height),
+                    neutralFrame: request.ForceNeutralCompare,
+                    asShotKelvin: asShotKelvin, asShotTint: asShotTint);
+
+                if (request.ForceNeutralCompare)
+                {
+                    if (HasMasks)
+                    {
+                        ClearMasks();
+                        _lastMaskHash = null;
+                    }
+                }
+                else
+                {
+                    SetMasksFromEdit(
+                        previewEdit, grey.Metadata.DisplayWidth, grey.Metadata.DisplayHeight);
+                }
 
                 var (width, height) = ChooseTarget(grey, request);
                 int required = checked(width * height * 4);
@@ -767,8 +838,12 @@ namespace Fujify.Services.PhotoEditor
                     TargetHeight = (uint)height,
                     RoiX = hasRoi ? (uint)Math.Max(0, request.RoiX) : 0u,
                     RoiY = hasRoi ? (uint)Math.Max(0, request.RoiY) : 0u,
-                    RoiWidth = hasRoi ? (uint)Math.Max(1, request.RoiW) : (uint)grey.Metadata.DisplayWidth,
-                    RoiHeight = hasRoi ? (uint)Math.Max(1, request.RoiH) : (uint)grey.Metadata.DisplayHeight,
+                    // A zero width and height mean the whole picture to
+                    // the engine. Filling the display size here made the
+                    // engine measure an unrotated frame on the turned
+                    // canvas and cut the whole-frame develop short.
+                    RoiWidth = hasRoi ? (uint)Math.Max(1, request.RoiW) : 0u,
+                    RoiHeight = hasRoi ? (uint)Math.Max(1, request.RoiH) : 0u,
                     Format = 1,
                     Generation = request.Generation
                 };
@@ -794,6 +869,18 @@ namespace Fujify.Services.PhotoEditor
                     handle.Free();
                 }
 
+                if (!request.ForceNeutralCompare && request.OverlayMaskId != null)
+                {
+                    GreyCardMaskOverlay.Composite(
+                        bgra, width, height, edit.Masks, request.OverlayMaskId, request.OverlayStyle,
+                        hasRoi ? request.RoiX : 0,
+                        hasRoi ? request.RoiY : 0,
+                        hasRoi ? request.RoiW : grey.Metadata.DisplayWidth,
+                        hasRoi ? request.RoiH : grey.Metadata.DisplayHeight,
+                        grey.Metadata.DisplayWidth, grey.Metadata.DisplayHeight,
+                        edit.HasCrop, edit.CropLeft, edit.CropTop, edit.CropWidth, edit.CropHeight);
+                }
+
                 var histogram = BuildHistogram(bgra);
                 int roiW = hasRoi ? Math.Max(1, request.RoiW) : grey.Metadata.DisplayWidth;
                 int roiH = hasRoi ? Math.Max(1, request.RoiH) : grey.Metadata.DisplayHeight;
@@ -805,6 +892,102 @@ namespace Fujify.Services.PhotoEditor
                     width / (double)roiW,
                     histogram, null, request.Generation);
             }, ct);
+        }
+
+        /// <summary>
+        /// S43: a dirty region of the current edit's develop, from the
+        /// cached whole-frame develop before the retouch. Null means
+        /// the region rail cannot serve this request and the caller
+        /// renders the whole frame. The ROI is in canvas pixels and
+        /// the returned BGRA is its own size.
+        /// </summary>
+        public Task<byte[]?> RenderRetouchRegionAsync(
+            IOpenImage image,
+            RawEditParameters edit,
+            float baseLiftEv,
+            float asShotKelvin,
+            float asShotTint,
+            int roiX,
+            int roiY,
+            int roiW,
+            int roiH,
+            CancellationToken ct = default)
+        {
+            if (image is not GreyCardOpenImage grey) throw new ArgumentException("Expected a GreyCard image.", nameof(image));
+            ThrowIfUnavailable();
+            return Task.Run(() =>
+            {
+                ct.ThrowIfCancellationRequested();
+                if (HasMasks)
+                {
+                    return null;
+                }
+                SyncEdit(edit, baseLiftEv, (float)grey.Width / Math.Max(1, grey.Height),
+                    asShotKelvin: asShotKelvin, asShotTint: asShotTint);
+                int w = Math.Max(1, roiW);
+                int h = Math.Max(1, roiH);
+                byte[] bgra = new byte[checked(w * h * 4)];
+                var desc = new GreyCardNative.GcPreviewDesc
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcPreviewDesc>(),
+                    AbiVersion = GreyCardNative.AbiVersion,
+                    TargetWidth = (uint)w,
+                    TargetHeight = (uint)h,
+                    RoiX = (uint)Math.Max(0, roiX),
+                    RoiY = (uint)Math.Max(0, roiY),
+                    RoiWidth = (uint)w,
+                    RoiHeight = (uint)h,
+                    Format = 1,
+                    Generation = 0
+                };
+                var info = new GreyCardNative.GcPreviewInfo
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcPreviewInfo>(),
+                    AbiVersion = GreyCardNative.AbiVersion
+                };
+                byte[] error = new byte[4096];
+                var handle = GCHandle.Alloc(bgra, GCHandleType.Pinned);
+                try
+                {
+                    int code = GreyCardNative.gc_preview_region(
+                        _engine, grey.Handle, ref desc, handle.AddrOfPinnedObject(),
+                        (UIntPtr)bgra.Length, ref info, error, (UIntPtr)error.Length);
+                    if (code == GreyCardNative.Ok)
+                    {
+                        RetouchRegionRenders++;
+                        return bgra;
+                    }
+                    if (code != GreyCardNative.ErrRegionFallback)
+                    {
+                        Debug.WriteLine(
+                            $"[GreyCard] region render: {GreyCardNative.ErrorText(error)}");
+                    }
+                    return null;
+                }
+                finally
+                {
+                    handle.Free();
+                }
+            }, ct);
+        }
+
+        /// <summary>
+        /// S43: release the whole-frame base the dirty-region rail keeps.
+        /// </summary>
+        public void ReleaseRetouchCache(IOpenImage image)
+        {
+            if (image is not GreyCardOpenImage grey)
+            {
+                return;
+            }
+            try
+            {
+                GreyCardNative.gc_retouch_cache_clear(_engine, grey.Handle);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[GreyCard] retouch cache release: {ex.Message}");
+            }
         }
 
         public Task<(int Width, int Height)> GetPreviewSizeAsync(
@@ -873,11 +1056,14 @@ namespace Fujify.Services.PhotoEditor
         {
             ArgumentNullException.ThrowIfNull(edit);
             ArgumentNullException.ThrowIfNull(settings);
-            ThrowIfUnavailable();
             if (settings.Format == PhotoExportFormat.Dng)
             {
-                throw new NotSupportedException("DNG export stays on the Fujify rail.");
+                await DngRawExport.ConvertAsync(
+                    rawPath, outputPath, settings.Author, _dngConverter, progress, ct)
+                    .ConfigureAwait(false);
+                return;
             }
+            ThrowIfUnavailable();
 
             bool ultraHdr = settings.UltraHdr && settings.Format == PhotoExportFormat.Jpeg;
             if (ultraHdr && (settings.LongEdge > 0 || settings.ColorSpace != ExportColorSpace.Srgb))
@@ -900,7 +1086,9 @@ namespace Fujify.Services.PhotoEditor
             });
 
             using GreyCardOpenImage full = await OpenFullAsync(rawPath, ct).ConfigureAwait(false);
-            SyncEdit(mapped, baseLift, (float)full.Width / Math.Max(1, full.Height));
+            SyncEdit(mapped, baseLift, (float)full.Width / Math.Max(1, full.Height),
+                asShotKelvin: full.Metadata.AsShotKelvin, asShotTint: full.Metadata.AsShotTint);
+            SetMasksFromEdit(edit, full.Width, full.Height);
             var context = new ExportProgressContext { Progress = progress };
             GCHandle contextHandle = GCHandle.Alloc(context);
             try
@@ -1246,7 +1434,10 @@ namespace Fujify.Services.PhotoEditor
         private void SyncEdit(
             RawEditParameters edit,
             float baseLiftEv,
-            float frameAspect = GreyCardEditMapper.DefaultFrameAspect)
+            float frameAspect = GreyCardEditMapper.DefaultFrameAspect,
+            bool neutralFrame = false,
+            float? asShotKelvin = null,
+            float? asShotTint = null)
         {
             // The engine never sees a control it cannot honor: unsupported
             // groups are returned to their defaults on a copy, while the
@@ -1254,12 +1445,66 @@ namespace Fujify.Services.PhotoEditor
             RawEditParameters mapped = EditControlCatalog.ClearUnsupported(
                 edit, GreyCardEditControls.Controls);
 
-            if (OfficialLutService.GetSpec(mapped.FilmProfile) != null)
+            bool shiftSkipped = (mapped.WbShiftRed != 0 || mapped.WbShiftBlue != 0)
+                && mapped.WhiteBalance == WhiteBalancePreset.AsShot
+                && (!asShotKelvin.HasValue || !asShotTint.HasValue);
+            if (shiftSkipped)
             {
-                EnsureLut(mapped.FilmProfile);
+                if (!_notifiedWbShift)
+                {
+                    _notifiedWbShift = true;
+                    Notice?.Invoke("White-balance fine shift is not applied: the as-shot white balance is not known yet.");
+                }
+            }
+            else
+            {
+                _notifiedWbShift = false;
             }
 
-            byte[] json = Encoding.UTF8.GetBytes(GreyCardEditMapper.ToJson(mapped, baseLiftEv, frameAspect));
+            int? fujifilmKindOverride = null;
+            bool? preserveHueOverride = null;
+            if (GreyCardCustomLutBinder.IsRequested(mapped, neutralFrame))
+            {
+                if (TryBindCustomLut(mapped, out CustomLutInputSpace space, out string? lutError))
+                {
+                    // The custom cube occupies PROVIA's native kind; the
+                    // official PROVIA table is stale until it is re-uploaded.
+                    _loadedLuts.Remove(FilmProfileId.Provia);
+                    fujifilmKindOverride = (int)GreyCardCustomLutBinder.SlotKind;
+                    if (space != CustomLutInputSpace.FLog2)
+                    {
+                        // Fujify applies no hue preservation to Rec.709 or
+                        // Standard Log custom LUTs.
+                        preserveHueOverride = false;
+                    }
+                    _lastReportedCustomLutError = null;
+                }
+                else
+                {
+                    // Fall back to no LUT, never to an official one.
+                    mapped = mapped.Clone();
+                    mapped.FilmProfile = FilmProfileId.Neutral;
+                    mapped.CustomLutId = null;
+                    mapped.LutStrength = 0f;
+                    if (!string.Equals(_lastReportedCustomLutError, lutError, StringComparison.Ordinal))
+                    {
+                        _lastReportedCustomLutError = lutError;
+                        CustomLutError?.Invoke($"Custom LUT not applied: {lutError}");
+                    }
+                }
+            }
+            else if (!neutralFrame)
+            {
+                _customLuts.Clear();
+                if (OfficialLutService.GetSpec(mapped.FilmProfile) != null)
+                {
+                    EnsureLut(mapped.FilmProfile);
+                }
+            }
+
+            byte[] json = Encoding.UTF8.GetBytes(GreyCardEditMapper.ToJson(
+                mapped, baseLiftEv, frameAspect, fujifilmKindOverride, preserveHueOverride,
+                asShotKelvin, asShotTint));
             byte[] error = new byte[4096];
             int code = GreyCardNative.gc_edit_set_json(
                 _engine, json, (UIntPtr)json.Length, error, (UIntPtr)error.Length);
@@ -1269,13 +1514,28 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
+        private bool TryBindCustomLut(
+            RawEditParameters edit,
+            out CustomLutInputSpace inputSpace,
+            out string? error)
+        {
+            if (!GreyCardCustomLutAdapter.TryBuildNativeCube(
+                    _lutService, edit.CustomLutId, out byte[] bytes,
+                    out inputSpace, out string? key, out error))
+            {
+                return false;
+            }
+            if (!_customLuts.Ensure(key!, bytes))
+            {
+                error = _customLuts.LastError ?? "GreyCard rejected the custom LUT.";
+                return false;
+            }
+            return true;
+        }
+
         private void EnsureLut(FilmProfileId profile)
         {
             if (profile == FilmProfileId.Neutral || profile == FilmProfileId.FLog2Flat) return;
-            if (profile == FilmProfileId.CustomLut)
-            {
-                throw new InvalidOperationException("Custom LUTs are not on the GreyCard preview path yet.");
-            }
             if (OfficialLutService.GetSpec(profile) == null) return;
             if (_loadedLuts.Contains(profile)) return;
 
@@ -1294,17 +1554,73 @@ namespace Fujify.Services.PhotoEditor
         {
             var neutral = edit.Clone();
             neutral.FilmProfile = FilmProfileId.Neutral;
+            neutral.CustomLutId = null;
             neutral.LutStrength = 0f;
-            neutral.ExposureEv = 0f;
+            neutral.MonoFilter = MonoColorFilter.None;
+            neutral.WbShiftRed = 0;
+            neutral.WbShiftBlue = 0;
+            neutral.Spots.Clear();
+            neutral.RedEyes.Clear();
+            neutral.LensBlur.Reset();
+            // The before state keeps the camera white balance and the exposure
+            // (base lift + slider); the film look and everything after it drops.
             neutral.Contrast = 0f;
             neutral.Highlights = 0f;
             neutral.Shadows = 0f;
             neutral.Whites = 0f;
             neutral.Blacks = 0f;
+            neutral.DynamicRange = 100;
             neutral.Saturation = 0f;
             neutral.Vibrance = 0f;
+            neutral.ColorChrome = EffectStrength.Off;
+            neutral.ColorChromeBlue = EffectStrength.Off;
+            neutral.Clarity = 0f;
+            neutral.Texture = 0f;
+            neutral.Structure = 0f;
+            neutral.Defringe = 0f;
+            neutral.Dehaze = 0f;
+            neutral.Sharpness = 0f;
+            neutral.SharpenRadius = 1.0f;
+            neutral.SharpenDetail = 25f;
+            neutral.SharpenMasking = 0f;
+            neutral.NoiseReduction = 0f;
+            neutral.ColorNoiseReduction = 0f;
+            neutral.RemoveHotPixels = false;
+            neutral.Grain = EffectStrength.Off;
+            neutral.GrainAmount = 0f;
+            neutral.GreyCardSharpenAmount = 0f;
+            neutral.GreyCardSharpenRadius = 1f;
+            neutral.GreyCardSharpenThreshold = 0f;
+            // The old engine's "before" is unsharpened, so the capture
+            // deconvolution is off too.
+            neutral.GreyCardCaptureSharpenEnabled = false;
+            neutral.GreyCardNoiseEnabled = false;
+            neutral.GreyCardNoiseStrength = 1.5f;
+            neutral.GreyCardGrainAmount = 0f;
+            neutral.GreyCardGrainSize = 0.5f;
+            neutral.GreyCardGrainRoughness = 0.5f;
+            neutral.GreyCardGrainKind = GrainKind.Cubic;
+            neutral.HighlightDiffusion = 0f;
+            neutral.Halation = 0f;
+            neutral.BleachBypass = 0f;
+            neutral.Fade = 0f;
+            neutral.Vignette = 0f;
+            neutral.VignetteMidpoint = 50f;
+            neutral.VignetteRoundness = 0f;
+            neutral.VignetteFeather = 50f;
+            neutral.VignetteHighlights = 0f;
             neutral.ColorMixer.Reset();
-            neutral.DynamicRange = 100;
+            neutral.PointColors.Clear();
+            neutral.ColorGrading.Reset();
+            neutral.Calibration.Reset();
+            neutral.ConvertToGrayscale = false;
+            neutral.GrayscaleMix.Reset();
+            neutral.ParametricCurve.Reset();
+            neutral.CurveRgb = [new(0f, 0f), new(1f, 1f)];
+            neutral.CurveRed = [new(0f, 0f), new(1f, 1f)];
+            neutral.CurveGreen = [new(0f, 0f), new(1f, 1f)];
+            neutral.CurveBlue = [new(0f, 0f), new(1f, 1f)];
+            neutral.LensCorrectionMode = LensCorrectionMode.Off;
             return neutral;
         }
 

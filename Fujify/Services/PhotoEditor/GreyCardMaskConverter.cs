@@ -1,0 +1,302 @@
+/*
+ * This file is part of Fujify.
+ *
+ * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System;
+using System.Collections.Generic;
+
+namespace Fujify.Services.PhotoEditor
+{
+    /// <summary>M3: one adaptation the GreyCard mask set cannot carry exactly.</summary>
+    public readonly record struct UnsupportedMask(
+        string MaskId,
+        string Field,
+        string Reason);
+
+    /// <summary>
+    /// M3: the adapter's masks to GreyCard's mask set. Geometry is the
+    /// native one: a point is <c>[u, v]</c> in units of the developed
+    /// picture's width, so a vertical coordinate is scaled by the frame's
+    /// height over width. Adjustments map to the local look with the same
+    /// scales the global mapper writes; the fields GreyCard has no field
+    /// for are named in the returned unsupported list.
+    /// </summary>
+    public static class GreyCardMaskConverter
+    {
+        private const float ContrastSlopeSpan = 0.20f;
+        private const float HighlightsStops = 2f;
+        private const float ShadowsStops = 2f;
+        private const float WhitesStops = 2f;
+        private const float BlacksFraction = 0.3f;
+        private const float TintDuvScale = 0.05f;
+
+        /// <summary>
+        /// Convert every enabled mask. <paramref name="frameAspect"/> is the
+        /// display frame's width over height, as the edit mapper is handed
+        /// it; the masks' vertical unit is the reciprocal.
+        /// </summary>
+        public static (GreyCardMaskSet Set, List<UnsupportedMask> Unsupported) Convert(
+            IReadOnlyList<ImageMask> masks, float frameAspect)
+        {
+            ArgumentNullException.ThrowIfNull(masks);
+            double aspect = frameAspect > 0f ? 1.0 / frameAspect : 1.0;
+
+            var set = new GreyCardMaskSet();
+            var unsupported = new List<UnsupportedMask>();
+
+            for (int i = 0; i < masks.Count; i++)
+            {
+                ImageMask mask = masks[i];
+                if (!mask.IsEnabled || mask.Components.Count == 0)
+                {
+                    continue;
+                }
+
+                var entry = new GreyCardMaskEntry
+                {
+                    Id = StableId(mask.Id),
+                    Name = mask.Name,
+                    Enabled = true,
+                    Opacity = Math.Clamp(mask.Opacity / 100.0, 0.0, 1.0),
+                    Mask = new GreyCardMask { Invert = mask.IsInverted }
+                };
+
+                for (int c = 0; c < mask.Components.Count; c++)
+                {
+                    MaskComponent comp = mask.Components[c];
+                    if (!comp.IsEnabled)
+                    {
+                        continue;
+                    }
+
+                    if (!TryShape(comp, aspect, unsupported, mask.Id, out GreyCardMaskShape? shape))
+                    {
+                        continue;
+                    }
+
+                    entry.Mask.Components.Add(new GreyCardMaskComponent
+                    {
+                        Shape = shape!,
+                        Mode = comp.Operation switch
+                        {
+                            MaskBooleanOp.Subtract => GreyCardMaskMode.Subtract,
+                            MaskBooleanOp.Intersect => GreyCardMaskMode.Intersect,
+                            _ => GreyCardMaskMode.Add
+                        },
+                        Invert = comp.IsInverted,
+                        Enabled = true
+                    });
+                }
+
+                entry.Look = ToLook(mask.Adjustments, unsupported, mask.Id);
+                if (entry.Mask.Components.Count > 0)
+                {
+                    set.Masks.Add(entry);
+                }
+            }
+
+            return (set, unsupported);
+        }
+
+        private static bool TryShape(
+            MaskComponent comp,
+            double aspect,
+            List<UnsupportedMask> unsupported,
+            string maskId,
+            out GreyCardMaskShape? shape)
+        {
+            shape = null;
+            switch (comp.Type)
+            {
+                case MaskComponentType.LinearGradient:
+                    shape = new GreyCardLinearMaskShape(
+                        comp.StartX,
+                        comp.StartY * aspect,
+                        comp.EndX,
+                        comp.EndY * aspect);
+                    return true;
+
+                case MaskComponentType.RadialGradient:
+                    shape = ToRadial(comp, aspect);
+                    return true;
+
+                case MaskComponentType.Brush:
+                    var brush = new GreyCardBrushMaskShape();
+                    for (int s = 0; s < comp.Strokes.Count; s++)
+                    {
+                        MaskBrushStroke stroke = comp.Strokes[s];
+                        var points = new List<GreyCardMaskPoint>(stroke.Points.Count);
+                        for (int p = 0; p < stroke.Points.Count; p++)
+                        {
+                            MaskStrokePoint pt = stroke.Points[p];
+                            points.Add(new GreyCardMaskPoint(pt.X, pt.Y * aspect));
+                        }
+
+                        brush.Strokes.Add(new GreyCardMaskStroke(
+                            stroke.IsEraser ? GreyCardMaskStrokeOp.Erase : GreyCardMaskStrokeOp.Add,
+                            points,
+                            Math.Max(1e-5, stroke.RadiusNorm * Math.Min(1.0, aspect)),
+                            Math.Clamp(stroke.Feather / 100.0, 0.0, 1.0),
+                            Math.Clamp(stroke.Flow / 100.0, 0.0, 1.0)));
+                        if (stroke.Density < 99.5f || stroke.AutoMask)
+                        {
+                            unsupported.Add(new UnsupportedMask(
+                                maskId, "brush.stroke.density/automask",
+                                "GreyCard strokes carry radius, feather and flow only; density and automask are dropped."));
+                        }
+                    }
+                    shape = brush;
+                    return true;
+
+                case MaskComponentType.LuminanceRange:
+                    shape = new GreyCardLuminanceMaskShape
+                    {
+                        Low = comp.MinLuma,
+                        High = comp.MaxLuma,
+                        LowFeather = comp.LumaSmoothness,
+                        HighFeather = comp.LumaSmoothness
+                    };
+                    unsupported.Add(new UnsupportedMask(
+                        maskId, "component.luminance",
+                        "Luminance is read in Oklab L by GreyCard and in display luma by Fujify; the window is approximate."));
+                    return true;
+
+                case MaskComponentType.ColorRange:
+                    shape = new GreyCardColorMaskShape
+                    {
+                        Hue = comp.TargetHue * 360.0,
+                        Width = Math.Max(1.0, comp.HueRange * 360.0),
+                        HueFeather = Math.Max(0.0, comp.ColorSmoothness * 360.0),
+                        Chroma = comp.MinSaturation,
+                        ChromaFeather = comp.ColorSmoothness
+                    };
+                    unsupported.Add(new UnsupportedMask(
+                        maskId, "component.color",
+                        "GreyCard reads Oklch hue and chroma; Fujify's HSL window is an approximation."));
+                    return true;
+
+                default:
+                    unsupported.Add(new UnsupportedMask(
+                        maskId, "component." + comp.Type,
+                        "GreyCard has no shape for this component type; it is skipped."));
+                    return false;
+            }
+        }
+
+        private static GreyCardRadialMaskShape ToRadial(MaskComponent comp, double aspect)
+        {
+            double rx = Math.Max(1e-6, comp.RadiusX);
+            double ry = Math.Max(1e-6, comp.RadiusY);
+            double rad = comp.AngleDeg * (Math.PI / 180.0);
+            double c = Math.Cos(rad);
+            double s = Math.Sin(rad);
+
+            // The old radial evaluates in per-axis normalized coords; the
+            // native one in width units. The same ellipse is found by the
+            // eigen-decomposition of the vertical-scaled quadratic form.
+            double k = aspect;
+            double m11 = c * c / (rx * rx) + s * s / (ry * ry);
+            double m22 = k * k * (s * s / (rx * rx) + c * c / (ry * ry));
+            double m12 = k * c * s * (1.0 / (rx * rx) - 1.0 / (ry * ry));
+            double tr = m11 + m22;
+            double det = m11 * m22 - m12 * m12;
+            double disc = Math.Sqrt(Math.Max(0.0, tr * tr - 4.0 * det));
+            double l1 = Math.Max(1e-12, (tr + disc) * 0.5);
+            double l2 = Math.Max(1e-12, (tr - disc) * 0.5);
+
+            double radiusX = 1.0 / Math.Sqrt(l1);
+            double radiusY = 1.0 / Math.Sqrt(l2);
+            double phi = 0.5 * Math.Atan2(2.0 * m12, m11 - m22);
+            double angle = phi * (180.0 / Math.PI);
+
+            return new GreyCardRadialMaskShape(
+                new GreyCardMaskPoint(comp.CenterX, comp.CenterY * aspect),
+                new GreyCardMaskPoint(radiusX, radiusY),
+                angle,
+                Math.Clamp(comp.Feather / 100.0, 0.0, 1.0));
+        }
+
+        private static GreyCardMaskLook ToLook(
+            MaskAdjustments adj, List<UnsupportedMask> unsupported, string maskId)
+        {
+            var look = new GreyCardMaskLook
+            {
+                Exposure = adj.ExposureEv,
+                Contrast = 1.0 + adj.Contrast / 100.0 * ContrastSlopeSpan,
+                Highlights = adj.Highlights / 100.0 * HighlightsStops,
+                Shadows = adj.Shadows / 100.0 * ShadowsStops,
+                Whites = adj.Whites / 100.0 * WhitesStops,
+                Blacks = adj.Blacks / 100.0 * BlacksFraction,
+                Saturation = adj.Saturation / 100.0,
+                Texture = adj.Texture / 100.0,
+                Clarity = adj.Clarity / 100.0,
+                Dehaze = adj.Dehaze / 100.0,
+                Defringe = adj.Defringe / 100.0,
+                Noise = adj.NoiseReduction / 100.0,
+                Sharpen = adj.Sharpness / 100.0 * 2.0
+            };
+
+            if (Math.Abs(adj.TemperatureShift) > 0.05f || Math.Abs(adj.TintShift) > 0.05f)
+            {
+                look.Temperature = Math.Clamp(5500.0 + adj.TemperatureShift * 10.0, 2000.0, 10000.0);
+                look.Tint = adj.TintShift / 100.0 * TintDuvScale;
+                unsupported.Add(new UnsupportedMask(
+                    maskId, "adjustments.temperature/tint",
+                    "Fujify's shift is relative and GreyCard's temperature is absolute Kelvin; the offset is approximate."));
+            }
+
+            if (Math.Abs(adj.Moire) > 0.1f)
+            {
+                unsupported.Add(new UnsupportedMask(
+                    maskId, "adjustments.moire",
+                    "GreyCard's local look has no moire control; it is dropped."));
+            }
+            if (adj.LensBlur > 0.1f)
+            {
+                unsupported.Add(new UnsupportedMask(
+                    maskId, "adjustments.lensblur",
+                    "Lens blur is not available with the GreyCard engine; it is not sent."));
+            }
+            if (Math.Abs(adj.Amount - 100f) > 0.1f)
+            {
+                unsupported.Add(new UnsupportedMask(
+                    maskId, "adjustments.amount",
+                    "GreyCard blends a local look by the mask weight and mask opacity; there is no per-mask amount."));
+            }
+
+            return look;
+        }
+
+        /// <summary>
+        /// M3: a stable 64-bit panel id from the string id, FNV-1a, so a
+        /// mask keeps its row across a reload without a lookup table.
+        /// </summary>
+        private static ulong StableId(string id)
+        {
+            const ulong offset = 14695981039346656037UL;
+            const ulong prime = 1099511628211UL;
+            ulong hash = offset;
+            for (int i = 0; i < id.Length; i++)
+            {
+                hash ^= id[i];
+                hash *= prime;
+            }
+            return hash;
+        }
+    }
+}

@@ -85,7 +85,13 @@ namespace Fujify.Services.PhotoEditor
         public sealed record Mapped(RawEditParameters Edit, float BaseLiftEv);
 
         public static string ToJson(
-            RawEditParameters edit, float baseLiftEv = 0f, float frameAspect = DefaultFrameAspect)
+            RawEditParameters edit,
+            float baseLiftEv = 0f,
+            float frameAspect = DefaultFrameAspect,
+            int? fujifilmKindOverride = null,
+            bool? preserveHueOverride = null,
+            float? asShotKelvin = null,
+            float? asShotTint = null)
         {
             ArgumentNullException.ThrowIfNull(edit);
 
@@ -107,7 +113,7 @@ namespace Fujify.Services.PhotoEditor
                 writer.WriteEndObject();
                 writer.WriteEndObject();
 
-                WriteWhiteBalance(writer, edit);
+                WriteWhiteBalance(writer, edit, asShotKelvin, asShotTint);
                 WriteColor(writer, edit);
                 WriteMixer(writer, edit);
 
@@ -118,18 +124,21 @@ namespace Fujify.Services.PhotoEditor
                 WriteDetail(writer, edit);
                 WriteNoise(writer, edit);
                 WriteSharpen(writer, edit);
+                WriteCaptureSharpen(writer, edit);
                 WriteLens(writer, edit);
                 WriteCurves(writer, edit);
                 WriteGrading(writer, edit);
                 WriteBlackWhite(writer, edit);
                 WriteVignette(writer, edit);
                 WriteGrain(writer, edit);
+                WriteOptics(writer, edit);
+                GreyCardRetouch.WriteJson(writer, edit, frameAspect);
 
                 writer.WriteStartObject("fujifilm");
                 writer.WriteString("profile", edit.FilmProfile.ToString());
-                writer.WriteNumber("lut_kind", (int)edit.FilmProfile);
+                writer.WriteNumber("lut_kind", fujifilmKindOverride ?? (int)edit.FilmProfile);
                 writer.WriteNumber("strength", Clamp(edit.LutStrength / 100f, 0f, 1f));
-                writer.WriteBoolean("preserve_hue", PreservesHue(edit));
+                writer.WriteBoolean("preserve_hue", preserveHueOverride ?? PreservesHue(edit));
                 // The ACROS colour filter is Fujify's, applied only with the
                 // ACROS LUT; every other profile ignores it, as Fujify does.
                 // Omitting the field when no filter is chosen keeps every
@@ -189,6 +198,7 @@ namespace Fujify.Services.PhotoEditor
                 ReadDetail(root, edit);
                 ReadNoise(root, edit);
                 ReadSharpen(root, edit);
+                ReadCaptureSharpen(root, edit);
                 ReadLens(root, edit);
                 ReadCurves(root, edit);
                 ReadGrading(root, edit);
@@ -268,8 +278,50 @@ namespace Fujify.Services.PhotoEditor
         private static float Stops(float value, float span) =>
             Clamp(value, -100f, 100f) / 100f * span;
 
-        private static void WriteWhiteBalance(Utf8JsonWriter writer, RawEditParameters edit)
+        private static void WriteWhiteBalance(
+            Utf8JsonWriter writer, RawEditParameters edit,
+            float? asShotKelvin, float? asShotTint)
         {
+            bool shift = edit.WbShiftRed != 0 || edit.WbShiftBlue != 0;
+            if (shift)
+            {
+                float baseK, baseT;
+                bool known;
+                if (edit.WhiteBalance == WhiteBalancePreset.AsShot)
+                {
+                    known = asShotKelvin.HasValue && asShotTint.HasValue;
+                    baseK = asShotKelvin ?? 5500f;
+                    baseT = asShotTint ?? 0f;
+                }
+                else
+                {
+                    known = true;
+                    (baseK, baseT) = WhiteBalanceMath.PresetToTemperatureAndTint(
+                        edit.WhiteBalance,
+                        asShotKelvin ?? 5500f, asShotTint ?? 0f,
+                        edit.TemperatureKelvin, edit.Tint);
+                }
+                if (known)
+                {
+                    float targetK = Clamp(
+                        baseK - edit.WbShiftBlue * 150f + edit.WbShiftRed * 75f,
+                        2000f, 10000f);
+                    float targetTint = Clamp(
+                        baseT + edit.WbShiftRed * 3.5f - edit.WbShiftBlue * 1.0f,
+                        -100f, 100f);
+                    writer.WriteStartObject("white_balance");
+                    writer.WriteString("mode", "custom");
+                    if (edit.WhiteBalance != WhiteBalancePreset.AsShot)
+                    {
+                        writer.WriteString("preset", edit.WhiteBalance.ToString());
+                    }
+                    writer.WriteNumber("temperature", targetK);
+                    // GreyCard's tint is Duv, positive toward green.
+                    writer.WriteNumber("tint", -targetTint / 100f * TintDuvScale);
+                    writer.WriteEndObject();
+                    return;
+                }
+            }
             writer.WriteStartObject("white_balance");
             if (edit.WhiteBalance == WhiteBalancePreset.AsShot)
             {
@@ -491,42 +543,65 @@ namespace Fujify.Services.PhotoEditor
         }
 
         /// <summary>
-        /// Fujify's luminance noise reduction is a 0..100 amount;
-        /// GreyCard's profiled denoiser takes a 0.1..3 multiplier. The
-        /// mapping is linear and monotonic. Colour noise reduction has no
-        /// separate GreyCard control.
+        /// GreyCard's profiled denoiser takes its own 0.5..3 strength. The
+        /// Fujify luminance amount is kept in the edit but is not sent; the
+        /// disabled state keeps the strength at the 0.1 sentinel earlier
+        /// edits were written with. The learned tiers need an AI component
+        /// that is not vendored, so only the profiled path is sent.
         /// </summary>
         private static void WriteNoise(Utf8JsonWriter writer, RawEditParameters edit)
         {
-            float amount = Clamp(edit.NoiseReduction, 0f, 100f);
-            bool on = amount > 0.5f;
+            bool on = edit.GreyCardNoiseEnabled;
             writer.WriteStartObject("noise");
             writer.WriteBoolean("enabled", on);
             writer.WriteBoolean("profiled", on);
-            writer.WriteNumber("strength", on ? NoiseStrength(amount) : 0.1f);
+            writer.WriteNumber("strength", on
+                ? Clamp(edit.GreyCardNoiseStrength, 0.5f, 3f)
+                : 0.1f);
             writer.WriteEndObject();
         }
 
         /// <summary>
-        /// Fujify's Sharpness is an amount, radius and edge masking. They
-        /// map to GreyCard's output unsharp mask: amount 0..100 to 0..2,
-        /// radius unchanged, masking 0..100 to a 0..0.1 threshold.
-        /// GreyCard's capture deconvolution is left at its engine default
-        /// because Fujify has no separate capture-sharpen control; this
-        /// keeps the preview baseline of the earlier steps. Sharpen Detail
-        /// has no equivalent.
+        /// GreyCard's own output unsharp mask: amount 0..200 % to 0..2,
+        /// radius kept in pixels, threshold 0..10 % to 0..0.1 with zero
+        /// meaning no threshold. The Fujify amount, radius and masking are
+        /// kept in the edit but are not sent. The capture deconvolution is
+        /// written by <see cref="WriteCaptureSharpen"/>.
         /// </summary>
         private static void WriteSharpen(Utf8JsonWriter writer, RawEditParameters edit)
         {
-            float amount = Clamp(edit.Sharpness, 0f, 100f);
-            float radius = Clamp(edit.SharpenRadius, 0.5f, 3f);
-            bool on = amount > 0.5f;
+            float amount = Clamp(edit.GreyCardSharpenAmount, 0f, 200f);
+            bool on = amount > 0.01f;
+            float threshold = Clamp(edit.GreyCardSharpenThreshold, 0f, 10f);
 
             writer.WriteStartObject("output_sharpen");
             writer.WriteBoolean("enabled", on);
-            writer.WriteNumber("amount", amount / 50f);
+            writer.WriteNumber("amount", on ? amount / 100f : 0f);
+            writer.WriteNumber("radius", Clamp(edit.GreyCardSharpenRadius, 0.5f, 3f));
+            writer.WriteNumber("threshold", threshold > 0f ? threshold / 100f : 0f);
+            writer.WriteEndObject();
+        }
+
+        /// <summary>
+        /// GreyCard's capture deconvolution, the develop stage that runs
+        /// before the noise reduction and ahead of the detail stages: the
+        /// engine's own defaults are enabled, auto radius, 0.75 px, 10
+        /// iterations, auto threshold and no threshold. Radius, iterations
+        /// and threshold only act when their auto switches are off.
+        /// </summary>
+        private static void WriteCaptureSharpen(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            float radius = Clamp(edit.GreyCardCaptureSharpenRadius, 0.4f, 2f);
+            int iterations = Math.Clamp(edit.GreyCardCaptureSharpenIterations, 1, 20);
+            float threshold = Clamp(edit.GreyCardCaptureSharpenThreshold, 0f, 100f) / 100f;
+
+            writer.WriteStartObject("sharpen");
+            writer.WriteBoolean("enabled", edit.GreyCardCaptureSharpenEnabled);
+            writer.WriteBoolean("auto_radius", edit.GreyCardCaptureSharpenAutoRadius);
             writer.WriteNumber("radius", radius);
-            writer.WriteNumber("threshold", Clamp(edit.SharpenMasking, 0f, 100f) / 1000f);
+            writer.WriteNumber("iterations", iterations);
+            writer.WriteBoolean("auto_threshold", edit.GreyCardCaptureSharpenAutoThreshold);
+            writer.WriteNumber("threshold", threshold);
             writer.WriteEndObject();
         }
 
@@ -797,25 +872,43 @@ namespace Fujify.Services.PhotoEditor
         }
 
         /// <summary>
-        /// Fujify's resolved Grain amount 0..100 maps to GreyCard's 0..2;
-        /// its size 0..100 to GreyCard's 0.1..2 thousandths of the frame
-        /// width (the map is monotonic, not a unit identity); roughness
-        /// 0..100 to 0..1. GreyCard's tabular crystals have no Fujify
-        /// equivalent, so the cubic kind stays.
+        /// GreyCard's grain fields as written: amount 0..2 (zero is off),
+        /// size 0.5..2 thousandths of the frame width, roughness 0..1 and
+        /// the cubic or tabular crystal kind. The Fujify grain sliders are
+        /// kept in the edit but are not sent.
         /// </summary>
         private static void WriteGrain(Utf8JsonWriter writer, RawEditParameters edit)
         {
-            RawPhotoRenderEngine.ResolveGrainParams(
-                edit, out float amount, out float size, out float roughness);
-            if (amount <= 0.5f) return;
+            float amount = Clamp(edit.GreyCardGrainAmount, 0f, 2f);
+            if (amount <= 0f) return;
 
             writer.WriteStartObject("grain");
             writer.WriteBoolean("enabled", true);
-            writer.WriteNumber("amount", Clamp(amount / 100f, 0f, 2f));
-            writer.WriteNumber("size", 0.1f + 1.9f * Clamp(size / 100f, 0f, 1f));
-            writer.WriteNumber("roughness", Clamp(roughness / 100f, 0f, 1f));
-            writer.WriteString("kind", "cubic");
+            writer.WriteNumber("amount", amount);
+            writer.WriteNumber("size", Clamp(edit.GreyCardGrainSize, 0.5f, 2f));
+            writer.WriteNumber("roughness", Clamp(edit.GreyCardGrainRoughness, 0f, 1f));
+            writer.WriteString("kind",
+                edit.GreyCardGrainKind == GrainKind.Tabular ? "tabular" : "cubic");
             writer.WriteEndObject();
+        }
+
+        private static void WriteOptics(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            // The optical finish's four fields, each 0..100 scaled to the
+            // native 0..1. Left out at zero so an edit that uses none keeps
+            // the JSON it always wrote.
+            float bleach = Clamp(edit.BleachBypass, 0f, 100f) / 100f;
+            float fade = Clamp(edit.Fade, 0f, 100f) / 100f;
+            float diffusion = Clamp(edit.HighlightDiffusion, 0f, 100f) / 100f;
+            float halation = Clamp(edit.Halation, 0f, 100f) / 100f;
+            if (bleach <= 0f && fade <= 0f && diffusion <= 0f && halation <= 0f)
+            {
+                return;
+            }
+            writer.WriteNumber("bleach_bypass", bleach);
+            writer.WriteNumber("fade", fade);
+            writer.WriteNumber("highlight_diffusion", diffusion);
+            writer.WriteNumber("halation", halation);
         }
 
         private static void ReadDetail(JsonElement root, RawEditParameters edit)
@@ -840,13 +933,13 @@ namespace Fujify.Services.PhotoEditor
             }
             bool enabled = noise.TryGetProperty("enabled", out JsonElement e) &&
                            e.ValueKind == JsonValueKind.True;
+            edit.GreyCardNoiseEnabled = enabled;
             if (!enabled)
             {
-                edit.NoiseReduction = 0f;
                 return;
             }
-            float strength = Clamp(ReadFloat(noise, "strength", 1.5f), 0.1f, 3f);
-            edit.NoiseReduction = Clamp((strength - 0.1f) / 2.9f * 100f, 0f, 100f);
+            edit.GreyCardNoiseStrength = Clamp(
+                ReadFloat(noise, "strength", 1.5f), 0.5f, 3f);
         }
 
         private static void ReadSharpen(JsonElement root, RawEditParameters edit)
@@ -858,12 +951,34 @@ namespace Fujify.Services.PhotoEditor
             }
             bool enabled = sharpen.TryGetProperty("enabled", out JsonElement e) &&
                            e.ValueKind == JsonValueKind.True;
-            edit.Sharpness = enabled
-                ? Clamp(ReadFloat(sharpen, "amount", 0f) * 50f, 0f, 100f)
+            edit.GreyCardSharpenAmount = enabled
+                ? Clamp(ReadFloat(sharpen, "amount", 0f) * 100f, 0f, 200f)
                 : 0f;
-            edit.SharpenRadius = Clamp(ReadFloat(sharpen, "radius", 1f), 0.5f, 3f);
-            edit.SharpenMasking = Clamp(
-                ReadFloat(sharpen, "threshold", 0f) * 1000f, 0f, 100f);
+            edit.GreyCardSharpenRadius = Clamp(ReadFloat(sharpen, "radius", 1f), 0.5f, 3f);
+            edit.GreyCardSharpenThreshold = Clamp(
+                ReadFloat(sharpen, "threshold", 0f) * 100f, 0f, 10f);
+        }
+
+        private static void ReadCaptureSharpen(JsonElement root, RawEditParameters edit)
+        {
+            if (!root.TryGetProperty("sharpen", out JsonElement sharpen) ||
+                sharpen.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+            edit.GreyCardCaptureSharpenEnabled =
+                !sharpen.TryGetProperty("enabled", out JsonElement e) ||
+                e.ValueKind != JsonValueKind.False;
+            edit.GreyCardCaptureSharpenAutoRadius = !sharpen.TryGetProperty(
+                "auto_radius", out JsonElement ar) || ar.ValueKind != JsonValueKind.False;
+            edit.GreyCardCaptureSharpenRadius = Clamp(
+                ReadFloat(sharpen, "radius", 0.75f), 0.4f, 2f);
+            edit.GreyCardCaptureSharpenIterations = (int)Math.Clamp(
+                ReadFloat(sharpen, "iterations", 10f), 1f, 20f);
+            edit.GreyCardCaptureSharpenAutoThreshold = !sharpen.TryGetProperty(
+                "auto_threshold", out JsonElement at_) || at_.ValueKind != JsonValueKind.False;
+            edit.GreyCardCaptureSharpenThreshold = Clamp(
+                ReadFloat(sharpen, "threshold", 0f) * 100f, 0f, 100f);
         }
 
         private static void ReadLens(JsonElement root, RawEditParameters edit)
@@ -1055,18 +1170,23 @@ namespace Fujify.Services.PhotoEditor
                 return;
             }
             float amount = Clamp(ReadFloat(grain, "amount", 0f), 0f, 2f);
-            edit.Grain = EffectStrength.Off;
-            edit.GrainAmount = Clamp(amount * 100f, 0f, 100f);
-            edit.GrainSizeNumeric = Clamp(
-                (ReadFloat(grain, "size", 0.5f) - 0.1f) / 1.9f * 100f, 0f, 100f);
-            edit.GrainRoughness = Clamp(ReadFloat(grain, "roughness", 0.5f) * 100f, 0f, 100f);
+            edit.GreyCardGrainAmount = amount;
+            edit.GreyCardGrainSize = Clamp(
+                ReadFloat(grain, "size", 0.5f), 0.5f, 2f);
+            edit.GreyCardGrainRoughness = Clamp(
+                ReadFloat(grain, "roughness", 0.5f), 0f, 1f);
+            string? kind = grain.TryGetProperty("kind", out JsonElement k) &&
+                           k.ValueKind == JsonValueKind.String
+                ? k.GetString()
+                : null;
+            edit.GreyCardGrainKind =
+                string.Equals(kind, "tabular", StringComparison.OrdinalIgnoreCase)
+                    ? GrainKind.Tabular
+                    : GrainKind.Cubic;
         }
 
         private static float Amount(float value) =>
             Clamp(value, -100f, 100f) / 100f;
-
-        private static float NoiseStrength(float amount) =>
-            0.1f + 2.9f * amount / 100f;
 
         private static void ReadGeometry(JsonElement geometry, RawEditParameters edit, float frameAspect)
         {

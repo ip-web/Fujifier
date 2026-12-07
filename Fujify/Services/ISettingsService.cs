@@ -93,6 +93,8 @@ namespace Fujify.Services
 
         // Photo Editor Preferences
         public string EditorRenderEngine { get; set; } = "Fujify"; // "Fujify" or "GreyCard"
+        // Whether the GreyCard engine migration notice has been dismissed.
+        public bool EditorGreyCardMigrationNoticeDismissed { get; set; } = false;
         // Developer setting, no UI: the GreyCard GPU viewport host in
         // the editor preview. Off keeps master's behavior exactly.
         public bool EditorViewportHost { get; set; } = false;

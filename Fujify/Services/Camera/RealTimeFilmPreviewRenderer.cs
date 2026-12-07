@@ -140,6 +140,15 @@ namespace Fujify.Services.Camera
             float satMult = MathF.Max(0f, 1f + p.Saturation / 100f);
             float vibAmt = p.Vibrance / 100f;
 
+            // Display-domain pointwise batch (contrast sigmoid, grading, LCH/skin).
+            // Guards keep every neutral setting an exact no-op inside the 33^3 bake.
+            bool hasContrast = MathF.Abs(p.Contrast) > 0.05f;
+            float contrastSigmoidSlope = 1f + Math.Clamp(p.Contrast, -100f, 100f) / 200f;
+            bool hasToneSliders = MathF.Abs(p.Highlights) > 0.05f ||
+                MathF.Abs(p.Shadows) > 0.05f || MathF.Abs(p.Whites) > 0.05f || MathF.Abs(p.Blacks) > 0.05f;
+            var gradingParams = new CameraDisplayOperators.GradingParams(p.ColorGrading);
+            var lchParams = new CameraDisplayOperators.LchParams(p.ColorMixer, p.SkinAdjustment);
+
             float afR = 1f, afG = 1f, afB = 1f;
             if (p.FilmProfile == FilmProfileId.Acros && p.MonoFilter != MonoColorFilter.None)
             {
@@ -279,18 +288,19 @@ namespace Fujify.Services.Camera
                             outB = baseB + lutBlend * (stB - baseB);
                         }
 
-                        // 4. Display Tone Curves & Sliders (Contrast, Highlights, Shadows, Whites, Blacks)
-                        if (MathF.Abs(p.Contrast) > 0.05f || MathF.Abs(p.Highlights) > 0.05f ||
-                            MathF.Abs(p.Shadows) > 0.05f || MathF.Abs(p.Whites) > 0.05f || MathF.Abs(p.Blacks) > 0.05f)
+                        // 4. Display contrast sigmoid, then tone sliders (Highlights, Shadows, Whites, Blacks)
+                        if (hasContrast)
+                        {
+                            outR = CameraDisplayOperators.ApplyContrastSigmoid(outR, contrastSigmoidSlope);
+                            outG = CameraDisplayOperators.ApplyContrastSigmoid(outG, contrastSigmoidSlope);
+                            outB = CameraDisplayOperators.ApplyContrastSigmoid(outB, contrastSigmoidSlope);
+                        }
+                        if (hasToneSliders)
                         {
                             float dLum = 0.2126f * outR + 0.7152f * outG + 0.0722f * outB;
                             if (dLum > 1e-5f)
                             {
                                 float tLum = dLum;
-                                if (MathF.Abs(p.Contrast) > 0.05f)
-                                {
-                                    tLum = Math.Clamp(0.5f + (tLum - 0.5f) * contrastSlope, 0f, 1f);
-                                }
                                 if (MathF.Abs(p.Shadows) > 0.05f)
                                 {
                                     float wS = (1f - tLum) * (1f - tLum);
@@ -343,7 +353,17 @@ namespace Fujify.Services.Camera
                             outB = Math.Clamp(lum + (outB - lum) * effSat, 0f, 1f);
                         }
 
-                        // 6. Optical Film Emulation: Bleach Bypass + Matte Fade
+                        // 6. LCH color mixer + skin band, then three-way color grading (display sRGB)
+                        if (lchParams.IsActive)
+                        {
+                            CameraDisplayOperators.ApplyLchColorMixer(ref outR, ref outG, ref outB, in lchParams);
+                        }
+                        if (gradingParams.IsActive)
+                        {
+                            CameraDisplayOperators.ApplyThreeWayColorGrading(ref outR, ref outG, ref outB, in gradingParams);
+                        }
+
+                        // 7. Optical Film Emulation: Bleach Bypass + Matte Fade
                         if (p.BleachBypass > 0.1f)
                         {
                             float bb = Math.Clamp(p.BleachBypass / 100f, 0f, 1f);
@@ -428,7 +448,9 @@ namespace Fujify.Services.Camera
                 Math.Clamp(p.HighlightDiffusion / 100f, 0f, 1f),
                 Math.Clamp(p.Halation / 100f, 0f, 1f),
                 Math.Clamp(p.Fade / 100f, 0f, 1f),
-                grain);
+                grain,
+                Math.Clamp(p.Flash / 100f, 0f, 1f),
+                Math.Clamp(p.SrgbSharpness / 100f, -1f, 1f));
 
             byte[]? curveBytes = null;
             if (curveRgb != null && curveR != null && curveG != null && curveB != null)
@@ -586,7 +608,9 @@ namespace Fujify.Services.Camera
                     Math.Clamp(_bakedParams.HighlightDiffusion / 100f, 0f, 1f),
                     Math.Clamp(_bakedParams.Halation / 100f, 0f, 1f),
                     Math.Clamp(_bakedParams.Fade / 100f, 0f, 1f),
-                    grain);
+                    grain,
+                    Math.Clamp(_bakedParams.Flash / 100f, 0f, 1f),
+                    Math.Clamp(_bakedParams.SrgbSharpness / 100f, -1f, 1f));
             }
         }
 
@@ -598,10 +622,18 @@ namespace Fujify.Services.Camera
             }
 
             float[] cube;
+            float flashAmount;
+            float sharpAmount;
             lock (_bakeLock)
             {
                 cube = _compositeCube;
+                flashAmount = Math.Clamp(_bakedParams.Flash, 0f, 100f) / 100f;
+                sharpAmount = Math.Clamp(_bakedParams.SrgbSharpness, -100f, 100f) / 100f;
             }
+
+            bool hasFlash = flashAmount > 0.0005f;
+            bool hasSharpness = MathF.Abs(sharpAmount) > 0.0005f;
+            float frameAspect = width / (float)height;
 
             if (lumaHistogram256 != null)
             {
@@ -631,6 +663,31 @@ namespace Fujify.Services.Camera
                         float r = srcBgra[pIdx + 2] * (1f / 255f);
 
                         SampleCubeTrilinear(cube, r, g, b, out float oR, out float oG, out float oB);
+
+                        // Display-space flash then sharpness, after the cube bake.
+                        if (hasFlash)
+                        {
+                            CameraDisplayOperators.ApplyDirectFlash(
+                                ref oR, ref oG, ref oB,
+                                (x + 0.5f) / width, (y + 0.5f) / height, frameAspect, flashAmount);
+                        }
+                        if (hasSharpness)
+                        {
+                            int xm = x > 0 ? x - 1 : 0;
+                            int xp = x + 1 < width ? x + 1 : width - 1;
+                            int ym = y > 0 ? y - 1 : 0;
+                            int yp = y + 1 < height ? y + 1 : height - 1;
+
+                            SampleFlashCubeAt(srcBgra, cube, width, height, xp, y, hasFlash, frameAspect, flashAmount, out float eR, out float eG, out float eB);
+                            SampleFlashCubeAt(srcBgra, cube, width, height, xm, y, hasFlash, frameAspect, flashAmount, out float wR, out float wG, out float wB);
+                            SampleFlashCubeAt(srcBgra, cube, width, height, x, yp, hasFlash, frameAspect, flashAmount, out float sR, out float sG, out float sB);
+                            SampleFlashCubeAt(srcBgra, cube, width, height, x, ym, hasFlash, frameAspect, flashAmount, out float nR, out float nG, out float nB);
+                            float blurR = (eR + wR + sR + nR) * 0.25f;
+                            float blurG = (eG + wG + sG + nG) * 0.25f;
+                            float blurB = (eB + wB + sB + nB) * 0.25f;
+                            CameraDisplayOperators.ApplySrgbSharpness(
+                                ref oR, ref oG, ref oB, blurR, blurG, blurB, sharpAmount);
+                        }
 
                         byte bR = (byte)Math.Clamp((int)(oR * 255f + 0.5f), 0, 255);
                         byte bG = (byte)Math.Clamp((int)(oG * 255f + 0.5f), 0, 255);
@@ -883,6 +940,26 @@ namespace Fujify.Services.Camera
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void SampleFlashCubeAt(
+            byte[] srcBgra, float[] cube, int width, int height, int x, int y,
+            bool hasFlash, float aspect, float flashAmount, out float outR, out float outG, out float outB)
+        {
+            int pIdx = (y * width + x) * 4;
+            SampleCubeTrilinear(
+                cube,
+                srcBgra[pIdx + 2] * (1f / 255f),
+                srcBgra[pIdx + 1] * (1f / 255f),
+                srcBgra[pIdx] * (1f / 255f),
+                out outR, out outG, out outB);
+            if (hasFlash)
+            {
+                CameraDisplayOperators.ApplyDirectFlash(
+                    ref outR, ref outG, ref outB,
+                    (x + 0.5f) / width, (y + 0.5f) / height, aspect, flashAmount);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void SampleCubeTrilinear(float[] cube, float r, float g, float b, out float outR, out float outG, out float outB)
         {
             const int n = CubeSize;
@@ -1048,5 +1125,355 @@ namespace Fujify.Services.Camera
                 }
             });
         }
+    }
+
+    // Display-domain operators reimplemented in C# from Photon Camera's GREEN GLSL
+    // modules (Apache-2.0, pin v1.29.2.3 / commit 666fb29): ContrastShader.kt
+    // (normalized algebraic sigmoid), ThreeWayColorGradingShader.kt (balance/blending
+    // tonal weights), PreviewColorShaderModules.kt LCH_MIXER with its LCH_CLASSIFIERS
+    // helpers, DirectFlashShader.kt (radial axial-flash falloff) and
+    // SrgbSharpnessShader.kt (signed display sharpen/soften). Independently translated:
+    // our -100..100 ranges are mapped to the upstream units. Pointwise operators are
+    // evaluated while baking the camera's 33^3 composite cube; flash and sharpness are
+    // position/neighbour-dependent and run as a post-cube display stage in the capture
+    // pixel pass and in the Android GL viewfinder. Non-pointwise upstream branches
+    // (sky/density/mask/LUT localization) are omitted because there is no background
+    // segmentation here. See THIRD_PARTY_NOTICES.md (Photon Camera section).
+    public static class CameraDisplayOperators
+    {
+        private const float DegToRad = MathF.PI / 180f;
+
+        // Strength constants shared by the CPU capture pass and the Android GLSL
+        // viewfinder. The GL shader source is built from these values, so CPU and
+        // GL cannot drift apart.
+        public const float FlashMaxBoost = 0.35f;
+        public const float SrgbSharpnessGain = 1.25f;
+        public const float SrgbSharpnessTapScale = 1.0f;
+
+        // Radial axial-flash brightening from the frame center (DirectFlash).
+        // Position-dependent only: no neighbour taps. The falloff is aspect-aware
+        // (normalized to the frame corner) and highlight-safe: the boost scales
+        // with the remaining headroom, so it converges to white without clipping.
+        // amount is Flash/100 in [0..1]; amount == 0 is an exact no-op.
+        internal static void ApplyDirectFlash(
+            ref float r, ref float g, ref float b, float u, float v, float aspect, float amount)
+        {
+            if (amount <= 0f)
+            {
+                return;
+            }
+
+            float ax = (u - 0.5f) * aspect;
+            float ay = v - 0.5f;
+            float cornerNorm = MathF.Sqrt(0.25f * aspect * aspect + 0.25f);
+            float radiusSq = Math.Clamp((ax * ax + ay * ay) / (cornerNorm * cornerNorm), 0f, 1f);
+            float edge = 1f - radiusSq;
+            float falloff = edge * edge;
+            float boost = amount * FlashMaxBoost * falloff;
+            r += boost * Math.Clamp(1f - r, 0f, 1f);
+            g += boost * Math.Clamp(1f - g, 0f, 1f);
+            b += boost * Math.Clamp(1f - b, 0f, 1f);
+        }
+
+        // Signed display unsharp against a 4-neighbour cross average (SrgbSharpness).
+        // Positive amount sharpens, negative softens toward the local average; the
+        // result stays in [0..1]. amount is SrgbSharpness/100 in [-1..1]; 0 is an
+        // exact no-op. The GL path mirrors this against tap-sampled cube colors.
+        internal static void ApplySrgbSharpness(
+            ref float r, ref float g, ref float b, float blurR, float blurG, float blurB, float amount)
+        {
+            if (amount == 0f)
+            {
+                return;
+            }
+
+            float gain = amount * SrgbSharpnessGain;
+            r = Math.Clamp(r + gain * (r - blurR), 0f, 1f);
+            g = Math.Clamp(g + gain * (g - blurG), 0f, 1f);
+            b = Math.Clamp(b + gain * (b - blurB), 0f, 1f);
+        }
+        private static readonly float[] LchBandCenters =
+        [
+            29f * DegToRad, 52f * DegToRad, 86f * DegToRad, 144f * DegToRad,
+            196f * DegToRad, 263f * DegToRad, 304f * DegToRad, 341f * DegToRad
+        ];
+
+        internal readonly struct GradingParams
+        {
+            public readonly bool IsActive;
+            public readonly float Balance;
+            public readonly float Blending;
+            public readonly float ShadowHue, MidtoneHue, HighlightHue, GlobalHue;
+            public readonly float ShadowAmount, MidtoneAmount, HighlightAmount, GlobalAmount;
+            public readonly float ShadowLuminance, MidtoneLuminance, HighlightLuminance, GlobalLuminance;
+
+            public GradingParams(ColorGradingSettings settings)
+            {
+                Balance = Math.Clamp(settings.Balance, -100f, 100f) / 100f;
+                Blending = Math.Clamp(settings.Blending, 0f, 100f) / 100f;
+                (ShadowHue, ShadowAmount, ShadowLuminance) = Compile(settings.Shadows);
+                (MidtoneHue, MidtoneAmount, MidtoneLuminance) = Compile(settings.Midtones);
+                (HighlightHue, HighlightAmount, HighlightLuminance) = Compile(settings.Highlights);
+                (GlobalHue, GlobalAmount, GlobalLuminance) = Compile(settings.Global);
+                IsActive = !settings.IsNeutral;
+            }
+
+            private static (float Hue, float Amount, float Luminance) Compile(GradingWheel wheel) => (
+                Math.Clamp(wheel.Hue, 0f, 360f) / 360f,
+                Math.Clamp(wheel.Saturation, 0f, 100f) / 100f,
+                Math.Clamp(wheel.Luminance, -100f, 100f) / 100f);
+        }
+
+        internal readonly struct LchParams
+        {
+            public readonly bool IsActive;
+            public readonly float[] Hue;
+            public readonly float[] Chroma;
+            public readonly float[] Lightness;
+            public readonly float SkinHue, SkinChroma, SkinLightness;
+
+            public LchParams(ColorMixerSettings mixer, HslBandAdjustment skin)
+            {
+                Hue = new float[8];
+                Chroma = new float[8];
+                Lightness = new float[8];
+                for (int i = 0; i < 8; i++)
+                {
+                    var band = mixer.GetBand(i);
+                    Hue[i] = Math.Clamp(band.Hue, -100f, 100f) / 100f;
+                    Chroma[i] = Math.Clamp(band.Saturation, -100f, 100f) / 100f;
+                    Lightness[i] = Math.Clamp(band.Luminance, -100f, 100f) / 100f;
+                }
+                SkinHue = Math.Clamp(skin.Hue, -100f, 100f) / 100f;
+                SkinChroma = Math.Clamp(skin.Saturation, -100f, 100f) / 100f;
+                SkinLightness = Math.Clamp(skin.Luminance, -100f, 100f) / 100f;
+                IsActive = !mixer.IsNeutral || !skin.IsNeutral;
+            }
+        }
+
+        internal static float ApplyContrastSigmoid(float value, float slope)
+        {
+            slope = Math.Clamp(slope, 0.5f, 1.5f);
+            if (slope == 1f)
+            {
+                return value;
+            }
+
+            float bounded = Math.Clamp(value, 0f, 1f);
+            float centered = bounded * 2f - 1f;
+            float slopeSquared = slope * slope;
+            float curved = 0.5f + 0.5f * slope * centered /
+                MathF.Sqrt(1f + (slopeSquared - 1f) * centered * centered);
+            // Continue along the endpoint tangents so exposure overflow stays continuous.
+            return curved + (value - bounded) / slopeSquared;
+        }
+
+        internal static void ApplyThreeWayColorGrading(ref float r, ref float g, ref float b, in GradingParams p)
+        {
+            float maxAmount = MathF.Max(p.ShadowAmount,
+                MathF.Max(p.MidtoneAmount, MathF.Max(p.HighlightAmount, p.GlobalAmount)));
+            if (maxAmount <= 0.0001f)
+            {
+                return;
+            }
+
+            float luma = Math.Clamp(
+                0.2126f * MathF.Max(r, 0f) + 0.7152f * MathF.Max(g, 0f) + 0.0722f * MathF.Max(b, 0f),
+                0f, 1f);
+            float tonalCenter = Math.Clamp(0.5f - p.Balance * 0.22f, 0.28f, 0.72f);
+            float transition = 0.025f + (0.18f - 0.025f) * p.Blending;
+            float shadowEdge = tonalCenter - 0.18f;
+            float highlightEdge = tonalCenter + 0.18f;
+
+            float shadowWeight = 1f - SmoothStep(shadowEdge - transition, shadowEdge + transition, luma);
+            float highlightWeight = SmoothStep(highlightEdge - transition, highlightEdge + transition, luma);
+            float midtoneWeight = MathF.Max(0f, 1f - shadowWeight - highlightWeight);
+            float weightSum = MathF.Max(shadowWeight + midtoneWeight + highlightWeight, 0.0001f);
+            shadowWeight /= weightSum;
+            midtoneWeight /= weightSum;
+            highlightWeight /= weightSum;
+
+            float chromaR = 0f, chromaG = 0f, chromaB = 0f;
+            AddChroma(p.ShadowHue, p.ShadowAmount * shadowWeight, ref chromaR, ref chromaG, ref chromaB);
+            AddChroma(p.MidtoneHue, p.MidtoneAmount * midtoneWeight, ref chromaR, ref chromaG, ref chromaB);
+            AddChroma(p.HighlightHue, p.HighlightAmount * highlightWeight, ref chromaR, ref chromaG, ref chromaB);
+            AddChroma(p.GlobalHue, p.GlobalAmount, ref chromaR, ref chromaG, ref chromaB);
+
+            float luminanceShift = (p.ShadowLuminance * p.ShadowAmount * shadowWeight
+                + p.MidtoneLuminance * p.MidtoneAmount * midtoneWeight
+                + p.HighlightLuminance * p.HighlightAmount * highlightWeight
+                + p.GlobalLuminance * p.GlobalAmount) * 0.28f;
+            float scale = luma * 0.62f;
+            r += scale * (chromaR + luminanceShift);
+            g += scale * (chromaG + luminanceShift);
+            b += scale * (chromaB + luminanceShift);
+        }
+
+        internal static void ApplyLchColorMixer(ref float r, ref float g, ref float b, in LchParams p)
+        {
+            float lr = FLog2ColorPipeline.SrgbToLinearChannel(MathF.Max(r, 0f));
+            float lg = FLog2ColorPipeline.SrgbToLinearChannel(MathF.Max(g, 0f));
+            float lb = FLog2ColorPipeline.SrgbToLinearChannel(MathF.Max(b, 0f));
+            OkLabColorMath.LinearSrgbToOklab(lr, lg, lb, out float lightness, out float labA, out float labB);
+
+            float chroma = MathF.Sqrt(labA * labA + labB * labB);
+            float hue = MathF.Atan2(labB, labA);
+            if (hue < 0f) hue += 2f * MathF.PI;
+
+            Span<float> bandWeights = stackalloc float[8];
+            float totalBandWeight = 0f;
+            for (int i = 0; i < 8; i++)
+            {
+                float weight = FullCoverageBandWeight(hue, LchBandCenters[i], chroma);
+                bandWeights[i] = weight;
+                totalBandWeight += weight;
+            }
+
+            float hueShift = 0f;
+            float chromaScale = 1f;
+            float lightnessShift = 0f;
+            if (totalBandWeight > 0.0001f)
+            {
+                for (int i = 0; i < 8; i++)
+                {
+                    float weight = bandWeights[i] / totalBandWeight;
+                    hueShift += p.Hue[i] * weight * 20f * DegToRad;
+                    chromaScale += p.Chroma[i] * weight;
+                    lightnessShift += p.Lightness[i] * weight * 0.15f;
+                }
+
+                float commonChromaWeight = SmoothStep(0.005f, 0.03f, chroma);
+                hueShift *= commonChromaWeight;
+                chromaScale = 1f + (chromaScale - 1f) * commonChromaWeight;
+                lightnessShift *= commonChromaWeight;
+            }
+
+            float skinWeight = SkinBandWeight(lr, lg, lb);
+            if (skinWeight > 0.0001f)
+            {
+                hueShift += p.SkinHue * skinWeight * 10f * DegToRad;
+                chromaScale += p.SkinChroma * skinWeight;
+                lightnessShift += p.SkinLightness * skinWeight * 0.08f;
+            }
+
+            if (MathF.Abs(hueShift) < 0.0001f && MathF.Abs(chromaScale - 1f) < 0.0001f &&
+                MathF.Abs(lightnessShift) < 0.0001f)
+            {
+                return;
+            }
+
+            float newHue = hue + hueShift;
+            float newChroma = MathF.Max(0f, chroma * MathF.Max(0f, chromaScale));
+            float newLightness = Math.Clamp(lightness + lightnessShift, 0f, 1f);
+            OkLabColorMath.OklabToLinearSrgb(
+                newLightness, MathF.Cos(newHue) * newChroma, MathF.Sin(newHue) * newChroma,
+                out lr, out lg, out lb);
+            r = FLog2ColorPipeline.LinearToSrgbChannel(Math.Clamp(lr, 0f, 1f));
+            g = FLog2ColorPipeline.LinearToSrgbChannel(Math.Clamp(lg, 0f, 1f));
+            b = FLog2ColorPipeline.LinearToSrgbChannel(Math.Clamp(lb, 0f, 1f));
+        }
+
+        private static void AddChroma(float hue, float amount, ref float chromaR, ref float chromaG, ref float chromaB)
+        {
+            if (amount == 0f)
+            {
+                return;
+            }
+
+            float hr = GradingHueChannel(hue);
+            float hg = GradingHueChannel(hue + 2f / 3f);
+            float hb = GradingHueChannel(hue + 1f / 3f);
+            float neutral = 0.2126f * hr + 0.7152f * hg + 0.0722f * hb;
+            chromaR += (hr - neutral) * amount;
+            chromaG += (hg - neutral) * amount;
+            chromaB += (hb - neutral) * amount;
+        }
+
+        private static float GradingHueChannel(float turn)
+        {
+            float phase = MathF.Abs((turn - MathF.Floor(turn)) * 6f - 3f);
+            float pure = Math.Clamp(phase - 1f, 0f, 1f);
+            return 1f + (pure - 1f) * 0.72f;
+        }
+
+        private static float FullCoverageBandWeight(float hue, float center, float chroma)
+        {
+            float distance = MathF.Abs(WrapAngle(hue - center));
+            float hueWeight = 1f - SmoothStep(0f, 85f * DegToRad, distance);
+            float chromaWeight = SmoothStep(0.005f, 0.03f, chroma);
+            return hueWeight * chromaWeight;
+        }
+
+        private static float WrapAngle(float angle)
+        {
+            float wrapped = (angle + MathF.PI) % (2f * MathF.PI);
+            if (wrapped < 0f) wrapped += 2f * MathF.PI;
+            return wrapped - MathF.PI;
+        }
+
+        private static float SmoothStep(float edge0, float edge1, float x)
+        {
+            float t = Math.Clamp((x - edge0) / (edge1 - edge0), 0f, 1f);
+            return t * t * (3f - 2f * t);
+        }
+
+        // Skin classification in CIE Lab (D65), as in the upstream LCH_CLASSIFIERS.
+        private static float SkinBandWeight(float lr, float lg, float lb)
+        {
+            float cr = Math.Clamp(lr, 0f, 1f);
+            float cg = Math.Clamp(lg, 0f, 1f);
+            float cb = Math.Clamp(lb, 0f, 1f);
+            float x = (0.4124564f * cr + 0.3575761f * cg + 0.1804375f * cb) / 0.95047f;
+            float y = 0.2126729f * cr + 0.7151522f * cg + 0.0721750f * cb;
+            float z = (0.0193339f * cr + 0.1191920f * cg + 0.9503041f * cb) / 1.08883f;
+            float fx = LabCompanding(x);
+            float fy = LabCompanding(y);
+            float fz = LabCompanding(z);
+            float l = 116f * fy - 16f;
+            float labA = 500f * (fx - fy);
+            float labB = 200f * (fy - fz);
+            float h = MathF.Atan2(labB, labA);
+            float c = MathF.Sqrt(labA * labA + labB * labB);
+
+            const float core = 1f;
+            const float extended = 0.67f;
+            const float transition = 0.33f;
+            float w = 0f;
+            w = MathF.Max(w, SkinCase(l, h, c, 85f, 100f, 0.73f, 1.23f, 8f, 22f, core));
+            w = MathF.Max(w, SkinCase(l, h, c, 92f, 100f, 0.80f, 1.65f, 7f, 15f, extended));
+            w = MathF.Max(w, SkinCase(l, h, c, 92f, 100f, -0.10f, 1.65f, 7f, 18f, transition));
+            w = MathF.Max(w, SkinCase(l, h, c, 85f, 92f, 0.70f, 1.40f, 7f, 34f, extended));
+            w = MathF.Max(w, SkinCase(l, h, c, 85f, 92f, 0.00f, 1.65f, 7f, 43f, transition));
+            w = MathF.Max(w, SkinCase(l, h, c, 70f, 85f, 0.40f, 1.29f, 8f, 50f, core));
+            w = MathF.Max(w, SkinCase(l, h, c, 70f, 85f, -0.18f, 1.50f, 7f, 56f, extended));
+            w = MathF.Max(w, SkinCase(l, h, c, 70f, 85f, -0.18f, 1.65f, 7f, 63f, transition));
+            w = MathF.Max(w, SkinCase(l, h, c, 52f, 70f, 0.30f, 1.37f, 11f, 47f, core));
+            w = MathF.Max(w, SkinCase(l, h, c, 52f, 70f, -0.18f, 1.50f, 7f, 56f, extended));
+            w = MathF.Max(w, SkinCase(l, h, c, 52f, 70f, -0.18f, 1.65f, 7f, 63f, transition));
+            w = MathF.Max(w, SkinCase(l, h, c, 35f, 52f, 0.30f, 1.27f, 13f, 44f, core));
+            w = MathF.Max(w, SkinCase(l, h, c, 35f, 52f, -0.18f, 1.50f, 7f, 56f, extended));
+            w = MathF.Max(w, SkinCase(l, h, c, 35f, 52f, -0.18f, 1.65f, 7f, 63f, transition));
+            w = MathF.Max(w, SkinCase(l, h, c, 20f, 35f, 0.30f, 1.22f, 7f, 40f, core));
+            w = MathF.Max(w, SkinCase(l, h, c, 20f, 35f, -0.18f, 1.50f, 7f, 56f, extended));
+            w = MathF.Max(w, SkinCase(l, h, c, 20f, 35f, -0.18f, 1.65f, 7f, 63f, transition));
+            w = MathF.Max(w, SkinCase(l, h, c, 10f, 20f, -0.20f, 1.05f, 8f, 28f, core));
+            w = MathF.Max(w, SkinCase(l, h, c, 10f, 20f, -0.18f, 1.00f, 7f, 40f, extended));
+            w = MathF.Max(w, SkinCase(l, h, c, 10f, 20f, -0.18f, 1.60f, 7f, 50f, transition));
+            w = MathF.Max(w, SkinCase(l, h, c, 0f, 10f, -0.18f, 1.00f, 8f, 28f, core));
+            w = MathF.Max(w, SkinCase(l, h, c, 0f, 10f, -0.18f, 1.00f, 7f, 40f, extended));
+            w = MathF.Max(w, SkinCase(l, h, c, 0f, 10f, -0.18f, 1.60f, 7f, 50f, transition));
+            return w;
+        }
+
+        private static float SkinCase(
+            float l, float h, float c,
+            float lMin, float lMax, float hMin, float hMax, float cMin, float cMax, float weight)
+        {
+            bool inside = l >= lMin && l < lMax && h >= hMin && h < hMax && c >= cMin && c < cMax;
+            return inside ? weight : 0f;
+        }
+
+        private static float LabCompanding(float t) =>
+            t >= 0.008856f ? MathF.Cbrt(t) : 7.787037f * t + 16f / 116f;
     }
 }

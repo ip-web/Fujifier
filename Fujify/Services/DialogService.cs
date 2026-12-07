@@ -889,7 +889,7 @@ namespace Fujify.Services
                 AllowMultiple = true,
                 FileTypeFilter = new[]
                 {
-                    new FilePickerFileType("3D LUT (.cube)") { Patterns = new[] { "*.cube", "*.CUBE" } },
+                    new FilePickerFileType("3D LUT (.cube, .png, .xmp)") { Patterns = new[] { "*.cube", "*.CUBE", "*.png", "*.PNG", "*.xmp", "*.XMP" } },
                     FilePickerFileTypes.All
                 }
             });

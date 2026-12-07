@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Android.Graphics;
@@ -48,22 +49,10 @@ namespace Fujify.Android
 
         private struct GpuShaderParams
         {
-            public CameraGpuLutMode Mode;
             public int LutSize;
             public int LutCols;
             public int AtlasW;
             public int AtlasH;
-            public float[] WbMat;
-            public float ExposureGain;
-            public float AcrosR, AcrosG, AcrosB;
-            public float DrK;
-            public float LutBlend;
-            public float ContrastSlope;
-            public float Contrast, Shadows, Highlights, Blacks, Whites;
-            public float SatMult, VibAmt;
-            public float UseDirectLinear;
-            public float BleachBypass, Fade;
-            public bool HasCurves;
             public OpticalShaderParams Optical;
         }
 
@@ -73,11 +62,7 @@ namespace Fujify.Android
         private byte[]? _pendingLutRgba8;
         private int _pendingLutW = 216;
         private int _pendingLutH = 198;
-        private byte[]? _pendingCurveRgba;
         private bool _lutDirty = true;
-        private bool _curveDirty;
-        private bool _hasPipelinePayload;
-        private string _packedLutCacheKey = "";
         private bool _useHalfFloatLut = true;
         private bool _opticalDirty = true;
         private GpuShaderParams _shaderParams = CreateDefaultShaderParams();
@@ -105,28 +90,17 @@ namespace Fujify.Android
         private int _outputTexId;
         private int _cameraTexId;
         private int _lutTexId;
-        private int _curveTexId;
         private int _uStMatrixLoc;
         private int _uCamTexLoc;
         private int _uLutTexLoc;
-        private int _uCurveTexLoc;
         private int _uTexelSizeLoc;
-        private int _uModeLoc;
         private int _uLutDimLoc;
-        private int _uWbRow0Loc;
-        private int _uWbRow1Loc;
-        private int _uWbRow2Loc;
-        private int _uExpAcrosLoc;
-        private int _uTone0Loc;
-        private int _uTone1Loc;
-        private int _uColorLoc;
-        private int _uBleachLoc;
         private int _uHdfLoc;
         private int _uHalationLoc;
-        private int _uFadeLoc;
         private int _uGrainLoc;
         private int _uTimeLoc;
-        private int _uHasCurvesLoc;
+        private int _uFlashLoc;
+        private int _uSharpnessLoc;
         private int _aPosLoc;
         private int _aTexLoc;
 
@@ -150,23 +124,14 @@ namespace Fujify.Android
 
         public bool IsGpuSurfaceReady => _previewSurface != null && _previewSurface.IsValid && !_isDestroyed;
         public Surface? PreviewSurface => _isDestroyed ? null : _previewSurface;
-        public bool HasPendingRenderWork => !_isDestroyed && (_hasNewFrame || _lutDirty || _opticalDirty || _curveDirty || !_hasRenderedOutput);
+        public bool HasPendingRenderWork => !_isDestroyed && (_hasNewFrame || _lutDirty || _opticalDirty || !_hasRenderedOutput);
 
         private static GpuShaderParams CreateDefaultShaderParams() => new()
         {
-            Mode = CameraGpuLutMode.Neutral,
             LutSize = 33,
             LutCols = 6,
             AtlasW = 198,
-            AtlasH = 198,
-            WbMat = [1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f],
-            ExposureGain = 1f,
-            AcrosR = 1f,
-            AcrosG = 1f,
-            AcrosB = 1f,
-            LutBlend = 1f,
-            ContrastSlope = 1f,
-            SatMult = 1f
+            AtlasH = 198
         };
 
         public AndroidCameraPreviewGlView()
@@ -192,17 +157,6 @@ namespace Fujify.Android
 
         public void UpdateLutAndOpticalParams(float[] rgbCube, OpticalShaderParams optical)
         {
-            lock (_stateLock)
-            {
-                if (_hasPipelinePayload)
-                {
-                    _shaderParams.Optical = optical;
-                    _opticalDirty = true;
-                    TriggerInvalidate();
-                    return;
-                }
-            }
-
             if (rgbCube != null && rgbCube.Length >= LegacyLutSize * LegacyLutSize * LegacyLutSize * 3)
             {
                 int n = LegacyLutSize;
@@ -250,7 +204,6 @@ namespace Fujify.Android
                     _pendingLutW = atlasW;
                     _pendingLutH = atlasH;
                     _lutDirty = true;
-                    _shaderParams.Mode = CameraGpuLutMode.PrebakedCompositeSrgb;
                     _shaderParams.LutSize = n;
                     _shaderParams.LutCols = cols;
                     _shaderParams.AtlasW = atlasW;
@@ -274,111 +227,12 @@ namespace Fujify.Android
         {
             if (payload == null) return;
 
-            bool needPackLut = payload.LutDataRgb != null &&
-                               payload.LutSize >= 2 &&
-                               payload.LutDataRgb.Length >= payload.LutSize * payload.LutSize * payload.LutSize * 3 &&
-                               (!string.Equals(_packedLutCacheKey, payload.LutCacheKey, StringComparison.Ordinal) ||
-                                payload.Mode == CameraGpuLutMode.PrebakedCompositeSrgb);
-
-            ushort[]? newHalf = null;
-            byte[]? newByte = null;
-            int n = Math.Max(2, payload.LutSize > 0 ? payload.LutSize : _shaderParams.LutSize);
-            int cols = (int)Math.Ceiling(Math.Sqrt(n));
-            int rows = (n + cols - 1) / cols;
-            int atlasW = cols * n;
-            int atlasH = rows * n;
-
-            if (needPackLut && payload.LutDataRgb != null)
-            {
-                float[] data = payload.LutDataRgb;
-                newHalf = new ushort[atlasW * atlasH * 4];
-                newByte = new byte[atlasW * atlasH * 4];
-                ushort oneHalf = BitConverter.HalfToUInt16Bits((System.Half)1f);
-
-                for (int b = 0; b < n; b++)
-                {
-                    int row = b / cols;
-                    int col = b - row * cols;
-                    for (int g = 0; g < n; g++)
-                    {
-                        for (int r = 0; r < n; r++)
-                        {
-                            int srcIdx = ((b * n + g) * n + r) * 3;
-                            int dstX = col * n + r;
-                            int dstY = row * n + g;
-                            int dstIdx = (dstY * atlasW + dstX) * 4;
-
-                            float cr = Math.Clamp(data[srcIdx], 0f, 1f);
-                            float cg = Math.Clamp(data[srcIdx + 1], 0f, 1f);
-                            float cb = Math.Clamp(data[srcIdx + 2], 0f, 1f);
-
-                            newHalf[dstIdx] = BitConverter.HalfToUInt16Bits((System.Half)cr);
-                            newHalf[dstIdx + 1] = BitConverter.HalfToUInt16Bits((System.Half)cg);
-                            newHalf[dstIdx + 2] = BitConverter.HalfToUInt16Bits((System.Half)cb);
-                            newHalf[dstIdx + 3] = oneHalf;
-
-                            newByte[dstIdx] = (byte)Math.Clamp((int)(cr * 255f + 0.5f), 0, 255);
-                            newByte[dstIdx + 1] = (byte)Math.Clamp((int)(cg * 255f + 0.5f), 0, 255);
-                            newByte[dstIdx + 2] = (byte)Math.Clamp((int)(cb * 255f + 0.5f), 0, 255);
-                            newByte[dstIdx + 3] = 255;
-                        }
-                    }
-                }
-            }
-
             lock (_stateLock)
             {
-                _hasPipelinePayload = true;
-                if (newHalf != null && newByte != null)
-                {
-                    _pendingLutRgba16f = newHalf;
-                    _pendingLutRgba8 = newByte;
-                    _pendingLutW = atlasW;
-                    _pendingLutH = atlasH;
-                    _packedLutCacheKey = payload.LutCacheKey;
-                    _lutDirty = true;
-                }
-                else if (payload.LutDataRgb != null && payload.LutSize >= 2)
-                {
-                    // Reuse cached dimensions matching this packed key
-                    atlasW = cols * n;
-                    atlasH = rows * n;
-                }
-
-                if (payload.Curve1DRgba != null && payload.Curve1DRgba.Length >= 257 * 4)
-                {
-                    _pendingCurveRgba = payload.Curve1DRgba;
-                    _curveDirty = true;
-                }
-
-                _shaderParams = new GpuShaderParams
-                {
-                    Mode = payload.Mode,
-                    LutSize = n,
-                    LutCols = cols,
-                    AtlasW = atlasW,
-                    AtlasH = atlasH,
-                    WbMat = payload.WbMatrix3x3,
-                    ExposureGain = payload.ExposureGain,
-                    AcrosR = payload.AcrosR,
-                    AcrosG = payload.AcrosG,
-                    AcrosB = payload.AcrosB,
-                    DrK = payload.DrK,
-                    LutBlend = payload.LutBlend,
-                    ContrastSlope = payload.ContrastSlope,
-                    Contrast = payload.Contrast,
-                    Shadows = payload.Shadows,
-                    Highlights = payload.Highlights,
-                    Blacks = payload.Blacks,
-                    Whites = payload.Whites,
-                    SatMult = payload.SatMult,
-                    VibAmt = payload.VibAmt,
-                    UseDirectLinear = payload.UseDirectLinearInput ? 1f : 0f,
-                    BleachBypass = payload.BleachBypass,
-                    Fade = payload.Fade,
-                    HasCurves = payload.Curve1DRgba != null,
-                    Optical = payload.Optical
-                };
+                // The viewfinder samples the composite cube pushed by UpdateLutAndOpticalParams.
+                // The payload's LUT/tone fields describe that same CPU bake, already fused into
+                // the cube, so applying them again in GLSL would double-process and could drift.
+                _shaderParams.Optical = payload.Optical;
                 _opticalDirty = true;
             }
             TriggerInvalidate();
@@ -527,7 +381,7 @@ namespace Fujify.Android
 
             EnsureOffscreenFboSized(_frameW, _frameH, grContext, ref touchedRawGl);
 
-            bool needRedraw = _hasNewFrame || _lutDirty || _curveDirty || _opticalDirty || !_hasRenderedOutput;
+            bool needRedraw = _hasNewFrame || _lutDirty || _opticalDirty || !_hasRenderedOutput;
             if (needRedraw && _surfaceTexture != null && _programId != 0 && _fboId != 0)
             {
                 touchedRawGl = true;
@@ -773,12 +627,11 @@ namespace Fujify.Android
             CompileProgram();
             InitQuadVbo();
 
-            int[] tex = new int[4];
-            GLES20.GlGenTextures(4, tex, 0);
+            int[] tex = new int[3];
+            GLES20.GlGenTextures(3, tex, 0);
             _cameraTexId = tex[0];
             _lutTexId = tex[1];
             _outputTexId = tex[2];
-            _curveTexId = tex[3];
 
             int[] fbos = new int[1];
             GLES20.GlGenFramebuffers(1, fbos, 0);
@@ -798,13 +651,6 @@ namespace Fujify.Android
             GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapT, GLES20.GlClampToEdge);
             GLES20.GlBindTexture(GLES20.GlTexture2d, 0);
 
-            GLES20.GlBindTexture(GLES20.GlTexture2d, _curveTexId);
-            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMinFilter, GLES20.GlLinear);
-            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMagFilter, GLES20.GlLinear);
-            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapS, GLES20.GlClampToEdge);
-            GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureWrapT, GLES20.GlClampToEdge);
-            GLES20.GlBindTexture(GLES20.GlTexture2d, 0);
-
             GLES20.GlBindTexture(GLES20.GlTexture2d, _outputTexId);
             GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMinFilter, GLES20.GlLinear);
             GLES20.GlTexParameteri(GLES20.GlTexture2d, GLES20.GlTextureMagFilter, GLES20.GlLinear);
@@ -815,7 +661,6 @@ namespace Fujify.Android
             lock (_stateLock)
             {
                 _lutDirty = true;
-                _curveDirty = _pendingCurveRgba != null;
                 _opticalDirty = true;
             }
             _outputW = 0;
@@ -927,7 +772,6 @@ namespace Fujify.Android
             ushort[]? halfUpload = null;
             byte[]? byteUpload = null;
             int atlasW = 0, atlasH = 0;
-            byte[]? curveUpload = null;
             lock (_stateLock)
             {
                 if (_lutDirty)
@@ -937,11 +781,6 @@ namespace Fujify.Android
                     atlasW = _pendingLutW;
                     atlasH = _pendingLutH;
                     _lutDirty = false;
-                }
-                if (_curveDirty)
-                {
-                    curveUpload = _pendingCurveRgba;
-                    _curveDirty = false;
                 }
             }
 
@@ -987,20 +826,6 @@ namespace Fujify.Android
                 GLES20.GlBindTexture(GLES20.GlTexture2d, 0);
             }
 
-            if (curveUpload != null && curveUpload.Length >= 257 * 4 && _curveTexId != 0)
-            {
-                uploadedAny = true;
-                GLES20.GlBindTexture(GLES20.GlTexture2d, _curveTexId);
-                GLES20.GlPixelStorei(GLES20.GlUnpackAlignment, 1);
-                using var cbb = ByteBuffer.AllocateDirect(257 * 4);
-                cbb.Put(curveUpload, 0, 257 * 4);
-                cbb.Position(0);
-                GLES20.GlTexImage2D(
-                    GLES20.GlTexture2d, 0, GLES20.GlRgba,
-                    257, 1, 0,
-                    GLES20.GlRgba, GLES20.GlUnsignedByte, cbb);
-                GLES20.GlBindTexture(GLES20.GlTexture2d, 0);
-            }
             return uploadedAny;
         }
 
@@ -1027,31 +852,15 @@ namespace Fujify.Android
             GLES20.GlBindTexture(GLES20.GlTexture2d, _lutTexId);
             GLES20.GlUniform1i(_uLutTexLoc, 1);
 
-            GLES20.GlActiveTexture(GLES20.GlTexture2);
-            GLES20.GlBindTexture(GLES20.GlTexture2d, _curveTexId);
-            GLES20.GlUniform1i(_uCurveTexLoc, 2);
-
             GLES20.GlUniformMatrix4fv(_uStMatrixLoc, 1, false, _stMatrix, 0);
             GLES20.GlUniform2f(_uTexelSizeLoc, 1f / Math.Max(1, w), 1f / Math.Max(1, h));
-            GLES20.GlUniform1f(_uModeLoc, (float)(int)p.Mode);
             GLES20.GlUniform4f(_uLutDimLoc, p.LutSize, p.LutCols, Math.Max(1, p.AtlasW), Math.Max(1, p.AtlasH));
-
-            float[] wb = p.WbMat is { Length: >= 9 } ? p.WbMat : [1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f];
-            GLES20.GlUniform3f(_uWbRow0Loc, wb[0], wb[1], wb[2]);
-            GLES20.GlUniform3f(_uWbRow1Loc, wb[3], wb[4], wb[5]);
-            GLES20.GlUniform3f(_uWbRow2Loc, wb[6], wb[7], wb[8]);
-            GLES20.GlUniform4f(_uExpAcrosLoc, p.ExposureGain, p.AcrosR, p.AcrosG, p.AcrosB);
-            GLES20.GlUniform4f(_uTone0Loc, p.DrK, p.LutBlend, p.ContrastSlope, p.Contrast);
-            GLES20.GlUniform4f(_uTone1Loc, p.Shadows, p.Highlights, p.Blacks, p.Whites);
-            GLES20.GlUniform4f(_uColorLoc, p.SatMult, p.VibAmt, p.UseDirectLinear, 0f);
-            GLES20.GlUniform1f(_uHasCurvesLoc, p.HasCurves ? 1f : 0f);
-
-            GLES20.GlUniform1f(_uBleachLoc, p.BleachBypass);
             GLES20.GlUniform1f(_uHdfLoc, p.Optical.HighlightDiffusion);
             GLES20.GlUniform1f(_uHalationLoc, p.Optical.Halation);
-            GLES20.GlUniform1f(_uFadeLoc, p.Fade);
             GLES20.GlUniform1f(_uGrainLoc, p.Optical.GrainAmount);
             GLES20.GlUniform1f(_uTimeLoc, (float)((DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() % 10000L) * 0.001));
+            GLES20.GlUniform1f(_uFlashLoc, p.Optical.Flash);
+            GLES20.GlUniform1f(_uSharpnessLoc, p.Optical.SrgbSharpness);
 
             GLES20.GlBindBuffer(GLES20.GlArrayBuffer, _vboId);
             if (_aPosLoc >= 0)
@@ -1255,92 +1064,44 @@ namespace Fujify.Android
                 "    vTexCoord = (uSTMatrix * vec4(aTexCoord, 0.0, 1.0)).xy;\n" +
                 "}\n";
 
-            const string fragSrc =
+            const string fragSrcTemplate =
                 "#extension GL_OES_EGL_image_external : require\n" +
                 "precision highp float;\n" +
+                "// C4c: the viewfinder samples the 33^3 composite cube baked by\n" +
+                "// RealTimeFilmPreviewRenderer/CameraDisplayOperators. No Photon GLSL is\n" +
+                "// copied here; the CPU bake is the only implementation of the C4b batch.\n" +
+                "// C4d: DirectFlash and sRGB sharpness are post-cube display terms mirroring\n" +
+                "// the shared CameraDisplayOperators math; strengths are injected below from\n" +
+                "// those C# constants so the CPU and GL paths cannot drift.\n" +
                 "varying vec2 vTexCoord;\n" +
                 "uniform samplerExternalOES uCameraTexture;\n" +
                 "uniform sampler2D uLutTexture;\n" +
-                "uniform sampler2D uCurveTexture;\n" +
                 "uniform vec2 uTexelSize;\n" +
-                "uniform float uMode;\n" +
                 "uniform vec4 uLutDim;\n" +
-                "uniform vec3 uWbRow0;\n" +
-                "uniform vec3 uWbRow1;\n" +
-                "uniform vec3 uWbRow2;\n" +
-                "uniform vec4 uExpAcros;\n" +
-                "uniform vec4 uTone0;\n" +
-                "uniform vec4 uTone1;\n" +
-                "uniform vec4 uColor;\n" +
-                "uniform float uHasCurves;\n" +
-                "uniform float uBleachBypass;\n" +
                 "uniform float uHdf;\n" +
                 "uniform float uHalation;\n" +
-                "uniform float uFade;\n" +
                 "uniform float uGrain;\n" +
                 "uniform float uTime;\n" +
+                "uniform float uFlash;\n" +
+                "uniform float uSharpness;\n" +
                 "float hash12(vec2 p) {\n" +
                 "    vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n" +
                 "    p3 += dot(p3, p3.yzx + 33.33);\n" +
                 "    return fract((p3.x + p3.y) * p3.z);\n" +
                 "}\n" +
-                "vec3 srgbToLin(vec3 c) {\n" +
-                "    vec3 cl = clamp(c, 0.0, 1.0);\n" +
-                "    vec3 lo = cl / 12.92;\n" +
-                "    vec3 hi = pow(max(cl + 0.055, vec3(0.09545)) / 1.055, vec3(2.4));\n" +
-                "    return vec3(\n" +
-                "        cl.r <= 0.04045 ? lo.r : hi.r,\n" +
-                "        cl.g <= 0.04045 ? lo.g : hi.g,\n" +
-                "        cl.b <= 0.04045 ? lo.b : hi.b\n" +
-                "    );\n" +
-                "}\n" +
-                "vec3 linToSrgb(vec3 c) {\n" +
-                "    vec3 cl = max(c, vec3(0.0));\n" +
-                "    vec3 lo = cl * 12.92;\n" +
-                "    vec3 hi = 1.055 * pow(max(cl, vec3(0.0031308)), vec3(1.0 / 2.4)) - 0.055;\n" +
-                "    return clamp(vec3(\n" +
-                "        cl.r <= 0.0031308 ? lo.r : hi.r,\n" +
-                "        cl.g <= 0.0031308 ? lo.g : hi.g,\n" +
-                "        cl.b <= 0.0031308 ? lo.b : hi.b\n" +
-                "    ), 0.0, 1.0);\n" +
-                "}\n" +
-                "vec3 expandDisplayToScene(vec3 c) {\n" +
-                "    vec3 x = max(c, vec3(0.0));\n" +
-                "    vec3 d = 0.18 * pow(max(x / 0.18, vec3(1e-6)), vec3(0.82));\n" +
-                "    vec3 lo = vec3(x.r <= 0.0 ? 0.0 : d.r, x.g <= 0.0 ? 0.0 : d.g, x.b <= 0.0 ? 0.0 : d.b);\n" +
-                "    vec3 ex = d * 0.7712434 / max(vec3(0.0666), vec3(1.0) - 1.270870 * d);\n" +
-                "    return vec3(\n" +
-                "        x.r <= 0.18 ? lo.r : (x.r >= 1.0 ? 8.5 * x.r : ex.r),\n" +
-                "        x.g <= 0.18 ? lo.g : (x.g >= 1.0 ? 8.5 * x.g : ex.g),\n" +
-                "        x.b <= 0.18 ? lo.b : (x.b >= 1.0 ? 8.5 * x.b : ex.b)\n" +
-                "    );\n" +
-                "}\n" +
-                "vec3 linToFGamut(vec3 c) {\n" +
-                "    return max(vec3(0.0), vec3(\n" +
-                "        0.627403896 * c.r + 0.329283038 * c.g + 0.043313066 * c.b,\n" +
-                "        0.069097289 * c.r + 0.919540395 * c.g + 0.011362316 * c.b,\n" +
-                "        0.016391439 * c.r + 0.088013308 * c.g + 0.895595253 * c.b\n" +
-                "    ));\n" +
-                "}\n" +
-                "vec3 encodeFLog2(vec3 c) {\n" +
-                "    vec3 x = max(c, vec3(0.0));\n" +
-                "    vec3 lo = 8.799461 * x + 0.092864;\n" +
-                "    vec3 hi = (0.245281 * 0.30102999566) * log2(max(5.555556 * x + 0.064829, vec3(1e-6))) + 0.384316;\n" +
-                "    return clamp(vec3(\n" +
-                "        x.r < 0.000889 ? lo.r : hi.r,\n" +
-                "        x.g < 0.000889 ? lo.g : hi.g,\n" +
-                "        x.b < 0.000889 ? lo.b : hi.b\n" +
-                "    ), 0.0, 1.0);\n" +
-                "}\n" +
-                "vec3 encodeStandardLog(vec3 c) {\n" +
-                "    vec3 x = max(c, vec3(0.0));\n" +
-                "    vec3 lo = 6.2 * x + 0.095;\n" +
-                "    vec3 hi = (0.255 * 0.30102999566) * log2(max(5.555556 * x + 0.0472, vec3(1e-6))) + 0.422;\n" +
-                "    return clamp(vec3(\n" +
-                "        x.r < 0.002 ? lo.r : hi.r,\n" +
-                "        x.g < 0.002 ? lo.g : hi.g,\n" +
-                "        x.b < 0.002 ? lo.b : hi.b\n" +
-                "    ), 0.0, 1.0);\n" +
+                "vec3 applyDirectFlash(vec3 c, vec2 uv) {\n" +
+                "    if (uFlash <= 0.0005) {\n" +
+                "        return c;\n" +
+                "    }\n" +
+                "    float aspect = uTexelSize.y / max(uTexelSize.x, 0.000001);\n" +
+                "    vec2 p = vec2((uv.x - 0.5) * aspect, uv.y - 0.5);\n" +
+                "    float cornerNorm = sqrt(0.25 * aspect * aspect + 0.25);\n" +
+                "    float radiusSq = clamp(dot(p, p) / (cornerNorm * cornerNorm), 0.0, 1.0);\n" +
+                "    float edge = 1.0 - radiusSq;\n" +
+                "    float falloff = edge * edge;\n" +
+                "    float boost = uFlash * __FLASH_BOOST__ * falloff;\n" +
+                "    vec3 headroom = clamp(vec3(1.0) - c, 0.0, 1.0);\n" +
+                "    return c + vec3(boost) * headroom;\n" +
                 "}\n" +
                 "vec3 sampleLut3D(vec3 c) {\n" +
                 "    vec3 cl = clamp(c, 0.0, 1.0);\n" +
@@ -1365,105 +1126,28 @@ namespace Fujify.Android
                 "    vec3 c1 = texture2D(uLutTexture, uv1).rgb;\n" +
                 "    return mix(c0, c1, bf);\n" +
                 "}\n" +
-                "float sampleCurveChan(float v, int ch) {\n" +
-                "    float u = (clamp(v, 0.0, 1.0) * 256.0 + 0.5) / 257.0;\n" +
-                "    vec4 s = texture2D(uCurveTexture, vec2(u, 0.5));\n" +
-                "    if (ch == 0) return s.r;\n" +
-                "    if (ch == 1) return s.g;\n" +
-                "    if (ch == 2) return s.b;\n" +
-                "    return s.a;\n" +
-                "}\n" +
                 "vec3 evaluateColor(vec3 rawSrc, float triPre) {\n" +
-                "    if (uMode > 4.5) {\n" +
-                "        return sampleLut3D(clamp(rawSrc + vec3(triPre), 0.0, 1.0));\n" +
-                "    }\n" +
-                "    vec3 lin0 = srgbToLin(clamp(rawSrc + vec3(triPre), 0.0, 1.0));\n" +
-                "    vec3 lin = max(vec3(0.0), vec3(\n" +
-                "        dot(uWbRow0, lin0),\n" +
-                "        dot(uWbRow1, lin0),\n" +
-                "        dot(uWbRow2, lin0)\n" +
-                "    )) * uExpAcros.x * uExpAcros.yzw;\n" +
-                "    float drK = uTone0.x;\n" +
-                "    if (drK > 0.0) {\n" +
-                "        float lumDr = dot(lin, vec3(0.2126, 0.7152, 0.0722));\n" +
-                "        if (lumDr > 0.18) {\n" +
-                "            float ex = lumDr - 0.18;\n" +
-                "            float tLum = 0.18 + ex / (1.0 + drK * ex);\n" +
-                "            lin *= tLum / lumDr;\n" +
-                "        }\n" +
-                "    }\n" +
-                "    vec3 sceneLin = uColor.z > 0.5 ? lin : expandDisplayToScene(lin);\n" +
-                "    vec3 col;\n" +
-                "    float blend = uTone0.y;\n" +
-                "    if (uMode < 0.5) {\n" +
-                "        col = linToSrgb(lin);\n" +
-                "    } else if (uMode < 1.5) {\n" +
-                "        col = encodeFLog2(linToFGamut(sceneLin));\n" +
-                "    } else if (uMode < 2.5) {\n" +
-                "        vec3 fg = linToFGamut(sceneLin);\n" +
-                "        col = sampleLut3D(encodeFLog2(fg));\n" +
-                "        if (blend < 0.999) {\n" +
-                "            col = mix(linToSrgb(lin), col, blend);\n" +
-                "        }\n" +
-                "    } else if (uMode < 3.5) {\n" +
-                "        vec3 lg = encodeStandardLog(sceneLin);\n" +
-                "        col = sampleLut3D(lg);\n" +
-                "        if (blend < 0.999) {\n" +
-                "            col = mix(linToSrgb(lin), col, blend);\n" +
-                "        }\n" +
-                "    } else {\n" +
-                "        vec3 sr = linToSrgb(lin);\n" +
-                "        col = sampleLut3D(sr);\n" +
-                "        if (blend < 0.999) {\n" +
-                "            col = mix(sr, col, blend);\n" +
-                "        }\n" +
-                "    }\n" +
-                "    if (abs(uTone0.w) > 0.05 || abs(uTone1.x) > 0.05 || abs(uTone1.y) > 0.05 || abs(uTone1.z) > 0.05 || abs(uTone1.w) > 0.05) {\n" +
-                "        float dLum = dot(col, vec3(0.2126, 0.7152, 0.0722));\n" +
-                "        if (dLum > 1e-5) {\n" +
-                "            float tLum = dLum;\n" +
-                "            if (abs(uTone0.w) > 0.05) tLum = clamp(0.5 + (tLum - 0.5) * uTone0.z, 0.0, 1.0);\n" +
-                "            if (abs(uTone1.x) > 0.05) { float wS = (1.0 - tLum) * (1.0 - tLum); tLum = clamp(tLum + (uTone1.x / 100.0) * 0.28 * wS, 0.0, 1.0); }\n" +
-                "            if (abs(uTone1.y) > 0.05) { float wH = tLum * tLum; tLum = clamp(tLum + (uTone1.y / 100.0) * 0.26 * wH, 0.0, 1.0); }\n" +
-                "            if (abs(uTone1.z) > 0.05) { float wB = pow(max(1.0 - tLum, 0.0), 3.0); tLum = clamp(tLum + (uTone1.z / 100.0) * 0.20 * wB, 0.0, 1.0); }\n" +
-                "            if (abs(uTone1.w) > 0.05) { float wW = pow(max(tLum, 0.0), 3.0); tLum = clamp(tLum + (uTone1.w / 100.0) * 0.22 * wW, 0.0, 1.0); }\n" +
-                "            col = clamp(col * (tLum / dLum), 0.0, 1.0);\n" +
-                "        }\n" +
-                "    }\n" +
-                "    if (uHasCurves > 0.5) {\n" +
-                "        col = vec3(\n" +
-                "            sampleCurveChan(sampleCurveChan(col.r, 0), 3),\n" +
-                "            sampleCurveChan(sampleCurveChan(col.g, 1), 3),\n" +
-                "            sampleCurveChan(sampleCurveChan(col.b, 2), 3)\n" +
-                "        );\n" +
-                "    }\n" +
-                "    if (abs(uColor.x - 1.0) > 0.001 || abs(uColor.y) > 0.005) {\n" +
-                "        float sLum = dot(col, vec3(0.2126, 0.7152, 0.0722));\n" +
-                "        float hiC = max(col.r, max(col.g, col.b));\n" +
-                "        float loC = min(col.r, min(col.g, col.b));\n" +
-                "        float cSat = hiC > 1e-5 ? (hiC - loC) / hiC : 0.0;\n" +
-                "        float effSat = max(0.0, uColor.x + uColor.y * (1.0 - cSat));\n" +
-                "        col = clamp(vec3(sLum) + (col - vec3(sLum)) * effSat, 0.0, 1.0);\n" +
-                "    }\n" +
-                "    if (uBleachBypass > 0.001) {\n" +
-                "        float bbLum = dot(col, vec3(0.2126, 0.7152, 0.0722));\n" +
-                "        float bbCon = bbLum * bbLum * (3.0 - 2.0 * bbLum);\n" +
-                "        float mono = clamp(bbLum + (bbCon - bbLum) * 0.65, 0.0, 1.0);\n" +
-                "        vec3 desat = mix(col, vec3(mono), 0.62);\n" +
-                "        col = mix(col, desat, uBleachBypass);\n" +
-                "    }\n" +
-                "    if (uFade > 0.001) {\n" +
-                "        float blackLift = uFade * 0.11;\n" +
-                "        float whiteComp = 1.0 - uFade * 0.06;\n" +
-                "        col = clamp(vec3(blackLift) + col * (whiteComp - blackLift), 0.0, 1.0);\n" +
-                "    }\n" +
-                "    return col;\n" +
+                "    return sampleLut3D(clamp(rawSrc + vec3(triPre), 0.0, 1.0));\n" +
                 "}\n" +
                 "void main() {\n" +
                 "    float tri = (hash12(gl_FragCoord.xy) - hash12(gl_FragCoord.xy + vec2(17.3, 31.7))) / 255.0;\n" +
-                "    float preTri = uMode > 0.5 ? tri * 0.75 : 0.0;\n" +
+                "    float preTri = tri * 0.75;\n" +
                 "    vec3 src = texture2D(uCameraTexture, vTexCoord).rgb;\n" +
                 "    vec3 color = evaluateColor(src, preTri);\n" +
+                "    color = applyDirectFlash(color, vTexCoord);\n" +
+                "    if (abs(uSharpness) > 0.0005) {\n" +
+                "        vec2 sd = uTexelSize * __SHARP_TAP_SCALE__;\n" +
+                "        vec2 uvE = clamp(vTexCoord + vec2(sd.x, 0.0), 0.0, 1.0);\n" +
+                "        vec2 uvW = clamp(vTexCoord - vec2(sd.x, 0.0), 0.0, 1.0);\n" +
+                "        vec2 uvS = clamp(vTexCoord + vec2(0.0, sd.y), 0.0, 1.0);\n" +
+                "        vec2 uvN = clamp(vTexCoord - vec2(0.0, sd.y), 0.0, 1.0);\n" +
+                "        vec3 cE = applyDirectFlash(evaluateColor(texture2D(uCameraTexture, uvE).rgb, 0.0), uvE);\n" +
+                "        vec3 cW = applyDirectFlash(evaluateColor(texture2D(uCameraTexture, uvW).rgb, 0.0), uvW);\n" +
+                "        vec3 cS = applyDirectFlash(evaluateColor(texture2D(uCameraTexture, uvS).rgb, 0.0), uvS);\n" +
+                "        vec3 cN = applyDirectFlash(evaluateColor(texture2D(uCameraTexture, uvN).rgb, 0.0), uvN);\n" +
+                "        vec3 blurred = (cE + cW + cS + cN) * 0.25;\n" +
+                "        color = clamp(color + uSharpness * __SHARP_GAIN__ * (color - blurred), 0.0, 1.0);\n" +
+                "    }\n" +
                 "    if (uHdf > 0.005 || uHalation > 0.005) {\n" +
                 "        vec2 d = uTexelSize * 8.0;\n" +
                 "        vec3 blur = vec3(0.0);\n" +
@@ -1493,6 +1177,11 @@ namespace Fujify.Android
                 "    gl_FragColor = vec4(color, 1.0);\n" +
                 "}\n";
 
+            string fragSrc = fragSrcTemplate
+                .Replace("__FLASH_BOOST__", GlslFloat(CameraDisplayOperators.FlashMaxBoost))
+                .Replace("__SHARP_TAP_SCALE__", GlslFloat(CameraDisplayOperators.SrgbSharpnessTapScale))
+                .Replace("__SHARP_GAIN__", GlslFloat(CameraDisplayOperators.SrgbSharpnessGain));
+
             int vs = CompileShader(GLES20.GlVertexShader, vertSrc);
             int fs = CompileShader(GLES20.GlFragmentShader, fragSrc);
             _programId = GLES20.GlCreateProgram();
@@ -1516,25 +1205,19 @@ namespace Fujify.Android
             _uStMatrixLoc = GLES20.GlGetUniformLocation(_programId, "uSTMatrix");
             _uCamTexLoc = GLES20.GlGetUniformLocation(_programId, "uCameraTexture");
             _uLutTexLoc = GLES20.GlGetUniformLocation(_programId, "uLutTexture");
-            _uCurveTexLoc = GLES20.GlGetUniformLocation(_programId, "uCurveTexture");
             _uTexelSizeLoc = GLES20.GlGetUniformLocation(_programId, "uTexelSize");
-            _uModeLoc = GLES20.GlGetUniformLocation(_programId, "uMode");
             _uLutDimLoc = GLES20.GlGetUniformLocation(_programId, "uLutDim");
-            _uWbRow0Loc = GLES20.GlGetUniformLocation(_programId, "uWbRow0");
-            _uWbRow1Loc = GLES20.GlGetUniformLocation(_programId, "uWbRow1");
-            _uWbRow2Loc = GLES20.GlGetUniformLocation(_programId, "uWbRow2");
-            _uExpAcrosLoc = GLES20.GlGetUniformLocation(_programId, "uExpAcros");
-            _uTone0Loc = GLES20.GlGetUniformLocation(_programId, "uTone0");
-            _uTone1Loc = GLES20.GlGetUniformLocation(_programId, "uTone1");
-            _uColorLoc = GLES20.GlGetUniformLocation(_programId, "uColor");
-            _uHasCurvesLoc = GLES20.GlGetUniformLocation(_programId, "uHasCurves");
-            _uBleachLoc = GLES20.GlGetUniformLocation(_programId, "uBleachBypass");
             _uHdfLoc = GLES20.GlGetUniformLocation(_programId, "uHdf");
             _uHalationLoc = GLES20.GlGetUniformLocation(_programId, "uHalation");
-            _uFadeLoc = GLES20.GlGetUniformLocation(_programId, "uFade");
             _uGrainLoc = GLES20.GlGetUniformLocation(_programId, "uGrain");
             _uTimeLoc = GLES20.GlGetUniformLocation(_programId, "uTime");
+            _uFlashLoc = GLES20.GlGetUniformLocation(_programId, "uFlash");
+            _uSharpnessLoc = GLES20.GlGetUniformLocation(_programId, "uSharpness");
         }
+
+        // GLSL ES has no "1f"; always emit a decimal point for float literals.
+        private static string GlslFloat(float value) =>
+            value.ToString("0.0###", CultureInfo.InvariantCulture);
 
         private static int CompileShader(int type, string src)
         {

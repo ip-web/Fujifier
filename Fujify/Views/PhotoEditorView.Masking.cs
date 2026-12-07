@@ -106,6 +106,7 @@ namespace Fujify.Views
 
         private void UpdateMaskOverlay()
         {
+            UpdateSpotOverlay();
             if (_maskOverlayCanvas == null) return;
             if (_boundVm == null || !_boundVm.IsMaskMode || _boundVm.ReferencePixelWidth <= 0 || _boundVm.ReferencePixelHeight <= 0)
             {

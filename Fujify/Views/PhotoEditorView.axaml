@@ -641,7 +641,7 @@
                             </ToggleButton>
 
                             <ToggleButton IsChecked="{Binding IsRedEyeMode, Mode=TwoWay}"
-                                          IsEnabled="{Binding CanUseRetouch}"
+                                          IsEnabled="{Binding SupportsRedEye}"
                                           Height="28" Padding="10,0" CornerRadius="14"
                                           FontSize="10.5" FontWeight="SemiBold"
                                           ToolTip.Tip="Red-Eye &amp; Pet-Eye Correction">
@@ -1263,7 +1263,7 @@
                                 BorderThickness="1" CornerRadius="10" Padding="2">
                             <StackPanel Orientation="Horizontal" Spacing="2">
                                 <Button Classes="seg-btn" Classes.active="{Binding IsSpotMode}" Command="{Binding SwitchHealSubModeCommand}" CommandParameter="Spot" Content="Heal / Clone" Padding="8,2" FontSize="9.5"/>
-                                <Button Classes="seg-btn" Classes.active="{Binding IsRedEyeMode}" Command="{Binding SwitchHealSubModeCommand}" CommandParameter="RedEye" Content="Red-Eye" Padding="8,2" FontSize="9.5"/>
+                                <Button Classes="seg-btn" Classes.active="{Binding IsRedEyeMode}" Command="{Binding SwitchHealSubModeCommand}" CommandParameter="RedEye" Content="Red-Eye" Padding="8,2" FontSize="9.5" IsEnabled="{Binding SupportsRedEye}"/>
                             </StackPanel>
                         </Border>
                         <Button Grid.Column="2" Classes="obsidian-chip" Command="{Binding CloseMobileDrawerCommand}"
@@ -1317,6 +1317,18 @@
                                 <TextBlock Text="{Binding EngineLimitationsSummary}" Classes="engine-note"/>
                                 <TextBlock Text="{Binding UnappliedControlsSummary}" Classes="engine-note" FontWeight="SemiBold"
                                            IsVisible="{Binding HasUnappliedControls}"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- GreyCard one-time migration notice: lists the Fujify-only saved values. -->
+                        <Border Classes="engine-banner" IsVisible="{Binding IsGreyCardMigrationNoticeVisible}">
+                            <StackPanel Spacing="3">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBlock Grid.Column="0" Text="{loc:Loc EditorGcNoticeTitle}" FontSize="10" FontWeight="SemiBold" Foreground="#FFF5A623"/>
+                                    <Button Grid.Column="1" Classes="hyperlink" Command="{Binding DismissGreyCardMigrationNoticeCommand}"
+                                            Content="{loc:Loc EditorGcNoticeDismiss}" FontSize="9.5"/>
+                                </Grid>
+                                <TextBlock Text="{Binding GreyCardMigrationNoticeText}" Classes="engine-note"/>
                             </StackPanel>
                         </Border>
 
@@ -1840,6 +1852,7 @@
                                     <Button Classes="secondary compact-action" Command="{Binding FindBlemishesCommand}" Content="Find Blemishes" FontSize="9"/>
                                     <Button Classes="secondary compact-action" Command="{Binding UndoLastSpotCommand}" Content="Undo Spot" FontSize="9"/>
                                 </UniformGrid>
+                                <TextBlock Text="{Binding RetouchUnsupportedNotice}" FontSize="8.5" Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
                                 <TextBlock Text="Click/drag to retouch; Alt+click sets Clone/Heal source." FontSize="8.5" Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
@@ -2711,6 +2724,37 @@
                             <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding Vignette}"
                                     IsEnabled="{Binding Controls.VignetteEnabled}" ToolTip.Tip="{Binding Controls.VignetteReason}"/>
 
+                            <!-- S41: the optical finish, after the tone and color stages, before the grain -->
+                            <TextBlock Text="{loc:Loc EditorOpticalEffects}" Classes="editor-section-title" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorHighlightDiffusion}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding HighlightDiffusion, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding HighlightDiffusion}"
+                                    IsEnabled="{Binding Controls.OpticalEffectsEnabled}" ToolTip.Tip="{Binding Controls.OpticalEffectsReason}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorHalation}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding Halation, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding Halation}"
+                                    IsEnabled="{Binding Controls.OpticalEffectsEnabled}" ToolTip.Tip="{Binding Controls.OpticalEffectsReason}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorBleachBypass}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding BleachBypass, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding BleachBypass}"
+                                    IsEnabled="{Binding Controls.OpticalEffectsEnabled}" ToolTip.Tip="{Binding Controls.OpticalEffectsReason}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorFade}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding Fade, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding Fade}"
+                                    IsEnabled="{Binding Controls.OpticalEffectsEnabled}" ToolTip.Tip="{Binding Controls.OpticalEffectsReason}"/>
+
                             <!-- Expanded Post-Crop Vignette Options -->
                             <StackPanel Spacing="6" Margin="6,2,0,4" IsVisible="{Binding HasVignetteEnabled}"
                                         IsEnabled="{Binding Controls.VignetteEnabled}">
@@ -2767,6 +2811,8 @@
                                     <TextBlock Classes="engine-note" Text="{Binding Controls.DetailReason}"
                                                IsVisible="{Binding Controls.DetailApproximate}"/>
 
+                                <!-- Fujify detail rows: shown on the default engine only. -->
+                                <StackPanel Spacing="6" IsVisible="{Binding !Controls.UsesNativeDetailControls}">
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="{loc:Loc EditorSharpness}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding Sharpness, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
@@ -2859,6 +2905,98 @@
                                     <TextBlock Grid.Column="1" Text="{Binding GrainRoughness, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
                                 <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding GrainRoughness}"/>
+                                </StackPanel>
+                                </StackPanel>
+
+                                <!-- GreyCard native detail rows: its own names and ranges. -->
+                                <StackPanel Spacing="6" IsVisible="{Binding Controls.UsesNativeDetailControls}">
+                                    <TextBlock Text="{loc:Loc EditorGcOutputSharpen}" Classes="editor-label" FontWeight="SemiBold" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorGcAmount}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardSharpenAmount, StringFormat='{}{0:F0} %'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="0" Maximum="200" Value="{Binding GreyCardSharpenAmount}"/>
+
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorGcRadius}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardSharpenRadius, StringFormat='{}{0:F1} px'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="0.5" Maximum="3" Value="{Binding GreyCardSharpenRadius}"/>
+
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorGcThreshold}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardSharpenThreshold, StringFormat='{}{0:F1} %'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="0" Maximum="10" Value="{Binding GreyCardSharpenThreshold}"/>
+
+                                    <!-- Capture sharpening: enabled and auto toggles; the radius, iterations and threshold are the advanced reveal. -->
+                                    <TextBlock Text="{loc:Loc EditorGcCaptureSharpen}" Classes="editor-label" FontWeight="SemiBold" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                    <CheckBox Classes="editor-check" IsChecked="{Binding GreyCardCaptureSharpenEnabled}" Content="{loc:Loc EditorGcCaptureEnabled}"/>
+                                    <CheckBox Classes="editor-check" IsChecked="{Binding GreyCardCaptureSharpenAutoRadius}" Content="{loc:Loc EditorGcAutoRadius}"
+                                              IsEnabled="{Binding GreyCardCaptureSharpenEnabled}"/>
+                                    <CheckBox Classes="editor-check" IsChecked="{Binding GreyCardCaptureSharpenAutoThreshold}" Content="{loc:Loc EditorGcAutoThreshold}"
+                                              IsEnabled="{Binding GreyCardCaptureSharpenEnabled}"/>
+                                    <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding ShowGreyCardCaptureSharpenRadius}">
+                                        <TextBlock Text="{loc:Loc EditorGcRadius}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardCaptureSharpenRadius, StringFormat='{}{0:F2} px'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="0.4" Maximum="2" Value="{Binding GreyCardCaptureSharpenRadius}"
+                                            IsVisible="{Binding ShowGreyCardCaptureSharpenRadius}" IsEnabled="{Binding GreyCardCaptureSharpenEnabled}"/>
+
+                                    <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding ShowGreyCardCaptureSharpenRadius}">
+                                        <TextBlock Text="{loc:Loc EditorGcIterations}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardCaptureSharpenIterations, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="1" Maximum="20" TickFrequency="1" IsSnapToTickEnabled="True"
+                                            Value="{Binding GreyCardCaptureSharpenIterations}"
+                                            IsVisible="{Binding ShowGreyCardCaptureSharpenRadius}" IsEnabled="{Binding GreyCardCaptureSharpenEnabled}"/>
+
+                                    <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding ShowGreyCardCaptureSharpenThreshold}">
+                                        <TextBlock Text="{loc:Loc EditorGcThreshold}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardCaptureSharpenThreshold, StringFormat='{}{0:F0} %'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding GreyCardCaptureSharpenThreshold}"
+                                            IsVisible="{Binding ShowGreyCardCaptureSharpenThreshold}" IsEnabled="{Binding GreyCardCaptureSharpenEnabled}"/>
+
+                                    <TextBlock Text="{loc:Loc EditorGcNoiseReduction}" Classes="editor-label" FontWeight="SemiBold" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                    <CheckBox Classes="editor-check" IsChecked="{Binding GreyCardNoiseEnabled}" Content="{loc:Loc EditorGcNoiseEnabled}"/>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorGcStrength}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardNoiseStrength, StringFormat='{}{0:F2}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="0.5" Maximum="3" Value="{Binding GreyCardNoiseStrength}"
+                                            IsEnabled="{Binding GreyCardNoiseEnabled}"/>
+
+                                    <TextBlock Text="{loc:Loc EditorGrain}" Classes="editor-label" FontWeight="SemiBold" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorGcAmount}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardGrainAmount, StringFormat='{}{0:F2}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="0" Maximum="2" Value="{Binding GreyCardGrainAmount}"/>
+
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorGcSize}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardGrainSize, StringFormat='{}{0:F2}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="0.5" Maximum="2" Value="{Binding GreyCardGrainSize}"/>
+
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorGcRoughness}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding GreyCardGrainRoughness, StringFormat='{}{0:F2}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Slider Classes="editor-slider" Minimum="0" Maximum="1" Value="{Binding GreyCardGrainRoughness}"/>
+
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorGcKind}" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    </Grid>
+                                    <Border Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8">
+                                        <Grid ColumnDefinitions="*,*">
+                                            <Button Grid.Column="0" Classes="seg-btn" Classes.active="{Binding IsGreyCardGrainCubic}"
+                                                    Command="{Binding SetGreyCardGrainKindCommand}" CommandParameter="Cubic" Content="{loc:Loc EditorGcKindCubic}"/>
+                                            <Button Grid.Column="1" Classes="seg-btn" Classes.active="{Binding IsGreyCardGrainTabular}"
+                                                    Command="{Binding SetGreyCardGrainKindCommand}" CommandParameter="Tabular" Content="{loc:Loc EditorGcKindTabular}"/>
+                                        </Grid>
+                                    </Border>
                                 </StackPanel>
                                 </StackPanel>
                             </StackPanel>

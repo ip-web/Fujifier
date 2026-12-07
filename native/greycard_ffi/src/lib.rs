@@ -34,8 +34,8 @@ pub mod viewport;
 /// S28 added the export descriptor's author and copyright; S-L2 added
 /// the lens database and controls (ABI 5); the GPU viewport adds its
 /// six exports as ABI 6 and the V2 plan (ABI 7); M2 adds the mask
-/// list (ABI 8).
-pub const GC_ABI_VERSION: u32 = 8;
+/// list (ABI 8); S43 adds the dirty-region update (ABI 9).
+pub const GC_ABI_VERSION: u32 = 9;
 pub const GC_PING: i32 = 0x5049_4E47;
 
 pub const GC_OK: i32 = 0;
@@ -46,6 +46,9 @@ pub const GC_ERR_PANIC: i32 = 4;
 pub const GC_ERR_IO: i32 = 5;
 pub const GC_ERR_ABI: i32 = 6;
 pub const GC_ERR_CANCELLED: i32 = 7;
+/// S43: the dirty-region rail cannot serve this request; the caller
+/// renders the whole frame (the viewport keeps 8 and 9).
+pub const GC_ERR_REGION_FALLBACK: i32 = 10;
 
 pub const GC_PIXEL_BGRA8: u32 = 1;
 /// Diagnostic only (S14): interleaved f32 RGB in the working space,
@@ -357,6 +360,9 @@ pub struct GcImage {
     prepared: Mutex<Option<Arc<greycard_core::develop::Prepared>>>,
     /// S30: the prepared cache's held bytes, hits, misses and evictions.
     prepared_stats: Mutex<crop::PreparedCacheStats>,
+    /// S43: the whole-frame develop before the retouch, with what the
+    /// stages after it measured; the dirty-region rail's base.
+    retouch_base: Mutex<Option<preview::RetouchBaseCache>>,
     /// S28: what the source file said about itself, for an export's
     /// EXIF and XMP.
     metadata: Option<Box<RawMetadata>>,
@@ -742,6 +748,7 @@ pub unsafe extern "C" fn gc_image_open(
                                 detail_stats: Mutex::new(preview::DetailCacheStats::default()),
                                 prepared: Mutex::new(None),
                                 prepared_stats: Mutex::new(crop::PreparedCacheStats::default()),
+                                retouch_base: Mutex::new(None),
                                 metadata: metadata.clone(),
                             };
                             unsafe { *out_image = Box::into_raw(Box::new(image)) };
@@ -765,8 +772,9 @@ pub unsafe extern "C" fn gc_image_open(
                     developed: Mutex::new(None),
                     detail_cache: Mutex::new(None),
                     detail_stats: Mutex::new(preview::DetailCacheStats::default()),
-                                prepared: Mutex::new(None),
+                    prepared: Mutex::new(None),
                     prepared_stats: Mutex::new(crop::PreparedCacheStats::default()),
+                    retouch_base: Mutex::new(None),
                     metadata,
                 });
                 unsafe { *out_image = Box::into_raw(image) };
@@ -1220,6 +1228,113 @@ pub unsafe extern "C" fn gc_preview(
         unsafe { set_error(error, error_len, "panic in gc_preview") };
         GC_ERR_PANIC
     })
+}
+
+/// S43: a dirty region of the current edit's develop, from the cached
+/// whole-frame develop before the retouch. The ROI is in canvas pixels
+/// and the target must be its own size. A request the region rail
+/// cannot serve answers [`GC_ERR_REGION_FALLBACK`] with a reason, and
+/// the caller renders the whole frame.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_preview_region(
+    engine: *mut GcEngine,
+    image: *mut GcImage,
+    desc: *const GcPreviewDesc,
+    dst: *mut u8,
+    dst_len: usize,
+    out_info: *mut GcPreviewInfo,
+    error: *mut c_char,
+    error_len: usize,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if engine.is_null() || image.is_null() || desc.is_null() {
+            unsafe { set_error(error, error_len, "engine, image or desc is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let d = unsafe { &*desc };
+        if d.abi_version != GC_ABI_VERSION {
+            unsafe { set_error(error, error_len, "unsupported ABI version") };
+            return GC_ERR_ABI;
+        }
+        if d.struct_size < std::mem::size_of::<GcPreviewDesc>() as u32 {
+            unsafe { set_error(error, error_len, "preview desc struct is too small") };
+            return GC_ERR_ABI;
+        }
+        if d.target_width == 0 || d.target_height == 0 {
+            unsafe { set_error(error, error_len, "target size must be non-zero") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let required = (d.target_width as u64)
+            .saturating_mul(d.target_height as u64)
+            .saturating_mul(4);
+        if !out_info.is_null() {
+            unsafe {
+                *out_info = GcPreviewInfo {
+                    struct_size: std::mem::size_of::<GcPreviewInfo>() as u32,
+                    abi_version: GC_ABI_VERSION,
+                    required_size: required,
+                    width: d.target_width,
+                    height: d.target_height,
+                    stride: d.target_width.saturating_mul(4),
+                    format: GC_PIXEL_BGRA8,
+                }
+            };
+        }
+        if dst.is_null() {
+            unsafe { set_error(error, error_len, "destination buffer is null") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        if (dst_len as u64) < required {
+            unsafe { set_error(error, error_len, "destination buffer is too small") };
+            return GC_ERR_BUFFER_TOO_SMALL;
+        }
+        if d.format != 0 && d.format != GC_PIXEL_BGRA8 {
+            unsafe { set_error(error, error_len, "unsupported pixel format") };
+            return GC_ERR_INVALID_ARGUMENT;
+        }
+        let image_ref = unsafe { &*image };
+        let engine_ref = unsafe { &*engine };
+        match preview::render_retouch_region(
+            engine_ref,
+            image_ref,
+            (d.target_width, d.target_height),
+            (d.roi_x, d.roi_y, d.roi_width, d.roi_height),
+        ) {
+            Ok(bytes) => {
+                debug_assert_eq!(bytes.len() as u64, required);
+                unsafe {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+                }
+                GC_OK
+            }
+            Err(preview::RegionError::Fallback(reason)) => {
+                unsafe { set_error(error, error_len, reason) };
+                GC_ERR_REGION_FALLBACK
+            }
+            Err(preview::RegionError::Failed(e)) => {
+                unsafe { set_error(error, error_len, &e) };
+                GC_ERR_IO
+            }
+        }
+    }));
+    result.unwrap_or_else(|_| {
+        unsafe { set_error(error, error_len, "panic in gc_preview_region") };
+        GC_ERR_PANIC
+    })
+}
+
+/// S43: release the whole-frame base the dirty-region rail keeps.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gc_retouch_cache_clear(
+    _engine: *mut GcEngine,
+    image: *mut GcImage,
+) -> i32 {
+    if image.is_null() {
+        return GC_ERR_INVALID_ARGUMENT;
+    }
+    let image_ref = unsafe { &*image };
+    preview::clear_retouch_base(image_ref);
+    GC_OK
 }
 
 /// Diagnostic only (S27): the crop develop's linear region, in

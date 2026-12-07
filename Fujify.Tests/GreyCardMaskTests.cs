@@ -140,11 +140,11 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void AbiVersionIsEight()
+        public void AbiVersionIsNine()
         {
-            Assert.Equal(8u, GreyCardNative.AbiVersion);
+            Assert.Equal(9u, GreyCardNative.AbiVersion);
             if (!GreyCardNative.IsAvailable) return;
-            Assert.Equal(8u, GreyCardNative.gc_abi_version());
+            Assert.Equal(9u, GreyCardNative.gc_abi_version());
         }
 
         private static string AssertRejected(IntPtr engine, string json)

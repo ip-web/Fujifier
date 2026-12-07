@@ -205,6 +205,21 @@ namespace Fujify.ViewModels
                 dst.GrainAmount = src.GrainAmount;
                 dst.GrainSizeNumeric = src.GrainSizeNumeric;
                 dst.GrainRoughness = src.GrainRoughness;
+                dst.GreyCardSharpenAmount = src.GreyCardSharpenAmount;
+                dst.GreyCardSharpenRadius = src.GreyCardSharpenRadius;
+                dst.GreyCardSharpenThreshold = src.GreyCardSharpenThreshold;
+                dst.GreyCardCaptureSharpenEnabled = src.GreyCardCaptureSharpenEnabled;
+                dst.GreyCardCaptureSharpenAutoRadius = src.GreyCardCaptureSharpenAutoRadius;
+                dst.GreyCardCaptureSharpenRadius = src.GreyCardCaptureSharpenRadius;
+                dst.GreyCardCaptureSharpenIterations = src.GreyCardCaptureSharpenIterations;
+                dst.GreyCardCaptureSharpenAutoThreshold = src.GreyCardCaptureSharpenAutoThreshold;
+                dst.GreyCardCaptureSharpenThreshold = src.GreyCardCaptureSharpenThreshold;
+                dst.GreyCardNoiseEnabled = src.GreyCardNoiseEnabled;
+                dst.GreyCardNoiseStrength = src.GreyCardNoiseStrength;
+                dst.GreyCardGrainAmount = src.GreyCardGrainAmount;
+                dst.GreyCardGrainSize = src.GreyCardGrainSize;
+                dst.GreyCardGrainRoughness = src.GreyCardGrainRoughness;
+                dst.GreyCardGrainKind = src.GreyCardGrainKind;
             }
             if (mask.ToneCurves)
             {

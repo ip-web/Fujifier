@@ -25,13 +25,13 @@ suite exactly.
 
 | Category | Classes |
 |---|---|
-| Fast (37) | `AuditImprovementsTests`, `BackNavigationTests`, `BackupAndTrashOptionTests`, `CameraModeFixTests`, `CaptureOneIntegrationTests`, `ContextMenuAndCommandLineTests`, `DefaultEngineByteIdentityTests`, `ExportPipelineTests`, `FeatureEnhancementsTests`, `FileIntegrityTests`, `GreyCardDecodeThreadTests`, `GreyCardEditMapperTests`, `GreyCardMaskTests`, `GreyCardViewportHostTests`, `GreyCardViewportStatusTests`, `LicensingAndTierGatingTests`, `LightroomPresetServiceTests`, `LocExtensionLiveBindingTests`, `LocalContrastAndDefringeTests`, `MacOsDngLabPathResolutionTests`, `MacQuickActionTests`, `MetadataAndConversionTests`, `MultilingualLocalizationTests`, `ObsidianGlassMobileUiTests`, `PhotoEditorTests`, `PhotoEditorZoomRegionTests`, `RenderEngineContractTests`, `RenderEngineControlSupportTests`, `RightSidebarScrollTests`, `ScopeRendererTests`, `ScreenshotVerificationTests`, `SettingsPersistenceTests`, `SingleInstanceIpcTests`, `SubfolderAndLightroomOptionsTests`, `ThumbnailExtractionTests`, `UpdateServiceTests`, `WindowDecorationsTests` |
-| Native (6) | `GreyCardFujifilmTests`, `GreyCardLensSnapshotTests`, `GreyCardPreparedCacheTests`, `GreyCardScopesTests`, `GreyCardViewportHostNativeTests`, `GreyCardViewportTests` |
+| Fast (44) | `AuditImprovementsTests`, `BackNavigationTests`, `BackupAndTrashOptionTests`, `CameraModeFixTests`, `CaptureOneIntegrationTests`, `ContextMenuAndCommandLineTests`, `DefaultEngineByteIdentityTests`, `ExportPipelineTests`, `FeatureEnhancementsTests`, `FileIntegrityTests`, `GreyCardCaptureSharpenMapperTests`, `GreyCardCustomLutTests`, `GreyCardDecodeThreadTests`, `GreyCardDngRouteTests`, `GreyCardEditMapperTests`, `GreyCardMigrationNoticeTests`, `GreyCardMaskConverterTests`, `GreyCardMaskTests`, `GreyCardViewportHostTests`, `GreyCardViewportStatusTests`, `LicensingAndTierGatingTests`, `LightroomPresetServiceTests`, `LocExtensionLiveBindingTests`, `LocalContrastAndDefringeTests`, `MacOsDngLabPathResolutionTests`, `MacQuickActionTests`, `MetadataAndConversionTests`, `MultilingualLocalizationTests`, `ObsidianGlassMobileUiTests`, `PhotoEditorCompareTests`, `PhotoEditorTests`, `PhotoEditorZoomRegionTests`, `RenderEngineContractTests`, `RenderEngineControlSupportTests`, `RenderEngineSeamTests`, `RightSidebarScrollTests`, `ScopeRendererTests`, `ScreenshotVerificationTests`, `SettingsPersistenceTests`, `SingleInstanceIpcTests`, `SubfolderAndLightroomOptionsTests`, `ThumbnailExtractionTests`, `UpdateServiceTests`, `WindowDecorationsTests` |
+| Native (10) | `GreyCardCompareNativeTests`, `GreyCardCustomLutNativeTests`, `GreyCardDngNativeTests`, `GreyCardFujifilmTests`, `GreyCardLensSnapshotTests`, `GreyCardMaskRenderTests`, `GreyCardPreparedCacheTests`, `GreyCardScopesTests`, `GreyCardViewportHostNativeTests`, `GreyCardViewportTests` |
 | Slow (11) | `GreyCardColorDiagnosticsTests`, `GreyCardCropDevelopTests`, `GreyCardLensTests`, `GreyCardDetailCacheTests`, `GreyCardExportMetadataTests`, `GreyCardExportParityTests`, `GreyCardExportTests`, `GreyCardNativeContractTests`, `GreyCardParityDiagnosticsTests`, `GreyCardParityTests`, `GreyCardS15PreviewTests` |
 | Study (24) | `GreyCardColorFitTests`, `GreyCardCropTimingTests`, `GreyCardDatasetAuditTests`, `GreyCardDetailCacheTimingTests`, `GreyCardDetailSampleTests`, `GreyCardDetailTimingTests`, `GreyCardDynamicRangeStudyTests`, `GreyCardExportTimingTests`, `GreyCardFujifilmFilterStudyTests`, `GreyCardFujifilmStageTimingTests`, `GreyCardLensFramingTests`, `GreyCardLensStudyTests`, `GreyCardGeometrySampleTests`, `GreyCardGeometryTimingTests`, `GreyCardGroundTruthCorpusTests`, `GreyCardGroundTruthTests`, `GreyCardMemoryReportTests`, `GreyCardPostLutSampleTests`, `GreyCardPostLutTimingTests`, `GreyCardSceneSampleTests`, `GreyCardSceneTimingTests`, `GreyCardShoulderStudyTests`, `GreyCardViewportHostTimingTests`, `GreyCardViewportSplitTimingTests` |
 
-Coverage check, 2026-12-04, after the M2 masks (patch 0019, ABI 8):
-605 Fast + 74 Slow + 47 Study + 17 Native = 743 tests, no overlap. S-L3
+Coverage check, 2026-12-05, after the Android GreyCard merge and S34:
+763 tests across 80 classes (38 Fast, 7 Native, 11 Slow, 24 Study), no overlap. S-L3
 added four Native cases (the snapshot contract) and one Study case (the load
 measurement); S-L4 adds one Fast mapper case, seven Slow lens cases and four
 Study framing cases; the V1 viewport adds two Native cases, V2 adds two more
@@ -39,7 +39,70 @@ plus one Study case, and V3 adds 15 Fast, two Native and one Study case. The
 masks add six Fast cases (`GreyCardMaskTests`), three Fast host-fallback
 cases and one Slow geometry case. The zoom-regenerate fix adds eleven Fast
 cases (`PhotoEditorZoomRegionTests`, five from the first commit and six from
-the resize/gesture follow-up).
+the resize/gesture follow-up). The compare (S34) adds four Fast cases
+(`PhotoEditorCompareTests`) and one Native case (`GreyCardCompareNativeTests`).
+The M3 mask wiring (S35) adds six Fast converter cases
+(`GreyCardMaskConverterTests`) and one Native render case
+(`GreyCardMaskRenderTests`, skipped without the DLL and RAW); the existing
+Slow `MaskedGeometryRoiMatchesTheWholeFrame` now derives its mask from the
+edit instead of setting it on the engine.
+
+Coverage check, 2026-12-06, after the masks merge (S35): 770 tests across
+82 classes (39 Fast, 8 Native, 11 Slow, 24 Study), no overlap; the full gate
+ran all 82 classes.
+
+Coverage check, 2026-12-06, after the custom-LUT merge (S36): 797 tests
+across 84 classes (40 Fast, 9 Native, 11 Slow, 24 Study), no overlap.
+S36 adds 22 Fast cases (`GreyCardCustomLutTests`: parser, domain, adapter,
+binder and preset policy) and 5 Native cases
+(`GreyCardCustomLutNativeTests`: identity oracle, strong look, missing-LUT
+fallback, ROI and compare). The native cases skip without the gitignored
+`greycard_ffi.dll` and the repo `test_files/`. The full gate ran all 84
+classes on 2026-12-06: 665.3 s, 0 failures. A second gate run the same day
+re-ran all 84 classes (797 tests) in 721.9 s with 0 failures: the five
+native custom-LUT cases executed (none skipped), and the six default-engine
+hashes matched S33 unchanged.
+
+Coverage check, 2026-12-06, after the S37 detail controls: 811 tests
+across 88 classes (43 Fast, 10 Native, 11 Slow, 24 Study), no overlap.
+S37 adds three Fast classes (`RenderEngineSeamTests`, three cases;
+`GreyCardMigrationNoticeTests`, two cases; `GreyCardDngRouteTests`, two
+cases) and one Native class (`GreyCardDngNativeTests`, one case, skipped
+without the GreyCard DLL, dnglab and the repo RAW), plus five new
+`GreyCardEditMapperTests` cases and one new
+`RenderEngineControlSupportTests` case.
+
+Coverage check, 2026-12-06, after S38 (capture sharpening): 815 tests
+across 89 classes (44 Fast, 10 Native, 11 Slow, 24 Study), no overlap.
+S38 adds one Fast class (`GreyCardCaptureSharpenMapperTests`, four
+cases: engine defaults, round trip, the separate output-sharpen
+section, and the off switch) and three Rust cases in the FFI crate
+(`preview::tests::capture_sharpen_acts_on_and_is_no_work_off`,
+`capture_sharpen_is_deterministic_across_two_runs` and
+`capture_sharpen_roi_equals_the_crop_of_the_full_develop`), plus an
+ignored timing case. The six `DefaultEngineByteIdentity` hashes are
+unchanged.
+
+Coverage check, 2026-12-06, after S40 (retouch): 832 tests
+across 92 classes (46 Fast, 11 Native, 11 Slow, 24 Study), no overlap.
+S40 adds two Fast classes (`GreyCardRetouchMapperTests`, nine cases and
+`PhotoEditorRetouchVmTests`, six cases) and one Native class
+(`GreyCardRetouchNativeTests`, two cases, skipped without the GreyCard
+DLL and the repo RAW), plus six Rust cases in the FFI crate. The six
+`DefaultEngineByteIdentity` hashes are unchanged.
+
+Coverage check, 2026-12-06, after S41 (optical effects): 844 tests
+across 94 classes (47 Fast, 12 Native, 11 Slow, 24 Study), no overlap.
+S41 adds one Fast class (`PhotoEditorOpticalVmTests`, five cases) and
+one Native class (`GreyCardOpticalNativeTests`, seven cases, skipped
+without the GreyCard DLL and the repo RAW), plus five Rust cases (four
+gates and the ignored 24 MP cost case) and the 0022 patch marker. The
+catalog suite now expects the optical group on GreyCard. The Fast+Native
+batch of 723 cases ran 710 passed, 11 skipped and two pre-existing
+failures outside S41: `GreyCardPreparedCacheTests` (S30, made stale by
+S38's sharpen-on ROI rule) and `GreyCardRetouchNativeTests.HealAndClone…`
+(a negative spot id reaching the native u64). The six
+`DefaultEngineByteIdentity` hashes are unchanged.
 
 The V1 viewport adds `GreyCardViewportTests` to Native: a capability and
 fallback check (live/frozen masks), and 1:1 render parity against the
@@ -79,6 +142,388 @@ masks restores the host, and never setting them is unchanged), and one
 Slow case in `GreyCardCropDevelopTests` (`MaskedGeometryRoiMatchesTheWholeFrame`:
 an X-T4 masked develop with straighten and keystone, the centre and
 corner ROI against the whole-frame result, and a masked PNG export).
+
+Coverage check and gate record, 2026-12-06, after the C1
+camera-attribution merge: branch `feat/camera-attribution` (commits
+`a63fb7c`, `386aa39`, `3cad61e`, `09cb49f`), merged as `f6659f5`; the
+diff is the Apache-2.0 licence text, the Photon attribution notice, a
+comment-only `AndroidCameraService.cs` edit and
+`docs/camera-photon/PORT_PLAN.md`. The full gate at C1 merge time showed
+6 pre-existing failures in the two stale Study classes
+(`GreyCardDetailSampleTests`, `GreyCardPostLutSampleTests`), unrelated to
+C1; the gate record was held until the repair `15a5823` landed. The green
+`-All` gate after that repair ran 95 classes in 726.9 s: 838 passed, 0
+failed, 11 skipped (the visual-inspection `[Fact(Skip)]` cases). The
+native categories executed (36 cases, 0 skipped: 21 in the preserved
+class logs plus 15 re-run on the same build), `DefaultEngineByteIdentityTests`
+ran its 3 cases with the six SHA-256 hashes matching the
+`M2_MASKS.md` baseline unchanged, and both repaired Study classes
+executed on all three RAWs with movable deltas (D60 sharpen
+high-frequency 0.0425 → 0.0697; X-T4 grain 0.0290 → 0.0438).
+
+Study-test repair, 2026-12-06: branch `feat/study-greycard-fields`,
+commit `15a5823`, merged as `278eb0a` (`merge(tests): repair stale
+GreyCard detail/grain study cases`); two test files only. The S19/S21
+sample cases now drive `GreyCardSharpenAmount` and the
+`GreyCardGrainAmount/Size/Roughness` trio through the mapper, and each
+adds a legacy-field-alone no-op guard. Gate command
+`pwsh scripts/run-tests-batched.ps1 -All`: 95 classes, 838 passed, 0
+failed, 11 skipped; native ran (36, 0 skipped);
+`DefaultEngineByteIdentityTests` 3/3 with the six hashes unchanged; both
+Study classes executed on D60/X-T4/Z6 with the printed deltas above. The
+`wip/engine-switch` merge-tree dry-check was clean before and after this
+merge.
+
+Coverage check and gate record, 2026-12-06, after the initial-preview
+fix: branch `fix/initial-preview-blank` (`2e0d009`, `31618d9`, `f8ac4bc`),
+merged as `38ce59e` on top of `2397428`. The fix keeps the native GPU
+surface hidden until a GPU frame is active, gives the first fit preview
+the 1600-long-edge default until the viewport is known, and re-issues one
+debounced fit render when the viewport arrives or changes. The full gate
+(`-All`) ran 100 class runs in 770.7 s, exit 0, 0 failures;
+`PhotoEditorInitialPreviewTests` added one Fast class with 12 cases,
+`SpotViewContractTests` ran 57, `GreyCardRetouchViewNativeTests` ran 6
+with the real D60 bodies (changed-pixel boxes printed),
+`GreyCardRetouchNativeTests` ran 2 and `GreyCardRetouchParityTests`
+passed. `DefaultEngineByteIdentityTests` ran 3/3 and its six hashes
+match S33 unchanged. The vendored snapshot matched 736 files and
+`greycard_ffi.dll` stayed at fingerprint `40cde2d…` (no rebuild).
+
+Coverage check and gate record, 2026-12-06, after the C2a camera recipe
+schema merge: branch `feat/camera-recipe-schema` (commits `04a869b`,
+`146312c`), merged as `2397428` on top of `4ff4c64`. The branch adds ten
+camera-only no-op fields to `RawEditParameters` (`Tonality`, `Flash`,
+`Bloom`, `SoftLight`, `Dispersion`, `AddedNoise`, `LowRes`,
+`SrgbSharpness`, `LutOverdrive`, `SkinAdjustment`), zeroes them in
+`ResetAdjustments`, and adds `RecipeSchemaNoOpTests` (4 cases) plus
+`CameraRecipeRoundTripTests` (2 cases); no engine, mapper, UI or native
+source changed. The ten fields are camera-engine-only — never sent to an
+editor render engine, as `RecipeSchemaNoOpTests` shows with a
+byte-identical `GreyCardEditMapper.ToJson` under perturbation — so
+`RenderEngineControlSupportTests.CatalogCoversEverySettableEditField`
+exempts exactly those ten names rather than adding an editor control
+group. The first `-All` run at `2397428` was green (99 classes, 766.0 s,
+exit 0), but the unrelated initial-preview merge `38ce59e` landed
+mid-run, so the recorded gate is a clean re-run on that integrated code
+tip (the docs-only `9941006` landed during the run and touches only this
+file). Command `pwsh scripts/run-tests-batched.ps1 -All`: 100 class runs
+in 690.7 s, exit 0, 0 failures; 883 cases, 872 passed, 11 skipped (the
+visual-inspection `[Fact(Skip)]` cases). Both new classes passed
+(`RecipeSchemaNoOpTests` 4, `CameraRecipeRoundTripTests` 2),
+`RenderEngineControlSupportTests` passed with the exemption, and
+`SpotViewContractTests` passed 57 under per-class batching. The native
+category ran 42 cases, 0 skipped; `DefaultEngineByteIdentityTests` ran
+3/3 with the six SHA-256 hashes matching the `M2_MASKS.md` baseline
+unchanged. The `wip/engine-switch` merge-tree dry-check was clean before
+(`3e553a0…`) and after (`950e1ad…`) the merge.
+
+Coverage check and gate record, 2026-12-07, after the retouch latency
+merge: branch `perf/retouch-latency` (`8c6c1d3`, `06ddd1d`, `814e1d6`,
+`fa5fc3a`), merged as `96587c2` on top of `8c75b84`, C# and docs only.
+The branch adds `PhotoEditorRetouchRenderQueueTests` (Fast, 1 case:
+five quick spot edits reach the engine once in flight and once for the
+latest state, the old bitmap stays and `IsRetouchRefining` is set) and
+`GreyCardRetouchLatencyTests` (Study, 1 case; 30.1 MP Canon-5D-Mark-IV
+timings). The full gate (`-All`) ran 102 class runs in 871.7 s, exit 0,
+0 failures; 885 cases, 874 passed, 11 skipped (the visual-inspection
+`[Fact(Skip)]` cases). `PhotoEditorInitialPreviewTests` ran 12,
+`SpotViewContractTests` 57, `GreyCardRetouchViewNativeTests` 6 with the
+real D60 bodies, `GreyCardRetouchParityTests` 2,
+`GreyCardRetouchNativeTests` 2, and `DefaultEngineByteIdentityTests`
+3/3 with the six hashes matching S33 unchanged. The native category
+ran 42 cases, 0 skipped. Snapshot 736 files and DLL fingerprint
+`40cde2d…` unchanged (no Rust change). The `wip/engine-switch`
+merge-tree dry-check is clean (`5a3b4649…`).
+
+Coverage check and gate record, 2026-12-07, after the C2b camera recipe
+correspondence merge: branch `feat/camera-recipe-mapper` (commit
+`98a7524`), merged as `61d98a7` on top of `96587c2` and recorded on the
+integrated tip `e415692` (the docs-only retouch gate record landed on top
+during the first gate run). The branch adds only two files:
+`Fujify/Services/Camera/PhotonRecipeMapper.cs` — the Photon
+`ColorRecipeParams` (76 fields) and `EffectParams` (11 fields) schema
+records, public unit constants, pure conversion helpers, and
+`FromPhoton`/`ToPhoton` with effects-over-recipe precedence, legacy
+halation zeroing, Cyan→Aqua band mapping and primary-lightness skip; the
+Apache-2.0 schema is reimplemented clean-room with no upstream source
+copied — and `PhotonRecipeMapperTests.cs` (Fast, 18 cases). No engine,
+GreyCard mapper, native or UI source changed. Because the branch was
+behind master, `git diff master` lists the concurrent retouch-perf files
+as deletions; that is a behind-branch tree artifact, and the 3-way merge
+retained them all — the first-parent diff is exactly the two added camera
+files. The first `-All` run at `61d98a7` failed
+`PhotoEditorRetouchRenderQueueTests` and was discarded because `e415692`
+landed mid-run; the clean re-run on `e415692` was green. Command
+`pwsh scripts/run-tests-batched.ps1 -All`: 103 class runs in 837.9 s,
+exit 0, 0 failures; 903 cases (885 at the retouch gate plus the 18 new),
+892 passed, 11 skipped (the visual-inspection `[Fact(Skip)]` cases).
+`PhotonRecipeMapperTests` ran 18/18; `PhotoEditorRetouchRenderQueueTests`
+and `GreyCardRetouchLatencyTests` were retained and passed;
+`SpotViewContractTests` passed 57 under per-class batching; the native
+category ran 42 cases, 0 skipped; `DefaultEngineByteIdentityTests` ran
+3/3 with the six SHA-256 hashes matching the `M2_MASKS.md` baseline
+unchanged. The `wip/engine-switch` × `master` merge-tree dry-check was
+clean before (`5a3b4649…`) and the `master` × branch dry-check was clean
+(`6970a644…`); the post-merge `wip/engine-switch` × `master` dry-check was
+clean (`fa1bccd6…`).
+
+Coverage check and gate record, 2026-12-07, after the C3a PNG LUT import
+merge: branch `feat/camera-lut-png` (commit `e76e1ab`), merged as
+`84bca3ba` on top of `6a1a6cd`; the main tree did not move during the
+branch, so the integrated tip is `84bca3ba` and no concurrent merge had
+to be re-gated. The branch adds `Fujify/Services/PhotoEditor/PngLutParser.cs`
+— HALD CLUT and unwrapped-cube PNG decode with SkiaSharp mapped into
+`LutCube3D`; the layout math is an independent C# implementation of the
+Apache-2.0 Photon Camera `LutConverter.kt`, pinned at v1.29.2.3 / 666fb29
+per `docs/camera-photon/PORT_PLAN.md` — and `LutImportPngTests.cs`
+(Fast, 8 cases), a 12-line PNG branch in
+`OfficialLutService.ImportCustomLutFile` that serializes the decoded
+grid to the existing `.cube` text storage (the `.cube` import path still
+stores the source bytes verbatim; the storage schema, `LoadCustomLut`
+and `DeleteCustomLut` are unchanged), and a one-line `.png` file-filter
+change in `DialogService`. No `PhotoEditorViewModel*` /
+`PhotoEditorView.axaml`, engine, GreyCard mapper, native or camera
+renderer source changed; the live camera consumes an imported PNG LUT
+through the unchanged custom-LUT id path. This is smoke-only; the full
+`-All` gate is at the next milestone. Tier-1 smoke: the Debug win-x64
+app and Release test builds both at 0 warnings; filter
+`FullyQualifiedName~LutImportPngTests|FullyQualifiedName~OfficialLut|FullyQualifiedName~CustomLut|FullyQualifiedName~DefaultEngineByteIdentityTests`
+ran 44 tests in 10.6 s, exit 0, 44 passed, 0 failed — PNG import 8/8
+(HALD 4 identity and lattice order, unwrapped cube detected by content,
+`.cube` byte-for-byte storage, unsupported layouts), the existing LUT
+classes and the native GreyCard custom-LUT tests retained and green,
+and `DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes
+matching the `M2_MASKS.md` baseline unchanged. Merge-tree dry-checks:
+`wip/engine-switch` × `master` clean (`e71e6a4b…`) and `master` ×
+`feat/camera-lut-png` clean (`a417c9f7…`).
+
+Coverage check and gate record, 2026-12-07, after the C3b Adobe .xmp LUT
+import merge: branch `feat/camera-lut-xmp` (commit `b9c6f14`), merged as
+`5e21e31` on top of `e036a66`; the main tree did not move during the
+branch, so the integrated tip is `5e21e31` and no concurrent merge had
+to be re-gated. The branch adds `Fujify/Services/PhotoEditor/XmpLutParser.cs`
+— the BTT_RGB_TABLE version 1 payload found in Adobe camera-raw-settings
+`.xmp` files: the `crs:Table_*` attribute (selected through `crs:RGBTable`
+or the first table attribute), Adobe's custom base85 alphabet, zlib
+inflate, and the per-channel uint16 samples with the division-dependent
+no-op ramp mapped into `LutCube3D`; the decode is an independent C#
+implementation of the Apache-2.0 Photon Camera `XmpLutParser.kt`, pinned
+at v1.29.2.3 / 666fb29 per `docs/camera-photon/PORT_PLAN.md` — and
+`LutImportXmpTests.cs` (Fast, 18 cases), a 5-line `.xmp` branch in
+`OfficialLutService.ImportCustomLutFile` (extension or content detection)
+that serializes the decoded grid to the existing `.cube` text storage
+while `.xmp` files without a table are rejected with the preset-import
+hint (the `.cube` import path still stores the source bytes verbatim; the
+storage schema, `LoadCustomLut` and `DeleteCustomLut` are unchanged), and
+a one-line `.xmp` file-filter change in `DialogService`. No
+`PhotoEditorViewModel*` / `PhotoEditorView.axaml`, engine, GreyCard
+mapper, native or camera renderer source changed; the live camera
+consumes an imported XMP LUT through the unchanged custom-LUT id path.
+This is smoke-only; the full `-All` gate is at the next milestone. Tier-1
+smoke: the Debug win-x64 app and Release test builds both at 0 warnings;
+filter
+`FullyQualifiedName~LutImportXmpTests|FullyQualifiedName~LutImportPngTests|FullyQualifiedName~OfficialLut|FullyQualifiedName~CustomLut|FullyQualifiedName~DefaultEngineByteIdentityTests`
+ran 62 tests in 8 s, exit 0, 62 passed, 0 failed — XMP import 18/18
+(base85 vectors and roundtrip, identity lattice and title, stored `.cube`
+re-parse, content detection, table fallback, no-table rejection, invalid
+XML, non-RGB table type, `.cube` byte-for-byte storage, PNG regression),
+the prior 44 LUT cases retained and green, and
+`DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes matching
+the `M2_MASKS.md` baseline unchanged. Merge-tree dry-checks:
+`wip/engine-switch` × `master` clean (`3786c1ab…`) and `master` ×
+`feat/camera-lut-xmp` clean (`972aa149…`).
+
+Coverage check and gate record, 2026-12-07, after the C4a camera UI Tint +
+Grain Size merge: branch `feat/camera-ui-tint` (commit `9402250`), merged as
+`f52e8ee` on top of `d0331aa`; the main tree did not move during the branch,
+so the integrated tip is `f52e8ee` (tree `b619122a…`, identical to the gated
+branch tree and to the merge-tree dry-check) and no concurrent merge had to
+be re-gated. The branch is UI/VM plumbing only: `PhotoCameraViewModel` gains
+a `Tint` property (clamped -100..100, `BakeRecipe`, mirroring the WB setters)
+and a `GrainSize` property with `SetGrainSizeCommand` / `IsGrainSizeSmall` /
+`IsGrainSizeLarge` feeding the existing `RawEditParameters.GrainSize` used by
+the capture JPEG grain path
+(`RealTimeFilmPreviewRenderer.ApplyRecipeToJpegFileAsync`); the existing
+Grain Off/Weak/Strong control is unchanged. `PhotoCameraView.axaml` adds a
+Tint slider (new full-width row in the WB/tonal grid) and a Small/Large grain
+size pill row; `RaiseAllRecipeBindings` raises the new properties. No
+Sharpness/Clarity/NR/Color-Chrome widgets were added, and no render math,
+renderer, photo-editor VM/view, engine, GreyCard mapper, native/ABI or
+data-format code changed. New localization keys `EditorTint`,
+`EditorGrainSize`, `EditorGrainSmall`, `EditorGrainLarge` are present in all
+twelve language dictionaries (English, fr, es, de in `LocalizationManager.cs`
+plus the eight satellite files). This is smoke-only; the full `-All` gate is
+at the next milestone. Tier-1 smoke: the Debug win-x64 app and Release test
+builds both at 0 warnings; filter
+`FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~ObsidianGlassMobileUiTests|FullyQualifiedName~DefaultEngineByteIdentityTests`
+ran 26 tests in 3 s, exit 0, 26 passed, 0 failed;
+`DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes matching the
+`M2_MASKS.md` baseline unchanged. Merge-tree dry-checks: `wip/engine-switch` ×
+`master` clean (`f9e20e93…`) and `master` × `feat/camera-ui-tint` clean
+(`b619122a…`).
+
+Coverage check and gate record, 2026-12-07, after the C4b camera CPU pointwise
+batch: branch `feat/camera-c4b` (commit `a68c061`), merged as `1f0dafb` on top
+of `8faf904`; the main tree did not move during the branch, so the integrated
+tip is `1f0dafb` (tree `590e1789…`, identical to the gated branch tree and to
+the merge-tree dry-check) and no concurrent merge had to be re-gated. The
+branch replaces the luma-slope contrast with Photon's normalized algebraic
+sigmoid and fuses three-way shadow/midtone/highlight grading plus the OkLab
+8-band LCH mixer and CIE-Lab skin classifier into the 33^3 composite cube
+after the film LUT (contrast → tone sliders → saturation → LCH → grading →
+bleach/fade); the tetrahedral CPU path, GPU payload and GL viewfinder are
+untouched (GL parity is C4c). Neutral settings are an exact no-op: a golden
+SHA-256 of the Neutral composite cube (`ee835f01…805f54a`, recorded from the
+pre-batch bake) is asserted in `Fujify.Tests/CameraRenderParityTests.cs`.
+Attribution per upstream GREEN path (ContrastShader, ThreeWayColorGradingShader,
+ColorRecipeGl consulted for stage order only, PreviewColorShaderModules LCH) is
+added to the Photon section of `THIRD_PARTY_NOTICES.md`; the host and
+non-pointwise branches are not ported. This is smoke-only; the full `-All` gate
+is at the next milestone. Tier-1 smoke: the Debug win-x64 app and Release test
+builds both at 0 warnings; filter
+`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~DefaultEngineByteIdentityTests`
+ran 44 tests in 2 s, exit 0, 44 passed, 0 failed (9 new camera parity cases);
+`DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes matching the
+`M2_MASKS.md` baseline unchanged (editor untouched). Merge-tree dry-checks:
+`wip/engine-switch` × `master` clean (`83c45c10…`) and `master` ×
+`feat/camera-c4b` clean (`590e1789…`).
+
+Coverage check and gate record, 2026-12-07, after the C4c camera GL viewfinder
+parity merge: branch `feat/camera-c4c` (commit `c88f643`), merged as `03aa90f`
+on top of `584e00c`; the main tree did not move during the branch, so the
+integrated tip is `03aa90f` (tree `f55f825f…`, identical to the gated branch
+tree and to the merge-tree dry-check) and no concurrent merge had to be
+re-gated. The Android ES2 viewfinder now samples the same 33^3 composite cube
+that the CPU bake feeds to capture (`UpdateLutAndOpticalParams` is
+authoritative; the GL view ignores the payload LUT/tone fields because those
+stages are already fused into the cube), so the C4b contrast sigmoid,
+three-way grading, LCH/skin and the tone/curve/saturation/bleach/fade stages
+reach live preview unchanged. The dead uniform pipeline (direct LUT modes,
+tone/colour/bleach/fade uniforms, curve texture) was removed from the shader:
+fragment uniforms are down to 8 vectors (2 samplers + 6), below the ES2 floor
+of 16, with zero new uniforms. CPU/GL parity is asserted headlessly by
+mirroring the half-float atlas pack and `sampleLut3D` math in
+`Fujify.Tests/CameraRenderParityTests.cs` (3 new cases: contrast, grading,
+LCH+skin) within half-float quantization tolerance; GL runtime and the
+on-device uniform budget remain device-only checks. Attribution notes the
+CPU/GL split in the Photon section of `THIRD_PARTY_NOTICES.md`; no upstream
+GLSL was copied. This is smoke-only; the full `-All` gate is at the next
+milestone. Tier-1 smoke: the Debug win-x64 app and the Android head compile
+target both at 0 warnings (the full APK build keeps the three pre-existing
+XA4301 duplicate-native-lib packaging notices); filter
+`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~DefaultEngineByteIdentityTests`
+ran 47 tests in 1 s, exit 0, 47 passed, 0 failed (44 prior + 3 new GL-parity
+cases); `DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes
+matching the `M2_MASKS.md` baseline unchanged (editor untouched). Merge-tree
+dry-checks: `wip/engine-switch` × `master` clean (`95a5a026…`) and `master` ×
+`feat/camera-c4c` clean (`f55f825f…`).
+
+Coverage check and gate record, 2026-12-07, after the C4d camera flash and
+sharpness merge: branch `feat/camera-c4d` (commit `366e95b`), merged as
+`3af1c62` on top of `0b47d29`. Master moved during the branch (concurrent
+`merge(perf)` retouch dirty-region / GreyCard ABI 9); the 3-way merge
+retained all concurrent files (GreyCard native patches, retouch preview VM,
+engine), the merged tree is `8349bcf5…` identical to the `master` ×
+`feat/camera-c4d` dry-check, and Tier-1 was re-run on the integrated tip.
+The CPU capture pixel pass (`ApplyToPreviewBgra`, shared with
+`ApplyRecipeToJpegFileAsync`) and the Android ES2 viewfinder now both run
+two post-cube display stages, flash before sharpness: DirectFlash is a
+position-dependent radial axial-flash brightening (aspect-aware falloff
+normalized to the frame corner, boost scaled by remaining headroom so
+highlights converge to white without clipping, no neighbour taps);
+sRGB sharpness is a signed 4-neighbour cross unsharp (positive sharpens,
+negative softens toward the local average, clamped to gamut), distinct
+from GreyCardSharpenAmount and legacy Sharpness. GL uses the single
+existing pass with 5 taps (4 neighbours plus center, each cube-sampled);
+no second pass. Strengths are injected into the GLSL from the shared
+`CameraDisplayOperators` constants (`FlashMaxBoost`, `SrgbSharpnessGain`,
+`SrgbSharpnessTapScale`), so CPU and GL cannot drift. Fragment uniforms
+are 10 vectors (2 samplers + 8: uTexelSize, uLutDim, and six scalars
+including uFlash/uSharpness), below the ES2 floor of 16; a device that
+still fails to link falls back to the existing software path, skipping
+sharpness, instead of running a failing program. Neutral settings remain
+byte-identical: the golden Neutral cube hash (`ee835f01…805f54a`) still
+passes, and the six default-engine hashes match the S14 values in
+`M2_MASKS.md` unchanged. Fourteen new C4d cases in
+`Fujify.Tests/CameraRenderParityTests.cs` cover flash no-op, radial profile
+on 4:3 and 16:9, extreme/headroom safety, signed and monotone sharpness,
+gamut safety, and a headless CPU/GL math-consistency mirror (half-float
+atlas + flash + 5-tap sharpness). Attribution for DirectFlashShader.kt and
+SrgbSharpnessShader.kt (Kotlin→C#/ES2 adaptation, CPU/GL split, omitted
+branches) is added to the Photon section of `THIRD_PARTY_NOTICES.md`; no
+upstream GLSL was copied. This is smoke-only; the full `-All` gate is at
+the next milestone. Tier-1 smoke: the Debug win-x64 app rebuilt at 0
+warnings and the Android head at 0 errors (three pre-existing XA4301
+duplicate-native-lib packaging notices); filter
+`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~DefaultEngineByteIdentityTests`
+ran 61 tests, exit 0, 61 passed, 0 failed (47 prior + 14 new C4d cases) both
+on the branch and again on the integrated tip. Merge-tree dry-checks:
+`wip/engine-switch` × `master` clean (`52891def…`) and `master` ×
+`feat/camera-c4d` clean (`8349bcf5…`). Device-only checks remain: GL
+runtime on the ES2 floor, sharpness tap cost/thermal on a long session,
+video frames, low-end shader compile, plus owner visual checks (edge
+chart, 4:3 vs 16:9, front/back, flash aspect).
+
+Coverage check and gate record, 2026-12-07, after the dirty-region
+retouch merge (S43): branch `perf/retouch-dirty-region` (commits
+`8c98097`, `f85242b`, `1cfec68`), merged as `0b47d29` on top of
+`fc2a784`, with the C ABI bump to 9 explicitly approved. Master moved
+during the merge: C4d merged as `3af1c62` on top of `0b47d29` and its
+docs `68e746b` followed; the integrated tip also carries the Android
+budget `5eb7a73`. The 3-way merge retained both sides; no file
+overlapped between the branch and the C3/C4 gains (the branch touches
+the PhotoEditor retouch VM/engine, the GreyCard native/FFI and its
+docs; master's gains were camera/LUT/localization and `TESTING.md`).
+
+The branch keeps the whole-frame develop before the retouch, its L*
+plane and the chosen heal sources on the open GreyCard image; a spot
+add/move/resize/opacity/toggle/delete serves only its dirty rectangle
+through `gc_preview_region`, composites into the same BGRA bitmap, and
+one idle whole-frame render closes any difference. The vendored
+sharpen/retouch additions are recorded in patch 0023; `GC_ABI_VERSION`
+is 9 and adds `gc_preview_region` and `gc_retouch_cache_clear`. The C#
+binding and the ABI check expect 9. `FINGERPRINT.txt` is
+`f3e7e16bf23da27f7c483c406217e3868f2762cb299ff642a23cd126677d79bd`
+and `VENDORED_SNAPSHOT.sha256` matches 737 files; `greycard_ffi.dll`
+was rebuilt with `scripts/build-greycard-ffi.ps1`, and both the
+snapshot and FFI checks pass.
+
+This is smoke-only; the full `-All` gate is at the next milestone.
+Tier-1 smoke plus the touched classes: 18 class runs in 58.8 s, exit
+0, 182 tests, 182 passed, 0 failed, 0 skipped. The camera smoke filter
+covered 61 cases (`CameraRenderParityTests` 26, `CameraModeFixTests`
+14, `PhotonRecipeMapperTests` 18, `DefaultEngineByteIdentityTests` 3).
+The touched set ran `GreyCardRetouchRegionParityTests` 2,
+`PhotoEditorRetouchRegionVmTests` 1, `GreyCardRetouchParityTests` 2,
+`GreyCardRetouchNativeTests` 2, `GreyCardRetouchViewNativeTests` 6,
+`GreyCardMaskRenderTests` 1, `GreyCardOpticalNativeTests` 7,
+`SpotViewContractTests` 57, `PhotoEditorInitialPreviewTests` 12,
+`GreyCardMaskTests` 6, `GreyCardMaskConverterTests` 6,
+`PhotoEditorRetouchRenderQueueTests` 1, `GreyCardRetouchMapperTests`
+12 and `PhotoEditorRetouchVmTests` 6. The native classes ran their 21
+cases with 0 skipped (checked per class: region parity 2, region VM 1,
+retouch parity 2, retouch native 2, view native 6, mask render 1,
+optical 7) with `test_files/` present. The Debug win-x64 app and the
+Release test project built at 0 warnings. The six default-engine
+hashes match the S33/S14 baseline in `M2_MASKS.md` unchanged: D60
+neutral `662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` / flog2
+`21cb9a…`, Z6 neutral `8094dc…` / flog2 `4cc202…`. The
+`wip/engine-switch` × `master` merge-tree dry-check on the code tip
+before this docs commit was clean (`35e42aad…`).
+
+Android budget: `RenderEngineFactory` previously passed no budget, so
+the native 512 MiB default applied on every platform and a 30 MP phone
+frame would hold the ~480 MB pre-retouch base plus L* plane. The budget
+is configurable through `GreyCardRenderEngine(interactiveDetailBudgetBytes)`
+and `gc_set_detail_budget`; commit `5eb7a73` sets 192 MiB on Android
+(about a 12 MP frame at the rail's 16 bytes a pixel) and leaves the
+desktop at the native 512 MiB default and iOS unchanged. A larger
+phone RAW opens reduced (~16.7 MP under the existing 12 B/px S22 rule)
+and the region rail is refused rather than admitted over budget.
+Device-only checks remain: the Android retouch preview and bitmap
+update with spots on a real phone after rebuilding the .so files with
+`scripts/build-greycard-ffi-android.ps1` (ABI 9), plus the desktop
+visual spot edit at fit and zoom.
 
 ## Commands
 
@@ -122,6 +567,11 @@ parallelism and the shared fixtures.
 | Viewport split Study (1 class) | 1 | — | 20.0 s | serial, research |
 | Fast (`Fast`+`Native`, after the V3 host) | 39 | — | 96.4–112.9 s | 2026-12-04, two runs, all exit=0 |
 | Fast (`Fast`+`Native`, after the masks) | 40 | — | 87.7 s | 2026-12-04, one run, all exit=0 |
+| Fast (`Fast`+`Native`, after S36 custom LUT) | 49 | — | 132.6 s | 2026-12-06, batched one-class-per-process, 0 failures |
+| Fast (`Fast`+`Native`, after S37 detail controls) | 53 | — | 122.0 s | 2026-12-06, batched one-class-per-process, 0 failures |
+| Fast (`Fast`+`Native`, S37 re-run) | 53 | — | 138.7 s | 2026-12-06, batched one-class-per-process, 0 failures |
+| Fast (`Fast`+`Native`, after S40 retouch) | 46 | — | 0.25 s | 2026-12-06, filtered retouch classes, 15 tests, 0 failures |
+| Fast (`Fast`+`Native`, after S41 optical) | 59 | — | 140 s | 2026-12-06, 723 total, 710 pass, 11 skip, 2 pre-existing failures (S30 prepared cache, S40 retouch heal) |
 | Full gate (`-All`) | 58 (before S32) | 493.1 s | 451.9 s | -8% |
 | Full gate (`-All`, after S32) | 63 | — | 459.8 s | — |
 | Full gate (`-All`, after S33) | 65 | — | 588.7 s | — |
@@ -132,6 +582,17 @@ parallelism and the shared fixtures.
 | Full gate (`-All`, after the dispose race fix) | 76 | — | 754.1 s | 2026-12-05, 746 tests, 0 failures (superseded-race fixed) |
 | Full gate (`-All`, after the GreyCard decode thread fix) | 77 | — | 639.9 s | 2026-12-05, 747 tests, 0 failures |
 | Full gate (`-All`, after the zoom-regenerate fix) | 78 | — | 639.0 s | 2026-12-05, one run, 0 failures |
+| Full gate (`-All`, after the Android GreyCard merge) | 78 | — | 606.8 s | 2026-12-05, 758 tests, 0 failures |
+| Full gate (`-All`, after the GreyCard compare) | 80 | — | 595.7 s | 2026-12-05, 763 tests, 0 failures |
+| Full gate (`-All`, after the masks, S35) | 82 | — | 681.0 s | 2026-12-06, 770 tests, 0 failures |
+| Full gate (`-All`, after S36 custom LUT) | 84 | — | 665.3 s | 2026-12-06, 797 tests, 0 failures |
+| Full gate (`-All`, S36 re-run) | 84 | — | 721.9 s | 2026-12-06, 797 tests, 0 failures |
+| Full gate (`-All`, after C1 + Study repair) | 95 | — | 726.9 s | 2026-12-06, 838 passed, 0 failed, 11 skipped; native 36/0 skipped; six byte-identity hashes unchanged |
+| Full gate (`-All`, after the initial-preview fix) | 100 | — | 770.7 s | 2026-12-06, exit 0, 0 failures; initial-preview 12, SpotView 57, retouch view native 6 (executed), retouch native 2; six hashes unchanged |
+| Full gate (`-All`, after the retouch latency merge) | 102 | — | 871.7 s | 2026-12-07, exit 0, 0 failures; queue test 1, latency Study 41.4 s, retouch classes green; six hashes unchanged |
+| Full gate (`-All`, after C2a camera recipe schema) | 100 | — | 690.7 s | 2026-12-06, exit 0; 883 cases, 872 passed, 0 failed, 11 skipped; native 42/0 skipped; six byte-identity hashes unchanged |
+| Full gate (`-All`, after C2b camera recipe mapper) | 103 | — | 837.9 s | 2026-12-07, exit 0, 0 failures; 903 cases (885 + 18 new), 892 passed, 11 skipped; mapper 18, retouch queue + latency retained and green, SpotView 57, native 42/0 skipped; six hashes unchanged |
+| Smoke (`SMOKE` + touched retouch/mask/optical, 18 classes) | 18 | — | 58.8 s | 2026-12-07, 182 tests, 182 passed, 0 failed, 0 skipped; native 21/0 skipped; ABI 9 |
 | Zoom region (`PhotoEditorZoomRegionTests`) | 1 | — | 4.9 s | 2026-12-05, 11 tests, 0 failures |
 | Viewport host status (`GreyCardViewportHostTests`) | 1 | — | 154 ms | 2026-12-05, 15/15 stress runs under `--blame-hang` |
 
@@ -150,8 +611,17 @@ pending request could be rendered before `Dispose` set `_disposed`;
 `ADisposedHostCompletesPendingRequestsWithoutAFrame` now awaits the
 pending task before releasing the render gate, 15/15 stress runs under
 `--blame-hang`), and once at 639.9 s / 0 failures across 77 classes (747
-tests) after the GreyCard decode thread fix (2026-12-05). The second
-ceremonial pass is still required before a release merge.
+tests) after the GreyCard decode thread fix (2026-12-05), and once at
+606.8 s / 0 failures across 78 classes (758 tests) after the Android
+GreyCard merge (2026-12-05), and once at 681.0 s / 0 failures across 82
+classes (770 tests) after the masks merge (S35) (2026-12-06), once at 665.3 s
+/ 0 failures across 84 classes (797 tests) after the custom-LUT merge (S36),
+and again at 721.9 s / 0 failures across 84 classes (797 tests) for the S36
+re-run (2026-12-06). The S36 merge now has both ceremonial passes, and the
+C1 camera-attribution merge plus the Study-test repair `15a5823` (merges
+`f6659f5` and `278eb0a`) passed once at 726.9 s / 0 failures across 95
+classes: 849 cases, 838 passed and the 11 visual-inspection skips
+(2026-12-06).
 
 ### Slowest classes before
 

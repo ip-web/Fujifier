@@ -7469,6 +7469,12 @@ fn case_fields(case: &Case, seen: &mut Moved) {
         // A mark on a copy that waits on the frame's shape, never
         // developed.
         unturned: _,
+        // S41: the optical finish is the CPU finish's; the shader has
+        // none of it, so a state that uses it is not previewed here.
+        bleach_bypass: _,
+        fade: _,
+        highlight_diffusion: _,
+        halation: _,
     } = edit;
     light_fields(seen, "light", light, true);
     for c in greycard_edit::DisplayCurve::ALL {

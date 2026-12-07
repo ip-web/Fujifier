@@ -28,6 +28,7 @@ use greycard_core::develop::dehaze;
 use greycard_core::develop::denoise::{self, DenoiseOptions, Strength};
 use greycard_core::develop::local_contrast;
 use greycard_core::develop::noise::estimate_picture_noise;
+use greycard_core::develop::sharpen as capture_sharpen;
 use greycard_core::develop::reduced::develop_reduced_by;
 use greycard_core::develop::DevelopSettings;
 use greycard_core::image::WorkingImage;
@@ -481,12 +482,48 @@ pub struct DetailCacheStats {
     pub misses: u64,
 }
 
+/// S43: the whole-frame develop before the retouch, and what the
+/// stages after the retouch measured on that frame. A spot edit
+/// re-renders its dirty region from this base instead of developing
+/// the whole picture again. One linear working picture, twelve bytes
+/// a pixel; kept only inside the engine's interactive detail budget.
+pub struct RetouchBaseCache {
+    /// The edit without its patches, the white balance and the base
+    /// lift, serialized: the region rail serves only an edit whose
+    /// upstream fields are these.
+    pub upstream: String,
+    pub image: Arc<WorkingImage>,
+    /// The capture sharpen's whole-frame L* plane, when the automatic
+    /// threshold is on: the region updates its pixels and recomputes
+    /// the frame's threshold, so the sharpen mask is the fresh
+    /// develop's, not the previous edit's.
+    pub lstar: Option<Vec<f32>>,
+    /// The patches with the sources the whole-frame pass chose: a
+    /// patch whose window is unchanged keeps its source, so a region
+    /// searches only for the patch the edit moved or added.
+    pub retouch: Option<greycard_edit::retouch::Retouch>,
+}
+
+/// S43: what a whole-frame detail run measured that a region of it
+/// cannot derive.
+#[derive(Default)]
+pub struct StageGlobals {
+    pub sharpen_threshold: Option<f32>,
+    pub lstar: Option<Vec<f32>>,
+    pub retouch: Option<greycard_edit::retouch::Retouch>,
+}
+
 pub fn detail_cache_key(edit: &Edit, mono_filter: u32) -> u64 {
     let value = serde_json::json!({
         "white_balance": edit.white_balance,
         "noise": edit.noise,
         "detail": edit.detail,
+        // S38: the capture sharpen runs in the detail chain, so every
+        // parameter that moves the deconvolution must move the key.
+        "sharpen": edit.sharpen,
         "lens": edit.lens,
+        // S40: the retouch runs in the detail chain too.
+        "retouch": edit.retouch,
         "mono_filter": mono_filter,
     });
     let bytes = serde_json::to_vec(&value).unwrap_or_default();
@@ -627,20 +664,57 @@ pub fn develop_working(
     // Noise, local contrast and defringe are develop stages; the edit's
     // own settings are applied to the working picture here, and M2's
     // mask deltas after them. A preview that asks for none of them
-    // keeps borrowing the cached develop. GreyCard's capture sharpen is
-    // left to the engine's own pipeline and is not part of this seam.
+    // keeps borrowing the cached develop. GreyCard's capture sharpen
+    // runs at the end of this seam so the preview, ROI and export all
+    // share the same deconvolution.
     let mask_develop = view.map_or(false, |v| v.acts_on_develop());
+    // The engine skips the capture sharpen on a reduced develop
+    // (`Skip::Reduced`): its radius is in sensor pixels and the binned
+    // picture has none of their meaning.
+    let sharpen_on = matches!(image.data, crate::GcImageData::Full(_));
     let base_lift = *engine
         .base_lift
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if detail_stages_act(edit) || mask_develop {
+    // S40: the retouch changes the developed picture as a patch is
+    // dragged or its source is chosen, so the S22 entry is never read
+    // or written while a patch exists; the whole-frame develop keeps
+    // the ROI and the export on the same picture.
+    let retouch_acts = !edit.retouch.is_empty();
+    if !retouch_acts {
+        // S43: the dirty-region base is reachable only through the
+        // patches; without them it is a whole frame held for nothing.
+        clear_retouch_base(image);
+    }
+    if detail_stages_act(edit, sharpen_on) || mask_develop {
         let frame = (picture.width, picture.height);
-        // A develop-side mask changes the developed picture, so the S22
-        // result can never serve it: no read and no write.
-        if mask_develop || !matches!(image.data, crate::GcImageData::Full(_)) {
+        // A develop-side mask or a retouch changes the developed
+        // picture, so the S22 result can never serve it: no read and
+        // no write.
+        if mask_develop || retouch_acts || !matches!(image.data, crate::GcImageData::Full(_)) {
+            if retouch_acts
+                && !mask_develop
+                && sharpen_on
+                && matches!(image.data, crate::GcImageData::Full(_))
+            {
+                // S43: keep the whole-frame develop before the retouch,
+                // and the threshold the capture sharpen resolved on it,
+                // so a spot edit can re-render only its dirty region.
+                let mut base = (*picture).clone();
+                apply_noise(&mut base, edit)?;
+                let base = Arc::new(base);
+                let (staged, globals) = apply_detail_stages_from_noise(
+                    (*base).clone(), edit, None, view, base_lift, (0, 0), frame, sharpen_on,
+                    true,
+                )?;
+                store_retouch_base(engine, image, edit, base_lift, base, globals);
+                return Ok(Developed {
+                    picture: Arc::new(staged),
+                    white,
+                });
+            }
             let staged = apply_detail_stages_for_frame(
-                &picture, edit, None, view, base_lift, (0, 0), frame,
+                &picture, edit, None, view, base_lift, (0, 0), frame, sharpen_on,
             )?;
             return Ok(Developed {
                 picture: Arc::new(staged),
@@ -675,7 +749,7 @@ pub fn develop_working(
         drop(stats);
 
         let staged = apply_detail_stages_for_frame(
-            &picture, edit, None, view, base_lift, (0, 0), frame,
+            &picture, edit, None, view, base_lift, (0, 0), frame, sharpen_on,
         )?;
         let bytes = (staged.data.len() * std::mem::size_of::<f32>()) as u64;
         let budget = *engine
@@ -704,11 +778,62 @@ pub fn develop_working(
     Ok(Developed { picture, white })
 }
 
-fn detail_stages_act(edit: &Edit) -> bool {
-    edit.noise.profiled_runs()
+fn detail_stages_act(edit: &Edit, capture_sharpen: bool) -> bool {
+    !edit.retouch.is_empty()
+        || edit.noise.profiled_runs()
         || edit.detail.options().is_some()
         || edit.detail.dehaze_options().is_some()
         || edit.lens.defringe
+        || (capture_sharpen && edit.sharpen.enabled)
+}
+
+/// S43: the edit the whole-frame base was developed from: every field
+/// but the patches, with the base lift the finish adds.
+pub fn retouch_upstream_key(edit: &Edit, base_lift: f32) -> String {
+    let mut upstream = edit.clone();
+    upstream.retouch = greycard_edit::retouch::Retouch::default();
+    format!("{base_lift:.6}|{}", upstream.to_json())
+}
+
+fn store_retouch_base(
+    engine: &GcEngine,
+    image: &GcImage,
+    edit: &Edit,
+    base_lift: f32,
+    base: Arc<WorkingImage>,
+    globals: StageGlobals,
+) {
+    let bytes = (base.data.capacity() * std::mem::size_of::<f32>()) as u64
+        + globals
+            .lstar
+            .as_ref()
+            .map_or(0, |p| (p.len() * std::mem::size_of::<f32>()) as u64);
+    let budget = *engine
+        .detail_budget
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut cache = image
+        .retouch_base
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if budget > 0 && bytes <= budget {
+        *cache = Some(RetouchBaseCache {
+            upstream: retouch_upstream_key(edit, base_lift),
+            image: base,
+            lstar: globals.lstar,
+            retouch: globals.retouch,
+        });
+    } else {
+        *cache = None;
+    }
+}
+
+pub fn clear_retouch_base(image: &GcImage) {
+    let mut cache = image
+        .retouch_base
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *cache = None;
 }
 
 /// S27: the detail stages over `picture`. `frame` is the whole frame's
@@ -725,9 +850,19 @@ pub(crate) fn apply_detail_stages_for_frame(
     base_lift: f32,
     origin: (usize, usize),
     mask_frame: (usize, usize),
+    capture_sharpen: bool,
 ) -> Result<WorkingImage, String> {
     let mut image = picture.clone();
+    apply_noise(&mut image, edit)?;
+    let (staged, _) = apply_detail_stages_from_noise(
+        image, edit, frame, view, base_lift, origin, mask_frame, capture_sharpen, false,
+    )?;
+    Ok(staged)
+}
 
+/// The noise reduction, the first stage of the detail chain, on its
+/// own: the frame the retouch and everything after it read.
+fn apply_noise(image: &mut WorkingImage, edit: &Edit) -> Result<(), String> {
     if edit.noise.profiled_runs() {
         let known = vec![false; image.width * image.height];
         let noise = estimate_picture_noise(&image.data, image.width, image.height, &known);
@@ -744,6 +879,40 @@ pub(crate) fn apply_detail_stages_for_frame(
             false,
         )
         .map_err(|e| format!("denoise: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The detail chain after the noise, over the already-denoised
+/// `picture`, and what the stages measured on it for a later region
+/// run (S43).
+fn apply_detail_stages_from_noise(
+    mut image: WorkingImage,
+    edit: &Edit,
+    frame: Option<(usize, usize)>,
+    view: Option<&MaskViewData>,
+    base_lift: f32,
+    origin: (usize, usize),
+    mask_frame: (usize, usize),
+    capture_sharpen: bool,
+    collect_lstar: bool,
+) -> Result<(WorkingImage, StageGlobals), String> {
+    let mut globals = StageGlobals::default();
+
+    // S40: the retouch, on the scene-linear picture after the white
+    // balance and the noise reduction and before the detail stages,
+    // as the old engine's Stage A.2b. Sources are chosen from this
+    // same picture, so an automatic source is the edit's, not the
+    // render's. Only the whole frame: a padded crop's coordinates are
+    // its own, and the ROI rail keeps the full develop while patches
+    // exist (`crop_path_wanted`).
+    if frame.is_none() && !edit.retouch.is_empty() {
+        let chosen = edit.retouch.choose_sources(&image);
+        let retouch = edit.retouch.with_sources(&chosen);
+        retouch.apply(&mut image);
+        if collect_lstar {
+            globals.retouch = Some(retouch.clone());
+        }
     }
 
     if let Some(options) = edit.detail.options() {
@@ -785,7 +954,30 @@ pub(crate) fn apply_detail_stages_for_frame(
         image = apply_local_develop(view, &image, edit, base_lift, origin, mask_frame)?;
     }
 
-    Ok(image)
+    // S38: the capture sharpening. The engine defines it as the last
+    // stage of the detail chain: after the local contrast, the dehaze
+    // and the defringe, and before the finish, so the preview, the ROI
+    // crop and the export all sharpen the same working picture. Off is
+    // no work and the bytes stay the picture's own.
+    if capture_sharpen {
+        if let Some(options) = edit.sharpen.options() {
+            // 1.0: the working picture is normalized, so no channel
+            // counts as clipped for the sharpen's mask; the desktop rail
+            // reads its ceiling, which the FFI's reduced develop does
+            // not keep.
+            let stats = if collect_lstar && edit.sharpen.auto_threshold {
+                let (stats, lstar) =
+                    capture_sharpen::sharpen_with_lstar(&mut image, &options, None, 1.0);
+                globals.lstar = Some(lstar);
+                stats
+            } else {
+                capture_sharpen::sharpen(&mut image, &options, None, 1.0)
+            };
+            globals.sharpen_threshold = Some(stats.threshold);
+        }
+    }
+
+    Ok((image, globals))
 }
 
 /// M2: every acting mask's develop-side delta over `base` (the picture
@@ -1208,6 +1400,65 @@ pub fn render(
         roi_region(working.width, working.height, canvas_w, canvas_h, roi)
     };
 
+    // S41: Diffusion and Halation glow from the whole frame, at a
+    // quarter of each side; an ROI tile cannot compute that locally, so
+    // the whole picture is finished and the ROI is its crop, as the
+    // capture sharpen's ROI is the full develop's. The fit preview and
+    // the export reach the same finish unchanged.
+    let spatial = edit.highlight_diffusion > 0.005 || edit.halation > 0.005;
+    if spatial && !(x0 == 0 && y0 == 0 && w == working.width && h == working.height) {
+        let locals = prepared
+            .masks
+            .as_ref()
+            .map(|v| crate::mask::convert::locals(&v.set, prepared.white.as_ref(), &v.rasters))
+            .unwrap_or_default();
+        let full_position = mask_position(
+            &edit,
+            prepared.source.width as f32,
+            prepared.source.height as f32,
+            0,
+            0,
+            working.width,
+            working.height,
+            (working.width as u32, working.height as u32),
+        );
+        let full = encode_finished(
+            engine,
+            &edit,
+            fujifilm,
+            base_lift,
+            working,
+            (working.width as u32, working.height as u32),
+            &locals,
+            &full_position,
+        )?;
+        let mut rgba = Vec::with_capacity(w * h * 3);
+        for y in y0..y0 + h {
+            for x in x0..x0 + w {
+                let o = (y * working.width + x) * 4;
+                rgba.extend_from_slice(&[
+                    full[o + 2] as f32 / 255.0,
+                    full[o + 1] as f32 / 255.0,
+                    full[o] as f32 / 255.0,
+                ]);
+            }
+        }
+        let scaled = if (w, h) != (target.0 as usize, target.1 as usize) {
+            resize(&rgba, w, h, 3, target.0 as usize, target.1 as usize)
+        } else {
+            rgba
+        };
+        let mut bgra = vec![0u8; target.0 as usize * target.1 as usize * 4];
+        for (pixel, px) in scaled.chunks_exact(3).enumerate() {
+            let o = pixel * 4;
+            bgra[o] = to8(px[2]);
+            bgra[o + 1] = to8(px[1]);
+            bgra[o + 2] = to8(px[0]);
+            bgra[o + 3] = 255;
+        }
+        return Ok(bgra);
+    }
+
     let cropped;
     let picked: &WorkingImage = if x0 == 0 && y0 == 0 && w == working.width && h == working.height {
         working
@@ -1395,6 +1646,19 @@ fn crop_path_wanted(engine: &GcEngine, image: &GcImage, edit: &Edit) -> bool {
     if lens_acts(engine, image, edit) {
         return false;
     }
+    // S40: a patch's source may lie outside any crop that holds it,
+    // and its automatic source is chosen from the whole frame: the
+    // ROI uses the whole develop, exactly as the export does.
+    if !edit.retouch.is_empty() {
+        return false;
+    }
+    // S38: the capture sharpen's automatic threshold and blend are the
+    // whole picture's, so a crop cannot reproduce them: cut nothing, and
+    // let the full develop (kept by the S22 cache in budget) serve the
+    // ROI. The export and the 100 % view then share one develop.
+    if edit.sharpen.enabled {
+        return false;
+    }
     if !*engine
         .crop_develop
         .lock()
@@ -1414,7 +1678,7 @@ fn crop_path_wanted(engine: &GcEngine, image: &GcImage, edit: &Edit) -> bool {
     if mask_develop {
         return true;
     }
-    if detail_stages_act(edit) {
+    if detail_stages_act(edit, true) {
         let mono_filter = engine
             .fujifilm
             .lock()
@@ -1473,6 +1737,544 @@ fn encode_finished(
     Ok(bgra)
 }
 
+/// S43: why a dirty-region render was refused, or how it failed.
+pub enum RegionError {
+    /// The edit or the picture is outside the region rail: the caller
+    /// renders the whole frame.
+    Fallback(&'static str),
+    Failed(String),
+}
+
+/// The largest share of the frame a dirty region may grow to before
+/// the whole develop is cheaper: the patch windows plus the stages'
+/// reach.
+const REGION_MAX_FRACTION: f64 = 0.35;
+
+/// The largest margin the stages' kernels may ask for.
+const REGION_MARGIN_MAX: usize = 2048;
+
+/// A rectangle, `x0`/`y0` in and `x1`/`y1` out.
+type PixRect = (usize, usize, usize, usize);
+
+fn intersects(a: PixRect, b: PixRect) -> bool {
+    a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
+}
+
+fn inflate(rect: PixRect, by: usize, w: usize, h: usize) -> PixRect {
+    (
+        rect.0.saturating_sub(by),
+        rect.1.saturating_sub(by),
+        (rect.2 + by).min(w),
+        (rect.3 + by).min(h),
+    )
+}
+
+/// A rectangle moved to the `align` grid the whole frame's stages start
+/// their tiles and coarse windows on.
+fn align_rect(rect: PixRect, align: usize, full: (usize, usize)) -> PixRect {
+    (
+        rect.0 - rect.0 % align,
+        rect.1 - rect.1 % align,
+        ((rect.2 + align - 1) / align * align).min(full.0),
+        ((rect.3 + align - 1) / align * align).min(full.1),
+    )
+}
+
+/// The margin the stages after the retouch read beyond the pixels they
+/// change, plus the finish's own reach on a `full`-sized frame.
+fn region_margin(edit: &Edit, full: (usize, usize)) -> usize {
+    // The finish's output sharpen's radius is at most three pixels and
+    // its band reaches about nine rows; sixteen covers it and the
+    // rounding of the box filters' edges.
+    let mut margin = 16usize;
+    if edit.detail.options().is_some() {
+        let (texture, clarity) = local_contrast::radii(full.0, full.1);
+        let structure = local_contrast::structure_radius(full.0, full.1);
+        margin = margin.max(texture).max(clarity).max(structure) + 8;
+    }
+    if edit.lens.defringe {
+        margin = margin.max(edit.lens.defringe_radius.ceil() as usize + 2);
+    }
+    if edit.sharpen.enabled {
+        let sigma = if edit.sharpen.auto_radius {
+            capture_sharpen::DEFAULT_RADIUS
+        } else {
+            edit.sharpen.radius
+        }
+        .clamp(capture_sharpen::MIN_RADIUS, capture_sharpen::MAX_RADIUS);
+        let half = capture_sharpen::kernel(sigma).len() / 2;
+        let iterations = edit.sharpen.iterations as usize;
+        let border = capture_sharpen::border_for(half, iterations);
+        // The deconvolution's tiles carry `border` rows of context
+        // and each iteration reads `half` more; a margin past that
+        // makes the crop's tile arithmetic the full frame's.
+        margin = margin.max(border + iterations * half + 8);
+    }
+    margin
+}
+
+/// The side the sharpen's tiles take on a `full`-sized frame: a crop
+/// aligned to it starts its tiles where the whole frame starts its
+/// own. Sixteen covers the local-contrast grids' steps as well.
+fn region_alignment(edit: &Edit, full: (usize, usize)) -> usize {
+    if !edit.sharpen.enabled {
+        return 16;
+    }
+    capture_sharpen::tile_for(full.1).max(16)
+}
+
+/// The window a patch's cover and ring reach, in full-frame pixels:
+/// each stroke's line and radius, the ring at 1.7 radii around it. The
+/// union over the strokes, as [`greycard_edit::retouch::Patch::region`]
+/// takes it.
+#[cfg(test)]
+fn patch_window(
+    patch: &greycard_edit::retouch::Patch,
+    w: usize,
+    h: usize,
+) -> Option<PixRect> {
+    if patch.points.is_empty() || w == 0 || h == 0 {
+        return None;
+    }
+    let scale = w as f32;
+    let (mut x0, mut y0) = (f32::MAX, f32::MAX);
+    let (mut x1, mut y1) = (f32::MIN, f32::MIN);
+    for (points, radius) in patch.strokes() {
+        if points.is_empty() {
+            continue;
+        }
+        let r = (radius * scale).max(0.5);
+        let reach = r * 1.7 + 1.0;
+        for p in points {
+            let (px, py) = (p[0] * scale, p[1] * scale);
+            x0 = x0.min(px - reach);
+            y0 = y0.min(py - reach);
+            x1 = x1.max(px + reach);
+            y1 = y1.max(py + reach);
+        }
+    }
+    if x0 == f32::MAX {
+        return None;
+    }
+    let x0 = x0.floor().max(0.0) as usize;
+    let y0 = y0.floor().max(0.0) as usize;
+    let x1 = ((x1.ceil() as usize) + 1).min(w);
+    let y1 = ((y1.ceil() as usize) + 1).min(h);
+    (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
+}
+
+/// Whether two patches name the same window: the source search reads
+/// the points, the radius, the feather and every stroke, and nothing
+/// else. A patch whose window is unchanged keeps the source the whole
+/// frame's pass chose.
+fn same_region(
+    a: &greycard_edit::retouch::Patch,
+    b: &greycard_edit::retouch::Patch,
+) -> bool {
+    a.id == b.id
+        && a.radius == b.radius
+        && a.feather == b.feather
+        && a.points == b.points
+        && a.more.len() == b.more.len()
+        && a.more
+            .iter()
+            .zip(&b.more)
+            .all(|(x, y)| x.radius == y.radius && x.points == y.points)
+}
+
+/// The finish of a working crop at `origin` of a `full`-sized frame:
+/// the vignette and the grain are read at the pixel's own place in the
+/// frame, and the masks' position is the crop's in source units.
+fn finish_region(
+    engine: &GcEngine,
+    edit: &Edit,
+    fujifilm: FujifilmRequest,
+    base_lift: f32,
+    working: &WorkingImage,
+    locals: &[Local],
+    origin: (usize, usize),
+    full: (usize, usize),
+) -> Result<Vec<f32>, String> {
+    let baked = build_baked(engine, edit, fujifilm, base_lift)?;
+    let to_out = working_to_srgb_rows();
+    let (ox, oy) = origin;
+    let fw = full.0.max(1) as f32;
+    let position = move |x: usize, y: usize| {
+        (
+            ((ox + x) as f32 + 0.5) / fw,
+            ((oy + y) as f32 + 0.5) / fw,
+        )
+    };
+    let frame = frame_closure(edit, full.0, full.1);
+    let frame = move |x: usize, y: usize| frame(ox + x, oy + y);
+    Ok(finish_with(
+        working,
+        None,
+        &baked,
+        locals,
+        &position,
+        frame,
+        None,
+        None,
+        None,
+        &to_out,
+        |v| v.clamp(0.0, 1.0),
+    ))
+}
+
+/// S43: the requester of a spot's region: the whole-frame develop must
+/// be cached for this edit, the geometry must be the identity (the
+/// region is measured in the source frame), and every stage after the
+/// retouch must be one a region reproduces from the frame's own
+/// measurements.
+fn region_eligible(
+    engine: &GcEngine,
+    image: &GcImage,
+    edit: &Edit,
+    base_lift: f32,
+) -> Result<(), RegionError> {
+    if !matches!(image.data, crate::GcImageData::Full(_)) {
+        return Err(RegionError::Fallback("the picture is a reduced open"));
+    }
+    if edit.retouch.is_empty() {
+        return Err(RegionError::Fallback("no patches"));
+    }
+    if !geometry_is_identity(&edit.geometry) {
+        return Err(RegionError::Fallback("a crop, a turn or a tilt"));
+    }
+    if edit.highlight_diffusion > 0.005 || edit.halation > 0.005 {
+        return Err(RegionError::Fallback("diffusion or halation glow"));
+    }
+    if edit.detail.dehaze_options().is_some() {
+        return Err(RegionError::Fallback("dehaze"));
+    }
+    if mask_view(
+        engine,
+        image.info.display_width as usize,
+        image.info.display_height as usize,
+    )
+    .is_some()
+    {
+        return Err(RegionError::Fallback("masks"));
+    }
+    let cache = image
+        .retouch_base
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some(cache) = cache.as_ref() else {
+        return Err(RegionError::Fallback("no whole-frame base"));
+    };
+    if cache.upstream != retouch_upstream_key(edit, base_lift) {
+        return Err(RegionError::Fallback("another edit's base"));
+    }
+    if edit.sharpen.enabled && edit.sharpen.auto_threshold && cache.lstar.is_none() {
+        return Err(RegionError::Fallback(
+            "the capture sharpen's whole-frame measurement",
+        ));
+    }
+    Ok(())
+}
+
+/// S43: render `roi` (canvas pixels) of the edit's develop from the
+/// cached whole-frame picture, applying the retouch and the stages
+/// after it on the dirty window and its margin, and finishing the
+/// same window. `target` must be the ROI's own size.
+pub fn render_retouch_region(
+    engine: &GcEngine,
+    image: &GcImage,
+    target: (u32, u32),
+    roi: (u32, u32, u32, u32),
+) -> Result<Vec<u8>, RegionError> {
+    let (edit, fujifilm, base_lift) = current(engine);
+    region_eligible(engine, image, &edit, base_lift)?;
+    if roi.2 == 0 || roi.3 == 0 {
+        return Err(RegionError::Fallback("an empty ROI"));
+    }
+    if target != (roi.2, roi.3) {
+        return Err(RegionError::Fallback("the ROI is resized"));
+    }
+    let (base, mut lstar, previous) = {
+        let mut cache = image
+            .retouch_base
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(cache) = cache.as_mut() else {
+            return Err(RegionError::Fallback("no whole-frame base"));
+        };
+        (
+            Arc::clone(&cache.image),
+            cache.lstar.take(),
+            cache.retouch.take(),
+        )
+    };
+    let result = retouch_region_bytes(
+        engine,
+        &base,
+        &edit,
+        lstar.as_mut(),
+        previous.as_ref(),
+        fujifilm,
+        base_lift,
+        target,
+        roi,
+    );
+    let mut cache = image
+        .retouch_base
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(cache) = cache.as_mut() {
+        cache.lstar = lstar;
+        cache.retouch = previous;
+    }
+    result
+}
+
+/// S43: the region render over a caller's whole-frame pre-retouch
+/// picture, split from the engine so the tests can hold it to the full
+/// develop.
+#[allow(clippy::too_many_arguments)]
+fn retouch_region_bytes(
+    engine: &GcEngine,
+    base: &WorkingImage,
+    edit: &Edit,
+    mut lstar: Option<&mut Vec<f32>>,
+    previous: Option<&greycard_edit::retouch::Retouch>,
+    fujifilm: FujifilmRequest,
+    base_lift: f32,
+    _target: (u32, u32),
+    roi: (u32, u32, u32, u32),
+) -> Result<Vec<u8>, RegionError> {
+    if !geometry_is_identity(&edit.geometry) {
+        return Err(RegionError::Fallback("a crop, a turn or a tilt"));
+    }
+    if edit.highlight_diffusion > 0.005 || edit.halation > 0.005 {
+        return Err(RegionError::Fallback("diffusion or halation glow"));
+    }
+    if edit.detail.dehaze_options().is_some() {
+        return Err(RegionError::Fallback("dehaze"));
+    }
+    let full = (base.width, base.height);
+    let x = (roi.0 as usize).min(full.0.saturating_sub(1));
+    let y = (roi.1 as usize).min(full.1.saturating_sub(1));
+    let w = (roi.2 as usize).min(full.0 - x);
+    let h = (roi.3 as usize).min(full.1 - y);
+    let picked = (x, y, x + w, y + h);
+
+    let margin = region_margin(edit, full);
+    if margin > REGION_MARGIN_MAX {
+        return Err(RegionError::Fallback("a stage's radius"));
+    }
+    // The stages and the finish read the ROI and its margin only; a
+    // patch's source window is read by the retouch, not by them, so
+    // the crop can grow past this view for the reads and come back.
+    let align = region_alignment(edit, full);
+    let view = align_rect(inflate(picked, margin, full.0, full.1), align, full);
+    if (view.2 - view.0) as f64 * (view.3 - view.1) as f64
+        > full.0 as f64 * full.1 as f64 * REGION_MAX_FRACTION
+    {
+        return Err(RegionError::Fallback("a region past the frame's share"));
+    }
+    let mut crop = view;
+
+    // Sources are chosen on the whole frame, exactly as the full
+    // develop chooses them. A patch whose window the previous full
+    // pass already chose for keeps that source; only the patch the
+    // edit moved, resized or added searches again. A patch's window,
+    // its cover and its ring are then the full frame's own, so the
+    // crop applies exactly what the whole develop applies; the crop
+    // grows to carry every patch that writes inside it and the source
+    // windows those patches read.
+    let mut chosen = Vec::new();
+    for patch in edit
+        .retouch
+        .patches
+        .iter()
+        .filter(|p| p.source.is_none() && p.method.sourced())
+    {
+        if let Some(source) = previous
+            .and_then(|r| r.patches.iter().find(|q| same_region(q, patch)))
+            .and_then(|q| q.source)
+        {
+            chosen.push((patch.id, source));
+            continue;
+        }
+        if let Some(region) = patch.region(full.0, full.1) {
+            let (dx, dy) = greycard_core::develop::retouch::find_source(base, &region);
+            chosen.push((
+                patch.id,
+                [dx as f32 / full.0 as f32, dy as f32 / full.0 as f32],
+            ));
+        }
+    }
+    let retouch = edit.retouch.with_sources(&chosen);
+    let regions: Vec<Option<greycard_core::develop::retouch::Region>> = retouch
+        .patches
+        .iter()
+        .map(|patch| patch.region(full.0, full.1))
+        .collect();
+    let mut included = vec![false; retouch.patches.len()];
+    loop {
+        let mut changed = false;
+        for (i, patch) in retouch.patches.iter().enumerate() {
+            if included[i] || patch.method.engine().is_none() {
+                continue;
+            }
+            let Some(region) = &regions[i] else {
+                continue;
+            };
+            let dest = (
+                region.x,
+                region.y,
+                region.x + region.width,
+                region.y + region.height,
+            );
+            if !intersects(crop, dest) {
+                continue;
+            }
+            included[i] = true;
+            changed = true;
+            crop = (
+                crop.0.min(dest.0),
+                crop.1.min(dest.1),
+                crop.2.max(dest.2),
+                crop.3.max(dest.3),
+            );
+            if let Some(source) = patch.source {
+                let (dx, dy) = (
+                    (source[0] * full.0 as f32).round() as i64,
+                    (source[1] * full.0 as f32).round() as i64,
+                );
+                crop = (
+                    crop.0.min((dest.0 as i64 + dx).clamp(0, full.0 as i64) as usize),
+                    crop.1.min((dest.1 as i64 + dy).clamp(0, full.1 as i64) as usize),
+                    crop.2.max((dest.2 as i64 + dx).clamp(0, full.0 as i64) as usize),
+                    crop.3.max((dest.3 as i64 + dy).clamp(0, full.1 as i64) as usize),
+                );
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let (cx, cy) = (crop.0, crop.1);
+    let (cw, ch) = (crop.2 - crop.0, crop.3 - crop.1);
+    if (cw * ch) as f64 > full.0 as f64 * full.1 as f64 * REGION_MAX_FRACTION {
+        return Err(RegionError::Fallback("a region past the frame's share"));
+    }
+
+    let mut staged = crop_region(base, cx, cy, cw, ch);
+    for (i, patch) in retouch.patches.iter().enumerate() {
+        if !included[i] {
+            continue;
+        }
+        let Some(region) = &regions[i] else {
+            continue;
+        };
+        let Some(method) = patch.method.engine() else {
+            continue;
+        };
+        let Some(source) = patch.source else {
+            continue;
+        };
+        let offset = (
+            (source[0] * full.0 as f32).round() as i32,
+            (source[1] * full.0 as f32).round() as i32,
+        );
+        greycard_core::develop::retouch::apply_at(
+            &mut staged,
+            region,
+            (cx, cy),
+            offset,
+            method,
+            patch.opacity,
+        );
+    }
+    // The source windows were only read; the stages and the finish
+    // run over the ROI and its margin.
+    let (vx, vy) = (view.0, view.1);
+    let (vw, vh) = (view.2 - view.0, view.3 - view.1);
+    let mut staged = if crop == view {
+        staged
+    } else {
+        crop_region(&staged, vx - cx, vy - cy, vw, vh)
+    };
+
+    if let Some(options) = edit.detail.options() {
+        let _ = local_contrast::local_contrast_reaching(
+            &mut staged,
+            &options,
+            f32::INFINITY,
+            full,
+        );
+    }
+    if edit.lens.defringe {
+        let mut options = DefringeOptions::default();
+        options.radius = edit.lens.defringe_radius;
+        options.threshold = edit.lens.defringe_threshold;
+        options.purple.center = edit.lens.defringe_purple_center;
+        options.purple.width = edit.lens.defringe_purple_width;
+        options.purple.amount = edit.lens.defringe_purple_amount;
+        options.green.center = edit.lens.defringe_green_center;
+        options.green.width = edit.lens.defringe_green_width;
+        options.green.amount = edit.lens.defringe_green_amount;
+        defringe::defringe(&mut staged, &options);
+    }
+    if edit.sharpen.enabled {
+        if let Some(mut options) = edit.sharpen.options() {
+            if edit.sharpen.auto_threshold {
+                let Some(plane) = lstar.as_deref_mut() else {
+                    return Err(RegionError::Fallback(
+                        "the capture sharpen's whole-frame measurement",
+                    ));
+                };
+                if plane.len() != full.0 * full.1 {
+                    return Err(RegionError::Fallback(
+                        "the capture sharpen's measurement size",
+                    ));
+                }
+                // The crop's own L* replaces the cached plane's pixels,
+                // so the frame's flattest patch is read from the picture
+                // this edit makes, not the one the base was made for.
+                let crop_lstar = capture_sharpen::lstar_of(&staged);
+                for row in 0..vh {
+                    let dst = (vy + row) * full.0 + vx;
+                    let src = row * vw;
+                    plane[dst..dst + vw].copy_from_slice(&crop_lstar[src..src + vw]);
+                }
+                let threshold = capture_sharpen::auto_threshold_of(plane, full.0, full.1);
+                options.contrast = capture_sharpen::Threshold::Fixed(threshold);
+            }
+            let _ = capture_sharpen::sharpen(&mut staged, &options, None, 1.0);
+        }
+    }
+
+    let encoded = finish_region(
+        engine,
+        edit,
+        fujifilm,
+        base_lift,
+        &staged,
+        &[],
+        (vx, vy),
+        full,
+    )
+    .map_err(RegionError::Failed)?;
+
+    let (ox, oy) = (x - vx, y - vy);
+    let mut bgra = vec![0u8; w * h * 4];
+    for row in 0..h {
+        for col in 0..w {
+            let s = ((oy + row) * vw + ox + col) * 3;
+            let d = (row * w + col) * 4;
+            bgra[d] = to8(encoded[s + 2]);
+            bgra[d + 1] = to8(encoded[s + 1]);
+            bgra[d + 2] = to8(encoded[s]);
+            bgra[d + 3] = 255;
+        }
+    }
+    Ok(bgra)
+}
+
 /// The developed linear working picture, optionally a crop of it, for
 /// the S14 decode isolation. The ROI is in full-image display
 /// coordinates; the working picture's canvas scales it.
@@ -1521,16 +2323,175 @@ fn to8(v: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use greycard_edit::retouch;
+
+    #[test]
+    fn edit_round_trips_retouch_patch() {
+        let mut edit = Edit::default();
+        edit.retouch.patches.push(retouch::Patch {
+            id: 7,
+            method: retouch::Method::Heal,
+            points: vec![[0.25, 0.75], [0.5, 0.5]],
+            radius: 0.02,
+            feather: 0.3,
+            opacity: 0.8,
+            source: Some([0.25, 0.5]),
+            seed: 7,
+            remove: true,
+            fast: false,
+            more: vec![retouch::Stroke {
+                points: vec![[0.3, 0.6]],
+                radius: 0.05,
+            }],
+        });
+        let json = edit.to_json();
+        let back = Edit::from_json(&json).expect("a valid edit");
+        assert_eq!(back.retouch, edit.retouch);
+    }
+
+    #[test]
+    fn gc_edit_set_json_round_trips_retouch() {
+        use std::ffi::CString;
+        let mut edit = Edit::default();
+        edit.retouch.patches.push(retouch::Patch {
+            id: 3,
+            method: retouch::Method::Clone,
+            points: vec![[0.4, 0.6]],
+            radius: 0.03,
+            feather: 0.2,
+            opacity: 0.7,
+            source: Some([0.1, 0.2]),
+            seed: 0,
+            remove: false,
+            fast: false,
+            more: vec![],
+        });
+        let json = CString::new(edit.to_json()).unwrap();
+        let mut engine = crate::GcEngine::for_test();
+        let mut error = [0u8; 256];
+        let code = unsafe {
+            crate::gc_edit_set_json(
+                &mut engine,
+                json.as_ptr(),
+                json.as_bytes().len(),
+                error.as_mut_ptr().cast(),
+                error.len(),
+            )
+        };
+        assert_eq!(code, crate::GC_OK);
+        let stored = engine.edit.lock().unwrap().clone().expect("stored");
+        assert_eq!(stored.retouch, edit.retouch);
+
+        let bad = CString::new(edit.to_json().replace("\"clone\"", "\"unknown\"")).unwrap();
+        let code = unsafe {
+            crate::gc_edit_set_json(
+                &mut engine,
+                bad.as_ptr(),
+                bad.as_bytes().len(),
+                error.as_mut_ptr().cast(),
+                error.len(),
+            )
+        };
+        assert_eq!(code, crate::GC_ERR_INVALID_ARGUMENT);
+        assert!(error.iter().any(|b| *b != 0), "an error message");
+    }
+
+    #[test]
+    fn edit_retouch_patch_rejects_unknown_method() {
+        let mut edit = Edit::default();
+        edit.retouch.patches.push(retouch::Patch::default());
+        let json = edit.to_json();
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        value["retouch"]["patches"][0]["method"] = serde_json::json!("Unknown");
+        let bad = serde_json::to_string(&value).unwrap();
+        assert!(Edit::from_json(&bad).is_err());
+    }
+
+    #[test]
+    fn retouch_patch_applies_and_opacity_zero_is_no_patch() {
+        let mut image = WorkingImage::new(4, 4);
+        for (i, v) in image.data.iter_mut().enumerate() {
+            *v = (i % 7) as f32 / 7.0;
+        }
+        let base = apply_detail_stages_for_frame(
+            &image, &Edit::default(), None, None, 0.0, (0, 0), (4, 4), false,
+        )
+        .unwrap();
+        let mut edit = Edit::default();
+        edit.retouch.patches.push(retouch::Patch {
+            id: 1,
+            method: retouch::Method::Heal,
+            points: vec![[0.5, 0.5]],
+            radius: 0.5,
+            feather: 0.5,
+            opacity: 1.0,
+            source: Some([0.25, 0.25]),
+            seed: 0,
+            remove: false,
+            fast: false,
+            more: vec![],
+        });
+        let out = apply_detail_stages_for_frame(
+            &image, &edit, None, None, 0.0, (0, 0), (4, 4), false,
+        )
+        .unwrap();
+        assert!(out.data != base.data, "a patch should change the picture");
+        edit.retouch.patches[0].opacity = 0.0;
+        let zero = apply_detail_stages_for_frame(
+            &image, &edit, None, None, 0.0, (0, 0), (4, 4), false,
+        )
+        .unwrap();
+        assert_eq!(zero.data, base.data, "zero opacity is no patch");
+    }
+
+    #[test]
+    fn retouch_patch_is_deterministic() {
+        let mut image = WorkingImage::new(4, 4);
+        for (i, v) in image.data.iter_mut().enumerate() {
+            *v = (i % 5) as f32 / 5.0;
+        }
+        let mut edit = Edit::default();
+        edit.retouch.patches.push(retouch::Patch {
+            id: 2,
+            method: retouch::Method::Heal,
+            points: vec![[0.5, 0.5]],
+            radius: 0.5,
+            feather: 0.5,
+            opacity: 1.0,
+            source: Some([0.25, 0.75]),
+            seed: 0,
+            remove: false,
+            fast: false,
+            more: vec![],
+        });
+        let a = apply_detail_stages_for_frame(
+            &image, &edit, None, None, 0.0, (0, 0), (4, 4), false,
+        )
+        .unwrap();
+        let b = apply_detail_stages_for_frame(
+            &image, &edit, None, None, 0.0, (0, 0), (4, 4), false,
+        )
+        .unwrap();
+        assert_eq!(a.data, b.data, "the patch is deterministic");
+    }
+
+    #[test]
+    fn retouch_moves_the_detail_cache_key() {
+        let mut edit = Edit::default();
+        let key = detail_cache_key(&edit, 0);
+        edit.retouch.patches.push(retouch::Patch::default());
+        assert_ne!(key, detail_cache_key(&edit, 0));
+    }
 
     #[test]
     fn dehaze_is_a_detail_stage_and_follows_the_section_switch() {
         let mut edit = Edit::default();
-        assert!(!detail_stages_act(&edit));
+        assert!(!detail_stages_act(&edit, false));
         edit.detail.dehaze = 0.4;
-        assert!(detail_stages_act(&edit));
+        assert!(detail_stages_act(&edit, false));
         assert!(edit.detail.dehaze_options().is_some());
         edit.detail.enabled = false;
-        assert!(!detail_stages_act(&edit));
+        assert!(!detail_stages_act(&edit, false));
         assert!(edit.detail.dehaze_options().is_none());
     }
 
@@ -1671,6 +2632,125 @@ mod tests {
             .fold(0.0f32, f32::max)
     }
 
+    fn sharpen_edit(iterations: u32) -> Edit {
+        let mut edit = Edit::default();
+        edit.sharpen.enabled = true;
+        edit.sharpen.iterations = iterations;
+        edit.sharpen.auto_threshold = false;
+        edit.sharpen.threshold = 0.0;
+        edit
+    }
+
+    #[test]
+    fn capture_sharpen_acts_on_and_is_no_work_off() {
+        let pic = picture(64, 48);
+        let on = sharpen_edit(10);
+        let mut off = Edit::default();
+        off.sharpen.enabled = false;
+        let sharpened = apply_detail_stages_for_frame(
+            &pic, &on, None, None, 0.0, (0, 0), (64, 48), true,
+        )
+        .expect("sharpened");
+        let plain = apply_detail_stages_for_frame(
+            &pic, &off, None, None, 0.0, (0, 0), (64, 48), false,
+        )
+        .expect("plain");
+        // The switch off is no work and the bytes stay the picture's own.
+        assert!(bits(&plain.data, &pic.data));
+        assert!(max_diff(&sharpened.data, &plain.data) > 1e-3);
+    }
+
+    #[test]
+    fn capture_sharpen_is_deterministic_across_two_runs() {
+        let pic = picture(64, 48);
+        let edit = sharpen_edit(10);
+        let a = apply_detail_stages_for_frame(
+            &pic, &edit, None, None, 0.0, (0, 0), (64, 48), true,
+        )
+        .expect("first");
+        let b = apply_detail_stages_for_frame(
+            &pic, &edit, None, None, 0.0, (0, 0), (64, 48), true,
+        )
+        .expect("second");
+        assert!(bits(&a.data, &b.data));
+    }
+
+    #[test]
+    #[ignore]
+    fn capture_sharpen_timing_at_full_and_preview() {
+        for (w, h, label) in [
+            (6000usize, 4000usize, "full 24 MP"),
+            (1600, 1067, "preview 1600 px"),
+        ] {
+            let mut image = picture(w, h);
+            let edit = sharpen_edit(10);
+            let options = edit.sharpen.settings();
+            let start = std::time::Instant::now();
+            let _ = capture_sharpen::sharpen(&mut image, &options, None, 1.0);
+            println!("{label} ({w} x {h}): {:?}", start.elapsed());
+        }
+    }
+
+    #[test]
+    fn detail_cache_key_moves_with_every_capture_sharpen_field() {
+        let base = Edit::default();
+        let key = detail_cache_key(&base, 0);
+        assert_eq!(key, detail_cache_key(&base, 0), "the same edit, the same key");
+        let mut moved = base.clone();
+        moved.sharpen.iterations += 1;
+        assert_ne!(key, detail_cache_key(&moved, 0), "iterations");
+        let mut radius = base.clone();
+        radius.sharpen.auto_radius = false;
+        radius.sharpen.radius = 1.25;
+        assert_ne!(key, detail_cache_key(&radius, 0), "radius");
+        let mut threshold = base.clone();
+        threshold.sharpen.auto_threshold = false;
+        threshold.sharpen.threshold = 0.5;
+        assert_ne!(key, detail_cache_key(&threshold, 0), "threshold");
+        let mut off = base.clone();
+        off.sharpen.enabled = false;
+        assert_ne!(key, detail_cache_key(&off, 0), "the switch");
+        assert_ne!(detail_cache_key(&base, 0), detail_cache_key(&base, 1), "the mono filter");
+    }
+
+    #[test]
+    fn capture_sharpen_roi_equals_the_crop_of_the_full_develop() {
+        let (w, h) = (64usize, 48usize);
+        let pic = picture(w, h);
+        let edit = sharpen_edit(10);
+        let full = apply_detail_stages_for_frame(
+            &pic, &edit, None, None, 0.0, (0, 0), (w, h), true,
+        )
+        .expect("full");
+        // The margin carries the deconvolution's reach into the crop.
+        let (x0, y0, rw, rh, margin) = (16usize, 12usize, 24usize, 20usize, 12usize);
+        let (cx0, cy0) = (x0 - margin, y0 - margin);
+        let (cw, ch) = (rw + 2 * margin, rh + 2 * margin);
+        let crop = crop_region(&pic, cx0, cy0, cw, ch);
+        let staged = apply_detail_stages_for_frame(
+            &crop,
+            &edit,
+            Some((w, h)),
+            None,
+            0.0,
+            (cx0, cy0),
+            (w, h),
+            true,
+        )
+        .expect("crop");
+        let mut worst = 0.0f32;
+        for y in 0..rh {
+            for x in 0..rw {
+                for c in 0..3 {
+                    let f = full.data[((y0 + y) * w + x0 + x) * 3 + c];
+                    let g = staged.data[((margin + y) * cw + margin + x) * 3 + c];
+                    worst = worst.max((f - g).abs());
+                }
+            }
+        }
+        assert!(worst < 1e-2, "sharpen ROI differs from the full crop: {worst}");
+    }
+
     fn finish_with_locals(
         engine: &GcEngine,
         edit: &Edit,
@@ -1807,7 +2887,7 @@ mod tests {
         let mut global = Edit::default();
         global.detail.texture = 0.6;
         global.detail.dehaze = 0.4;
-        let a = apply_detail_stages_for_frame(&pic, &global, None, None, 0.0, (0, 0), frame)
+        let a = apply_detail_stages_for_frame(&pic, &global, None, None, 0.0, (0, 0), frame, false)
             .expect("global stages");
         let mut local = Edit::default();
         local.detail.texture = 0.0;
@@ -1821,7 +2901,7 @@ mod tests {
             all_one(10.0),
         )]);
         let view = view_of(&set, frame.0, frame.1);
-        let b = apply_detail_stages_for_frame(&pic, &local, None, Some(&view), 0.0, (0, 0), frame)
+        let b = apply_detail_stages_for_frame(&pic, &local, None, Some(&view), 0.0, (0, 0), frame, false)
             .expect("local stages");
         let delta = max_diff(&a.data, &b.data);
         assert!(delta < 1e-6, "local texture differs from global by {delta}");
@@ -1857,6 +2937,7 @@ mod tests {
             0.0,
             (0, 0),
             (32, 24),
+            false,
         )
         .expect("local stages");
         assert!(bits(&pic.data, &out.data));
@@ -1889,7 +2970,7 @@ mod tests {
             mask,
         )]);
         let view = view_of(&set, frame.0, frame.1);
-        let full = apply_detail_stages_for_frame(&pic, &edit, None, Some(&view), 0.0, (0, 0), frame)
+        let full = apply_detail_stages_for_frame(&pic, &edit, None, Some(&view), 0.0, (0, 0), frame, false)
             .expect("full");
         // The mask must move the picture, or the seam proves nothing.
         let moved = max_diff(&full.data, &pic.data);
@@ -1909,6 +2990,7 @@ mod tests {
             0.0,
             (cx0, cy0),
             frame,
+            false,
         )
         .expect("crop");
         let mut worst = 0.0f32;
@@ -2061,6 +3143,7 @@ mod tests {
                         0.0,
                         (0, 0),
                         (w, h),
+                        false,
                     )
                         .expect("develop");
                 let t_develop = t0.elapsed();
@@ -2091,5 +3174,246 @@ mod tests {
                 drop(view);
             }
         }
+    }
+
+    /// S43: the dirty-region rail against the whole develop. Every
+    /// scenario the editor makes, on a synthetic picture with a
+    /// blemish, texture and a capture sharpen.
+    fn region_picture(w: usize, h: usize) -> WorkingImage {
+        let mut data = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            for x in 0..w {
+                let fx = x as f32 / w as f32;
+                let fy = y as f32 / h as f32;
+                let grating = if (x / 3 + y / 3) % 2 == 0 { 0.05 } else { -0.05 };
+                let blemish = ((x as f32 - 0.55 * w as f32).powi(2)
+                    + (y as f32 - 0.5 * h as f32).powi(2))
+                .sqrt()
+                    < 9.0;
+                let base = if blemish { 0.05 } else { 0.18 + 0.2 * fx + 0.15 * fy };
+                data.push(base + grating);
+                data.push(base * 0.9 + grating);
+                data.push(base * 0.8 - grating);
+            }
+        }
+        WorkingImage::from_data(w, h, data).expect("a working picture")
+    }
+
+    fn region_edit() -> Edit {
+        let mut edit = Edit::default();
+        edit.detail.texture = 0.0;
+        edit.sharpen.enabled = true;
+        // The region's stages after retouch are covered by other
+        // cases; the plain one keeps the tolerance tight.
+        edit.retouch.patches.push(retouch::Patch {
+            id: 1,
+            method: retouch::Method::Heal,
+            points: vec![[0.55, 0.5]],
+            radius: 0.03,
+            feather: 0.35,
+            opacity: 1.0,
+            source: None,
+            seed: 0,
+            remove: false,
+            fast: false,
+            more: Vec::new(),
+        });
+        edit
+    }
+
+    fn full_develop_bytes(engine: &GcEngine, base: &WorkingImage, edit: &Edit) -> (Vec<u8>, StageGlobals) {
+        let (w, h) = (base.width, base.height);
+        let (staged, globals) = apply_detail_stages_from_noise(
+            base.clone(), edit, None, None, 0.0, (0, 0), (w, h), true, true,
+        )
+        .expect("the full develop");
+        let encoded = finish_region(
+            engine, edit, FujifilmRequest::default(), 0.0, &staged, &[], (0, 0), (w, h),
+        )
+        .expect("the full finish");
+        let mut bgra = vec![0u8; w * h * 4];
+        for (pixel, px) in encoded.chunks_exact(3).enumerate() {
+            let o = pixel * 4;
+            bgra[o] = to8(px[2]);
+            bgra[o + 1] = to8(px[1]);
+            bgra[o + 2] = to8(px[0]);
+            bgra[o + 3] = 255;
+        }
+        (bgra, globals)
+    }
+
+    fn region_diff(base: &WorkingImage, full: &[u8], region: &[u8], roi: (usize, usize, usize, usize)) -> u8 {
+        let (w, _) = (base.width, base.height);
+        let mut worst = 0u8;
+        for row in 0..roi.3 {
+            for col in 0..roi.2 {
+                let f = ((roi.1 + row) * w + roi.0 + col) * 4;
+                let r = (row * roi.2 + col) * 4;
+                for c in 0..3 {
+                    worst = worst.max(full[f + c].abs_diff(region[r + c]));
+                }
+            }
+        }
+        worst
+    }
+
+    fn region_of(edit: &Edit, base: &WorkingImage) -> (usize, usize, usize, usize) {
+        let patch = edit.retouch.patches.first().expect("a patch");
+        let window = patch_window(patch, base.width, base.height).expect("a window");
+        let point = patch.points[0];
+        let r = patch.radius * base.width as f32;
+        let cx = (point[0] * base.width as f32) as usize;
+        let cy = (point[1] * base.width as f32) as usize;
+        let pad = (r.ceil() as usize).max(2) + 2;
+        let x0 = cx.saturating_sub(pad).max(window.0);
+        let y0 = cy.saturating_sub(pad).max(window.1);
+        let x1 = (cx + pad).min(window.2).min(base.width);
+        let y1 = (cy + pad).min(window.3).min(base.height);
+        (x0, y0, x1 - x0, y1 - y0)
+    }
+
+    #[test]
+    fn the_dirty_region_matches_the_full_develop_for_every_spot_edit() {
+        let engine = GcEngine::for_test();
+        let base = region_picture(480, 360);
+        let mut edits: Vec<(&str, Edit)> = Vec::new();
+
+        let add = region_edit();
+        let mut moved = add.clone();
+        moved.retouch.patches[0].points = vec![[0.62, 0.55]];
+        let mut resized = add.clone();
+        resized.retouch.patches[0].radius = 0.05;
+        let mut translucent = add.clone();
+        translucent.retouch.patches[0].opacity = 0.55;
+        let mut cloned = add.clone();
+        cloned.retouch.patches[0].method = retouch::Method::Clone;
+        cloned.retouch.patches[0].source = Some([0.06, -0.05]);
+        let mut deleted = add.clone();
+        deleted.retouch.patches.push(retouch::Patch {
+            id: 2,
+            method: retouch::Method::Clone,
+            points: vec![[0.2, 0.25]],
+            radius: 0.03,
+            feather: 0.3,
+            opacity: 1.0,
+            source: Some([0.05, 0.04]),
+            ..retouch::Patch::default()
+        });
+        deleted.retouch.patches.remove(0);
+        let mut overlapped = add.clone();
+        overlapped.retouch.patches.push(retouch::Patch {
+            id: 2,
+            method: retouch::Method::Clone,
+            points: vec![[0.58, 0.52]],
+            radius: 0.03,
+            feather: 0.2,
+            opacity: 0.8,
+            source: Some([-0.04, 0.06]),
+            ..retouch::Patch::default()
+        });
+        let mut edge = add.clone();
+        edge.retouch.patches[0].points = vec![[0.01, 0.73]];
+
+        edits.push(("add", add.clone()));
+        edits.push(("move", moved));
+        edits.push(("resize", resized));
+        edits.push(("opacity", translucent));
+        edits.push(("toggle heal/clone", cloned));
+        edits.push(("delete", deleted));
+        edits.push(("two overlapping", overlapped));
+        edits.push(("edge", edge));
+
+        for (name, edit) in edits {
+            let (full, mut globals) = full_develop_bytes(&engine, &base, &edit);
+            let roi = if name == "delete" {
+                region_of(&add, &base)
+            } else {
+                region_of(&edit, &base)
+            };
+            let previous = globals.retouch.as_ref();
+            let region = retouch_region_bytes(
+                &engine, &base, &edit, globals.lstar.as_mut(), previous,
+                FujifilmRequest::default(), 0.0,
+                (roi.2 as u32, roi.3 as u32),
+                (roi.0 as u32, roi.1 as u32, roi.2 as u32, roi.3 as u32),
+            )
+            .unwrap_or_else(|_| panic!("{name}: the region rail should serve"));
+            let worst = region_diff(&base, &full, &region, roi);
+            // Measured maximum: one 8-bit code over the full develop.
+            assert!(worst <= 2, "{name}: region differs by {worst}");
+        }
+    }
+
+    #[test]
+    fn the_region_with_local_contrast_stays_inside_its_tolerance() {
+        let engine = GcEngine::for_test();
+        let base = region_picture(480, 360);
+        for (name, texture, clarity, structure) in [
+            ("texture", 0.4, 0.0, 0.0),
+            ("clarity", 0.0, 0.4, 0.0),
+            ("structure", 0.0, 0.0, 0.4),
+            ("all", 0.4, 0.4, 0.4),
+        ] {
+            let mut edit = region_edit();
+            edit.detail.texture = texture;
+            edit.detail.clarity = clarity;
+            edit.detail.structure = structure;
+            let (full, mut globals) = full_develop_bytes(&engine, &base, &edit);
+            let roi = region_of(&edit, &base);
+            let previous = globals.retouch.as_ref();
+            let region = retouch_region_bytes(
+                &engine, &base, &edit, globals.lstar.as_mut(), previous,
+                FujifilmRequest::default(), 0.0,
+                (roi.2 as u32, roi.3 as u32),
+                (roi.0 as u32, roi.1 as u32, roi.2 as u32, roi.3 as u32),
+            )
+            .unwrap_or_else(|_| panic!("{name}: the region rail should serve"));
+            let worst = region_diff(&base, &full, &region, roi);
+            // Measured one code on every band, and on all three at once.
+            assert!(worst <= 2, "{name}: region differs by {worst}");
+        }
+    }
+
+    #[test]
+    fn the_region_rail_refuses_what_it_cannot_reproduce() {
+        let engine = GcEngine::for_test();
+        let base = region_picture(480, 360);
+        let edit = region_edit();
+        let (_, mut globals) = full_develop_bytes(&engine, &base, &edit);
+        let mut lstar = globals.lstar.take();
+        let previous = globals.retouch.take();
+        let serve = |edit: &Edit, plane: &mut Option<Vec<f32>>| {
+            retouch_region_bytes(
+                &engine, &base, edit, plane.as_mut(), previous.as_ref(),
+                FujifilmRequest::default(), 0.0,
+                (16, 16), (240, 160, 16, 16),
+            )
+        };
+        assert!(serve(&edit, &mut lstar).is_ok(), "the plain edit is served");
+
+        let mut dehaze = edit.clone();
+        dehaze.detail.dehaze = 0.5;
+        assert!(matches!(serve(&dehaze, &mut lstar), Err(RegionError::Fallback("dehaze"))));
+
+        let mut glow = edit.clone();
+        glow.highlight_diffusion = 1.0;
+        assert!(matches!(serve(&glow, &mut lstar), Err(RegionError::Fallback(_))));
+
+        // A missing automatic measurement is refused where the region
+        // would use it; a fixed threshold needs no measurement.
+        let mut auto = edit.clone();
+        auto.sharpen.auto_threshold = true;
+        let mut missing = None;
+        let refused = retouch_region_bytes(
+            &engine, &base, &auto, missing.as_mut(), previous.as_ref(),
+            FujifilmRequest::default(), 0.0,
+            (16, 16), (24, 18, 16, 16),
+        );
+        assert!(matches!(refused, Err(RegionError::Fallback(_))));
+        auto.sharpen.auto_threshold = false;
+        assert!(
+            serve(&auto, &mut missing).is_ok(),
+            "a fixed threshold needs no measurement"
+        );
     }
 }

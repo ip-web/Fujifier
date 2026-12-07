@@ -61,6 +61,14 @@ namespace Fujify.Services.PhotoEditor
         Large
     }
 
+    /// <summary>GreyCard's crystal shape: cubic is the classic coarse
+    /// grain, tabular is finer and more even for its size.</summary>
+    public enum GrainKind
+    {
+        Cubic,
+        Tabular
+    }
+
     public enum MonoColorFilter
     {
         None,
@@ -323,6 +331,7 @@ namespace Fujify.Services.PhotoEditor
         public FilmProfileId FilmProfile { get; set; } = FilmProfileId.Provia;
         public string? CustomLutId { get; set; }
         public float LutStrength { get; set; } = 100f; // 0..100
+        public float LutOverdrive { get; set; } = 0f; // 0..100; camera-only LUT extrapolation past 100% strength
         public MonoColorFilter MonoFilter { get; set; } = MonoColorFilter.None;
 
         public WhiteBalancePreset WhiteBalance { get; set; } = WhiteBalancePreset.AsShot;
@@ -338,6 +347,7 @@ namespace Fujify.Services.PhotoEditor
         public float Whites { get; set; } = 0f; // -100..100
         public float Blacks { get; set; } = 0f; // -100..100
         public int DynamicRange { get; set; } = 100; // 100, 200, 400
+        public float Tonality { get; set; } = 0f; // -100..100; Photon BasicTone axis (rendering deferred)
 
         public float Saturation { get; set; } = 0f; // -100..100
         public float Vibrance { get; set; } = 0f; // -100..100
@@ -355,6 +365,7 @@ namespace Fujify.Services.PhotoEditor
         public float SharpenRadius { get; set; } = 1.0f; // 0.5..3.0
         public float SharpenDetail { get; set; } = 25f; // 0..100
         public float SharpenMasking { get; set; } = 0f; // 0..100
+        public float SrgbSharpness { get; set; } = 0f; // -100..100; signed display sharpen (+)/soften (-), distinct from Sharpness
 
         // Granular Noise Reduction (Luminance + Color + Hot Pixels)
         public float NoiseReduction { get; set; } = 0f; // 0..100 (Luminance Amount)
@@ -372,11 +383,41 @@ namespace Fujify.Services.PhotoEditor
         public float GrainSizeNumeric { get; set; } = 25f; // 0..100
         public float GrainRoughness { get; set; } = 50f; // 0..100
 
+        // GreyCard-native detail fields. The Fujify sharpening, NR and grain
+        // fields above are kept but are not sent by the GreyCard mapper; the
+        // defaults here reproduce the untouched GreyCard JSON exactly.
+        public float GreyCardSharpenAmount { get; set; } = 0f; // 0..200 (%)
+        public float GreyCardSharpenRadius { get; set; } = 1.0f; // 0.5..3 (px)
+        public float GreyCardSharpenThreshold { get; set; } = 0f; // 0..10 (%); 0 is no threshold
+        // Capture sharpening. The defaults reproduce the GreyCard engine's
+        // own capture stage: enabled, auto radius, 0.75 px, 10 iterations,
+        // auto threshold, no threshold.
+        public bool GreyCardCaptureSharpenEnabled { get; set; } = true;
+        public bool GreyCardCaptureSharpenAutoRadius { get; set; } = true;
+        public float GreyCardCaptureSharpenRadius { get; set; } = 0.75f; // 0.5..3 (px)
+        public int GreyCardCaptureSharpenIterations { get; set; } = 10; // 1..20
+        public bool GreyCardCaptureSharpenAutoThreshold { get; set; } = true;
+        public float GreyCardCaptureSharpenThreshold { get; set; } = 0f; // 0..10 (%); 0 is no threshold
+        public bool GreyCardNoiseEnabled { get; set; } = false;
+        public float GreyCardNoiseStrength { get; set; } = 1.5f; // 0.5..3
+        public float GreyCardGrainAmount { get; set; } = 0f; // 0..2; 0 is off
+        public float GreyCardGrainSize { get; set; } = 0.5f; // 0.5..2
+        public float GreyCardGrainRoughness { get; set; } = 0.5f; // 0..1
+        public GrainKind GreyCardGrainKind { get; set; } = GrainKind.Cubic;
+
         // Optical & Film Emulation Shaders (HDF mist, red halation, bleach bypass, fade)
         public float HighlightDiffusion { get; set; } = 0f; // 0..100
         public float Halation { get; set; } = 0f; // 0..100
         public float BleachBypass { get; set; } = 0f; // 0..100
         public float Fade { get; set; } = 0f; // 0..100
+
+        // Camera optical FX (Photon recipe parity; existing engines ignore these)
+        public float Flash { get; set; } = 0f; // 0..100; flash-light look
+        public float Bloom { get; set; } = 0f; // 0..100; bloom glow, distinct from HighlightDiffusion
+        public float SoftLight { get; set; } = 0f; // 0..100; screen-blend diffusion
+        public float Dispersion { get; set; } = 0f; // 0..100; creative chromatic dispersion, not the lens CA fix
+        public float AddedNoise { get; set; } = 0f; // 0..100; adds luma+chroma noise, distinct from NoiseReduction
+        public float LowRes { get; set; } = 0f; // 0..100; block pixelation
 
         // Expanded Post-Crop Vignette
         public float Vignette { get; set; } = 0f; // -100..100
@@ -388,6 +429,8 @@ namespace Fujify.Services.PhotoEditor
 
         // 8-Band HSL Color Mixer, Point Color & 3-Way + Global Color Grading
         public ColorMixerSettings ColorMixer { get; set; } = new();
+        // Camera skin-tone band shift; top-level, not a ColorMixer band.
+        public HslBandAdjustment SkinAdjustment { get; set; } = default; // (0,0,0); per-component -100..100
         public List<PointColorTarget> PointColors { get; set; } = [];
         public ColorGradingSettings ColorGrading { get; set; } = new();
 
@@ -510,6 +553,7 @@ namespace Fujify.Services.PhotoEditor
                 CustomLutId = null;
             }
             LutStrength = 100f;
+            LutOverdrive = 0f;
             MonoFilter = MonoColorFilter.None;
             WhiteBalance = WhiteBalancePreset.AsShot;
             TemperatureKelvin = asShotKelvin;
@@ -523,6 +567,7 @@ namespace Fujify.Services.PhotoEditor
             Whites = 0f;
             Blacks = 0f;
             DynamicRange = 100;
+            Tonality = 0f;
             Saturation = 0f;
             Vibrance = 0f;
             ColorChrome = EffectStrength.Off;
@@ -536,6 +581,7 @@ namespace Fujify.Services.PhotoEditor
             SharpenRadius = 1.0f;
             SharpenDetail = 25f;
             SharpenMasking = 0f;
+            SrgbSharpness = 0f;
             NoiseReduction = 0f;
             NoiseReductionDetail = 50f;
             NoiseReductionContrast = 0f;
@@ -548,10 +594,31 @@ namespace Fujify.Services.PhotoEditor
             GrainAmount = 0f;
             GrainSizeNumeric = 25f;
             GrainRoughness = 50f;
+            GreyCardSharpenAmount = 0f;
+            GreyCardSharpenRadius = 1.0f;
+            GreyCardSharpenThreshold = 0f;
+            GreyCardCaptureSharpenEnabled = true;
+            GreyCardCaptureSharpenAutoRadius = true;
+            GreyCardCaptureSharpenRadius = 0.75f;
+            GreyCardCaptureSharpenIterations = 10;
+            GreyCardCaptureSharpenAutoThreshold = true;
+            GreyCardCaptureSharpenThreshold = 0f;
+            GreyCardNoiseEnabled = false;
+            GreyCardNoiseStrength = 1.5f;
+            GreyCardGrainAmount = 0f;
+            GreyCardGrainSize = 0.5f;
+            GreyCardGrainRoughness = 0.5f;
+            GreyCardGrainKind = GrainKind.Cubic;
             HighlightDiffusion = 0f;
             Halation = 0f;
             BleachBypass = 0f;
             Fade = 0f;
+            Flash = 0f;
+            Bloom = 0f;
+            SoftLight = 0f;
+            Dispersion = 0f;
+            AddedNoise = 0f;
+            LowRes = 0f;
             Vignette = 0f;
             VignetteMidpoint = 50f;
             VignetteRoundness = 0f;
@@ -559,6 +626,7 @@ namespace Fujify.Services.PhotoEditor
             VignetteHighlights = 0f;
             VignetteStyle = VignetteStyle.HighlightPriority;
             ColorMixer.Reset();
+            SkinAdjustment = default;
             PointColors.Clear();
             ColorGrading.Reset();
             Calibration.Reset();

@@ -787,6 +787,7 @@ namespace Fujify.ViewModels
             RaiseParametricCurveBindings();
             RaiseCalibrationBindings();
             RaiseGrayscaleMixBindings();
+            RaiseGreyCardDetailBindings();
         }
 
         // ---- Parametric Tone Curve ----

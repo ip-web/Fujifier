@@ -716,8 +716,15 @@ namespace Fujify.ViewModels
                 SelectedPhoto.EditParameters.FilmProfile == FilmProfileId.CustomLut &&
                 !CustomLutOptions.Any(c => string.Equals(c.CustomLutId, SelectedPhoto.EditParameters.CustomLutId, StringComparison.OrdinalIgnoreCase)))
             {
-                SelectedPhoto.EditParameters.FilmProfile = AreLutsInstalled ? FilmProfileId.Provia : FilmProfileId.Neutral;
+                string? missingId = SelectedPhoto.EditParameters.CustomLutId;
+                bool greyCard = RenderEngineSeam.GreyCardEngine(_renderEngineSeam) != null;
+                SelectedPhoto.EditParameters.FilmProfile =
+                    !greyCard && AreLutsInstalled ? FilmProfileId.Provia : FilmProfileId.Neutral;
                 SelectedPhoto.EditParameters.CustomLutId = null;
+                if (greyCard)
+                {
+                    StatusMessage = $"Custom LUT '{missingId}' was not found. Rendering without a LUT.";
+                }
             }
 
             OnPropertyChanged(nameof(HasCustomLuts));
@@ -730,6 +737,7 @@ namespace Fujify.ViewModels
 
         public void RefreshLutStatus()
         {
+            HookCustomLutErrors();
             var missing = _lutService.GetMissingLuts();
             MissingLutsCount = missing.Count;
             AreLutsInstalled = missing.Count == 0;
@@ -812,6 +820,8 @@ namespace Fujify.ViewModels
                     _isExplicitSliderDrag = false;
                     _interactiveDraftScale = 1.0f;
                     _interactiveSlowStreak = 0;
+                    if (IsSpotMode) IsSpotMode = false;
+                    if (IsRedEyeMode) IsRedEyeMode = false;
                     if (value != null)
                     {
                         value.IsSelected = true;
@@ -837,6 +847,14 @@ namespace Fujify.ViewModels
                     OnPropertyChanged(nameof(CanRedo));
                     NotifySelectionPropertiesChanged();
                     NotifyCommandStates();
+
+                    if (value != null && _isComparingOriginal)
+                    {
+                        // A different photo is never shown as the previous
+                        // photo's before frame.
+                        _isComparingOriginal = false;
+                        OnPropertyChanged(nameof(IsComparingOriginal));
+                    }
 
                     if (value != null)
                     {
@@ -1138,7 +1156,8 @@ namespace Fujify.ViewModels
             !IsLoupeViewMode || ShowMobileFloatingHistogram;
 
         public bool IsNativeGpuSurfaceVisible =>
-            !OperatingSystem.IsAndroid() && HasSelectedPhoto && !_nativeGpuUnsupported && !IsOverlayBlockingNativeGpu;
+            !OperatingSystem.IsAndroid() && HasSelectedPhoto && !_nativeGpuUnsupported &&
+            IsGpuOverlayActive && !IsOverlayBlockingNativeGpu;
 
         public bool IsNativeGpuActive =>
             _isNativeGpuAvailable && !_nativeGpuUnsupported && IsGpuOverlayActive && !IsOverlayBlockingNativeGpu && HasSelectedPhoto;
@@ -1303,15 +1322,17 @@ namespace Fujify.ViewModels
         {
             int w = Math.Max(100, widthPx);
             int h = Math.Max(100, heightPx);
+            int prevLong, nextLong;
             bool grewSignificantly;
             lock (_ctsLock)
             {
-                int prevLong = Math.Max(_viewportPhysW, _viewportPhysH);
-                int nextLong = Math.Max(w, h);
+                prevLong = Math.Max(_viewportPhysW, _viewportPhysH);
+                nextLong = Math.Max(w, h);
                 _viewportPhysW = w;
                 _viewportPhysH = h;
                 grewSignificantly = prevLong > 0 && nextLong > prevLong * 1.15;
             }
+            ScheduleFitPreviewForViewportChange(prevLong, nextLong);
 
             if (grewSignificantly && _activeFullRaw != null && IsFitZoom && SelectedPhoto != null && !_isExplicitSliderDrag)
             {
@@ -1350,6 +1371,15 @@ namespace Fujify.ViewModels
 
         private IRenderEngine AuxiliaryPreviewEngine =>
             _renderEngineSeam.Capabilities.IsAvailable ? _renderEngineSeam : _thumbRenderEngineSeam;
+
+        /// <summary>The GreyCard engine serves the open image itself; the
+        /// Fujify fallback and the Fujify selected engine serve wrapped
+        /// linear pixels.</summary>
+        private bool IsGreyCardPreviewActive =>
+            _renderEngineSeam.Capabilities.IsAvailable &&
+            _renderEngineSeam.Capabilities.SupportsCompare &&
+            _renderEngineSeam.Kind == RenderEngineKind.GreyCard &&
+            !IsRenderEngineFallbackActive;
 
         private RenderPreviewRequest ApplyPreviewCapabilities(RenderPreviewRequest request)
         {
@@ -1473,6 +1503,7 @@ namespace Fujify.ViewModels
                 !ReferenceEquals(oldFull, preview) &&
                 !ReferenceEquals(oldFull, full))
             {
+                ReleaseRetouchSourceForImage(oldFull);
                 oldFull.Dispose();
             }
         }
@@ -1511,6 +1542,7 @@ namespace Fujify.ViewModels
                 !ReferenceEquals(oldFull, _activePreviewOpenImage) &&
                 !ReferenceEquals(oldFull, _activeFullOpenImage))
             {
+                ReleaseRetouchSourceForImage(oldFull);
                 oldFull.Dispose();
             }
         }
@@ -3207,7 +3239,7 @@ namespace Fujify.ViewModels
         }
 
         /// <summary>S-L4: Adobe .lcp import is GreyCard only.</summary>
-        public bool SupportsLcpImport => _renderEngineSeam is GreyCardRenderEngine;
+        public bool SupportsLcpImport => RenderEngineSeam.GreyCardEngine(_renderEngineSeam) != null;
 
         public string ActiveLensProfileDisplay =>
             !string.IsNullOrWhiteSpace(CurrentEdit.LensLcpFile)
@@ -3351,7 +3383,7 @@ namespace Fujify.ViewModels
 
         private async Task ExecuteImportLensProfileAsync()
         {
-            if (_renderEngineSeam is not GreyCardRenderEngine greyEngine)
+            if (RenderEngineSeam.GreyCardEngine(_renderEngineSeam) is not { } greyEngine)
             {
                 StatusMessage = "Adobe lens profiles are imported on the GreyCard engine.";
                 return;
@@ -3418,7 +3450,7 @@ namespace Fujify.ViewModels
         {
             FilteredLensProfiles.Clear();
             _lcpFiles.Clear();
-            if (_renderEngineSeam is GreyCardRenderEngine greyEngine &&
+            if (RenderEngineSeam.GreyCardEngine(_renderEngineSeam) is { } greyEngine &&
                 (_activePreviewOpenImage ?? _activeFullOpenImage) is GreyCardOpenImage greyImage)
             {
                 // S-L4: the GreyCard database's lenses, on the body's
@@ -4336,8 +4368,8 @@ namespace Fujify.ViewModels
                 var (asShotK, asShotTint) = WhiteBalanceMath.EstimateAsShotTemperatureAndTint(decoded.WbCoeffs, decoded.CamToSrgb);
                 LensfunMatchResult lensMatch;
                 GreyCardLensReport? greyLens = null;
-                if (_renderEngineSeam is GreyCardRenderEngine greyEngine &&
-                    openImage is GreyCardOpenImage greyImage)
+                if (RenderEngineSeam.TryGetGreyCardLensSource(
+                        _renderEngineSeam, openImage, out var greyEngine, out var greyImage))
                 {
                     // S-L4: the GreyCard rail asks its own database; it
                     // never calls Fujify's lensfun code.
@@ -4626,7 +4658,11 @@ namespace Fujify.ViewModels
                 if (IsFullResolutionPreview && !keepLowResCropProxy)
                 {
                     _activeDecodedRaw = fullRaw;
-                    if (!IsFitZoom && ReferencePixelWidth > 0 && ReferencePixelWidth != fullRaw.Width)
+                    // With a retouch the reference frame is the full display
+                    // canvas (crop and turn applied), not the sensor frame:
+                    // the ROI, the pointer and the overlay all measure it.
+                    bool retouchCanvas = IsGreyCardPreviewActive && item.EditParameters.Spots.Count > 0;
+                    if (!retouchCanvas && !IsFitZoom && ReferencePixelWidth > 0 && ReferencePixelWidth != fullRaw.Width)
                     {
                         double ratio = (double)ReferencePixelWidth / fullRaw.Width;
                         _zoomLevel = Math.Clamp(_zoomLevel * ratio, 0.05, 6.0);
@@ -4635,8 +4671,16 @@ namespace Fujify.ViewModels
                     }
                     if (!deferMobileHeavyWork)
                     {
-                        ReferencePixelWidth = fullRaw.Width;
-                        ReferencePixelHeight = fullRaw.Height;
+                        if (retouchCanvas)
+                        {
+                            (ReferencePixelWidth, ReferencePixelHeight) = SpotCoordinateMapper.CanvasSize(
+                                item.EditParameters, fullRaw.Width, fullRaw.Height);
+                        }
+                        else
+                        {
+                            ReferencePixelWidth = fullRaw.Width;
+                            ReferencePixelHeight = fullRaw.Height;
+                        }
                         ImageDimensionsText = $"{fullRaw.Width}×{fullRaw.Height} px";
                         StatusMessage = $"Full resolution {item.FileName} ({fullRaw.Width}×{fullRaw.Height} px, {sw.ElapsedMilliseconds} ms)";
                         ScheduleRender(immediate: true, saveToCatalog: false);
@@ -4680,8 +4724,13 @@ namespace Fujify.ViewModels
                 float asShotK = item.AsShotKelvin;
                 float asShotTint = item.AsShotTint;
 
+                IOpenImage? compareImage = IsGreyCardPreviewActive
+                    ? _activeSeamDisplayImage ?? _activeSeamFullImage
+                    : FujifyOpenImage.Wrap(fullRaw, fullRaw, hasFullResolution: false, sourcePath: null);
+                if (compareImage == null) return;
+
                 var frame = await AuxiliaryPreviewEngine.RenderPreviewAsync(
-                    FujifyOpenImage.Wrap(fullRaw, fullRaw, hasFullResolution: false, sourcePath: null),
+                    compareImage,
                     editSnapshot, baseLift, asShotK, asShotTint,
                     ApplyPreviewCapabilities(new RenderPreviewRequest(
                         ForceNeutralCompare: true,
@@ -4793,6 +4842,15 @@ namespace Fujify.ViewModels
                     RenderTimingText = "Original Reference • cached JPG";
                     return;
                 }
+            }
+
+            if (IsGreyCardPreviewActive)
+            {
+                // The GreyCard seam owns the open image: let the normal
+                // preview or region path render the neutral frame with the
+                // same generation and cancellation as a graded render.
+                ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
+                return;
             }
 
             // 3. First-time generation: render full-res neutral compare once, cache as full-size JPEG + WriteableBitmap
@@ -5398,6 +5456,13 @@ namespace Fujify.ViewModels
             {
                 return false;
             }
+            // The GreyCard seam owns the picture; the Fujify Skia finish
+            // carries the old engine's retouch and colour, so it must not
+            // take the editor preview over.
+            if (IsGreyCardPreviewActive)
+            {
+                return false;
+            }
             if (!GpuPhotoRenderPipeline.CanUseGpuFastPath(
                     snapshot,
                     hasOverlayMask: GetActiveMaskOverlayId() != null,
@@ -5837,6 +5902,10 @@ namespace Fujify.ViewModels
 
         private void ScheduleRender(bool immediate = false, bool skipDebounce = false, bool saveToCatalog = true)
         {
+            // S43: a new edit supersedes the idle whole-frame settle an
+            // incremental spot update scheduled.
+            CancellationTokenSource? retouchSettle = Interlocked.Exchange(ref _retouchSettleCts, null);
+            try { retouchSettle?.Cancel(); } catch { }
             RefreshUnappliedControls();
             if (!_suppressRender && saveToCatalog && SelectedPhoto != null && !_isExplicitSliderDrag)
             {
@@ -6110,8 +6179,14 @@ namespace Fujify.ViewModels
             }, ct);
         }
 
-        private async Task RenderRegionPreviewAsync(long gen, int roiX, int roiY, int roiW, int roiH)
+        private async Task RenderRegionPreviewAsync(
+            long gen, int roiX, int roiY, int roiW, int roiH, bool forceRetouchFull = false)
         {
+            if (await TryRenderRetouchRegionPreviewAsync(
+                    gen, roiX, roiY, roiW, roiH, forceRetouchFull).ConfigureAwait(false))
+            {
+                return;
+            }
             var raw = _activeFullRaw;
             var photo = SelectedPhoto;
             if (raw == null || photo == null || !string.Equals(_activeDecodedPath, photo.FilePath, StringComparison.OrdinalIgnoreCase))
@@ -6294,8 +6369,25 @@ namespace Fujify.ViewModels
             return wb;
         }
 
-        private async Task RenderActivePreviewAsync(long gen, bool useFullRes)
+        private async Task RenderActivePreviewAsync(
+            long gen, bool useFullRes, bool forceRetouchFull = false)
         {
+            // S40 follow-up: with a retouch the one full-develop render is
+            // kept and every view derives from it; no edit means the
+            // reduced preview path below is untouched.
+            if (await TryRenderRetouchFitPreviewAsync(gen, forceRetouchFull).ConfigureAwait(false))
+            {
+                return;
+            }
+            // S40: a retouch changes the developed picture as a patch is
+            // dragged or its source is chosen; the fit preview must use the
+            // full-resolution develop so the binned decode cannot reorder
+            // the patch. Zero patches keeps the reduced path.
+            if (IsGreyCardPreviewActive &&
+                SelectedPhoto?.EditParameters?.HasRetouchOrLensBlurModifications == true)
+            {
+                useFullRes = true;
+            }
             var raw = useFullRes ? (_activeFullRaw ?? _activeDecodedRaw) : GetEffectiveDisplayRaw();
             var photo = SelectedPhoto;
             if (raw == null || photo == null || !string.Equals(_activeDecodedPath, photo.FilePath, StringComparison.OrdinalIgnoreCase))
@@ -6337,6 +6429,13 @@ namespace Fujify.ViewModels
                     ? _activeSeamFullImage
                     : _activeSeamDisplayImage;
                 seamImage ??= FujifyOpenImage.Wrap(raw, raw, hasFullResolution: false, sourcePath: null);
+                bool fullFit = ReferenceEquals(raw, _activeFullRaw);
+                int fitVpW, fitVpH;
+                lock (_ctsLock)
+                {
+                    fitVpW = _viewportPhysW > 100 ? _viewportPhysW : 1600;
+                    fitVpH = _viewportPhysH > 100 ? _viewportPhysH : 1000;
+                }
                 var request = ApplyPreviewCapabilities(new RenderPreviewRequest(
                     ForceNeutralCompare: compare,
                     IsCroppedCanvas: applyCrop,
@@ -6346,7 +6445,11 @@ namespace Fujify.ViewModels
                     VisualizeSpots: VisualizeSpots && !compare,
                     IsInteractiveDraft: false,
                     ApplyStraighten: applyStraighten,
-                    UseFullResolution: ReferenceEquals(raw, _activeFullRaw),
+                    UseFullResolution: fullFit,
+                    // The reduced fit preview falls back to the app's
+                    // 1600-long-edge default before the viewport is known.
+                    ViewportWidth: fullFit ? 0 : fitVpW,
+                    ViewportHeight: fullFit ? 0 : fitVpH,
                     Generation: (ulong)gen));
 
                 EnsureViewportHost();

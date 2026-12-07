@@ -33,6 +33,15 @@ namespace Fujify.Localization
                 ["TaglineMain"] = "누구나 즐기는 후지필름 컬러 사이언스",
                 ["TaglineSub"] = "RAW 사진을 가져와 후지필름 필름 시뮬레이션의 감성을 즐겨보세요",
                 ["Settings"] = "설정",
+                ["EditorOpticalEffects"] = "OPTICAL EFFECTS",
+                ["EditorHighlightDiffusion"] = "Highlight Diffusion",
+                ["EditorHalation"] = "Halation",
+                ["EditorBleachBypass"] = "Bleach Bypass",
+                ["EditorFade"] = "Fade",
+                ["EditorTint"] = "틴트",
+                ["EditorGrainSize"] = "그레인 크기",
+                ["EditorGrainSmall"] = "작게",
+                ["EditorGrainLarge"] = "크게",
                 ["General"] = "일반",
                 ["About"] = "정보",
                 ["Website"] = "웹사이트",
@@ -337,6 +346,25 @@ namespace Fujify.Localization
                 ["AutoOpenInCaptureOneDesc"] = "처리가 완료되면 변환된 RAF와 함께 Capture One을 자동으로 실행합니다",
             };
             dict["EditorExportWideGamutNote"] = "넓은 색 영역 내보내기는 디스플레이 sRGB로 제한된 결과에서 픽셀을 변환합니다. sRGB 밖의 새 색상은 복원되지 않습니다.";
+            dict["EditorGcOutputSharpen"] = "Output sharpening";
+            dict["EditorGcAmount"] = "Amount";
+            dict["EditorGcRadius"] = "Radius";
+            dict["EditorGcThreshold"] = "Threshold";
+            dict["EditorGcCaptureSharpen"] = "Capture sharpening";
+            dict["EditorGcCaptureEnabled"] = "Enabled";
+            dict["EditorGcAutoRadius"] = "Auto radius";
+            dict["EditorGcAutoThreshold"] = "Auto threshold";
+            dict["EditorGcIterations"] = "Iterations";
+            dict["EditorGcNoiseReduction"] = "Noise reduction";
+            dict["EditorGcNoiseEnabled"] = "Enabled";
+            dict["EditorGcStrength"] = "Strength";
+            dict["EditorGcSize"] = "Size";
+            dict["EditorGcKind"] = "Kind";
+            dict["EditorGcKindCubic"] = "Cubic";
+            dict["EditorGcKindTabular"] = "Tabular";
+            dict["EditorGcNoticeTitle"] = "GreyCard engine";
+            dict["EditorGcNoticeMessage"] = "Saved controls not applied by the GreyCard engine: {0}. Their values are kept; nothing was rewritten.";
+            dict["EditorGcNoticeDismiss"] = "Dismiss";
             _translations["ko"] = dict;
         }
     }

@@ -146,7 +146,23 @@ namespace Fujify.ViewModels
                     MaskComponentType.ColorRange => "Color",
                     _ => "Mask"
                 }).Distinct());
-                return Model.IsInverted ? $"{tools} (Inverted)" : tools;
+                string summary = Model.IsInverted ? $"{tools} (Inverted)" : tools;
+                return UnsupportedNotice == null
+                    ? summary
+                    : $"{summary} · Not supported on this engine: {UnsupportedNotice}";
+            }
+        }
+
+        private string? _unsupportedNotice;
+        public string? UnsupportedNotice
+        {
+            get => _unsupportedNotice;
+            set
+            {
+                if (SetProperty(ref _unsupportedNotice, value))
+                {
+                    OnPropertyChanged(nameof(SummaryText));
+                }
             }
         }
 
@@ -1167,27 +1183,15 @@ namespace Fujify.ViewModels
             return (1.0, 1.0);
         }
 
-        public (float Ux, float Uy) DisplayedNormalizedToUncropped(float dx, float dy)
-        {
-            if (!IsCropMode && CurrentEdit.HasCrop)
-            {
-                return (
-                    Math.Clamp(CurrentEdit.CropLeft + dx * CurrentEdit.CropWidth, 0f, 1f),
-                    Math.Clamp(CurrentEdit.CropTop + dy * CurrentEdit.CropHeight, 0f, 1f));
-            }
-            return (Math.Clamp(dx, 0f, 1f), Math.Clamp(dy, 0f, 1f));
-        }
+        public (float Ux, float Uy) DisplayedNormalizedToUncropped(float dx, float dy) =>
+            IsCropMode
+                ? (Math.Clamp(dx, 0f, 1f), Math.Clamp(dy, 0f, 1f))
+                : SpotCoordinateMapper.DisplayedToPlane(CurrentEdit, dx, dy, SpotSourceAspect);
 
-        public (float Dx, float Dy) UncroppedToDisplayedNormalized(float ux, float uy)
-        {
-            if (!IsCropMode && CurrentEdit.HasCrop)
-            {
-                float cw = MathF.Max(0.01f, CurrentEdit.CropWidth);
-                float ch = MathF.Max(0.01f, CurrentEdit.CropHeight);
-                return ((ux - CurrentEdit.CropLeft) / cw, (uy - CurrentEdit.CropTop) / ch);
-            }
-            return (ux, uy);
-        }
+        public (float Dx, float Dy) UncroppedToDisplayedNormalized(float ux, float uy) =>
+            IsCropMode
+                ? (ux, uy)
+                : SpotCoordinateMapper.PlaneToDisplayed(CurrentEdit, ux, uy, SpotSourceAspect);
 
         public MaskComponent CreateMaskWithComponent(MaskComponentType type, MaskBooleanOp op, bool initializeDefaults)
         {
@@ -1403,9 +1407,27 @@ namespace Fujify.ViewModels
 
             Masks.Clear();
             MaskItemViewModel? nextSelected = null;
+            bool greyCardMasks = _renderEngineSeam.Kind == RenderEngineKind.GreyCard &&
+                !(_renderEngineSeam is FallbackRenderEngine { IsFallbackActive: true });
+            List<UnsupportedMask> unsupported = greyCardMasks
+                ? GreyCardMaskConverter.Convert(
+                    CurrentEdit.Masks, GreyCardEditMapper.DefaultFrameAspect).Unsupported
+                : new List<UnsupportedMask>();
             foreach (var mask in CurrentEdit.Masks)
             {
                 var vm = new MaskItemViewModel(mask);
+                if (greyCardMasks)
+                {
+                    string[] fields = unsupported
+                        .Where(u => string.Equals(u.MaskId, mask.Id, StringComparison.Ordinal))
+                        .Select(u => u.Field)
+                        .Distinct()
+                        .ToArray();
+                    if (fields.Length > 0)
+                    {
+                        vm.UnsupportedNotice = string.Join(", ", fields);
+                    }
+                }
                 Masks.Add(vm);
                 if (nextSelected == null || string.Equals(mask.Id, targetMaskId, StringComparison.Ordinal))
                 {

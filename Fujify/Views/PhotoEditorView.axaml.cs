@@ -661,6 +661,10 @@ namespace Fujify.Views
                         _gpuPreviewCanvas.Height = _boundVm.ReferencePixelHeight;
                 }
             }
+            else if (e.PropertyName is nameof(PhotoEditorViewModel.IsRetouchRefining))
+            {
+                UpdateSpotOverlay();
+            }
             else if (e.PropertyName is nameof(PhotoEditorViewModel.CropHeight)
                 or nameof(PhotoEditorViewModel.CropOverlay)
                 or nameof(PhotoEditorViewModel.PerspectiveGuidesCount)

@@ -270,7 +270,7 @@
                                 </UniformGrid>
                             </Grid>
 
-                            <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto" Margin="0,2,0,0">
+                            <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" Margin="0,2,0,0">
                                 <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,6,4">
                                     <Grid ColumnDefinitions="*,Auto">
                                         <TextBlock Text="{loc:Loc EditorWbShiftRed}" FontSize="10" Foreground="#FFE8E8F0"/>
@@ -286,14 +286,22 @@
                                     <Slider Minimum="-9" Maximum="9" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding WbShiftBlue}"/>
                                 </StackPanel>
 
-                                <StackPanel Grid.Row="1" Grid.Column="0" Margin="0,0,6,4">
+                                <StackPanel Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" Margin="0,0,0,4">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="{loc:Loc EditorTint}" FontSize="10" Foreground="#FFE8E8F0"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Tint, StringFormat='{}{0:+0;-0;0}'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                    </Grid>
+                                    <Slider Minimum="-100" Maximum="100" Value="{Binding Tint}"/>
+                                </StackPanel>
+
+                                <StackPanel Grid.Row="2" Grid.Column="0" Margin="0,0,6,4">
                                     <Grid ColumnDefinitions="*,Auto">
                                         <TextBlock Text="{loc:Loc EditorHighlightTone}" FontSize="10" Foreground="#FFE8E8F0"/>
                                         <TextBlock Grid.Column="1" Text="{Binding Highlights, StringFormat='{}{0:+0;-0;0}'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
                                     </Grid>
                                     <Slider Minimum="-100" Maximum="100" Value="{Binding Highlights}"/>
                                 </StackPanel>
-                                <StackPanel Grid.Row="1" Grid.Column="1" Margin="6,0,0,4">
+                                <StackPanel Grid.Row="2" Grid.Column="1" Margin="6,0,0,4">
                                     <Grid ColumnDefinitions="*,Auto">
                                         <TextBlock Text="{loc:Loc EditorShadowTone}" FontSize="10" Foreground="#FFE8E8F0"/>
                                         <TextBlock Grid.Column="1" Text="{Binding Shadows, StringFormat='{}{0:+0;-0;0}'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
@@ -301,14 +309,14 @@
                                     <Slider Minimum="-100" Maximum="100" Value="{Binding Shadows}"/>
                                 </StackPanel>
 
-                                <StackPanel Grid.Row="2" Grid.Column="0" Margin="0,0,6,0">
+                                <StackPanel Grid.Row="3" Grid.Column="0" Margin="0,0,6,0">
                                     <Grid ColumnDefinitions="*,Auto">
                                         <TextBlock Text="{loc:Loc EditorContrast}" FontSize="10" Foreground="#FFE8E8F0"/>
                                         <TextBlock Grid.Column="1" Text="{Binding Contrast, StringFormat='{}{0:+0;-0;0}'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
                                     </Grid>
                                     <Slider Minimum="-100" Maximum="100" Value="{Binding Contrast}"/>
                                 </StackPanel>
-                                <StackPanel Grid.Row="2" Grid.Column="1" Margin="6,0,0,0">
+                                <StackPanel Grid.Row="3" Grid.Column="1" Margin="6,0,0,0">
                                     <Grid ColumnDefinitions="*,Auto">
                                         <TextBlock Text="{loc:Loc EditorSaturation}" FontSize="10" Foreground="#FFE8E8F0"/>
                                         <TextBlock Grid.Column="1" Text="{Binding Saturation, StringFormat='{}{0:+0;-0;0}'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
@@ -316,14 +324,14 @@
                                     <Slider Minimum="-100" Maximum="100" Value="{Binding Saturation}"/>
                                 </StackPanel>
 
-                                <StackPanel Grid.Row="3" Grid.Column="0" Margin="0,4,6,0">
+                                <StackPanel Grid.Row="4" Grid.Column="0" Margin="0,4,6,0">
                                     <Grid ColumnDefinitions="*,Auto">
                                         <TextBlock Text="HDF Bloom" FontSize="10" Foreground="#FFE8E8F0"/>
                                         <TextBlock Grid.Column="1" Text="{Binding HighlightDiffusion, StringFormat='{}{0:F0}%'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
                                     </Grid>
                                     <Slider Minimum="0" Maximum="100" Value="{Binding HighlightDiffusion}"/>
                                 </StackPanel>
-                                <StackPanel Grid.Row="3" Grid.Column="1" Margin="6,4,0,0">
+                                <StackPanel Grid.Row="4" Grid.Column="1" Margin="6,4,0,0">
                                     <Grid ColumnDefinitions="*,Auto">
                                         <TextBlock Text="Red Halation" FontSize="10" Foreground="#FFE8E8F0"/>
                                         <TextBlock Grid.Column="1" Text="{Binding Halation, StringFormat='{}{0:F0}%'}" FontSize="10" Foreground="{DynamicResource AppAccentLightBrush}"/>
@@ -357,6 +365,14 @@
                                     <Button Classes="cam-pill" Classes.active="{Binding IsGrainOff}" Command="{Binding SetGrainCommand}" CommandParameter="Off" Content="Off" Margin="2,0" Height="26" FontSize="9.5"/>
                                     <Button Classes="cam-pill" Classes.active="{Binding IsGrainWeak}" Command="{Binding SetGrainCommand}" CommandParameter="Weak" Content="Weak" Margin="2,0" Height="26" FontSize="9.5"/>
                                     <Button Classes="cam-pill" Classes.active="{Binding IsGrainStrong}" Command="{Binding SetGrainCommand}" CommandParameter="Strong" Content="Strong" Margin="2,0" Height="26" FontSize="9.5"/>
+                                </UniformGrid>
+                            </Grid>
+
+                            <Grid ColumnDefinitions="Auto,*">
+                                <TextBlock Grid.Column="0" Text="{loc:Loc EditorGrainSize}" FontSize="10.5" Foreground="#FFE8E8F0" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <UniformGrid Grid.Column="1" Columns="2">
+                                    <Button Classes="cam-pill" Classes.active="{Binding IsGrainSizeSmall}" Command="{Binding SetGrainSizeCommand}" CommandParameter="Small" Content="{loc:Loc EditorGrainSmall}" Margin="2,0" Height="26" FontSize="9.5"/>
+                                    <Button Classes="cam-pill" Classes.active="{Binding IsGrainSizeLarge}" Command="{Binding SetGrainSizeCommand}" CommandParameter="Large" Content="{loc:Loc EditorGrainLarge}" Margin="2,0" Height="26" FontSize="9.5"/>
                                 </UniformGrid>
                             </Grid>
 

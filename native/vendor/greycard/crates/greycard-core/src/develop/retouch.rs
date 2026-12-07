@@ -160,6 +160,95 @@ pub fn apply(
     apply_replacement(image, region, &replacement, opacity);
 }
 
+/// [`apply`] on a picture that is `origin` of the full frame the
+/// region was measured on: the window, its cover and its ring are the
+/// full frame's, and the pixels they name are read and written in this
+/// picture's own coordinates. A crop of the develop therefore comes out
+/// as the same pixels the whole develop makes, to the bit.
+pub fn apply_at(
+    image: &mut WorkingImage,
+    region: &Region,
+    origin: (usize, usize),
+    offset: (i32, i32),
+    method: Method,
+    opacity: f32,
+) {
+    let (w, h) = (region.width, region.height);
+    let read = |image: &WorkingImage, fx: i64, fy: i64| -> [f32; 3] {
+        let lx = (fx - origin.0 as i64).clamp(0, image.width as i64 - 1) as usize;
+        let ly = (fy - origin.1 as i64).clamp(0, image.height as i64 - 1) as usize;
+        let i = (ly * image.width + lx) * 3;
+        [image.data[i], image.data[i + 1], image.data[i + 2]]
+    };
+    let mut src = vec![0.0f32; w * h * 3];
+    for y in 0..h {
+        for x in 0..w {
+            let px = read(
+                image,
+                region.x as i64 + x as i64 + offset.0 as i64,
+                region.y as i64 + y as i64 + offset.1 as i64,
+            );
+            src[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&px);
+        }
+    }
+    let replacement = match method {
+        Method::Clone => src,
+        Method::Heal => {
+            let mut dst = vec![0.0f32; w * h * 3];
+            for y in 0..h {
+                for x in 0..w {
+                    let px = read(
+                        image,
+                        region.x as i64 + x as i64,
+                        region.y as i64 + y as i64,
+                    );
+                    dst[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&px);
+                }
+            }
+            let sigma = (region.radius() / 2.0).max(1.5);
+            let src_low = blur(&src, w, h, sigma, None);
+            let outside: Vec<f32> = region.cover.iter().map(|c| 1.0 - c).collect();
+            let dst_low = blur(&dst, w, h, sigma, Some(&outside));
+            src.iter()
+                .zip(&src_low)
+                .zip(&dst_low)
+                .map(|((s, sl), dl)| s - sl + dl)
+                .collect()
+        }
+    };
+    apply_replacement_at(image, region, origin, &replacement, opacity);
+}
+
+/// Blend `replacement`, the region's window in the full frame's own
+/// values, into the crop whose top-left corner is `origin`.
+pub fn apply_replacement_at(
+    image: &mut WorkingImage,
+    region: &Region,
+    origin: (usize, usize),
+    replacement: &[f32],
+    opacity: f32,
+) {
+    let w = region.width;
+    for y in 0..region.height {
+        for x in 0..w {
+            let a = (region.cover[y * w + x] * opacity).clamp(0.0, 1.0);
+            if a <= 0.0 {
+                continue;
+            }
+            let lx = region.x as i64 + x as i64 - origin.0 as i64;
+            let ly = region.y as i64 + y as i64 - origin.1 as i64;
+            if lx < 0 || ly < 0 || lx >= image.width as i64 || ly >= image.height as i64 {
+                continue;
+            }
+            let i = ((ly as usize) * image.width + lx as usize) * 3;
+            let j = (y * w + x) * 3;
+            for c in 0..3 {
+                image.data[i + c] += (replacement[j + c] - image.data[i + c]) * a;
+            }
+        }
+    }
+}
+
 /// Blend `replacement`, the region's window in the picture's own
 /// values, into the picture under the coverage at `opacity`.
 pub fn apply_replacement(

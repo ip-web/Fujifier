@@ -75,7 +75,8 @@ namespace Fujify.Tests
                 ExposureEv = 0f,
                 NoiseReduction = 0f,
                 ColorNoiseReduction = 0f,
-                RemoveHotPixels = false
+                RemoveHotPixels = false,
+                GreyCardSharpenAmount = 0f
             };
 
             var baseline = Render(baselineEdit);
@@ -118,8 +119,15 @@ namespace Fujify.Tests
             var sDown = RenderStats("structure -80", structureDown);
 
             var sharpUp = baselineEdit.Clone();
-            sharpUp.Sharpness = 80f;
-            var shUp = RenderStats("sharpness +80", sharpUp);
+            sharpUp.GreyCardSharpenAmount = 80f;
+            var shUp = RenderStats("GreyCard sharpen 80", sharpUp);
+
+            // The S19 case predates the GreyCard mapper: the Fujify amount
+            // is kept in the edit but is not sent (WriteSharpen), so on its
+            // own it must leave the picture untouched.
+            var legacySharp = baselineEdit.Clone();
+            legacySharp.Sharpness = 80f;
+            var legacySh = RenderStats("legacy sharpness 80 (not mapped)", legacySharp);
 
             var nrUp = baselineEdit.Clone();
             nrUp.NoiseReduction = 80f;
@@ -142,7 +150,9 @@ namespace Fujify.Tests
             Assert.True(sDown.BroadScale < baseStats.BroadScale * 0.98,
                 $"{name}: structure -80 should soften broad contrast ({baseStats.BroadScale:F4} -> {sDown.BroadScale:F4})");
             Assert.True(shUp.HighFrequency > baseStats.HighFrequency * 1.02,
-                $"{name}: sharpness +80 should add fine detail ({baseStats.HighFrequency:F4} -> {shUp.HighFrequency:F4})");
+                $"{name}: GreyCard output sharpen +80 should add fine detail ({baseStats.HighFrequency:F4} -> {shUp.HighFrequency:F4})");
+            Assert.True(Math.Abs(legacySh.HighFrequency - baseStats.HighFrequency) <= baseStats.HighFrequency * 0.01,
+                $"{name}: the unmapped Fujify sharpness must not change fine detail ({baseStats.HighFrequency:F4} -> {legacySh.HighFrequency:F4})");
             // These corpus frames are low-ISO: the profiled denoiser estimates
             // no noise and correctly leaves them alone. The direction is
             // covered on a noisy synthetic buffer by the S19 stage test.

@@ -33,6 +33,15 @@ namespace Fujify.Localization
                 ["TaglineMain"] = "すべての写真家に富士フイルムの画質を",
                 ["TaglineSub"] = "RAW写真をインポートして、富士フイルムのフィルムシミュレーションを体験しましょう",
                 ["Settings"] = "設定",
+                ["EditorOpticalEffects"] = "OPTICAL EFFECTS",
+                ["EditorHighlightDiffusion"] = "Highlight Diffusion",
+                ["EditorHalation"] = "Halation",
+                ["EditorBleachBypass"] = "Bleach Bypass",
+                ["EditorFade"] = "Fade",
+                ["EditorTint"] = "ティント",
+                ["EditorGrainSize"] = "粒子サイズ",
+                ["EditorGrainSmall"] = "小",
+                ["EditorGrainLarge"] = "大",
                 ["General"] = "一般",
                 ["About"] = "情報",
                 ["Website"] = "ウェブサイト",
@@ -337,6 +346,25 @@ namespace Fujify.Localization
                 ["AutoOpenInCaptureOneDesc"] = "処理完了後、自動的にCapture Oneを起動して変換済みRAFを読み込みます",
             };
             dict["EditorExportWideGamutNote"] = "広色域エクスポートは表示sRGBに制限された結果からピクセルを変換します。sRGB外の新しい色は復元されません。";
+            dict["EditorGcOutputSharpen"] = "Output sharpening";
+            dict["EditorGcAmount"] = "Amount";
+            dict["EditorGcRadius"] = "Radius";
+            dict["EditorGcThreshold"] = "Threshold";
+            dict["EditorGcCaptureSharpen"] = "Capture sharpening";
+            dict["EditorGcCaptureEnabled"] = "Enabled";
+            dict["EditorGcAutoRadius"] = "Auto radius";
+            dict["EditorGcAutoThreshold"] = "Auto threshold";
+            dict["EditorGcIterations"] = "Iterations";
+            dict["EditorGcNoiseReduction"] = "Noise reduction";
+            dict["EditorGcNoiseEnabled"] = "Enabled";
+            dict["EditorGcStrength"] = "Strength";
+            dict["EditorGcSize"] = "Size";
+            dict["EditorGcKind"] = "Kind";
+            dict["EditorGcKindCubic"] = "Cubic";
+            dict["EditorGcKindTabular"] = "Tabular";
+            dict["EditorGcNoticeTitle"] = "GreyCard engine";
+            dict["EditorGcNoticeMessage"] = "Saved controls not applied by the GreyCard engine: {0}. Their values are kept; nothing was rewritten.";
+            dict["EditorGcNoticeDismiss"] = "Dismiss";
             _translations["ja"] = dict;
         }
     }

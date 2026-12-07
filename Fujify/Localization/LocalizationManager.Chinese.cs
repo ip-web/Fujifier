@@ -33,6 +33,15 @@ namespace Fujify.Localization
                 ["TaglineMain"] = "人人皆可体验富士色彩科学",
                 ["TaglineSub"] = "导入您的 RAW 照片，畅享富士经典胶片模拟效果",
                 ["Settings"] = "设置",
+                ["EditorOpticalEffects"] = "OPTICAL EFFECTS",
+                ["EditorHighlightDiffusion"] = "Highlight Diffusion",
+                ["EditorHalation"] = "Halation",
+                ["EditorBleachBypass"] = "Bleach Bypass",
+                ["EditorFade"] = "Fade",
+                ["EditorTint"] = "色调",
+                ["EditorGrainSize"] = "颗粒大小",
+                ["EditorGrainSmall"] = "小",
+                ["EditorGrainLarge"] = "大",
                 ["General"] = "常规",
                 ["About"] = "关于",
                 ["Website"] = "官方网站",
@@ -337,6 +346,25 @@ namespace Fujify.Localization
                 ["AutoOpenInCaptureOneDesc"] = "处理完成后自动启动 Capture One 并载入处理好的 RAF 文件",
             };
             dict["EditorExportWideGamutNote"] = "广色域导出会转换来自显示 sRGB 限制结果的像素；sRGB 之外的新颜色不会被恢复。";
+            dict["EditorGcOutputSharpen"] = "Output sharpening";
+            dict["EditorGcAmount"] = "Amount";
+            dict["EditorGcRadius"] = "Radius";
+            dict["EditorGcThreshold"] = "Threshold";
+            dict["EditorGcCaptureSharpen"] = "Capture sharpening";
+            dict["EditorGcCaptureEnabled"] = "Enabled";
+            dict["EditorGcAutoRadius"] = "Auto radius";
+            dict["EditorGcAutoThreshold"] = "Auto threshold";
+            dict["EditorGcIterations"] = "Iterations";
+            dict["EditorGcNoiseReduction"] = "Noise reduction";
+            dict["EditorGcNoiseEnabled"] = "Enabled";
+            dict["EditorGcStrength"] = "Strength";
+            dict["EditorGcSize"] = "Size";
+            dict["EditorGcKind"] = "Kind";
+            dict["EditorGcKindCubic"] = "Cubic";
+            dict["EditorGcKindTabular"] = "Tabular";
+            dict["EditorGcNoticeTitle"] = "GreyCard engine";
+            dict["EditorGcNoticeMessage"] = "Saved controls not applied by the GreyCard engine: {0}. Their values are kept; nothing was rewritten.";
+            dict["EditorGcNoticeDismiss"] = "Dismiss";
             _translations["zh"] = dict;
         }
     }

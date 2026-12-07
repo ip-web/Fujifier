@@ -203,10 +203,11 @@ namespace Fujify.Tests
                 Clarity = -25f,
                 Structure = 80f,
                 Defringe = 40f,
-                Sharpness = 50f,
-                SharpenRadius = 2f,
-                SharpenMasking = 50f,
-                NoiseReduction = 75f
+                GreyCardSharpenAmount = 100f,
+                GreyCardSharpenRadius = 2f,
+                GreyCardSharpenThreshold = 5f,
+                GreyCardNoiseEnabled = true,
+                GreyCardNoiseStrength = 2.25f
             };
 
             using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(edit));
@@ -222,7 +223,15 @@ namespace Fujify.Tests
             Assert.Equal(0.40f, lens.GetProperty("defringe_purple_amount").GetSingle(), 4);
             Assert.Equal(0.40f, lens.GetProperty("defringe_green_amount").GetSingle(), 4);
 
-            Assert.False(root.TryGetProperty("sharpen", out _));
+            // S38: the capture section is written beside the output one,
+            // at the engine defaults for an edit that leaves it untouched.
+            JsonElement capture = root.GetProperty("sharpen");
+            Assert.True(capture.GetProperty("enabled").GetBoolean());
+            Assert.True(capture.GetProperty("auto_radius").GetBoolean());
+            Assert.Equal(0.75f, capture.GetProperty("radius").GetSingle(), 3);
+            Assert.Equal(10, capture.GetProperty("iterations").GetInt32());
+            Assert.True(capture.GetProperty("auto_threshold").GetBoolean());
+            Assert.Equal(0f, capture.GetProperty("threshold").GetSingle(), 5);
             JsonElement sharp = root.GetProperty("output_sharpen");
             Assert.True(sharp.GetProperty("enabled").GetBoolean());
             Assert.Equal(1.00f, sharp.GetProperty("amount").GetSingle(), 4);
@@ -232,7 +241,7 @@ namespace Fujify.Tests
             JsonElement noise = root.GetProperty("noise");
             Assert.True(noise.GetProperty("enabled").GetBoolean());
             Assert.True(noise.GetProperty("profiled").GetBoolean());
-            Assert.Equal(0.1f + 2.9f * 0.75f, noise.GetProperty("strength").GetSingle(), 4);
+            Assert.Equal(2.25f, noise.GetProperty("strength").GetSingle(), 4);
 
             var back = GreyCardEditMapper.FromJson(GreyCardEditMapper.ToJson(edit));
             Assert.NotNull(back);
@@ -240,11 +249,18 @@ namespace Fujify.Tests
             Assert.Equal(-25f, back.Edit.Clarity, 3);
             Assert.Equal(80f, back.Edit.Structure, 3);
             Assert.Equal(40f, back.Edit.Defringe, 3);
-            Assert.Equal(50f, back.Edit.Sharpness, 3);
-            Assert.Equal(2f, back.Edit.SharpenRadius, 3);
-            Assert.Equal(50f, back.Edit.SharpenMasking, 3);
-            Assert.Equal(75f, back.Edit.NoiseReduction, 3);
-            Assert.Equal(25f, back.Edit.SharpenDetail, 3);
+            Assert.Equal(100f, back.Edit.GreyCardSharpenAmount, 3);
+            Assert.Equal(2f, back.Edit.GreyCardSharpenRadius, 3);
+            Assert.Equal(5f, back.Edit.GreyCardSharpenThreshold, 3);
+            Assert.True(back.Edit.GreyCardCaptureSharpenEnabled);
+            Assert.True(back.Edit.GreyCardCaptureSharpenAutoRadius);
+            Assert.Equal(10, back.Edit.GreyCardCaptureSharpenIterations);
+            Assert.True(back.Edit.GreyCardCaptureSharpenAutoThreshold);
+            Assert.True(back.Edit.GreyCardNoiseEnabled);
+            Assert.Equal(2.25f, back.Edit.GreyCardNoiseStrength, 3);
+            // The Fujify-only values are not carried by the GreyCard JSON.
+            Assert.Equal(0f, back.Edit.Sharpness, 3);
+            Assert.Equal(0f, back.Edit.NoiseReduction, 3);
         }
 
         [Fact]
@@ -278,32 +294,218 @@ namespace Fujify.Tests
             });
             AssertMonotonic(samples, v =>
             {
-                var e = new RawEditParameters { Sharpness = v };
+                var e = new RawEditParameters { GreyCardSharpenAmount = v * 2f };
                 using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
                 return doc.RootElement.GetProperty("output_sharpen")
                     .GetProperty("amount").GetSingle();
             });
             AssertMonotonic(samples, v =>
             {
-                var e = new RawEditParameters { SharpenRadius = 0.5f + v / 40f };
+                var e = new RawEditParameters { GreyCardSharpenRadius = 0.5f + v / 40f };
                 using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
                 return doc.RootElement.GetProperty("output_sharpen")
                     .GetProperty("radius").GetSingle();
             });
-            AssertMonotonic(samples, v =>
+            AssertMonotonic(new[] { 1f, 2f, 5f, 8f, 10f }, v =>
             {
-                var e = new RawEditParameters { SharpenMasking = v };
+                var e = new RawEditParameters { GreyCardSharpenThreshold = v };
                 using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
                 return doc.RootElement.GetProperty("output_sharpen")
                     .GetProperty("threshold").GetSingle();
             });
-            AssertMonotonic(samples, v =>
+            AssertMonotonic(new[] { 0.5f, 1f, 1.5f, 2f, 3f }, v =>
             {
-                var e = new RawEditParameters { NoiseReduction = v };
+                var e = new RawEditParameters
+                {
+                    GreyCardNoiseEnabled = true,
+                    GreyCardNoiseStrength = v
+                };
                 using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
                 return doc.RootElement.GetProperty("noise")
                     .GetProperty("strength").GetSingle();
             });
+        }
+
+        [Fact]
+        public void GreyCardDetailDefaultsReproduceTheEarlierJson()
+        {
+            string json = GreyCardEditMapper.ToJson(new RawEditParameters());
+            using var doc = JsonDocument.Parse(json);
+            JsonElement root = doc.RootElement;
+
+            JsonElement sharp = root.GetProperty("output_sharpen");
+            Assert.False(sharp.GetProperty("enabled").GetBoolean());
+            Assert.Equal(0f, sharp.GetProperty("amount").GetSingle(), 4);
+            Assert.Equal(1f, sharp.GetProperty("radius").GetSingle(), 4);
+            Assert.Equal(0f, sharp.GetProperty("threshold").GetSingle(), 4);
+
+            JsonElement noise = root.GetProperty("noise");
+            Assert.False(noise.GetProperty("enabled").GetBoolean());
+            Assert.False(noise.GetProperty("profiled").GetBoolean());
+            Assert.Equal(0.1f, noise.GetProperty("strength").GetSingle(), 4);
+            Assert.False(root.TryGetProperty("grain", out _));
+
+            // The old detail fields at their engine defaults write the same JSON.
+            var legacyDefaults = new RawEditParameters
+            {
+                Sharpness = 0f,
+                SharpenRadius = 1f,
+                SharpenMasking = 0f,
+                NoiseReduction = 0f,
+                Grain = EffectStrength.Off,
+                GrainAmount = 0f,
+                GrainSizeNumeric = 25f,
+                GrainRoughness = 50f
+            };
+            Assert.Equal(json, GreyCardEditMapper.ToJson(legacyDefaults));
+        }
+
+        [Fact]
+        public void FujifyDetailFieldsAreNotSentToGreyCard()
+        {
+            string baseline = GreyCardEditMapper.ToJson(new RawEditParameters());
+            var edit = new RawEditParameters
+            {
+                Sharpness = 80f,
+                SharpenRadius = 2.5f,
+                SharpenMasking = 60f,
+                NoiseReduction = 70f,
+                Grain = EffectStrength.Strong,
+                GrainAmount = 80f,
+                GrainSizeNumeric = 70f,
+                GrainRoughness = 90f
+            };
+            Assert.Equal(baseline, GreyCardEditMapper.ToJson(edit));
+        }
+
+        [Fact]
+        public void OutputSharpenBoundariesAndJsonShape()
+        {
+            using (var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(
+                new RawEditParameters { GreyCardSharpenAmount = 200f })))
+            {
+                JsonElement sharp = doc.RootElement.GetProperty("output_sharpen");
+                Assert.True(sharp.GetProperty("enabled").GetBoolean());
+                Assert.Equal(2f, sharp.GetProperty("amount").GetSingle(), 4);
+            }
+            using (var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(
+                new RawEditParameters { GreyCardSharpenAmount = -10f })))
+            {
+                JsonElement sharp = doc.RootElement.GetProperty("output_sharpen");
+                Assert.False(sharp.GetProperty("enabled").GetBoolean());
+                Assert.Equal(0f, sharp.GetProperty("amount").GetSingle(), 4);
+            }
+            using (var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(
+                new RawEditParameters { GreyCardSharpenRadius = 0.1f })))
+            {
+                Assert.Equal(0.5f,
+                    doc.RootElement.GetProperty("output_sharpen")
+                        .GetProperty("radius").GetSingle(), 4);
+            }
+            using (var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(
+                new RawEditParameters { GreyCardSharpenRadius = 9f })))
+            {
+                Assert.Equal(3f,
+                    doc.RootElement.GetProperty("output_sharpen")
+                        .GetProperty("radius").GetSingle(), 4);
+            }
+            using (var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(
+                new RawEditParameters { GreyCardSharpenThreshold = -5f })))
+            {
+                Assert.Equal(0f,
+                    doc.RootElement.GetProperty("output_sharpen")
+                        .GetProperty("threshold").GetSingle(), 4);
+            }
+            using (var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(
+                new RawEditParameters { GreyCardSharpenThreshold = 5f })))
+            {
+                Assert.Equal(0.05f,
+                    doc.RootElement.GetProperty("output_sharpen")
+                        .GetProperty("threshold").GetSingle(), 4);
+            }
+            using (var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(
+                new RawEditParameters { GreyCardSharpenThreshold = 50f })))
+            {
+                Assert.Equal(0.1f,
+                    doc.RootElement.GetProperty("output_sharpen")
+                        .GetProperty("threshold").GetSingle(), 4);
+            }
+        }
+
+        [Fact]
+        public void NoiseBoundariesAndJsonShape()
+        {
+            using (var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(
+                new RawEditParameters
+                {
+                    GreyCardNoiseEnabled = true,
+                    GreyCardNoiseStrength = 0.1f
+                })))
+            {
+                JsonElement noise = doc.RootElement.GetProperty("noise");
+                Assert.True(noise.GetProperty("enabled").GetBoolean());
+                Assert.True(noise.GetProperty("profiled").GetBoolean());
+                Assert.Equal(0.5f, noise.GetProperty("strength").GetSingle(), 4);
+            }
+            using (var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(
+                new RawEditParameters
+                {
+                    GreyCardNoiseEnabled = true,
+                    GreyCardNoiseStrength = 9f
+                })))
+            {
+                Assert.Equal(3f,
+                    doc.RootElement.GetProperty("noise")
+                        .GetProperty("strength").GetSingle(), 4);
+            }
+            using (var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(
+                new RawEditParameters { GreyCardNoiseStrength = 3f })))
+            {
+                JsonElement noise = doc.RootElement.GetProperty("noise");
+                Assert.False(noise.GetProperty("enabled").GetBoolean());
+                Assert.Equal(0.1f, noise.GetProperty("strength").GetSingle(), 4);
+            }
+        }
+
+        [Fact]
+        public void GrainBoundariesAndKind()
+        {
+            foreach (float amount in new[] { -1f, 0f })
+            {
+                using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(
+                    new RawEditParameters { GreyCardGrainAmount = amount }));
+                Assert.False(doc.RootElement.TryGetProperty("grain", out _));
+            }
+            using (var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(
+                new RawEditParameters
+                {
+                    GreyCardGrainAmount = 3f,
+                    GreyCardGrainSize = 0.1f,
+                    GreyCardGrainRoughness = -1f,
+                    GreyCardGrainKind = GrainKind.Cubic
+                })))
+            {
+                JsonElement grain = doc.RootElement.GetProperty("grain");
+                Assert.True(grain.GetProperty("enabled").GetBoolean());
+                Assert.Equal(2f, grain.GetProperty("amount").GetSingle(), 4);
+                Assert.Equal(0.5f, grain.GetProperty("size").GetSingle(), 4);
+                Assert.Equal(0f, grain.GetProperty("roughness").GetSingle(), 4);
+                Assert.Equal("cubic", grain.GetProperty("kind").GetString());
+            }
+            using (var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(
+                new RawEditParameters
+                {
+                    GreyCardGrainAmount = 1f,
+                    GreyCardGrainSize = 9f,
+                    GreyCardGrainRoughness = 2f,
+                    GreyCardGrainKind = GrainKind.Tabular
+                })))
+            {
+                JsonElement grain = doc.RootElement.GetProperty("grain");
+                Assert.Equal(2f, grain.GetProperty("size").GetSingle(), 4);
+                Assert.Equal(1f, grain.GetProperty("roughness").GetSingle(), 4);
+                Assert.Equal("tabular", grain.GetProperty("kind").GetString());
+            }
         }
 
         [Fact]
@@ -394,7 +596,11 @@ namespace Fujify.Tests
                 VignetteRoundness = 25f,
                 GrainAmount = 50f,
                 GrainSizeNumeric = 50f,
-                GrainRoughness = 75f
+                GrainRoughness = 75f,
+                GreyCardGrainAmount = 1f,
+                GreyCardGrainSize = 1.2f,
+                GreyCardGrainRoughness = 0.75f,
+                GreyCardGrainKind = GrainKind.Tabular
             };
             edit.CurveRgb = [new(0f, 0f), new(0.5f, 0.25f), new(1f, 1f)];
             edit.ParametricCurve.Highlights = 20f;
@@ -425,10 +631,10 @@ namespace Fujify.Tests
 
             JsonElement grain = root.GetProperty("grain");
             Assert.True(grain.GetProperty("enabled").GetBoolean());
-            Assert.Equal(0.50f, grain.GetProperty("amount").GetSingle(), 4);
-            Assert.Equal(1.05f, grain.GetProperty("size").GetSingle(), 4);
+            Assert.Equal(1.00f, grain.GetProperty("amount").GetSingle(), 4);
+            Assert.Equal(1.20f, grain.GetProperty("size").GetSingle(), 4);
             Assert.Equal(0.75f, grain.GetProperty("roughness").GetSingle(), 4);
-            Assert.Equal("cubic", grain.GetProperty("kind").GetString());
+            Assert.Equal("tabular", grain.GetProperty("kind").GetString());
 
             var back = GreyCardEditMapper.FromJson(GreyCardEditMapper.ToJson(edit));
             Assert.NotNull(back);
@@ -441,9 +647,12 @@ namespace Fujify.Tests
             Assert.Equal(50f, e.VignetteMidpoint, 3);
             Assert.Equal(50f, e.VignetteFeather, 3);
             Assert.Equal(25f, e.VignetteRoundness, 3);
-            Assert.Equal(50f, e.GrainAmount, 3);
-            Assert.Equal(50f, e.GrainSizeNumeric, 3);
-            Assert.Equal(75f, e.GrainRoughness, 3);
+            Assert.Equal(1f, e.GreyCardGrainAmount, 3);
+            Assert.Equal(1.2f, e.GreyCardGrainSize, 3);
+            Assert.Equal(0.75f, e.GreyCardGrainRoughness, 3);
+            Assert.Equal(GrainKind.Tabular, e.GreyCardGrainKind);
+            // The Fujify grain fields are not carried by the GreyCard JSON.
+            Assert.Equal(0f, e.GrainAmount, 3);
         }
 
         [Fact]
@@ -454,22 +663,22 @@ namespace Fujify.Tests
             float[] positive = { 10f, 25f, 50f, 75f, 100f };
             AssertMonotonic(positive, v => VignetteField(v, "amount"));
 
-            float[] grain = { 10f, 25f, 50f, 75f, 100f };
+            float[] grain = { 0.25f, 0.5f, 1f, 1.5f, 2f };
             AssertMonotonic(grain, v =>
             {
-                var e = new RawEditParameters { GrainAmount = v };
+                var e = new RawEditParameters { GreyCardGrainAmount = v };
                 using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
                 return doc.RootElement.GetProperty("grain").GetProperty("amount").GetSingle();
             });
-            AssertMonotonic(grain, v =>
+            AssertMonotonic(new[] { 0.5f, 0.75f, 1f, 1.5f, 2f }, v =>
             {
-                var e = new RawEditParameters { GrainAmount = 50f, GrainSizeNumeric = v };
+                var e = new RawEditParameters { GreyCardGrainAmount = 1f, GreyCardGrainSize = v };
                 using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
                 return doc.RootElement.GetProperty("grain").GetProperty("size").GetSingle();
             });
-            AssertMonotonic(grain, v =>
+            AssertMonotonic(new[] { 0f, 0.25f, 0.5f, 0.75f, 1f }, v =>
             {
-                var e = new RawEditParameters { GrainAmount = 50f, GrainRoughness = v };
+                var e = new RawEditParameters { GreyCardGrainAmount = 1f, GreyCardGrainRoughness = v };
                 using var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(e));
                 return doc.RootElement.GetProperty("grain").GetProperty("roughness").GetSingle();
             });
@@ -880,7 +1089,16 @@ namespace Fujify.Tests
                 Vignette = -30f,
                 GrainAmount = 40f,
                 GrainSizeNumeric = 60f,
-                GrainRoughness = 70f
+                GrainRoughness = 70f,
+                GreyCardGrainAmount = 0.8f,
+                GreyCardGrainSize = 1.4f,
+                GreyCardGrainRoughness = 0.7f,
+                GreyCardGrainKind = GrainKind.Tabular,
+                GreyCardSharpenAmount = 120f,
+                GreyCardSharpenRadius = 2f,
+                GreyCardSharpenThreshold = 4f,
+                GreyCardNoiseEnabled = true,
+                GreyCardNoiseStrength = 2f
             };
             edit.GrayscaleMix.Red = 30f;
             edit.ColorGrading.Shadows = new GradingWheel(35f, 40f, 0f);
