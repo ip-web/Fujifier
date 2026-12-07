@@ -795,6 +795,27 @@ X-T4 neutral `828811…` / flog2 `21cb9a…`, Z6 neutral `8094dc…` / flog2
 `4cc202…`. The `wip/engine-switch` × `master` merge-tree dry check is
 clean (tree `d0096bad…`, no conflicts), taken before this docs commit.
 
+Smoke-only gate record, 2026-12-07, C4fg Local Laplacian. Branch
+`feat/camera-laplacian` (commit `7eac97e`) from master `0c48b22`,
+merged as `a999c05` ("Merge branch 'master' into feat/camera-laplacian").
+The camera highlights/shadows lift after the composite cube becomes a
+spatial log2-luminance pyramid: the CPU capture pass and the ES2
+viewfinder share the `CameraLocalTone` constants and math
+(`Fujify/Services/Camera/CameraLocalTone.cs`,
+`RealTimeFilmPreviewRenderer.cs`), the GL path builds three levels plus
+1x1 stats across ≤16-vec4 programs
+(`AndroidCameraPreviewGlView.Tone.cs`, `AndroidCameraPreviewGlView.cs`)
+and falls back to the same CPU operator on a cube readback. No native,
+ABI, `PhotoEditor*`, or RAW stacker change. Neutral H/S = 0 keeps the
+golden cube and frame hashes unchanged. Tier-1 smoke only, not the full
+suite: the render-parity class ran 45/45 and the combined smoke filter
+61/61; `DefaultEngineByteIdentityTests` ran 3/3 with the six SHA-256
+hashes matching the `M2_MASKS.md` baseline unchanged (D60 neutral
+`662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` / flog2 `21cb9a…`,
+Z6 neutral `8094dc…` / flog2 `4cc202…`). The full `-All` gate is at the
+next milestone. Owner's on-device check of the H/S lift in the ES2
+viewfinder and capture remains.
+
 ## Commands
 
 | Loop | Command | What runs |
