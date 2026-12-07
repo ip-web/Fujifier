@@ -943,6 +943,37 @@ and the single-ABI `-r android-arm64` CI path is unchanged. The Android
 budget `5eb7a73` is unchanged: 192 MiB (201,326,592 bytes) from
 `RenderEngineFactory` on Android. `adb devices` listed no device.
 
+Smoke-only gate record, 2026-12-07, C6.3 hold-to-burst trigger and gallery
+output. Branch `feat/camera-burst-ui` (commit `97911e6`) from master
+`0f84d01`, merged as `fce15a8` on top of master `62a9e79` (the concurrent
+Android ABI 9 packaging fix; its `Fujify.Android.csproj` native declarations
+and `scripts/build-greycard-ffi-android.ps1` are retained byte-identical).
+This step wires the C6.2 processor into the camera UI: a 450 ms shutter hold
+starts `CaptureJpegBurstAsync` -> `CameraBurstProcessor` -> per-frame gallery
+registration with the first frame as main path, one recipe snapshot frozen
+for the whole group, and seven localization keys in all 12 languages. The
+trigger is additive, so a short press keeps the still path unchanged. The RAW
+stacker, RAW reader, Android capture internals, burst processor internals,
+editor (`PhotoEditor*`), GreyCard, native code, and GL are untouched.
+`CameraBurstUiTests` (4) covers start-freeze, capture-and-register,
+unsupported-capability no-op, and frame-count clamping.
+
+Tier-1 smoke only on the integrated tip, not the full suite: `Fujify` Debug
+win-x64 0 warnings, 0 errors; `Fujify.Tests` Release 0 warnings;
+`Fujify.Android` Debug android-arm64 0 errors with 0 XA4301 duplicate-native
+notices (was 4 pre-existing; the ABI 9 `Update` declarations remove them).
+Filter
+(`CameraBurstUiTests|CameraBurstContractTests|CameraRenderParityTests|CameraModeFixTests|ObsidianGlassMobileUiTests|DefaultEngineByteIdentityTests`)
+ran 78/78, 0 failed, 0 skipped (4 + 3 + 45 + 14 + 9 + 3); the six SHA-256
+hashes are unchanged (D60 neutral `662813…` / flog2 `5cb590…`, X-T4 neutral
+`828811…` / flog2 `21cb9a…`, Z6 neutral `8094dc…` / flog2 `4cc202…`).
+Merge-tree dry checks: `wip/engine-switch` x `master` clean (`32765d6…`);
+`master` x `feat/camera-burst-ui` clean (`9f85990…`), equal to the actual
+merge tree. Owner device checks remain: hold gesture, burst count/rate,
+memory/thermal over a long session, gallery visibility/order/group id, and
+burst JPEG vs preview/still colour. The full `-All` gate is at the next
+milestone.
+
 ## Commands
 
 | Loop | Command | What runs |
