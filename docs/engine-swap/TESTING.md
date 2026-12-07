@@ -464,6 +464,67 @@ runtime on the ES2 floor, sharpness tap cost/thermal on a long session,
 video frames, low-end shader compile, plus owner visual checks (edge
 chart, 4:3 vs 16:9, front/back, flash aspect).
 
+Coverage check and gate record, 2026-12-07, after the dirty-region
+retouch merge (S43): branch `perf/retouch-dirty-region` (commits
+`8c98097`, `f85242b`, `1cfec68`), merged as `0b47d29` on top of
+`fc2a784`, with the C ABI bump to 9 explicitly approved. Master moved
+during the merge: C4d merged as `3af1c62` on top of `0b47d29` and its
+docs `68e746b` followed; the integrated tip also carries the Android
+budget `5eb7a73`. The 3-way merge retained both sides; no file
+overlapped between the branch and the C3/C4 gains (the branch touches
+the PhotoEditor retouch VM/engine, the GreyCard native/FFI and its
+docs; master's gains were camera/LUT/localization and `TESTING.md`).
+
+The branch keeps the whole-frame develop before the retouch, its L*
+plane and the chosen heal sources on the open GreyCard image; a spot
+add/move/resize/opacity/toggle/delete serves only its dirty rectangle
+through `gc_preview_region`, composites into the same BGRA bitmap, and
+one idle whole-frame render closes any difference. The vendored
+sharpen/retouch additions are recorded in patch 0023; `GC_ABI_VERSION`
+is 9 and adds `gc_preview_region` and `gc_retouch_cache_clear`. The C#
+binding and the ABI check expect 9. `FINGERPRINT.txt` is
+`f3e7e16bf23da27f7c483c406217e3868f2762cb299ff642a23cd126677d79bd`
+and `VENDORED_SNAPSHOT.sha256` matches 737 files; `greycard_ffi.dll`
+was rebuilt with `scripts/build-greycard-ffi.ps1`, and both the
+snapshot and FFI checks pass.
+
+This is smoke-only; the full `-All` gate is at the next milestone.
+Tier-1 smoke plus the touched classes: 18 class runs in 58.8 s, exit
+0, 182 tests, 182 passed, 0 failed, 0 skipped. The camera smoke filter
+covered 61 cases (`CameraRenderParityTests` 26, `CameraModeFixTests`
+14, `PhotonRecipeMapperTests` 18, `DefaultEngineByteIdentityTests` 3).
+The touched set ran `GreyCardRetouchRegionParityTests` 2,
+`PhotoEditorRetouchRegionVmTests` 1, `GreyCardRetouchParityTests` 2,
+`GreyCardRetouchNativeTests` 2, `GreyCardRetouchViewNativeTests` 6,
+`GreyCardMaskRenderTests` 1, `GreyCardOpticalNativeTests` 7,
+`SpotViewContractTests` 57, `PhotoEditorInitialPreviewTests` 12,
+`GreyCardMaskTests` 6, `GreyCardMaskConverterTests` 6,
+`PhotoEditorRetouchRenderQueueTests` 1, `GreyCardRetouchMapperTests`
+12 and `PhotoEditorRetouchVmTests` 6. The native classes ran their 21
+cases with 0 skipped (checked per class: region parity 2, region VM 1,
+retouch parity 2, retouch native 2, view native 6, mask render 1,
+optical 7) with `test_files/` present. The Debug win-x64 app and the
+Release test project built at 0 warnings. The six default-engine
+hashes match the S33/S14 baseline in `M2_MASKS.md` unchanged: D60
+neutral `662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` / flog2
+`21cb9a…`, Z6 neutral `8094dc…` / flog2 `4cc202…`. The
+`wip/engine-switch` × `master` merge-tree dry-check on the code tip
+before this docs commit was clean (`35e42aad…`).
+
+Android budget: `RenderEngineFactory` previously passed no budget, so
+the native 512 MiB default applied on every platform and a 30 MP phone
+frame would hold the ~480 MB pre-retouch base plus L* plane. The budget
+is configurable through `GreyCardRenderEngine(interactiveDetailBudgetBytes)`
+and `gc_set_detail_budget`; commit `5eb7a73` sets 192 MiB on Android
+(about a 12 MP frame at the rail's 16 bytes a pixel) and leaves the
+desktop at the native 512 MiB default and iOS unchanged. A larger
+phone RAW opens reduced (~16.7 MP under the existing 12 B/px S22 rule)
+and the region rail is refused rather than admitted over budget.
+Device-only checks remain: the Android retouch preview and bitmap
+update with spots on a real phone after rebuilding the .so files with
+`scripts/build-greycard-ffi-android.ps1` (ABI 9), plus the desktop
+visual spot edit at fit and zoom.
+
 ## Commands
 
 | Loop | Command | What runs |
@@ -531,6 +592,7 @@ parallelism and the shared fixtures.
 | Full gate (`-All`, after the retouch latency merge) | 102 | — | 871.7 s | 2026-12-07, exit 0, 0 failures; queue test 1, latency Study 41.4 s, retouch classes green; six hashes unchanged |
 | Full gate (`-All`, after C2a camera recipe schema) | 100 | — | 690.7 s | 2026-12-06, exit 0; 883 cases, 872 passed, 0 failed, 11 skipped; native 42/0 skipped; six byte-identity hashes unchanged |
 | Full gate (`-All`, after C2b camera recipe mapper) | 103 | — | 837.9 s | 2026-12-07, exit 0, 0 failures; 903 cases (885 + 18 new), 892 passed, 11 skipped; mapper 18, retouch queue + latency retained and green, SpotView 57, native 42/0 skipped; six hashes unchanged |
+| Smoke (`SMOKE` + touched retouch/mask/optical, 18 classes) | 18 | — | 58.8 s | 2026-12-07, 182 tests, 182 passed, 0 failed, 0 skipped; native 21/0 skipped; ABI 9 |
 | Zoom region (`PhotoEditorZoomRegionTests`) | 1 | — | 4.9 s | 2026-12-05, 11 tests, 0 failures |
 | Viewport host status (`GreyCardViewportHostTests`) | 1 | — | 154 ms | 2026-12-05, 15/15 stress runs under `--blame-hang` |
 
