@@ -678,6 +678,23 @@ namespace Fujify.ViewModels
             set => SetProperty(ref _showLevel, value);
         }
 
+        /// <summary>Set by the camera view from its own bounds (width &gt; height * 1.15) so the HUD can
+        /// reflow into a horizontal layout. Purely a presentation flag; no camera behaviour depends on it.</summary>
+        private bool _isLandscapeLayout;
+        public bool IsLandscapeLayout
+        {
+            get => _isLandscapeLayout;
+            set
+            {
+                if (SetProperty(ref _isLandscapeLayout, value))
+                {
+                    OnPropertyChanged(nameof(IsPortraitLayout));
+                }
+            }
+        }
+
+        public bool IsPortraitLayout => !_isLandscapeLayout;
+
         private double _levelAngleDegrees;
         public double LevelAngleDegrees
         {
