@@ -38,13 +38,16 @@ namespace Fujify.Services.Camera
         string? ErrorMessage = null);
 
     /// <summary>
-    /// Grades a captured YUV/P010 burst into one staged JPEG per frame. The recipe
-    /// is cloned once at entry and the composite cube is baked once, so a mid-burst
-    /// recipe change cannot affect queued frames. Frames are converted and graded
-    /// sequentially: the processor owns at most one converted BGRA frame at a time
-    /// and never materializes RGB for the whole burst. The caller owns the source
-    /// plane buffers and drops the frame list after this returns. Gallery
-    /// registration is intentionally left to the capture caller.
+    /// Grades a captured YUV/P010/BGRA burst into one staged JPEG per frame. The
+    /// recipe is cloned once at entry and the composite cube is baked once, so a
+    /// mid-burst recipe change cannot affect queued frames. Conversion is selected
+    /// by each frame's <see cref="CameraBurstFrame.SourceFormat"/>: BGRA frames go
+    /// through the passthrough copy, YUV/P010 frames through the matrix converter.
+    /// Frames are converted and graded sequentially: the processor owns at most one
+    /// converted BGRA frame at a time and never materializes RGB for the whole
+    /// burst. The caller owns the source plane buffers and drops the frame list
+    /// after this returns. Gallery registration is intentionally left to the
+    /// capture caller.
     /// </summary>
     public sealed class CameraBurstProcessor
     {
@@ -99,7 +102,14 @@ namespace Fujify.Services.Camera
                     try
                     {
                         bgra = ArrayPool<byte>.Shared.Rent(frame.Width * frame.Height * 4);
-                        CameraBurstYuvConverter.ConvertToBgra(frame, bgra);
+                        if (frame.SourceFormat == CameraBurstSourceFormat.Bgra8888)
+                        {
+                            CameraBurstYuvConverter.CopyBgraPassthrough(frame, bgra);
+                        }
+                        else
+                        {
+                            CameraBurstYuvConverter.ConvertToBgra(frame, bgra);
+                        }
                         await _renderer.ApplyPreparedRecipeToBgraJpegFileAsync(
                             bgra, frame.Width, frame.Height, path, snapshot,
                             jpegQuality, exportUltraHdr, ct).ConfigureAwait(false);

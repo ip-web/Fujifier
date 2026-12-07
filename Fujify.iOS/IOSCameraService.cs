@@ -12,12 +12,16 @@ using CoreMotion;
 using CoreVideo;
 using Foundation;
 using Fujify.Services.Camera;
+using SkiaSharp;
 using UIKit;
 
 namespace Fujify.iOS
 {
     public sealed class IOSCameraService : NSObject, IMobileCameraService, IAVCaptureVideoDataOutputSampleBufferDelegate, IAVCapturePhotoCaptureDelegate, IAVCaptureFileOutputRecordingDelegate
     {
+        private const int JpegBurstMaxFrames = 8;
+        private const int BurstPreviewMaxDimension = 2016;
+
         private readonly DispatchQueue _sessionQueue = new("com.ipweb.fujifier.camera");
         private readonly NSOperationQueue _motionQueue = new() { MaxConcurrentOperationCount = 1 };
         private AVCaptureSession? _session;
@@ -27,6 +31,16 @@ namespace Fujify.iOS
         private AVCaptureVideoDataOutput? _videoOutput;
         private AVCaptureMovieFileOutput? _movieOutput;
         private AVCaptureDeviceInput? _audioInput;
+
+        private readonly object _burstSync = new();
+        private TaskCompletionSource<IReadOnlyList<CameraBurstFrame>>? _burstTcs;
+        private List<CameraBurstFrame>? _burstFrames;
+        private int _burstTargetCount;
+        private int _burstCallbacks;
+        private bool _burstRestoreExposureMode;
+        private AVCaptureExposureMode _burstPreviousExposureMode;
+        private bool _burstRestoreWhiteBalanceMode;
+        private AVCaptureWhiteBalanceMode _burstPreviousWhiteBalanceMode;
 
         private readonly CMMotionManager _motionManager = new();
         private bool _levelActive;
@@ -122,6 +136,7 @@ namespace Fujify.iOS
             {
                 try
                 {
+                    FinalizeJpegBurst();
                     StopLevelUpdates();
                     if (_session != null && _session.Running)
                     {
@@ -355,10 +370,74 @@ namespace Fujify.iOS
         public Task<IReadOnlyList<CameraRawFrame>> CaptureRawBurstAsync(int frameCount, CancellationToken ct = default)
         {
             // Honest not-supported: Apple ProRAW stills are requested through CapturePhotoAsync(captureRaw: true).
-            // Multi-frame stacking needs the YUV/P010 CameraBurstFrame contract, which AVFoundation does not
-            // expose through this head, so no frames are fabricated here.
+            // Multi-frame stacking needs the CameraRawFrame contract fed from Bayer data, which AVFoundation does
+            // not expose through this head, so no frames are fabricated here.
             System.Diagnostics.Debug.WriteLine("[Fujify iOS Camera] RAW burst not supported on iOS; returning empty list.");
             return Task.FromResult<IReadOnlyList<CameraRawFrame>>(Array.Empty<CameraRawFrame>());
+        }
+
+        public async Task<IReadOnlyList<CameraBurstFrame>> CaptureJpegBurstAsync(int frameCount, CancellationToken ct = default)
+        {
+            int count = Math.Clamp(frameCount, 1, JpegBurstMaxFrames);
+            var tcs = new TaskCompletionSource<IReadOnlyList<CameraBurstFrame>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var startedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            _sessionQueue.DispatchAsync(() =>
+            {
+                try
+                {
+                    if (_photoOutput == null || _device == null || _session == null || !_capabilities.SupportsJpegBurst)
+                    {
+                        startedTcs.TrySetResult(false);
+                        return;
+                    }
+
+                    lock (_burstSync)
+                    {
+                        if (_burstTcs != null)
+                        {
+                            startedTcs.TrySetResult(false);
+                            return;
+                        }
+                        _burstTcs = tcs;
+                        _burstFrames = new List<CameraBurstFrame>(count);
+                        _burstTargetCount = count;
+                    }
+
+                    LockBurstExposureAndWhiteBalance();
+
+                    // Ask for packed BGRA preview photos so each frame arrives as display-referred
+                    // pixels; devices that do not list BGRA fall back to Skia-decoding the JPEG.
+                    var previewFormat = TryBuildBurstPreviewPhotoFormat();
+                    for (int i = 0; i < count; i++)
+                    {
+                        var settings = AVCapturePhotoSettings.Create();
+                        if (previewFormat != null)
+                        {
+                            settings.PreviewPhotoFormat = previewFormat;
+                        }
+                        _photoOutput.CapturePhoto(settings, this);
+                    }
+                    startedTcs.TrySetResult(true);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[Fujify iOS Camera] CaptureJpegBurst error: {ex}");
+                    FinalizeJpegBurst();
+                    startedTcs.TrySetResult(false);
+                }
+            });
+
+            if (!await startedTcs.Task.ConfigureAwait(false))
+            {
+                return Array.Empty<CameraBurstFrame>();
+            }
+
+            // Never hang the shutter: a missing photo callback returns the frames received so far.
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(8));
+            using var reg = timeoutCts.Token.Register(FinalizeJpegBurst);
+            return await tcs.Task.ConfigureAwait(false);
         }
 
         public async Task<bool> StartVideoRecordingAsync(string outputPath, bool recordAudio, CancellationToken ct = default)
@@ -696,6 +775,9 @@ namespace Fujify.iOS
                 SupportsManualWhiteBalance = device.IsWhiteBalanceModeSupported(AVCaptureWhiteBalanceMode.Locked),
                 SupportsRawCapture = _photoOutput.AvailableRawPhotoPixelFormatTypes is { Length: > 0 },
                 SupportsFlash = device.HasFlash,
+                SupportsJpegBurst = _photoOutput != null,
+                MaxJpegBurstFrames = _photoOutput != null ? JpegBurstMaxFrames : 0,
+                JpegBurstSourceFormat = CameraBurstSourceFormat.Bgra8888,
                 Lenses = lensOptions,
                 ActiveLensId = device.UniqueID,
                 MinZoomRatio = (float)device.MinAvailableVideoZoomFactor,
@@ -769,6 +851,17 @@ namespace Fujify.iOS
         [Export("captureOutput:didFinishProcessingPhoto:error:")]
         public void DidFinishProcessingPhoto(AVCapturePhotoOutput output, AVCapturePhoto photo, NSError? error)
         {
+            bool burstActive;
+            lock (_burstSync)
+            {
+                burstActive = _burstTcs != null;
+            }
+            if (burstActive)
+            {
+                HandleBurstPhoto(photo, error);
+                return;
+            }
+
             if (error != null)
             {
                 _captureTcs?.TrySetResult(new CameraCaptureResult(false, ErrorMessage: error.LocalizedDescription));
@@ -806,6 +899,21 @@ namespace Fujify.iOS
         [Export("captureOutput:didFinishCaptureForResolvedSettings:error:")]
         public void DidFinishCapture(AVCapturePhotoOutput output, AVCaptureResolvedPhotoSettings resolvedSettings, NSError? error)
         {
+            bool burstActive;
+            lock (_burstSync)
+            {
+                burstActive = _burstTcs != null;
+            }
+            if (burstActive)
+            {
+                if (error != null)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[Fujify iOS Camera] Burst photo capture finished with error: {error.LocalizedDescription}");
+                    FinalizeJpegBurst();
+                }
+                return;
+            }
+
             var tcs = _captureTcs;
             _captureTcs = null;
             if (tcs == null) return;
@@ -820,6 +928,348 @@ namespace Fujify.iOS
                 !string.IsNullOrEmpty(_capturedJpegPath) || !string.IsNullOrEmpty(_capturedDngPath),
                 _capturedJpegPath,
                 _capturedDngPath));
+        }
+
+        private void HandleBurstPhoto(AVCapturePhoto photo, NSError? error)
+        {
+            if (error != null)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Fujify iOS Camera] Burst frame error: {error.LocalizedDescription}");
+                FinalizeJpegBurst();
+                return;
+            }
+
+            var frame = TryCopyBurstFrame(photo);
+            bool done;
+            lock (_burstSync)
+            {
+                if (_burstTcs == null || _burstFrames == null) return;
+                if (frame != null)
+                {
+                    _burstFrames.Add(frame);
+                }
+                _burstCallbacks++;
+                done = _burstCallbacks >= _burstTargetCount;
+            }
+
+            if (done)
+            {
+                FinalizeJpegBurst();
+            }
+        }
+
+        private CameraBurstFrame? TryCopyBurstFrame(AVCapturePhoto photo)
+        {
+            long timestampNs = photo.Timestamp.Seconds > 0
+                ? (long)(photo.Timestamp.Seconds * 1_000_000_000.0)
+                : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1_000_000L;
+            var asShot = BuildBurstAsShot(photo);
+
+            // Primary: the packed BGRA preview pixel buffer requested at burst start.
+            var preview = photo.PreviewPixelBuffer;
+            if (preview != null)
+            {
+                int width = (int)preview.Width;
+                int height = (int)preview.Height;
+                int rowBytes = (int)preview.BytesPerRow;
+                IntPtr baseAddress = preview.BaseAddress;
+                if (width > 0 && height > 0 && rowBytes >= width * 4 && baseAddress != IntPtr.Zero)
+                {
+                    var packed = new byte[width * height * 4];
+                    preview.Lock(CVPixelBufferLock.ReadOnly);
+                    try
+                    {
+                        if (rowBytes == width * 4)
+                        {
+                            Marshal.Copy(baseAddress, packed, 0, packed.Length);
+                        }
+                        else
+                        {
+                            var row = new byte[width * 4];
+                            for (int y = 0; y < height; y++)
+                            {
+                                Marshal.Copy(baseAddress + y * rowBytes, row, 0, row.Length);
+                                Buffer.BlockCopy(row, 0, packed, y * row.Length, row.Length);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        preview.Unlock(CVPixelBufferLock.ReadOnly);
+                    }
+
+                    return new CameraBurstFrame
+                    {
+                        SourceFormat = CameraBurstSourceFormat.Bgra8888,
+                        Width = width,
+                        Height = height,
+                        Y = new CameraBurstPlane(packed, width * 4, 4),
+                        TimestampNs = timestampNs,
+                        AsShot = asShot
+                    };
+                }
+            }
+
+            // Fallback: the device did not deliver a BGRA preview photo; decode the
+            // processed JPEG at a bounded size instead of fabricating pixels.
+            using var jpeg = photo.FileDataRepresentation;
+            return jpeg != null ? DecodeBurstJpeg(jpeg.ToArray(), asShot, timestampNs) : null;
+        }
+
+        private static CameraBurstFrame? DecodeBurstJpeg(byte[] jpegBytes, CameraBurstAsShot asShot, long timestampNs)
+        {
+            try
+            {
+                using var data = SKData.CreateCopy(jpegBytes);
+                using var codec = SKCodec.Create(data);
+                if (codec == null)
+                {
+                    return null;
+                }
+
+                var source = codec.Info;
+                float scale = Math.Min(1f, (float)BurstPreviewMaxDimension / Math.Max(source.Width, source.Height));
+                var target = codec.GetScaledDimensions(scale);
+                if (target.Width <= 0 || target.Height <= 0)
+                {
+                    return null;
+                }
+
+                var info = new SKImageInfo(target.Width, target.Height, SKColorType.Bgra8888, SKAlphaType.Opaque);
+                using var bitmap = new SKBitmap(info);
+                var result = codec.GetPixels(info, bitmap.GetPixels());
+                if (result != SKCodecResult.Success && result != SKCodecResult.IncompleteInput)
+                {
+                    return null;
+                }
+
+                int width = target.Width;
+                int height = target.Height;
+                var packed = new byte[width * height * 4];
+                IntPtr sourcePixels = bitmap.GetPixels();
+                int sourceRowBytes = bitmap.RowBytes;
+                for (int y = 0; y < height; y++)
+                {
+                    Marshal.Copy(sourcePixels + y * sourceRowBytes, packed, y * width * 4, width * 4);
+                }
+                for (int i = 3; i < packed.Length; i += 4)
+                {
+                    packed[i] = 255;
+                }
+
+                return new CameraBurstFrame
+                {
+                    SourceFormat = CameraBurstSourceFormat.Bgra8888,
+                    Width = width,
+                    Height = height,
+                    Y = new CameraBurstPlane(packed, width * 4, 4),
+                    TimestampNs = timestampNs,
+                    AsShot = asShot
+                };
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Fujify iOS Camera] Burst JPEG decode warning: {ex.Message}");
+                return null;
+            }
+        }
+
+        private CameraBurstAsShot BuildBurstAsShot(AVCapturePhoto photo)
+        {
+            int iso = _lastSettings.Iso;
+            long exposureNs = (long)(_lastSettings.ShutterSeconds * 1_000_000_000.0);
+            float[] neutral = [0.5f, 1f, 0.6f];
+            float[] gains = [1f, 1f, 1f, 1f];
+
+            // Exif carries the actual per-frame exposure; iOS exposes no sensor
+            // neutral point to third-party apps, so neutral stays best-effort.
+            try
+            {
+                var exif = photo.Properties?.Exif;
+                if (exif != null)
+                {
+                    object? isoValue = exif.ISOSpeedRatings;
+                    if (isoValue is NSArray isoArray && isoArray.Count > 0
+                        && isoArray.GetItem<NSObject>(0) is NSNumber isoItem)
+                    {
+                        iso = isoItem.Int32Value;
+                    }
+                    else if (isoValue is NSNumber isoNumber)
+                    {
+                        iso = isoNumber.Int32Value;
+                    }
+
+                    object? exposureValue = exif.ExposureTime;
+                    if (exposureValue is NSNumber exposureNumber && exposureNumber.DoubleValue > 0)
+                    {
+                        exposureNs = (long)(exposureNumber.DoubleValue * 1_000_000_000.0);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Fujify iOS Camera] Burst metadata warning: {ex.Message}");
+            }
+
+            try
+            {
+                var device = _device;
+                if (device != null)
+                {
+                    var wbGains = device.DeviceWhiteBalanceGains;
+                    float r = wbGains.RedGain;
+                    float g = wbGains.GreenGain;
+                    float b = wbGains.BlueGain;
+                    if (float.IsFinite(r) && float.IsFinite(g) && float.IsFinite(b) && r > 0 && g > 0 && b > 0)
+                    {
+                        // Device gains multiply the sensor to neutral; the neutral
+                        // colour is therefore proportional to the inverse gains.
+                        gains = [r, g, g, b];
+                        float nr = 1f / r;
+                        float ng = 1f / g;
+                        float nb = 1f / b;
+                        float min = MathF.Min(nr, MathF.Min(ng, nb));
+                        neutral = [nr / min, ng / min, nb / min];
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Fujify iOS Camera] Burst white-balance warning: {ex.Message}");
+            }
+
+            return new CameraBurstAsShot(iso, exposureNs, neutral, gains);
+        }
+
+        private NSDictionary<NSString, NSObject>? TryBuildBurstPreviewPhotoFormat()
+        {
+            try
+            {
+                using var probe = AVCapturePhotoSettings.Create();
+                var formats = probe.AvailablePreviewPhotoPixelFormatTypes;
+                if (formats == null || !formats.Any(f => f.UInt32Value == (uint)CVPixelFormatType.CV32BGRA))
+                {
+                    return null;
+                }
+
+                var keys = new List<NSString> { CVPixelBuffer.PixelFormatTypeKey };
+                var values = new List<NSObject> { NSNumber.FromInt32((int)CVPixelFormatType.CV32BGRA) };
+
+                // Bound per-frame memory: the preview photo is a scaled BGRA copy of
+                // the processed still, not a second full-resolution photo.
+                var dims = (_device?.ActiveFormat.FormatDescription as CMVideoFormatDescription)?.Dimensions;
+                if (dims.HasValue && dims.Value.Width > 0 && dims.Value.Height > 0)
+                {
+                    double scale = Math.Min(1.0, (double)BurstPreviewMaxDimension / Math.Max(dims.Value.Width, dims.Value.Height));
+                    int previewWidth = Math.Max(2, ((int)(dims.Value.Width * scale)) & ~1);
+                    int previewHeight = Math.Max(2, ((int)(dims.Value.Height * scale)) & ~1);
+                    keys.Add(CVPixelBuffer.WidthKey);
+                    values.Add(NSNumber.FromInt32(previewWidth));
+                    keys.Add(CVPixelBuffer.HeightKey);
+                    values.Add(NSNumber.FromInt32(previewHeight));
+                }
+
+                return new NSDictionary<NSString, NSObject>(keys.ToArray(), values.ToArray());
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Fujify iOS Camera] Burst preview format unavailable: {ex.Message}");
+                return null;
+            }
+        }
+
+        private void FinalizeJpegBurst()
+        {
+            TaskCompletionSource<IReadOnlyList<CameraBurstFrame>>? tcs;
+            CameraBurstFrame[] frames;
+            lock (_burstSync)
+            {
+                tcs = _burstTcs;
+                if (tcs == null)
+                {
+                    return;
+                }
+                _burstTcs = null;
+                frames = _burstFrames?.ToArray() ?? Array.Empty<CameraBurstFrame>();
+                _burstFrames = null;
+                _burstTargetCount = 0;
+                _burstCallbacks = 0;
+            }
+
+            _sessionQueue.DispatchAsync(RestoreBurstExposureAndWhiteBalance);
+            tcs.TrySetResult(frames);
+        }
+
+        private void LockBurstExposureAndWhiteBalance()
+        {
+            var device = _device;
+            if (device == null || !device.LockForConfiguration(out _))
+            {
+                return;
+            }
+
+            try
+            {
+                if (device.IsExposureModeSupported(AVCaptureExposureMode.Locked))
+                {
+                    _burstPreviousExposureMode = device.ExposureMode;
+                    _burstRestoreExposureMode = true;
+                    device.ExposureMode = AVCaptureExposureMode.Locked;
+                }
+                if (device.IsWhiteBalanceModeSupported(AVCaptureWhiteBalanceMode.Locked))
+                {
+                    _burstPreviousWhiteBalanceMode = device.WhiteBalanceMode;
+                    _burstRestoreWhiteBalanceMode = true;
+                    device.WhiteBalanceMode = AVCaptureWhiteBalanceMode.Locked;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Fujify iOS Camera] Burst AE/AWB lock warning: {ex.Message}");
+            }
+            finally
+            {
+                device.UnlockForConfiguration();
+            }
+        }
+
+        private void RestoreBurstExposureAndWhiteBalance()
+        {
+            if (!_burstRestoreExposureMode && !_burstRestoreWhiteBalanceMode)
+            {
+                return;
+            }
+
+            bool restoreExposure = _burstRestoreExposureMode;
+            bool restoreWhiteBalance = _burstRestoreWhiteBalanceMode;
+            _burstRestoreExposureMode = false;
+            _burstRestoreWhiteBalanceMode = false;
+
+            var device = _device;
+            if (device == null || !device.LockForConfiguration(out _))
+            {
+                return;
+            }
+
+            try
+            {
+                if (restoreExposure && device.IsExposureModeSupported(_burstPreviousExposureMode))
+                {
+                    device.ExposureMode = _burstPreviousExposureMode;
+                }
+                if (restoreWhiteBalance && device.IsWhiteBalanceModeSupported(_burstPreviousWhiteBalanceMode))
+                {
+                    device.WhiteBalanceMode = _burstPreviousWhiteBalanceMode;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Fujify iOS Camera] Burst AE/AWB restore warning: {ex.Message}");
+            }
+            finally
+            {
+                device.UnlockForConfiguration();
+            }
         }
 
         private static void ApplyConnectionOrientation(AVCaptureConnection? conn)

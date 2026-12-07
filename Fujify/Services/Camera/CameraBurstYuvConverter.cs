@@ -62,8 +62,13 @@ namespace Fujify.Services.Camera
     }
 
     /// <summary>
-    /// Converts one burst frame's managed YUV planes to opaque BGRA bytes for the
+    /// Converts one burst frame's managed planes to opaque BGRA bytes for the
     /// still-capture grading path.
+    ///
+    /// - <see cref="CameraBurstSourceFormat.Bgra8888"/> frames are already
+    ///   display-referred BGRA: the single packed plane (delivered in
+    ///   <see cref="CameraBurstFrame.Y"/>) is copied as-is, alpha is forced to
+    ///   255, and <c>colorSpace</c> is ignored. No YUV math runs.
     ///
     /// Matrices (documented, not guessed):
     /// - YUV_420_888 defaults to BT.601 full range (Kr=0.299, Kb=0.114).
@@ -103,6 +108,12 @@ namespace Fujify.Services.Camera
             if (destination.Length < frame.Width * frame.Height * 4)
             {
                 throw new ArgumentException("Destination is smaller than width * height * 4.", nameof(destination));
+            }
+
+            if (frame.SourceFormat == CameraBurstSourceFormat.Bgra8888)
+            {
+                CopyBgraPassthrough(frame, destination);
+                return;
             }
 
             ValidatePlanes(frame);
@@ -165,6 +176,56 @@ namespace Fujify.Services.Camera
                     destination[o + 1] = ToByte(g);
                     destination[o + 2] = ToByte(r);
                     destination[o + 3] = 255;
+                }
+            });
+        }
+
+        /// <summary>
+        /// Copies a <see cref="CameraBurstSourceFormat.Bgra8888"/> frame's packed,
+        /// already display-referred plane into opaque BGRA. The source lives in
+        /// <see cref="CameraBurstFrame.Y"/> with pixel stride 4; the row stride may
+        /// be wider than <c>Width * 4</c>. Source alpha is dropped (destination
+        /// alpha is always 255).
+        /// </summary>
+        public static void CopyBgraPassthrough(CameraBurstFrame frame, byte[] destination)
+        {
+            ArgumentNullException.ThrowIfNull(frame);
+            ArgumentNullException.ThrowIfNull(destination);
+            if (frame.Width <= 0 || frame.Height <= 0)
+            {
+                throw new ArgumentException("Burst frame dimensions must be positive.", nameof(frame));
+            }
+            if (destination.Length < frame.Width * frame.Height * 4)
+            {
+                throw new ArgumentException("Destination is smaller than width * height * 4.", nameof(destination));
+            }
+
+            var plane = frame.Y;
+            if (plane.Data.Length == 0 || plane.RowStride <= 0 || plane.PixelStride != 4)
+            {
+                throw new ArgumentException("Burst BGRA plane requires packed data (pixel stride 4) in the Y plane.");
+            }
+
+            long required = (long)(frame.Height - 1) * plane.RowStride + (long)frame.Width * 4;
+            if (plane.Data.LongLength < required)
+            {
+                throw new ArgumentException(
+                    $"Burst BGRA plane is {plane.Data.LongLength} bytes but its strides require {required}.");
+            }
+
+            int width = frame.Width;
+            Parallel.For(0, frame.Height, y =>
+            {
+                int srcRow = y * plane.RowStride;
+                int dstRow = y * width * 4;
+                for (int x = 0; x < width; x++)
+                {
+                    int src = srcRow + x * 4;
+                    int dst = dstRow + x * 4;
+                    destination[dst] = plane.Data[src];
+                    destination[dst + 1] = plane.Data[src + 1];
+                    destination[dst + 2] = plane.Data[src + 2];
+                    destination[dst + 3] = 255;
                 }
             });
         }
