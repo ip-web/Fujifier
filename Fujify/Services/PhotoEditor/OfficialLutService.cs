@@ -416,6 +416,11 @@ namespace Fujify.Services.PhotoEditor
                 cube = PngLutParser.ParsePngLut(rawBytes);
                 rawBytes = PngLutParser.SerializeCube(cube);
             }
+            else if (sourceFilePath.EndsWith(".xmp", StringComparison.OrdinalIgnoreCase) || XmpLutParser.LooksLikeXmp(rawBytes))
+            {
+                cube = XmpLutParser.ParseXmpLut(rawBytes, out title);
+                rawBytes = PngLutParser.SerializeCube(cube);
+            }
             else
             {
                 cube = ParseAnyCube(rawBytes, out title);
