@@ -169,6 +169,20 @@ shoulder on the global tone and a mask's copy; 19 covers calibration.
 The `sparse/census.rs` tree, LATER list, and golden edits are extended
 accordingly. No schema version bump and no C ABI change.
 
+## Localization keys
+
+Added to every locale file (English text; translation pending):
+
+- `EditorCalibration` — "CALIBRATION"
+- `EditorCalShadowTint` — "Shadow Tint"
+- `EditorCalRedHue` / `EditorCalRedSat` — "Red Primary Hue" / "Red Primary Sat"
+- `EditorCalGreenHue` / `EditorCalGreenSat` — "Green Primary Hue" / "Green Primary Sat"
+- `EditorCalBlueHue` / `EditorCalBlueSat` — "Blue Primary Hue" / "Blue Primary Sat"
+
+`EditorDynamicRange` (the label shared by the Fujify buttons and the
+GreyCard slider) is now present in all twelve languages as "DRange"
+instead of falling back to English.
+
 ### Tests
 
 - `cargo test -p greycard-render s45_calibration` — neutral absence,
