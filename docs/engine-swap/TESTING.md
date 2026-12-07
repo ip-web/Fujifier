@@ -333,6 +333,35 @@ the `M2_MASKS.md` baseline unchanged. Merge-tree dry-checks:
 `wip/engine-switch` × `master` clean (`3786c1ab…`) and `master` ×
 `feat/camera-lut-xmp` clean (`972aa149…`).
 
+Coverage check and gate record, 2026-12-07, after the C4a camera UI Tint +
+Grain Size merge: branch `feat/camera-ui-tint` (commit `9402250`), merged as
+`f52e8ee` on top of `d0331aa`; the main tree did not move during the branch,
+so the integrated tip is `f52e8ee` (tree `b619122a…`, identical to the gated
+branch tree and to the merge-tree dry-check) and no concurrent merge had to
+be re-gated. The branch is UI/VM plumbing only: `PhotoCameraViewModel` gains
+a `Tint` property (clamped -100..100, `BakeRecipe`, mirroring the WB setters)
+and a `GrainSize` property with `SetGrainSizeCommand` / `IsGrainSizeSmall` /
+`IsGrainSizeLarge` feeding the existing `RawEditParameters.GrainSize` used by
+the capture JPEG grain path
+(`RealTimeFilmPreviewRenderer.ApplyRecipeToJpegFileAsync`); the existing
+Grain Off/Weak/Strong control is unchanged. `PhotoCameraView.axaml` adds a
+Tint slider (new full-width row in the WB/tonal grid) and a Small/Large grain
+size pill row; `RaiseAllRecipeBindings` raises the new properties. No
+Sharpness/Clarity/NR/Color-Chrome widgets were added, and no render math,
+renderer, photo-editor VM/view, engine, GreyCard mapper, native/ABI or
+data-format code changed. New localization keys `EditorTint`,
+`EditorGrainSize`, `EditorGrainSmall`, `EditorGrainLarge` are present in all
+twelve language dictionaries (English, fr, es, de in `LocalizationManager.cs`
+plus the eight satellite files). This is smoke-only; the full `-All` gate is
+at the next milestone. Tier-1 smoke: the Debug win-x64 app and Release test
+builds both at 0 warnings; filter
+`FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~ObsidianGlassMobileUiTests|FullyQualifiedName~DefaultEngineByteIdentityTests`
+ran 26 tests in 3 s, exit 0, 26 passed, 0 failed;
+`DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes matching the
+`M2_MASKS.md` baseline unchanged. Merge-tree dry-checks: `wip/engine-switch` ×
+`master` clean (`f9e20e93…`) and `master` × `feat/camera-ui-tint` clean
+(`b619122a…`).
+
 ## Commands
 
 | Loop | Command | What runs |
