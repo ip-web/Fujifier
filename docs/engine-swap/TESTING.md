@@ -525,6 +525,65 @@ update with spots on a real phone after rebuilding the .so files with
 `scripts/build-greycard-ffi-android.ps1` (ABI 9), plus the desktop
 visual spot edit at fit and zoom.
 
+Coverage check and gate record, 2026-12-07, after the C4e camera
+soft-light diffusion merge: branch `feat/camera-c4e` (commit `2d1409a`),
+merged as `927b25b` on top of `d56a444`. Master did not move during the
+branch, so nothing concurrent needed 3-way handling; the merged tree is
+`04b05765…` identical to the `master` × `feat/camera-c4e` dry-check.
+Step 0 re-verified before any code: `scripts/check-greycard-snapshot.ps1`
+matches 737 files at `d56a444`, whose committed manifests already list
+patch 0023 (refreshed by the retouch gate); no duplicate manifest commit
+was needed. The CPU capture pixel pass (`ApplyToPreviewBgra`, shared
+with `ApplyRecipeToJpegFileAsync`) and the Android ES2 viewfinder now run
+soft light (our name for the screen-blend diffusion): SoftLight 0..100
+maps to 0..1, a blurred copy of the display frame is screen-blended with
+the original, and 0 remains an exact no-op. The blur runs on a reduced
+working copy at a fixed working long edge (480, or the source long edge
+when smaller; shared `SoftLightWorkingSize`), a separable 9-tap Gaussian
+with normalized-coordinate taps clamped at the frame edge; strength
+scales the screen mix (0.42, 0.75), adds a luma lift (0.025) and softens
+display contrast (0.05). CPU order is cube, direct flash, sRGB sharpness,
+soft light; the capture export's HDF/halation and grain stay after it.
+GL is a new multi-pass: cube+flash+sharpness target, horizontal 2.8x
+blur at the working size, vertical 2.0x blur, then a full-size
+screen-blend composite into a second output texture drawn by Skia;
+RGBA8 intermediates replace the upstream RGBA16F targets. Two new
+programs use 2 and 3 uniform vectors (blur: sampler + vec2; composite:
+2 samplers + float), and the existing single-pass program stays at 10
+vectors, all below the ES2 floor of 16. Video recording reuses the same
+passes with its own video-sized targets and composites straight to the
+encoder surface; if either program or a target cannot be created the
+viewfinder degrades to the existing single pass, skipping soft light,
+rather than running a failing program. Strengths, taps and composite
+constants are injected into the GLSL from the shared
+`CameraDisplayOperators` values, so CPU and GL cannot drift. Neutral
+settings remain byte-identical: the golden Neutral cube hash
+(`ee835f01…805f54a`) still passes, a new SoftLight=0 frame golden
+(`800c4a0e…`) equals the neutral pass output, and the six
+default-engine hashes match the S14 values in `M2_MASKS.md` unchanged.
+Nine new C4e cases in `Fujify.Tests/CameraRenderParityTests.cs` cover
+the zero no-op and its frame golden hash, glow direction (lift of dark
+neighbours, edge step softening, and a far corner matching a uniform
+black frame's non-spatial contrast term), strength monotonicity, working
+resolution stability across 576 and 1152 long edges, gamut/alpha safety
+at full strength, and a headless CPU/GL multi-pass math mirror with
+RGBA8 re-quantization at 30/60/100. Attribution for `SoftLightGl.kt`
+with the blur/composite shaders in `Shaders.kt` (Kotlin→C#/ES2
+adaptation, multi-pass split, RGBA8 targets, omitted HDF branches) is
+added to the Photon section of `THIRD_PARTY_NOTICES.md`; no upstream
+GLSL or Kotlin was copied. This is smoke-only; the full `-All` gate is
+at the next milestone. Tier-1 smoke: the Debug win-x64 app rebuilt at 0
+warnings and the Android head at 0 errors (three pre-existing XA4301
+duplicate-native-lib packaging notices); filter
+`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~DefaultEngineByteIdentityTests`
+ran 70 tests, exit 0, 70 passed, 0 failed (61 prior + 9 new C4e cases)
+both on the branch and again on the integrated tip. Merge-tree
+dry-checks: `wip/engine-switch` × `master` clean (`ce4934dc…`) and
+`master` × `feat/camera-c4e` clean (`04b05765…`). Device-only checks
+remain: GL runtime for the multi-pass on the ES2 floor, low-end
+FBO/shader compile, video frames, thermal cost on a long session, plus
+owner visual checks (glow look, 4:3 vs 16:9, front/back, edge cases).
+
 ## Commands
 
 | Loop | Command | What runs |
