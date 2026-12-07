@@ -388,6 +388,36 @@ ran 44 tests in 2 s, exit 0, 44 passed, 0 failed (9 new camera parity cases);
 `wip/engine-switch` × `master` clean (`83c45c10…`) and `master` ×
 `feat/camera-c4b` clean (`590e1789…`).
 
+Coverage check and gate record, 2026-12-07, after the C4c camera GL viewfinder
+parity merge: branch `feat/camera-c4c` (commit `c88f643`), merged as `03aa90f`
+on top of `584e00c`; the main tree did not move during the branch, so the
+integrated tip is `03aa90f` (tree `f55f825f…`, identical to the gated branch
+tree and to the merge-tree dry-check) and no concurrent merge had to be
+re-gated. The Android ES2 viewfinder now samples the same 33^3 composite cube
+that the CPU bake feeds to capture (`UpdateLutAndOpticalParams` is
+authoritative; the GL view ignores the payload LUT/tone fields because those
+stages are already fused into the cube), so the C4b contrast sigmoid,
+three-way grading, LCH/skin and the tone/curve/saturation/bleach/fade stages
+reach live preview unchanged. The dead uniform pipeline (direct LUT modes,
+tone/colour/bleach/fade uniforms, curve texture) was removed from the shader:
+fragment uniforms are down to 8 vectors (2 samplers + 6), below the ES2 floor
+of 16, with zero new uniforms. CPU/GL parity is asserted headlessly by
+mirroring the half-float atlas pack and `sampleLut3D` math in
+`Fujify.Tests/CameraRenderParityTests.cs` (3 new cases: contrast, grading,
+LCH+skin) within half-float quantization tolerance; GL runtime and the
+on-device uniform budget remain device-only checks. Attribution notes the
+CPU/GL split in the Photon section of `THIRD_PARTY_NOTICES.md`; no upstream
+GLSL was copied. This is smoke-only; the full `-All` gate is at the next
+milestone. Tier-1 smoke: the Debug win-x64 app and the Android head compile
+target both at 0 warnings (the full APK build keeps the three pre-existing
+XA4301 duplicate-native-lib packaging notices); filter
+`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~DefaultEngineByteIdentityTests`
+ran 47 tests in 1 s, exit 0, 47 passed, 0 failed (44 prior + 3 new GL-parity
+cases); `DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes
+matching the `M2_MASKS.md` baseline unchanged (editor untouched). Merge-tree
+dry-checks: `wip/engine-switch` × `master` clean (`95a5a026…`) and `master` ×
+`feat/camera-c4c` clean (`f55f825f…`).
+
 ## Commands
 
 | Loop | Command | What runs |
