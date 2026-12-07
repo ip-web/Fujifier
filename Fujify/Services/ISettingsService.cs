@@ -131,6 +131,95 @@ namespace Fujify.Services
             "Tone",
             "ColorEffects"
         };
+
+        // Live camera defaults. A new nested object keeps older settings.json
+        // files loadable: the serializer leaves the defaults untouched when the
+        // property is absent.
+        public CameraSettings Camera { get; set; } = new();
+    }
+
+    /// <summary>
+    /// Persisted defaults for the live camera session. Values are consumed by
+    /// the camera chain when a session starts; no rendering math lives here.
+    /// </summary>
+    public class CameraSettings
+    {
+        public const int MinBurstFrameCount = 1;
+        public const int MaxBurstFrameCount = 8;
+
+        /// <summary>Canonical grid mode names, matching Camera.FrameGridMode.</summary>
+        public static readonly System.Collections.Generic.IReadOnlyList<string> GridModes = new[]
+        {
+            "Off", "RuleOfThirds", "GoldenRatio", "Crosshair", "Diagonal"
+        };
+
+        /// <summary>Canonical preview quality names.</summary>
+        public static readonly System.Collections.Generic.IReadOnlyList<string> PreviewQualities = new[]
+        {
+            "Auto", "High", "Balanced", "Performance"
+        };
+
+        // Capture defaults
+        public bool CaptureRaw { get; set; } = false;
+        public bool UltraHdr { get; set; } = false;
+        public int BurstFrameCount { get; set; } = 6;
+        public bool Flash { get; set; } = false;
+        public bool RecordAudio { get; set; } = true;
+
+        // Preview defaults
+        public string GridMode { get; set; } = "RuleOfThirds"; // see GridModes
+        public bool ShowLevel { get; set; } = true;
+        public string PreviewQuality { get; set; } = "Auto"; // see PreviewQualities
+
+        // Exposure defaults
+        public bool AutoExposure { get; set; } = true;
+        public float ExposureCompensationEv { get; set; } = 0f;
+        public bool WhiteBalanceAuto { get; set; } = true;
+        public float WhiteBalanceKelvin { get; set; } = 5500f;
+        public int Iso { get; set; } = 200;
+        public double ShutterSeconds { get; set; } = 1.0 / 125.0;
+
+        public static int ClampBurstFrameCount(int value) =>
+            System.Math.Clamp(value, MinBurstFrameCount, MaxBurstFrameCount);
+
+        public static string NormalizeGridMode(string? value)
+        {
+            foreach (var mode in GridModes)
+            {
+                if (string.Equals(mode, value?.Trim(), System.StringComparison.OrdinalIgnoreCase))
+                {
+                    return mode;
+                }
+            }
+            return "RuleOfThirds";
+        }
+
+        public static string NormalizePreviewQuality(string? value)
+        {
+            foreach (var quality in PreviewQualities)
+            {
+                if (string.Equals(quality, value?.Trim(), System.StringComparison.OrdinalIgnoreCase))
+                {
+                    return quality;
+                }
+            }
+            return "Auto";
+        }
+
+        /// <summary>
+        /// Clamps persisted numeric defaults into sane bounds. Hardware-specific
+        /// limits (ISO range, exposure bias range) are applied by the camera VM.
+        /// </summary>
+        public void Normalize()
+        {
+            BurstFrameCount = ClampBurstFrameCount(BurstFrameCount);
+            GridMode = NormalizeGridMode(GridMode);
+            PreviewQuality = NormalizePreviewQuality(PreviewQuality);
+            Iso = System.Math.Clamp(Iso, 25, 409600);
+            ExposureCompensationEv = System.Math.Clamp(ExposureCompensationEv, -5f, 5f);
+            WhiteBalanceKelvin = System.Math.Clamp(WhiteBalanceKelvin, 2500f, 9500f);
+            ShutterSeconds = System.Math.Clamp(ShutterSeconds, 1.0 / 8000.0, 30.0);
+        }
     }
 
     public interface ISettingsService

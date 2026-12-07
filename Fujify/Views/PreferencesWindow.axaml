@@ -148,6 +148,16 @@
                                     </Grid>
                                 </Button>
 
+                                <!-- Camera -->
+                                <Button Classes="settings-tab" Classes.active="{Binding IsCameraTabSelected}"
+                                        Command="{Binding SelectCameraTabCommand}">
+                                    <Grid ColumnDefinitions="22,*">
+                                        <PathIcon Grid.Column="0" Data="M9 2L7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5z"
+                                                  Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="1" Text="{loc:Loc CameraTab}" FontSize="12" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                                    </Grid>
+                                </Button>
+
                                 <!-- Editor -->
                                 <Button Classes="settings-tab" Classes.active="{Binding IsEditorTabSelected}"
                                         Command="{Binding SelectEditorTabCommand}">
@@ -518,6 +528,8 @@
 
                                             <Button Classes="primary" Command="{Binding ImportCustomLutsCommand}" Height="36" CornerRadius="8"
                                                     HorizontalAlignment="Stretch" Content="{loc:Loc SettingsImportCubeBtn}" FontSize="11.5"/>
+                                            <Button Classes="secondary" Command="{Binding OpenCustomLutFolderCommand}" Height="34" CornerRadius="8"
+                                                    HorizontalAlignment="Stretch" Content="{loc:Loc CamSettingsOpenLutFolder}" FontSize="11"/>
 
                                             <ItemsControl ItemsSource="{Binding CustomLuts}" IsVisible="{Binding HasCustomLuts}">
                                                 <ItemsControl.ItemTemplate>
@@ -540,6 +552,257 @@
                                                                         Command="{Binding $parent[Window].((vm:PreferencesViewModel)DataContext).DeleteCustomLutCommand}"
                                                                         CommandParameter="{Binding}"
                                                                         Classes="secondary" Width="26" Height="26" Padding="0" CornerRadius="6"
+                                                                        HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                                                        ToolTip.Tip="{loc:Loc Delete}">
+                                                                    <TextBlock Text="✕" FontSize="10"/>
+                                                                </Button>
+                                                            </Grid>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </StackPanel>
+
+                            <!-- 1b. CAMERA TAB (live camera defaults) -->
+                            <StackPanel Spacing="16" IsVisible="{Binding IsCameraTabSelected}">
+                                <!-- Capture Defaults -->
+                                <Border Classes="panel" ClipToBounds="True">
+                                    <Grid RowDefinitions="Auto,*">
+                                        <Border Grid.Row="0" Padding="18,12" Background="Transparent"
+                                                BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1">
+                                            <TextBlock Text="{loc:Loc CamSettingsCaptureSection}" FontWeight="SemiBold" FontSize="13"
+                                                       Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                        </Border>
+
+                                        <StackPanel Grid.Row="1" Margin="18,14" Spacing="12">
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2" Margin="0,0,12,0">
+                                                    <TextBlock Text="{loc:Loc CamSettingsCaptureRaw}" FontWeight="SemiBold" FontSize="12"
+                                                               Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                                    <TextBlock Text="{loc:Loc CamSettingsCaptureRawDesc}" FontSize="11"
+                                                               Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                                <ToggleSwitch Grid.Column="1" IsChecked="{Binding CameraCaptureRaw}" OnContent="" OffContent=""/>
+                                            </Grid>
+
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2" Margin="0,0,12,0">
+                                                    <TextBlock Text="{loc:Loc CamSettingsUltraHdr}" FontWeight="SemiBold" FontSize="12"
+                                                               Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                                    <TextBlock Text="{loc:Loc CamSettingsUltraHdrDesc}" FontSize="11"
+                                                               Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                                <ToggleSwitch Grid.Column="1" IsChecked="{Binding CameraUltraHdr}" OnContent="" OffContent=""/>
+                                            </Grid>
+
+                                            <StackPanel Spacing="8">
+                                                <Grid ColumnDefinitions="*,Auto">
+                                                    <TextBlock Grid.Column="0" Text="{loc:Loc CamSettingsBurstFrames}" FontWeight="SemiBold" FontSize="12"
+                                                               Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                                    <TextBlock Grid.Column="1" Text="{Binding CameraBurstFrameCount}" FontWeight="Bold" FontSize="13"
+                                                               Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                                </Grid>
+                                                <Slider Minimum="1" Maximum="8" Value="{Binding CameraBurstFrameCount}"
+                                                        IsSnapToTickEnabled="True" TickFrequency="1"/>
+                                            </StackPanel>
+
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <TextBlock Grid.Column="0" Text="{loc:Loc CamSettingsFlash}" FontWeight="SemiBold" FontSize="12"
+                                                           VerticalAlignment="Center" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                                <ToggleSwitch Grid.Column="1" IsChecked="{Binding CameraFlash}" OnContent="" OffContent=""/>
+                                            </Grid>
+
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <TextBlock Grid.Column="0" Text="{loc:Loc CamSettingsRecordAudio}" FontWeight="SemiBold" FontSize="12"
+                                                           VerticalAlignment="Center" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                                <ToggleSwitch Grid.Column="1" IsChecked="{Binding CameraRecordAudio}" OnContent="" OffContent=""/>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+
+                                <!-- Preview Defaults -->
+                                <Border Classes="panel" ClipToBounds="True">
+                                    <Grid RowDefinitions="Auto,*">
+                                        <Border Grid.Row="0" Padding="18,12" Background="Transparent"
+                                                BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1">
+                                            <TextBlock Text="{loc:Loc CamSettingsPreviewSection}" FontWeight="SemiBold" FontSize="13"
+                                                       Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                        </Border>
+
+                                        <StackPanel Grid.Row="1" Margin="18,14" Spacing="12">
+                                            <Grid ColumnDefinitions="*,180">
+                                                <TextBlock Grid.Column="0" Text="{loc:Loc CamSettingsGridMode}" FontWeight="SemiBold" FontSize="12"
+                                                           VerticalAlignment="Center" Margin="0,0,12,0"
+                                                           Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                                <ComboBox Grid.Column="1"
+                                                          ItemsSource="{Binding CameraGridModeLabels}"
+                                                          SelectedIndex="{Binding CameraGridModeIndex, Mode=TwoWay}"
+                                                          HorizontalAlignment="Stretch" Height="34" CornerRadius="8"
+                                                          BorderThickness="1" BorderBrush="{DynamicResource AppEdgeBrush}"
+                                                          Background="{DynamicResource AppSurfaceSecondaryBrush}"
+                                                          Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                            </Grid>
+
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <TextBlock Grid.Column="0" Text="{loc:Loc CamSettingsShowLevel}" FontWeight="SemiBold" FontSize="12"
+                                                           VerticalAlignment="Center" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                                <ToggleSwitch Grid.Column="1" IsChecked="{Binding CameraShowLevel}" OnContent="" OffContent=""/>
+                                            </Grid>
+
+                                            <Grid ColumnDefinitions="*,180">
+                                                <TextBlock Grid.Column="0" Text="{loc:Loc CamSettingsQuality}" FontWeight="SemiBold" FontSize="12"
+                                                           VerticalAlignment="Center" Margin="0,0,12,0"
+                                                           Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                                <ComboBox Grid.Column="1"
+                                                          ItemsSource="{Binding CameraPreviewQualityLabels}"
+                                                          SelectedIndex="{Binding CameraPreviewQualityIndex, Mode=TwoWay}"
+                                                          HorizontalAlignment="Stretch" Height="34" CornerRadius="8"
+                                                          BorderThickness="1" BorderBrush="{DynamicResource AppEdgeBrush}"
+                                                          Background="{DynamicResource AppSurfaceSecondaryBrush}"
+                                                          Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                            </Grid>
+                                            <TextBlock Text="{loc:Loc CamSettingsQualityDesc}" FontSize="11"
+                                                       Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+
+                                <!-- Exposure Defaults -->
+                                <Border Classes="panel" ClipToBounds="True">
+                                    <Grid RowDefinitions="Auto,*">
+                                        <Border Grid.Row="0" Padding="18,12" Background="Transparent"
+                                                BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1">
+                                            <TextBlock Text="{loc:Loc CamSettingsExposureSection}" FontWeight="SemiBold" FontSize="13"
+                                                       Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                        </Border>
+
+                                        <StackPanel Grid.Row="1" Margin="18,14" Spacing="12">
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2" Margin="0,0,12,0">
+                                                    <TextBlock Text="{loc:Loc CamSettingsAutoExposure}" FontWeight="SemiBold" FontSize="12"
+                                                               Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                                    <TextBlock Text="{loc:Loc CamSettingsAutoExposureDesc}" FontSize="11"
+                                                               Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                                <ToggleSwitch Grid.Column="1" IsChecked="{Binding CameraAutoExposure}" OnContent="" OffContent=""/>
+                                            </Grid>
+
+                                            <StackPanel Spacing="8">
+                                                <Grid ColumnDefinitions="*,Auto">
+                                                    <TextBlock Grid.Column="0" Text="{loc:Loc CamSettingsEvComp}" FontWeight="SemiBold" FontSize="12"
+                                                               Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                                    <TextBlock Grid.Column="1" Text="{Binding CameraEvDisplayText}" FontWeight="Bold" FontSize="13"
+                                                               Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                                </Grid>
+                                                <Slider Minimum="-3" Maximum="3" TickFrequency="0.1" IsSnapToTickEnabled="True"
+                                                        Value="{Binding CameraExposureCompensationEv}"/>
+                                            </StackPanel>
+
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <TextBlock Grid.Column="0" Text="{loc:Loc CamSettingsAutoWhiteBalance}" FontWeight="SemiBold" FontSize="12"
+                                                           VerticalAlignment="Center" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                                <ToggleSwitch Grid.Column="1" IsChecked="{Binding CameraWhiteBalanceAuto}" OnContent="" OffContent=""/>
+                                            </Grid>
+
+                                            <StackPanel Spacing="8">
+                                                <Grid ColumnDefinitions="*,Auto">
+                                                    <TextBlock Grid.Column="0" Text="{loc:Loc CamSettingsWhiteBalanceKelvin}" FontWeight="SemiBold" FontSize="12"
+                                                               Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                                    <TextBlock Grid.Column="1" Text="{Binding CameraKelvinDisplayText}" FontWeight="Bold" FontSize="13"
+                                                               Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                                </Grid>
+                                                <Slider Minimum="2500" Maximum="9500" TickFrequency="50" IsSnapToTickEnabled="True"
+                                                        Value="{Binding CameraWhiteBalanceKelvin}"/>
+                                            </StackPanel>
+
+                                            <Grid ColumnDefinitions="*,180" Margin="0,2,0,0">
+                                                <TextBlock Grid.Column="0" Text="{loc:Loc CamSettingsIso}" FontWeight="SemiBold" FontSize="12"
+                                                           VerticalAlignment="Center" Margin="0,0,12,0"
+                                                           Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                                <NumericUpDown Grid.Column="1" Value="{Binding CameraIso}"
+                                                               Minimum="25" Maximum="409600" Increment="50" FormatString="0"
+                                                               ShowButtonSpinner="True" Height="34" CornerRadius="8" FontSize="11.5"
+                                                               VerticalContentAlignment="Center"/>
+                                            </Grid>
+
+                                            <Grid ColumnDefinitions="*,180">
+                                                <TextBlock Grid.Column="0" Text="{loc:Loc CamSettingsShutterSeconds}" FontWeight="SemiBold" FontSize="12"
+                                                           VerticalAlignment="Center" Margin="0,0,12,0"
+                                                           Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                                <NumericUpDown Grid.Column="1" Value="{Binding CameraShutterSeconds}"
+                                                               Minimum="0.000125" Maximum="30" Increment="0.001" FormatString="0.#####"
+                                                               ShowButtonSpinner="True" Height="34" CornerRadius="8" FontSize="11.5"
+                                                               VerticalContentAlignment="Center"/>
+                                            </Grid>
+
+                                            <TextBlock Text="{loc:Loc CamSettingsExposureNote}" FontSize="11"
+                                                       Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+
+                                <!-- Saved Recipe Manager -->
+                                <Border Classes="panel" ClipToBounds="True">
+                                    <Grid RowDefinitions="Auto,*">
+                                        <Border Grid.Row="0" Padding="18,12" Background="Transparent"
+                                                BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1">
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <TextBlock Grid.Column="0" Text="{loc:Loc CamSettingsRecipesTitle}" FontWeight="SemiBold" FontSize="13"
+                                                           Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center"/>
+                                                <Border Grid.Column="1" Background="{DynamicResource AppSurfaceSecondaryBrush}"
+                                                        BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1"
+                                                        CornerRadius="10" Padding="8,3" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding CameraRecipeCountBadge}" FontSize="10.5" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                                </Border>
+                                            </Grid>
+                                        </Border>
+
+                                        <StackPanel Grid.Row="1" Margin="18,14" Spacing="12">
+                                            <TextBlock Text="{loc:Loc CamSettingsRecipesDesc}" FontSize="11.5"
+                                                       Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap" LineHeight="17"/>
+                                            <TextBlock Text="{loc:Loc CamSettingsRecipesEmpty}" FontSize="11.5" FontStyle="Italic"
+                                                       IsVisible="{Binding !HasCameraRecipes}"
+                                                       Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
+
+                                            <ItemsControl ItemsSource="{Binding CameraRecipes}" IsVisible="{Binding HasCameraRecipes}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="vm:CameraRecipeItemViewModel">
+                                                        <Border Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}"
+                                                                BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,0,0,6">
+                                                            <Grid ColumnDefinitions="*,Auto,Auto" VerticalAlignment="Center">
+                                                                <StackPanel Grid.Column="0" Spacing="1" Margin="0,0,8,0" IsVisible="{Binding IsNotRenaming}">
+                                                                    <TextBlock Text="{Binding DisplayName}" FontSize="11.5" FontWeight="SemiBold"
+                                                                               Foreground="{DynamicResource AppTextPrimaryBrush}" TextTrimming="CharacterEllipsis"/>
+                                                                    <TextBlock Text="{Binding Subtitle}" FontSize="10" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                                                </StackPanel>
+                                                                <TextBox Grid.Column="0" Text="{Binding Name, Mode=TwoWay}" FontSize="11.5"
+                                                                         IsVisible="{Binding IsRenaming}" Margin="0,0,8,0"
+                                                                         MinHeight="26" Height="26" CornerRadius="6" Padding="6,2"
+                                                                         VerticalContentAlignment="Center"/>
+                                                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                                                    <Button Classes="secondary" Width="26" Height="26" Padding="0" CornerRadius="6"
+                                                                            Command="{Binding BeginRenameCommand}"
+                                                                            IsVisible="{Binding IsNotRenaming}"
+                                                                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                                                            ToolTip.Tip="{loc:Loc CamSettingsRecipeRename}">
+                                                                        <TextBlock Text="✎" FontSize="11"/>
+                                                                    </Button>
+                                                                    <Button Classes="primary" Height="26" Padding="8,0" CornerRadius="6" FontSize="11"
+                                                                            Command="{Binding CommitRenameCommand}"
+                                                                            IsVisible="{Binding IsRenaming}"
+                                                                            Content="{loc:Loc Save}"/>
+                                                                    <Button Classes="secondary" Height="26" Padding="8,0" CornerRadius="6" FontSize="11"
+                                                                            Command="{Binding CancelRenameCommand}"
+                                                                            IsVisible="{Binding IsRenaming}"
+                                                                            Content="{loc:Loc Cancel}"/>
+                                                                </StackPanel>
+                                                                <Button Grid.Column="2" Classes="secondary" Width="26" Height="26" Padding="0" CornerRadius="6"
+                                                                        Command="{Binding DeleteCommand}" Margin="6,0,0,0"
                                                                         HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                                                                         ToolTip.Tip="{loc:Loc Delete}">
                                                                     <TextBlock Text="✕" FontSize="10"/>
