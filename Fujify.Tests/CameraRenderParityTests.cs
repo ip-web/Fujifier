@@ -402,6 +402,278 @@ namespace Fujify.Tests
                     (float)atlas[i01 + 2] * w01 + (float)atlas[i11 + 2] * w11);
         }
 
+        // C4d: DirectFlash is a position-dependent post-cube stage, so radial tests
+// run through the full BGRA pass on synthetic frames.
+        private static byte[] UniformFrame(int w, int h, byte value)
+        {
+            byte[] src = new byte[w * h * 4];
+            for (int i = 0; i < w * h; i++)
+            {
+                int o = i * 4;
+                src[o] = src[o + 1] = src[o + 2] = value;
+                src[o + 3] = 255;
+            }
+            return src;
+        }
+
+        private static byte[] EdgeFrame(int w, int h, byte left, byte right)
+        {
+            byte[] src = new byte[w * h * 4];
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int o = (y * w + x) * 4;
+                    byte v = x < w / 2 ? left : right;
+                    src[o] = src[o + 1] = src[o + 2] = v;
+                    src[o + 3] = 255;
+                }
+            }
+            return src;
+        }
+
+        private static byte[] ApplyFrame(RealTimeFilmPreviewRenderer renderer, byte[] src, int w, int h)
+        {
+            byte[] dst = new byte[src.Length];
+            renderer.ApplyToPreviewBgra(src, w, h, dst);
+            return dst;
+        }
+
+        // (h) Flash zero is an exact no-op: the whole frame pass must stay byte-identical.
+        [Fact]
+        public void DirectFlash_Zero_IsExactNoOp()
+        {
+            byte[] frame = EdgeFrame(24, 16, 64, 192);
+            byte[] plain = ApplyFrame(Bake(Neutral()), frame, 24, 16);
+            byte[] zeroFlash = ApplyFrame(Bake(NeutralWith(p => p.Flash = 0f)), frame, 24, 16);
+            Assert.Equal(plain, zeroFlash);
+        }
+
+        // (i) radial profile holds on both portrait-ish 4:3 and wide 16:9 frames.
+        [Theory]
+        [InlineData(64, 48)]
+        [InlineData(96, 54)]
+        public void DirectFlash_RadialProfile_CenterAboveMidAboveCorners(int w, int h)
+        {
+            var renderer = Bake(NeutralWith(p => p.Flash = 100f));
+            byte[] dst = ApplyFrame(renderer, UniformFrame(w, h, 128), w, h);
+
+            int G(int x, int y) => dst[(y * w + x) * 4 + 1];
+            int center = G(w / 2, h / 2);
+            int mid = G(w / 2, h / 4);
+            int corner = G(0, h - 1);
+
+            Assert.True(center > mid, $"flash must fall off radially: center {center} > mid {mid}");
+            Assert.True(mid > corner, $"flash must fall off radially: mid {mid} > corner {corner}");
+            Assert.True(corner >= 128, "the corner weight must never darken below the unflashed value");
+            Assert.True(center > 128 && center < 255, "the center must brighten without clipping to white");
+        }
+
+        // (j) extreme flash stays in gamut and leaves white untouched (headroom-scaled boost).
+        [Fact]
+        public void DirectFlash_Extreme_StaysInGamutAndHighlightSafe()
+        {
+            var renderer = Bake(NeutralWith(p => p.Flash = 100f));
+            byte[] black = ApplyFrame(renderer, UniformFrame(32, 24, 0), 32, 24);
+            byte[] white = ApplyFrame(renderer, UniformFrame(32, 24, 255), 32, 24);
+
+            Assert.True(black[((12 * 32) + 16) * 4 + 1] > 0, "flash must lift black at the center");
+            Assert.Equal(255, white[((12 * 32) + 16) * 4 + 1]);
+            foreach (byte b in black) Assert.InRange(b, 0, 255);
+            foreach (byte b in white) Assert.Equal(255, b);
+        }
+
+        // (k) signed sRGB sharpness: positive raises edge contrast, negative lowers it,
+        // zero is a no-op, and the effect is monotone with magnitude.
+        [Theory]
+        [InlineData(100f)]
+        [InlineData(50f)]
+        [InlineData(0f)]
+        [InlineData(-50f)]
+        [InlineData(-100f)]
+        public void SrgbSharpness_EdgeContrast_IsSignedAndMonotone(float sharpness)
+        {
+            byte[] frame = EdgeFrame(16, 8, 80, 160);
+            var renderer = Bake(NeutralWith(p => p.SrgbSharpness = sharpness));
+            byte[] dst = ApplyFrame(renderer, frame, 16, 8);
+
+            int left = dst[(4 * 16 + 7) * 4 + 1];
+            int right = dst[(4 * 16 + 8) * 4 + 1];
+            int contrast = right - left;
+
+            int NeutralContrast()
+            {
+                byte[] neutral = ApplyFrame(Bake(Neutral()), frame, 16, 8);
+                return neutral[(4 * 16 + 8) * 4 + 1] - neutral[(4 * 16 + 7) * 4 + 1];
+            }
+
+            int neutralContrast = NeutralContrast();
+            if (sharpness == 0f)
+            {
+                Assert.Equal(NeutralContrast(), contrast);
+            }
+            else if (sharpness > 0f)
+            {
+                Assert.True(contrast > neutralContrast, $"sharpness {sharpness} must raise edge contrast");
+            }
+            else
+            {
+                Assert.True(contrast < neutralContrast, $"sharpness {sharpness} must lower edge contrast");
+            }
+        }
+
+        [Fact]
+        public void SrgbSharpness_IsMonotoneWithMagnitude()
+        {
+            byte[] frame = EdgeFrame(16, 8, 80, 160);
+            int ContrastAt(float sharpness)
+            {
+                byte[] dst = ApplyFrame(Bake(NeutralWith(p => p.SrgbSharpness = sharpness)), frame, 16, 8);
+                return dst[(4 * 16 + 8) * 4 + 1] - dst[(4 * 16 + 7) * 4 + 1];
+            }
+
+            Assert.True(ContrastAt(100f) > ContrastAt(50f));
+            Assert.True(ContrastAt(50f) > ContrastAt(0f));
+            Assert.True(ContrastAt(0f) > ContrastAt(-50f));
+            Assert.True(ContrastAt(-50f) > ContrastAt(-100f));
+        }
+
+        [Fact]
+        public void SrgbSharpness_Extreme_StaysFiniteAndInGamut()
+        {
+            foreach (float value in new[] { -100f, 100f })
+            {
+                var renderer = Bake(NeutralWith(p => p.SrgbSharpness = value));
+                foreach (byte[] frame in new[]
+                {
+                    UniformFrame(16, 8, 0),
+                    UniformFrame(16, 8, 255),
+                    EdgeFrame(16, 8, 0, 255),
+                })
+                {
+                    byte[] dst = ApplyFrame(renderer, frame, 16, 8);
+                    Assert.Equal(frame.Length, dst.Length);
+                    for (int i = 0; i < 16 * 8; i++)
+                    {
+                        Assert.Equal(255, dst[i * 4 + 3]);
+                    }
+                }
+            }
+        }
+
+        // (l) GL runtime is device-only; mirror the C4d GLSL display math (flash term
+        // and 5-tap sharpness over the half-float GL atlas sampler) and compare it to
+        // the CPU byte consumer with both effects active.
+        [Theory]
+        [InlineData(100f, 0f)]
+        [InlineData(60f, 60f)]
+        [InlineData(0f, -100f)]
+        public void GlDisplayMath_MatchesCpuBake(float flash, float sharpness)
+        {
+            var renderer = Bake(NeutralWith(p =>
+            {
+                p.Flash = flash;
+                p.SrgbSharpness = sharpness;
+            }));
+            var (atlas, n, cols, atlasW, atlasH) = PackGlAtlas(renderer.GetCompositeCubeCopy());
+
+            const int w = 8;
+            const int h = 6;
+            (byte R, byte G, byte B)[] colors =
+            [
+                (32, 32, 32), (96, 96, 96), (200, 200, 200), (255, 255, 255),
+                (200, 60, 40), (40, 180, 90), (30, 70, 220), (140, 120, 160)
+            ];
+            byte[] src = new byte[w * h * 4];
+            for (int i = 0; i < w * h; i++)
+            {
+                int o = i * 4;
+                var c = colors[i % colors.Length];
+                src[o] = c.B; src[o + 1] = c.G; src[o + 2] = c.R; src[o + 3] = 255;
+            }
+
+            byte[] cpu = ApplyFrame(renderer, src, w, h);
+            float aspect = w / (float)h;
+            float flashAmt = Math.Clamp(flash / 100f, 0f, 1f);
+            float sharpAmt = Math.Clamp(sharpness / 100f, -1f, 1f);
+
+            (float R, float G, float B) SrcAt(int x, int y)
+            {
+                int o = (y * w + x) * 4;
+                return (src[o + 2] / 255f, src[o + 1] / 255f, src[o] / 255f);
+            }
+
+            (float R, float G, float B) SampleGl(int x, int y)
+            {
+                var c = SrcAt(x, y);
+                return SampleGlAtlas(atlas, n, cols, atlasW, atlasH, c.R, c.G, c.B);
+            }
+
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    float u = (x + 0.5f) / w;
+                    float v = (y + 0.5f) / h;
+                    var center = SampleGl(x, y);
+                    center = MirrorFlash(center, u, v, aspect, flashAmt);
+                    if (MathF.Abs(sharpAmt) > 0.0005f)
+                    {
+                        int xp = Math.Min(x + 1, w - 1);
+                        int xm = Math.Max(x - 1, 0);
+                        int yp = Math.Min(y + 1, h - 1);
+                        int ym = Math.Max(y - 1, 0);
+                        float ue = (xp + 0.5f) / w, uw = (xm + 0.5f) / w;
+                        float vs = (yp + 0.5f) / h, vn = (ym + 0.5f) / h;
+                        var e = MirrorFlash(SampleGl(xp, y), ue, v, aspect, flashAmt);
+                        var wst = MirrorFlash(SampleGl(xm, y), uw, v, aspect, flashAmt);
+                        var s = MirrorFlash(SampleGl(x, yp), u, vs, aspect, flashAmt);
+                        var nn = MirrorFlash(SampleGl(x, ym), u, vn, aspect, flashAmt);
+                        center = MirrorSharpness(center,
+                            (e.R + wst.R + s.R + nn.R) * 0.25f,
+                            (e.G + wst.G + s.G + nn.G) * 0.25f,
+                            (e.B + wst.B + s.B + nn.B) * 0.25f,
+                            sharpAmt);
+                    }
+
+                    int o = (y * w + x) * 4;
+                    Assert.InRange(center.R * 255f, cpu[o + 2] - 2.5f, cpu[o + 2] + 2.5f);
+                    Assert.InRange(center.G * 255f, cpu[o + 1] - 2.5f, cpu[o + 1] + 2.5f);
+                    Assert.InRange(center.B * 255f, cpu[o] - 2.5f, cpu[o] + 2.5f);
+                }
+            }
+        }
+
+        private static (float R, float G, float B) MirrorFlash(
+            (float R, float G, float B) c, float u, float v, float aspect, float amount)
+        {
+            if (amount <= 0.0005f)
+            {
+                return c;
+            }
+
+            float ax = (u - 0.5f) * aspect;
+            float ay = v - 0.5f;
+            float cornerNorm = MathF.Sqrt(0.25f * aspect * aspect + 0.25f);
+            float radiusSq = Math.Clamp((ax * ax + ay * ay) / (cornerNorm * cornerNorm), 0f, 1f);
+            float falloff = (1f - radiusSq) * (1f - radiusSq);
+            float boost = amount * CameraDisplayOperators.FlashMaxBoost * falloff;
+            return (
+                c.R + boost * Math.Clamp(1f - c.R, 0f, 1f),
+                c.G + boost * Math.Clamp(1f - c.G, 0f, 1f),
+                c.B + boost * Math.Clamp(1f - c.B, 0f, 1f));
+        }
+
+        private static (float R, float G, float B) MirrorSharpness(
+            (float R, float G, float B) c, float blurR, float blurG, float blurB, float amount)
+        {
+            float gain = amount * CameraDisplayOperators.SrgbSharpnessGain;
+            return (
+                Math.Clamp(c.R + gain * (c.R - blurR), 0f, 1f),
+                Math.Clamp(c.G + gain * (c.G - blurG), 0f, 1f),
+                Math.Clamp(c.B + gain * (c.B - blurB), 0f, 1f));
+        }
+
         private static RawEditParameters NeutralWith(Action<RawEditParameters> mutate)
         {
             var p = Neutral();
