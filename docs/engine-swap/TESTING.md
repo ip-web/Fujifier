@@ -362,6 +362,32 @@ ran 26 tests in 3 s, exit 0, 26 passed, 0 failed;
 `master` clean (`f9e20e93…`) and `master` × `feat/camera-ui-tint` clean
 (`b619122a…`).
 
+Coverage check and gate record, 2026-12-07, after the C4b camera CPU pointwise
+batch: branch `feat/camera-c4b` (commit `a68c061`), merged as `1f0dafb` on top
+of `8faf904`; the main tree did not move during the branch, so the integrated
+tip is `1f0dafb` (tree `590e1789…`, identical to the gated branch tree and to
+the merge-tree dry-check) and no concurrent merge had to be re-gated. The
+branch replaces the luma-slope contrast with Photon's normalized algebraic
+sigmoid and fuses three-way shadow/midtone/highlight grading plus the OkLab
+8-band LCH mixer and CIE-Lab skin classifier into the 33^3 composite cube
+after the film LUT (contrast → tone sliders → saturation → LCH → grading →
+bleach/fade); the tetrahedral CPU path, GPU payload and GL viewfinder are
+untouched (GL parity is C4c). Neutral settings are an exact no-op: a golden
+SHA-256 of the Neutral composite cube (`ee835f01…805f54a`, recorded from the
+pre-batch bake) is asserted in `Fujify.Tests/CameraRenderParityTests.cs`.
+Attribution per upstream GREEN path (ContrastShader, ThreeWayColorGradingShader,
+ColorRecipeGl consulted for stage order only, PreviewColorShaderModules LCH) is
+added to the Photon section of `THIRD_PARTY_NOTICES.md`; the host and
+non-pointwise branches are not ported. This is smoke-only; the full `-All` gate
+is at the next milestone. Tier-1 smoke: the Debug win-x64 app and Release test
+builds both at 0 warnings; filter
+`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~DefaultEngineByteIdentityTests`
+ran 44 tests in 2 s, exit 0, 44 passed, 0 failed (9 new camera parity cases);
+`DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes matching the
+`M2_MASKS.md` baseline unchanged (editor untouched). Merge-tree dry-checks:
+`wip/engine-switch` × `master` clean (`83c45c10…`) and `master` ×
+`feat/camera-c4b` clean (`590e1789…`).
+
 ## Commands
 
 | Loop | Command | What runs |
