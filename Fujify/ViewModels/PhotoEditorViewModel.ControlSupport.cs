@@ -210,6 +210,10 @@ namespace Fujify.ViewModels
         public bool CanUseMasks => HasSelectedPhoto && Controls.MasksEnabled;
         public bool CanUseRetouch => HasSelectedPhoto && Controls.RetouchEnabled;
 
+        /// <summary>Test hook: supplies the seam a live switch installs,
+        /// so the switch can be exercised without the native engines.</summary>
+        internal Func<RenderEngineKind, IRenderEngine>? RenderEngineFactoryOverride { get; set; }
+
         internal void InitializeControlSupport(IRenderEngine seam)
         {
             ArgumentNullException.ThrowIfNull(seam);
@@ -229,6 +233,11 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(ActiveEngineKind));
             OnPropertyChanged(nameof(IsRenderEngineFujifyActive));
             OnPropertyChanged(nameof(IsRenderEngineGreyCardActive));
+            OnPropertyChanged(nameof(CanUseMasks));
+            OnPropertyChanged(nameof(CanUseRetouch));
+            OnPropertyChanged(nameof(SupportsLcpImport));
+            OnPropertyChanged(nameof(IsRenderEngineFallbackActive));
+            OnPropertyChanged(nameof(RenderEngineFallbackReason));
             OnPropertyChanged(nameof(IsRenderEngineLimited));
             OnPropertyChanged(nameof(EngineLimitationsSummary));
             OnPropertyChanged(nameof(EngineBadgeTooltip));
@@ -283,7 +292,7 @@ namespace Fujify.ViewModels
                 _settingsService.Save();
             }
 
-            StatusMessage = $"Switching render engine to {kind}...";
+            StatusMessage = LocalizationManager.TrFormat("EditorEngineSwitching", kind);
             _suppressRender = true;
             try
             {
@@ -298,24 +307,45 @@ namespace Fujify.ViewModels
                 }
                 try { decode?.Cancel(); } catch { }
                 try { render?.Cancel(); } catch { }
+
+                // S44: the old engine's native calls run on worker threads and
+                // the FFI destroy has no global lock; wait for the decode and
+                // the whole-frame retouch settle before releasing the old engine.
+                CancellationTokenSource? retouchPreview = Volatile.Read(ref _retouchPreviewCts);
+                try { retouchPreview?.Cancel(); } catch { }
+                CancellationTokenSource? retouchSettle = Volatile.Read(ref _retouchSettleCts);
+                try { retouchSettle?.Cancel(); } catch { }
+                Task? pendingDecode = _decodeTask;
+                Task? pendingSettle = _retouchSettleTask;
+                if (pendingDecode != null)
+                {
+                    try { await pendingDecode.ConfigureAwait(true); } catch { }
+                }
+                if (pendingSettle != null)
+                {
+                    try { await pendingSettle.ConfigureAwait(true); } catch { }
+                }
+
                 ClearScopeBitmap();
                 DisposeViewportHost();
                 ReplaceActiveImages(null, null);
                 RebuildSeamImages();
 
                 IRenderEngine previous = _renderEngineSeam;
-                IRenderEngine next = RenderEngineFactory.Create(kind, _renderEngine);
+                IRenderEngine next = RenderEngineFactoryOverride?.Invoke(kind)
+                    ?? RenderEngineFactory.Create(kind, _renderEngine);
                 _renderEngineSeam = next;
                 try { await previous.DisposeAsync(); } catch { }
                 InitializeControlSupport(_renderEngineSeam);
 
                 StatusMessage = _renderEngineSeam.Capabilities.IsAvailable
-                    ? $"Render engine: {_renderEngineSeam.Kind}."
-                    : RenderEngineFallbackReason ?? $"The {kind} render engine is unavailable; using Fujify.";
+                    ? LocalizationManager.TrFormat("EditorEngineActive", _renderEngineSeam.Kind)
+                    : RenderEngineFallbackReason
+                        ?? LocalizationManager.TrFormat("EditorEngineUnavailable", kind);
             }
             catch (Exception ex)
             {
-                StatusMessage = $"Render engine switch failed: {ex.Message}";
+                StatusMessage = LocalizationManager.TrFormat("EditorEngineSwitchFailed", ex.Message);
                 return;
             }
             finally

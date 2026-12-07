@@ -291,6 +291,7 @@ namespace Fujify.ViewModels
         private readonly object _ctsLock = new();
         private CancellationTokenSource? _decodeCts;
         private CancellationTokenSource? _renderCts;
+        private Task? _decodeTask;
         private long _renderGeneration;
         private bool _suppressRender;
         private RawEditParameters? _copiedRecipe;
@@ -858,7 +859,7 @@ namespace Fujify.ViewModels
 
                     if (value != null)
                     {
-                        _ = LoadAndDecodePhotoAsync(value);
+                        _decodeTask = LoadAndDecodePhotoAsync(value);
                         if (IsBeforeAfterActive) _ = EnsureBeforeBitmapAsync();
                         RefreshSecondaryViewportMode();
                     }
