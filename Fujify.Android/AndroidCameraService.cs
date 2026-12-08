@@ -111,6 +111,7 @@ namespace Fujify.Android
         private TaskCompletionSource<CameraCaptureResult>? _captureTcs;
         private TotalCaptureResult? _pendingCaptureResult;
         private byte[]? _pendingJpegBytes;
+        private MediaActionSound? _shutterClick;
         private Image? _pendingRawImage;
         private bool _expectingRaw;
 
@@ -616,6 +617,20 @@ namespace Fujify.Android
             }
         }
 
+        private void PlayShutterSound()
+        {
+            try
+            {
+                if (_lastSettings?.ShutterSound == false) return;
+                _shutterClick ??= new MediaActionSound();
+                _shutterClick.Play(MediaActionSoundType.ShutterClick);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("FujifierCamera", $"Shutter sound skipped: {ex.Message}");
+            }
+        }
+
         public async Task<CameraCaptureResult> CapturePhotoAsync(bool captureRaw, CancellationToken ct = default)
         {
             TaskCompletionSource<CameraCaptureResult> tcs;
@@ -649,6 +664,7 @@ namespace Fujify.Android
                     captureBuilder.Set(CaptureRequest.JpegOrientation!, ComputeStillCaptureOrientation());
 
                     _session.Capture(captureBuilder.Build(), new CaptureDoneCallback(this), _bgHandler);
+                    PlayShutterSound();
                 }
                 catch (Exception ex)
                 {
@@ -2406,6 +2422,7 @@ namespace Fujify.Android
                         requests.Add(rb.Build());
                     }
                     _session.CaptureBurst(requests, new JpegBurstDoneCallback(this), _bgHandler);
+                    PlayShutterSound();
                 }
                 catch (Exception ex)
                 {
@@ -2891,6 +2908,8 @@ namespace Fujify.Android
         public void Dispose()
         {
             _ = StopAsync();
+            try { _shutterClick?.Release(); } catch { }
+            _shutterClick = null;
         }
 
         private sealed class DeviceStateCallback : CameraDevice.StateCallback

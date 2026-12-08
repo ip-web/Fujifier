@@ -962,6 +962,7 @@ namespace Fujify.Services.Camera
             RawEditParameters recipe,
             int jpegQuality = 94,
             bool exportUltraHdr = false,
+            bool mirrorHorizontal = false,
             CancellationToken ct = default)
         {
             RebuildCompositeLut(recipe);
@@ -987,6 +988,12 @@ namespace Fujify.Services.Camera
                 int w = oriented.Width;
                 int h = oriented.Height;
                 byte[] srcBytes = oriented.Bytes;
+                if (mirrorHorizontal)
+                {
+                    byte[] flipped = new byte[srcBytes.Length];
+                    CameraCaptureMirror.FlipBgraHorizontal(srcBytes, w, h, flipped);
+                    srcBytes = flipped;
+                }
                 byte[] dstBytes = new byte[w * h * 4];
                 ApplyToPreviewBgra(srcBytes, w, h, dstBytes);
                 ct.ThrowIfCancellationRequested();

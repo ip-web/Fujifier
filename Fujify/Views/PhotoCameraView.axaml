@@ -235,6 +235,22 @@
                 </Border>
             </Grid>
 
+            <!-- Live luma histogram (preview-only overlay; CPU-graded viewfinder) -->
+            <Border IsVisible="{Binding ShowHistogram}" IsHitTestVisible="False"
+                    HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10,8,0,0"
+                    Background="#990B0C12" BorderBrush="#33FFFFFF" BorderThickness="1"
+                    CornerRadius="6" Padding="4,3">
+                <Polygon Points="{Binding HistLumaPoints}" Width="88" Height="28"
+                         Fill="#40C4B5FD" Stroke="#D0C4B5FD" StrokeThickness="1"/>
+            </Border>
+
+            <!-- Self-timer countdown (tap shutter again or back to cancel) -->
+            <Border IsVisible="{Binding IsSelfTimerActive}" IsHitTestVisible="False"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Background="#B3000000" CornerRadius="24" Padding="26,12">
+                <TextBlock Text="{Binding SelfTimerRemainingSeconds}" FontSize="52" FontWeight="Bold" Foreground="#FFFFFFFF"/>
+            </Border>
+
             <!-- Starting Camera Indicator -->
             <Border IsVisible="{Binding IsStarting}" HorizontalAlignment="Center" VerticalAlignment="Center"
                     Background="#CC12131C" CornerRadius="14" Padding="18,12" BorderBrush="#33FFFFFF" BorderThickness="1">
@@ -536,6 +552,22 @@
                                         Command="{Binding ToggleAutoWhiteBalanceCommand}" Height="25" Padding="9,0" FontSize="9.5"
                                         Content="{Binding TemperatureKelvin, StringFormat='{}{0:F0}K'}"/>
                             </Grid>
+
+                            <!-- White-balance presets (map to Kelvin; the custom ruler below stays live) -->
+                            <UniformGrid Columns="6" Margin="0,1,0,0">
+                                <Button Classes="cam-pill" Classes.active="{Binding IsWbPresetAuto}" Command="{Binding SetWhiteBalancePresetCommand}"
+                                        CommandParameter="Auto" Content="{loc:Loc CamQualityAuto}" Margin="2,0" Height="24" FontSize="9"/>
+                                <Button Classes="cam-pill" Classes.active="{Binding IsWbPresetDaylight}" Command="{Binding SetWhiteBalancePresetCommand}"
+                                        CommandParameter="Daylight" Content="{loc:Loc CamWbDaylight}" Margin="2,0" Height="24" FontSize="9"/>
+                                <Button Classes="cam-pill" Classes.active="{Binding IsWbPresetCloudy}" Command="{Binding SetWhiteBalancePresetCommand}"
+                                        CommandParameter="Cloudy" Content="{loc:Loc CamWbCloudy}" Margin="2,0" Height="24" FontSize="9"/>
+                                <Button Classes="cam-pill" Classes.active="{Binding IsWbPresetShade}" Command="{Binding SetWhiteBalancePresetCommand}"
+                                        CommandParameter="Shade" Content="{loc:Loc CamWbShade}" Margin="2,0" Height="24" FontSize="9"/>
+                                <Button Classes="cam-pill" Classes.active="{Binding IsWbPresetTungsten}" Command="{Binding SetWhiteBalancePresetCommand}"
+                                        CommandParameter="Tungsten" Content="{loc:Loc CamWbTungsten}" Margin="2,0" Height="24" FontSize="9"/>
+                                <Button Classes="cam-pill" Classes.active="{Binding IsWbPresetFluorescent}" Command="{Binding SetWhiteBalancePresetCommand}"
+                                        CommandParameter="Fluorescent" Content="{loc:Loc CamWbFluorescent}" Margin="2,0" Height="24" FontSize="9"/>
+                            </UniformGrid>
 
                             <!-- Shutter Speed & ISO Ruler Wheels (Manual AE) -->
                             <StackPanel IsVisible="{Binding IsManualExposure}" Spacing="5">
@@ -872,6 +904,70 @@
                                         <Panel>
                                             <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding StabilizeBurst}" FontSize="9.5" FontWeight="Bold"/>
                                             <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !StabilizeBurst}" FontSize="9.5" FontWeight="Bold"/>
+                                        </Panel>
+                                    </Button>
+                                </Grid>
+
+                                <!-- Live histogram overlay (preview-only) -->
+                                <Grid ColumnDefinitions="*,Auto" Height="38">
+                                    <TextBlock Text="{loc:Loc CamOptionsHistogram}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding ShowHistogram}"
+                                            Command="{Binding ToggleHistogramCommand}" Width="74" Height="28">
+                                        <Panel>
+                                            <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding ShowHistogram}" FontSize="9.5" FontWeight="Bold"/>
+                                            <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !ShowHistogram}" FontSize="9.5" FontWeight="Bold"/>
+                                        </Panel>
+                                    </Button>
+                                </Grid>
+
+                                <!-- Self-timer (Off / 3s / 5s / 10s); does not delay video start -->
+                                <Grid ColumnDefinitions="*,Auto" Height="38">
+                                    <TextBlock Text="{loc:Loc CamOptionsTimer}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding IsSelfTimerActive}"
+                                            Command="{Binding CycleSelfTimerCommand}" Width="74" Height="28"
+                                            Content="{Binding SelfTimerLabel}" FontSize="9.5"/>
+                                </Grid>
+
+                                <!-- JPEG quality (encode-only; DNG unaffected) -->
+                                <Grid ColumnDefinitions="*,Auto" Height="38">
+                                    <TextBlock Text="{loc:Loc CamOptionsJpegQuality}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill"
+                                            Command="{Binding CycleJpegQualityCommand}" Width="74" Height="28"
+                                            Content="{Binding JpegQualityLabel}" FontSize="9.5"/>
+                                </Grid>
+
+                                <!-- Mirror front photo -->
+                                <Grid ColumnDefinitions="*,Auto" Height="38">
+                                    <TextBlock Text="{loc:Loc CamOptionsMirrorFront}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding MirrorFrontCapture}"
+                                            Command="{Binding ToggleMirrorFrontCommand}" Width="74" Height="28">
+                                        <Panel>
+                                            <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding MirrorFrontCapture}" FontSize="9.5" FontWeight="Bold"/>
+                                            <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !MirrorFrontCapture}" FontSize="9.5" FontWeight="Bold"/>
+                                        </Panel>
+                                    </Button>
+                                </Grid>
+
+                                <!-- Shutter sound -->
+                                <Grid ColumnDefinitions="*,Auto" Height="38">
+                                    <TextBlock Text="{loc:Loc CamOptionsShutterSound}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding ShutterSound}"
+                                            Command="{Binding ToggleShutterSoundCommand}" Width="74" Height="28">
+                                        <Panel>
+                                            <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding ShutterSound}" FontSize="9.5" FontWeight="Bold"/>
+                                            <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !ShutterSound}" FontSize="9.5" FontWeight="Bold"/>
+                                        </Panel>
+                                    </Button>
+                                </Grid>
+
+                                <!-- Volume-button shutter (Android only; hidden where unsupported) -->
+                                <Grid ColumnDefinitions="*,Auto" Height="38" IsVisible="{Binding SupportsVolumeButtonShutter}">
+                                    <TextBlock Text="{loc:Loc CamOptionsVolumeShutter}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding VolumeButtonShutter}"
+                                            Command="{Binding ToggleVolumeButtonShutterCommand}" Width="74" Height="28">
+                                        <Panel>
+                                            <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding VolumeButtonShutter}" FontSize="9.5" FontWeight="Bold"/>
+                                            <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !VolumeButtonShutter}" FontSize="9.5" FontWeight="Bold"/>
                                         </Panel>
                                     </Button>
                                 </Grid>

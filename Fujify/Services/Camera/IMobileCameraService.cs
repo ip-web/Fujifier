@@ -191,6 +191,10 @@ namespace Fujify.Services.Camera
         /// <summary>Apply hardware video stabilization to the burst/still JPEG requests when the
         /// platform advertises it. Preview and JPEG only; RAW output is untouched.</summary>
         public bool StabilizeBurst { get; set; }
+
+        /// <summary>Play the OS capture sound on shutter press (still and burst start). The
+        /// platform plays it fire-and-forget so capture latency is unchanged.</summary>
+        public bool ShutterSound { get; set; } = true;
     }
 
     public sealed record CameraCaptureResult(

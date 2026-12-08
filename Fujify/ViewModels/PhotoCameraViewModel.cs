@@ -190,7 +190,7 @@ namespace Fujify.ViewModels
             LoadSavedRecipes();
             _previewRenderer.RebuildCompositeLut(_recipe);
 
-            CloseCameraCommand = new RelayCommand(() => _closeCameraCallback?.Invoke());
+            CloseCameraCommand = new RelayCommand(CloseCamera);
             SelectFilmCommand = new RelayCommand<EditorFilmOption>(opt =>
             {
                 if (opt != null && opt.IsSelectable) SelectFilmProfile(opt.Id, opt.CustomLutId);
@@ -256,6 +256,16 @@ namespace Fujify.ViewModels
             CycleGridModeCommand = new RelayCommand(CycleGridMode);
             ToggleLevelCommand = new RelayCommand(() => ShowLevel = !ShowLevel);
             CyclePreviewQualityCommand = new RelayCommand(CyclePreviewQuality);
+            ToggleHistogramCommand = new RelayCommand(() => ShowHistogram = !ShowHistogram);
+            CycleSelfTimerCommand = new RelayCommand(CycleSelfTimer);
+            CycleJpegQualityCommand = new RelayCommand(CycleJpegQuality);
+            ToggleMirrorFrontCommand = new RelayCommand(() => MirrorFrontCapture = !MirrorFrontCapture);
+            ToggleShutterSoundCommand = new RelayCommand(() => ShutterSound = !ShutterSound);
+            ToggleVolumeButtonShutterCommand = new RelayCommand(() => VolumeButtonShutter = !VolumeButtonShutter);
+            SetWhiteBalancePresetCommand = new RelayCommand<string>(preset =>
+            {
+                if (!string.IsNullOrWhiteSpace(preset)) SetWhiteBalancePreset(preset);
+            });
             ToggleStabilizeBurstCommand = new RelayCommand(() => StabilizeBurst = !StabilizeBurst);
             ToggleAutoFocusCommand = new RelayCommand(() => IsAutoFocus = !IsAutoFocus);
             SetHyperfocalFocusCommand = new RelayCommand(ApplyHyperfocalFocus);
@@ -315,6 +325,13 @@ namespace Fujify.ViewModels
         public ICommand CycleGridModeCommand { get; }
         public ICommand ToggleLevelCommand { get; }
         public ICommand CyclePreviewQualityCommand { get; }
+        public ICommand ToggleHistogramCommand { get; }
+        public ICommand CycleSelfTimerCommand { get; }
+        public ICommand CycleJpegQualityCommand { get; }
+        public ICommand ToggleMirrorFrontCommand { get; }
+        public ICommand ToggleShutterSoundCommand { get; }
+        public ICommand ToggleVolumeButtonShutterCommand { get; }
+        public ICommand SetWhiteBalancePresetCommand { get; }
         public ICommand ToggleStabilizeBurstCommand { get; }
         public ICommand ToggleAutoFocusCommand { get; }
         public ICommand SetHyperfocalFocusCommand { get; }
@@ -682,6 +699,176 @@ namespace Fujify.ViewModels
             set => SetProperty(ref _showLevel, value);
         }
 
+        // ---- Batch 1 shooting settings (persisted; encode/geometry/preview only) ----
+
+        private bool _showHistogram;
+        public bool ShowHistogram
+        {
+            get => _showHistogram;
+            set
+            {
+                if (SetProperty(ref _showHistogram, value))
+                {
+                    PersistCameraSettings(camera => camera.ShowHistogram = value);
+                }
+            }
+        }
+
+        private int _selfTimerSeconds;
+        public int SelfTimerSeconds
+        {
+            get => _selfTimerSeconds;
+            set
+            {
+                int norm = CameraSelfTimer.NormalizeSeconds(value);
+                if (SetProperty(ref _selfTimerSeconds, norm))
+                {
+                    PersistCameraSettings(camera => camera.SelfTimerSeconds = norm);
+                    OnPropertyChanged(nameof(SelfTimerLabel));
+                }
+            }
+        }
+        public string SelfTimerLabel => _selfTimerSeconds <= 0
+            ? Localization.LocalizationManager.Tr("CamOptionsOff")
+            : $"{_selfTimerSeconds}s";
+
+        private string _jpegQuality = "High";
+        public string JpegQuality
+        {
+            get => _jpegQuality;
+            set
+            {
+                string norm = CameraJpegQuality.Normalize(value);
+                if (!string.Equals(_jpegQuality, norm, StringComparison.Ordinal))
+                {
+                    _jpegQuality = norm;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(JpegQualityLabel));
+                    PersistCameraSettings(camera => camera.JpegQuality = norm);
+                }
+            }
+        }
+        public string JpegQualityLabel => _jpegQuality switch
+        {
+            "Medium" => Localization.LocalizationManager.Tr("CamJpegMedium"),
+            "Low" => Localization.LocalizationManager.Tr("CamJpegLow"),
+            _ => Localization.LocalizationManager.Tr("CamJpegHigh")
+        };
+
+        private bool _mirrorFrontCapture;
+        public bool MirrorFrontCapture
+        {
+            get => _mirrorFrontCapture;
+            set
+            {
+                if (SetProperty(ref _mirrorFrontCapture, value))
+                {
+                    PersistCameraSettings(camera => camera.MirrorFrontCapture = value);
+                }
+            }
+        }
+
+        private bool _shutterSound = true;
+        public bool ShutterSound
+        {
+            get => _shutterSound;
+            set
+            {
+                if (SetProperty(ref _shutterSound, value))
+                {
+                    _hwSettings.ShutterSound = value;
+                    PersistCameraSettings(camera => camera.ShutterSound = value);
+                    PushHardwareSettings();
+                }
+            }
+        }
+
+        private bool _volumeButtonShutter;
+        public bool VolumeButtonShutter
+        {
+            get => _volumeButtonShutter;
+            set
+            {
+                if (SetProperty(ref _volumeButtonShutter, value))
+                {
+                    PersistCameraSettings(camera => camera.VolumeButtonShutter = value);
+                }
+            }
+        }
+        /// <summary>Volume-button shutter is mapped from the Android activity; hidden on iOS.</summary>
+        public bool SupportsVolumeButtonShutter => OperatingSystem.IsAndroid();
+
+        private CancellationTokenSource? _selfTimerCts;
+        private bool _isSelfTimerActive;
+        public bool IsSelfTimerActive
+        {
+            get => _isSelfTimerActive;
+            private set
+            {
+                if (SetProperty(ref _isSelfTimerActive, value))
+                {
+                    (PrimaryShutterCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+                }
+            }
+        }
+
+        private int _selfTimerRemainingSeconds;
+        public int SelfTimerRemainingSeconds
+        {
+            get => _selfTimerRemainingSeconds;
+            private set => SetProperty(ref _selfTimerRemainingSeconds, value);
+        }
+
+        public bool IsWbPresetAuto => IsAutoWhiteBalance;
+        public bool IsWbPresetDaylight => IsWbPresetNamed("Daylight");
+        public bool IsWbPresetCloudy => IsWbPresetNamed("Cloudy");
+        public bool IsWbPresetShade => IsWbPresetNamed("Shade");
+        public bool IsWbPresetTungsten => IsWbPresetNamed("Tungsten");
+        public bool IsWbPresetFluorescent => IsWbPresetNamed("Fluorescent");
+
+        private bool IsWbPresetNamed(string preset) =>
+            !IsAutoWhiteBalance &&
+            string.Equals(CameraWhiteBalancePresets.MatchKelvin(TemperatureKelvin), preset, StringComparison.Ordinal);
+
+        private void NotifyWhiteBalancePresetFlags()
+        {
+            OnPropertyChanged(nameof(IsWbPresetAuto));
+            OnPropertyChanged(nameof(IsWbPresetDaylight));
+            OnPropertyChanged(nameof(IsWbPresetCloudy));
+            OnPropertyChanged(nameof(IsWbPresetShade));
+            OnPropertyChanged(nameof(IsWbPresetTungsten));
+            OnPropertyChanged(nameof(IsWbPresetFluorescent));
+        }
+
+        private void SetWhiteBalancePreset(string preset)
+        {
+            if (CameraWhiteBalancePresets.IsAuto(preset))
+            {
+                IsAutoWhiteBalance = true;
+                PersistCameraSettings(camera => camera.WhiteBalanceAuto = true);
+            }
+            else
+            {
+                float kelvin = CameraWhiteBalancePresets.KelvinFor(preset);
+                IsAutoWhiteBalance = false;
+                TemperatureKelvin = kelvin;
+                PersistCameraSettings(camera =>
+                {
+                    camera.WhiteBalanceAuto = false;
+                    camera.WhiteBalanceKelvin = kelvin;
+                });
+            }
+            NotifyWhiteBalancePresetFlags();
+        }
+
+        private bool IsFrontLensActive()
+        {
+            var selected = Lenses.FirstOrDefault(l => l.IsSelected);
+            if (selected != null) return selected.IsFront;
+            return Lenses.FirstOrDefault(l =>
+                string.Equals(l.Id, _capabilities.ActiveLensId, StringComparison.Ordinal))?.IsFront ?? false;
+        }
+
         /// <summary>
         /// Persisted preview quality level (see <see cref="CameraSettings.PreviewQualities"/>).
         /// Preview only: Android tightens the Camera2 preview stream and CPU platforms decimate the
@@ -745,6 +932,90 @@ namespace Fujify.ViewModels
         {
             int idx = PreviewQualityIndex;
             PreviewQuality = CameraSettings.PreviewQualities[(idx + 1) % CameraSettings.PreviewQualities.Count];
+        }
+
+        private void CycleSelfTimer()
+        {
+            int current = _selfTimerSeconds;
+            int idx = 0;
+            for (int i = 0; i < CameraSelfTimer.Delays.Count; i++)
+            {
+                if (CameraSelfTimer.Delays[i] == current) { idx = i; break; }
+            }
+            SelfTimerSeconds = CameraSelfTimer.Delays[(idx + 1) % CameraSelfTimer.Delays.Count];
+        }
+
+        private void CycleJpegQuality()
+        {
+            int idx = 0;
+            for (int i = 0; i < CameraJpegQuality.Qualities.Count; i++)
+            {
+                if (string.Equals(CameraJpegQuality.Qualities[i], _jpegQuality, StringComparison.OrdinalIgnoreCase))
+                {
+                    idx = i;
+                    break;
+                }
+            }
+            JpegQuality = CameraJpegQuality.Qualities[(idx + 1) % CameraJpegQuality.Qualities.Count];
+        }
+
+        private void CloseCamera()
+        {
+            CancelSelfTimer();
+            _closeCameraCallback?.Invoke();
+        }
+
+        /// <summary>Android volume-key entry point. Returns true when the key was consumed.</summary>
+        public bool TryCaptureFromVolumeKey()
+        {
+            bool busy = IsCapturing || IsStarting || IsBurstCapturing;
+            if (!CameraVolumeShutterPlanner.ShouldCapture(
+                    _volumeButtonShutter, _isRunning && _cameraService != null, IsVideoMode, busy))
+            {
+                return false;
+            }
+            _ = ExecutePrimaryShutterAsync();
+            return true;
+        }
+
+        private void CancelSelfTimer()
+        {
+            try { _selfTimerCts?.Cancel(); } catch (ObjectDisposedException) { }
+            IsSelfTimerActive = false;
+            SelfTimerRemainingSeconds = 0;
+        }
+
+        /// <summary>
+        /// Counts down in whole seconds, then captures. A second shutter press (or back) cancels the
+        /// pending capture. Runs on the UI thread; the 1 s ticks stay cancellable.
+        /// </summary>
+        private async Task RunSelfTimerThenCaptureAsync(int seconds)
+        {
+            _selfTimerCts?.Dispose();
+            _selfTimerCts = new CancellationTokenSource();
+            var token = _selfTimerCts.Token;
+            IsSelfTimerActive = true;
+            try
+            {
+                for (int remaining = seconds; remaining > 0; remaining--)
+                {
+                    SelfTimerRemainingSeconds = remaining;
+                    await Task.Delay(1000, token);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                IsSelfTimerActive = false;
+                SelfTimerRemainingSeconds = 0;
+                return;
+            }
+
+            IsSelfTimerActive = false;
+            SelfTimerRemainingSeconds = 0;
+            if (!token.IsCancellationRequested)
+            {
+                await CapturePhotoAsync(deferProcessing: true);
+            }
         }
 
         /// <summary>
@@ -1089,6 +1360,7 @@ namespace Fujify.ViewModels
                     _hwSettings.AutoWhiteBalance = value;
                     OnPropertyChanged();
                     PushHardwareSettings();
+                    NotifyWhiteBalancePresetFlags();
                 }
             }
         }
@@ -1197,6 +1469,7 @@ namespace Fujify.ViewModels
                     _hwSettings.WhiteBalanceKelvin = c;
                     OnPropertyChanged();
                     BakeRecipe();
+                    NotifyWhiteBalancePresetFlags();
                 }
             }
         }
@@ -2008,6 +2281,20 @@ namespace Fujify.ViewModels
                 else await StartVideoRecordingInternalAsync();
                 return;
             }
+
+            // A second shutter press during the countdown cancels it instead of restarting.
+            if (IsSelfTimerActive)
+            {
+                CancelSelfTimer();
+                return;
+            }
+
+            if (CameraSelfTimer.ShouldDelay(IsVideoMode, _selfTimerSeconds))
+            {
+                await RunSelfTimerThenCaptureAsync(_selfTimerSeconds);
+                return;
+            }
+
             await CapturePhotoAsync(deferProcessing: true);
         }
 
@@ -2313,6 +2600,8 @@ namespace Fujify.ViewModels
             bool wantRaw = CaptureRawDng && SupportsRawCapture;
             var burstMode = _rawBurstMode;
             bool wantUltraHdr = CaptureUltraHdr;
+            int jpegQuality = CameraJpegQuality.EncoderQuality(_jpegQuality);
+            bool mirrorFront = CameraCaptureMirror.ShouldMirror(IsFrontLensActive(), _mirrorFrontCapture);
 
             StatusMessage = burstMode != RawBurstStackMode.Off && wantRaw
                 ? $"Capturing {RawBurstBadgeText} burst..."
@@ -2362,7 +2651,7 @@ namespace Fujify.ViewModels
                         {
                             string outJpg = Path.Combine(stagingDir, $"FUJI_{stamp}_{filmSlug}.jpg");
                             await _previewRenderer.ApplyRecipeToJpegFileAsync(
-                                capture.JpegPath, outJpg, recipeSnapshot, jpegQuality: 95, exportUltraHdr: wantUltraHdr);
+                                capture.JpegPath, outJpg, recipeSnapshot, jpegQuality: jpegQuality, exportUltraHdr: wantUltraHdr, mirrorHorizontal: mirrorFront);
                             try { File.Delete(capture.JpegPath); } catch { }
 
                             preferredEditorPath = outJpg;
@@ -2522,7 +2811,7 @@ namespace Fujify.ViewModels
 
                     var result = await _burstProcessor.ProcessAsync(
                         recipeSnapshot, frames, groupId, stagingDir,
-                        jpegQuality: 95, exportUltraHdr: wantUltraHdr).ConfigureAwait(false);
+                        jpegQuality: CameraJpegQuality.EncoderQuality(_jpegQuality), exportUltraHdr: wantUltraHdr).ConfigureAwait(false);
                     frames = null;
 
                     if (!result.Success || result.Frames.Count == 0 || string.IsNullOrWhiteSpace(result.MainPath))
@@ -2743,6 +3032,13 @@ namespace Fujify.ViewModels
             // Preview defaults
             GridMode = ParsePersistedGridMode(camera.GridMode);
             ShowLevel = camera.ShowLevel;
+            ShowHistogram = camera.ShowHistogram;
+            SelfTimerSeconds = camera.SelfTimerSeconds;
+            JpegQuality = camera.JpegQuality;
+            MirrorFrontCapture = camera.MirrorFrontCapture;
+            ShutterSound = camera.ShutterSound;
+            VolumeButtonShutter = camera.VolumeButtonShutter;
+            _hwSettings.ShutterSound = camera.ShutterSound;
             _hwSettings.PreviewQuality = CameraSettings.NormalizePreviewQuality(camera.PreviewQuality);
             OnPropertyChanged(nameof(PreviewQuality));
             OnPropertyChanged(nameof(PreviewQualityLabel));
@@ -2763,6 +3059,7 @@ namespace Fujify.ViewModels
                 // Manual WB restores the persisted Kelvin on the film recipe too.
                 TemperatureKelvin = camera.WhiteBalanceKelvin;
             }
+            NotifyWhiteBalancePresetFlags();
             _hwSettings.Iso = camera.Iso;
             OnPropertyChanged(nameof(Iso));
             OnPropertyChanged(nameof(IsoDisplayText));
@@ -3038,7 +3335,8 @@ namespace Fujify.ViewModels
                         _gradedFrameBuf = new byte[workBytes];
                     }
 
-                    _previewRenderer.ApplyToPreviewBgra(gradedSource, workWidth, workHeight, _gradedFrameBuf, null);
+                    _previewRenderer.ApplyToPreviewBgra(gradedSource, workWidth, workHeight, _gradedFrameBuf, _showHistogram ? _histBins : null);
+                    Points? histPoints = _showHistogram ? BuildMiniHistogram(_histBins) : null;
                     rentedForUi = ArrayPool<byte>.Shared.Rent(workBytes);
                     Buffer.BlockCopy(_gradedFrameBuf, 0, rentedForUi, 0, workBytes);
                     byte[] frameBytes = rentedForUi;
@@ -3084,6 +3382,7 @@ namespace Fujify.ViewModels
                             ViewfinderBitmap = wb;
                             PreviewFrameWidth = workWidth;
                             PreviewFrameHeight = workHeight;
+                            if (histPoints != null) HistLumaPoints = histPoints;
                         }
                         catch
                         {
@@ -3180,20 +3479,13 @@ namespace Fujify.ViewModels
         {
             const double w = 88.0;
             const double h = 28.0;
-            int max = 1;
-            for (int i = 2; i < 254; i++)
-            {
-                if (bins[i] > max) max = bins[i];
-            }
+            const int buckets = 44;
+            double[] heights = CameraHistogramMath.BucketedHeights(bins, buckets);
             var pts = new Points { new Point(0, h) };
-            for (int i = 0; i < 44; i++)
+            for (int i = 0; i < buckets; i++)
             {
-                int b0 = i * 256 / 44;
-                int b1 = Math.Min(256, (i + 1) * 256 / 44);
-                int sum = 0;
-                for (int b = b0; b < b1; b++) sum += bins[b];
-                double norm = Math.Min(1.0, Math.Sqrt((sum / (double)Math.Max(1, b1 - b0)) / max));
-                pts.Add(new Point(i * w / 43.0, h - norm * (h - 2.0)));
+                double x = i * w / (buckets - 1);
+                pts.Add(new Point(x, h - heights[i] * (h - 2.0)));
             }
             pts.Add(new Point(w, h));
             return pts;
@@ -3256,6 +3548,8 @@ namespace Fujify.ViewModels
 
         public void Dispose()
         {
+            CancelSelfTimer();
+            _selfTimerCts?.Dispose();
             _recordingTimerCts?.Cancel();
             _recordingTimerCts?.Dispose();
             try { _burstCts?.Cancel(); } catch (ObjectDisposedException) { }

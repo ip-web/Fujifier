@@ -931,6 +931,14 @@ public class MainActivity : AvaloniaMainActivity
             HandleBackNavigation();
             return true;
         }
+        // Volume-button shutter: the camera screen installs the bridge while attached and only
+        // consumes the key when the setting is on, photo mode is active and nothing is capturing.
+        if (e != null && e.Action == KeyEventActions.Down &&
+            (e.KeyCode == Keycode.VolumeUp || e.KeyCode == Keycode.VolumeDown) &&
+            Fujify.Services.Camera.CameraVolumeShutterBridge.TryTriggerShutter?.Invoke() == true)
+        {
+            return true;
+        }
         return base.DispatchKeyEvent(e);
     }
 
