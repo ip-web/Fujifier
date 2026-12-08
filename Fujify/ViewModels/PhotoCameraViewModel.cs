@@ -1117,11 +1117,16 @@ namespace Fujify.ViewModels
                 if (SetProperty(ref _isLandscapeLayout, value))
                 {
                     OnPropertyChanged(nameof(IsPortraitLayout));
+                    OnPropertyChanged(nameof(LutItemWidth));
                 }
             }
         }
 
         public bool IsPortraitLayout => !_isLandscapeLayout;
+
+        /// <summary>Width of a film-simulation chip while it is counter-rotated in the landscape rail;
+        /// NaN keeps the natural width in portrait. Titles wrap inside the landscape limit.</summary>
+        public double LutItemWidth => CameraHudLayout.ComputeLutItemWidth(_isLandscapeLayout);
 
         private double _levelAngleDegrees;
         public double LevelAngleDegrees
