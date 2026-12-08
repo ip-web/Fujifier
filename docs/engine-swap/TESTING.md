@@ -1601,3 +1601,36 @@ rotation 180) is centre-fit without the extra rotation/crop applied to
 90/270; capture EXIF still uses the session-cached rotation (pre-existing,
 kept per the capture-identical guardrail); a narrow stale-device window
 remains if a close races the final publish of an in-flight open.
+
+Camera P2a video settings + DNG-to-library (2026-12-08), smoke gate only.
+Merged on top of `0a124af` (concurrent perf merge) as `5eb058e`. The camera
+settings hub gains a capability-gated Video section (resolution 720p/1080p/4K,
+codec H.264/HEVC, frame rate 30/60, bitrate quality High/Medium/Low, video
+stabilization, orientation Auto/Portrait/Landscape); only tiers the live
+session advertises are listed, and persisted defaults are clamped to them.
+Android probes MediaCodec AVC/HEVC encoders (`MediaCodecInfo.VideoCapabilities`
+size/frame-rate support) plus `ControlAvailableVideoStabilizationModes`;
+iOS probes `AVCaptureDevice.Formats` dimensions/frame-rate ranges,
+`AVCaptureMovieFileOutput.AvailableVideoCodecTypes` and the active format's
+stabilization support. The selected plan is wired into
+`AndroidCameraVideoRecorder` (mime, bitrate, frame rate, muxer rotation hint)
+and the iOS movie output (session preset, output codec/bitrate, frame
+duration, stabilization mode, connection orientation); still capture is
+untouched. Single and stacked DNG captures already called
+`PlatformSaveToGalleryCallback` with the platform DNG mime (Android MediaStore
+`image/x-adobe-dng`, iOS Photos) and the in-app gallery already classifies
+`.dng`; a headless fake-callback regression test now locks the single-DNG
+insert path. Local gate: Fujify Debug win-x64, Android Release android-arm64
+APK and iOS Release ios-arm64 (signing disabled) build with 0 warnings /
+0 errors. Targeted smoke on the integrated tip: 57/57 passed
+(`CameraVideoSettingsPlannerTests`, `CameraDngLibraryInsertTests`,
+`PreferencesCameraSettingsTests`, `CameraCaptureGalleryServiceTests`,
+`CameraBurstUiTests`, `CameraLifecycleRecoveryTests`), and
+`DefaultEngineByteIdentityTests` kept the six SHA-256 hashes identical (D60
+`662813ef...`/`5cb59070...`, X-T4 `82881108...`/`21cb9ad7...`, Z6
+`8094dc71...`/`4cc2025b...`). The full `-All` gate is not run here (next
+milestone). Device-unverified for the owner: the real per-device video
+matrix (4K/HEVC/60 fps availability), actual recording at each tier, HEVC
+playback, stabilization crop/effect, rotation-hint correctness for Auto vs
+fixed orientation, audio sync, and DNG visibility in the device Photos app
+and the in-app gallery.
