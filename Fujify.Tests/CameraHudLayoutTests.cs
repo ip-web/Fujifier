@@ -35,14 +35,16 @@ using Xunit;
 namespace Fujify.Tests
 {
     /// <summary>
-    /// Headless coverage for the rotate-layout landscape camera HUD. The live viewfinder must never
-    /// take part in the rotation; the HUD overlay is laid out at portrait bounds and rotated -90
-    /// degrees (counter-clockwise) so it covers the window exactly; label-bearing elements are
-    /// counter-rotated upright; the Photo/Video switch and the shutter keep the layout rotation; and
-    /// the LUT chips are width-limited and wrap. These encode the failure modes of the previous
-    /// rotate-layout attempt (rotated/clipped viewfinder, HUD hidden inside a portrait-clipped host,
-    /// stretched elements): the AXAML invariants fail on that markup and the layout invariants fail
-    /// on a center-pivot or manual-size rotation.
+    /// Headless coverage for the rotate-layout landscape camera HUD. The live viewfinder stays
+    /// upright outside the rotation and shows the selected aspect fitted inside the window (no crop);
+    /// the HUD overlay is laid out at portrait bounds and rotated -90 degrees (counter-clockwise) so
+    /// it covers the window exactly; label-bearing elements are counter-rotated upright with the top
+    /// icons stacked into a vertical column; the Photo/Video switch and the shutter keep the layout
+    /// rotation; the recipe/expert sheets are capped to the band after the top-bar strip; and the
+    /// LUT rail is a screen-space vertical scroller (normal unrotated input) whose chips are
+    /// width-limited and wrap. These encode the failure modes this layout regressed from: a rotated
+    /// or cropped viewfinder, a HUD hidden inside a portrait-clipped host, a rail whose input axis
+    /// was rotated, overflowing sheets, and a horizontal action row.
     /// </summary>
     [Trait("Category", "Fast")]
     public sealed class CameraHudLayoutTests
@@ -185,21 +187,39 @@ namespace Fujify.Tests
             public required Grid Hud { get; init; }
             public required Control Back { get; init; }
             public required Control Actions { get; init; }
+            public required Control CentreSheet { get; init; }
             public required Control Shutter { get; init; }
             public required Control ModeSwitch { get; init; }
-            public required Control LutChip { get; init; }
             public required Control LensRow { get; init; }
             public required Control LensChip { get; init; }
             public required Control Gallery { get; init; }
             public required Control Flip { get; init; }
         }
 
+        /// <summary>Stand-in for the centre sheet's viewport: fills its available size, like the
+        /// real ScrollViewer does inside the swapped (upright) measurement.</summary>
+        private sealed class FillPanel : Panel
+        {
+            protected override Size MeasureOverride(Size availableSize) => availableSize;
+        }
+
+        private const double RepresentativeBarStrip = 104;
+        private const double RepresentativeDeckStrip = 120;
+        private const double RepresentativeRailWidth = 88;
+
+        /// <summary>Landscape sheet cap the view applies to the centre panels host (see
+        /// PhotoCameraView.UpdateScreenSpaceChrome): the window width minus both insets, the left
+        /// top-bar strip, the right deck strip, the screen-space LUT rail and a small gap.</summary>
+        private static double ComputeSheetBand(double hostW) =>
+            Math.Max(200, hostW - 8 - 14 - RepresentativeBarStrip - RepresentativeDeckStrip - RepresentativeRailWidth - 6);
+
         /// <summary>
         /// A headless stand-in for the camera HUD that mirrors the view's row structure, element sizes
         /// and upright wrappers (ScrollViewers are replaced by plain panels because templated controls
-        /// need a theme that headless tests do not load; the row/wrapper geometry is unchanged).
+        /// need a theme that headless tests do not load; the row/wrapper geometry is unchanged). The
+        /// screen-space LUT rail lives outside the rotated host and is covered by the markup tests.
         /// </summary>
-        private static RepresentativeHud BuildRepresentativeHud()
+        private static RepresentativeHud BuildRepresentativeHud(double hostW)
         {
             var host = new CameraHudRotationHost
             {
@@ -208,7 +228,8 @@ namespace Fujify.Tests
             };
             var hud = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto") };
 
-            // Top bar: back (36), centred badges (~226x17), PRO/Recipe/Options (3x32).
+            // Top bar: back (36), centred badges (~226x17), PRO/Recipe/Options stacked vertically
+            // (landscape style) at 32x32 each.
             Control Upright(Control child, VerticalAlignment vertical)
             {
                 return new LayoutTransformControl
@@ -224,25 +245,30 @@ namespace Fujify.Tests
             var badges = new Border { Width = 226, Height = 17 };
             var badgesHost = Upright(badges, VerticalAlignment.Top);
             badgesHost.HorizontalAlignment = HorizontalAlignment.Center;
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            var actions = new StackPanel { Orientation = Orientation.Vertical, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center };
             actions.Children.Add(new Border { Width = 32, Height = 32 });
             actions.Children.Add(new Border { Width = 32, Height = 32 });
             actions.Children.Add(new Border { Width = 32, Height = 32 });
             var actionsHost = Upright(actions, VerticalAlignment.Top);
-            var bar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), VerticalAlignment = VerticalAlignment.Top };
+            var bar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), VerticalAlignment = VerticalAlignment.Top, Height = RepresentativeBarStrip };
             bar.Children.Add(backHost);
             Grid.SetColumn(badgesHost, 1); bar.Children.Add(badgesHost);
             Grid.SetColumn(actionsHost, 2); bar.Children.Add(actionsHost);
             Grid.SetRow(bar, 0); hud.Children.Add(bar);
 
-            // Centre column: upright panels stand-in, lens row stays at the layout rotation with
-            // upright chips.
+            // Centre column: the recipe/expert sheets ride in an upright host that is flush after the
+            // bar strip (screen left) and bottom-anchored, capped to the sheet band.
             var centre = new Grid { RowDefinitions = new RowDefinitions("*,Auto") };
+            var sheetFill = new FillPanel { Children = { new Border { Height = 300 } } };
             var panels = new LayoutTransformControl
             {
                 LayoutTransform = new RotateTransform(90),
-                Child = new Border { MinWidth = 200, MinHeight = 100 }
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+                MaxHeight = ComputeSheetBand(hostW),
+                Child = sheetFill
             };
+            Grid.SetRow(panels, 0);
             centre.Children.Add(panels);
             var lensRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             var lensChip = new Border { Width = 40, Height = 19 };
@@ -252,13 +278,6 @@ namespace Fujify.Tests
             lensRow.Children.Add(new LayoutTransformControl { LayoutTransform = new RotateTransform(90), Child = new Border { Width = 40, Height = 19 } });
             Grid.SetRow(lensRow, 1); centre.Children.Add(lensRow);
             Grid.SetRow(centre, 1); hud.Children.Add(centre);
-
-            // Film-simulation rail: container keeps the layout rotation, chip is upright + width 88.
-            var rail = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-            var lutChip = new Border { Width = CameraHudLayout.LandscapeLutItemWidth, Height = 45 };
-            var lutChipHost = new LayoutTransformControl { LayoutTransform = new RotateTransform(90), Child = lutChip };
-            rail.Children.Add(lutChipHost);
-            Grid.SetRow(rail, 2); hud.Children.Add(rail);
 
             // Shutter deck: gallery / shutter / flip plus the Photo|Video switch (stays rotated).
             var deckGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,*"), Margin = new Thickness(10, 2, 10, 4) };
@@ -271,7 +290,7 @@ namespace Fujify.Tests
             var flipHost = new LayoutTransformControl { LayoutTransform = new RotateTransform(90), Child = flip, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(flipHost, 2); deckGrid.Children.Add(flipHost);
             var modeSwitch = new Border { Width = 132, Height = 26, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            var deck = new StackPanel { Spacing = 10, Margin = new Thickness(0, 10, 0, 0) };
+            var deck = new StackPanel { Spacing = 10, Margin = new Thickness(0, 10, 0, 0), Height = RepresentativeDeckStrip };
             deck.Children.Add(deckGrid);
             deck.Children.Add(modeSwitch);
             Grid.SetRow(deck, 3); hud.Children.Add(deck);
@@ -283,9 +302,9 @@ namespace Fujify.Tests
                 Hud = hud,
                 Back = back,
                 Actions = actions,
+                CentreSheet = sheetFill,
                 Shutter = shutter,
                 ModeSwitch = modeSwitch,
-                LutChip = lutChip,
                 LensRow = lensRow,
                 LensChip = lensChip,
                 Gallery = gallery,
@@ -299,7 +318,7 @@ namespace Fujify.Tests
         [InlineData(1440, 1080)]
         public void RepresentativeHud_StaysInsideTheWindow_AtTheOwnerTargetSides(double hostW, double hostH)
         {
-            var hud = BuildRepresentativeHud();
+            var hud = BuildRepresentativeHud(hostW);
             hud.Host.Measure(new Size(hostW, hostH));
             hud.Host.Arrange(new Rect(0, 0, hostW, hostH));
 
@@ -320,9 +339,9 @@ namespace Fujify.Tests
 
             var back = ScreenRect(hud.Back);
             var actions = ScreenRect(hud.Actions);
+            var sheet = ScreenRect(hud.CentreSheet);
             var shutter = ScreenRect(hud.Shutter);
             var modeSwitch = ScreenRect(hud.ModeSwitch);
-            var lutChip = ScreenRect(hud.LutChip);
             var lensRow = ScreenRect(hud.LensRow);
             var lensChip = ScreenRect(hud.LensChip);
             var gallery = ScreenRect(hud.Gallery);
@@ -330,34 +349,35 @@ namespace Fujify.Tests
 
             foreach (var (name, rect) in new[]
                      {
-                         ("back", back), ("actions", actions), ("shutter", shutter), ("switch", modeSwitch),
-                         ("lutChip", lutChip), ("lensRow", lensRow), ("lensChip", lensChip),
+                         ("back", back), ("actions", actions), ("sheet", sheet),
+                         ("shutter", shutter), ("switch", modeSwitch),
+                         ("lensRow", lensRow), ("lensChip", lensChip),
                          ("gallery", gallery), ("flip", flip)
                      })
             {
                 AssertInside(name, rect);
             }
 
-            // Owner target: actions on the left edge, back bottom-left, shutter mid-right, switch on
-            // the outer right edge, LUT rail right, zoom row vertical on the right, gallery bottom-
-            // right, flip top-right.
+            // Owner target: actions column on the left edge, back bottom-left, sheet fitted inside
+            // the band after the bar strip, shutter mid-right, switch on the outer right edge, zoom
+            // row vertical on the right, gallery bottom-right, flip top-right.
             Assert.True(actions.X < hostW * 0.2 && actions.Y < hostH * 0.25, $"actions not top-left: {actions}");
             Assert.True(back.X < hostW * 0.2 && back.Bottom > hostH * 0.85, $"back not bottom-left: {back}");
+            Assert.True(sheet.X >= 8 + RepresentativeBarStrip - 0.5, $"sheet starts under the bar strip: {sheet}");
+            Assert.True(sheet.Width <= ComputeSheetBand(hostW) + 0.5, $"sheet width exceeds the band: {sheet}");
             Assert.True(shutter.X > hostW * 0.8, $"shutter not on the right: {shutter}");
             Assert.True(modeSwitch.Right > hostW - 40, $"switch not on the outer right edge: {modeSwitch}");
-            Assert.True(lutChip.X > hostW * 0.8, $"LUT rail not on the right: {lutChip}");
             Assert.True(lensRow.X > hostW * 0.7, $"zoom row not on the right: {lensRow}");
             Assert.True(gallery.X > hostW * 0.8 && gallery.Y > hostH * 0.8, $"gallery not bottom-right: {gallery}");
             Assert.True(flip.X > hostW * 0.8 && flip.Y < hostH * 0.2, $"flip not top-right: {flip}");
 
-            // Reading orientation: counter-rotated elements are upright (wider than tall where the
-            // portrait element is wider than tall); the switch keeps the layout rotation.
-            Assert.True(actions.Width > actions.Height, $"actions not upright: {actions}");
-            Assert.True(lutChip.Width > lutChip.Height && lutChip.Width <= CameraHudLayout.LandscapeLutItemWidth + 0.5,
-                $"LUT chip not upright/width-limited: {lutChip}");
+            // Reading orientation: counter-rotated elements are upright; the top icons stack into a
+            // vertical COLUMN; the switch keeps the layout rotation.
+            Assert.True(actions.Height > actions.Width, $"actions not a vertical column: {actions}");
             Assert.True(lensRow.Height > lensRow.Width, $"zoom row not vertical: {lensRow}");
             Assert.True(lensChip.Width > lensChip.Height, $"lens chip not upright: {lensChip}");
             Assert.True(modeSwitch.Height > modeSwitch.Width, $"switch should keep the layout rotation: {modeSwitch}");
+            Assert.True(sheet.Width > sheet.Height, $"sheet should read upright (wide landscape sheet): {sheet}");
         }
 
         // ---- AXAML structural invariants ----------------------------------------------
@@ -409,18 +429,51 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void LutChips_AreCounterRotated_WidthLimited_AndWrapLongTitles()
+        public void LandscapeLutRail_IsAScreenSpaceVerticalScroller_OutsideTheRotatedHud()
+        {
+            var doc = LoadCameraViewAxaml();
+            var host = doc.Descendants().Single(e => e.Name.LocalName == "CameraHudRotationHost");
+            var rail = FindByName(doc, "CameraLutRailHost");
+
+            // Screen-space input: the rail is not under the rotation and carries no transform.
+            foreach (var ancestor in rail.Ancestors())
+            {
+                Assert.NotSame(host, ancestor);
+                Assert.Null(ancestor.Attribute("RenderTransform"));
+                Assert.Null(ancestor.Attribute("LayoutTransform"));
+            }
+            Assert.Null(rail.Attribute("RenderTransform"));
+            Assert.Null(rail.Attribute("LayoutTransform"));
+            Assert.DoesNotContain(rail.Descendants(), e => e.Name.LocalName == "LayoutTransformControl");
+            Assert.DoesNotContain(rail.Descendants(), e => e.Name.LocalName == "RotateTransform");
+
+            // Normal vertical scroller on the right edge.
+            Assert.Equal("ScrollViewer", rail.Name.LocalName);
+            Assert.Equal("Right", (string?)rail.Attribute("HorizontalAlignment"));
+            Assert.Equal("Auto", (string?)rail.Attribute("VerticalScrollBarVisibility"));
+            Assert.Equal("Disabled", (string?)rail.Attribute("HorizontalScrollBarVisibility"));
+
+            // Vertical item flow and the shared chip template.
+            var items = rail.Descendants().First(e => e.Name.LocalName == "ItemsControl");
+            Assert.Contains("CameraLutChipTemplate", (string?)items.Attribute("ItemTemplate") ?? "");
+            Assert.Contains(items.Descendants(), e =>
+                e.Name.LocalName == "StackPanel" && (string?)e.Attribute("Orientation") == "Vertical");
+        }
+
+        [Fact]
+        public void LutChipTemplate_IsWidthLimitedAndWrapsLongTitles_WithoutRotation()
         {
             var doc = LoadCameraViewAxaml();
             var template = doc.Descendants().Single(e =>
                 e.Name.LocalName == "DataTemplate" &&
-                (string?)e.Attribute(Xaml + "DataType") == "vm:EditorFilmOption");
+                (string?)e.Attribute(Xaml + "Key") == "CameraLutChipTemplate");
+            Assert.Equal("vm:EditorFilmOption", (string?)template.Attribute(Xaml + "DataType"));
 
-            var uprightHost = template.Descendants().First(e =>
-                e.Name.LocalName == "LayoutTransformControl" && ClassesOf(e).Contains("upright", StringComparison.Ordinal));
-            var chip = uprightHost.Descendants().First(e =>
+            // In screen space the chips are upright by construction: no rotation wrapper anywhere.
+            Assert.DoesNotContain(template.Descendants(), e => e.Name.LocalName == "LayoutTransformControl");
+
+            var chip = template.Descendants().First(e =>
                 e.Name.LocalName == "Border" && ClassesOf(e).Contains("film-chip", StringComparison.Ordinal));
-
             string widthBinding = (string?)chip.Attribute("Width") ?? "";
             Assert.Contains("LutItemWidth", widthBinding, StringComparison.Ordinal);
 
@@ -428,6 +481,68 @@ namespace Fujify.Tests
                 e.Name.LocalName == "TextBlock" &&
                 ((string?)e.Attribute("Text") ?? "").Contains("DisplayName", StringComparison.Ordinal));
             Assert.Equal("Wrap", (string?)title.Attribute("TextWrapping"));
+        }
+
+        [Fact]
+        public void ViewfinderBox_FitsTheSelectedAspect_AndHostsThePreviewAndOverlays()
+        {
+            // The visible preview box is the frame (or its capture crop) aspect-fitted inside the
+            // window: letterboxed/pillarboxed, never full-bleed, never stretched.
+            var (w43, h43) = CameraHudLayout.ComputeViewfinderFitSize(2400, 1080, 1440, 1080, CameraAspectRatio.Standard43);
+            Assert.Equal(1440, w43, 3);
+            Assert.Equal(1080, h43, 3);
+            Assert.True(w43 < 2400 - 1, "the landscape preview must not be full-bleed");
+
+            var (w169, h169) = CameraHudLayout.ComputeViewfinderFitSize(2400, 1080, 1440, 1080, CameraAspectRatio.Widescreen169);
+            Assert.Equal(1920, w169, 3);
+            Assert.Equal(1080, h169, 3);
+            Assert.Equal(16d / 9d, w169 / h169, 3);
+
+            var (w11, h11) = CameraHudLayout.ComputeViewfinderFitSize(2400, 1080, 1440, 1080, CameraAspectRatio.Square11);
+            Assert.Equal(1080, w11, 3);
+            Assert.Equal(1080, h11, 3);
+
+            // Portrait keeps today's overlay math: 3:4 frame in a 1080x2400 window.
+            var (wp, hp) = CameraHudLayout.ComputeViewfinderFitSize(1080, 2400, 1080, 1440, CameraAspectRatio.Standard43);
+            Assert.Equal(1080, wp, 3);
+            Assert.Equal(1440, hp, 3);
+
+            Assert.Equal((0d, 1080d), CameraHudLayout.ComputeViewfinderFitSize(0, 1080, 1440, 1080, CameraAspectRatio.Standard43));
+            Assert.Equal((2400d, 1080d), CameraHudLayout.ComputeViewfinderFitSize(2400, 1080, 0, 0, CameraAspectRatio.Standard43));
+
+            // The GL surface and the framing overlays live inside the fitted box, which is inside
+            // the unrotated viewfinder root.
+            var doc = LoadCameraViewAxaml();
+            var frameSlot = FindByName(doc, "ViewfinderFrameSlot");
+            Assert.Null(frameSlot.Attribute("RenderTransform"));
+            foreach (var ancestor in frameSlot.Ancestors())
+            {
+                Assert.NotEqual("CameraHudRotationHost", (string?)ancestor.Attribute(Xaml + "Name"));
+            }
+            Assert.Contains(frameSlot.Ancestors(), e => (string?)e.Attribute(Xaml + "Name") == "ViewfinderRootGrid");
+            Assert.Contains(frameSlot.Descendants(), e => (string?)e.Attribute(Xaml + "Name") == "GpuViewfinderSlot");
+            Assert.Contains(frameSlot.Descendants(), e => (string?)e.Attribute(Xaml + "Name") == "PreviewOverlayBox");
+        }
+
+        [Fact]
+        public void TopActions_StackVerticallyOnlyInLandscape_WithoutALocalOrientation()
+        {
+            var doc = LoadCameraViewAxaml();
+            var actions = doc.Descendants().Single(e =>
+                e.Name.LocalName == "StackPanel" &&
+                ClassesOf(e).Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains("hud-actions", StringComparer.Ordinal));
+
+            // A local Orientation would beat the landscape style setter, keeping the icons a row.
+            Assert.Null(actions.Attribute("Orientation"));
+            Assert.Null(actions.Attribute("Spacing"));
+
+            XElement Style(string selector) => doc.Descendants().Single(e =>
+                e.Name.LocalName == "Style" && (string?)e.Attribute("Selector") == selector);
+
+            Assert.Contains(Style("StackPanel.hud-actions").Elements(), setter =>
+                (string?)setter.Attribute("Property") == "Orientation" && (string?)setter.Attribute("Value") == "Horizontal");
+            Assert.Contains(Style("Grid#CameraHudOverlayGrid.landscape StackPanel.hud-actions").Elements(), setter =>
+                (string?)setter.Attribute("Property") == "Orientation" && (string?)setter.Attribute("Value") == "Vertical");
         }
 
         // ---- LUT width rule (VM binding) ----------------------------------------------
