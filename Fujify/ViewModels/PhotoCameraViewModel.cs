@@ -1107,7 +1107,8 @@ namespace Fujify.ViewModels
         }
 
         /// <summary>Set by the camera view from its own bounds (width &gt; height * 1.15) so the HUD can
-        /// reflow into a horizontal layout. Purely a presentation flag; no camera behaviour depends on it.</summary>
+        /// switch to its rotate-layout landscape arrangement. Purely a presentation flag; no camera
+        /// behaviour depends on it.</summary>
         private bool _isLandscapeLayout;
         public bool IsLandscapeLayout
         {
@@ -1117,11 +1118,16 @@ namespace Fujify.ViewModels
                 if (SetProperty(ref _isLandscapeLayout, value))
                 {
                     OnPropertyChanged(nameof(IsPortraitLayout));
+                    OnPropertyChanged(nameof(LutItemWidth));
                 }
             }
         }
 
         public bool IsPortraitLayout => !_isLandscapeLayout;
+
+        /// <summary>Width of a film-simulation chip while it is counter-rotated in the landscape rail;
+        /// NaN keeps the natural width in portrait. Titles wrap inside the landscape limit.</summary>
+        public double LutItemWidth => CameraHudLayout.ComputeLutItemWidth(_isLandscapeLayout);
 
         private double _levelAngleDegrees;
         public double LevelAngleDegrees

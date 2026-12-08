@@ -34,18 +34,15 @@ namespace Fujify.Views
 {
     public partial class PhotoCameraView : UserControl
     {
-        /// <summary>Width/height ratio above which the HUD reflows into its landscape layout. The margin
-        /// keeps a nearly square viewport from flip-flopping between the two arrangements.</summary>
-        private const double LandscapeAspectThreshold = 1.15;
-
         private const string LandscapeLayoutClass = "landscape";
 
         private Panel? _gpuViewfinderSlot;
+        private CameraHudRotationHost? _hudHost;
         private Grid? _hudOverlayGrid;
         private Grid? _viewfinderRootGrid;
         private Grid? _previewOverlayBox;
         private Panel? _viewfinderTouchLayer;
-        private Border? _optionsScrim;
+        private Grid? _optionsHost;
         private Border? _optionsSheetPanel;
         private ScrollViewer? _optionsScrollViewer;
         private Border? _toastHost;
@@ -71,19 +68,20 @@ namespace Fujify.Views
         {
             InitializeComponent();
             _gpuViewfinderSlot = this.FindControl<Panel>("GpuViewfinderSlot");
+            _hudHost = this.FindControl<CameraHudRotationHost>("CameraHudRotationHost");
             _hudOverlayGrid = this.FindControl<Grid>("CameraHudOverlayGrid");
             _viewfinderRootGrid = this.FindControl<Grid>("ViewfinderRootGrid");
             _previewOverlayBox = this.FindControl<Grid>("PreviewOverlayBox");
             _viewfinderTouchLayer = this.FindControl<Panel>("ViewfinderTouchLayer");
             _shutterButton = this.FindControl<Button>("ShutterButton");
-            _optionsScrim = this.FindControl<Border>("CameraOptionsScrim");
+            _optionsHost = this.FindControl<Grid>("CameraOptionsHost");
             _optionsSheetPanel = this.FindControl<Border>("CameraOptionsSheetPanel");
             _optionsScrollViewer = this.FindControl<ScrollViewer>("CameraOptionsScrollViewer");
             _toastHost = this.FindControl<Border>("CameraToastHost");
 
-            if (_optionsScrim != null)
+            if (_optionsHost != null)
             {
-                _optionsScrim.PointerPressed += OnOptionsScrimPointerPressed;
+                _optionsHost.PointerPressed += OnOptionsBackdropPointerPressed;
             }
 
             if (_viewfinderRootGrid != null)
@@ -100,7 +98,8 @@ namespace Fujify.Views
         /// <summary>Plain bounds-based orientation detection: the platform heads already allow rotation and
         /// no orientation is forced. Both dimensions must be measured before the layout can be chosen.
         /// The class goes on the HUD grid (a descendant of this view) because Avalonia cannot match a style
-        /// host as the ancestor of its own descendant selectors.</summary>
+        /// host as the ancestor of its own descendant selectors; the options sheet lives outside the HUD
+        /// and carries its own class.</summary>
         private void OnViewSizeChanged(object? sender, SizeChangedEventArgs e)
         {
             UpdateOrientationLayout(force: false);
@@ -112,12 +111,20 @@ namespace Fujify.Views
             double height = Bounds.Height;
             if (width <= 0 || height <= 0) return;
 
-            bool isLandscape = width > height * LandscapeAspectThreshold;
+            bool isLandscape = CameraHudLayout.IsLandscape(width, height);
             if (!force && isLandscape == _isLandscapeLayout) return;
 
             _isLandscapeLayout = isLandscape;
             StyledElement styleHost = _hudOverlayGrid ?? (StyledElement)this;
             styleHost.Classes.Set(LandscapeLayoutClass, isLandscape);
+            _optionsHost?.Classes.Set(LandscapeLayoutClass, isLandscape);
+            if (_hudHost != null)
+            {
+                // Layout-aware rotation: the host measures the HUD at portrait bounds and rotates it
+                // -90 degrees (counter-clockwise) over the window, so the rotated overlay covers the
+                // window exactly. Portrait clears the rotation.
+                _hudHost.IsRotated = isLandscape;
+            }
             if (_attachedVm != null)
             {
                 _attachedVm.IsLandscapeLayout = isLandscape;
@@ -191,8 +198,13 @@ namespace Fujify.Views
             _attachedVm?.StopBurst();
         }
 
-        private void OnOptionsScrimPointerPressed(object? sender, PointerPressedEventArgs e)
+        /// <summary>Backdrop dismissal for the options sheet. The sheet itself stays undimmed (no scrim);
+        /// a tap in the empty area around it dismisses, while taps that land on the sheet are handled
+        /// by its controls and never treated as a dismiss.</summary>
+        private void OnOptionsBackdropPointerPressed(object? sender, PointerPressedEventArgs e)
         {
+            if (!ReferenceEquals(e.Source, _optionsHost)) return;
+
             var vm = _attachedVm;
             if (vm == null) return;
 
@@ -398,22 +410,23 @@ namespace Fujify.Views
         }
 
         /// <summary>Applies the HUD, options sheet and toast margins for the current orientation. Safe-area
-        /// insets are stored so a rotation can re-apply them without the head calling back in.</summary>
+        /// insets are stored so a rotation can re-apply them without the head calling back in. The HUD
+        /// host's padding is expressed in screen space: in portrait it is the classic outer margin; in
+        /// landscape the rotation turns it into the matching insets on each screen edge (the portrait
+        /// top margin becomes the screen's left inset, the portrait bottom margin the right one).</summary>
         private void ApplyLayoutInsets()
         {
             if (!_hasSafeAreaInsets) return;
 
-            double left = 12 + _safeAreaLeft;
-            double right = 12 + _safeAreaRight;
-            double top = (_isLandscapeLayout ? 4 : 6) + _safeAreaTop;
-            double bottom = (_isLandscapeLayout ? 8 : 14) + _safeAreaBottom;
-
-            if (_hudOverlayGrid != null)
+            if (_hudHost != null)
             {
-                _hudOverlayGrid.Margin = new Thickness(left, top, right, bottom);
+                _hudHost.Padding = _isLandscapeLayout
+                    ? new Thickness(8 + _safeAreaLeft, 12 + _safeAreaTop, 14 + _safeAreaRight, 12 + _safeAreaBottom)
+                    : new Thickness(12 + _safeAreaLeft, 6 + _safeAreaTop, 12 + _safeAreaRight, 14 + _safeAreaBottom);
             }
 
-            // The modal sheet, scrim and toast live outside the HUD grid, so they need the safe area too.
+            // The modal sheet, backdrop and toast live outside the rotated HUD, so they need the safe
+            // area in screen space.
             if (_optionsSheetPanel != null)
             {
                 _optionsSheetPanel.Margin = new Thickness(12 + _safeAreaLeft, 12 + _safeAreaTop,
