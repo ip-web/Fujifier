@@ -963,6 +963,7 @@ namespace Fujify.Services.Camera
             int jpegQuality = 94,
             bool exportUltraHdr = false,
             bool mirrorHorizontal = false,
+            string? aspectRatio = null,
             CancellationToken ct = default)
         {
             RebuildCompositeLut(recipe);
@@ -994,10 +995,17 @@ namespace Fujify.Services.Camera
                     CameraCaptureMirror.FlipBgraHorizontal(srcBytes, w, h, flipped);
                     srcBytes = flipped;
                 }
-                byte[] dstBytes = new byte[w * h * 4];
-                ApplyToPreviewBgra(srcBytes, w, h, dstBytes);
+
+                // Geometry only: centre-crop the oriented frame after the mirror so the graded
+                // pixels and the encoded JPEG match the preview framing. A default (null/4:3 on a
+                // 4:3 frame) crop returns the buffer unchanged, so today's output is preserved.
+                var crop = CameraAspectRatio.CropBgra(srcBytes, w, h, aspectRatio);
+                int cropW = crop.Width;
+                int cropH = crop.Height;
+                byte[] dstBytes = new byte[cropW * cropH * 4];
+                ApplyToPreviewBgra(crop.Bytes, cropW, cropH, dstBytes);
                 ct.ThrowIfCancellationRequested();
-                ApplyCapturePostStagesAndEncode(dstBytes, w, h, outputJpegPath, recipe, jpegQuality, exportUltraHdr);
+                ApplyCapturePostStagesAndEncode(dstBytes, cropW, cropH, outputJpegPath, recipe, jpegQuality, exportUltraHdr);
             }, ct).ConfigureAwait(false);
 
             return outputJpegPath;
@@ -1018,14 +1026,20 @@ namespace Fujify.Services.Camera
             RawEditParameters recipe,
             int jpegQuality = 95,
             bool exportUltraHdr = false,
+            string? aspectRatio = null,
             CancellationToken ct = default)
         {
             await Task.Run(() =>
             {
-                byte[] dstBytes = new byte[width * height * 4];
-                ApplyToPreviewBgra(srcBgra, width, height, dstBytes);
+                // Geometry only: the burst frames share the capture crop seam. The source buffer is
+                // owned by the caller's pool and never mutated; a full-frame crop reuses it.
+                var crop = CameraAspectRatio.CropBgra(srcBgra, width, height, aspectRatio);
+                int cropW = crop.Width;
+                int cropH = crop.Height;
+                byte[] dstBytes = new byte[cropW * cropH * 4];
+                ApplyToPreviewBgra(crop.Bytes, cropW, cropH, dstBytes);
                 ct.ThrowIfCancellationRequested();
-                ApplyCapturePostStagesAndEncode(dstBytes, width, height, outputJpegPath, recipe, jpegQuality, exportUltraHdr);
+                ApplyCapturePostStagesAndEncode(dstBytes, cropW, cropH, outputJpegPath, recipe, jpegQuality, exportUltraHdr);
             }, ct).ConfigureAwait(false);
 
             return outputJpegPath;

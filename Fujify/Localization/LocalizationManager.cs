@@ -742,6 +742,7 @@ namespace Fujify.Localization
                 ["CamOptionsUltraHdr"] = "Ultra HDR",
                 ["CamOptionsFlash"] = "Flash",
                 ["CamOptionsGrid"] = "Grid",
+                ["CamOptionsAspect"] = "Aspect ratio",
                 ["CamOptionsLevel"] = "Level",
                 ["CamOptionsHistogram"] = "Histogram",
                 ["CamOptionsTimer"] = "Timer",
@@ -1224,6 +1225,7 @@ namespace Fujify.Localization
             fr["CamOptionsUltraHdr"] = "Ultra HDR";
             fr["CamOptionsFlash"] = "Flash";
             fr["CamOptionsGrid"] = "Grid";
+            fr["CamOptionsAspect"] = "Format d'image";
             fr["CamOptionsLevel"] = "Level";
             fr["CamOptionsHistogram"] = "Histogramme";
             fr["CamOptionsTimer"] = "Minuteur";
@@ -1691,6 +1693,7 @@ namespace Fujify.Localization
             es["CamOptionsUltraHdr"] = "Ultra HDR";
             es["CamOptionsFlash"] = "Flash";
             es["CamOptionsGrid"] = "Grid";
+            es["CamOptionsAspect"] = "Relación de aspecto";
             es["CamOptionsLevel"] = "Level";
             es["CamOptionsHistogram"] = "Histograma";
             es["CamOptionsTimer"] = "Temporizador";
@@ -2158,6 +2161,7 @@ namespace Fujify.Localization
             de["CamOptionsUltraHdr"] = "Ultra HDR";
             de["CamOptionsFlash"] = "Flash";
             de["CamOptionsGrid"] = "Grid";
+            de["CamOptionsAspect"] = "Seitenverhältnis";
             de["CamOptionsLevel"] = "Level";
             de["CamOptionsHistogram"] = "Histogramm";
             de["CamOptionsTimer"] = "Timer";

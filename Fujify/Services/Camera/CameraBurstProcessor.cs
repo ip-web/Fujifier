@@ -71,6 +71,7 @@ namespace Fujify.Services.Camera
             string outputDirectory,
             int jpegQuality = 95,
             bool exportUltraHdr = false,
+            string? aspectRatio = null,
             Action<CameraBurstGradedFrame>? frameGraded = null,
             CancellationToken ct = default)
         {
@@ -112,7 +113,7 @@ namespace Fujify.Services.Camera
                         }
                         await _renderer.ApplyPreparedRecipeToBgraJpegFileAsync(
                             bgra, frame.Width, frame.Height, path, snapshot,
-                            jpegQuality, exportUltraHdr, ct).ConfigureAwait(false);
+                            jpegQuality, exportUltraHdr, aspectRatio, ct).ConfigureAwait(false);
                     }
                     finally
                     {
@@ -120,7 +121,8 @@ namespace Fujify.Services.Camera
                         Interlocked.Decrement(ref _inFlight);
                     }
 
-                    var frameResult = new CameraBurstGradedFrame(i, path, frame.Width, frame.Height);
+                    var (outW, outH) = CameraAspectRatio.ComputeCropSize(frame.Width, frame.Height, aspectRatio);
+                    var frameResult = new CameraBurstGradedFrame(i, path, outW, outH);
                     graded.Add(frameResult);
                     frameGraded?.Invoke(frameResult);
                 }

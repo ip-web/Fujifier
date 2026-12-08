@@ -209,6 +209,13 @@ namespace Fujify.Services.Camera
         void UpdateLutAndOpticalParams(float[] rgbCube17, OpticalShaderParams optical);
         void SetFrameGeometry(int frameWidth, int frameHeight, bool mirrorHorizontal);
         void SetStreamSize(int streamWidth, int streamHeight) { }
+
+        /// <summary>
+        /// Centre-crops the live preview framing to the capture aspect (long edge / short edge).
+        /// Zero keeps the default full-frame framing. Geometry only: the composite offscreen
+        /// frame, the video recorder and the saved JPEG/DNG are untouched by this call.
+        /// </summary>
+        void SetAspectRatio(double longOverShort) { }
         void RequestDestroySurface();
     }
 

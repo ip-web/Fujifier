@@ -260,7 +260,8 @@ namespace Fujify.Views
         private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
         {
             if (e.PropertyName is nameof(PhotoCameraViewModel.PreviewFrameWidth)
-                or nameof(PhotoCameraViewModel.PreviewFrameHeight))
+                or nameof(PhotoCameraViewModel.PreviewFrameHeight)
+                or nameof(PhotoCameraViewModel.AspectRatio))
             {
                 UpdatePreviewOverlayBounds();
             }
@@ -275,7 +276,21 @@ namespace Fujify.Views
 
             int fw = _attachedVm?.PreviewFrameWidth ?? 1080;
             int fh = _attachedVm?.PreviewFrameHeight ?? 1440;
-            var (w, h) = _isLandscapeLayout
+
+            // The capture aspect crops the visible frame: the framing grid, level and histogram
+            // must sit over the cropped image, not the full sensor rectangle. Landscape keeps
+            // today's aspect-fill only for the default 4:3 framing; any crop uses aspect-fit so
+            // the HUD matches the letterboxed WYSIWYG preview.
+            bool cropped = _attachedVm?.IsAspectCropped ?? false;
+            string aspect = _attachedVm?.AspectRatio ?? CameraAspectRatio.Standard43;
+            if (cropped)
+            {
+                var (cropW, cropH) = CameraAspectRatio.ComputeCropSize(fw, fh, aspect);
+                fw = cropW;
+                fh = cropH;
+            }
+
+            var (w, h) = _isLandscapeLayout && !cropped
                 ? ComputeAspectFillSize(cw, ch, fw, fh)
                 : CameraZoomHelper.ComputeAspectFitSize(cw, ch, fw, fh);
             _previewOverlayBox.Width = w;

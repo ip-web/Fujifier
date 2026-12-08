@@ -423,6 +423,7 @@ namespace Fujify.Localization
             dict["CamOptionsUltraHdr"] = "Ultra HDR";
             dict["CamOptionsFlash"] = "Flash";
             dict["CamOptionsGrid"] = "Grid";
+            dict["CamOptionsAspect"] = "画幅比例";
             dict["CamOptionsLevel"] = "Level";
             dict["CamOptionsHistogram"] = "直方图";
             dict["CamOptionsTimer"] = "定时器";

@@ -875,6 +875,15 @@
                                             Content="{Binding GridBadgeText}" FontSize="9.5"/>
                                 </Grid>
 
+                                <!-- Aspect ratio (cycles 4:3 / 16:9 / 1:1). Crops the preview framing and
+                                     the graded still/burst JPEG; DNG output stays full-frame. -->
+                                <Grid ColumnDefinitions="*,Auto" Height="38">
+                                    <TextBlock Text="{loc:Loc CamOptionsAspect}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding IsAspectCropped}"
+                                            Command="{Binding CycleAspectRatioCommand}" Width="74" Height="28"
+                                            Content="{Binding AspectRatioLabel}" FontSize="9.5"/>
+                                </Grid>
+
                                 <!-- Digital level -->
                                 <Grid ColumnDefinitions="*,Auto" Height="38">
                                     <TextBlock Text="{loc:Loc CamOptionsLevel}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
