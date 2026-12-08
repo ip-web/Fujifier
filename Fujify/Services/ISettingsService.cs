@@ -175,6 +175,15 @@ namespace Fujify.Services
         public bool ShowLevel { get; set; } = true;
         public string PreviewQuality { get; set; } = "Auto"; // see PreviewQualities
 
+        // Video recording defaults. The settings hub shows only options the device advertises
+        // (see CameraVideoCapabilities); unsupported persisted values fall back at record time.
+        public string VideoResolution { get; set; } = "1080p"; // see CameraVideoSettingsPlanner.Resolutions
+        public string VideoCodec { get; set; } = "HEVC"; // H.264 forced when HEVC is unavailable
+        public int VideoFrameRate { get; set; } = 30;
+        public string VideoBitrateQuality { get; set; } = "High"; // see BitrateQualities
+        public bool VideoStabilization { get; set; } = true;
+        public string VideoOrientation { get; set; } = "Auto"; // see Orientations
+
         // Exposure defaults
         public bool AutoExposure { get; set; } = true;
         public float ExposureCompensationEv { get; set; } = 0f;
@@ -219,6 +228,11 @@ namespace Fujify.Services
             BurstFrameCount = ClampBurstFrameCount(BurstFrameCount);
             GridMode = NormalizeGridMode(GridMode);
             PreviewQuality = NormalizePreviewQuality(PreviewQuality);
+            VideoResolution = Camera.CameraVideoSettingsPlanner.NormalizeResolution(VideoResolution);
+            VideoCodec = string.Equals(VideoCodec?.Trim(), "HEVC", System.StringComparison.OrdinalIgnoreCase) ? "HEVC" : "H264";
+            VideoFrameRate = VideoFrameRate >= 60 ? 60 : 30;
+            VideoBitrateQuality = Camera.CameraVideoSettingsPlanner.NormalizeBitrateQuality(VideoBitrateQuality);
+            VideoOrientation = Camera.CameraVideoSettingsPlanner.NormalizeOrientation(VideoOrientation);
             Iso = System.Math.Clamp(Iso, 25, 409600);
             ExposureCompensationEv = System.Math.Clamp(ExposureCompensationEv, -5f, 5f);
             WhiteBalanceKelvin = System.Math.Clamp(WhiteBalanceKelvin, 2500f, 9500f);

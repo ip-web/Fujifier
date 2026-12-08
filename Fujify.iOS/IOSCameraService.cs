@@ -50,6 +50,7 @@ namespace Fujify.iOS
 
         private bool _isRecordingVideo;
         private bool _videoUsesHighPreset;
+        private CMTime? _savedVideoMinFrameDuration;
         private TaskCompletionSource<string?>? _videoStopTcs;
 
         private MobileCameraCapabilities _capabilities = new();
@@ -260,6 +261,8 @@ namespace Fujify.iOS
             SupportsJpegBurst = c.SupportsJpegBurst,
             MaxJpegBurstFrames = c.MaxJpegBurstFrames,
             JpegBurstSourceFormat = c.JpegBurstSourceFormat,
+            SupportsStabilization = c.SupportsStabilization,
+            Video = c.Video,
             Lenses = c.Lenses,
             ActiveLensId = c.ActiveLensId,
             MinZoomRatio = minZoom,
@@ -450,13 +453,17 @@ namespace Fujify.iOS
             return await tcs.Task.ConfigureAwait(false);
         }
 
-        public async Task<bool> StartVideoRecordingAsync(string outputPath, bool recordAudio, CancellationToken ct = default)
+        public Task<bool> StartVideoRecordingAsync(string outputPath, bool recordAudio, CancellationToken ct = default)
+            => StartVideoRecordingAsync(outputPath, CameraVideoSettings.Default(recordAudio), ct);
+
+        public async Task<bool> StartVideoRecordingAsync(string outputPath, CameraVideoSettings settings, CancellationToken ct = default)
         {
             if (string.IsNullOrWhiteSpace(outputPath))
             {
                 return false;
             }
 
+            bool recordAudio = settings.RecordAudio;
             if (recordAudio)
             {
                 var audioStatus = AVCaptureDevice.GetAuthorizationStatus(AVAuthorizationMediaType.Audio);
@@ -488,11 +495,18 @@ namespace Fujify.iOS
                     }
 
                     var movie = new AVCaptureMovieFileOutput();
+                    NSString preferredPreset = ResolveVideoPreset(settings.Resolution);
                     _session.BeginConfiguration();
 
-                    // AVCaptureMovieFileOutput is not supported by the Photo preset; drop to High for the
-                    // recording and restore Photo on stop.
-                    if (!_session.CanAddOutput(movie) && _session.CanSetSessionPreset(AVCaptureSession.PresetHigh))
+                    // AVCaptureMovieFileOutput is not supported by the Photo preset, so the recording
+                    // always runs on a video preset (the requested tier, or High as the fallback) and
+                    // the Photo preset is restored on stop.
+                    if (_session.CanSetSessionPreset(preferredPreset))
+                    {
+                        _session.SessionPreset = preferredPreset;
+                        _videoUsesHighPreset = true;
+                    }
+                    else if (!_session.CanAddOutput(movie) && _session.CanSetSessionPreset(AVCaptureSession.PresetHigh))
                     {
                         _session.SessionPreset = AVCaptureSession.PresetHigh;
                         _videoUsesHighPreset = true;
@@ -532,7 +546,8 @@ namespace Fujify.iOS
                         return;
                     }
 
-                    ApplyConnectionOrientation(movie.ConnectionFromMediaType(AVMediaTypes.Video.GetConstant()!));
+                    ApplyRecordingFrameRate(_device, settings.FrameRate);
+                    ConfigureMovieOutput(movie, settings);
 
                     _movieOutput = movie;
                     _videoStopTcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -569,6 +584,151 @@ namespace Fujify.iOS
                 _session.SessionPreset = AVCaptureSession.PresetPhoto;
                 _session.CommitConfiguration();
             }
+        }
+
+        private static NSString ResolveVideoPreset(string resolution) => resolution switch
+        {
+            "720p" => AVCaptureSession.Preset1280x720,
+            "4K" => AVCaptureSession.Preset3840x2160,
+            _ => AVCaptureSession.Preset1920x1080
+        };
+
+        /// <summary>
+        /// Applies codec, bitrate, frame rate, stabilization and orientation to the movie output's
+        /// video connection. Unsupported requests degrade silently to the device defaults: the UI
+        /// only offers advertised combinations, so a miss here is a driver quirk, not a dead control.
+        /// </summary>
+        private static void ConfigureMovieOutput(AVCaptureMovieFileOutput movie, CameraVideoSettings settings)
+        {
+            try
+            {
+                var connection = movie.ConnectionFromMediaType(AVMediaTypes.Video.GetConstant()!);
+                if (connection == null)
+                {
+                    return;
+                }
+
+                ApplyVideoOrientation(connection, settings.Orientation);
+
+                if (settings.Stabilize && connection.SupportsVideoStabilization)
+                {
+                    connection.PreferredVideoStabilizationMode = AVCaptureVideoStabilizationMode.Standard;
+                }
+
+                NSString? codecKey = settings.Codec == CameraVideoCodec.Hevc
+                    ? AVVideoCodecType.Hevc.GetConstant()
+                    : AVVideoCodecType.H264.GetConstant();
+                if (codecKey == null)
+                {
+                    return;
+                }
+                var (presetW, presetH) = CameraVideoSettingsPlanner.ResolveEncodeSize(settings.Resolution, 1920, 1080);
+                int bitrate = settings.BitrateBps > 0
+                    ? settings.BitrateBps
+                    : CameraVideoSettingsPlanner.BitrateBps(presetW, presetH, settings.FrameRate, settings.BitrateQuality);
+
+                var compression = new NSDictionary<NSString, NSObject>(
+                    new[] { AVVideo.AverageBitRateKey, AVVideo.ExpectedSourceFrameRateKey },
+                    new NSObject[] { NSNumber.FromInt32(bitrate), NSNumber.FromInt32(settings.FrameRate) });
+                var outputSettings = new NSDictionary<NSString, NSObject>(
+                    new[] { AVVideo.CodecKey, AVVideo.CompressionPropertiesKey },
+                    new NSObject[] { codecKey, compression });
+
+                movie.SetOutputSettings(outputSettings, connection);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Fujify iOS Camera] Video output settings warning: {ex.Message}");
+            }
+        }
+
+        private static void ApplyVideoOrientation(AVCaptureConnection connection, string orientation)
+        {
+            if (orientation == "Portrait" || orientation == "Landscape")
+            {
+                var fixedOrientation = orientation == "Portrait"
+                    ? AVCaptureVideoOrientation.Portrait
+                    : AVCaptureVideoOrientation.LandscapeRight;
+                if (OperatingSystem.IsIOSVersionAtLeast(17))
+                {
+                    nfloat angle = orientation == "Portrait" ? 90 : 0;
+                    if (connection.IsVideoRotationAngleSupported(angle))
+                    {
+                        connection.VideoRotationAngle = angle;
+                    }
+                }
+                else
+                {
+#pragma warning disable CA1422
+                    if (connection.SupportsVideoOrientation)
+                    {
+                        connection.VideoOrientation = fixedOrientation;
+                    }
+#pragma warning restore CA1422
+                }
+                return;
+            }
+
+            ApplyConnectionOrientation(connection);
+        }
+
+        private void ApplyRecordingFrameRate(AVCaptureDevice? device, int frameRate)
+        {
+            if (device == null || frameRate <= 0)
+            {
+                return;
+            }
+
+            try
+            {
+                if (!device.LockForConfiguration(out _))
+                {
+                    return;
+                }
+                try
+                {
+                    _savedVideoMinFrameDuration = device.ActiveVideoMinFrameDuration;
+                    device.ActiveVideoMinFrameDuration = CMTime.FromSeconds(1.0 / frameRate, 1_000_000);
+                }
+                finally
+                {
+                    device.UnlockForConfiguration();
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Fujify iOS Camera] Frame rate warning: {ex.Message}");
+            }
+        }
+
+        private void RestoreRecordingFrameRate()
+        {
+            var saved = _savedVideoMinFrameDuration;
+            _savedVideoMinFrameDuration = null;
+            if (saved == null || _device == null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (!_device.LockForConfiguration(out _))
+                {
+                    return;
+                }
+                try
+                {
+                    if (saved.Value.IsNumeric)
+                    {
+                        _device.ActiveVideoMinFrameDuration = saved.Value;
+                    }
+                }
+                finally
+                {
+                    _device.UnlockForConfiguration();
+                }
+            }
+            catch { }
         }
 
         public async Task<string?> StopVideoRecordingAsync(CancellationToken ct = default)
@@ -669,6 +829,7 @@ namespace Fujify.iOS
             finally
             {
                 _videoUsesHighPreset = false;
+                RestoreRecordingFrameRate();
                 _audioInput?.Dispose();
                 _audioInput = null;
                 _movieOutput?.Dispose();
@@ -863,6 +1024,8 @@ namespace Fujify.iOS
                 SupportsJpegBurst = _photoOutput != null,
                 MaxJpegBurstFrames = _photoOutput != null ? JpegBurstMaxFrames : 0,
                 JpegBurstSourceFormat = CameraBurstSourceFormat.Bgra8888,
+                SupportsStabilization = false,
+                Video = BuildVideoCapabilities(device, fmt),
                 Lenses = lensOptions,
                 ActiveLensId = device.UniqueID,
                 MinZoomRatio = (float)device.MinAvailableVideoZoomFactor,
@@ -870,6 +1033,105 @@ namespace Fujify.iOS
                 CurrentZoomRatio = (float)device.VideoZoomFactor
             };
             // VideoZoomFactor is active-format dependent; keep the cap at a sane 10x of digital zoom.
+        }
+
+        /// <summary>
+        /// Derives the video recording matrix from the active device: the largest format dimensions
+        /// gate 1080p/4K, the frame-rate ranges gate 60 fps, the movie-output codec list gates HEVC,
+        /// and the active format reports whether hardware video stabilization is available.
+        /// </summary>
+        private static CameraVideoCapabilities BuildVideoCapabilities(AVCaptureDevice device, AVCaptureDeviceFormat activeFormat)
+        {
+            try
+            {
+                int maxW = 0;
+                int maxH = 0;
+                double maxFps = 0;
+                foreach (AVCaptureDeviceFormat format in device.Formats)
+                {
+                    var videoDescription = format.FormatDescription as CMVideoFormatDescription;
+                    if (videoDescription != null)
+                    {
+                        var dims = videoDescription.Dimensions;
+                        int w = (int)dims.Width;
+                        int h = (int)dims.Height;
+                        if ((long)w * h > (long)maxW * maxH)
+                        {
+                            maxW = w;
+                            maxH = h;
+                        }
+                    }
+
+                    var ranges = format.VideoSupportedFrameRateRanges;
+                    if (ranges != null)
+                    {
+                        foreach (AVFrameRateRange range in ranges)
+                        {
+                            if (range.MaxFrameRate > maxFps)
+                            {
+                                maxFps = range.MaxFrameRate;
+                            }
+                        }
+                    }
+                }
+
+                if (maxW <= 0 || maxH <= 0)
+                {
+                    maxW = 1920;
+                    maxH = 1080;
+                }
+
+                var resolutions = new List<string> { "720p" };
+                if (maxW >= 1920 && maxH >= 1080)
+                {
+                    resolutions.Add("1080p");
+                }
+                if (maxW >= 3840 && maxH >= 2160)
+                {
+                    resolutions.Add("4K");
+                }
+
+                var frameRates = new List<int> { 30 };
+                if (maxFps >= 59.5)
+                {
+                    frameRates.Add(60);
+                }
+
+                bool supportsHevc = false;
+                try
+                {
+                    using var codecProbe = new AVCaptureMovieFileOutput();
+                    NSString[]? codecs = codecProbe.AvailableVideoCodecTypes;
+                    string? hevcConstant = AVVideoCodecType.Hevc.GetConstant()?.ToString();
+                    supportsHevc = codecs != null && hevcConstant != null &&
+                                   codecs.Any(c => string.Equals(c?.ToString(), hevcConstant, StringComparison.Ordinal));
+                }
+                catch { }
+
+                bool supportsStabilization = false;
+                try
+                {
+                    supportsStabilization = activeFormat.IsVideoStabilizationModeSupported(AVCaptureVideoStabilizationMode.Standard);
+                }
+                catch { }
+
+                bool supportsAudio = false;
+                try { supportsAudio = AVCaptureDevice.GetDefaultDevice(AVMediaTypes.Audio) != null; } catch { }
+
+                return new CameraVideoCapabilities
+                {
+                    IsSupported = true,
+                    SupportsAudio = supportsAudio,
+                    SupportsHevc = supportsHevc,
+                    SupportsStabilization = supportsStabilization,
+                    SupportedResolutions = resolutions,
+                    SupportedFrameRates = frameRates
+                };
+            }
+            catch
+            {
+                return new CameraVideoCapabilities { IsSupported = false };
+            }
         }
 
         [Export("captureOutput:didOutputSampleBuffer:fromConnection:")]

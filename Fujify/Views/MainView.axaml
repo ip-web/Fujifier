@@ -2472,6 +2472,78 @@
 
                                     <TextBlock Text="{loc:Loc CamSettingsExposureNote}" FontSize="11"
                                                Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
+
+                                    <!-- Video defaults: only the options this device advertises -->
+                                    <StackPanel Spacing="12" IsVisible="{Binding HasVideoRecordingSupport}">
+                                        <Separator Height="1" Background="{DynamicResource AppEdgeBrush}"/>
+
+                                        <TextBlock Text="{loc:Loc CamSettingsVideoSection}" FontWeight="SemiBold" FontSize="12"
+                                                   Foreground="{DynamicResource AppAccentLightBrush}"/>
+
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="{loc:Loc CamSettingsVideoResolution}" FontWeight="SemiBold" FontSize="12"
+                                                       Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                            <ComboBox ItemsSource="{Binding CameraVideoResolutionLabels}"
+                                                      SelectedIndex="{Binding CameraVideoResolutionIndex, Mode=TwoWay}"
+                                                      HorizontalAlignment="Stretch" Height="36" CornerRadius="8"
+                                                      BorderThickness="1" BorderBrush="{DynamicResource AppEdgeBrush}"
+                                                      Background="{DynamicResource AppSurfaceSecondaryBrush}"
+                                                      Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                        </StackPanel>
+
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="{loc:Loc CamSettingsVideoCodec}" FontWeight="SemiBold" FontSize="12"
+                                                       Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                            <ComboBox ItemsSource="{Binding CameraVideoCodecLabels}"
+                                                      SelectedIndex="{Binding CameraVideoCodecIndex, Mode=TwoWay}"
+                                                      HorizontalAlignment="Stretch" Height="36" CornerRadius="8"
+                                                      BorderThickness="1" BorderBrush="{DynamicResource AppEdgeBrush}"
+                                                      Background="{DynamicResource AppSurfaceSecondaryBrush}"
+                                                      Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                        </StackPanel>
+
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="{loc:Loc CamSettingsVideoFrameRate}" FontWeight="SemiBold" FontSize="12"
+                                                       Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                            <ComboBox ItemsSource="{Binding CameraVideoFrameRateLabels}"
+                                                      SelectedIndex="{Binding CameraVideoFrameRateIndex, Mode=TwoWay}"
+                                                      HorizontalAlignment="Stretch" Height="36" CornerRadius="8"
+                                                      BorderThickness="1" BorderBrush="{DynamicResource AppEdgeBrush}"
+                                                      Background="{DynamicResource AppSurfaceSecondaryBrush}"
+                                                      Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                        </StackPanel>
+
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="{loc:Loc CamSettingsVideoBitrate}" FontWeight="SemiBold" FontSize="12"
+                                                       Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                            <ComboBox ItemsSource="{Binding CameraVideoBitrateLabels}"
+                                                      SelectedIndex="{Binding CameraVideoBitrateIndex, Mode=TwoWay}"
+                                                      HorizontalAlignment="Stretch" Height="36" CornerRadius="8"
+                                                      BorderThickness="1" BorderBrush="{DynamicResource AppEdgeBrush}"
+                                                      Background="{DynamicResource AppSurfaceSecondaryBrush}"
+                                                      Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                        </StackPanel>
+
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="{loc:Loc CamSettingsVideoOrientation}" FontWeight="SemiBold" FontSize="12"
+                                                       Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                            <ComboBox ItemsSource="{Binding CameraVideoOrientationLabels}"
+                                                      SelectedIndex="{Binding CameraVideoOrientationIndex, Mode=TwoWay}"
+                                                      HorizontalAlignment="Stretch" Height="36" CornerRadius="8"
+                                                      BorderThickness="1" BorderBrush="{DynamicResource AppEdgeBrush}"
+                                                      Background="{DynamicResource AppSurfaceSecondaryBrush}"
+                                                      Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                        </StackPanel>
+
+                                        <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding ShowVideoStabilization}">
+                                            <TextBlock Grid.Column="0" Text="{loc:Loc CamSettingsVideoStabilization}" FontWeight="SemiBold" FontSize="12"
+                                                       VerticalAlignment="Center" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                            <ToggleSwitch Grid.Column="1" IsChecked="{Binding CameraVideoStabilization}" OnContent="" OffContent=""/>
+                                        </Grid>
+
+                                        <TextBlock Text="{loc:Loc CamSettingsVideoNote}" FontSize="11"
+                                                   Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
+                                    </StackPanel>
                                 </StackPanel>
                             </Grid>
                         </Border>

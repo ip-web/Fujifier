@@ -1477,6 +1477,7 @@ namespace Fujify.Android
             MaxJpegBurstFrames = src.MaxJpegBurstFrames,
             JpegBurstSourceFormat = src.JpegBurstSourceFormat,
             SupportsStabilization = src.SupportsStabilization,
+            Video = src.Video,
             Lenses = lenses,
             ActiveLensId = activeLensId,
             MinZoomRatio = src.MinZoomRatio,
@@ -1512,6 +1513,7 @@ namespace Fujify.Android
             MaxJpegBurstFrames = src.MaxJpegBurstFrames,
             JpegBurstSourceFormat = src.JpegBurstSourceFormat,
             SupportsStabilization = src.SupportsStabilization,
+            Video = src.Video,
             Lenses = src.Lenses,
             ActiveLensId = src.ActiveLensId,
             MinZoomRatio = src.MinZoomRatio,
@@ -1547,6 +1549,7 @@ namespace Fujify.Android
             MaxJpegBurstFrames = 0,
             JpegBurstSourceFormat = src.JpegBurstSourceFormat,
             SupportsStabilization = src.SupportsStabilization,
+            Video = src.Video,
             Lenses = src.Lenses,
             ActiveLensId = src.ActiveLensId,
             MinZoomRatio = src.MinZoomRatio,
@@ -1756,6 +1759,7 @@ namespace Fujify.Android
                 MaxJpegBurstFrames = burstConfig != null ? JpegBurstMaxFrames : 0,
                 JpegBurstSourceFormat = burstConfig?.SourceFormat ?? CameraBurstSourceFormat.Yuv420888,
                 SupportsStabilization = supportsStabilization,
+                Video = ProbeVideoCapabilities(_gpuPreviewW, _gpuPreviewH, supportsStabilization),
                 Lenses = lenses,
                 ActiveLensId = id,
                 MinZoomRatio = MathF.Max(0.2f, minZoomCap),
@@ -1764,6 +1768,115 @@ namespace Fujify.Android
                 PreviewWidth = _gpuPreviewW,
                 PreviewHeight = _gpuPreviewH
             };
+        }
+
+        /// <summary>
+        /// Enumerates the video encoder support actually present on the device: which MediaCodec
+        /// encoders exist (H.264 / HEVC), which resolution tiers they can encode at the current
+        /// preview aspect, and whether 60 fps is reachable. The settings hub only offers these tiers.
+        /// </summary>
+        private static CameraVideoCapabilities ProbeVideoCapabilities(int previewWidth, int previewHeight, bool supportsStabilization)
+        {
+            try
+            {
+                int pw = previewWidth > 0 ? previewWidth : 1920;
+                int ph = previewHeight > 0 ? previewHeight : 1080;
+
+                MediaCodecInfo? avc = FindVideoEncoder(MediaFormat.MimetypeVideoAvc, pw, ph);
+                MediaCodecInfo? hevc = FindVideoEncoder(MediaFormat.MimetypeVideoHevc, pw, ph);
+                MediaCodecInfo? best = avc ?? hevc;
+                if (best == null)
+                {
+                    return new CameraVideoCapabilities { IsSupported = false };
+                }
+
+                string mime = ReferenceEquals(best, avc) ? MediaFormat.MimetypeVideoAvc : MediaFormat.MimetypeVideoHevc;
+                MediaCodecInfo.VideoCapabilities? videoCaps = null;
+                try { videoCaps = best.GetCapabilitiesForType(mime)?.VideoCapabilities; } catch { }
+
+                var resolutions = new List<string>();
+                foreach (string tier in CameraVideoSettingsPlanner.Resolutions)
+                {
+                    var (w, h) = CameraVideoSettingsPlanner.ResolveEncodeSize(tier, pw, ph);
+                    bool ok;
+                    try { ok = videoCaps == null || videoCaps.IsSizeSupported(w, h); }
+                    catch { ok = true; }
+                    if (ok) resolutions.Add(tier);
+                }
+
+                if (resolutions.Count == 0)
+                {
+                    resolutions.Add("720p");
+                }
+
+                var frameRates = new List<int> { 30 };
+                var (maxW, maxH) = CameraVideoSettingsPlanner.ResolveEncodeSize(resolutions[resolutions.Count - 1], pw, ph);
+                bool sixty;
+                try { sixty = videoCaps != null && videoCaps.AreSizeAndRateSupported(maxW, maxH, 60.0); }
+                catch { sixty = false; }
+                if (sixty) frameRates.Add(60);
+
+                bool audio = true;
+                try { audio = DeviceHasMicrophone(); } catch { audio = true; }
+
+                return new CameraVideoCapabilities
+                {
+                    IsSupported = true,
+                    SupportsAudio = audio,
+                    SupportsHevc = hevc != null,
+                    SupportsStabilization = supportsStabilization,
+                    SupportedResolutions = resolutions,
+                    SupportedFrameRates = frameRates
+                };
+            }
+            catch
+            {
+                return new CameraVideoCapabilities { IsSupported = false };
+            }
+        }
+
+        private static MediaCodecInfo? FindVideoEncoder(string mime, int width, int height)
+        {
+            try
+            {
+                var list = new MediaCodecList(MediaCodecListKind.AllCodecs);
+                MediaCodecInfo[]? infos = list.GetCodecInfos();
+                if (infos == null)
+                {
+                    return null;
+                }
+
+                foreach (MediaCodecInfo info in infos)
+                {
+                    if (info == null || !info.IsEncoder) continue;
+
+                    string[]? types = info.GetSupportedTypes();
+                    if (types == null || !types.Any(t => string.Equals(t, mime, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        var vc = info.GetCapabilitiesForType(mime)?.VideoCapabilities;
+                        if (vc != null && !vc.IsSizeSupported(width, height))
+                        {
+                            continue;
+                        }
+                    }
+                    catch { }
+
+                    return info;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static bool DeviceHasMicrophone()
+        {
+            var pm = global::Android.App.Application.Context.PackageManager;
+            return pm?.HasSystemFeature(global::Android.Content.PM.PackageManager.FeatureMicrophone) ?? false;
         }
 
         /// <summary>
@@ -2551,9 +2664,13 @@ namespace Fujify.Android
             };
         }
 
-        public async Task<bool> StartVideoRecordingAsync(string outputPath, bool recordAudio, CancellationToken ct = default)
+        public Task<bool> StartVideoRecordingAsync(string outputPath, bool recordAudio, CancellationToken ct = default)
+            => StartVideoRecordingAsync(outputPath, CameraVideoSettings.Default(recordAudio), ct);
+
+        public async Task<bool> StartVideoRecordingAsync(string outputPath, CameraVideoSettings settings, CancellationToken ct = default)
         {
             if (_glView == null) return false;
+            bool recordAudio = settings.RecordAudio;
             if (recordAudio)
             {
                 recordAudio = await _activity.RequestAudioPermissionAsync().ConfigureAwait(false);
@@ -2562,21 +2679,13 @@ namespace Fujify.Android
             await StopVideoRecordingAsync(ct).ConfigureAwait(false);
 
             var rec = new AndroidCameraVideoRecorder(outputPath);
-            // Match sensor preview aspect cleanly in HD/1080p bounds
-            double aspect = (double)_gpuPreviewW / Math.Max(1, _gpuPreviewH);
-            int vidW, vidH;
-            if (_gpuPreviewW >= _gpuPreviewH)
-            {
-                vidW = 1440;
-                vidH = Math.Max(480, (int)Math.Round(vidW / aspect));
-            }
-            else
-            {
-                vidH = 1440;
-                vidW = Math.Max(480, (int)Math.Round(vidH * aspect));
-            }
+            // Recompute the encoder size against the live display preview aspect so a rotation or
+            // lens change between capability snapshots cannot stretch the recording.
+            var (vidW, vidH) = CameraVideoSettingsPlanner.ResolveEncodeSize(settings.Resolution, _gpuPreviewW, _gpuPreviewH);
+            int bitrateBps = CameraVideoSettingsPlanner.BitrateBps(vidW, vidH, settings.FrameRate, settings.BitrateQuality);
+            int rotationHint = CameraVideoSettingsPlanner.ResolveRotationHint(settings.Orientation, ReadDisplayRotationDeg());
 
-            if (!rec.Start(vidW, vidH, rotationHint: 0, recordAudio: recordAudio))
+            if (!rec.Start(vidW, vidH, settings.Codec, settings.FrameRate, bitrateBps, rotationHint, recordAudio))
             {
                 rec.Dispose();
                 return false;

@@ -753,6 +753,14 @@ namespace Fujify.ViewModels
         /// </summary>
         public bool SupportsStabilization => _capabilities.SupportsStabilization;
 
+        /// <summary>Video recording matrix advertised by the current camera session (null before it opens).</summary>
+        public CameraVideoCapabilities? CurrentVideoCapabilities => _videoCapabilities;
+
+        /// <summary>True once the current session reported a usable video recorder.</summary>
+        public bool HasVideoRecordingSupport => _videoCapabilities?.IsSupported == true;
+
+        private CameraVideoCapabilities? _videoCapabilities;
+
         /// <summary>Apply hardware video stabilization to the preview / still / burst JPEG requests.</summary>
         public bool StabilizeBurst
         {
@@ -2006,6 +2014,14 @@ namespace Fujify.ViewModels
         private async Task StartVideoRecordingInternalAsync()
         {
             if (_cameraService == null || IsRecordingVideo) return;
+
+            if (_videoCapabilities != null && !_videoCapabilities.IsSupported)
+            {
+                StatusMessage = "LUT video recording is unavailable on this device.";
+                ShowToast(StatusMessage);
+                return;
+            }
+
             string stagingDir = DialogService.PlatformStagingDirectoryResolver?.Invoke()
                 ?? Path.Combine(Path.GetTempPath(), "Fujifier_Staging");
             Directory.CreateDirectory(stagingDir);
@@ -2013,7 +2029,20 @@ namespace Fujify.ViewModels
             string filmSlug = ActiveFilmShortTag.Replace(" ", "_").ToLowerInvariant();
             string outMp4 = Path.Combine(stagingDir, $"FUJI_VID_{stamp}_{filmSlug}.mp4");
 
-            bool started = await _cameraService.StartVideoRecordingAsync(outMp4, RecordAudioEnabled);
+            var cameraDefaults = _settingsService?.Settings?.Camera ?? new CameraSettings();
+            var plan = CameraVideoSettingsPlanner.Build(
+                cameraDefaults.VideoResolution,
+                cameraDefaults.VideoCodec,
+                cameraDefaults.VideoFrameRate,
+                cameraDefaults.VideoBitrateQuality,
+                cameraDefaults.VideoOrientation,
+                RecordAudioEnabled,
+                cameraDefaults.VideoStabilization,
+                _videoCapabilities,
+                _capabilities.PreviewWidth > 0 ? _capabilities.PreviewWidth : PreviewFrameWidth,
+                _capabilities.PreviewHeight > 0 ? _capabilities.PreviewHeight : PreviewFrameHeight);
+
+            bool started = await _cameraService.StartVideoRecordingAsync(outMp4, plan);
             if (!started)
             {
                 StatusMessage = "LUT video recording is unavailable on this device.";
@@ -2778,6 +2807,7 @@ namespace Fujify.ViewModels
         private void ApplyCapabilities(MobileCameraCapabilities caps)
         {
             _capabilities = caps;
+            _videoCapabilities = caps.Video;
             BurstFrameCount = _burstFrameCount;
             _hwSettings.LensId = caps.ActiveLensId;
             _hwSettings.ApertureFStop = caps.CurrentApertureFStop > 0.5f ? caps.CurrentApertureFStop : 1.8f;
@@ -2852,6 +2882,8 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(BurstFrameCount));
             OnPropertyChanged(nameof(SupportsFlash));
             OnPropertyChanged(nameof(SupportsStabilization));
+            OnPropertyChanged(nameof(CurrentVideoCapabilities));
+            OnPropertyChanged(nameof(HasVideoRecordingSupport));
             OnPropertyChanged(nameof(HasMultipleLenses));
             OnPropertyChanged(nameof(HasMultipleBackLenses));
             OnPropertyChanged(nameof(HasCanFlipCamera));
