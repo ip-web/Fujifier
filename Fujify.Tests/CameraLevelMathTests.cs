@@ -102,6 +102,37 @@ public sealed class CameraLevelMathTests
     }
 
     [Theory]
+    [InlineData(0.0, 0.0, G)]
+    [InlineData(90.0, G, 0.0)]
+    [InlineData(180.0, 0.0, -G)]
+    [InlineData(270.0, -G, 0.0)]
+    public void LevelPhone_ReadsZeroInEveryDisplayRotation(double displayRotationDeg, double gx, double gy)
+    {
+        // Same level phone held in portrait, landscape with the top to the left, upside down and
+        // landscape with the top to the right. The display rotation must cancel the sensor axes.
+        double angle = CameraLevelMath.ComputeHorizonAngleDeg(gx, gy, displayRotationDeg);
+        Assert.Equal(0.0, angle, 6);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(90.0)]
+    [InlineData(180.0)]
+    [InlineData(270.0)]
+    public void ClockwiseScreenTilt_KeepsNegativeSignInEveryDisplayRotation(double displayRotationDeg)
+    {
+        // Tilt the phone clockwise by theta in screen space: the sensor angle becomes
+        // displayRotation - theta because the sensor axes sit displayRotation degrees ahead of the screen.
+        const double theta = 7.0;
+        double sensorDeg = displayRotationDeg - theta;
+        double rad = sensorDeg * Math.PI / 180.0;
+
+        double angle = CameraLevelMath.ComputeHorizonAngleDeg(G * Math.Sin(rad), G * Math.Cos(rad), displayRotationDeg);
+
+        Assert.Equal(-theta, angle, 6);
+    }
+
+    [Theory]
     [InlineData(0.0, 0.0)]
     [InlineData(180.0, 180.0)]
     [InlineData(-180.0, -180.0)]

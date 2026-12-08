@@ -399,6 +399,31 @@ public class MainActivity : AvaloniaMainActivity
     {
         base.OnConfigurationChanged(newConfig);
         EnableHighRefreshRate();
+        NotifyCameraOrientationChanged();
+    }
+
+    /// <summary>
+    /// A rotation does not recreate the activity (the manifest keeps orientation changes), so the
+    /// camera has to be told. The view model forwards this to the running service, which only
+    /// re-reads the display rotation for the viewfinder and level: no capture-session rebuild.
+    /// </summary>
+    private void NotifyCameraOrientationChanged()
+    {
+        void Invoke()
+        {
+            var main = MainViewModel.Instance;
+            if (main == null || !main.IsCameraActive) return;
+            main.Camera.RefreshCameraOrientation();
+        }
+
+        if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+        {
+            Invoke();
+        }
+        else
+        {
+            Avalonia.Threading.Dispatcher.UIThread.Post(Invoke);
+        }
     }
 
     protected override void OnPause()

@@ -216,9 +216,22 @@ namespace Fujify.Services.Camera
         /// </summary>
         event Action<string>? SessionLost;
 
+        /// <summary>
+        /// Raised when the display space preview frame changes size (a UI rotation swapped the
+        /// portrait/landscape frame) so the HUD framing overlay follows the live viewfinder aspect.
+        /// </summary>
+        event Action<int, int>? PreviewGeometryChanged { add { } remove { } }
+
         void SetViewfinderHost(ICameraViewfinderHost? host);
         void UpdatePreviewShader(float[] rgbCube17, OpticalShaderParams optical);
         void UpdatePreviewShaderPipeline(CameraGpuPipelinePayload payload) { }
+
+        /// <summary>
+        /// Re-applies the platform display orientation after the UI rotates. Implementations must not
+        /// rebuild the capture session: only the preview composite rotation and frame geometry change.
+        /// </summary>
+        void RefreshDisplayOrientation() { }
+
         Task<MobileCameraCapabilities> StartAsync(string? preferredLensId = null, CancellationToken ct = default);
         Task StopAsync();
         Task<MobileCameraCapabilities> SwitchLensAsync(string lensId, CancellationToken ct = default);
@@ -263,6 +276,7 @@ namespace Fujify.Services.Camera
         public event Action<MobileCameraCapabilities>? CapabilitiesChanged { add { } remove { } }
         public event Action<double>? LevelAngleChanged { add { } remove { } }
         public event Action<string>? SessionLost { add { } remove { } }
+        public event Action<int, int>? PreviewGeometryChanged { add { } remove { } }
 
         public void SetViewfinderHost(ICameraViewfinderHost? host) { }
         public void UpdatePreviewShader(float[] rgbCube17, OpticalShaderParams optical) { }

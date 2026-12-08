@@ -121,9 +121,13 @@ namespace Fujify.Views
             if (_attachedVm != null)
             {
                 _attachedVm.IsLandscapeLayout = isLandscape;
+                // The activity already re-reads the display on its configuration change; this second
+                // pass runs after the new bounds are measured, when the platform rotation is current.
+                _attachedVm.RefreshCameraOrientation();
             }
             ApplyLayoutInsets();
             ApplyOptionsSheetChrome();
+            UpdatePreviewOverlayBounds();
         }
 
         private void AttachPinchZoomHandlers()
@@ -264,9 +268,32 @@ namespace Fujify.Views
 
             int fw = _attachedVm?.PreviewFrameWidth ?? 1080;
             int fh = _attachedVm?.PreviewFrameHeight ?? 1440;
-            var (w, h) = CameraZoomHelper.ComputeAspectFitSize(cw, ch, fw, fh);
+            var (w, h) = _isLandscapeLayout
+                ? ComputeAspectFillSize(cw, ch, fw, fh)
+                : CameraZoomHelper.ComputeAspectFitSize(cw, ch, fw, fh);
             _previewOverlayBox.Width = w;
             _previewOverlayBox.Height = h;
+        }
+
+        /// <summary>
+        /// Centre-crop size matching the landscape viewfinder, which covers the display rather than
+        /// letterboxing. The framing grid then stays over the visible image instead of a portrait strip.
+        /// </summary>
+        private static (double Width, double Height) ComputeAspectFillSize(double containerWidth, double containerHeight, int frameWidth, int frameHeight)
+        {
+            if (containerWidth <= 0 || containerHeight <= 0 || frameWidth <= 0 || frameHeight <= 0)
+            {
+                return (Math.Max(0, containerWidth), Math.Max(0, containerHeight));
+            }
+
+            double srcAspect = (double)frameWidth / frameHeight;
+            double dstAspect = containerWidth / containerHeight;
+            if (dstAspect > srcAspect)
+            {
+                return (containerWidth, containerWidth / srcAspect);
+            }
+
+            return (containerHeight * srcAspect, containerHeight);
         }
 
         private void OnViewfinderPointerPressed(object? sender, PointerPressedEventArgs e)

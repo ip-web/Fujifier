@@ -45,6 +45,7 @@ namespace Fujify.iOS
         private readonly CMMotionManager _motionManager = new();
         private bool _levelActive;
         private double _smoothedLevelDeg;
+        private int _levelDisplayRotationDeg = -1;
         private long _lastLevelDispatchTicks;
 
         private bool _isRecordingVideo;
@@ -68,6 +69,7 @@ namespace Fujify.iOS
         public event Action<MobileCameraCapabilities>? CapabilitiesChanged;
         public event Action<double>? LevelAngleChanged;
         public event Action<string>? SessionLost;
+        public event Action<int, int>? PreviewGeometryChanged { add { } remove { } }
 
         public ICameraViewfinderHost? ViewfinderHost { get; private set; }
 
@@ -1405,6 +1407,18 @@ namespace Fujify.iOS
             return UIInterfaceOrientation.Portrait;
         }
 
+        /// <summary>
+        /// Device-to-screen rotation in the same convention as Android's display rotation:
+        /// portrait 0, landscape with the phone top to the left 90, upside-down 180, top to the right 270.
+        /// </summary>
+        private static int GetLevelDisplayRotationDeg() => GetInterfaceOrientation() switch
+        {
+            UIInterfaceOrientation.LandscapeLeft => 90,
+            UIInterfaceOrientation.LandscapeRight => 270,
+            UIInterfaceOrientation.PortraitUpsideDown => 180,
+            _ => 0
+        };
+
         private void StartLevelUpdates()
         {
             if (_levelActive || !_motionManager.DeviceMotionAvailable)
@@ -1454,12 +1468,17 @@ namespace Fujify.iOS
                 }
 
                 // CMDeviceMotion.Gravity is the negative of the Android gravity reading, hence -g.X, -g.Y.
-                // iOS has no display-rotation compensation yet (landscape level is handled later), so
-                // the rotation offset stays 0 and the shared convention still applies in portrait.
-                double rawDeg = CameraLevelMath.ComputeHorizonAngleDeg(-g.X, -g.Y, 0.0);
+                // The level is drawn in display space, so the device-to-screen rotation from the window
+                // scene's interface orientation is subtracted exactly like Android's display rotation.
+                int displayRotationDeg = GetLevelDisplayRotationDeg();
+                double rawDeg = CameraLevelMath.ComputeHorizonAngleDeg(-g.X, -g.Y, displayRotationDeg);
 
-                double diff = CameraLevelMath.ShortestDeltaDeg(_smoothedLevelDeg, rawDeg);
-                _smoothedLevelDeg = CameraLevelMath.NormalizeDeg(_smoothedLevelDeg + diff * 0.25);
+                bool rotationChanged = _levelDisplayRotationDeg != displayRotationDeg;
+                _levelDisplayRotationDeg = displayRotationDeg;
+                _smoothedLevelDeg = rotationChanged
+                    ? rawDeg
+                    : CameraLevelMath.NormalizeDeg(_smoothedLevelDeg +
+                        CameraLevelMath.ShortestDeltaDeg(_smoothedLevelDeg, rawDeg) * 0.25);
 
                 long now = System.Diagnostics.Stopwatch.GetTimestamp();
                 long elapsedMs = (now - _lastLevelDispatchTicks) * 1000 / System.Diagnostics.Stopwatch.Frequency;
