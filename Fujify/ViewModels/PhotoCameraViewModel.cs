@@ -259,6 +259,7 @@ namespace Fujify.ViewModels
             ToggleHistogramCommand = new RelayCommand(() => ShowHistogram = !ShowHistogram);
             CycleSelfTimerCommand = new RelayCommand(CycleSelfTimer);
             CycleJpegQualityCommand = new RelayCommand(CycleJpegQuality);
+            CycleAspectRatioCommand = new RelayCommand(CycleAspectRatio);
             ToggleMirrorFrontCommand = new RelayCommand(() => MirrorFrontCapture = !MirrorFrontCapture);
             ToggleShutterSoundCommand = new RelayCommand(() => ShutterSound = !ShutterSound);
             ToggleVolumeButtonShutterCommand = new RelayCommand(() => VolumeButtonShutter = !VolumeButtonShutter);
@@ -328,6 +329,7 @@ namespace Fujify.ViewModels
         public ICommand ToggleHistogramCommand { get; }
         public ICommand CycleSelfTimerCommand { get; }
         public ICommand CycleJpegQualityCommand { get; }
+        public ICommand CycleAspectRatioCommand { get; }
         public ICommand ToggleMirrorFrontCommand { get; }
         public ICommand ToggleShutterSoundCommand { get; }
         public ICommand ToggleVolumeButtonShutterCommand { get; }
@@ -355,6 +357,7 @@ namespace Fujify.ViewModels
                 if (SetProperty(ref _viewfinderHost, value))
                 {
                     _cameraService?.SetViewfinderHost(value);
+                    ApplyAspectRatioToViewfinderHost();
                     OnPropertyChanged(nameof(UseGpuViewfinder));
                     SyncGpuPreviewShader();
                 }
@@ -755,6 +758,29 @@ namespace Fujify.ViewModels
             _ => Localization.LocalizationManager.Tr("CamJpegHigh")
         };
 
+        // Aspect ratio: geometry only. Crops the preview framing and the graded still/burst JPEG
+        // (centre crop after orientation); the DNG/RAW path stays full-frame. 4:3 is the native
+        // still frame and the zero-change default.
+        private string _aspectRatio = CameraAspectRatio.Standard43;
+        public string AspectRatio
+        {
+            get => _aspectRatio;
+            set
+            {
+                string norm = CameraAspectRatio.Normalize(value);
+                if (!string.Equals(_aspectRatio, norm, StringComparison.Ordinal))
+                {
+                    _aspectRatio = norm;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(IsAspectCropped));
+                    PersistCameraSettings(camera => camera.AspectRatio = norm);
+                    ApplyAspectRatioToViewfinderHost();
+                }
+            }
+        }
+        public string AspectRatioLabel => _aspectRatio;
+        public bool IsAspectCropped => !CameraAspectRatio.IsDefault(_aspectRatio);
+
         private bool _mirrorFrontCapture;
         public bool MirrorFrontCapture
         {
@@ -957,6 +983,20 @@ namespace Fujify.ViewModels
                 }
             }
             JpegQuality = CameraJpegQuality.Qualities[(idx + 1) % CameraJpegQuality.Qualities.Count];
+        }
+
+        private void CycleAspectRatio()
+        {
+            int idx = 0;
+            for (int i = 0; i < CameraAspectRatio.Choices.Count; i++)
+            {
+                if (string.Equals(CameraAspectRatio.Choices[i], _aspectRatio, StringComparison.Ordinal))
+                {
+                    idx = i;
+                    break;
+                }
+            }
+            AspectRatio = CameraAspectRatio.Choices[(idx + 1) % CameraAspectRatio.Choices.Count];
         }
 
         private void CloseCamera()
@@ -2602,6 +2642,9 @@ namespace Fujify.ViewModels
             bool wantUltraHdr = CaptureUltraHdr;
             int jpegQuality = CameraJpegQuality.EncoderQuality(_jpegQuality);
             bool mirrorFront = CameraCaptureMirror.ShouldMirror(IsFrontLensActive(), _mirrorFrontCapture);
+            // Geometry snapshot for the shared grading seam; null keeps the default full framing.
+            // Applies to the graded JPEG only: the DNG/RAW path below stays full-frame by design.
+            string? aspectCrop = CameraAspectRatio.IsDefault(_aspectRatio) ? null : _aspectRatio;
 
             StatusMessage = burstMode != RawBurstStackMode.Off && wantRaw
                 ? $"Capturing {RawBurstBadgeText} burst..."
@@ -2651,7 +2694,7 @@ namespace Fujify.ViewModels
                         {
                             string outJpg = Path.Combine(stagingDir, $"FUJI_{stamp}_{filmSlug}.jpg");
                             await _previewRenderer.ApplyRecipeToJpegFileAsync(
-                                capture.JpegPath, outJpg, recipeSnapshot, jpegQuality: jpegQuality, exportUltraHdr: wantUltraHdr, mirrorHorizontal: mirrorFront);
+                                capture.JpegPath, outJpg, recipeSnapshot, jpegQuality: jpegQuality, exportUltraHdr: wantUltraHdr, mirrorHorizontal: mirrorFront, aspectRatio: aspectCrop);
                             try { File.Delete(capture.JpegPath); } catch { }
 
                             preferredEditorPath = outJpg;
@@ -2666,6 +2709,9 @@ namespace Fujify.ViewModels
                             MobileCameraServiceRegistry.PlatformSaveToGalleryCallback?.Invoke(outJpg);
                         }
 
+                        // DNG/RAW outputs intentionally stay full-frame: the aspect ratio crops the
+                        // preview and the graded JPEGs only. Changing the RAW geometry would touch
+                        // the DNG writer/editor contract and is escalated separately.
                         if (burstFrames is { Count: > 0 })
                         {
                             string outDng = Path.Combine(stagingDir, $"FUJI_{stamp}_{filmSlug}_stack.dng");
@@ -2745,6 +2791,7 @@ namespace Fujify.ViewModels
             string filmNameSnapshot = ActiveFilmName;
             bool wantUltraHdr = CaptureUltraHdr;
             string groupId = $"BURST_{DateTime.Now:yyyyMMdd_HHmmss_fff}";
+            string? aspectCrop = CameraAspectRatio.IsDefault(_aspectRatio) ? null : _aspectRatio;
 
             IsBurstCapturing = true;
             ShutterFlashActive = true;
@@ -2811,7 +2858,8 @@ namespace Fujify.ViewModels
 
                     var result = await _burstProcessor.ProcessAsync(
                         recipeSnapshot, frames, groupId, stagingDir,
-                        jpegQuality: CameraJpegQuality.EncoderQuality(_jpegQuality), exportUltraHdr: wantUltraHdr).ConfigureAwait(false);
+                        jpegQuality: CameraJpegQuality.EncoderQuality(_jpegQuality), exportUltraHdr: wantUltraHdr,
+                        aspectRatio: aspectCrop).ConfigureAwait(false);
                     frames = null;
 
                     if (!result.Success || result.Frames.Count == 0 || string.IsNullOrWhiteSpace(result.MainPath))
@@ -3035,6 +3083,7 @@ namespace Fujify.ViewModels
             ShowHistogram = camera.ShowHistogram;
             SelfTimerSeconds = camera.SelfTimerSeconds;
             JpegQuality = camera.JpegQuality;
+            AspectRatio = camera.AspectRatio;
             MirrorFrontCapture = camera.MirrorFrontCapture;
             ShutterSound = camera.ShutterSound;
             VolumeButtonShutter = camera.VolumeButtonShutter;
@@ -3287,6 +3336,12 @@ namespace Fujify.ViewModels
             _cameraService?.ApplySettings(_hwSettings);
         }
 
+        /// <summary>Pushes the aspect crop to the GPU viewfinder (0 = default full-frame framing).</summary>
+        private void ApplyAspectRatioToViewfinderHost()
+        {
+            _viewfinderHost?.SetAspectRatio(CameraAspectRatio.LongOverShortOrZero(_aspectRatio));
+        }
+
         private void OnCameraFrameReceived(byte[] rawBgra, int width, int height)
         {
             if (!_isRunning || width <= 0 || height <= 0 || rawBgra == null) return;
@@ -3337,8 +3392,23 @@ namespace Fujify.ViewModels
 
                     _previewRenderer.ApplyToPreviewBgra(gradedSource, workWidth, workHeight, _gradedFrameBuf, _showHistogram ? _histBins : null);
                     Points? histPoints = _showHistogram ? BuildMiniHistogram(_histBins) : null;
-                    rentedForUi = ArrayPool<byte>.Shared.Rent(workBytes);
-                    Buffer.BlockCopy(_gradedFrameBuf, 0, rentedForUi, 0, workBytes);
+
+                    // Geometry only: centre-crop the graded preview to the capture aspect so the
+                    // CPU viewfinder framing matches the still. The HUD applies the same crop to
+                    // the frame size it reads from PreviewFrameWidth/Height (kept full-frame).
+                    byte[] previewBytes = _gradedFrameBuf;
+                    int previewWidth = workWidth;
+                    int previewHeight = workHeight;
+                    if (!CameraAspectRatio.IsDefault(_aspectRatio))
+                    {
+                        var cropped = CameraAspectRatio.CropBgra(_gradedFrameBuf, workWidth, workHeight, _aspectRatio);
+                        previewBytes = cropped.Bytes;
+                        previewWidth = cropped.Width;
+                        previewHeight = cropped.Height;
+                    }
+                    int previewBytesLength = previewWidth * previewHeight * 4;
+                    rentedForUi = ArrayPool<byte>.Shared.Rent(previewBytesLength);
+                    Buffer.BlockCopy(previewBytes, 0, rentedForUi, 0, previewBytesLength);
                     byte[] frameBytes = rentedForUi;
                     rentedForUi = null;
 
@@ -3351,12 +3421,12 @@ namespace Fujify.ViewModels
                             _viewfinderPoolIdx ^= 1;
                             var wb = _viewfinderPool[_viewfinderPoolIdx];
                             if (wb == null ||
-                                wb.PixelSize.Width != workWidth ||
-                                wb.PixelSize.Height != workHeight)
+                                wb.PixelSize.Width != previewWidth ||
+                                wb.PixelSize.Height != previewHeight)
                             {
                                 wb?.Dispose();
                                 wb = new WriteableBitmap(
-                                    new PixelSize(workWidth, workHeight),
+                                    new PixelSize(previewWidth, previewHeight),
                                     new Vector(96, 96),
                                     PixelFormat.Bgra8888,
                                     AlphaFormat.Opaque);
@@ -3365,14 +3435,14 @@ namespace Fujify.ViewModels
 
                             using (var fb = wb.Lock())
                             {
-                                int rowBytes = workWidth * 4;
+                                int rowBytes = previewWidth * 4;
                                 if (fb.RowBytes == rowBytes)
                                 {
-                                    Marshal.Copy(frameBytes, 0, fb.Address, workBytes);
+                                    Marshal.Copy(frameBytes, 0, fb.Address, previewBytesLength);
                                 }
                                 else
                                 {
-                                    for (int y = 0; y < workHeight; y++)
+                                    for (int y = 0; y < previewHeight; y++)
                                     {
                                         Marshal.Copy(frameBytes, y * rowBytes, fb.Address + y * fb.RowBytes, Math.Min(rowBytes, fb.RowBytes));
                                     }

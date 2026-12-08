@@ -154,6 +154,8 @@ namespace Fujify.Android
         private int _outputH;
         private bool _mirrorH;
         private int _displayRotationDeg;
+        // Capture aspect as long/short; 0 = default full-frame framing (4:3). Display-only crop.
+        private double _captureAspectLongOverShort;
         private volatile bool _hasNewFrame;
         private volatile bool _isDestroyed;
         private bool _hasRenderedOutput;
@@ -395,6 +397,23 @@ namespace Fujify.Android
             _frameW = Math.Max(1, frameWidth);
             _frameH = Math.Max(1, frameHeight);
             _mirrorH = mirrorHorizontal;
+            TriggerInvalidate();
+        }
+
+        /// <summary>
+        /// Centre-crops the viewfinder framing to the capture aspect (long/short). Zero restores
+        /// the default full-frame framing. Display geometry only: the offscreen composite and the
+        /// recorded/saved output are not cropped here.
+        /// </summary>
+        public void SetAspectRatio(double longOverShort)
+        {
+            double normalized = longOverShort > 0.01 ? longOverShort : 0.0;
+            if (Math.Abs(normalized - _captureAspectLongOverShort) < 1e-4)
+            {
+                return;
+            }
+
+            _captureAspectLongOverShort = normalized;
             TriggerInvalidate();
         }
 
@@ -764,6 +783,9 @@ namespace Fujify.Android
         /// preview reads left-right as in a mirror in both portrait and landscape. The mirror is a
         /// canvas transform only: the offscreen frame, the recorder and the saved JPEG/DNG stay
         /// untouched.
+        /// When a capture aspect is set, the framing is centre-cropped to that aspect instead
+        /// (aspect-fit inside the slot, so the whole captured frame is visible) and the HUD overlay
+        /// is aligned to the same rectangle. The offscreen composite itself is never cropped.
         /// </summary>
         private void DrawOutputImage(SKCanvas canvas, SKRect destBounds, Action<SKRect> drawContent)
         {
@@ -771,17 +793,36 @@ namespace Fujify.Android
 
             float centerX = destBounds.Left + destBounds.Width * 0.5f;
             int rotation = _displayRotationDeg;
+            double aspect = _captureAspectLongOverShort;
+
+            // Portrait draw: aspect-fit the full frame, or aspect-fit the capture crop and scale the
+            // frame so exactly the cropped region fills it (centre crop, no distortion).
+            void DrawPortraitFraming(SKRect bounds)
+            {
+                if (aspect <= 0.0)
+                {
+                    drawContent(ComputeAspectFitRect(bounds, _outputW, _outputH));
+                    return;
+                }
+
+                var (visible, content) = ComputeCaptureCropRects(bounds, _outputW, _outputH, aspect);
+                canvas.Save();
+                canvas.ClipRect(visible);
+                drawContent(content);
+                canvas.Restore();
+            }
+
             if (rotation == 0 || rotation == 180)
             {
                 if (!_mirrorH)
                 {
-                    drawContent(ComputeAspectFitRect(destBounds, _outputW, _outputH));
+                    DrawPortraitFraming(destBounds);
                     return;
                 }
 
                 canvas.Save();
                 MirrorHorizontally(canvas, centerX);
-                drawContent(ComputeAspectFitRect(destBounds, _outputW, _outputH));
+                DrawPortraitFraming(destBounds);
                 canvas.Restore();
                 return;
             }
@@ -807,7 +848,29 @@ namespace Fujify.Android
                 MirrorHorizontally(canvas, centerX);
             }
             canvas.RotateDegrees(rotationCw, centerX, centerY);
-            drawContent(ComputeAspectFillRect(viewport, _outputW, _outputH));
+
+            if (aspect <= 0.0)
+            {
+                // Default 4:3 framing keeps today's centre-crop fill of the display.
+                drawContent(ComputeAspectFillRect(viewport, _outputW, _outputH));
+            }
+            else
+            {
+                // The capture crop, centred in display space, expressed in the rotated drawing
+                // space (dimensions swap for 90/270 because it is centred on the pivot).
+                var displayVisible = ComputeAspectFitTargetRect(destBounds, aspect);
+                var visible = SKRect.Create(
+                    centerX - displayVisible.Height * 0.5f,
+                    centerY - displayVisible.Width * 0.5f,
+                    displayVisible.Height,
+                    displayVisible.Width);
+                var (framedVisible, content) = ComputeCaptureCropRects(visible, _outputW, _outputH, aspect);
+                canvas.Save();
+                canvas.ClipRect(framedVisible);
+                drawContent(content);
+                canvas.Restore();
+            }
+
             canvas.Restore();
         }
 
@@ -839,6 +902,48 @@ namespace Fujify.Android
                 drawY = bounds.Top;
             }
             return SKRect.Create(drawX, drawY, drawW, drawH);
+        }
+
+        /// <summary>
+        /// Visible rectangle (aspect-fit of the capture crop) and the full-frame draw rectangle
+        /// scaled so the centre-cropped region exactly fills it. Both share a centre, so the crop
+        /// stays centred; the draw rectangle overflows the visible one and must be clipped.
+        /// </summary>
+        private static (SKRect Visible, SKRect Content) ComputeCaptureCropRects(
+            SKRect bounds, int srcW, int srcH, double longOverShort)
+        {
+            var (_, _, cropW, cropH) = CameraAspectRatio.ComputeCropRect(srcW, srcH, longOverShort);
+            SKRect visible = ComputeAspectFitRect(bounds, cropW, cropH);
+            float contentW = visible.Width * srcW / Math.Max(1, cropW);
+            float contentH = visible.Height * srcH / Math.Max(1, cropH);
+            var content = SKRect.Create(
+                visible.MidX - contentW * 0.5f,
+                visible.MidY - contentH * 0.5f,
+                contentW,
+                contentH);
+            return (visible, content);
+        }
+
+        /// <summary>Centre rectangle with the given capture aspect (long/short) fitted inside <paramref name="bounds"/>.</summary>
+        private static SKRect ComputeAspectFitTargetRect(SKRect bounds, double longOverShort)
+        {
+            double dstAspect = bounds.Width / Math.Max(1f, bounds.Height);
+            double targetAspect = dstAspect >= 1.0 ? longOverShort : 1.0 / longOverShort;
+            float w, h;
+            if (targetAspect <= dstAspect)
+            {
+                h = bounds.Height;
+                w = (float)(h * targetAspect);
+            }
+            else
+            {
+                w = bounds.Width;
+                h = (float)(w / targetAspect);
+            }
+            return SKRect.Create(
+                bounds.Left + (bounds.Width - w) * 0.5f,
+                bounds.Top + (bounds.Height - h) * 0.5f,
+                w, h);
         }
 
         private static SKRect ComputeAspectFitRect(SKRect bounds, int srcW, int srcH)
