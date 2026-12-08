@@ -31,6 +31,7 @@ using Fujify.Common;
 using Fujify.Localization;
 using Fujify.Models;
 using Fujify.Services;
+using Fujify.Services.Camera;
 using Fujify.Services.PhotoEditor;
 using Fujify.Views;
 
@@ -107,6 +108,17 @@ namespace Fujify.ViewModels
         private double _cameraWhiteBalanceKelvin = 5500;
         private int _cameraIso = 200;
         private double _cameraShutterSeconds = 1.0 / 125.0;
+
+        // Video recording defaults (AppSettings.Camera video fields). The option lists are filtered
+        // by the capabilities the live camera session reports, so unsupported tiers never appear.
+        private string _cameraVideoResolution = "1080p";
+        private string _cameraVideoCodec = "HEVC";
+        private int _cameraVideoFrameRate = 30;
+        private string _cameraVideoBitrateQuality = "High";
+        private bool _cameraVideoStabilization = true;
+        private string _cameraVideoOrientation = "Auto";
+        private Func<CameraVideoCapabilities?>? _cameraCapabilitiesProvider;
+        private CameraVideoCapabilities? _videoCapabilities;
 
         private bool _isCheckingForUpdate;
         private string _updateStatusMessage = string.Empty;
@@ -1080,6 +1092,12 @@ namespace Fujify.ViewModels
             {
                 if (SetProperty(ref _selectedTab, value))
                 {
+                    if (value == PreferencesTab.Camera)
+                    {
+                        // Pull capabilities lazily: the camera view model may have opened a session
+                        // after this preferences instance was created.
+                        RefreshCameraVideoCapabilities();
+                    }
                     OnPropertyChanged(nameof(IsGeneralTabSelected));
                     OnPropertyChanged(nameof(IsCameraTabSelected));
                     OnPropertyChanged(nameof(IsEditorTabSelected));
@@ -1215,6 +1233,233 @@ namespace Fujify.ViewModels
         {
             get => _cameraRecordAudio;
             set => SetProperty(ref _cameraRecordAudio, value);
+        }
+
+        // ----- Video defaults (gated by the live session capabilities) -----
+
+        /// <summary>True once the camera reported a usable video recorder; the video block stays hidden otherwise.</summary>
+        public bool HasVideoRecordingSupport => _videoCapabilities?.IsSupported == true;
+
+        public bool ShowVideoStabilization => HasVideoRecordingSupport && _videoCapabilities!.SupportsStabilization;
+
+        private IReadOnlyList<string> EffectiveVideoResolutions =>
+            _videoCapabilities is { IsSupported: true, SupportedResolutions.Count: > 0 } caps
+                ? caps.SupportedResolutions
+                : CameraVideoSettingsPlanner.Resolutions;
+
+        private IReadOnlyList<int> EffectiveVideoFrameRates =>
+            _videoCapabilities is { IsSupported: true, SupportedFrameRates.Count: > 0 } caps
+                ? caps.SupportedFrameRates
+                : new[] { 30 };
+
+        public string[] CameraVideoResolutionLabels => EffectiveVideoResolutions.ToArray();
+
+        public string CameraVideoResolution
+        {
+            get => _cameraVideoResolution;
+            set
+            {
+                string norm = CameraVideoSettingsPlanner.NormalizeSupportedResolution(value, EffectiveVideoResolutions);
+                if (SetProperty(ref _cameraVideoResolution, norm))
+                {
+                    OnPropertyChanged(nameof(CameraVideoResolutionIndex));
+                }
+            }
+        }
+
+        public int CameraVideoResolutionIndex
+        {
+            get => IndexOfOption(EffectiveVideoResolutions, _cameraVideoResolution);
+            set
+            {
+                var list = EffectiveVideoResolutions;
+                if (value >= 0 && value < list.Count)
+                {
+                    CameraVideoResolution = list[value];
+                }
+            }
+        }
+
+        public string[] CameraVideoCodecLabels =>
+            _videoCapabilities?.SupportsHevc == true ? new[] { "H.264", "HEVC" } : new[] { "H.264" };
+
+        public string CameraVideoCodec
+        {
+            get => _cameraVideoCodec;
+            set
+            {
+                string norm = string.Equals(value?.Trim(), "HEVC", StringComparison.OrdinalIgnoreCase) &&
+                              _videoCapabilities?.SupportsHevc == true
+                    ? "HEVC"
+                    : "H264";
+                if (SetProperty(ref _cameraVideoCodec, norm))
+                {
+                    OnPropertyChanged(nameof(CameraVideoCodecIndex));
+                }
+            }
+        }
+
+        public int CameraVideoCodecIndex
+        {
+            get => string.Equals(_cameraVideoCodec, "HEVC", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            set => CameraVideoCodec = value == 1 && _videoCapabilities?.SupportsHevc == true ? "HEVC" : "H264";
+        }
+
+        public string[] CameraVideoFrameRateLabels => EffectiveVideoFrameRates.Select(fps => $"{fps} fps").ToArray();
+
+        public int CameraVideoFrameRate
+        {
+            get => _cameraVideoFrameRate;
+            set
+            {
+                int norm = CameraVideoSettingsPlanner.NormalizeFrameRate(value, EffectiveVideoFrameRates);
+                if (SetProperty(ref _cameraVideoFrameRate, norm))
+                {
+                    OnPropertyChanged(nameof(CameraVideoFrameRateIndex));
+                }
+            }
+        }
+
+        public int CameraVideoFrameRateIndex
+        {
+            get => IndexOfOption(EffectiveVideoFrameRates, _cameraVideoFrameRate);
+            set
+            {
+                var list = EffectiveVideoFrameRates;
+                if (value >= 0 && value < list.Count)
+                {
+                    CameraVideoFrameRate = list[value];
+                }
+            }
+        }
+
+        public string[] CameraVideoBitrateLabels => new[]
+        {
+            LocalizationManager.Tr("CamVideoBitrateHigh"),
+            LocalizationManager.Tr("CamVideoBitrateMedium"),
+            LocalizationManager.Tr("CamVideoBitrateLow")
+        };
+
+        public string CameraVideoBitrateQuality
+        {
+            get => _cameraVideoBitrateQuality;
+            set
+            {
+                string norm = CameraVideoSettingsPlanner.NormalizeBitrateQuality(value);
+                if (SetProperty(ref _cameraVideoBitrateQuality, norm))
+                {
+                    OnPropertyChanged(nameof(CameraVideoBitrateIndex));
+                }
+            }
+        }
+
+        public int CameraVideoBitrateIndex
+        {
+            get => IndexOfOption(CameraVideoSettingsPlanner.BitrateQualities, _cameraVideoBitrateQuality);
+            set
+            {
+                var list = CameraVideoSettingsPlanner.BitrateQualities;
+                if (value >= 0 && value < list.Count)
+                {
+                    CameraVideoBitrateQuality = list[value];
+                }
+            }
+        }
+
+        public string[] CameraVideoOrientationLabels => new[]
+        {
+            LocalizationManager.Tr("CamVideoOrientationAuto"),
+            LocalizationManager.Tr("CamVideoOrientationPortrait"),
+            LocalizationManager.Tr("CamVideoOrientationLandscape")
+        };
+
+        public string CameraVideoOrientation
+        {
+            get => _cameraVideoOrientation;
+            set
+            {
+                string norm = CameraVideoSettingsPlanner.NormalizeOrientation(value);
+                if (SetProperty(ref _cameraVideoOrientation, norm))
+                {
+                    OnPropertyChanged(nameof(CameraVideoOrientationIndex));
+                }
+            }
+        }
+
+        public int CameraVideoOrientationIndex
+        {
+            get => IndexOfOption(CameraVideoSettingsPlanner.Orientations, _cameraVideoOrientation);
+            set
+            {
+                var list = CameraVideoSettingsPlanner.Orientations;
+                if (value >= 0 && value < list.Count)
+                {
+                    CameraVideoOrientation = list[value];
+                }
+            }
+        }
+
+        public bool CameraVideoStabilization
+        {
+            get => _cameraVideoStabilization;
+            set => SetProperty(ref _cameraVideoStabilization, value);
+        }
+
+        private static int IndexOfOption<T>(IReadOnlyList<T> list, T value)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (EqualityComparer<T>.Default.Equals(list[i], value))
+                {
+                    return i;
+                }
+            }
+            return 0;
+        }
+
+        /// <summary>
+        /// Pulls the latest video capabilities from the live camera session and clamps the persisted
+        /// selections to options the device advertises. Called when the Camera tab opens and on load.
+        /// </summary>
+        public void RefreshCameraVideoCapabilities()
+        {
+            var caps = _cameraCapabilitiesProvider?.Invoke();
+            _videoCapabilities = caps;
+
+            if (caps is { IsSupported: true })
+            {
+                _cameraVideoResolution = CameraVideoSettingsPlanner.NormalizeSupportedResolution(
+                    _cameraVideoResolution, caps.SupportedResolutions);
+
+                if (caps.SupportsHevc == false)
+                {
+                    _cameraVideoCodec = "H264";
+                }
+
+                if (caps.SupportedFrameRates.Count > 0 &&
+                    !caps.SupportedFrameRates.Contains(_cameraVideoFrameRate))
+                {
+                    _cameraVideoFrameRate = caps.SupportedFrameRates[caps.SupportedFrameRates.Count - 1];
+                }
+
+                if (!caps.SupportsStabilization)
+                {
+                    _cameraVideoStabilization = false;
+                }
+            }
+
+            OnPropertyChanged(nameof(HasVideoRecordingSupport));
+            OnPropertyChanged(nameof(ShowVideoStabilization));
+            OnPropertyChanged(nameof(CameraVideoResolutionLabels));
+            OnPropertyChanged(nameof(CameraVideoResolutionIndex));
+            OnPropertyChanged(nameof(CameraVideoCodecLabels));
+            OnPropertyChanged(nameof(CameraVideoCodecIndex));
+            OnPropertyChanged(nameof(CameraVideoFrameRateLabels));
+            OnPropertyChanged(nameof(CameraVideoFrameRateIndex));
+            OnPropertyChanged(nameof(CameraVideoBitrateLabels));
+            OnPropertyChanged(nameof(CameraVideoBitrateIndex));
+            OnPropertyChanged(nameof(CameraVideoOrientationLabels));
+            OnPropertyChanged(nameof(CameraVideoOrientationIndex));
         }
 
         public bool CameraShowLevel
@@ -1371,9 +1616,11 @@ namespace Fujify.ViewModels
             ILicenseService? licenseService = null,
             IUpdateService? updateService = null,
             IDialogService? dialogService = null,
-            ILightroomPresetService? lightroomPresetService = null)
+            ILightroomPresetService? lightroomPresetService = null,
+            Func<CameraVideoCapabilities?>? cameraCapabilitiesProvider = null)
         {
             _settingsService = settingsService;
+            _cameraCapabilitiesProvider = cameraCapabilitiesProvider;
             _licenseService = licenseService ?? LicenseService.Instance ?? new LicenseService(_settingsService);
             _updateService = updateService ?? new UpdateService(_settingsService);
             _dialogService = dialogService;
@@ -1552,6 +1799,8 @@ namespace Fujify.ViewModels
                 OnPropertyChanged(nameof(ContextMenuDesc));
                 OnPropertyChanged(nameof(CameraGridModeLabels));
                 OnPropertyChanged(nameof(CameraPreviewQualityLabels));
+                OnPropertyChanged(nameof(CameraVideoBitrateLabels));
+                OnPropertyChanged(nameof(CameraVideoOrientationLabels));
             };
 
             LoginWithGoogleCommand = new AsyncRelayCommand(async () =>
@@ -2034,6 +2283,13 @@ namespace Fujify.ViewModels
             _cameraWhiteBalanceKelvin = Math.Clamp(camera.WhiteBalanceKelvin, 2500f, 9500f);
             _cameraIso = Math.Clamp(camera.Iso, 25, 409600);
             _cameraShutterSeconds = Math.Clamp(camera.ShutterSeconds, 1.0 / 8000.0, 30.0);
+            _cameraVideoResolution = CameraVideoSettingsPlanner.NormalizeResolution(camera.VideoResolution);
+            _cameraVideoCodec = string.Equals(camera.VideoCodec?.Trim(), "HEVC", StringComparison.OrdinalIgnoreCase) ? "HEVC" : "H264";
+            _cameraVideoFrameRate = camera.VideoFrameRate >= 60 ? 60 : 30;
+            _cameraVideoBitrateQuality = CameraVideoSettingsPlanner.NormalizeBitrateQuality(camera.VideoBitrateQuality);
+            _cameraVideoStabilization = camera.VideoStabilization;
+            _cameraVideoOrientation = CameraVideoSettingsPlanner.NormalizeOrientation(camera.VideoOrientation);
+            RefreshCameraVideoCapabilities();
         }
 
         private void WriteCameraSettings(CameraSettings camera)
@@ -2052,6 +2308,15 @@ namespace Fujify.ViewModels
             camera.WhiteBalanceKelvin = (float)_cameraWhiteBalanceKelvin;
             camera.Iso = _cameraIso;
             camera.ShutterSeconds = _cameraShutterSeconds;
+            camera.VideoResolution = CameraVideoSettingsPlanner.NormalizeResolution(_cameraVideoResolution);
+            camera.VideoCodec = string.Equals(_cameraVideoCodec, "HEVC", StringComparison.OrdinalIgnoreCase) &&
+                                (_videoCapabilities == null || _videoCapabilities.SupportsHevc)
+                ? "HEVC"
+                : "H264";
+            camera.VideoFrameRate = _cameraVideoFrameRate >= 60 ? 60 : 30;
+            camera.VideoBitrateQuality = CameraVideoSettingsPlanner.NormalizeBitrateQuality(_cameraVideoBitrateQuality);
+            camera.VideoStabilization = _cameraVideoStabilization;
+            camera.VideoOrientation = CameraVideoSettingsPlanner.NormalizeOrientation(_cameraVideoOrientation);
             camera.Normalize();
         }
 

@@ -1761,7 +1761,7 @@ namespace Fujify.ViewModels
         private PreferencesViewModel? _preferences;
         public PreferencesViewModel Preferences
         {
-            get => _preferences ??= new PreferencesViewModel(_settingsService, _licenseService, updateService: null, dialogService: _dialogService);
+            get => _preferences ??= new PreferencesViewModel(_settingsService, _licenseService, updateService: null, dialogService: _dialogService, cameraCapabilitiesProvider: () => Camera.CurrentVideoCapabilities);
             set => SetProperty(ref _preferences, value);
         }
 
@@ -1976,7 +1976,7 @@ namespace Fujify.ViewModels
             {
                 if (Preferences == null)
                 {
-                    Preferences = new PreferencesViewModel(_settingsService, _licenseService, updateService: null, dialogService: _dialogService);
+                    Preferences = new PreferencesViewModel(_settingsService, _licenseService, updateService: null, dialogService: _dialogService, cameraCapabilitiesProvider: () => Camera.CurrentVideoCapabilities);
                 }
                 else
                 {

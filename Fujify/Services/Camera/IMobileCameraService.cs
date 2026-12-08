@@ -153,6 +153,12 @@ namespace Fujify.Services.Camera
         /// </summary>
         public bool SupportsStabilization { get; init; }
 
+        /// <summary>
+        /// Video recording capabilities. The settings hub shows only the resolutions, codecs and
+        /// frame rates advertised here; a head that does not support video leaves it unsupported.
+        /// </summary>
+        public CameraVideoCapabilities Video { get; init; } = new();
+
         public IReadOnlyList<CameraLensOption> Lenses { get; init; } = Array.Empty<CameraLensOption>();
         public string ActiveLensId { get; init; } = string.Empty;
         public float MinZoomRatio { get; init; } = 1.0f;
@@ -242,6 +248,15 @@ namespace Fujify.Services.Camera
         Task<IReadOnlyList<CameraBurstFrame>> CaptureJpegBurstAsync(int frameCount, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<CameraBurstFrame>>(Array.Empty<CameraBurstFrame>());
         Task<bool> StartVideoRecordingAsync(string outputPath, bool recordAudio, CancellationToken ct = default);
+
+        /// <summary>
+        /// Starts a recording with an explicit video plan (resolution, codec, frame rate, bitrate,
+        /// stabilization, orientation). Heads that implement it override this overload; the default
+        /// forwards to the audio-only overload so simple fakes keep working.
+        /// </summary>
+        Task<bool> StartVideoRecordingAsync(string outputPath, CameraVideoSettings settings, CancellationToken ct = default)
+            => StartVideoRecordingAsync(outputPath, settings.RecordAudio, ct);
+
         Task<string?> StopVideoRecordingAsync(CancellationToken ct = default);
     }
 
