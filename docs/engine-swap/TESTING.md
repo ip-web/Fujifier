@@ -1748,3 +1748,20 @@ element visuals and clipping, LUT rail item order/wrap/legibility, modal
 sizing and reachability in landscape, options tile grid density, the GL
 viewfinder slot/letterbox mapping, overlay alignment over the letterboxed
 frame, and safe-area interaction. Expect one visual iteration.
+
+Camera landscape rotate-layout revert (2026-12-08), smoke gate only. The
+rotate-layout landscape merged as `c1c31f7` was broken on device (rotated
+viewfinder, invisible HUD). `git revert -m 1 c1c31f7` on branch
+`fix/revert-landscape3` (`aebcb2d`) restores the camera UI to the pre-rotate
+tree `8dcff2c`: the previous landscape reflow HUD, the full-bleed landscape
+viewfinder, the centered 440-px options sheet with its scrim, and the
+removal of `CameraHudLayout`/`CameraHudLayoutTests`. No rotation work is
+retried here; per-element rotation remains a later step. Local gate: Fujify
+Debug win-x64, Android Release android-arm64 APK and iOS Release ios-arm64
+(signing disabled) build with 0 warnings / 0 errors. Targeted smoke:
+238/238 passed (all `Camera*` classes plus `DefaultEngineByteIdentityTests`),
+and the six SHA-256 hashes are identical to master (D60
+`662813ef...`/`5cb59070...`, X-T4 `82881108...`/`21cb9ad7...`, Z6
+`8094dc71...`/`4cc2025b...`). The full `-All` gate is not run here.
+Device-unverified for the owner: that landscape is usable again (upright
+viewfinder, visible HUD); the owner confirms on device.
