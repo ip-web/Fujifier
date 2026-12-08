@@ -404,15 +404,19 @@ namespace Fujify.Views
             }
         }
 
-        /// <summary>Keeps the options sheet inside a short landscape viewport: centred instead of docked to
-        /// the bottom, with a scroll area capped to the remaining height.</summary>
+        /// <summary>
+        /// The options sheet docks to the TOP and appears by growing downward, matching the film-recipe
+        /// drawer. In a short landscape viewport it is capped to the remaining height and stays
+        /// scrollable instead of running off the screen.
+        /// </summary>
         private void ApplyOptionsSheetChrome()
         {
             if (_optionsSheetPanel != null)
             {
-                _optionsSheetPanel.VerticalAlignment = _isLandscapeLayout
-                    ? Avalonia.Layout.VerticalAlignment.Center
-                    : Avalonia.Layout.VerticalAlignment.Bottom;
+                _optionsSheetPanel.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Top;
+                _optionsSheetPanel.MaxHeight = _isLandscapeLayout && Bounds.Height > 0
+                    ? Math.Max(200, Bounds.Height - 24)
+                    : double.PositiveInfinity;
             }
             if (_optionsScrollViewer != null)
             {
