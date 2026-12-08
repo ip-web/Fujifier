@@ -770,6 +770,8 @@ namespace Fujify.Localization
                 ["CameraGalleryOpenInEditor"] = "Open in Editor",
                 ["CameraGalleryShare"] = "Share",
                 ["CameraGalleryBackToGrid"] = "Back to grid",
+                ["CameraGalleryPrevious"] = "Previous",
+                ["CameraGalleryNext"] = "Next",
                 ["CameraGalleryKindJpeg"] = "JPEG",
                 ["CameraGalleryKindDng"] = "DNG",
                 ["CameraGalleryKindVideo"] = "VIDEO",
@@ -1217,6 +1219,8 @@ namespace Fujify.Localization
             fr["CameraGalleryOpenInEditor"] = "Ouvrir dans l'éditeur";
             fr["CameraGalleryShare"] = "Partager";
             fr["CameraGalleryBackToGrid"] = "Retour à la grille";
+            fr["CameraGalleryPrevious"] = "Précédent";
+            fr["CameraGalleryNext"] = "Suivant";
             fr["CameraGalleryKindJpeg"] = "JPEG";
             fr["CameraGalleryKindDng"] = "DNG";
             fr["CameraGalleryKindVideo"] = "VIDÉO";
@@ -1654,6 +1658,8 @@ namespace Fujify.Localization
             es["CameraGalleryOpenInEditor"] = "Abrir en el editor";
             es["CameraGalleryShare"] = "Compartir";
             es["CameraGalleryBackToGrid"] = "Volver a la cuadrícula";
+            es["CameraGalleryPrevious"] = "Anterior";
+            es["CameraGalleryNext"] = "Siguiente";
             es["CameraGalleryKindJpeg"] = "JPEG";
             es["CameraGalleryKindDng"] = "DNG";
             es["CameraGalleryKindVideo"] = "VÍDEO";
@@ -2091,6 +2097,8 @@ namespace Fujify.Localization
             de["CameraGalleryOpenInEditor"] = "Im Editor öffnen";
             de["CameraGalleryShare"] = "Teilen";
             de["CameraGalleryBackToGrid"] = "Zurück zum Raster";
+            de["CameraGalleryPrevious"] = "Vorheriges";
+            de["CameraGalleryNext"] = "Nächstes";
             de["CameraGalleryKindJpeg"] = "JPEG";
             de["CameraGalleryKindDng"] = "DNG";
             de["CameraGalleryKindVideo"] = "VIDEO";

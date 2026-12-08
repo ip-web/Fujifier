@@ -437,7 +437,9 @@ namespace Fujify.Localization
             dict["CameraGalleryEmpty"] = "No photos yet. Capture with the camera and they will appear here.";
             dict["CameraGalleryOpenInEditor"] = "Open in Editor";
             dict["CameraGalleryShare"] = "Share";
-            dict["CameraGalleryBackToGrid"] = "Back to grid";
+            dict["CameraGalleryBackToGrid"] = "返回网格";
+            dict["CameraGalleryPrevious"] = "上一张";
+            dict["CameraGalleryNext"] = "下一张";
             dict["CameraGalleryKindJpeg"] = "JPEG";
             dict["CameraGalleryKindDng"] = "DNG";
             dict["CameraGalleryKindVideo"] = "VIDEO";

@@ -81,7 +81,57 @@ namespace Fujify.Services
             return bitmap ?? GetPlaceholderImage();
         }
 
-        private static Bitmap? DecodeAndOrient(byte[] imageBytes, int orientation)
+        /// <summary>
+        /// Viewer-sized decode that reuses the same embedded-JPEG extraction as the grid
+        /// thumbnail. Unlike <see cref="GenerateThumbnail"/> it never substitutes the shared
+        /// placeholder, so a failed preview can be distinguished from a real (missing) frame.
+        /// </summary>
+        public Bitmap? GeneratePreview(string filePath, int maxDimension = 2048)
+        {
+            if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath) || maxDimension <= 0)
+            {
+                return null;
+            }
+
+            string extension = Path.GetExtension(filePath).ToLowerInvariant();
+            if (extension is ".mp4" or ".mov" or ".m4v")
+            {
+                // Videos have no embedded still frame the extractor understands; the viewer
+                // shows the grid thumbnail / no-preview state instead.
+                return null;
+            }
+
+            int resolvedOrientation = RawMetadataReader.TryGetOrientation(filePath) ?? 1;
+
+            try
+            {
+                var embeddedBytes = TryExtractEmbeddedJpeg(filePath);
+                if (embeddedBytes != null && embeddedBytes.Length > 0)
+                {
+                    var oriented = DecodeAndOrient(embeddedBytes, resolvedOrientation, maxDimension, 90);
+                    if (oriented != null)
+                    {
+                        return oriented;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[Fujifier] Direct preview extraction failed: {ex.Message}");
+            }
+
+            try
+            {
+                return CreateBitmapFromPath(filePath, resolvedOrientation, maxDimension, 90);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[Fujifier] Fallback preview load failed for {filePath}: {ex.Message}");
+                return null;
+            }
+        }
+
+        private static Bitmap? DecodeAndOrient(byte[] imageBytes, int orientation, int maxDimension = 320, int jpegQuality = 80)
         {
             try
             {
@@ -105,9 +155,9 @@ namespace Fujify.Services
 
                 SKBitmap? originalBitmap = null;
                 // High-performance hardware DCT sub-sampling: decodes directly at thumbnail scale
-                if (maxDim > 320)
+                if (maxDim > maxDimension)
                 {
-                    float targetScale = 320f / maxDim;
+                    float targetScale = maxDimension / (float)maxDim;
                     var scaledDim = codec.GetScaledDimensions(targetScale);
                     var scaledInfo = new SKImageInfo(scaledDim.Width, scaledDim.Height, codec.Info.ColorType, codec.Info.AlphaType);
                     originalBitmap = SKBitmap.Decode(codec, scaledInfo);
@@ -127,14 +177,14 @@ namespace Fujify.Services
 
                     try
                     {
-                        // Scale down to max dimension 320 for optimal memory footprint and crisp preview
+                        // Scale down to the requested max dimension for the target surface
                         int currentMax = Math.Max(orientedBitmap.Width, orientedBitmap.Height);
                         SKBitmap displayBitmap;
                         bool shouldDisposeDisplay = false;
 
-                        if (currentMax > 320)
+                        if (currentMax > maxDimension)
                         {
-                            float scale = 320f / currentMax;
+                            float scale = maxDimension / (float)currentMax;
                             int targetW = Math.Max(1, (int)(orientedBitmap.Width * scale));
                             int targetH = Math.Max(1, (int)(orientedBitmap.Height * scale));
                             displayBitmap = orientedBitmap.Resize(new SKImageInfo(targetW, targetH), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
@@ -148,7 +198,7 @@ namespace Fujify.Services
                         try
                         {
                             using var image = SKImage.FromBitmap(displayBitmap);
-                            using var data = image.Encode(SKEncodedImageFormat.Jpeg, 80);
+                            using var data = image.Encode(SKEncodedImageFormat.Jpeg, jpegQuality);
                             using var outMs = new MemoryStream();
                             data.SaveTo(outMs);
                             outMs.Position = 0;
@@ -951,12 +1001,12 @@ namespace Fujify.Services
             }
         }
 
-        private static Bitmap? CreateBitmapFromPath(string path, int orientation)
+        private static Bitmap? CreateBitmapFromPath(string path, int orientation, int maxDimension = 320, int jpegQuality = 80)
         {
             try
             {
                 byte[] bytes = File.ReadAllBytes(path);
-                return DecodeAndOrient(bytes, orientation);
+                return DecodeAndOrient(bytes, orientation, maxDimension, jpegQuality);
             }
             catch (Exception ex)
             {
