@@ -1710,3 +1710,41 @@ combination correctness, HUD overlay alignment over the cropped frame,
 single and burst JPEG dimensions on real sensors, and front-camera mirror +
 aspect together. Escalation: whether DNG should also be cropped by aspect
 requires a RAW-writer/editor contract decision.
+
+Camera landscape rotate-layout HUD (2026-12-08), smoke gate only. Branch
+`feat/camera-landscape3` (`e2188ac`) merged with `--no-ff` on top of
+`8dcff2c` as `c1c31f7`; no concurrent merge landed, so the integrated tree
+equals the tested branch tree. The landscape HUD is now the portrait
+arrangement rotated: the view sizes `CameraHudOverlayGrid` to portrait
+bounds inside a clipped host and rotates it -90 degrees (counter-clockwise)
+about its centre, so the portrait bottom edge (shutter deck) lands on the
+screen's right edge and the top bar on the left. Elements wrapped in an
+`upright` `LayoutTransformControl` are counter-rotated +90 (layout
+transform, so their footprint swaps and wide chips/bars cannot overflow):
+the back button, format/REC/queue badges, PRO/Recipe/Options actions, the
+centre stack (recipe + expert modals, zoom badge, lens row), gallery and
+flip buttons, and every film-simulation chip. The Photo|Video switch and
+the round shutter intentionally stay at the layout rotation. The LUT rail
+container keeps the layout rotation; each chip is counter-rotated and
+width-limited to 88 px (`CameraHudLayout.ComputeLutItemWidth` in landscape,
+NaN in portrait) with wrapped titles. The camera options modal is now
+full-width with a tiled `UniformGrid` (2 columns portrait, 4 landscape) and
+no darkening scrim; a transparent backdrop still dismisses on an empty-area
+tap. In landscape the viewfinder slot is aspect-fitted to the P2c capture
+aspect (letterbox/pillarbox, never stretched) via the new pure
+`CameraHudLayout.ComputeViewfinderFitSize`, and the framing overlays use the
+same rectangle; portrait keeps the full-bleed host. New headless class
+`CameraHudLayoutTests` (10 cases: orientation threshold, rotated frame,
+4:3/16:9/1:1 and portrait-frame fits, unmeasured bounds, LUT width rule).
+Local gate: Fujify Debug win-x64, Android Release android-arm64 APK and iOS
+Release ios-arm64 (signing disabled) build with 0 warnings / 0 errors.
+Targeted smoke on the integrated tip: 252/252 passed (all `Camera*` test
+classes plus `DefaultEngineByteIdentityTests`), and the six SHA-256 hashes
+are identical to master (D60 `662813ef...`/`5cb59070...`, X-T4
+`82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`). The full
+`-All` gate is not run here. Device-unverified for the owner: landscape
+placement/rotation direction (shutter right, top bar left), counter-rotated
+element visuals and clipping, LUT rail item order/wrap/legibility, modal
+sizing and reachability in landscape, options tile grid density, the GL
+viewfinder slot/letterbox mapping, overlay alignment over the letterboxed
+frame, and safe-area interaction. Expect one visual iteration.
