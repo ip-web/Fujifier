@@ -1812,3 +1812,46 @@ LUT rail order/wrap/legibility, zoom/lens rail and modal placement, options
 tile density and backdrop dismissal, safe-area mapping under a notch, and the
 GL viewfinder staying upright with the rotated HUD compositing above it.
 Expect one visual iteration.
+
+Camera landscape refinement after the owner device pass (2026-12-08), smoke
+gate only. Branch `feat/camera-landscape-refine` (`df270a0`) merged with
+`--no-ff` on top of `92ffea7` as `161746a`; master did not move during the
+work (merge-tree of `wip/engine-switch` x master and master x the feature
+was clean), so the integrated tree equals the tested branch tree. Four
+owner-reported quirks fixed. (1) Viewfinder aspect-fit: a new
+`ViewfinderFrameSlot` wraps the GPU slot, the fallback image and the framing
+overlays (grid/level/histogram); landscape sizes it with the new pure
+`CameraHudLayout.ComputeViewfinderFitSize` (full frame, or its capture crop
+when the aspect is not 4:3, aspect-fitted inside the window - letterbox/
+pillarbox, never full-bleed and never centre-cropped) and the GL surface
+fills that box; portrait keeps its full-bleed host and overlay math
+numerically unchanged. (2) LUT rail: the landscape rail moved out of the
+rotated HUD into screen space - a right-edge vertical `ScrollViewer`
+(`CameraLutRailHost`, sibling of the rotation host, just inboard of the
+shutter deck: right margin = safe inset + deck strip) that scrolls with
+normal unrotated input (a vertical finger drag scrolls the strip); the
+in-HUD rail is now portrait-only and both rails share one chip template
+(88-DIP width limit in landscape, wrapped titles, no rotation wrapper).
+(3) Top icons: the PRO / recipe / options group stacks into a vertical
+column in landscape via styles (the local Orientation attribute was removed
+because it would beat the style). (4) Sheets: the recipe/expert panels stay
+counter-rotated but are anchored flush after the top-bar strip and the
+screen bottom, with their host height capped from code-behind to the band
+between that strip and the screen-space rail, so both fit the window
+instead of sliding off the right edge. New/extended `CameraHudLayoutTests`
+(25 cases) pin the viewfinder fit math and frame-slot containment, the
+screen-space rail markup (not under the rotating host, no transforms,
+vertical scroller, right edge), the shared chip width/wrap rule, the
+vertical top-icon style (and the absence of a local Orientation), and a
+representative HUD proving element and sheet containment at 2400x1080,
+1920x1080 and 1440x1080. Local gate: Fujify Debug win-x64, Android Release
+android-arm64 APK and iOS Release ios-arm64 (signing disabled) build with
+0 warnings / 0 errors. Targeted smoke on the merged tip: 263/263 passed
+(all `Camera*` test classes plus `DefaultEngineByteIdentityTests`), and the
+six SHA-256 hashes are identical to master (D60 `662813ef...`/`5cb59070...`,
+X-T4 `82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`). The full
+`-All` gate is not run here. Device-unverified for the owner: the letterboxed
+GL preview mapping (fill vs fit) per aspect and display rotation, rail drag
+feel and scrollbar overlap, vertical icon column spacing, sheet cap at
+sensor-gesture sizes, safe-area band math under a notch, and touch input on
+the counter-rotated sheets. Expect one visual iteration.
