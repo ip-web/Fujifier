@@ -24,8 +24,9 @@ namespace Fujify.Services.Camera
     /// <summary>
     /// Pure geometry for the camera HUD's rotate-layout landscape mode. The landscape HUD is the
     /// portrait arrangement laid out at swapped (portrait) bounds and rotated 90 degrees
-    /// counter-clockwise as a whole; the live viewfinder is never part of this math. Only sizes
-    /// and coordinates are computed here so the contract stays headless-testable.
+    /// counter-clockwise as a whole; the live viewfinder is never rotated and instead gets an
+    /// aspect-fitted preview box. Only sizes and coordinates are computed here so the contract
+    /// stays headless-testable.
     /// </summary>
     public static class CameraHudLayout
     {
@@ -53,6 +54,39 @@ namespace Fujify.Services.Camera
         /// (natural width) in portrait. A finite width makes long titles wrap.</summary>
         public static double ComputeLutItemWidth(bool isLandscape) =>
             isLandscape ? LandscapeLutItemWidth : double.NaN;
+
+        /// <summary>
+        /// Size of the live viewfinder box inside the window: the full frame, or its capture crop
+        /// when the aspect setting is not the default, aspect-fitted (letterbox/pillarbox) and never
+        /// stretched or centre-cropped. Landscape uses it as the visible preview rectangle; portrait
+        /// keeps the full-bleed host and applies the same math to its framing overlay.
+        /// </summary>
+        public static (double Width, double Height) ComputeViewfinderFitSize(
+            double windowWidth,
+            double windowHeight,
+            int frameWidth,
+            int frameHeight,
+            string? aspect)
+        {
+            if (windowWidth <= 0 || windowHeight <= 0)
+            {
+                return (Math.Max(0, windowWidth), Math.Max(0, windowHeight));
+            }
+
+            if (frameWidth <= 0 || frameHeight <= 0)
+            {
+                return (windowWidth, windowHeight);
+            }
+
+            int fitWidth = frameWidth;
+            int fitHeight = frameHeight;
+            if (!CameraAspectRatio.IsDefault(aspect))
+            {
+                (fitWidth, fitHeight) = CameraAspectRatio.ComputeCropSize(frameWidth, frameHeight, aspect);
+            }
+
+            return CameraZoomHelper.ComputeAspectFitSize(windowWidth, windowHeight, fitWidth, fitHeight);
+        }
 
         /// <summary>
         /// Size the HUD overlay is laid out at inside the rotated host, in its own (portrait) frame.

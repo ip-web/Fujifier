@@ -8,6 +8,33 @@
              x:DataType="vm:PhotoCameraViewModel"
              Background="#050609">
 
+    <UserControl.Resources>
+        <!-- Shared film-simulation chip. The portrait rail scrolls horizontally inside the HUD; the
+             landscape rail is a screen-space vertical scroller on the right. Chips stay upright and
+             width-limited (wrapping titles) in both; no rotation wrapper is needed because the
+             landscape rail lives outside the rotated HUD. -->
+        <DataTemplate x:Key="CameraLutChipTemplate" x:DataType="vm:EditorFilmOption">
+            <Panel>
+                <!-- Section divider between Official Fuji and Custom LUTs -->
+                <Border Classes="lut-divider" IsVisible="{Binding IsSectionHeader}" Width="1" Height="28" Background="#55FFFFFF" Margin="4,0" VerticalAlignment="Center"/>
+                <Button IsVisible="{Binding IsSelectable}"
+                        Command="{Binding $parent[UserControl].((vm:PhotoCameraViewModel)DataContext).SelectFilmCommand}"
+                        CommandParameter="{Binding}"
+                        Background="Transparent" BorderThickness="0" Padding="0">
+                    <Border Classes="film-chip" Classes.selected="{Binding IsSelected}" Padding="10,6" CornerRadius="10"
+                            Width="{Binding $parent[UserControl].((vm:PhotoCameraViewModel)DataContext).LutItemWidth}">
+                        <StackPanel Spacing="1" HorizontalAlignment="Center">
+                            <TextBlock Text="{Binding ShortTag}" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}" HorizontalAlignment="Center" IsVisible="{Binding !IsCustomLut}"/>
+                            <TextBlock Text="{Binding ShortTag}" FontSize="9.5" FontWeight="Bold" Foreground="#FF26D0CE" HorizontalAlignment="Center" IsVisible="{Binding IsCustomLut}"/>
+                            <TextBlock Text="{Binding DisplayName}" FontSize="10" FontWeight="SemiBold" Foreground="#FFF2F2F8"
+                                       HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Border>
+                </Button>
+            </Panel>
+        </DataTemplate>
+    </UserControl.Resources>
+
     <UserControl.Styles>
         <Style Selector="Button.cam-pill">
             <Setter Property="Background" Value="Transparent"/>
@@ -104,6 +131,12 @@
             <Setter Property="Grid.Row" Value="3"/>
             <Setter Property="Margin" Value="0,10,0,0"/>
         </Style>
+        <!-- Portrait keeps the top-bar actions as a horizontal row; landscape stacks them into a
+             vertical column (set via styles because a local value would win over the style). -->
+        <Style Selector="StackPanel.hud-actions">
+            <Setter Property="Orientation" Value="Horizontal"/>
+            <Setter Property="Spacing" Value="4"/>
+        </Style>
 
         <!-- Rotate-layout landscape: every label-bearing element is counter-rotated +90 inside the
              rotated HUD. A layout transform (not a render transform) swaps the element footprint, so
@@ -120,6 +153,25 @@
         </Style>
         <Style Selector="Grid#CameraHudOverlayGrid.landscape ScrollViewer.hud-center">
             <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+        </Style>
+        <!-- Landscape placement of the counter-rotated sheets: flush after the vertical top-bar strip
+             (screen left) and anchored to the screen bottom; the code-behind caps their height so the
+             sheet band always fits between the bar strip and the screen-space LUT rail. -->
+        <Style Selector="Grid#CameraHudOverlayGrid.landscape LayoutTransformControl.hud-center-host">
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+            <Setter Property="VerticalAlignment" Value="Top"/>
+        </Style>
+        <!-- The PRO / film-simulation / options group stacks into a vertical column on the left. -->
+        <Style Selector="Grid#CameraHudOverlayGrid.landscape StackPanel.hud-actions">
+            <Setter Property="Orientation" Value="Vertical"/>
+            <Setter Property="Spacing" Value="6"/>
+            <Setter Property="HorizontalAlignment" Value="Center"/>
+        </Style>
+        <!-- The screen-space LUT rail is a plain vertical scroller; its section divider runs across it. -->
+        <Style Selector="ScrollViewer#CameraLutRailHost Border.lut-divider">
+            <Setter Property="Width" Value="28"/>
+            <Setter Property="Height" Value="1"/>
+            <Setter Property="Margin" Value="0,4"/>
         </Style>
 
         <!-- Camera options sheet: full-width tile grid, no dimming scrim. -->
@@ -141,17 +193,82 @@
 
     <Grid RowDefinitions="*">
         <!-- 1. LIVE REAL-TIME FILM-SIMULATED VIEWFINDER (GPU SurfaceTexture on Android, fallback bitmap on Desktop).
-             This layer stays upright and full-bleed in both orientations: it is a sibling of the rotated
-             HUD host and never receives a rotation transform. -->
+             This layer stays upright and is never rotated: it is a sibling of the rotated HUD host. The
+             live preview box (frame slot) is full-bleed in portrait and, in landscape, the selected
+             aspect fitted inside the window (letterbox/pillarbox); the GL surface and the framing
+             overlays fill that box. -->
         <Grid x:Name="ViewfinderRootGrid" Background="#000000" ClipToBounds="True">
-            <Panel x:Name="GpuViewfinderSlot"
-                   IsVisible="{Binding UseGpuViewfinder}"
-                   HorizontalAlignment="Stretch"
-                   VerticalAlignment="Stretch"
-                   IsHitTestVisible="False"/>
+            <Grid x:Name="ViewfinderFrameSlot"
+                  HorizontalAlignment="Stretch"
+                  VerticalAlignment="Stretch"
+                  ClipToBounds="True">
+                <Panel x:Name="GpuViewfinderSlot"
+                       IsVisible="{Binding UseGpuViewfinder}"
+                       HorizontalAlignment="Stretch"
+                       VerticalAlignment="Stretch"
+                       IsHitTestVisible="False"/>
 
-            <Grid HorizontalAlignment="Center" VerticalAlignment="Center" IsVisible="{Binding !UseGpuViewfinder}">
-                <Image Source="{Binding ViewfinderBitmap}" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="MediumQuality"/>
+                <Grid HorizontalAlignment="Center" VerticalAlignment="Center" IsVisible="{Binding !UseGpuViewfinder}">
+                    <Image Source="{Binding ViewfinderBitmap}" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="MediumQuality"/>
+                </Grid>
+
+                <!-- Composition Framing Grids Constrained Strictly to Active Camera Preview Rect -->
+                <Grid x:Name="PreviewOverlayBox"
+                      IsHitTestVisible="False"
+                      HorizontalAlignment="Center"
+                      VerticalAlignment="Center"
+                      ClipToBounds="True">
+                    <Grid IsVisible="{Binding ShowGridThirds}" IsHitTestVisible="False" ColumnDefinitions="*,*,*" RowDefinitions="*,*,*">
+                        <Border Grid.Column="0" Grid.RowSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,1,0"/>
+                        <Border Grid.Column="1" Grid.RowSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,1,0"/>
+                        <Border Grid.Row="0" Grid.ColumnSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,0,1"/>
+                        <Border Grid.Row="1" Grid.ColumnSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,0,1"/>
+                    </Grid>
+                    <Grid IsVisible="{Binding ShowGridGolden}" IsHitTestVisible="False" ColumnDefinitions="0.382*,0.236*,0.382*" RowDefinitions="0.382*,0.236*,0.382*">
+                        <Border Grid.Column="0" Grid.RowSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,1,0"/>
+                        <Border Grid.Column="1" Grid.RowSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,1,0"/>
+                        <Border Grid.Row="0" Grid.ColumnSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,0,1"/>
+                        <Border Grid.Row="1" Grid.ColumnSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,0,1"/>
+                    </Grid>
+                    <Grid IsVisible="{Binding ShowGridCrosshair}" IsHitTestVisible="False">
+                        <Border Width="28" Height="1.5" Background="#88FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Border Width="1.5" Height="28" Background="#88FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <Ellipse Width="64" Height="64" Stroke="#33FFFFFF" StrokeThickness="1" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Grid>
+                    <Viewbox IsVisible="{Binding ShowGridDiagonal}" IsHitTestVisible="False" Stretch="Fill">
+                        <Canvas Width="100" Height="100">
+                            <Line StartPoint="0,0" EndPoint="100,100" Stroke="#33FFFFFF" StrokeThickness="0.35"/>
+                            <Line StartPoint="100,0" EndPoint="0,100" Stroke="#33FFFFFF" StrokeThickness="0.35"/>
+                        </Canvas>
+                    </Viewbox>
+                </Grid>
+
+                <!-- Digital Level / Horizon Indicator -->
+                <Grid IsVisible="{Binding ShowLevel}" IsHitTestVisible="False" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Border Width="22" Height="1.5" Background="#55FFFFFF" VerticalAlignment="Center"/>
+                        <Grid Width="96" Height="20" RenderTransformOrigin="50%,50%">
+                            <Grid.RenderTransform>
+                                <RotateTransform Angle="{Binding LevelAngleDegrees}"/>
+                            </Grid.RenderTransform>
+                            <Border Height="2" Width="92" Background="#BBFFFFFF" CornerRadius="1" VerticalAlignment="Center" IsVisible="{Binding !IsLevelAligned}"/>
+                            <Border Height="2.5" Width="96" Background="#FF2CE59B" CornerRadius="1.5" VerticalAlignment="Center" IsVisible="{Binding IsLevelAligned}"/>
+                        </Grid>
+                        <Border Width="22" Height="1.5" Background="#55FFFFFF" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <Border Background="#880E1018" CornerRadius="6" Padding="5,1" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,34,0,0">
+                        <TextBlock Text="{Binding LevelText}" FontSize="9" FontWeight="Bold" Foreground="#FFE8E8F0"/>
+                    </Border>
+                </Grid>
+
+                <!-- Live luma histogram (preview-only overlay; CPU-graded viewfinder) -->
+                <Border IsVisible="{Binding ShowHistogram}" IsHitTestVisible="False"
+                        HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10,8,0,0"
+                        Background="#990B0C12" BorderBrush="#33FFFFFF" BorderThickness="1"
+                        CornerRadius="6" Padding="4,3">
+                    <Polygon Points="{Binding HistLumaPoints}" Width="88" Height="28"
+                             Fill="#40C4B5FD" Stroke="#D0C4B5FD" StrokeThickness="1"/>
+                </Border>
             </Grid>
 
             <!-- Touch Surface for Pinch-to-Zoom on the Live Viewfinder -->
@@ -159,64 +276,6 @@
                    Background="Transparent"
                    HorizontalAlignment="Stretch"
                    VerticalAlignment="Stretch"/>
-
-            <!-- Composition Framing Grids Constrained Strictly to Active Camera Preview Rect -->
-            <Grid x:Name="PreviewOverlayBox"
-                  IsHitTestVisible="False"
-                  HorizontalAlignment="Center"
-                  VerticalAlignment="Center"
-                  ClipToBounds="True">
-                <Grid IsVisible="{Binding ShowGridThirds}" IsHitTestVisible="False" ColumnDefinitions="*,*,*" RowDefinitions="*,*,*">
-                    <Border Grid.Column="0" Grid.RowSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,1,0"/>
-                    <Border Grid.Column="1" Grid.RowSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,1,0"/>
-                    <Border Grid.Row="0" Grid.ColumnSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,0,1"/>
-                    <Border Grid.Row="1" Grid.ColumnSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,0,1"/>
-                </Grid>
-                <Grid IsVisible="{Binding ShowGridGolden}" IsHitTestVisible="False" ColumnDefinitions="0.382*,0.236*,0.382*" RowDefinitions="0.382*,0.236*,0.382*">
-                    <Border Grid.Column="0" Grid.RowSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,1,0"/>
-                    <Border Grid.Column="1" Grid.RowSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,1,0"/>
-                    <Border Grid.Row="0" Grid.ColumnSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,0,1"/>
-                    <Border Grid.Row="1" Grid.ColumnSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,0,1"/>
-                </Grid>
-                <Grid IsVisible="{Binding ShowGridCrosshair}" IsHitTestVisible="False">
-                    <Border Width="28" Height="1.5" Background="#88FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                    <Border Width="1.5" Height="28" Background="#88FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                    <Ellipse Width="64" Height="64" Stroke="#33FFFFFF" StrokeThickness="1" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                </Grid>
-                <Viewbox IsVisible="{Binding ShowGridDiagonal}" IsHitTestVisible="False" Stretch="Fill">
-                    <Canvas Width="100" Height="100">
-                        <Line StartPoint="0,0" EndPoint="100,100" Stroke="#33FFFFFF" StrokeThickness="0.35"/>
-                        <Line StartPoint="100,0" EndPoint="0,100" Stroke="#33FFFFFF" StrokeThickness="0.35"/>
-                    </Canvas>
-                </Viewbox>
-            </Grid>
-
-            <!-- Digital Level / Horizon Indicator -->
-            <Grid IsVisible="{Binding ShowLevel}" IsHitTestVisible="False" HorizontalAlignment="Center" VerticalAlignment="Center">
-                <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
-                    <Border Width="22" Height="1.5" Background="#55FFFFFF" VerticalAlignment="Center"/>
-                    <Grid Width="96" Height="20" RenderTransformOrigin="50%,50%">
-                        <Grid.RenderTransform>
-                            <RotateTransform Angle="{Binding LevelAngleDegrees}"/>
-                        </Grid.RenderTransform>
-                        <Border Height="2" Width="92" Background="#BBFFFFFF" CornerRadius="1" VerticalAlignment="Center" IsVisible="{Binding !IsLevelAligned}"/>
-                        <Border Height="2.5" Width="96" Background="#FF2CE59B" CornerRadius="1.5" VerticalAlignment="Center" IsVisible="{Binding IsLevelAligned}"/>
-                    </Grid>
-                    <Border Width="22" Height="1.5" Background="#55FFFFFF" VerticalAlignment="Center"/>
-                </StackPanel>
-                <Border Background="#880E1018" CornerRadius="6" Padding="5,1" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,34,0,0">
-                    <TextBlock Text="{Binding LevelText}" FontSize="9" FontWeight="Bold" Foreground="#FFE8E8F0"/>
-                </Border>
-            </Grid>
-
-            <!-- Live luma histogram (preview-only overlay; CPU-graded viewfinder) -->
-            <Border IsVisible="{Binding ShowHistogram}" IsHitTestVisible="False"
-                    HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10,8,0,0"
-                    Background="#990B0C12" BorderBrush="#33FFFFFF" BorderThickness="1"
-                    CornerRadius="6" Padding="4,3">
-                <Polygon Points="{Binding HistLumaPoints}" Width="88" Height="28"
-                         Fill="#40C4B5FD" Stroke="#D0C4B5FD" StrokeThickness="1"/>
-            </Border>
 
             <!-- Self-timer countdown (tap shutter again or back to cancel) -->
             <Border IsVisible="{Binding IsSelfTimerActive}" IsHitTestVisible="False"
@@ -247,7 +306,7 @@
 
                 <!-- A. TOP BAR: Back, format / REC / queue badges, compact PRO / Recipe / Options buttons.
                      After the landscape rotation this bar runs along the screen's left edge. -->
-                <Grid Classes="hud-top" Grid.Row="0" ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Top">
+                <Grid x:Name="CameraHudTopBar" Classes="hud-top" Grid.Row="0" ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Top">
                     <LayoutTransformControl Classes="upright upright-flush" Grid.Column="0">
                         <Button Command="{Binding CloseCameraCommand}"
                                 Background="#B812121A" BorderBrush="#2AFFFFFF" BorderThickness="1"
@@ -278,7 +337,7 @@
                     <!-- PRO / Recipe stay one tap away; Options opens the camera sheet. Settings lives
                          only inside the options sheet, so no duplicate gear sits in the top row. -->
                     <LayoutTransformControl Classes="upright upright-flush" Grid.Column="2">
-                        <StackPanel Classes="hud-actions" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <StackPanel Classes="hud-actions" VerticalAlignment="Center">
                             <Button Classes="cam-tool" Classes.active="{Binding IsExpertMode}"
                                     Command="{Binding ToggleExpertModeCommand}" Content="PRO"/>
                             <Button Classes="cam-tool" Classes.active="{Binding IsRecipePanelOpen}"
@@ -299,7 +358,7 @@
                      rotation, so it becomes the vertical zoom rail on the right; each chip is
                      counter-rotated so its label reads upright. -->
                 <Grid Grid.Row="1" RowDefinitions="*,Auto">
-                    <LayoutTransformControl Classes="upright hud-center-host" Grid.Row="0">
+                    <LayoutTransformControl x:Name="CameraCenterPanelsHost" Classes="upright hud-center-host" Grid.Row="0">
                         <ScrollViewer Classes="hud-center">
                             <StackPanel Spacing="8">
 
@@ -673,41 +732,17 @@
                     </ItemsControl>
                 </Grid>
 
-                <!-- C. FILM SIMULATION DIAL STRIP: fixed horizontal rail above the shutter deck in portrait,
-                     a fixed vertical rail on the right in landscape. It never scrolls with the centre panels.
-                     The rail keeps the layout rotation; each chip is counter-rotated and width-limited, so
-                     long titles wrap inside the rail and read upright. -->
-                <ScrollViewer Classes="hud-lut" Grid.Row="2" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-                    <ItemsControl ItemsSource="{Binding FilmOptions}">
+                <!-- C. FILM SIMULATION DIAL STRIP (portrait): horizontal rail above the shutter deck inside the
+                     HUD. In landscape the rail moves to the screen-space vertical scroller
+                     (CameraLutRailHost, a sibling of the rotated HUD) so its input stays unrotated. -->
+                <ScrollViewer Classes="hud-lut" Grid.Row="2" IsVisible="{Binding IsPortraitLayout}"
+                              HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                    <ItemsControl ItemsSource="{Binding FilmOptions}" ItemTemplate="{StaticResource CameraLutChipTemplate}">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
                                 <StackPanel Classes="hud-lut-items" Orientation="Horizontal" Spacing="6"/>
                             </ItemsPanelTemplate>
                         </ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate x:DataType="vm:EditorFilmOption">
-                                <Panel>
-                                    <!-- Section divider between Official Fuji and Custom LUTs -->
-                                    <Border IsVisible="{Binding IsSectionHeader}" Width="1" Height="28" Background="#55FFFFFF" Margin="4,0" VerticalAlignment="Center"/>
-                                    <LayoutTransformControl Classes="upright" IsVisible="{Binding IsSelectable}">
-                                        <Button IsVisible="{Binding IsSelectable}"
-                                                Command="{Binding $parent[UserControl].((vm:PhotoCameraViewModel)DataContext).SelectFilmCommand}"
-                                                CommandParameter="{Binding}"
-                                                Background="Transparent" BorderThickness="0" Padding="0">
-                                            <Border Classes="film-chip" Classes.selected="{Binding IsSelected}" Padding="10,6" CornerRadius="10"
-                                                    Width="{Binding $parent[UserControl].((vm:PhotoCameraViewModel)DataContext).LutItemWidth}">
-                                                <StackPanel Spacing="1" HorizontalAlignment="Center">
-                                                    <TextBlock Text="{Binding ShortTag}" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}" HorizontalAlignment="Center" IsVisible="{Binding !IsCustomLut}"/>
-                                                    <TextBlock Text="{Binding ShortTag}" FontSize="9.5" FontWeight="Bold" Foreground="#FF26D0CE" HorizontalAlignment="Center" IsVisible="{Binding IsCustomLut}"/>
-                                                    <TextBlock Text="{Binding DisplayName}" FontSize="10" FontWeight="SemiBold" Foreground="#FFF2F2F8"
-                                                               HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>
-                                                </StackPanel>
-                                            </Border>
-                                        </Button>
-                                    </LayoutTransformControl>
-                                </Panel>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
                     </ItemsControl>
                 </ScrollViewer>
 
@@ -715,7 +750,7 @@
                      Rotated with the layout: the deck lands on the screen's right edge with the shutter
                      mid-right, gallery below and flip above. The round shutter and the Photo/Video
                      switch intentionally keep the layout rotation. -->
-                <StackPanel Classes="hud-shutter" Spacing="10">
+                <StackPanel x:Name="CameraShutterDeck" Classes="hud-shutter" Spacing="10">
                     <Grid ColumnDefinitions="*,Auto,*" RowDefinitions="Auto,Auto,Auto" VerticalAlignment="Center" Margin="10,2,10,4">
                         <!-- Gallery entry (live thumbnail once a frame exists, neutral icon before) -->
                         <LayoutTransformControl Classes="upright" Grid.Column="0" HorizontalAlignment="Left" VerticalAlignment="Center">
@@ -804,7 +839,24 @@
             </Grid>
         </controls:CameraHudRotationHost>
 
-        <!-- 3. CAMERA OPTIONS SHEET (full-width tiled modal; no dimming scrim) -->
+        <!-- 3. FILM SIMULATION LUT RAIL (landscape): a screen-space vertical scroller on the right.
+             It is a sibling of the rotated HUD, so its ScrollViewer receives unrotated input: a
+             natural vertical finger drag scrolls the strip and the content follows the finger.
+             Chips are upright and width-limited (88 DIP) with wrapping titles. -->
+        <ScrollViewer x:Name="CameraLutRailHost" Grid.Row="0" ZIndex="500"
+                      IsVisible="{Binding IsLandscapeLayout}"
+                      HorizontalAlignment="Right" VerticalAlignment="Stretch"
+                      HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+            <ItemsControl ItemsSource="{Binding FilmOptions}" ItemTemplate="{StaticResource CameraLutChipTemplate}">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Orientation="Vertical" Spacing="6"/>
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+            </ItemsControl>
+        </ScrollViewer>
+
+        <!-- 4. CAMERA OPTIONS SHEET (full-width tiled modal; no dimming scrim) -->
         <Grid x:Name="CameraOptionsHost" Grid.Row="0" ZIndex="600" Background="Transparent"
               IsVisible="{Binding IsCameraOptionsOpen}">
             <Border x:Name="CameraOptionsSheetPanel" VerticalAlignment="Top" HorizontalAlignment="Stretch"
@@ -1050,7 +1102,7 @@
             </Border>
         </Grid>
 
-        <!-- 4. TRANSIENT HUD TOAST (capture errors / important messages; auto-hides) -->
+        <!-- 5. TRANSIENT HUD TOAST (capture errors / important messages; auto-hides) -->
         <Border x:Name="CameraToastHost" Grid.Row="0" ZIndex="700" IsVisible="{Binding IsToastVisible}" IsHitTestVisible="False"
                 VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="16,0,16,184" MaxWidth="360"
                 Background="#E6111218" BorderBrush="#33FFFFFF" BorderThickness="1" CornerRadius="999"

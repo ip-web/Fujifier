@@ -40,8 +40,13 @@ namespace Fujify.Views
         private CameraHudRotationHost? _hudHost;
         private Grid? _hudOverlayGrid;
         private Grid? _viewfinderRootGrid;
+        private Grid? _viewfinderFrameSlot;
         private Grid? _previewOverlayBox;
         private Panel? _viewfinderTouchLayer;
+        private Grid? _hudTopBar;
+        private LayoutTransformControl? _centerPanelsHost;
+        private StackPanel? _shutterDeck;
+        private ScrollViewer? _lutRailHost;
         private Grid? _optionsHost;
         private Border? _optionsSheetPanel;
         private ScrollViewer? _optionsScrollViewer;
@@ -55,6 +60,10 @@ namespace Fujify.Views
         private double _safeAreaTop;
         private double _safeAreaRight;
         private double _safeAreaBottom;
+        private double _hudPadLeft = 12;
+        private double _hudPadTop = 8;
+        private double _hudPadRight = 12;
+        private double _hudPadBottom = 14;
 
         private readonly Dictionary<int, Point> _activePointers = new();
         private double _pinchStartDistance;
@@ -71,8 +80,13 @@ namespace Fujify.Views
             _hudHost = this.FindControl<CameraHudRotationHost>("CameraHudRotationHost");
             _hudOverlayGrid = this.FindControl<Grid>("CameraHudOverlayGrid");
             _viewfinderRootGrid = this.FindControl<Grid>("ViewfinderRootGrid");
+            _viewfinderFrameSlot = this.FindControl<Grid>("ViewfinderFrameSlot");
             _previewOverlayBox = this.FindControl<Grid>("PreviewOverlayBox");
             _viewfinderTouchLayer = this.FindControl<Panel>("ViewfinderTouchLayer");
+            _hudTopBar = this.FindControl<Grid>("CameraHudTopBar");
+            _centerPanelsHost = this.FindControl<LayoutTransformControl>("CameraCenterPanelsHost");
+            _shutterDeck = this.FindControl<StackPanel>("CameraShutterDeck");
+            _lutRailHost = this.FindControl<ScrollViewer>("CameraLutRailHost");
             _shutterButton = this.FindControl<Button>("ShutterButton");
             _optionsHost = this.FindControl<Grid>("CameraOptionsHost");
             _optionsSheetPanel = this.FindControl<Border>("CameraOptionsSheetPanel");
@@ -89,6 +103,12 @@ namespace Fujify.Views
                 _viewfinderRootGrid.SizeChanged += (_, _) => UpdatePreviewOverlayBounds();
             }
 
+            // The screen-space rail sits inboard of the shutter deck and the landscape sheet cap is
+            // derived from the measured bar/deck strips; refresh both whenever those re-measure.
+            if (_hudTopBar != null) _hudTopBar.SizeChanged += (_, _) => UpdateScreenSpaceChrome();
+            if (_shutterDeck != null) _shutterDeck.SizeChanged += (_, _) => UpdateScreenSpaceChrome();
+            if (_lutRailHost != null) _lutRailHost.SizeChanged += (_, _) => UpdateScreenSpaceChrome();
+
             SizeChanged += OnViewSizeChanged;
             AttachPinchZoomHandlers();
             AttachShutterBurstGesture();
@@ -103,6 +123,7 @@ namespace Fujify.Views
         private void OnViewSizeChanged(object? sender, SizeChangedEventArgs e)
         {
             UpdateOrientationLayout(force: false);
+            UpdateScreenSpaceChrome();
         }
 
         private void UpdateOrientationLayout(bool force)
@@ -288,13 +309,37 @@ namespace Fujify.Views
 
             int fw = _attachedVm?.PreviewFrameWidth ?? 1080;
             int fh = _attachedVm?.PreviewFrameHeight ?? 1440;
-
-            // The capture aspect crops the visible frame: the framing grid, level and histogram
-            // must sit over the cropped image, not the full sensor rectangle. Landscape keeps
-            // today's aspect-fill only for the default 4:3 framing; any crop uses aspect-fit so
-            // the HUD matches the letterboxed WYSIWYG preview.
-            bool cropped = _attachedVm?.IsAspectCropped ?? false;
             string aspect = _attachedVm?.AspectRatio ?? CameraAspectRatio.Standard43;
+
+            if (_isLandscapeLayout)
+            {
+                // Landscape: the live preview box is the selected aspect fitted inside the window
+                // (letterbox/pillarbox), never full-bleed and never centre-cropped; the GL surface
+                // fills the box and the framing overlays ride on it.
+                var (w, h) = CameraHudLayout.ComputeViewfinderFitSize(cw, ch, fw, fh, aspect);
+                if (_viewfinderFrameSlot != null)
+                {
+                    _viewfinderFrameSlot.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center;
+                    _viewfinderFrameSlot.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center;
+                    _viewfinderFrameSlot.Width = w;
+                    _viewfinderFrameSlot.Height = h;
+                }
+                _previewOverlayBox.Width = w;
+                _previewOverlayBox.Height = h;
+                return;
+            }
+
+            // Portrait: unchanged full-bleed host; the framing overlay is the capture crop (when
+            // one is set) aspect-fitted inside the window.
+            if (_viewfinderFrameSlot != null)
+            {
+                _viewfinderFrameSlot.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch;
+                _viewfinderFrameSlot.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Stretch;
+                _viewfinderFrameSlot.Width = double.NaN;
+                _viewfinderFrameSlot.Height = double.NaN;
+            }
+
+            bool cropped = _attachedVm?.IsAspectCropped ?? false;
             if (cropped)
             {
                 var (cropW, cropH) = CameraAspectRatio.ComputeCropSize(fw, fh, aspect);
@@ -302,32 +347,9 @@ namespace Fujify.Views
                 fh = cropH;
             }
 
-            var (w, h) = _isLandscapeLayout && !cropped
-                ? ComputeAspectFillSize(cw, ch, fw, fh)
-                : CameraZoomHelper.ComputeAspectFitSize(cw, ch, fw, fh);
-            _previewOverlayBox.Width = w;
-            _previewOverlayBox.Height = h;
-        }
-
-        /// <summary>
-        /// Centre-crop size matching the landscape viewfinder, which covers the display rather than
-        /// letterboxing. The framing grid then stays over the visible image instead of a portrait strip.
-        /// </summary>
-        private static (double Width, double Height) ComputeAspectFillSize(double containerWidth, double containerHeight, int frameWidth, int frameHeight)
-        {
-            if (containerWidth <= 0 || containerHeight <= 0 || frameWidth <= 0 || frameHeight <= 0)
-            {
-                return (Math.Max(0, containerWidth), Math.Max(0, containerHeight));
-            }
-
-            double srcAspect = (double)frameWidth / frameHeight;
-            double dstAspect = containerWidth / containerHeight;
-            if (dstAspect > srcAspect)
-            {
-                return (containerWidth, containerWidth / srcAspect);
-            }
-
-            return (containerHeight * srcAspect, containerHeight);
+            var (portraitW, portraitH) = CameraZoomHelper.ComputeAspectFitSize(cw, ch, fw, fh);
+            _previewOverlayBox.Width = portraitW;
+            _previewOverlayBox.Height = portraitH;
         }
 
         private void OnViewfinderPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -416,26 +438,74 @@ namespace Fujify.Views
         /// top margin becomes the screen's left inset, the portrait bottom margin the right one).</summary>
         private void ApplyLayoutInsets()
         {
-            if (!_hasSafeAreaInsets) return;
-
-            if (_hudHost != null)
+            if (_hasSafeAreaInsets)
             {
-                _hudHost.Padding = _isLandscapeLayout
-                    ? new Thickness(8 + _safeAreaLeft, 12 + _safeAreaTop, 14 + _safeAreaRight, 12 + _safeAreaBottom)
-                    : new Thickness(12 + _safeAreaLeft, 6 + _safeAreaTop, 12 + _safeAreaRight, 14 + _safeAreaBottom);
+                _hudPadLeft = (_isLandscapeLayout ? 8 : 12) + _safeAreaLeft;
+                _hudPadTop = (_isLandscapeLayout ? 12 : 6) + _safeAreaTop;
+                _hudPadRight = (_isLandscapeLayout ? 14 : 12) + _safeAreaRight;
+                _hudPadBottom = (_isLandscapeLayout ? 12 : 14) + _safeAreaBottom;
+
+                if (_hudHost != null)
+                {
+                    _hudHost.Padding = new Thickness(_hudPadLeft, _hudPadTop, _hudPadRight, _hudPadBottom);
+                }
+
+                // The modal sheet, backdrop, toast and landscape LUT rail live outside the rotated
+                // HUD, so they need the safe area in screen space.
+                if (_optionsSheetPanel != null)
+                {
+                    _optionsSheetPanel.Margin = new Thickness(12 + _safeAreaLeft, 12 + _safeAreaTop,
+                        12 + _safeAreaRight, (_isLandscapeLayout ? 12 : 16) + _safeAreaBottom);
+                }
+                if (_toastHost != null)
+                {
+                    _toastHost.Margin = new Thickness(16 + _safeAreaLeft, 0, 16 + _safeAreaRight,
+                        (_isLandscapeLayout ? 20 : 184) + _safeAreaBottom);
+                }
+            }
+            else
+            {
+                // No inset call yet: keep the host's XAML padding as the operative insets.
+                _hudPadLeft = 12;
+                _hudPadTop = 8;
+                _hudPadRight = 12;
+                _hudPadBottom = 14;
             }
 
-            // The modal sheet, backdrop and toast live outside the rotated HUD, so they need the safe
-            // area in screen space.
-            if (_optionsSheetPanel != null)
+            UpdateScreenSpaceChrome();
+        }
+
+        /// <summary>
+        /// Places the chrome that lives outside the rotated HUD. The landscape LUT rail is a plain
+        /// screen-space vertical scroller just inboard of the shutter deck, so a vertical finger
+        /// drag scrolls it. The recipe/expert sheets ride inside the rotated HUD; their upright host
+        /// is capped to the band between the left top-bar strip and the rail, so the sheet always
+        /// fits the window. Portrait clears both, leaving its layout untouched.
+        /// </summary>
+        private void UpdateScreenSpaceChrome()
+        {
+            if (_lutRailHost != null)
             {
-                _optionsSheetPanel.Margin = new Thickness(12 + _safeAreaLeft, 12 + _safeAreaTop,
-                    12 + _safeAreaRight, (_isLandscapeLayout ? 12 : 16) + _safeAreaBottom);
+                _lutRailHost.Margin = _isLandscapeLayout
+                    ? new Thickness(0, _hudPadTop, _hudPadRight + (_shutterDeck?.Bounds.Height ?? 0), _hudPadBottom)
+                    : new Thickness(0);
             }
-            if (_toastHost != null)
+
+            if (_centerPanelsHost != null)
             {
-                _toastHost.Margin = new Thickness(16 + _safeAreaLeft, 0, 16 + _safeAreaRight,
-                    (_isLandscapeLayout ? 20 : 184) + _safeAreaBottom);
+                if (_isLandscapeLayout && Bounds.Width > 0)
+                {
+                    double barStrip = _hudTopBar?.Bounds.Height ?? 0;
+                    double deckStrip = _shutterDeck?.Bounds.Height ?? 0;
+                    double railWidth = _lutRailHost?.Bounds.Width ?? 0;
+                    if (railWidth <= 0) railWidth = 96;
+                    double band = Bounds.Width - _hudPadLeft - _hudPadRight - barStrip - deckStrip - railWidth - 6;
+                    _centerPanelsHost.MaxHeight = Math.Max(200, band);
+                }
+                else
+                {
+                    _centerPanelsHost.MaxHeight = double.PositiveInfinity;
+                }
             }
         }
 
