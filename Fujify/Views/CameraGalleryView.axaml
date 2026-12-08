@@ -41,11 +41,21 @@
       <Setter Property="Padding" Value="0"/>
       <Setter Property="Margin" Value="4"/>
     </Style>
+    <Style Selector="Button.viewer-arrow">
+      <Setter Property="Background" Value="#66000000"/>
+      <Setter Property="BorderBrush" Value="#33FFFFFF"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="20"/>
+      <Setter Property="Width" Value="40"/>
+      <Setter Property="Height" Value="40"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="Foreground" Value="#FFD2D2DF"/>
+    </Style>
   </UserControl.Styles>
 
   <Grid RowDefinitions="Auto,*" Background="#050609">
     <!-- Title row: back/close, title, refresh -->
-    <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="12,14,12,8">
+    <Grid x:Name="GalleryHeaderRow" Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="12,14,12,8">
       <Button Grid.Column="0" Classes="gallery-icon" Command="{Binding CloseCommand}"
               ToolTip.Tip="{loc:Loc CameraGalleryClose}">
         <PathIcon Width="15" Height="15"
@@ -67,7 +77,7 @@
     <!-- Content -->
     <Panel Grid.Row="1">
       <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-        <StackPanel Spacing="8" Margin="10,4,10,28">
+        <StackPanel x:Name="GalleryContentStack" Spacing="8" Margin="10,4,10,28">
           <ItemsControl ItemsSource="{Binding Items}" IsVisible="{Binding HasItems}">
             <ItemsControl.ItemsPanel>
               <ItemsPanelTemplate>
@@ -133,54 +143,77 @@
                    VerticalAlignment="Top" Margin="0,0,0,0"/>
     </Panel>
 
-    <!-- Detail overlay -->
-    <Panel Grid.Row="0" Grid.RowSpan="2" IsVisible="{Binding IsDetailOpen}" Background="#F2050609" ZIndex="20">
-      <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-        <Border Margin="16,28" Padding="18" CornerRadius="18" MaxWidth="430"
-                HorizontalAlignment="Center" VerticalAlignment="Center"
-                Background="#101018" BorderBrush="#33FFFFFF" BorderThickness="1">
-          <StackPanel Spacing="14">
-            <Image Source="{Binding SelectedItem.Thumbnail}" Height="220" Stretch="Uniform"
-                   IsVisible="{Binding SelectedItem.HasThumbnail}"/>
-            <Border Height="140" CornerRadius="12" Background="#0B0C12" IsVisible="{Binding SelectedItem.HasNoThumbnail}">
-              <PathIcon Width="34" Height="34" Foreground="#66F2F2F8"
-                        Data="M 9 2 L 7.17 4 H 4 c -1.1 0 -2 .9 -2 2 v 12 c 0 1.1 .9 2 2 2 h 16 c 1.1 0 2 -.9 2 -2 V 6 c 0 -1.1 -.9 -2 -2 -2 h -3.17 L 15 2 H 9 z m 3 15 c -2.76 0 -5 -2.24 -5 -5 s 2.24 -5 5 -5 s 5 2.24 5 5 s -2.24 5 -5 5 z"/>
-            </Border>
-
-            <StackPanel Orientation="Horizontal" Spacing="8">
-              <Border CornerRadius="6" Padding="7,3" Background="#1A1B24" BorderBrush="#33FFFFFF" BorderThickness="1">
-                <Panel>
-                  <TextBlock Text="{loc:Loc CameraGalleryKindVideo}" IsVisible="{Binding SelectedItem.IsVideo}"
-                             FontSize="10" FontWeight="Bold" Foreground="#FF26D0CE"/>
-                  <TextBlock Text="{loc:Loc CameraGalleryKindDng}" IsVisible="{Binding SelectedItem.IsDng}"
-                             FontSize="10" FontWeight="Bold" Foreground="#FFC4B5FD"/>
-                  <TextBlock Text="{loc:Loc CameraGalleryKindJpeg}" IsVisible="{Binding SelectedItem.IsJpeg}"
-                             FontSize="10" FontWeight="Bold" Foreground="#FFD2D2DF"/>
-                </Panel>
-              </Border>
-              <TextBlock Text="{Binding SelectedItem.SizeLabel}" FontSize="11" Foreground="#99F2F2F8"
-                         VerticalAlignment="Center"/>
-              <TextBlock Text="{Binding SelectedItem.TimestampLabel}" FontSize="11" Foreground="#99F2F2F8"
-                         VerticalAlignment="Center"/>
-            </StackPanel>
-
-            <TextBlock Text="{Binding SelectedItem.FileName}" FontSize="14" FontWeight="SemiBold"
+    <!-- Full-screen viewer: black background, one capture at a time, zoom/pan surface under
+         its own top (name/date/position) and bottom (actions) chrome. -->
+    <Panel Grid.Row="0" Grid.RowSpan="2" IsVisible="{Binding IsDetailOpen}"
+           Background="#FF000000" ZIndex="20">
+      <Grid RowDefinitions="Auto,*,Auto">
+        <!-- Top chrome: close-to-grid, complete file name (wraps), capture date, position -->
+        <Grid x:Name="ViewerTopChrome" Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="12,12,12,0">
+          <Button Grid.Column="0" Classes="gallery-icon" Command="{Binding CloseDetailCommand}"
+                  VerticalAlignment="Top" ToolTip.Tip="{loc:Loc CameraGalleryBackToGrid}">
+            <PathIcon Width="15" Height="15"
+                      Data="M 15 4 L 13.59 2.59 L 6 10.17 L 13.59 17.76 L 15 16.35 L 8.83 10.17 Z"/>
+          </Button>
+          <StackPanel Grid.Column="1" Margin="10,0" Spacing="2" VerticalAlignment="Center">
+            <TextBlock Text="{Binding SelectedItem.FileName}" FontSize="13" FontWeight="SemiBold"
                        Foreground="#FFF2F2F8" TextWrapping="Wrap"/>
-
-            <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
-              <Button Grid.Column="0" Classes="gallery-action" Command="{Binding OpenInEditorCommand}"
-                      CommandParameter="{Binding SelectedItem}" IsVisible="{Binding SelectedItem.IsDng}"
-                      Content="{loc:Loc CameraGalleryOpenInEditor}"/>
-              <Button Grid.Column="1" Classes="gallery-action accent" Command="{Binding ShareCommand}"
-                      CommandParameter="{Binding SelectedItem}" IsVisible="{Binding CanShare}"
-                      Content="{loc:Loc CameraGalleryShare}"/>
-            </Grid>
-
-            <Button Classes="gallery-action" Command="{Binding CloseDetailCommand}"
-                    Content="{loc:Loc CameraGalleryBackToGrid}" HorizontalAlignment="Stretch"/>
+            <TextBlock Text="{Binding SelectedItem.TimestampLabel}" FontSize="10.5" Foreground="#99F2F2F8"/>
           </StackPanel>
-        </Border>
-      </ScrollViewer>
+          <TextBlock Grid.Column="2" Text="{Binding PositionLabel}" FontSize="11" FontWeight="SemiBold"
+                     Foreground="#B3F2F2F8" VerticalAlignment="Center"/>
+        </Grid>
+
+        <!-- Image / zoom surface with edge paging arrows; pointer handlers live in code-behind. -->
+        <Panel Grid.Row="1">
+          <Border x:Name="ViewerSurface" Background="Transparent" ClipToBounds="True">
+            <Grid x:Name="ViewerContentGrid" Background="Transparent">
+              <Image Source="{Binding SelectedItem.Thumbnail}" Stretch="Uniform"
+                     IsVisible="{Binding SelectedItem.HasThumbnail}"/>
+              <Image Source="{Binding PreviewBitmap}" Stretch="Uniform"
+                     IsVisible="{Binding HasPreview}"/>
+              <StackPanel IsVisible="{Binding HasNoPreview}" Spacing="8"
+                          HorizontalAlignment="Center" VerticalAlignment="Center">
+                <PathIcon Width="34" Height="34" Foreground="#66F2F2F8"
+                          Data="M 9 2 L 7.17 4 H 4 c -1.1 0 -2 .9 -2 2 v 12 c 0 1.1 .9 2 2 2 h 16 c 1.1 0 2 -.9 2 -2 V 6 c 0 -1.1 -.9 -2 -2 -2 h -3.17 L 15 2 H 9 z m 3 15 c -2.76 0 -5 -2.24 -5 -5 s 2.24 -5 5 -5 s 5 2.24 5 5 s -2.24 5 -5 5 z"/>
+                <TextBlock Text="{loc:Loc CameraGalleryNoPreview}" FontSize="11" Foreground="#66F2F2F8"
+                           HorizontalAlignment="Center"/>
+              </StackPanel>
+            </Grid>
+          </Border>
+
+          <Button Classes="viewer-arrow" Command="{Binding PreviousCommand}" IsVisible="{Binding CanGoPrevious}"
+                  HorizontalAlignment="Left" VerticalAlignment="Center" Margin="10,0,0,0"
+                  ToolTip.Tip="{loc:Loc CameraGalleryPrevious}">
+            <PathIcon Width="18" Height="18"
+                      Data="M 15 4 L 13.59 2.59 L 6 10.17 L 13.59 17.76 L 15 16.35 L 8.83 10.17 Z"/>
+          </Button>
+          <Button Classes="viewer-arrow" Command="{Binding NextCommand}" IsVisible="{Binding CanGoNext}"
+                  HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"
+                  ToolTip.Tip="{loc:Loc CameraGalleryNext}">
+            <PathIcon Width="18" Height="18"
+                      Data="M 9 4 L 10.41 2.59 L 18 10.17 L 10.41 17.76 L 9 16.35 L 15.17 10.17 Z"/>
+          </Button>
+
+          <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsPreviewLoading}" Height="2"
+                       VerticalAlignment="Bottom" HorizontalAlignment="Stretch" Margin="48,0,48,8"/>
+        </Panel>
+
+        <!-- Bottom chrome: share / open RAW in editor, only when the selected capture supports it -->
+        <StackPanel x:Name="ViewerBottomChrome" Grid.Row="2" Margin="12,8,12,12" Spacing="8"
+                    IsVisible="{Binding HasViewerActions}">
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+            <Button Grid.Column="0" Classes="gallery-action accent"
+                    Command="{Binding OpenInEditorCommand}" CommandParameter="{Binding SelectedItem}"
+                    IsVisible="{Binding CanOpenSelectedInEditor}"
+                    Content="{loc:Loc CameraGalleryOpenInEditor}"/>
+            <Button Grid.Column="1" Classes="gallery-action"
+                    Command="{Binding ShareCommand}" CommandParameter="{Binding SelectedItem}"
+                    IsVisible="{Binding CanShareSelected}"
+                    Content="{loc:Loc CameraGalleryShare}"/>
+          </Grid>
+        </StackPanel>
+      </Grid>
     </Panel>
   </Grid>
 </UserControl>

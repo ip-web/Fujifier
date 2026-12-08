@@ -132,6 +132,7 @@
             <Setter Property="Grid.Row" Value="2"/>
             <Setter Property="Grid.Column" Value="1"/>
             <Setter Property="HorizontalAlignment" Value="Center"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
         </Style>
         <Style Selector="Grid#CameraHudOverlayGrid.landscape Button#ShutterButton">
             <Setter Property="Grid.Row" Value="1"/>
@@ -665,16 +666,22 @@
                     <Button Classes="hud-gallery" Command="{Binding OpenGalleryCommand}"
                             Background="#CC141620" BorderBrush="#66FFFFFF" BorderThickness="1.5"
                             Width="46" Height="46" CornerRadius="10" Padding="0" ClipToBounds="True"
+                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
                             VerticalAlignment="Center"
                             ToolTip.Tip="{loc:Loc CameraGalleryTitle}">
-                        <Panel>
-                            <Image Source="{Binding LastCapturedThumbnail}" Stretch="UniformToFill"
-                                   IsVisible="{Binding HasLastCapturedPhoto}"/>
-                            <PathIcon IsVisible="{Binding !HasLastCapturedPhoto}"
-                                      Data="M 20 5 H 4 c -1.1 0 -1.99 .9 -1.99 2 L 2 17 c 0 1.1 .9 2 2 2 h 16 c 1.1 0 2 -.9 2 -2 V 7 c 0 -1.1 -.9 -2 -2 -2 z m 0 12 H 4 l 5 -6.5 4 5.01 L 15.5 12 l 4.5 5 z"
-                                      Width="18" Height="18" Foreground="#FF8A8A9A"
-                                      HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Panel>
+                        <!-- Rounded clip so the UniformToFill thumbnail cannot paint outside the
+                             46x46 hit target in either orientation. -->
+                        <Border CornerRadius="8" ClipToBounds="True" Background="Transparent"
+                                HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+                            <Panel>
+                                <Image Source="{Binding LastCapturedThumbnail}" Stretch="UniformToFill"
+                                       IsVisible="{Binding HasLastCapturedPhoto}"/>
+                                <PathIcon IsVisible="{Binding !HasLastCapturedPhoto}"
+                                          Data="M 20 5 H 4 c -1.1 0 -1.99 .9 -1.99 2 L 2 17 c 0 1.1 .9 2 2 2 h 16 c 1.1 0 2 -.9 2 -2 V 7 c 0 -1.1 -.9 -2 -2 -2 z m 0 12 H 4 l 5 -6.5 4 5.01 L 15.5 12 l 4.5 5 z"
+                                          Width="18" Height="18" Foreground="#FF8A8A9A"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Panel>
+                        </Border>
                     </Button>
 
                     <!-- Center: Dual-Ring Photo Shutter / Video Rec Button (middle of the right column in landscape) -->

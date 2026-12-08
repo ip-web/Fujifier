@@ -183,14 +183,23 @@ namespace Fujify.ViewModels
                     PhotoEditor.OpenPaths(new[] { path }, selectFirst: true);
                     IsPhotoEditorActive = true;
                 },
-                closeRequested: () => IsCameraGalleryOpen = false);
+                closeRequested: () =>
+                {
+                    // Closing the gallery returns to the live camera, not the editor/library.
+                    IsCameraGalleryOpen = false;
+                    IsCameraActive = true;
+                });
             OpenCameraGalleryCommand = new RelayCommand(() =>
             {
                 IsCameraActive = false;
                 IsCameraGalleryOpen = true;
                 _ = CameraGallery.RefreshAsync();
             });
-            CloseCameraGalleryCommand = new RelayCommand(() => IsCameraGalleryOpen = false);
+            CloseCameraGalleryCommand = new RelayCommand(() =>
+            {
+                IsCameraGalleryOpen = false;
+                IsCameraActive = true;
+            });
             SelectCameraModeCommand = new RelayCommand(() =>
             {
                 IsCameraGalleryOpen = false;
@@ -2451,7 +2460,8 @@ namespace Fujify.ViewModels
                 return true;
             }
 
-            // 0.6 If the camera gallery is open, close its detail overlay first, then the gallery itself
+            // 0.6 If the camera gallery is open, close its viewer first, then the gallery itself.
+            // The gallery always closes back to the live camera (not the editor/library).
             if (IsCameraGalleryOpen)
             {
                 if (CameraGallery.IsDetailOpen)
@@ -2461,6 +2471,7 @@ namespace Fujify.ViewModels
                 else
                 {
                     IsCameraGalleryOpen = false;
+                    IsCameraActive = true;
                 }
                 return true;
             }

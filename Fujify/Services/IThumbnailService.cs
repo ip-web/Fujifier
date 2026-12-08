@@ -24,6 +24,14 @@ namespace Fujify.Services
     public interface IThumbnailService
     {
         Bitmap? GenerateThumbnail(string filePath, int? orientation = null);
+
+        /// <summary>
+        /// Decodes a viewer-sized preview (embedded JPEG when present, bounded to
+        /// <paramref name="maxDimension"/>). Returns <c>null</c> when the file cannot be
+        /// previewed so the gallery can fall back to its thumbnail instead of a placeholder.
+        /// </summary>
+        Bitmap? GeneratePreview(string filePath, int maxDimension = 2048);
+
         Bitmap? GetPlaceholderImage();
     }
 }
