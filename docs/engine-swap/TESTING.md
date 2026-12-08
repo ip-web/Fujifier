@@ -1634,3 +1634,41 @@ matrix (4K/HEVC/60 fps availability), actual recording at each tier, HEVC
 playback, stabilization crop/effect, rotation-hint correctness for Auto vs
 fixed orientation, audio sync, and DNG visibility in the device Photos app
 and the in-app gallery.
+
+Camera P2b shooting settings batch 1 (2026-12-08), smoke gate only.
+Merged on top of `333a6a9` as `cab18f2` (no concurrent merge landed, so the
+integrated tip equals the tested branch tree `274073c`). Shooting toggles
+live in the camera options sheet (quick settings), with WB presets in the
+expert panel. Grid overlay (Off/Thirds/Golden, plus Crosshair/Diagonal) and
+the digital level already existed and are unchanged. New and persisted in
+`CameraSettings`: live luma histogram (wired the existing `_histBins` /
+`HistLumaPoints` scaffold through `RealTimeFilmPreviewRenderer.ApplyToPreviewBgra`,
+reduced by the new pure `CameraHistogramMath`), self-timer Off/3/5/10 s
+(`CameraSelfTimer`) that delays still + burst start with a cancel-on-retap/back
+countdown and never delays video, JPEG quality High/Medium/Low
+(`CameraJpegQuality` → encoder 92/80/65; encode-only, DNG unaffected),
+front-mirror of the graded still JPEG (`CameraCaptureMirror`, flipped after
+orientation in `ApplyRecipeToJpegFileAsync`; preview mirroring separate,
+RAW/DNG and JPEG-burst frames not mirrored), system shutter sound (Android
+`MediaActionSound.ShutterClick`, iOS `AudioServicesPlaySystemSound(1108)`
+via P/Invoke; fire-and-forget, gated by `MobileCameraSettings.ShutterSound`),
+Android volume-button shutter (activity `DispatchKeyEvent` → `CameraVolumeShutterBridge`,
+pure `CameraVolumeShutterPlanner` gates photo/running/not-busy; off by
+default), and WB preset chips Auto/Daylight/Cloudy/Shade/Tungsten/Fluorescent
+(`CameraWhiteBalancePresets` → Kelvin 5500/6500/7500/3200/4000) that set
+`WhiteBalanceAuto`/Kelvin while the custom Kelvin ruler keeps working. All 14
+new strings are added to the 12 languages. Local gate: Fujify Debug win-x64,
+Android Release android-arm64 APK and iOS Release ios-arm64 (signing
+disabled) build with 0 warnings / 0 errors. Targeted smoke on the integrated
+tip: 75/75 passed (`CameraShootingSettingsTests`, `PreferencesCameraSettingsTests`,
+`CameraVideoSettingsPlannerTests`, `CameraLevelMathTests`,
+`DefaultEngineByteIdentityTests`), and the six SHA-256 hashes are identical
+to the master baseline (D60 `662813ef...`/`5cb59070...`, X-T4
+`82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`). The full `-All`
+gate is not run here. Escalations/hidden: iOS volume-button shutter is hidden
+(no straightforward public AVFoundation mapping); front-mirror is scoped to
+the graded still JPEG only. Device-unverified for the owner: overlay visuals
+(histogram/grid/countdown placement and legibility), timer feel and
+cancellation on the real shutter/back, actual JPEG-quality file sizes and
+artifacts, front-mirror result in the saved photo, shutter-sound on both
+platforms, Android volume-key capture, and the WB preset look on real light.
