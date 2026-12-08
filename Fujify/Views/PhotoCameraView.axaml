@@ -89,8 +89,9 @@
             <Setter Property="Foreground" Value="#FF0D0B14"/>
             <Setter Property="FontWeight" Value="Bold"/>
         </Style>
-        <!-- Portrait placement. The HUD grid keeps a single set of controls; in landscape the whole
-             grid is laid out at portrait bounds and rotated by the view (see PhotoCameraView.axaml.cs). -->
+        <!-- Orientation-aware HUD placement. A single set of controls is kept; only its position,
+             margins and scroll behaviour change. The HUD grid always declares both columns, so in
+             portrait the trailing Auto column simply measures to zero width. -->
         <Style Selector="ScrollViewer.hud-center">
             <Setter Property="Grid.Row" Value="1"/>
             <Setter Property="VerticalAlignment" Value="Bottom"/>
@@ -102,73 +103,81 @@
             <Setter Property="Grid.Row" Value="3"/>
             <Setter Property="Margin" Value="0,10,0,0"/>
         </Style>
-        <Style Selector="LayoutTransformControl.hud-center-host">
-            <Setter Property="Grid.Row" Value="1"/>
-            <Setter Property="HorizontalAlignment" Value="Stretch"/>
-            <Setter Property="VerticalAlignment" Value="Bottom"/>
-            <Setter Property="Margin" Value="0,0,0,8"/>
-        </Style>
-        <Style Selector="LayoutTransformControl.hud-gallery-host">
+        <Style Selector="Button.hud-gallery">
             <Setter Property="Grid.Column" Value="0"/>
             <Setter Property="HorizontalAlignment" Value="Left"/>
         </Style>
-        <Style Selector="LayoutTransformControl.hud-flip-host">
+        <Style Selector="Button.hud-flip">
             <Setter Property="Grid.Column" Value="2"/>
             <Setter Property="HorizontalAlignment" Value="Right"/>
         </Style>
 
-        <!-- ROTATE-LAYOUT LANDSCAPE
-             The view keeps the HUD grid at its portrait aspect and rotates it -90 degrees (counter-
-             clockwise), so the portrait bottom edge (shutter) lands on the screen's right edge and the
-             top bar on the left. Elements wrapped in a .upright LayoutTransformControl are counter-
-             rotated +90 so their content reads upright: a layout transform (not a render transform)
-             swaps their footprint, so wide chips/bars cannot overflow their rotated slot. The Photo/
-             Video switch and the round shutter intentionally stay at the layout rotation. -->
-        <Style Selector="Grid#CameraHudOverlayGrid.landscape LayoutTransformControl.upright">
-            <Setter Property="LayoutTransform">
-                <RotateTransform Angle="90"/>
-            </Setter>
+        <!-- Landscape: shutter deck on the right edge, controls stack along the left. -->
+        <Style Selector="Grid#CameraHudOverlayGrid.landscape Grid.hud-top">
+            <Setter Property="Grid.ColumnSpan" Value="2"/>
         </Style>
-        <Style Selector="Grid#CameraHudOverlayGrid.landscape LayoutTransformControl.hud-center-host">
-            <Setter Property="VerticalAlignment" Value="Stretch"/>
-            <Setter Property="Margin" Value="0"/>
+        <Style Selector="Grid#CameraHudOverlayGrid.landscape ScrollViewer.hud-center">
+            <Setter Property="Grid.Column" Value="0"/>
+            <Setter Property="Margin" Value="100,0,10,6"/>
+            <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
         </Style>
-        <Style Selector="LayoutTransformControl.hud-lut-item-host">
+        <Style Selector="Grid#CameraHudOverlayGrid.landscape StackPanel.hud-shutter">
+            <Setter Property="Grid.Row" Value="1"/>
+            <Setter Property="Grid.RowSpan" Value="3"/>
+            <Setter Property="Grid.Column" Value="1"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="10,0,0,0"/>
+        </Style>
+        <Style Selector="Grid#CameraHudOverlayGrid.landscape Button.hud-gallery">
+            <Setter Property="Grid.Row" Value="2"/>
+            <Setter Property="Grid.Column" Value="1"/>
             <Setter Property="HorizontalAlignment" Value="Center"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
         </Style>
-
-        <!-- Camera options sheet: full-width tile grid. 2 columns in portrait, 4 in landscape. -->
-        <Style Selector="Border.opt-tile">
-            <Setter Property="Background" Value="#0FFFFFFF"/>
-            <Setter Property="BorderBrush" Value="#1AFFFFFF"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="10"/>
-            <Setter Property="Padding" Value="9,6"/>
-            <Setter Property="Margin" Value="3"/>
+        <Style Selector="Grid#CameraHudOverlayGrid.landscape Button#ShutterButton">
+            <Setter Property="Grid.Row" Value="1"/>
         </Style>
-        <Style Selector="UniformGrid.cam-options-grid">
-            <Setter Property="Columns" Value="2"/>
+        <Style Selector="Grid#CameraHudOverlayGrid.landscape Button.hud-flip">
+            <Setter Property="Grid.Row" Value="0"/>
+            <Setter Property="Grid.Column" Value="1"/>
+            <Setter Property="HorizontalAlignment" Value="Center"/>
         </Style>
-        <Style Selector="Grid#CameraOptionsHost.landscape UniformGrid.cam-options-grid">
-            <Setter Property="Columns" Value="4"/>
+        <!-- Landscape action row: PRO / Recipe / Options stack vertically at the top right and stay put. -->
+        <Style Selector="Grid#CameraHudOverlayGrid.landscape StackPanel.hud-actions">
+            <Setter Property="Orientation" Value="Vertical"/>
+            <Setter Property="Spacing" Value="6"/>
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+            <Setter Property="VerticalAlignment" Value="Top"/>
+        </Style>
+        <!-- Landscape LUT dial: a fixed vertical rail on the left edge, outside the centre scroll area. -->
+        <Style Selector="Grid#CameraHudOverlayGrid.landscape ScrollViewer.hud-lut">
+            <Setter Property="Grid.Row" Value="1"/>
+            <Setter Property="Grid.RowSpan" Value="2"/>
+            <Setter Property="Grid.Column" Value="0"/>
+            <Setter Property="Width" Value="92"/>
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0,0,0,0"/>
+            <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
+            <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+        </Style>
+        <Style Selector="Grid#CameraHudOverlayGrid.landscape StackPanel.hud-lut-items">
+            <Setter Property="Orientation" Value="Vertical"/>
+            <Setter Property="Spacing" Value="5"/>
         </Style>
     </UserControl.Styles>
 
     <Grid RowDefinitions="*">
         <!-- 1. LIVE REAL-TIME FILM-SIMULATED VIEWFINDER (GPU SurfaceTexture on Android, fallback bitmap on Desktop) -->
         <Grid x:Name="ViewfinderRootGrid" Background="#000000" ClipToBounds="True">
-            <!-- The live frame is sized to the selected aspect and letterboxed in landscape. -->
-            <Grid x:Name="ViewfinderFrameSlot" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" ClipToBounds="True">
-                <Panel x:Name="GpuViewfinderSlot"
-                       IsVisible="{Binding UseGpuViewfinder}"
-                       HorizontalAlignment="Stretch"
-                       VerticalAlignment="Stretch"
-                       IsHitTestVisible="False"/>
+            <Panel x:Name="GpuViewfinderSlot"
+                   IsVisible="{Binding UseGpuViewfinder}"
+                   HorizontalAlignment="Stretch"
+                   VerticalAlignment="Stretch"
+                   IsHitTestVisible="False"/>
 
-                <Grid HorizontalAlignment="Center" VerticalAlignment="Center" IsVisible="{Binding !UseGpuViewfinder}">
-                    <Image Source="{Binding ViewfinderBitmap}" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="MediumQuality"/>
-                </Grid>
+            <Grid HorizontalAlignment="Center" VerticalAlignment="Center" IsVisible="{Binding !UseGpuViewfinder}">
+                <Image Source="{Binding ViewfinderBitmap}" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="MediumQuality"/>
             </Grid>
 
             <!-- Touch Surface for Pinch-to-Zoom on the Live Viewfinder -->
@@ -256,28 +265,22 @@
         </Grid>
 
         <!-- 2. HUD CHROME OVERLAY (Top Bar + Side/Bottom Expert & Recipe Panels + Shutter Deck) -->
-        <!-- One portrait arrangement for both orientations. The host applies the safe-area margins;
-             in landscape the inner grid is measured at portrait bounds and rotated -90 degrees. -->
-        <Grid x:Name="CameraHudHost" ClipToBounds="True">
-            <Grid x:Name="CameraHudOverlayGrid" RowDefinitions="Auto,*,Auto,Auto" ColumnDefinitions="*,Auto"
-                  RenderTransformOrigin="0.5,0.5">
+        <!-- Both orientations share these definitions: portrait leaves the trailing Auto column and
+             the last row empty, landscape gives the shutter deck the Auto column. -->
+        <Grid x:Name="CameraHudOverlayGrid" RowDefinitions="Auto,*,Auto,Auto" ColumnDefinitions="*,Auto" Margin="12,8,12,14">
 
             <!-- A. TOP BAR: Back, format / REC / queue badges, compact PRO / Recipe / Options / Settings buttons -->
             <Grid Classes="hud-top" Grid.Row="0" ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Top">
-                <LayoutTransformControl Classes="upright" Grid.Column="0" HorizontalAlignment="Left"
-                                       VerticalAlignment="Center">
-                    <Button Command="{Binding CloseCameraCommand}"
-                            Background="#B812121A" BorderBrush="#2AFFFFFF" BorderThickness="1"
-                            Width="36" Height="36" CornerRadius="18" Padding="0"
-                            HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                            ToolTip.Tip="Back">
-                        <PathIcon Data="M 15 18 l -6 -6 l 6 -6" Width="14" Height="14" Foreground="#FFF4F4F8"/>
-                    </Button>
-                </LayoutTransformControl>
+                <Button Grid.Column="0" Command="{Binding CloseCameraCommand}"
+                        Background="#B812121A" BorderBrush="#2AFFFFFF" BorderThickness="1"
+                        Width="36" Height="36" CornerRadius="18" Padding="0"
+                        HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                        ToolTip.Tip="Back">
+                    <PathIcon Data="M 15 18 l -6 -6 l 6 -6" Width="14" Height="14" Foreground="#FFF4F4F8"/>
+                </Button>
 
                 <!-- File-format indicator + recording / pending-queue badges (state must stay visible) -->
-                <LayoutTransformControl Classes="upright" Grid.Column="1">
-                <StackPanel Orientation="Horizontal" Spacing="6"
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
                             HorizontalAlignment="Center" VerticalAlignment="Center">
                     <Border IsVisible="{Binding !IsRecordingVideo}" Background="#B412121A" BorderBrush="#26FFFFFF"
                             BorderThickness="1" CornerRadius="999" Padding="9,3" VerticalAlignment="Center">
@@ -290,13 +293,10 @@
                         <TextBlock Text="{Binding QueueStatusBadge}" FontSize="9" FontWeight="Bold" Foreground="#FFC4B5FD"/>
                     </Border>
                 </StackPanel>
-                </LayoutTransformControl>
 
                 <!-- PRO / Recipe stay one tap away; Options opens the camera sheet. Settings lives
                      only inside the options sheet, so no duplicate gear sits in the top row. -->
-                <LayoutTransformControl Classes="upright" Grid.Column="2" HorizontalAlignment="Right"
-                                       VerticalAlignment="Center">
-                <StackPanel Classes="hud-actions" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <StackPanel Classes="hud-actions" Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <Button Classes="cam-tool" Classes.active="{Binding IsExpertMode}"
                             Command="{Binding ToggleExpertModeCommand}" Content="PRO"/>
                     <Button Classes="cam-tool" Classes.active="{Binding IsRecipePanelOpen}"
@@ -309,14 +309,10 @@
                                   Width="16" Height="16" Foreground="#FFF4F4F8"/>
                     </Button>
                 </StackPanel>
-                </LayoutTransformControl>
             </Grid>
 
-            <!-- B. CENTER-BOTTOM STACK: Lens Switcher + Optional Expert Mode & Recipe Drawer.
-                 Counter-rotated as a group in landscape: the modals and the lens row read upright
-                 inside the rotated HUD instead of fanning sideways. -->
-            <LayoutTransformControl Classes="upright hud-center-host">
-                <ScrollViewer Classes="hud-center">
+            <!-- B. CENTER-BOTTOM STACK: Lens Switcher + Optional Expert Mode & Recipe Drawer -->
+            <ScrollViewer Classes="hud-center" Grid.Row="1">
                 <StackPanel Spacing="8">
 
                     <!-- 1. RECIPE & SAVED PRESETS DRAWER -->
@@ -679,8 +675,7 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
                 </StackPanel>
-                </ScrollViewer>
-            </LayoutTransformControl>
+            </ScrollViewer>
 
             <!-- C. FILM SIMULATION DIAL STRIP: fixed horizontal rail above the shutter deck in portrait,
                  a fixed vertical rail on the left edge in landscape. It never scrolls with the centre panels. -->
@@ -696,24 +691,18 @@
                             <Panel>
                                 <!-- Section divider between Official Fuji and Custom LUTs -->
                                 <Border IsVisible="{Binding IsSectionHeader}" Width="1" Height="28" Background="#55FFFFFF" Margin="4,0" VerticalAlignment="Center"/>
-                                <!-- The rail container keeps the rotated layout; each chip is counter-rotated
-                                     and width-limited in landscape, so long titles wrap inside the rail. -->
-                                <LayoutTransformControl Classes="upright hud-lut-item-host" IsVisible="{Binding IsSelectable}">
-                                <Button
+                                <Button IsVisible="{Binding IsSelectable}"
                                         Command="{Binding $parent[UserControl].((vm:PhotoCameraViewModel)DataContext).SelectFilmCommand}"
                                         CommandParameter="{Binding}"
                                         Background="Transparent" BorderThickness="0" Padding="0">
-                                    <Border Classes="film-chip" Classes.selected="{Binding IsSelected}" Padding="8,6" CornerRadius="10"
-                                            Width="{Binding $parent[UserControl].((vm:PhotoCameraViewModel)DataContext).LutItemWidth}">
+                                    <Border Classes="film-chip" Classes.selected="{Binding IsSelected}" Padding="10,6" CornerRadius="10">
                                         <StackPanel Spacing="1" HorizontalAlignment="Center">
                                             <TextBlock Text="{Binding ShortTag}" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}" HorizontalAlignment="Center" IsVisible="{Binding !IsCustomLut}"/>
                                             <TextBlock Text="{Binding ShortTag}" FontSize="9.5" FontWeight="Bold" Foreground="#FF26D0CE" HorizontalAlignment="Center" IsVisible="{Binding IsCustomLut}"/>
-                                            <TextBlock Text="{Binding DisplayName}" FontSize="10" FontWeight="SemiBold" Foreground="#FFF2F2F8"
-                                                       HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"/>
+                                            <TextBlock Text="{Binding DisplayName}" FontSize="10" FontWeight="SemiBold" Foreground="#FFF2F2F8" HorizontalAlignment="Center"/>
                                         </StackPanel>
                                     </Border>
                                 </Button>
-                                </LayoutTransformControl>
                             </Panel>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
@@ -727,8 +716,7 @@
                     <!-- Gallery / Shutter / Flip: one set of controls. Portrait places them in columns
                          0-1-2 of row 0; landscape stacks them in the Auto column (rows 0-1-2). -->
                     <!-- Gallery entry (live thumbnail once a frame exists, neutral icon before); below the shutter in landscape -->
-                    <LayoutTransformControl Classes="upright hud-gallery-host">
-                    <Button Command="{Binding OpenGalleryCommand}"
+                    <Button Classes="hud-gallery" Command="{Binding OpenGalleryCommand}"
                             Background="#CC141620" BorderBrush="#66FFFFFF" BorderThickness="1.5"
                             Width="46" Height="46" CornerRadius="10" Padding="0" ClipToBounds="True"
                             HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
@@ -748,9 +736,8 @@
                             </Panel>
                         </Border>
                     </Button>
-                    </LayoutTransformControl>
 
-                    <!-- Center: Dual-Ring Photo Shutter / Video Rec Button (stays at the layout rotation) -->
+                    <!-- Center: Dual-Ring Photo Shutter / Video Rec Button (middle of the right column in landscape) -->
                     <Button x:Name="ShutterButton" Grid.Column="1" Command="{Binding PrimaryShutterCommand}"
                             Background="Transparent" BorderThickness="0" Padding="0"
                             ToolTip.Tip="{loc:Loc CamBurstHoldHint}"
@@ -765,8 +752,7 @@
                     </Button>
 
                     <!-- Flip Front / Back Camera; above the shutter in landscape -->
-                    <LayoutTransformControl Classes="upright hud-flip-host">
-                    <Button Command="{Binding FlipCameraCommand}"
+                    <Button Classes="hud-flip" Command="{Binding FlipCameraCommand}"
                             IsVisible="{Binding HasCanFlipCamera}"
                             Background="#B812121A" BorderBrush="#2AFFFFFF" BorderThickness="1"
                             Width="46" Height="46" CornerRadius="23" Padding="0"
@@ -775,7 +761,6 @@
                         <PathIcon Data="M 12 6 V 3 L 8 7 l 4 4 V 8 c 2.76 0 5 2.24 5 5 c 0 .88 -.23 1.71 -.64 2.43 l 1.46 1.46 C 18.56 15.72 19 14.41 19 13 c 0 -3.87 -3.13 -7 -7 -7 z m 0 12 c -2.76 0 -5 -2.24 -5 -5 c 0 -.88 .23 -1.71 .64 -2.43 L 6.18 9.11 C 5.44 10.28 5 11.59 5 13 c 0 3.87 3.13 7 7 7 v 3 l 4 -4 l -4 -4 v 3 z"
                                   Width="20" Height="20" Foreground="#FFFFFFFF"/>
                     </Button>
-                    </LayoutTransformControl>
                 </Grid>
 
                 <!-- Photo | Video segmented selector: slides the accent pill between segments.
@@ -809,14 +794,16 @@
                     </Border>
                 </StackPanel>
             </StackPanel>
-            </Grid>
         </Grid>
 
-        <!-- 3. CAMERA OPTIONS SHEET (full-width tiled modal; no dimming overlay) -->
-        <Grid x:Name="CameraOptionsHost" Grid.Row="0" ZIndex="600" Background="Transparent"
-              IsVisible="{Binding IsCameraOptionsOpen}">
-            <Border x:Name="CameraOptionsSheetPanel" VerticalAlignment="Top" HorizontalAlignment="Stretch"
-                    Margin="12,12,12,16" Background="Transparent" BorderBrush="#26FFFFFF" BorderThickness="1"
+        <!-- 3. CAMERA OPTIONS SHEET (modal overlay: scrim tap or close button dismisses) -->
+        <Grid Grid.Row="0" ZIndex="600" IsVisible="{Binding IsCameraOptionsOpen}">
+            <!-- Scrim: tapping anywhere outside the sheet dismisses it (handled in code-behind) -->
+            <Border x:Name="CameraOptionsScrim" Background="#A605060A"
+                    HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
+
+            <Border x:Name="CameraOptionsSheetPanel" VerticalAlignment="Top" HorizontalAlignment="Center" MaxWidth="440" Margin="12,12,12,16"
+                    Background="Transparent" BorderBrush="#26FFFFFF" BorderThickness="1"
                     CornerRadius="22" ClipToBounds="True" BoxShadow="0 16 36 0 #80000000">
                 <Panel>
                     <controls:GlassBlurBackdrop CornerRadius="22" BlurRadius="24" Saturation="1.4"
@@ -835,210 +822,165 @@
 
                         <!-- MaxHeight is re-capped from code-behind so the sheet always fits a short landscape viewport. -->
                         <ScrollViewer x:Name="CameraOptionsScrollViewer" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" MaxHeight="360">
-                            <UniformGrid Classes="cam-options-grid">
+                            <StackPanel Spacing="2">
                                 <!-- RAW (DNG) -->
-                                <Border Classes="opt-tile" IsVisible="{Binding SupportsRawCapture}">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="{loc:Loc CamOptionsRaw}" FontSize="11" Foreground="#FFE8E8F0"
-                                                   VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,6,0"/>
-                                        <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding CaptureRawDng}"
-                                                Command="{Binding ToggleRawCaptureCommand}" MinWidth="64" Height="28">
-                                            <Panel>
-                                                <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding CaptureRawDng}" FontSize="9.5" FontWeight="Bold"/>
-                                                <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !CaptureRawDng}" FontSize="9.5" FontWeight="Bold"/>
-                                            </Panel>
-                                        </Button>
-                                    </Grid>
-                                </Border>
+                                <Grid ColumnDefinitions="*,Auto" Height="38" IsVisible="{Binding SupportsRawCapture}">
+                                    <TextBlock Text="{loc:Loc CamOptionsRaw}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding CaptureRawDng}"
+                                            Command="{Binding ToggleRawCaptureCommand}" Width="74" Height="28">
+                                        <Panel>
+                                            <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding CaptureRawDng}" FontSize="9.5" FontWeight="Bold"/>
+                                            <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !CaptureRawDng}" FontSize="9.5" FontWeight="Bold"/>
+                                        </Panel>
+                                    </Button>
+                                </Grid>
 
                                 <!-- RAW burst stack (Off / HDR4x / SR2x) -->
-                                <Border Classes="opt-tile" IsVisible="{Binding SupportsRawCapture}">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="{loc:Loc CamOptionsRawBurst}" FontSize="11" Foreground="#FFE8E8F0"
-                                                   VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,6,0"/>
-                                        <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding IsBurstStackEnabled}"
-                                                Command="{Binding CycleRawBurstModeCommand}" MinWidth="64" Height="28"
-                                                Content="{Binding RawBurstBadgeText}" FontSize="9.5"/>
-                                    </Grid>
-                                </Border>
+                                <Grid ColumnDefinitions="*,Auto" Height="38" IsVisible="{Binding SupportsRawCapture}">
+                                    <TextBlock Text="{loc:Loc CamOptionsRawBurst}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding IsBurstStackEnabled}"
+                                            Command="{Binding CycleRawBurstModeCommand}" Width="74" Height="28"
+                                            Content="{Binding RawBurstBadgeText}" FontSize="9.5"/>
+                                </Grid>
 
                                 <!-- Ultra HDR -->
-                                <Border Classes="opt-tile">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="{loc:Loc CamOptionsUltraHdr}" FontSize="11" Foreground="#FFE8E8F0"
-                                                   VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,6,0"/>
-                                        <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding CaptureUltraHdr}"
-                                                Command="{Binding ToggleUltraHdrCommand}" MinWidth="64" Height="28">
-                                            <Panel>
-                                                <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding CaptureUltraHdr}" FontSize="9.5" FontWeight="Bold"/>
-                                                <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !CaptureUltraHdr}" FontSize="9.5" FontWeight="Bold"/>
-                                            </Panel>
-                                        </Button>
-                                    </Grid>
-                                </Border>
+                                <Grid ColumnDefinitions="*,Auto" Height="38">
+                                    <TextBlock Text="{loc:Loc CamOptionsUltraHdr}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding CaptureUltraHdr}"
+                                            Command="{Binding ToggleUltraHdrCommand}" Width="74" Height="28">
+                                        <Panel>
+                                            <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding CaptureUltraHdr}" FontSize="9.5" FontWeight="Bold"/>
+                                            <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !CaptureUltraHdr}" FontSize="9.5" FontWeight="Bold"/>
+                                        </Panel>
+                                    </Button>
+                                </Grid>
 
                                 <!-- Flash -->
-                                <Border Classes="opt-tile" IsVisible="{Binding SupportsFlash}">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="{loc:Loc CamOptionsFlash}" FontSize="11" Foreground="#FFE8E8F0"
-                                                   VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,6,0"/>
-                                        <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding FlashEnabled}"
-                                                Command="{Binding ToggleFlashCommand}" MinWidth="64" Height="28">
-                                            <Panel>
-                                                <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding FlashEnabled}" FontSize="9.5" FontWeight="Bold"/>
-                                                <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !FlashEnabled}" FontSize="9.5" FontWeight="Bold"/>
-                                            </Panel>
-                                        </Button>
-                                    </Grid>
-                                </Border>
+                                <Grid ColumnDefinitions="*,Auto" Height="38" IsVisible="{Binding SupportsFlash}">
+                                    <TextBlock Text="{loc:Loc CamOptionsFlash}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding FlashEnabled}"
+                                            Command="{Binding ToggleFlashCommand}" Width="74" Height="28">
+                                        <Panel>
+                                            <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding FlashEnabled}" FontSize="9.5" FontWeight="Bold"/>
+                                            <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !FlashEnabled}" FontSize="9.5" FontWeight="Bold"/>
+                                        </Panel>
+                                    </Button>
+                                </Grid>
 
                                 <!-- Composition grid (cycles 3x3 / PHI / CROSS / DIAG / off) -->
-                                <Border Classes="opt-tile">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="{loc:Loc CamOptionsGrid}" FontSize="11" Foreground="#FFE8E8F0"
-                                                   VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,6,0"/>
-                                        <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding ShowGrid}"
-                                                Command="{Binding CycleGridModeCommand}" MinWidth="64" Height="28"
-                                                Content="{Binding GridBadgeText}" FontSize="9.5"/>
-                                    </Grid>
-                                </Border>
+                                <Grid ColumnDefinitions="*,Auto" Height="38">
+                                    <TextBlock Text="{loc:Loc CamOptionsGrid}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding ShowGrid}"
+                                            Command="{Binding CycleGridModeCommand}" Width="74" Height="28"
+                                            Content="{Binding GridBadgeText}" FontSize="9.5"/>
+                                </Grid>
 
                                 <!-- Aspect ratio (cycles 4:3 / 16:9 / 1:1). Crops the preview framing and
                                      the graded still/burst JPEG; DNG output stays full-frame. -->
-                                <Border Classes="opt-tile">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="{loc:Loc CamOptionsAspect}" FontSize="11" Foreground="#FFE8E8F0"
-                                                   VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,6,0"/>
-                                        <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding IsAspectCropped}"
-                                                Command="{Binding CycleAspectRatioCommand}" MinWidth="64" Height="28"
-                                                Content="{Binding AspectRatioLabel}" FontSize="9.5"/>
-                                    </Grid>
-                                </Border>
+                                <Grid ColumnDefinitions="*,Auto" Height="38">
+                                    <TextBlock Text="{loc:Loc CamOptionsAspect}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding IsAspectCropped}"
+                                            Command="{Binding CycleAspectRatioCommand}" Width="74" Height="28"
+                                            Content="{Binding AspectRatioLabel}" FontSize="9.5"/>
+                                </Grid>
 
                                 <!-- Digital level -->
-                                <Border Classes="opt-tile">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="{loc:Loc CamOptionsLevel}" FontSize="11" Foreground="#FFE8E8F0"
-                                                   VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,6,0"/>
-                                        <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding ShowLevel}"
-                                                Command="{Binding ToggleLevelCommand}" MinWidth="64" Height="28">
-                                            <Panel>
-                                                <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding ShowLevel}" FontSize="9.5" FontWeight="Bold"/>
-                                                <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !ShowLevel}" FontSize="9.5" FontWeight="Bold"/>
-                                            </Panel>
-                                        </Button>
-                                    </Grid>
-                                </Border>
+                                <Grid ColumnDefinitions="*,Auto" Height="38">
+                                    <TextBlock Text="{loc:Loc CamOptionsLevel}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding ShowLevel}"
+                                            Command="{Binding ToggleLevelCommand}" Width="74" Height="28">
+                                        <Panel>
+                                            <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding ShowLevel}" FontSize="9.5" FontWeight="Bold"/>
+                                            <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !ShowLevel}" FontSize="9.5" FontWeight="Bold"/>
+                                        </Panel>
+                                    </Button>
+                                </Grid>
 
                                 <!-- Preview quality (cycles Auto / High / Balanced / Performance; preview stream only) -->
-                                <Border Classes="opt-tile">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="{loc:Loc CamOptionsPreviewQuality}" FontSize="11" Foreground="#FFE8E8F0"
-                                                   VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,6,0"/>
-                                        <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding IsPreviewQualityCustom}"
-                                                Command="{Binding CyclePreviewQualityCommand}" MinWidth="64" Height="28"
-                                                Content="{Binding PreviewQualityLabel}" FontSize="9.5"/>
-                                    </Grid>
-                                </Border>
+                                <Grid ColumnDefinitions="*,Auto" Height="38">
+                                    <TextBlock Text="{loc:Loc CamOptionsPreviewQuality}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding IsPreviewQualityCustom}"
+                                            Command="{Binding CyclePreviewQualityCommand}" Width="74" Height="28"
+                                            Content="{Binding PreviewQualityLabel}" FontSize="9.5"/>
+                                </Grid>
 
                                 <!-- Stabilize burst: hardware video stabilization on preview + JPEG requests.
                                      Hidden on platforms without a real stabilization control. -->
-                                <Border Classes="opt-tile" IsVisible="{Binding SupportsStabilization}">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="{loc:Loc CamOptionsStabilizeBurst}" FontSize="11" Foreground="#FFE8E8F0"
-                                                   VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,6,0"/>
-                                        <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding StabilizeBurst}"
-                                                Command="{Binding ToggleStabilizeBurstCommand}" MinWidth="64" Height="28">
-                                            <Panel>
-                                                <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding StabilizeBurst}" FontSize="9.5" FontWeight="Bold"/>
-                                                <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !StabilizeBurst}" FontSize="9.5" FontWeight="Bold"/>
-                                            </Panel>
-                                        </Button>
-                                    </Grid>
-                                </Border>
+                                <Grid ColumnDefinitions="*,Auto" Height="38" IsVisible="{Binding SupportsStabilization}">
+                                    <TextBlock Text="{loc:Loc CamOptionsStabilizeBurst}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding StabilizeBurst}"
+                                            Command="{Binding ToggleStabilizeBurstCommand}" Width="74" Height="28">
+                                        <Panel>
+                                            <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding StabilizeBurst}" FontSize="9.5" FontWeight="Bold"/>
+                                            <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !StabilizeBurst}" FontSize="9.5" FontWeight="Bold"/>
+                                        </Panel>
+                                    </Button>
+                                </Grid>
 
                                 <!-- Live histogram overlay (preview-only) -->
-                                <Border Classes="opt-tile">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="{loc:Loc CamOptionsHistogram}" FontSize="11" Foreground="#FFE8E8F0"
-                                                   VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,6,0"/>
-                                        <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding ShowHistogram}"
-                                                Command="{Binding ToggleHistogramCommand}" MinWidth="64" Height="28">
-                                            <Panel>
-                                                <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding ShowHistogram}" FontSize="9.5" FontWeight="Bold"/>
-                                                <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !ShowHistogram}" FontSize="9.5" FontWeight="Bold"/>
-                                            </Panel>
-                                        </Button>
-                                    </Grid>
-                                </Border>
+                                <Grid ColumnDefinitions="*,Auto" Height="38">
+                                    <TextBlock Text="{loc:Loc CamOptionsHistogram}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding ShowHistogram}"
+                                            Command="{Binding ToggleHistogramCommand}" Width="74" Height="28">
+                                        <Panel>
+                                            <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding ShowHistogram}" FontSize="9.5" FontWeight="Bold"/>
+                                            <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !ShowHistogram}" FontSize="9.5" FontWeight="Bold"/>
+                                        </Panel>
+                                    </Button>
+                                </Grid>
 
                                 <!-- Self-timer (Off / 3s / 5s / 10s); does not delay video start -->
-                                <Border Classes="opt-tile">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="{loc:Loc CamOptionsTimer}" FontSize="11" Foreground="#FFE8E8F0"
-                                                   VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,6,0"/>
-                                        <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding IsSelfTimerActive}"
-                                                Command="{Binding CycleSelfTimerCommand}" MinWidth="64" Height="28"
-                                                Content="{Binding SelfTimerLabel}" FontSize="9.5"/>
-                                    </Grid>
-                                </Border>
+                                <Grid ColumnDefinitions="*,Auto" Height="38">
+                                    <TextBlock Text="{loc:Loc CamOptionsTimer}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding IsSelfTimerActive}"
+                                            Command="{Binding CycleSelfTimerCommand}" Width="74" Height="28"
+                                            Content="{Binding SelfTimerLabel}" FontSize="9.5"/>
+                                </Grid>
 
                                 <!-- JPEG quality (encode-only; DNG unaffected) -->
-                                <Border Classes="opt-tile">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="{loc:Loc CamOptionsJpegQuality}" FontSize="11" Foreground="#FFE8E8F0"
-                                                   VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,6,0"/>
-                                        <Button Grid.Column="1" Classes="cam-pill"
-                                                Command="{Binding CycleJpegQualityCommand}" MinWidth="64" Height="28"
-                                                Content="{Binding JpegQualityLabel}" FontSize="9.5"/>
-                                    </Grid>
-                                </Border>
+                                <Grid ColumnDefinitions="*,Auto" Height="38">
+                                    <TextBlock Text="{loc:Loc CamOptionsJpegQuality}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill"
+                                            Command="{Binding CycleJpegQualityCommand}" Width="74" Height="28"
+                                            Content="{Binding JpegQualityLabel}" FontSize="9.5"/>
+                                </Grid>
 
                                 <!-- Mirror front photo -->
-                                <Border Classes="opt-tile">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="{loc:Loc CamOptionsMirrorFront}" FontSize="11" Foreground="#FFE8E8F0"
-                                                   VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,6,0"/>
-                                        <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding MirrorFrontCapture}"
-                                                Command="{Binding ToggleMirrorFrontCommand}" MinWidth="64" Height="28">
-                                            <Panel>
-                                                <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding MirrorFrontCapture}" FontSize="9.5" FontWeight="Bold"/>
-                                                <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !MirrorFrontCapture}" FontSize="9.5" FontWeight="Bold"/>
-                                            </Panel>
-                                        </Button>
-                                    </Grid>
-                                </Border>
+                                <Grid ColumnDefinitions="*,Auto" Height="38">
+                                    <TextBlock Text="{loc:Loc CamOptionsMirrorFront}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding MirrorFrontCapture}"
+                                            Command="{Binding ToggleMirrorFrontCommand}" Width="74" Height="28">
+                                        <Panel>
+                                            <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding MirrorFrontCapture}" FontSize="9.5" FontWeight="Bold"/>
+                                            <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !MirrorFrontCapture}" FontSize="9.5" FontWeight="Bold"/>
+                                        </Panel>
+                                    </Button>
+                                </Grid>
 
                                 <!-- Shutter sound -->
-                                <Border Classes="opt-tile">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="{loc:Loc CamOptionsShutterSound}" FontSize="11" Foreground="#FFE8E8F0"
-                                                   VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,6,0"/>
-                                        <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding ShutterSound}"
-                                                Command="{Binding ToggleShutterSoundCommand}" MinWidth="64" Height="28">
-                                            <Panel>
-                                                <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding ShutterSound}" FontSize="9.5" FontWeight="Bold"/>
-                                                <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !ShutterSound}" FontSize="9.5" FontWeight="Bold"/>
-                                            </Panel>
-                                        </Button>
-                                    </Grid>
-                                </Border>
+                                <Grid ColumnDefinitions="*,Auto" Height="38">
+                                    <TextBlock Text="{loc:Loc CamOptionsShutterSound}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding ShutterSound}"
+                                            Command="{Binding ToggleShutterSoundCommand}" Width="74" Height="28">
+                                        <Panel>
+                                            <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding ShutterSound}" FontSize="9.5" FontWeight="Bold"/>
+                                            <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !ShutterSound}" FontSize="9.5" FontWeight="Bold"/>
+                                        </Panel>
+                                    </Button>
+                                </Grid>
 
                                 <!-- Volume-button shutter (Android only; hidden where unsupported) -->
-                                <Border Classes="opt-tile" IsVisible="{Binding SupportsVolumeButtonShutter}">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="{loc:Loc CamOptionsVolumeShutter}" FontSize="11" Foreground="#FFE8E8F0"
-                                                   VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,6,0"/>
-                                        <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding VolumeButtonShutter}"
-                                                Command="{Binding ToggleVolumeButtonShutterCommand}" MinWidth="64" Height="28">
-                                            <Panel>
-                                                <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding VolumeButtonShutter}" FontSize="9.5" FontWeight="Bold"/>
-                                                <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !VolumeButtonShutter}" FontSize="9.5" FontWeight="Bold"/>
-                                            </Panel>
-                                        </Button>
-                                    </Grid>
-                                </Border>
-                            </UniformGrid>
+                                <Grid ColumnDefinitions="*,Auto" Height="38" IsVisible="{Binding SupportsVolumeButtonShutter}">
+                                    <TextBlock Text="{loc:Loc CamOptionsVolumeShutter}" FontSize="11.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                    <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding VolumeButtonShutter}"
+                                            Command="{Binding ToggleVolumeButtonShutterCommand}" Width="74" Height="28">
+                                        <Panel>
+                                            <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding VolumeButtonShutter}" FontSize="9.5" FontWeight="Bold"/>
+                                            <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !VolumeButtonShutter}" FontSize="9.5" FontWeight="Bold"/>
+                                        </Panel>
+                                    </Button>
+                                </Grid>
+                            </StackPanel>
                         </ScrollViewer>
 
                         <Button Command="{Binding OpenAppSettingsCommand}" Background="#1AFFFFFF"

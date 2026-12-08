@@ -25,7 +25,6 @@ using Avalonia.Controls;
 using Avalonia.Data;
 using Avalonia.Input;
 using Avalonia.Interactivity;
-using Avalonia.Media;
 using Avalonia.Threading;
 using Fujify.Controls;
 using Fujify.Services.Camera;
@@ -35,16 +34,18 @@ namespace Fujify.Views
 {
     public partial class PhotoCameraView : UserControl
     {
+        /// <summary>Width/height ratio above which the HUD reflows into its landscape layout. The margin
+        /// keeps a nearly square viewport from flip-flopping between the two arrangements.</summary>
+        private const double LandscapeAspectThreshold = 1.15;
+
         private const string LandscapeLayoutClass = "landscape";
 
         private Panel? _gpuViewfinderSlot;
-        private Grid? _hudHost;
         private Grid? _hudOverlayGrid;
         private Grid? _viewfinderRootGrid;
-        private Grid? _viewfinderFrameSlot;
         private Grid? _previewOverlayBox;
         private Panel? _viewfinderTouchLayer;
-        private Grid? _optionsHost;
+        private Border? _optionsScrim;
         private Border? _optionsSheetPanel;
         private ScrollViewer? _optionsScrollViewer;
         private Border? _toastHost;
@@ -70,31 +71,24 @@ namespace Fujify.Views
         {
             InitializeComponent();
             _gpuViewfinderSlot = this.FindControl<Panel>("GpuViewfinderSlot");
-            _hudHost = this.FindControl<Grid>("CameraHudHost");
             _hudOverlayGrid = this.FindControl<Grid>("CameraHudOverlayGrid");
             _viewfinderRootGrid = this.FindControl<Grid>("ViewfinderRootGrid");
-            _viewfinderFrameSlot = this.FindControl<Grid>("ViewfinderFrameSlot");
             _previewOverlayBox = this.FindControl<Grid>("PreviewOverlayBox");
             _viewfinderTouchLayer = this.FindControl<Panel>("ViewfinderTouchLayer");
             _shutterButton = this.FindControl<Button>("ShutterButton");
-            _optionsHost = this.FindControl<Grid>("CameraOptionsHost");
+            _optionsScrim = this.FindControl<Border>("CameraOptionsScrim");
             _optionsSheetPanel = this.FindControl<Border>("CameraOptionsSheetPanel");
             _optionsScrollViewer = this.FindControl<ScrollViewer>("CameraOptionsScrollViewer");
             _toastHost = this.FindControl<Border>("CameraToastHost");
 
-            if (_optionsHost != null)
+            if (_optionsScrim != null)
             {
-                _optionsHost.PointerPressed += OnOptionsBackdropPointerPressed;
-            }
-
-            if (_hudHost != null)
-            {
-                _hudHost.SizeChanged += (_, _) => ApplyHudRotation();
+                _optionsScrim.PointerPressed += OnOptionsScrimPointerPressed;
             }
 
             if (_viewfinderRootGrid != null)
             {
-                _viewfinderRootGrid.SizeChanged += (_, _) => UpdateViewfinderLayout();
+                _viewfinderRootGrid.SizeChanged += (_, _) => UpdatePreviewOverlayBounds();
             }
 
             SizeChanged += OnViewSizeChanged;
@@ -118,14 +112,12 @@ namespace Fujify.Views
             double height = Bounds.Height;
             if (width <= 0 || height <= 0) return;
 
-            bool isLandscape = CameraHudLayout.IsLandscape(width, height);
+            bool isLandscape = width > height * LandscapeAspectThreshold;
             if (!force && isLandscape == _isLandscapeLayout) return;
 
             _isLandscapeLayout = isLandscape;
             StyledElement styleHost = _hudOverlayGrid ?? (StyledElement)this;
             styleHost.Classes.Set(LandscapeLayoutClass, isLandscape);
-            // The options sheet is not inside the rotated HUD, so it carries its own orientation class.
-            _optionsHost?.Classes.Set(LandscapeLayoutClass, isLandscape);
             if (_attachedVm != null)
             {
                 _attachedVm.IsLandscapeLayout = isLandscape;
@@ -134,40 +126,8 @@ namespace Fujify.Views
                 _attachedVm.RefreshCameraOrientation();
             }
             ApplyLayoutInsets();
-            ApplyHudRotation();
             ApplyOptionsSheetChrome();
-            UpdateViewfinderLayout();
-        }
-
-        /// <summary>
-        /// Lays the HUD out at portrait bounds and rotates it -90 degrees (counter-clockwise) about its
-        /// centre so it exactly covers the landscape window: the portrait bottom edge (shutter deck)
-        /// lands on the right edge and the top bar on the left. Portrait clears the transform.
-        /// </summary>
-        private void ApplyHudRotation()
-        {
-            if (_hudOverlayGrid == null) return;
-
-            if (_isLandscapeLayout && _hudHost != null)
-            {
-                var (frameWidth, frameHeight) = CameraHudLayout.ComputeRotatedFrameSize(
-                    _hudHost.Bounds.Width, _hudHost.Bounds.Height);
-                if (frameWidth <= 0 || frameHeight <= 0) return;
-
-                _hudOverlayGrid.Width = frameWidth;
-                _hudOverlayGrid.Height = frameHeight;
-                _hudOverlayGrid.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center;
-                _hudOverlayGrid.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center;
-                _hudOverlayGrid.RenderTransform = new RotateTransform(-90);
-            }
-            else
-            {
-                _hudOverlayGrid.Width = double.NaN;
-                _hudOverlayGrid.Height = double.NaN;
-                _hudOverlayGrid.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch;
-                _hudOverlayGrid.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Stretch;
-                _hudOverlayGrid.RenderTransform = null;
-            }
+            UpdatePreviewOverlayBounds();
         }
 
         private void AttachPinchZoomHandlers()
@@ -231,12 +191,8 @@ namespace Fujify.Views
             _attachedVm?.StopBurst();
         }
 
-        /// <summary>Dismiss on a tap in the empty backdrop. The sheet itself stays undimmed; clicks that
-        /// land on its controls are handled by those controls and are not treated as a dismiss.</summary>
-        private void OnOptionsBackdropPointerPressed(object? sender, PointerPressedEventArgs e)
+        private void OnOptionsScrimPointerPressed(object? sender, PointerPressedEventArgs e)
         {
-            if (!ReferenceEquals(e.Source, _optionsHost)) return;
-
             var vm = _attachedVm;
             if (vm == null) return;
 
@@ -298,7 +254,7 @@ namespace Fujify.Views
             CameraVolumeShutterBridge.TryTriggerShutter = _attachedVm != null
                 ? new Func<bool>(_attachedVm.TryCaptureFromVolumeKey)
                 : null;
-            UpdateViewfinderLayout();
+            UpdatePreviewOverlayBounds();
         }
 
         private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -307,47 +263,59 @@ namespace Fujify.Views
                 or nameof(PhotoCameraViewModel.PreviewFrameHeight)
                 or nameof(PhotoCameraViewModel.AspectRatio))
             {
-                UpdateViewfinderLayout();
+                UpdatePreviewOverlayBounds();
             }
         }
 
-        /// <summary>
-        /// Sizes the visible viewfinder frame to the selected capture aspect, aspect-fitted inside the
-        /// window (letterbox/pillarbox, never stretched) in landscape, and aligns the framing overlays to
-        /// that same rectangle. Portrait keeps the full-bleed host and the crop-aware overlay.
-        /// </summary>
-        private void UpdateViewfinderLayout()
+        private void UpdatePreviewOverlayBounds()
         {
-            if (_viewfinderRootGrid == null) return;
+            if (_viewfinderRootGrid == null || _previewOverlayBox == null) return;
             double cw = _viewfinderRootGrid.Bounds.Width;
             double ch = _viewfinderRootGrid.Bounds.Height;
             if (cw <= 0 || ch <= 0) return;
 
             int fw = _attachedVm?.PreviewFrameWidth ?? 1080;
             int fh = _attachedVm?.PreviewFrameHeight ?? 1440;
+
+            // The capture aspect crops the visible frame: the framing grid, level and histogram
+            // must sit over the cropped image, not the full sensor rectangle. Landscape keeps
+            // today's aspect-fill only for the default 4:3 framing; any crop uses aspect-fit so
+            // the HUD matches the letterboxed WYSIWYG preview.
+            bool cropped = _attachedVm?.IsAspectCropped ?? false;
             string aspect = _attachedVm?.AspectRatio ?? CameraAspectRatio.Standard43;
-
-            // PreviewFrameWidth/Height are reported in display space, so the fit math is the same in
-            // both orientations; a captured aspect crops before fitting.
-            var (w, h) = CameraHudLayout.ComputeViewfinderFitSize(cw, ch, fw, fh, aspect);
-
-            if (_viewfinderFrameSlot != null)
+            if (cropped)
             {
-                _viewfinderFrameSlot.Width = _isLandscapeLayout ? w : double.NaN;
-                _viewfinderFrameSlot.Height = _isLandscapeLayout ? h : double.NaN;
-                _viewfinderFrameSlot.HorizontalAlignment = _isLandscapeLayout
-                    ? Avalonia.Layout.HorizontalAlignment.Center
-                    : Avalonia.Layout.HorizontalAlignment.Stretch;
-                _viewfinderFrameSlot.VerticalAlignment = _isLandscapeLayout
-                    ? Avalonia.Layout.VerticalAlignment.Center
-                    : Avalonia.Layout.VerticalAlignment.Stretch;
+                var (cropW, cropH) = CameraAspectRatio.ComputeCropSize(fw, fh, aspect);
+                fw = cropW;
+                fh = cropH;
             }
 
-            if (_previewOverlayBox != null)
+            var (w, h) = _isLandscapeLayout && !cropped
+                ? ComputeAspectFillSize(cw, ch, fw, fh)
+                : CameraZoomHelper.ComputeAspectFitSize(cw, ch, fw, fh);
+            _previewOverlayBox.Width = w;
+            _previewOverlayBox.Height = h;
+        }
+
+        /// <summary>
+        /// Centre-crop size matching the landscape viewfinder, which covers the display rather than
+        /// letterboxing. The framing grid then stays over the visible image instead of a portrait strip.
+        /// </summary>
+        private static (double Width, double Height) ComputeAspectFillSize(double containerWidth, double containerHeight, int frameWidth, int frameHeight)
+        {
+            if (containerWidth <= 0 || containerHeight <= 0 || frameWidth <= 0 || frameHeight <= 0)
             {
-                _previewOverlayBox.Width = w;
-                _previewOverlayBox.Height = h;
+                return (Math.Max(0, containerWidth), Math.Max(0, containerHeight));
             }
+
+            double srcAspect = (double)frameWidth / frameHeight;
+            double dstAspect = containerWidth / containerHeight;
+            if (dstAspect > srcAspect)
+            {
+                return (containerWidth, containerWidth / srcAspect);
+            }
+
+            return (containerHeight * srcAspect, containerHeight);
         }
 
         private void OnViewfinderPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -426,7 +394,6 @@ namespace Fujify.Views
             _safeAreaBottom = bottomInset;
             _hasSafeAreaInsets = true;
             ApplyLayoutInsets();
-            ApplyHudRotation();
             ApplyOptionsSheetChrome();
         }
 
@@ -441,12 +408,12 @@ namespace Fujify.Views
             double top = (_isLandscapeLayout ? 4 : 6) + _safeAreaTop;
             double bottom = (_isLandscapeLayout ? 8 : 14) + _safeAreaBottom;
 
-            if (_hudHost != null)
+            if (_hudOverlayGrid != null)
             {
-                _hudHost.Margin = new Thickness(left, top, right, bottom);
+                _hudOverlayGrid.Margin = new Thickness(left, top, right, bottom);
             }
 
-            // The options sheet and toast live outside the rotated HUD, so they need the safe area too.
+            // The modal sheet, scrim and toast live outside the HUD grid, so they need the safe area too.
             if (_optionsSheetPanel != null)
             {
                 _optionsSheetPanel.Margin = new Thickness(12 + _safeAreaLeft, 12 + _safeAreaTop,
