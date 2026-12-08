@@ -118,7 +118,7 @@
         </Style>
         <Style Selector="Grid#CameraHudOverlayGrid.landscape ScrollViewer.hud-center">
             <Setter Property="Grid.Column" Value="0"/>
-            <Setter Property="Margin" Value="0,0,10,6"/>
+            <Setter Property="Margin" Value="100,0,10,6"/>
             <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
         </Style>
         <Style Selector="Grid#CameraHudOverlayGrid.landscape StackPanel.hud-shutter">
@@ -141,6 +141,29 @@
             <Setter Property="Grid.Row" Value="0"/>
             <Setter Property="Grid.Column" Value="1"/>
             <Setter Property="HorizontalAlignment" Value="Center"/>
+        </Style>
+        <!-- Landscape action row: PRO / Recipe / Options stack vertically at the top right and stay put. -->
+        <Style Selector="Grid#CameraHudOverlayGrid.landscape StackPanel.hud-actions">
+            <Setter Property="Orientation" Value="Vertical"/>
+            <Setter Property="Spacing" Value="6"/>
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+            <Setter Property="VerticalAlignment" Value="Top"/>
+        </Style>
+        <!-- Landscape LUT dial: a fixed vertical rail on the left edge, outside the centre scroll area. -->
+        <Style Selector="Grid#CameraHudOverlayGrid.landscape ScrollViewer.hud-lut">
+            <Setter Property="Grid.Row" Value="1"/>
+            <Setter Property="Grid.RowSpan" Value="2"/>
+            <Setter Property="Grid.Column" Value="0"/>
+            <Setter Property="Width" Value="92"/>
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0,0,0,0"/>
+            <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
+            <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+        </Style>
+        <Style Selector="Grid#CameraHudOverlayGrid.landscape StackPanel.hud-lut-items">
+            <Setter Property="Orientation" Value="Vertical"/>
+            <Setter Property="Spacing" Value="5"/>
         </Style>
     </UserControl.Styles>
 
@@ -255,8 +278,9 @@
                     </Border>
                 </StackPanel>
 
-                <!-- PRO / Recipe stay one tap away; Options opens the camera sheet, Settings opens app preferences -->
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <!-- PRO / Recipe stay one tap away; Options opens the camera sheet. Settings lives
+                     only inside the options sheet, so no duplicate gear sits in the top row. -->
+                <StackPanel Classes="hud-actions" Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <Button Classes="cam-tool" Classes.active="{Binding IsExpertMode}"
                             Command="{Binding ToggleExpertModeCommand}" Content="PRO"/>
                     <Button Classes="cam-tool" Classes.active="{Binding IsRecipePanelOpen}"
@@ -267,10 +291,6 @@
                     <Button Classes="cam-tool" Command="{Binding OpenCameraOptionsCommand}" ToolTip.Tip="{loc:Loc CamOptionsBtn}">
                         <PathIcon Data="M 3 17 v 2 h 6 v -2 H 3 z M 3 5 v 2 h 10 V 5 H 3 z m 10 16 v -2 h 8 v -2 h -8 v -2 h -2 v 6 h 2 z M 7 9 v 2 H 3 v 2 h 4 v 2 h 2 V 9 H 7 z m 14 4 v -2 H 11 v 2 h 10 z m -6 -4 h 2 V 7 h 4 V 5 h -4 V 3 h -2 v 6 z"
                                   Width="16" Height="16" Foreground="#FFF4F4F8"/>
-                    </Button>
-                    <Button Classes="cam-tool" Command="{Binding OpenAppSettingsCommand}" ToolTip.Tip="{loc:Loc Settings}">
-                        <PathIcon Data="M 19.14 12.94 c .04 -.3 .06 -.61 .06 -.94 0 -.32 -.02 -.64 -.07 -.94 l 2.03 -1.58 c .18 -.14 .23 -.41 .12 -.61 l -1.92 -3.32 c -.12 -.22 -.37 -.29 -.59 -.22 l -2.39 .96 c -.5 -.38 -1.03 -.7 -1.62 -.94 l -.36 -2.54 c -.04 -.24 -.24 -.41 -.48 -.41 h -3.84 c -.24 0 -.43 .17 -.47 .41 l -.36 2.54 c -.59 .24 -1.13 .57 -1.62 .94 l -2.39 -.96 c -.22 -.08 -.47 0 -.59 .22 L 2.74 8.87 c -.12 .21 -.08 .47 .12 .61 l 2.03 1.58 c -.05 .3 -.09 .63 -.09 .94 s .02 .64 .07 .94 l -2.03 1.58 c -.18 .14 -.23 .41 -.12 .61 l 1.92 3.32 c .12 .22 .37 .29 .59 .22 l 2.39 -.96 c .5 .38 1.03 .7 1.62 .94 l .36 2.54 c .05 .24 .24 .41 .48 .41 h 3.84 c .24 0 .44 -.17 .47 -.41 l .36 -2.54 c .59 -.24 1.13 -.56 1.62 -.94 l 2.39 .96 c .22 .08 .47 0 .59 -.22 l 1.92 -3.32 c .12 -.22 .07 -.47 -.12 -.61 l -2.01 -1.58 z M 12 15.6 c -1.98 0 -3.6 -1.62 -3.6 -3.6 s 1.62 -3.6 3.6 -3.6 3.6 1.62 3.6 3.6 -1.62 3.6 -3.6 3.6 z"
-                                  Width="15" Height="15" Foreground="#FFF4F4F8"/>
                     </Button>
                 </StackPanel>
             </Grid>
@@ -625,12 +645,13 @@
                 </StackPanel>
             </ScrollViewer>
 
-            <!-- C. FILM SIMULATION DIAL STRIP: above the shutter deck in portrait, bottom-left in landscape -->
-            <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+            <!-- C. FILM SIMULATION DIAL STRIP: fixed horizontal rail above the shutter deck in portrait,
+                 a fixed vertical rail on the left edge in landscape. It never scrolls with the centre panels. -->
+            <ScrollViewer Classes="hud-lut" Grid.Row="2" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
                 <ItemsControl ItemsSource="{Binding FilmOptions}">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
-                            <StackPanel Orientation="Horizontal" Spacing="6"/>
+                            <StackPanel Classes="hud-lut-items" Orientation="Horizontal" Spacing="6"/>
                         </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
@@ -720,10 +741,14 @@
                             <Border Grid.Column="1" Classes="cam-mode-highlight" Margin="1" IsVisible="{Binding IsVideoMode}"/>
                             <Button Grid.Column="0" Classes="cam-mode-seg" Classes.active="{Binding IsPhotoMode}"
                                     Command="{Binding SetPhotoModeCommand}"
-                                    Content="{loc:Loc CamModePhoto}"/>
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+                                <TextBlock Text="{loc:Loc CamModePhoto}" HorizontalAlignment="Center" TextAlignment="Center" VerticalAlignment="Center"/>
+                            </Button>
                             <Button Grid.Column="1" Classes="cam-mode-seg" Classes.active="{Binding IsVideoMode}"
                                     Command="{Binding SetVideoModeCommand}"
-                                    Content="{loc:Loc CamModeVideo}"/>
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+                                <TextBlock Text="{loc:Loc CamModeVideo}" HorizontalAlignment="Center" TextAlignment="Center" VerticalAlignment="Center"/>
+                            </Button>
                         </Grid>
                     </Border>
 
@@ -745,12 +770,12 @@
             <Border x:Name="CameraOptionsScrim" Background="#A605060A"
                     HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
 
-            <Border x:Name="CameraOptionsSheetPanel" VerticalAlignment="Bottom" HorizontalAlignment="Center" MaxWidth="440" Margin="12,12,12,16"
-                    Background="Transparent" BorderBrush="#2EFFFFFF" BorderThickness="1"
-                    CornerRadius="22" ClipToBounds="True" BoxShadow="0 18 40 0 #99000000">
+            <Border x:Name="CameraOptionsSheetPanel" VerticalAlignment="Top" HorizontalAlignment="Center" MaxWidth="440" Margin="12,12,12,16"
+                    Background="Transparent" BorderBrush="#26FFFFFF" BorderThickness="1"
+                    CornerRadius="22" ClipToBounds="True" BoxShadow="0 16 36 0 #80000000">
                 <Panel>
-                    <controls:GlassBlurBackdrop CornerRadius="22" BlurRadius="26" Saturation="1.4"
-                                                TintBrush="#F2101018" TopRimBrush="#33FFFFFF"/>
+                    <controls:GlassBlurBackdrop CornerRadius="22" BlurRadius="24" Saturation="1.4"
+                                                TintBrush="#BF101018" TopRimBrush="#2EFFFFFF"/>
                     <StackPanel Margin="16,12,16,16" Spacing="8">
                         <Grid ColumnDefinitions="*,Auto">
                             <TextBlock Text="{loc:Loc CamOptionsHeader}" FontSize="11" FontWeight="Bold"

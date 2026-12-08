@@ -153,6 +153,7 @@ namespace Fujify.Android
         private int _outputW;
         private int _outputH;
         private bool _mirrorH;
+        private int _displayRotationDeg;
         private volatile bool _hasNewFrame;
         private volatile bool _isDestroyed;
         private bool _hasRenderedOutput;
@@ -397,6 +398,29 @@ namespace Fujify.Android
             TriggerInvalidate();
         }
 
+        /// <summary>
+        /// Sets the current display rotation (Android <c>Surface.Rotation_0/90/180/270</c>) applied to the
+        /// composited frame. The SurfaceTexture transform only takes the camera buffer to the device's
+        /// natural orientation, so the viewfinder must rotate once more to face the live display: the
+        /// draw rotation is counter-clockwise by the display rotation. Landscape rotations also switch the
+        /// final draw to a centre-crop fill so the preview covers the display instead of letterboxing.
+        /// </summary>
+        public void SetDisplayRotation(int displayRotationDeg)
+        {
+            int normalized = ((displayRotationDeg % 360) + 360) % 360;
+            if (normalized % 90 != 0)
+            {
+                normalized = 0;
+            }
+            if (normalized == _displayRotationDeg)
+            {
+                return;
+            }
+
+            _displayRotationDeg = normalized;
+            TriggerInvalidate();
+        }
+
         public void AttachVideoRecorder(AndroidCameraVideoRecorder? recorder)
         {
             lock (_stateLock)
@@ -593,8 +617,8 @@ namespace Fujify.Android
                 var skImg = EnsureCachedOutputSkImage(grContext);
                 if (skImg != null)
                 {
-                    var drawRect = ComputeAspectFitRect(destBounds, _outputW, _outputH);
-                    canvas.DrawImage(skImg, drawRect, new SKSamplingOptions(SKFilterMode.Linear));
+                    DrawOutputImage(canvas, destBounds, rect =>
+                        canvas.DrawImage(skImg, rect, new SKSamplingOptions(SKFilterMode.Linear)));
                 }
                 else
                 {
@@ -637,8 +661,7 @@ namespace Fujify.Android
                         Marshal.Copy(_swReadPixelsBuf, (_outputH - 1 - y) * rowBytes, IntPtr.Add(ptr, y * rowBytes), rowBytes);
                     }
                     _swFallbackBitmap.NotifyPixelsChanged();
-                    var drawRect = ComputeAspectFitRect(destBounds, _outputW, _outputH);
-                    canvas.DrawBitmap(_swFallbackBitmap, drawRect);
+                    DrawOutputImage(canvas, destBounds, rect => canvas.DrawBitmap(_swFallbackBitmap, rect));
                 }
             }
             catch (Exception ex)
@@ -728,10 +751,67 @@ namespace Fujify.Android
             canvas.DrawRect(destBounds, _blackBgPaint);
             if (_hasRenderedOutput && _swFallbackBitmap != null)
             {
-                var drawRect = ComputeAspectFitRect(destBounds, _outputW, _outputH);
-                canvas.DrawBitmap(_swFallbackBitmap, drawRect);
+                DrawOutputImage(canvas, destBounds, rect => canvas.DrawBitmap(_swFallbackBitmap, rect));
             }
             return true;
+        }
+
+        /// <summary>
+        /// Draws the composited viewfinder into the UI slot with the live display rotation applied.
+        /// Portrait keeps the aspect-fit letterbox; landscape (rotation 90/270) centre-crops so the
+        /// live image covers the display instead of leaving black side bars.
+        /// </summary>
+        private void DrawOutputImage(SKCanvas canvas, SKRect destBounds, Action<SKRect> drawContent)
+        {
+            if (destBounds.Width <= 0 || destBounds.Height <= 0) return;
+
+            int rotation = _displayRotationDeg;
+            if (rotation == 0 || rotation == 180)
+            {
+                drawContent(ComputeAspectFitRect(destBounds, _outputW, _outputH));
+                return;
+            }
+
+            // The SurfaceTexture transform already puts the buffer into the device's natural
+            // orientation, so the remaining rotation to face the live display is counter-clockwise
+            // by the display rotation.
+            float rotationCw = (360 - rotation) % 360;
+            float centerX = destBounds.Left + destBounds.Width * 0.5f;
+            float centerY = destBounds.Top + destBounds.Height * 0.5f;
+
+            // In the rotated drawing space the visible slot is the UI slot rotated by -rotation,
+            // which swaps its dimensions for 90/270.
+            var viewport = SKRect.Create(centerX - destBounds.Height * 0.5f,
+                                         centerY - destBounds.Width * 0.5f,
+                                         destBounds.Height, destBounds.Width);
+
+            canvas.Save();
+            canvas.ClipRect(destBounds);
+            canvas.RotateDegrees(rotationCw, centerX, centerY);
+            drawContent(ComputeAspectFillRect(viewport, _outputW, _outputH));
+            canvas.Restore();
+        }
+
+        private static SKRect ComputeAspectFillRect(SKRect bounds, int srcW, int srcH)
+        {
+            double srcAspect = (double)srcW / Math.Max(1, srcH);
+            double dstAspect = bounds.Width / Math.Max(1f, bounds.Height);
+            float drawW, drawH, drawX, drawY;
+            if (dstAspect > srcAspect)
+            {
+                drawW = bounds.Width;
+                drawH = (float)(drawW / srcAspect);
+                drawX = bounds.Left;
+                drawY = bounds.Top + (bounds.Height - drawH) * 0.5f;
+            }
+            else
+            {
+                drawH = bounds.Height;
+                drawW = (float)(drawH * srcAspect);
+                drawX = bounds.Left + (bounds.Width - drawW) * 0.5f;
+                drawY = bounds.Top;
+            }
+            return SKRect.Create(drawX, drawY, drawW, drawH);
         }
 
         private static SKRect ComputeAspectFitRect(SKRect bounds, int srcW, int srcH)

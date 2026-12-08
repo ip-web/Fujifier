@@ -1569,10 +1569,12 @@ namespace Fujify.ViewModels
             service.CapabilitiesChanged -= OnCapabilitiesUpdated;
             service.LevelAngleChanged -= OnCameraLevelAngleChanged;
             service.SessionLost -= OnCameraSessionLost;
+            service.PreviewGeometryChanged -= OnCameraPreviewGeometryChanged;
             service.PreviewFrameReceived += OnCameraFrameReceived;
             service.CapabilitiesChanged += OnCapabilitiesUpdated;
             service.LevelAngleChanged += OnCameraLevelAngleChanged;
             service.SessionLost += OnCameraSessionLost;
+            service.PreviewGeometryChanged += OnCameraPreviewGeometryChanged;
         }
 
         private void DetachCameraEvents(IMobileCameraService service)
@@ -1581,6 +1583,37 @@ namespace Fujify.ViewModels
             service.CapabilitiesChanged -= OnCapabilitiesUpdated;
             service.LevelAngleChanged -= OnCameraLevelAngleChanged;
             service.SessionLost -= OnCameraSessionLost;
+            service.PreviewGeometryChanged -= OnCameraPreviewGeometryChanged;
+        }
+
+        /// <summary>
+        /// Tells the running camera about a UI rotation. The service only re-reads the display
+        /// rotation and restyles the preview composite; the capture session is never rebuilt.
+        /// </summary>
+        public void RefreshCameraOrientation()
+        {
+            var service = _cameraService;
+            if (service == null) return;
+            if (Dispatcher.UIThread.CheckAccess())
+            {
+                service.RefreshDisplayOrientation();
+            }
+            else
+            {
+                Dispatcher.UIThread.Post(() => service.RefreshDisplayOrientation());
+            }
+        }
+
+        private void OnCameraPreviewGeometryChanged(int width, int height)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (width > 0 && height > 0)
+                {
+                    PreviewFrameWidth = width;
+                    PreviewFrameHeight = height;
+                }
+            });
         }
 
         public async Task StopCameraSessionAsync()

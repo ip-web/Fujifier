@@ -120,6 +120,7 @@ namespace Fujify.Android
         private Sensor? _gravitySensor;
         private LevelSensorListener? _levelListener;
         private double _smoothedRollDeg;
+        private int _levelRotationDeg = -1;
         private long _lastLevelDispatchMs;
 
         private byte[]? _bgraFramePool;
@@ -129,6 +130,9 @@ namespace Fujify.Android
         private volatile bool _isClosing;
         private volatile bool _sessionLost;
         private int _cachedDisplayRotationDeg;
+        private int _liveDisplayRotationDeg;
+        private int _previewStreamW;
+        private int _previewStreamH;
         private int _cachedDeviceOrientationDeg;
         private bool _hasDeviceOrientationSample;
         private IExecutor? _sessionExecutor;
@@ -137,6 +141,7 @@ namespace Fujify.Android
         public event Action<MobileCameraCapabilities>? CapabilitiesChanged;
         public event Action<double>? LevelAngleChanged;
         public event Action<string>? SessionLost;
+        public event Action<int, int>? PreviewGeometryChanged;
 
         public AndroidCameraService(MainActivity activity)
         {
@@ -159,12 +164,74 @@ namespace Fujify.Android
             {
                 _glView.PreviewSurfaceReady += OnGlPreviewSurfaceReady;
                 _glView.PreviewSurfaceDestroyed += OnGlPreviewSurfaceDestroyed;
+                _glView.SetDisplayRotation(ReadDisplayRotationDeg());
                 if (_glView.PreviewSurface is { IsValid: true } readySurf)
                 {
                     _glSurfaceTcs?.TrySetResult(readySurf);
                     OnGlPreviewSurfaceReady(readySurf);
                 }
             }
+        }
+
+        /// <summary>
+        /// Re-applies the live display orientation after the UI rotates. Only the composited
+        /// surface rotation and the preview frame geometry the HUD uses are refreshed: the capture
+        /// session, its surfaces and the JPEG/DNG orientation cache stay untouched.
+        /// </summary>
+        public void RefreshDisplayOrientation()
+        {
+            int displayRotation = ReadDisplayRotationDeg();
+            _liveDisplayRotationDeg = displayRotation;
+            _glView?.SetDisplayRotation(displayRotation);
+
+            if (_previewStreamW > 0 && _previewStreamH > 0)
+            {
+                var (displayW, displayH) = ComputeDisplayFrameSize(_previewStreamW, _previewStreamH, displayRotation);
+                if (displayW != _gpuPreviewW || displayH != _gpuPreviewH)
+                {
+                    _gpuPreviewW = displayW;
+                    _gpuPreviewH = displayH;
+                    PreviewGeometryChanged?.Invoke(displayW, displayH);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Frame size of the composited preview in the live display space. The GPU surface frame is
+        /// kept in the device's natural orientation (the SurfaceTexture transform rotates the buffer
+        /// there); the HUD only needs the aspect the preview ends up covering after the display
+        /// rotation, so 90/270 swaps the natural frame.
+        /// </summary>
+        private static (int Width, int Height) ComputeDisplayFrameSize(int streamWidth, int streamHeight, int displayRotationDeg)
+        {
+            int w = Math.Max(1, streamWidth);
+            int h = Math.Max(1, streamHeight);
+            return displayRotationDeg is 90 or 270 ? (h, w) : (w, h);
+        }
+
+        /// <summary>
+        /// Pushes the preview stream geometry to the GPU viewfinder. The offscreen frame stays in the
+        /// device's natural orientation (the producer's SurfaceTexture transform rotates the camera
+        /// buffer there), while the display rotation is forwarded separately so the composite can
+        /// face the live display. Capabilities report the display-space frame the HUD draws over.
+        /// </summary>
+        private void ApplyPreviewGeometry(int streamWidth, int streamHeight)
+        {
+            _previewStreamW = Math.Max(1, streamWidth);
+            _previewStreamH = Math.Max(1, streamHeight);
+            _liveDisplayRotationDeg = ReadDisplayRotationDeg();
+
+            bool naturalSwapped = _sensorOrientation % 180 != 0;
+            int frameW = naturalSwapped ? _previewStreamH : _previewStreamW;
+            int frameH = naturalSwapped ? _previewStreamW : _previewStreamH;
+
+            var (displayW, displayH) = ComputeDisplayFrameSize(_previewStreamW, _previewStreamH, _liveDisplayRotationDeg);
+            _gpuPreviewW = displayW;
+            _gpuPreviewH = displayH;
+
+            _glView?.SetStreamSize(_previewStreamW, _previewStreamH);
+            _glView?.SetFrameGeometry(frameW, frameH, _isFront);
+            _glView?.SetDisplayRotation(_liveDisplayRotationDeg);
         }
 
         public void UpdatePreviewShader(float[] rgbCube17, OpticalShaderParams optical)
@@ -534,12 +601,23 @@ namespace Fujify.Android
 
         private void RefreshCachedDisplayRotation()
         {
+            _cachedDisplayRotationDeg = ReadDisplayRotationDeg();
+        }
+
+        /// <summary>
+        /// Reads the display rotation straight from the activity instead of the session cache.
+        /// A session opened in portrait and then rotated to landscape must not keep subtracting the
+        /// stale portrait rotation from the HUD horizon, nor draw a portrait-sized preview frame.
+        /// Capture orientation still reads the session cache so JPEG/DNG output is unchanged.
+        /// </summary>
+        private int ReadDisplayRotationDeg()
+        {
             try
             {
                 var display = OperatingSystem.IsAndroidVersionAtLeast(30)
                     ? _activity.Display
                     : _activity.WindowManager?.DefaultDisplay;
-                _cachedDisplayRotationDeg = display?.Rotation switch
+                return display?.Rotation switch
                 {
                     SurfaceOrientation.Rotation90 => 90,
                     SurfaceOrientation.Rotation180 => 180,
@@ -549,7 +627,7 @@ namespace Fujify.Android
             }
             catch
             {
-                _cachedDisplayRotationDeg = 0;
+                return _cachedDisplayRotationDeg;
             }
         }
 
@@ -1009,11 +1087,6 @@ namespace Fujify.Android
                 ?? PickBestSize(streamPool, maxW: maxPreviewW, maxH: maxPreviewH)
                 ?? new Size(useGpuPreview ? 1440 : 640, useGpuPreview ? 1080 : 480);
 
-            int rot = ComputeJpegOrientation();
-            bool swap = rot == 90 || rot == 270;
-            _gpuPreviewW = swap ? previewSize.Height : previewSize.Width;
-            _gpuPreviewH = swap ? previewSize.Width : previewSize.Height;
-
             Size? rawSize = _capabilities.SupportsRawCapture ? PickLargestSize(map?.GetOutputSizes((int)ImageFormatType.RawSensor)) : null;
 
             _jpegListener = new StillJpegListener(this);
@@ -1022,8 +1095,7 @@ namespace Fujify.Android
             Surface previewTargetSurface;
             if (useGpuPreview && _glView != null && gpuSurface != null)
             {
-                _glView.SetStreamSize(previewSize.Width, previewSize.Height);
-                _glView.SetFrameGeometry(_gpuPreviewW, _gpuPreviewH, _isFront);
+                ApplyPreviewGeometry(previewSize.Width, previewSize.Height);
                 previewTargetSurface = gpuSurface;
             }
             else
@@ -1102,10 +1174,7 @@ namespace Fujify.Android
                 previewSize = PickBestSizeMatchingAspect(gpuPool, maxW: lateMaxW, maxH: lateMaxH, targetAspect: sensorAspect)
                     ?? PickBestSize(gpuPool, maxW: lateMaxW, maxH: lateMaxH)
                     ?? new Size(1440, 1080);
-                _gpuPreviewW = swap ? previewSize.Height : previewSize.Width;
-                _gpuPreviewH = swap ? previewSize.Width : previewSize.Height;
-                _glView.SetStreamSize(previewSize.Width, previewSize.Height);
-                _glView.SetFrameGeometry(_gpuPreviewW, _gpuPreviewH, _isFront);
+                ApplyPreviewGeometry(previewSize.Width, previewSize.Height);
                 previewTargetSurface = lateSurf;
                 _activePreviewTargetSurface = lateSurf;
             }
@@ -1150,10 +1219,7 @@ namespace Fujify.Android
                     if (boundedPreview.Width < previewSize.Width || boundedPreview.Height < previewSize.Height)
                     {
                         previewSize = boundedPreview;
-                        _gpuPreviewW = swap ? previewSize.Height : previewSize.Width;
-                        _gpuPreviewH = swap ? previewSize.Width : previewSize.Height;
-                        _glView.SetStreamSize(previewSize.Width, previewSize.Height);
-                        _glView.SetFrameGeometry(_gpuPreviewW, _gpuPreviewH, _isFront);
+                        ApplyPreviewGeometry(previewSize.Width, previewSize.Height);
                         try
                         {
                             _session = await CreateCaptureSessionWithFallbackAsync(_device, surfacesWithoutJpegBurst, _activePhysicalCameraId, ct).ConfigureAwait(false);
@@ -2482,11 +2548,20 @@ namespace Fujify.Android
 
             // HUD convention (see CameraLevelMath.ComputeHorizonAngleDeg): the line represents the
             // horizon, not the phone. A clockwise roll (gx < 0) yields a negative angle so the line
-            // stays parallel to the real horizon instead of inclining with the device.
-            double rawDeg = CameraLevelMath.ComputeHorizonAngleDeg(gx, gy, _cachedDisplayRotationDeg);
+            // stays parallel to the real horizon instead of inclining with the device. The display
+            // rotation must come from the live display: a session opened in portrait still samples
+            // the sensor after the UI rotated, and the stale cache would show the phone tilt as ~90°.
+            _liveDisplayRotationDeg = ReadDisplayRotationDeg();
+            double rawDeg = CameraLevelMath.ComputeHorizonAngleDeg(gx, gy, _liveDisplayRotationDeg);
 
-            double diff = CameraLevelMath.ShortestDeltaDeg(_smoothedRollDeg, rawDeg);
-            _smoothedRollDeg = CameraLevelMath.NormalizeDeg(_smoothedRollDeg + diff * 0.25);
+            // A display rotation changes the raw angle by a quarter turn. Snap the smoothed value to
+            // the compensated reading instead of sliding through 45° of bogus tilt on the way.
+            bool rotationChanged = _levelRotationDeg != _liveDisplayRotationDeg;
+            _levelRotationDeg = _liveDisplayRotationDeg;
+            _smoothedRollDeg = rotationChanged
+                ? rawDeg
+                : CameraLevelMath.NormalizeDeg(_smoothedRollDeg +
+                    CameraLevelMath.ShortestDeltaDeg(_smoothedRollDeg, rawDeg) * 0.25);
 
             long now = Java.Lang.JavaSystem.CurrentTimeMillis();
             if (now - _lastLevelDispatchMs >= 40)

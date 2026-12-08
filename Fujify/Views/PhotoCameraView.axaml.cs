@@ -121,9 +121,13 @@ namespace Fujify.Views
             if (_attachedVm != null)
             {
                 _attachedVm.IsLandscapeLayout = isLandscape;
+                // The activity already re-reads the display on its configuration change; this second
+                // pass runs after the new bounds are measured, when the platform rotation is current.
+                _attachedVm.RefreshCameraOrientation();
             }
             ApplyLayoutInsets();
             ApplyOptionsSheetChrome();
+            UpdatePreviewOverlayBounds();
         }
 
         private void AttachPinchZoomHandlers()
@@ -264,9 +268,32 @@ namespace Fujify.Views
 
             int fw = _attachedVm?.PreviewFrameWidth ?? 1080;
             int fh = _attachedVm?.PreviewFrameHeight ?? 1440;
-            var (w, h) = CameraZoomHelper.ComputeAspectFitSize(cw, ch, fw, fh);
+            var (w, h) = _isLandscapeLayout
+                ? ComputeAspectFillSize(cw, ch, fw, fh)
+                : CameraZoomHelper.ComputeAspectFitSize(cw, ch, fw, fh);
             _previewOverlayBox.Width = w;
             _previewOverlayBox.Height = h;
+        }
+
+        /// <summary>
+        /// Centre-crop size matching the landscape viewfinder, which covers the display rather than
+        /// letterboxing. The framing grid then stays over the visible image instead of a portrait strip.
+        /// </summary>
+        private static (double Width, double Height) ComputeAspectFillSize(double containerWidth, double containerHeight, int frameWidth, int frameHeight)
+        {
+            if (containerWidth <= 0 || containerHeight <= 0 || frameWidth <= 0 || frameHeight <= 0)
+            {
+                return (Math.Max(0, containerWidth), Math.Max(0, containerHeight));
+            }
+
+            double srcAspect = (double)frameWidth / frameHeight;
+            double dstAspect = containerWidth / containerHeight;
+            if (dstAspect > srcAspect)
+            {
+                return (containerWidth, containerWidth / srcAspect);
+            }
+
+            return (containerHeight * srcAspect, containerHeight);
         }
 
         private void OnViewfinderPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -377,15 +404,19 @@ namespace Fujify.Views
             }
         }
 
-        /// <summary>Keeps the options sheet inside a short landscape viewport: centred instead of docked to
-        /// the bottom, with a scroll area capped to the remaining height.</summary>
+        /// <summary>
+        /// The options sheet docks to the TOP and appears by growing downward, matching the film-recipe
+        /// drawer. In a short landscape viewport it is capped to the remaining height and stays
+        /// scrollable instead of running off the screen.
+        /// </summary>
         private void ApplyOptionsSheetChrome()
         {
             if (_optionsSheetPanel != null)
             {
-                _optionsSheetPanel.VerticalAlignment = _isLandscapeLayout
-                    ? Avalonia.Layout.VerticalAlignment.Center
-                    : Avalonia.Layout.VerticalAlignment.Bottom;
+                _optionsSheetPanel.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Top;
+                _optionsSheetPanel.MaxHeight = _isLandscapeLayout && Bounds.Height > 0
+                    ? Math.Max(200, Bounds.Height - 24)
+                    : double.PositiveInfinity;
             }
             if (_optionsScrollViewer != null)
             {
