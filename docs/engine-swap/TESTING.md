@@ -1765,3 +1765,50 @@ and the six SHA-256 hashes are identical to master (D60
 `8094dc71...`/`4cc2025b...`). The full `-All` gate is not run here.
 Device-unverified for the owner: that landscape is usable again (upright
 viewfinder, visible HUD); the owner confirms on device.
+
+Camera landscape rotate HUD (2026-12-08), smoke gate only. Branch
+`feat/camera-landscape-rotate` (`e91784c`) merged with `--no-ff` on top of
+`53c0ce6` as `c15b4c4`; master did not move during the work (merge-tree of
+`wip/engine-switch` x master and master x the feature was clean), so the
+integrated tree equals the tested branch tree. The landscape HUD is again the
+portrait arrangement rotated, but the rotation is now layout-aware: the new
+`CameraHudRotationHost` measures `CameraHudOverlayGrid` at swapped (portrait)
+bounds and rotates it -90 degrees (counter-clockwise) with a render transform
+whose matrix maps the overlay rect exactly onto the padded window rect, so the
+rotated HUD covers the window and cannot be clipped to a portrait strip (the
+previous attempt sized the grid manually inside a clipping host). The host's
+padding is screen-space: portrait keeps the classic outer margin, landscape
+maps the portrait margins onto the matching screen edges. The live viewfinder
+(`ViewfinderRootGrid` and its GPU slot, overlays, level, histogram) was not
+modified, stays outside the rotated host and carries no rotation; its P2c
+aspect/overlay math is untouched. Label-bearing elements (back, format/REC/
+queue badges, PRO/Recipe/Options, recipe and expert panels, zoom badge, lens
+chips, every film chip, gallery, flip) are counter-rotated +90 with
+`LayoutTransformControl`, so their footprint swaps and they read upright; the
+round shutter and the Photo/Video switch intentionally keep the layout
+rotation. Result on screen: top bar/actions on the left edge (actions top,
+back bottom), shutter mid-right with gallery below and flip above, the
+Photo/Video switch on the outer right edge, the LUT rail vertical on the
+right and the lens row vertical just inboard of it. LUT chips are counter-
+rotated per item, width-limited to 88 px in landscape (`LutItemWidth`, NaN in
+portrait) with wrapped titles. The camera options sheet is now a full-width
+tile `UniformGrid` (2 columns portrait, 4 landscape) without a dimming scrim;
+the close button or a tap on the empty backdrop dismisses it. New headless
+`CameraHudLayoutTests` (22 cases) pin: axis/threshold, the counter-clockwise
+direction (top bar left, shutter right), matrix coverage of the padded window,
+the real host's measure/arrange in both orientations, representative-element
+containment/side placement/reading orientation at 2400x1080, 1920x1080 and
+1440x1080, viewfinder layer separation and no-clip/no-manual-rotation markup
+invariants, and the LUT width/wrap rule (markup + VM). Local gate: Fujify
+Debug win-x64, Android Release android-arm64 APK and iOS Release ios-arm64
+(signing disabled) build with 0 warnings / 0 errors. Targeted smoke on the
+merged tip: 260/260 passed (all `Camera*` test classes plus
+`DefaultEngineByteIdentityTests`), and the six SHA-256 hashes are identical
+to master (D60 `662813ef...`/`5cb59070...`, X-T4 `82881108...`/`21cb9ad7...`,
+Z6 `8094dc71...`/`4cc2025b...`). The full `-All` gate is not run here.
+Device-unverified for the owner: landscape placement/rotation direction and
+counter-rotated element visuals, touch hit-testing through the rotation,
+LUT rail order/wrap/legibility, zoom/lens rail and modal placement, options
+tile density and backdrop dismissal, safe-area mapping under a notch, and the
+GL viewfinder staying upright with the rotated HUD compositing above it.
+Expect one visual iteration.
