@@ -4655,7 +4655,17 @@ namespace Fujify.ViewModels
 
                 _activeFullRaw = fullRaw;
                 _activeDisplayRaw = displayRaw;
-                ReplaceActiveImages(openImage, openImage);
+                // GreyCard has no separate display picture: a fit preview
+                // drawn from the full open resizes the whole develop on
+                // every slider tick. Keep the reduced preview open for the
+                // display seam; zoom, retouch and export use the full one.
+                IOpenImage previewImage =
+                    IsGreyCardPreviewActive &&
+                    _activePreviewOpenImage is GreyCardOpenImage reduced &&
+                    !ReferenceEquals(reduced, openImage)
+                        ? reduced
+                        : openImage;
+                ReplaceActiveImages(previewImage, openImage);
                 RebuildSeamImages();
                 bool keepLowResCropProxy = IsCropMode && _activePreviewRaw != null;
                 bool deferMobileHeavyWork = (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()) && IsFitZoom && !IsBeforeAfterActive && !IsComparingOriginal;
