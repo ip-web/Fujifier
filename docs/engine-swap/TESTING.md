@@ -1672,3 +1672,41 @@ the graded still JPEG only. Device-unverified for the owner: overlay visuals
 cancellation on the real shutter/back, actual JPEG-quality file sizes and
 artifacts, front-mirror result in the saved photo, shutter-sound on both
 platforms, Android volume-key capture, and the WB preset look on real light.
+
+Camera P2c aspect ratio for preview and still/burst JPEG (2026-12-08), smoke
+gate only. Merged on top of `bb68851` as `bd91d51` (no concurrent merge
+landed; the integrated tree equals the tested branch tree `fe03739`). New
+persisted `CameraSettings.AspectRatio` (default "4:3", options 4:3 / 16:9 /
+1:1, normalized through the pure `CameraAspectRatio`, long-edge/short-edge so
+it applies to portrait and landscape alike). Camera options sheet row cycles
+the choice; the label string `CamOptionsAspect` is added to all 12 languages
+(the numeric values are not translated). Preview WYSIWYG: the CPU preview
+centre-crops the graded frame before the bitmap upload
+(`OnCameraFrameReceived`), the Android GL viewfinder applies the same centre
+crop at draw time via a new display-only `ICameraViewfinderHost.SetAspectRatio`
+(the offscreen composite, video recorder and outputs are untouched), and the
+HUD framing overlay computes its box from the same crop so grid/level/
+histogram align to the visible frame. Landscape keeps today's aspect-fill only
+for the 4:3 default; any crop uses aspect-fit. Capture: the shared grading
+seam crops after EXIF orientation + mirror (`ApplyRecipeToJpegFileAsync`) and
+the JPEG-burst seam does the same (`ApplyPreparedRecipeToBgraJpegFileAsync` /
+`CameraBurstProcessor.ProcessAsync`), so single graded JPEGs and burst frames
+share one crop and the encoded JPEG dimensions equal the preview crop. 4:3 /
+null is a true no-op (same buffer, no allocation). DNG policy: single and
+stacked DNG stay full-frame; no DefaultCropOrigin/DefaultCropSize tag was
+added because the editor-side honouring of such tags was not verified here,
+so the DNG-aspect decision is escalated, not attempted. Video is unaffected
+(video plan/codec untouched). Local gate: Fujify Debug win-x64, Android
+Release android-arm64 APK and iOS Release ios-arm64 (signing disabled) build
+with 0 warnings / 0 errors. Targeted smoke on the integrated tip: 43/43
+passed (`CameraAspectRatioTests`, `CameraBurstGradingProcessorTests`,
+`CameraBurstBgraTests`, `CameraBurstGradingConverterTests`,
+`CameraModeFixTests`, `DefaultEngineByteIdentityTests`), and the six SHA-256
+hashes are identical to master (D60 `662813ef...`/`5cb59070...`, X-T4
+`82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`). The full `-All`
+gate is not run here. Device-unverified for the owner: preview-vs-captured
+JPEG framing per aspect (portrait and landscape), GL crop/mirror/rotation
+combination correctness, HUD overlay alignment over the cropped frame,
+single and burst JPEG dimensions on real sensors, and front-camera mirror +
+aspect together. Escalation: whether DNG should also be cropped by aspect
+requires a RAW-writer/editor contract decision.
