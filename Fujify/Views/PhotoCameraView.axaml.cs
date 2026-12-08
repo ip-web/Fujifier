@@ -230,6 +230,8 @@ namespace Fujify.Views
             {
                 _attachedVm.IsLandscapeLayout = false;
             }
+            // Drop the volume-key bridge so the activity stops routing keys to a detached screen.
+            CameraVolumeShutterBridge.TryTriggerShutter = null;
         }
 
         protected override void OnDataContextChanged(EventArgs e)
@@ -247,6 +249,11 @@ namespace Fujify.Views
                 _attachedVm.PropertyChanged += OnViewModelPropertyChanged;
                 _attachedVm.IsLandscapeLayout = _isLandscapeLayout;
             }
+            // Android's activity forwards volume keys through this bridge only while the camera
+            // screen is attached, so other workspaces never lose their volume control.
+            CameraVolumeShutterBridge.TryTriggerShutter = _attachedVm != null
+                ? new Func<bool>(_attachedVm.TryCaptureFromVolumeKey)
+                : null;
             UpdatePreviewOverlayBounds();
         }
 

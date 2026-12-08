@@ -327,6 +327,26 @@ namespace Fujify.iOS
             });
         }
 
+        /// <summary>
+        /// Plays the OS camera shutter sound without blocking the capture. Uses the system sound
+        /// (1108) so no bundled asset is required; failures never affect the photo.
+        /// </summary>
+        private void PlayShutterSound()
+        {
+            try
+            {
+                if (_lastSettings?.ShutterSound == false) return;
+                AudioServicesPlaySystemSound(1108);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Fujify iOS Camera] Shutter sound skipped: {ex.Message}");
+            }
+        }
+
+        [System.Runtime.InteropServices.DllImport("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox")]
+        private static extern void AudioServicesPlaySystemSound(uint inSystemSoundID);
+
         public async Task<CameraCaptureResult> CapturePhotoAsync(bool captureRaw, CancellationToken ct = default)
         {
             var tcs = new TaskCompletionSource<CameraCaptureResult>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -367,6 +387,7 @@ namespace Fujify.iOS
                     var conn = _photoOutput.ConnectionFromMediaType(AVMediaTypes.Video.GetConstant()!);
                     ApplyConnectionOrientation(conn);
 
+                    PlayShutterSound();
                     _photoOutput.CapturePhoto(photoSettings, this);
                 }
                 catch (Exception ex)
@@ -418,6 +439,7 @@ namespace Fujify.iOS
                     }
 
                     LockBurstExposureAndWhiteBalance();
+                    PlayShutterSound();
 
                     // Ask for packed BGRA preview photos so each frame arrives as display-referred
                     // pixels; devices that do not list BGRA fall back to Skia-decoding the JPEG.

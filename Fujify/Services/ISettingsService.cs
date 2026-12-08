@@ -173,7 +173,15 @@ namespace Fujify.Services
         // Preview defaults
         public string GridMode { get; set; } = "RuleOfThirds"; // see GridModes
         public bool ShowLevel { get; set; } = true;
+        public bool ShowHistogram { get; set; } = false;
         public string PreviewQuality { get; set; } = "Auto"; // see PreviewQualities
+
+        // Shooting defaults (batch 1). Encode/geometry/preview only: no color pipeline math.
+        public int SelfTimerSeconds { get; set; } = 0; // 0=Off, 3, 5, 10; see CameraSelfTimer
+        public string JpegQuality { get; set; } = "High"; // see CameraJpegQuality
+        public bool MirrorFrontCapture { get; set; } = false;
+        public bool ShutterSound { get; set; } = true;
+        public bool VolumeButtonShutter { get; set; } = false; // Android only; hidden on iOS
 
         // Video recording defaults. The settings hub shows only options the device advertises
         // (see CameraVideoCapabilities); unsupported persisted values fall back at record time.
@@ -228,6 +236,8 @@ namespace Fujify.Services
             BurstFrameCount = ClampBurstFrameCount(BurstFrameCount);
             GridMode = NormalizeGridMode(GridMode);
             PreviewQuality = NormalizePreviewQuality(PreviewQuality);
+            SelfTimerSeconds = Camera.CameraSelfTimer.NormalizeSeconds(SelfTimerSeconds);
+            JpegQuality = Camera.CameraJpegQuality.Normalize(JpegQuality);
             VideoResolution = Camera.CameraVideoSettingsPlanner.NormalizeResolution(VideoResolution);
             VideoCodec = string.Equals(VideoCodec?.Trim(), "HEVC", System.StringComparison.OrdinalIgnoreCase) ? "HEVC" : "H264";
             VideoFrameRate = VideoFrameRate >= 60 ? 60 : 30;
