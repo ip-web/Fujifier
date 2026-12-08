@@ -2066,17 +2066,52 @@ namespace Fujify.ViewModels
         public async Task SwitchLensAsync(string lensId)
         {
             if (_cameraService == null || string.IsNullOrWhiteSpace(lensId)) return;
+            if (IsCapturing || IsBurstCapturing) return;
+
+            // A flip shares the session gate with start/stop/pause/resume, so it cannot interleave
+            // with an in-flight open or close of the platform camera.
+            await _sessionGate.WaitAsync();
             try
             {
+                if (!_isRunning || _cameraService == null) return;
+
                 _isPinchingZoom = false;
-                var caps = await _cameraService.SwitchLensAsync(lensId);
-                ApplyCapabilities(caps);
-                PushHardwareSettings();
+                OnPropertyChanged(nameof(IsZoomBadgeVisible));
+                // A lens hop rewrites the total zoom, so the next pinch must send even if it lands
+                // near the ratio the previous lens had.
+                Volatile.Write(ref _lastSentZoom, float.NaN);
+                Interlocked.Exchange(ref _zoomFlushPending, 0);
+
+                var service = _cameraService;
+                MobileCameraCapabilities? caps = null;
+                try
+                {
+                    caps = await service.SwitchLensAsync(lensId);
+                }
+                catch (Exception ex)
+                {
+                    caps = null;
+                    StatusMessage = $"Lens switch failed: {ex.Message}";
+                    ShowToast(StatusMessage);
+                    return;
+                }
+
+                if (caps == null || !caps.IsAvailable)
+                {
+                    StatusMessage = $"Lens switch failed: {lensId}";
+                    ShowToast(StatusMessage);
+                    return;
+                }
+
+                ApplyBurstStatus(() =>
+                {
+                    ApplyCapabilities(caps);
+                    PushHardwareSettings();
+                });
             }
-            catch (Exception ex)
+            finally
             {
-                StatusMessage = $"Lens switch failed: {ex.Message}";
-                ShowToast(StatusMessage);
+                _sessionGate.Release();
             }
         }
 

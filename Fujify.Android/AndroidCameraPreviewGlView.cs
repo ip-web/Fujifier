@@ -759,16 +759,30 @@ namespace Fujify.Android
         /// <summary>
         /// Draws the composited viewfinder into the UI slot with the live display rotation applied.
         /// Portrait keeps the aspect-fit letterbox; landscape (rotation 90/270) centre-crops so the
-        /// live image covers the display instead of leaving black side bars.
+        /// live image covers the display instead of leaving black side bars. The front camera is
+        /// mirrored horizontally in display space here, after the display rotation, so the selfie
+        /// preview reads left-right as in a mirror in both portrait and landscape. The mirror is a
+        /// canvas transform only: the offscreen frame, the recorder and the saved JPEG/DNG stay
+        /// untouched.
         /// </summary>
         private void DrawOutputImage(SKCanvas canvas, SKRect destBounds, Action<SKRect> drawContent)
         {
             if (destBounds.Width <= 0 || destBounds.Height <= 0) return;
 
+            float centerX = destBounds.Left + destBounds.Width * 0.5f;
             int rotation = _displayRotationDeg;
             if (rotation == 0 || rotation == 180)
             {
+                if (!_mirrorH)
+                {
+                    drawContent(ComputeAspectFitRect(destBounds, _outputW, _outputH));
+                    return;
+                }
+
+                canvas.Save();
+                MirrorHorizontally(canvas, centerX);
                 drawContent(ComputeAspectFitRect(destBounds, _outputW, _outputH));
+                canvas.Restore();
                 return;
             }
 
@@ -776,7 +790,6 @@ namespace Fujify.Android
             // orientation, so the remaining rotation to face the live display is counter-clockwise
             // by the display rotation.
             float rotationCw = (360 - rotation) % 360;
-            float centerX = destBounds.Left + destBounds.Width * 0.5f;
             float centerY = destBounds.Top + destBounds.Height * 0.5f;
 
             // In the rotated drawing space the visible slot is the UI slot rotated by -rotation,
@@ -787,9 +800,23 @@ namespace Fujify.Android
 
             canvas.Save();
             canvas.ClipRect(destBounds);
+            if (_mirrorH)
+            {
+                // The mirror is applied before (outside) the display rotation, so it stays a
+                // display-space left-right flip after the buffer is rotated into landscape.
+                MirrorHorizontally(canvas, centerX);
+            }
             canvas.RotateDegrees(rotationCw, centerX, centerY);
             drawContent(ComputeAspectFillRect(viewport, _outputW, _outputH));
             canvas.Restore();
+        }
+
+        /// <summary>Flips the composite left-right about the vertical axis through <paramref name="pivotX"/>.</summary>
+        private static void MirrorHorizontally(SKCanvas canvas, float pivotX)
+        {
+            canvas.Translate(pivotX, 0f);
+            canvas.Scale(-1f, 1f);
+            canvas.Translate(-pivotX, 0f);
         }
 
         private static SKRect ComputeAspectFillRect(SKRect bounds, int srcW, int srcH)

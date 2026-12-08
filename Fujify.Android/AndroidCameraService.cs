@@ -74,6 +74,24 @@ namespace Fujify.Android
         private (string LensId, float TotalZoom, float HwZoom)? _pendingZoomOverride;
         private readonly SemaphoreSlim _zoomSwitchLock = new(1, 1);
 
+        /// <summary>
+        /// Serializes every operation that opens or closes the Camera2 pipeline (start, stop, lens
+        /// switch, including the implicit switch after a new GL surface). Zoom writes take this gate
+        /// from inside <see cref="SwitchLensInternalAsync"/> only, never from the other lifecycle
+        /// methods, so the lock order stays zoom switch -> session gate and cannot deadlock.
+        /// </summary>
+        private readonly SemaphoreSlim _sessionGate = new(1, 1);
+
+        /// <summary>
+        /// Bumped by every pipeline close. An open that was in flight when the close happened
+        /// carries the old value and must not publish (or close) the device of the next session.
+        /// </summary>
+        private int _openGeneration;
+
+        /// <summary>True between <see cref="StartAsync"/> and <see cref="StopAsync"/>: the session
+        /// is wanted by the app. A switch must reopen a stopped/lost pipeline only while wanted.</summary>
+        private volatile bool _cameraWanted;
+
         /// <summary>Lens list/routes of the last full camera enumeration, reused by zoom ticks.</summary>
         private List<CameraLensOption>? _cachedLenses;
         private int _cachedLensesFailedProfileCount = -1;
@@ -247,7 +265,7 @@ namespace Fujify.Android
         private void OnGlPreviewSurfaceReady(Surface surface)
         {
             _glSurfaceTcs?.TrySetResult(surface);
-            if (_device != null && !_isClosing && !string.IsNullOrEmpty(_activeLensId) &&
+            if (_cameraWanted && _device != null && !_isClosing && !string.IsNullOrEmpty(_activeLensId) &&
                 !ReferenceEquals(_activePreviewTargetSurface, surface))
             {
                 _ = Task.Run(async () =>
@@ -268,53 +286,71 @@ namespace Fujify.Android
 
         public async Task<MobileCameraCapabilities> StartAsync(string? preferredLensId = null, CancellationToken ct = default)
         {
-            _isClosing = false;
-            _sessionLost = false;
-            RefreshCachedDisplayRotation();
-
-            bool granted = await _activity.RequestCameraPermissionAsync();
-            if (!granted || _manager == null)
+            await _sessionGate.WaitAsync(ct).ConfigureAwait(false);
+            try
             {
-                return new MobileCameraCapabilities { IsAvailable = false };
-            }
+                _cameraWanted = true;
+                _isClosing = false;
+                _sessionLost = false;
+                RefreshCachedDisplayRotation();
 
-            StartBackgroundThread();
-            StartLevelSensor();
-            // A new session re-reads the camera topology: lenses can change between sessions and the
-            // failed physical-output profiles may have grown since the last enumeration.
-            var lenses = GetLenses(forceRefresh: true);
-            if (lenses.Count == 0)
+                bool granted = await _activity.RequestCameraPermissionAsync().ConfigureAwait(false);
+                if (!granted || _manager == null)
+                {
+                    return new MobileCameraCapabilities { IsAvailable = false };
+                }
+
+                StartBackgroundThread();
+                StartLevelSensor();
+                // A new session re-reads the camera topology: lenses can change between sessions and the
+                // failed physical-output profiles may have grown since the last enumeration.
+                var lenses = GetLenses(forceRefresh: true);
+                if (lenses.Count == 0)
+                {
+                    return new MobileCameraCapabilities { IsAvailable = false };
+                }
+
+                string targetId = !string.IsNullOrWhiteSpace(preferredLensId) && lenses.Any(l => l.Id == preferredLensId)
+                    ? preferredLensId
+                    : (lenses.FirstOrDefault(l => !l.IsFront && l.Label.StartsWith("1x", StringComparison.OrdinalIgnoreCase))?.Id
+                       ?? lenses.FirstOrDefault(l => !l.IsFront)?.Id
+                       ?? lenses[0].Id);
+
+                await OpenCameraInternalAsync(targetId, lenses, ct).ConfigureAwait(false);
+
+                // A device that closed while opening (OnDisconnected/OnError before or during the open)
+                // leaves no session behind: report it as unavailable so the caller can decide to retry
+                // instead of showing a frozen preview over a dead device.
+                if (_device == null || _session == null)
+                {
+                    _capabilities = new MobileCameraCapabilities { IsAvailable = false };
+                }
+
+                CapabilitiesChanged?.Invoke(_capabilities);
+                return _capabilities;
+            }
+            finally
             {
-                return new MobileCameraCapabilities { IsAvailable = false };
+                _sessionGate.Release();
             }
-
-            string targetId = !string.IsNullOrWhiteSpace(preferredLensId) && lenses.Any(l => l.Id == preferredLensId)
-                ? preferredLensId
-                : (lenses.FirstOrDefault(l => !l.IsFront && l.Label.StartsWith("1x", StringComparison.OrdinalIgnoreCase))?.Id
-                   ?? lenses.FirstOrDefault(l => !l.IsFront)?.Id
-                   ?? lenses[0].Id);
-
-            await OpenCameraInternalAsync(targetId, lenses, ct);
-
-            // A device that closed while opening (OnDisconnected/OnError before or during the open)
-            // leaves no session behind: report it as unavailable so the caller can decide to retry
-            // instead of showing a frozen preview over a dead device.
-            if (_device == null || _session == null)
-            {
-                _capabilities = new MobileCameraCapabilities { IsAvailable = false };
-            }
-
-            CapabilitiesChanged?.Invoke(_capabilities);
-            return _capabilities;
         }
 
         public async Task StopAsync()
         {
-            _isClosing = true;
-            await StopVideoRecordingAsync();
-            StopLevelSensor();
-            CloseCameraInternal();
-            StopBackgroundThread();
+            await _sessionGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                _cameraWanted = false;
+                _isClosing = true;
+                await StopVideoRecordingAsync().ConfigureAwait(false);
+                StopLevelSensor();
+                CloseCameraInternal();
+                StopBackgroundThread();
+            }
+            finally
+            {
+                _sessionGate.Release();
+            }
         }
 
         public async Task<MobileCameraCapabilities> SwitchLensAsync(string lensId, CancellationToken ct = default)
@@ -376,9 +412,62 @@ namespace Fujify.Android
             CancellationToken ct)
         {
             if (_manager == null || string.IsNullOrWhiteSpace(lensId)) return _capabilities;
+
+            // Every pipeline open/close shares this gate, so an explicit flip cannot interleave with
+            // a start, a stop, or the implicit switch that a new GL surface triggers. A switch that
+            // was queued behind a stop must not resurrect a session the app has already closed.
+            await _sessionGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (!_cameraWanted)
+                {
+                    Log.Info("FujifierCamera", $"Lens switch '{lensId}' ignored: the camera session is stopped.");
+                    return _capabilities;
+                }
+
+                return await SwitchLensCoreAsync(lensId, zoomOverride, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                _sessionGate.Release();
+            }
+        }
+
+        private async Task<MobileCameraCapabilities> SwitchLensCoreAsync(
+            string lensId,
+            (string LensId, float TotalZoom, float HwZoom)? zoomOverride,
+            CancellationToken ct)
+        {
             RefreshCachedDisplayRotation();
 
             var lenses = GetLenses(forceRefresh: false);
+
+            // CameraDevice was closed by a stop/loss (or was never opened): recover by building a
+            // fresh pipeline around the requested lens instead of surfacing "already closed".
+            if (_device == null || _session == null || _previewBuilder == null || _sessionLost)
+            {
+                Log.Info("FujifierCamera", $"Lens switch '{lensId}': the session was stopped or lost, reopening from a clean state.");
+                _pendingZoomOverride = zoomOverride;
+                if (_device != null || _session != null || _previewBuilder != null)
+                {
+                    _isClosing = true;
+                    CloseCameraInternal();
+                    await Task.Delay(60, ct).ConfigureAwait(false);
+                }
+                _isClosing = false;
+                _sessionLost = false;
+                lenses = GetLenses(forceRefresh: true);
+                StartBackgroundThread();
+                StartLevelSensor();
+                await OpenCameraInternalAsync(lensId, lenses, ct).ConfigureAwait(false);
+                if (_device == null || _session == null)
+                {
+                    _capabilities = new MobileCameraCapabilities { IsAvailable = false };
+                }
+                CapabilitiesChanged?.Invoke(_capabilities);
+                return _capabilities;
+            }
+
             var matchedLens = lenses.FirstOrDefault(l => string.Equals(l.Id, lensId, StringComparison.Ordinal));
             float targetTotalZoom = zoomOverride.HasValue && string.Equals(zoomOverride.Value.LensId, lensId, StringComparison.Ordinal)
                 ? zoomOverride.Value.TotalZoom
@@ -390,8 +479,7 @@ namespace Fujify.Android
             // no capture-session rebuild, and the GPU viewfinder SurfaceTexture keeps receiving
             // frames. Only a real lens/physical-camera hop still needs a rebuild.
             bool hasRoute = _lensRoutes.TryGetValue(lensId, out var route);
-            bool sessionReady = _device != null && _session != null && _previewBuilder != null;
-            bool sameCamera = hasRoute && sessionReady && string.Equals(_activeCameraId, route.CameraId, StringComparison.Ordinal);
+            bool sameCamera = hasRoute && string.Equals(_activeCameraId, route.CameraId, StringComparison.Ordinal);
             bool sameRoute = sameCamera && string.Equals(_activePhysicalCameraId, route.PhysicalCameraId, StringComparison.Ordinal);
             if (hasRoute && sameCamera && !sameRoute &&
                 string.Equals(_activeLensId, lensId, StringComparison.Ordinal) &&
@@ -423,7 +511,11 @@ namespace Fujify.Android
             await Task.Delay(60, ct).ConfigureAwait(false);
             _isClosing = false;
             StartBackgroundThread();
-            await OpenCameraInternalAsync(lensId, lenses, ct);
+            await OpenCameraInternalAsync(lensId, lenses, ct).ConfigureAwait(false);
+            if (_device == null || _session == null)
+            {
+                _capabilities = new MobileCameraCapabilities { IsAvailable = false };
+            }
             CapabilitiesChanged?.Invoke(_capabilities);
             return _capabilities;
         }
@@ -433,7 +525,7 @@ namespace Fujify.Android
         /// repeating request changes (<see cref="ConfigureBuilder"/> writes the new
         /// <c>CONTROL_ZOOM_RATIO</c> / <c>ScalerCropRegion</c>), so the device, the capture session and
         /// the preview surfaces (including the GL viewfinder SurfaceTexture) are all reused.
-        /// Must be called with <see cref="_zoomSwitchLock"/> held.
+        /// Must be called with the session gate held (and, from a zoom write, <see cref="_zoomSwitchLock"/> too).
         /// </summary>
         private void ApplyZoomInPlace(
             string lensId,
@@ -1004,6 +1096,7 @@ namespace Fujify.Android
         private async Task OpenCameraInternalAsync(string lensId, List<CameraLensOption> lenses, CancellationToken ct)
         {
             if (_manager == null || _bgHandler == null) return;
+            int openGeneration = Volatile.Read(ref _openGeneration);
 
             var route = _lensRoutes.TryGetValue(lensId, out var r)
                 ? r
@@ -1156,8 +1249,19 @@ namespace Fujify.Android
             _manager.OpenCamera(_activeCameraId, new DeviceStateCallback(openTcs, this), _bgHandler);
 
             using var reg = ct.Register(() => openTcs.TrySetCanceled(ct));
-            _device = await openTcs.Task.ConfigureAwait(false);
-            if (_device == null || _isClosing || ct.IsCancellationRequested) return;
+            CameraDevice? openedDevice = await openTcs.Task.ConfigureAwait(false);
+
+            // A close tore the pipeline down while this open was in flight (session lost, a
+            // superseding switch or stop): drop the device this open just produced. Closing it here, instead of
+            // through CloseCameraInternal, keeps a stale open from closing the device that the next
+            // open has just published.
+            if (Volatile.Read(ref _openGeneration) != openGeneration || _isClosing || ct.IsCancellationRequested)
+            {
+                try { openedDevice?.Close(); } catch { }
+                return;
+            }
+            _device = openedDevice;
+            if (_device == null) return;
 
             // If GL SurfaceTexture finished initializing while CameraDevice was opening, upgrade before creating session
             if (!useGpuPreview && _glView?.PreviewSurface is { IsValid: true } lateSurf)
@@ -1266,6 +1370,13 @@ namespace Fujify.Android
                     if (minZoom > 0f && minZoom < 1.0f) _activeZoomRatio = minZoom;
                 }
                 _session = await CreateCaptureSessionWithFallbackAsync(_device, baseSurfaces, null, ct).ConfigureAwait(false);
+            }
+
+            if (Volatile.Read(ref _openGeneration) != openGeneration)
+            {
+                try { _session?.Close(); } catch { }
+                _session = null;
+                return;
             }
 
             if (_session != null && _device != null && !_isClosing && !ct.IsCancellationRequested)
@@ -1449,6 +1560,10 @@ namespace Fujify.Android
         {
             lock (_sync)
             {
+                // Bump the open generation first: an open still awaiting its device callback carries
+                // the pre-close value and must drop its own device instead of leaking it into the
+                // pipeline the next session is about to build.
+                Interlocked.Increment(ref _openGeneration);
                 Volatile.Write(ref _lastAppliedTotalZoom, float.NaN);
                 try { _session?.StopRepeating(); } catch { }
                 try { _session?.Close(); } catch { }
