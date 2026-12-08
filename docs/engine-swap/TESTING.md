@@ -1557,3 +1557,47 @@ eviction/reboot, MediaStore/share of Documents-dir files, Balanced/
 Performance preview look and frame rate (including nearest-aspect stream
 choice on 4:3 sensors), the reopen notice behaviour, and the actual
 stabilization crop/effect on supported hardware.
+
+Camera Phase-1 device-bug fixes (2026-12-08). Three workstreams merged on
+top of `2ed6aef`: gallery UX (`10c9a52`), landscape viewfinder/level/HUD
+(`b4fac0b`) and front-lens switching (`061ff5a`). The gallery is now
+inset-aware, has a full-screen viewer with paging, pinch/pan/double-tap
+zoom, complete filename chrome, share/open-RAW actions, and closes back to
+the live camera instead of the editor; the HUD thumbnail is clipped and
+rounded inside its slot. Landscape no longer draws a rotated portrait
+strip: the GPU offscreen frame stays in the sensor's natural orientation,
+the live display rotation is applied at the final Skia composite with
+centre-crop fill, and the level samples the live display rotation (with a
+display-rotation snap) instead of the session cache, so 0/90/180/270 all
+read zero; iOS subtracts the interface orientation through the same math.
+The landscape top actions stack vertically (settings gear removed from the
+row), the LUT strip is a fixed vertical left rail, Photo/Video labels are
+explicitly centred, and the options sheet docks top with the recipe-panel
+blur styling. Front/back flips now share a session gate with
+start/stop/pause/resume, stale opens are dropped by generation, a stopped
+or lost pipeline is reopened cleanly on switch, and the front preview is
+mirrored in the display composite only. Capture JPEG/DNG orientation and
+pixels are unchanged (separate live rotation reads). Note: the G2 agent
+was cut off by the daily model quota mid-run; its worktree contained a
+complete fix which the orchestrator independently verified (31/31 targeted
+smoke) and committed before merging. Local gate: Fujify Debug win-x64,
+Android Release android-arm64 APK and iOS Release ios-arm64 (signing
+disabled) build with 0 warnings / 0 errors. `run-tests-batched.ps1 -All`
+ran 130 class processes in 813.3 s, all exit 0 (including
+`CameraGalleryViewerTests`, `CameraLensSwitchSerializationTests`,
+`CameraLevelMathTests`, `CameraModeFixTests`, `CameraBurstUiTests`, the
+native and GreyCard Study classes), and `DefaultEngineByteIdentityTests`
+kept the six SHA-256 hashes identical (D60 `662813ef...`/`5cb59070...`,
+X-T4 `82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`).
+Device-unverified for the owner: landscape fill/uprightness and the
+composite rotation direction on the real sensor/HAL, live-rotation
+timing while rotating and starting in landscape, level sign in
+landscape L/R and upside down (Android and iOS), vertical rails/pill
+centring/top-docked sheet, gallery viewer zoom/pan/swipe feel and insets,
+front/back flip on cold start and after lock/resume, front-preview mirror,
+and thumbnail clipping. Escalations: the options sheet appears by growing
+down from the top rather than a timed slide; reverse portrait (display
+rotation 180) is centre-fit without the extra rotation/crop applied to
+90/270; capture EXIF still uses the session-cached rotation (pre-existing,
+kept per the capture-identical guardrail); a narrow stale-device window
+remains if a close races the final publish of an in-flight open.
