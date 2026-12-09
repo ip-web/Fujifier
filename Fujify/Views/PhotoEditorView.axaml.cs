@@ -40,8 +40,6 @@ namespace Fujify.Views
         private Canvas? _imageStageCanvas;
         private Panel? _imageClipHost;
         private Image? _previewImage;
-        private Fujify.Controls.GpuPreviewCanvas? _gpuPreviewCanvas;
-        private Fujify.Controls.NativeGpuViewportControl? _nativeGpuViewport;
         private ScrollViewer? _filmstripScrollViewer;
         private Canvas? _cropOverlayCanvas;
         private Avalonia.Controls.Shapes.Rectangle? _cropMaskTop;
@@ -152,16 +150,6 @@ namespace Fujify.Views
             _imageStageCanvas = this.FindControl<Canvas>("ImageStageCanvas");
             _imageClipHost = this.FindControl<Canvas>("ImageClipHost");
             _previewImage = this.FindControl<Image>("PreviewImage");
-            _gpuPreviewCanvas = this.FindControl<Fujify.Controls.GpuPreviewCanvas>("GpuPreviewCanvas");
-            if (_gpuPreviewCanvas != null)
-            {
-                _gpuPreviewCanvas.HardwareGpuAvailabilityChanged += OnHardwareGpuAvailabilityChanged;
-            }
-            _nativeGpuViewport = this.FindControl<Fujify.Controls.NativeGpuViewportControl>("NativeGpuViewport");
-            if (_nativeGpuViewport != null)
-            {
-                _nativeGpuViewport.NativeGpuAvailabilityChanged += OnNativeGpuAvailabilityChanged;
-            }
             _cropOverlayCanvas = this.FindControl<Canvas>("CropOverlayCanvas");
             _cropMaskTop = this.FindControl<Avalonia.Controls.Shapes.Rectangle>("CropMaskTop");
             _cropMaskBottom = this.FindControl<Avalonia.Controls.Shapes.Rectangle>("CropMaskBottom");
@@ -207,27 +195,10 @@ namespace Fujify.Views
             PropertyChanged += OnControlPropertyChanged;
         }
 
-        private Func<Fujify.Services.PhotoEditor.GpuRenderFrame, Fujify.Services.PhotoEditor.GpuRenderFrame?, bool>? _localNativeGpuSink;
-
-        private void SyncNativeGpuFrameSink()
-        {
-            if (_boundVm == null) return;
-            if (IsEffectivelyVisible && _nativeGpuViewport != null)
-            {
-                _localNativeGpuSink ??= (fullFrame, roiFrame) => _nativeGpuViewport.TryRenderLiveFrame(fullFrame, roiFrame);
-                _boundVm.NativeGpuFrameSink = _localNativeGpuSink;
-            }
-            else if (_localNativeGpuSink != null && ReferenceEquals(_boundVm.NativeGpuFrameSink, _localNativeGpuSink))
-            {
-                _boundVm.NativeGpuFrameSink = null;
-            }
-        }
-
         private void OnControlPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
         {
             if (e.Property == IsVisibleProperty || e.Property == Visual.BoundsProperty)
             {
-                SyncNativeGpuFrameSink();
                 if (IsEffectivelyVisible && Bounds.Width > 1)
                 {
                     ApplyResponsiveLayout(Bounds.Width);
@@ -540,34 +511,18 @@ namespace Fujify.Views
             }
         }
 
-        private void OnHardwareGpuAvailabilityChanged(bool available)
-        {
-            _boundVm?.SetHardwareGpuAvailable(available);
-        }
-
-        private void OnNativeGpuAvailabilityChanged(bool available)
-        {
-            _boundVm?.SetNativeGpuAvailable(available);
-        }
-
         private void OnDataContextChanged(object? sender, EventArgs e)
         {
             if (_boundVm != null)
             {
                 _boundVm.PropertyChanged -= OnViewModelPropertyChanged;
                 _boundVm.MaskOverlayInvalidated -= UpdateMaskOverlay;
-                if (_localNativeGpuSink != null && ReferenceEquals(_boundVm.NativeGpuFrameSink, _localNativeGpuSink))
-                {
-                    _boundVm.NativeGpuFrameSink = null;
-                }
             }
             _boundVm = DataContext as PhotoEditorViewModel;
             if (_boundVm != null)
             {
                 _boundVm.PropertyChanged += OnViewModelPropertyChanged;
                 _boundVm.MaskOverlayInvalidated += UpdateMaskOverlay;
-                _gpuPreviewCanvas?.AttachPipeline(_boundVm.GpuPipeline);
-                SyncNativeGpuFrameSink();
             }
             _lastRefWidth = 0;
             _lastRefHeight = 0;
@@ -649,18 +604,6 @@ namespace Fujify.Views
             {
                 UpdateSplitWipeOverlay();
             }
-            else if (e.PropertyName is nameof(PhotoEditorViewModel.IsGpuOverlayActive)
-                or nameof(PhotoEditorViewModel.ReferencePixelWidth)
-                or nameof(PhotoEditorViewModel.ReferencePixelHeight))
-            {
-                if (_gpuPreviewCanvas != null && _boundVm != null && _boundVm.ReferencePixelWidth > 0 && _boundVm.ReferencePixelHeight > 0)
-                {
-                    if (_gpuPreviewCanvas.Width != _boundVm.ReferencePixelWidth)
-                        _gpuPreviewCanvas.Width = _boundVm.ReferencePixelWidth;
-                    if (_gpuPreviewCanvas.Height != _boundVm.ReferencePixelHeight)
-                        _gpuPreviewCanvas.Height = _boundVm.ReferencePixelHeight;
-                }
-            }
             else if (e.PropertyName is nameof(PhotoEditorViewModel.IsRetouchRefining))
             {
                 UpdateSpotOverlay();
@@ -733,11 +676,6 @@ namespace Fujify.Views
                 }
                 _previewImage.Width = refW;
                 _previewImage.Height = refH;
-                if (_gpuPreviewCanvas != null)
-                {
-                    _gpuPreviewCanvas.Width = refW;
-                    _gpuPreviewCanvas.Height = refH;
-                }
             }
 
             if (_boundVm.IsFitZoom)
@@ -808,16 +746,6 @@ namespace Fujify.Views
             if (_imageStageCanvas == null) return;
             _imageStageCanvas.RenderTransformOrigin = RelativePoint.TopLeft;
             _imageStageCanvas.RenderTransform = new MatrixTransform(new Matrix(scale, 0.0, 0.0, scale, panX, panY));
-            if (_nativeGpuViewport != null && _viewportHost != null && _lastRefWidth > 0 && _lastRefHeight > 0)
-            {
-                _nativeGpuViewport.SetViewportTransform(
-                    panX,
-                    panY,
-                    _lastRefWidth * scale,
-                    _lastRefHeight * scale,
-                    Math.Max(100.0, _viewportHost.Bounds.Width),
-                    Math.Max(100.0, _viewportHost.Bounds.Height));
-            }
             UpdateCropOverlay();
             UpdateMaskOverlay();
             UpdateSplitWipeOverlay();

@@ -38,11 +38,10 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void IsKnownLibrary_ShouldAcceptTheFourFfiNamesOnly()
+        public void IsKnownLibrary_ShouldAcceptTheThreeFfiNamesOnly()
         {
             Assert.True(NativeLibraryResolver.IsKnownLibrary("dnglab_ffi"));
             Assert.True(NativeLibraryResolver.IsKnownLibrary("raw2raf_ffi"));
-            Assert.True(NativeLibraryResolver.IsKnownLibrary("render_gpu_ffi"));
             Assert.True(NativeLibraryResolver.IsKnownLibrary("greycard_ffi"));
             Assert.False(NativeLibraryResolver.IsKnownLibrary("gc_ffi"));
             Assert.False(NativeLibraryResolver.IsKnownLibrary(""));

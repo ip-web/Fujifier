@@ -51,10 +51,6 @@ namespace Fujify.Localization
                 ["EditorHdfBloom"] = "HDF Bloom",
                 ["EditorRedHalation"] = "Red Halation",
                 ["EditorMatteFade"] = "Matte Fade",
-                ["EditorEngineSwitching"] = "렌더 엔진을 {0}(으)로 전환 중…",
-                ["EditorEngineActive"] = "렌더 엔진: {0}.",
-                ["EditorEngineUnavailable"] = "{0} 렌더 엔진을 사용할 수 없어 Fujify를 사용합니다.",
-                ["EditorEngineSwitchFailed"] = "렌더 엔진 전환 실패: {0}",
                 ["General"] = "일반",
                 ["About"] = "정보",
                 ["Website"] = "웹사이트",
@@ -375,9 +371,6 @@ namespace Fujify.Localization
             dict["EditorGcKind"] = "Kind";
             dict["EditorGcKindCubic"] = "Cubic";
             dict["EditorGcKindTabular"] = "Tabular";
-            dict["EditorGcNoticeTitle"] = "GreyCard engine";
-            dict["EditorGcNoticeMessage"] = "Saved controls not applied by the GreyCard engine: {0}. Their values are kept; nothing was rewritten.";
-            dict["EditorGcNoticeDismiss"] = "Dismiss";
             dict["EditorGcRetouchUnsupported"] = "Not supported on this engine: {0}";
             dict["EditorMaskDensity"] = "Density";
             dict["EditorGcBrushAutoMask"] = "Auto mask is not applied by the GreyCard engine; the stroke paints without it.";

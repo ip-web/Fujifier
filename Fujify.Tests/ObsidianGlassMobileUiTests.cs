@@ -125,13 +125,6 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void GpuPipeline_SupportsHardwareContext_ReturnsFalseForNullGrContext()
-        {
-            var pipeline = new GpuPhotoRenderPipeline();
-            Assert.False(pipeline.SupportsHardwareContext(null));
-        }
-
-        [Fact]
         public void PhotoEditor_MobileDisplayLongEdge_CapsWithinMobileBudget()
         {
             var editor = new MainViewModel().PhotoEditor;
@@ -142,15 +135,6 @@ namespace Fujify.Tests
 
             editor.IsMobileLayout = false;
             Assert.Equal(3200, editor.GetDisplayTargetLongEdge());
-        }
-
-        [Fact]
-        public void PhotoEditor_SetHardwareGpuAvailable_UpdatesFallbackCleanly()
-        {
-            var editor = new MainViewModel().PhotoEditor;
-            editor.SetHardwareGpuAvailable(true);
-            editor.SetHardwareGpuAvailable(false);
-            Assert.False(editor.IsSkiaGpuOverlayActive);
         }
 
         [Fact]

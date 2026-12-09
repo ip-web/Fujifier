@@ -22,12 +22,13 @@ using System;
 namespace Fujify.Services.PhotoEditor
 {
     /// <summary>
-    /// Chooses the editor's render engine. The environment variable wins over
-    /// the saved setting; both default to Fujify.
+    /// Chooses the editor's render engine. GreyCard is the default and only
+    /// editor engine; the environment variable stays as a developer override
+    /// so the old Fujify adapter can still be reached while it exists.
     /// </summary>
     public static class RenderEngineFactory
     {
-        public const string EnvironmentVariable = "FUJIFY_RENDER_ENGINE";
+        public const string EnvironmentVariable = "FUJIFY_EDITOR_ENGINE";
 
         /// <summary>
         /// Android's interactive FFI budget. The retouch rail's
@@ -47,7 +48,7 @@ namespace Fujify.Services.PhotoEditor
                 requested = settings?.EditorRenderEngine;
             }
 
-            return TryParseKind(requested, out var kind) ? kind : RenderEngineKind.Fujify;
+            return TryParseKind(requested, out var kind) ? kind : RenderEngineKind.GreyCard;
         }
 
         public static bool TryParseKind(string? value, out RenderEngineKind kind)
@@ -63,7 +64,7 @@ namespace Fujify.Services.PhotoEditor
                 return true;
             }
 
-            kind = RenderEngineKind.Fujify;
+            kind = RenderEngineKind.GreyCard;
             return false;
         }
 

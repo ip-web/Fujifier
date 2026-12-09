@@ -10,7 +10,7 @@ Extends root. Platform-specific runner (`net10.0-ios`, min iOS 15.0); references
 
 ## Hard platform constraint (overrides root)
 - iOS forbids spawning external processes. `dnglab_ffi` and `raw2raf_ffi` native libs are MANDATORY — no `dnglab`/ExifTool CLI fallback. `RawConverterService` errors if the native lib is unavailable.
-- CI builds only `dnglab_ffi` + `raw2raf_ffi` for iOS; `render_gpu_ffi` is not bundled → the editor falls back to Skia GPU / CPU. Do not assume the native GPU path exists on iOS.
+- CI builds only `dnglab_ffi` + `raw2raf_ffi` for iOS; `render_gpu_ffi` is no longer used by the editor. GreyCard availability is platform-specific; without `greycard_ffi` the CPU-only Fujify fallback serves the editor.
 
 ## Build & bundling
 - Natives: `rustup target add aarch64-apple-ios`; `cargo build --lib --release --target aarch64-apple-ios` in `native/dnglab_ffi` and `tools/Raw2Raf` → copy `.dylib` to `Fujify.iOS/Frameworks/`. `mimalloc` is excluded on iOS.
