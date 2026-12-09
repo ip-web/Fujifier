@@ -1855,3 +1855,35 @@ GL preview mapping (fill vs fit) per aspect and display rotation, rail drag
 feel and scrollbar overlap, vertical icon column spacing, sheet cap at
 sensor-gesture sizes, safe-area band math under a notch, and touch input on
 the counter-rotated sheets. Expect one visual iteration.
+
+Camera landscape fit fix after the owner device pass (2026-12-08), smoke gate
+only. Branch `feat/camera-landscape-fit2` (`0058f63`) merged with `--no-ff` on
+top of `3aa62bd` as `d2f1fb3`; master did not move during the work
+(merge-tree of `wip/engine-switch` x master and master x the feature was
+clean). Two follow-ups from the device pass. (1) The camera reports its
+preview frame in sensor (portrait) orientation even on a landscape display,
+so the new aspect-fit box came out portrait inside the landscape window.
+`CameraHudLayout.ComputeViewfinderFitSize` now swaps a frame whose orientation
+differs from the window's before fitting, so a 3:4 frame in a landscape
+window produces the letterboxed 4:3 landscape box (and the 16:9 crop yields
+1440x810 -> 1920x1080 in a 2400x1080 window). (2) Hiding the in-HUD LUT rail
+in landscape widened the centre row and slid the rotated lens/zoom row
+underneath the screen-space rail; a landscape-only spacer in the HUD rail row
+(height bound to `LutItemWidth`, i.e. the strip the rotated rail used)
+reserves the band again, so the zoom row ends before the rail. Headless
+`CameraHudLayoutTests` extended to 26 cases: swapped-frame fit math (portrait-
+reported frame in landscape and portrait), the rail-band spacer markup guard,
+and a representative-layout assertion that the zoom row clears the rail at
+2400x1080, 1920x1080 and 1440x1080. Real-view headless probe at the device's
+2376x968 (with lens chips and a portrait-reported frame) confirmed the
+landscape 4:3 box (1291x968 centred) and the zoom row at 2084..2146, clear of
+the rail at 2156. Local gate: Fujify Debug win-x64, Android Release
+android-arm64 APK and iOS Release ios-arm64 (signing disabled) build with
+0 warnings / 0 errors. Targeted smoke on the merged tip: 264/264 passed (all
+`Camera*` test classes plus `DefaultEngineByteIdentityTests`), and the six
+SHA-256 hashes are identical to master (D60 `662813ef...`/`5cb59070...`, X-T4
+`82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`). The full `-All`
+gate is not run here. Device-unverified for the owner: the letterboxed GL
+preview mapping on real sensors/display rotations, the lens/rail clearance at
+other aspect ratios and font scales, and the sheets' cap with the reserved
+band. Expect one visual iteration.
