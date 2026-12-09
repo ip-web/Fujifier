@@ -746,6 +746,12 @@
                     </ItemsControl>
                 </ScrollViewer>
 
+                <!-- Landscape spacer: the screen-space rail covers the strip the in-HUD rail occupied
+                     (chip width across the rotated layout). Reserving it keeps the rotated lens/zoom
+                     row inboard of the rail instead of sliding underneath it. -->
+                <Panel Grid.Row="2" IsVisible="{Binding IsLandscapeLayout}" Height="{Binding LutItemWidth}"
+                       IsHitTestVisible="False"/>
+
                 <!-- D. SHUTTER DECK: gallery / shutter / flip plus the Photo|Video selector.
                      Rotated with the layout: the deck lands on the screen's right edge with the shutter
                      mid-right, gallery below and flip above. The round shutter and the Photo/Video

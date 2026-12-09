@@ -85,6 +85,14 @@ namespace Fujify.Services.Camera
                 (fitWidth, fitHeight) = CameraAspectRatio.ComputeCropSize(frameWidth, frameHeight, aspect);
             }
 
+            // The camera reports its frame in the sensor (native) orientation, so a landscape window
+            // must swap a portrait-reported frame (and vice versa) before fitting; otherwise the
+            // landscape preview box comes out portrait. The crop math is long/short already.
+            if ((windowWidth >= windowHeight) != (fitWidth >= fitHeight))
+            {
+                (fitWidth, fitHeight) = (fitHeight, fitWidth);
+            }
+
             return CameraZoomHelper.ComputeAspectFitSize(windowWidth, windowHeight, fitWidth, fitHeight);
         }
 
