@@ -28,18 +28,19 @@ using Xunit.Abstractions;
 namespace Fujify.Tests
 {
     /// <summary>
-    /// Prints SHA-256 of the default Fujify engine's preview bytes for the
-    /// before/after check. The render is deterministic; the hash is compared
-    /// against the same test run from a pre-change worktree.
+    /// Prints SHA-256 of the Fujify adapter's preview bytes for the before/after
+    /// check. The render is deterministic; the hash is compared against the same
+    /// test run from a pre-change worktree. The adapter is explicit, so the
+    /// GreyCard default does not change these values.
     /// FUJIFY_TEST_RAW_ROOT points a worktree at the real test_files.
     /// </summary>
     [Collection("RenderEngineContract")]
     [Trait("Category", "Fast")]
-    public class DefaultEngineByteIdentityTests
+    public class FujifyEngineByteIdentityTests
     {
         private readonly ITestOutputHelper _output;
 
-        public DefaultEngineByteIdentityTests(ITestOutputHelper output)
+        public FujifyEngineByteIdentityTests(ITestOutputHelper output)
         {
             _output = output;
         }
