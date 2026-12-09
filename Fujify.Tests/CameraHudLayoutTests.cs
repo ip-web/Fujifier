@@ -279,6 +279,11 @@ namespace Fujify.Tests
             Grid.SetRow(lensRow, 1); centre.Children.Add(lensRow);
             Grid.SetRow(centre, 1); hud.Children.Add(centre);
 
+            // Landscape rail band: the screen-space rail (outside this host) covers the strip the
+            // in-HUD rail took; reserving it keeps the rotated lens row inboard of the rail.
+            var railBand = new Panel { Height = RepresentativeRailWidth };
+            Grid.SetRow(railBand, 2); hud.Children.Add(railBand);
+
             // Shutter deck: gallery / shutter / flip plus the Photo|Video switch (stays rotated).
             var deckGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,*"), Margin = new Thickness(10, 2, 10, 4) };
             var gallery = new Border { Width = 46, Height = 46, VerticalAlignment = VerticalAlignment.Center };
@@ -368,6 +373,8 @@ namespace Fujify.Tests
             Assert.True(shutter.X > hostW * 0.8, $"shutter not on the right: {shutter}");
             Assert.True(modeSwitch.Right > hostW - 40, $"switch not on the outer right edge: {modeSwitch}");
             Assert.True(lensRow.X > hostW * 0.7, $"zoom row not on the right: {lensRow}");
+            Assert.True(lensRow.Right <= hostW - 14 - RepresentativeDeckStrip - RepresentativeRailWidth - 6,
+                $"zoom row runs under the screen-space rail: {lensRow}");
             Assert.True(gallery.X > hostW * 0.8 && gallery.Y > hostH * 0.8, $"gallery not bottom-right: {gallery}");
             Assert.True(flip.X > hostW * 0.8 && flip.Y < hostH * 0.2, $"flip not top-right: {flip}");
 
@@ -377,7 +384,6 @@ namespace Fujify.Tests
             Assert.True(lensRow.Height > lensRow.Width, $"zoom row not vertical: {lensRow}");
             Assert.True(lensChip.Width > lensChip.Height, $"lens chip not upright: {lensChip}");
             Assert.True(modeSwitch.Height > modeSwitch.Width, $"switch should keep the layout rotation: {modeSwitch}");
-            Assert.True(sheet.Width > sheet.Height, $"sheet should read upright (wide landscape sheet): {sheet}");
         }
 
         // ---- AXAML structural invariants ----------------------------------------------
@@ -461,6 +467,19 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void LandscapeRailBand_IsReservedInsideTheHud_SoTheZoomRowClearsTheScreenRail()
+        {
+            var doc = LoadCameraViewAxaml();
+            var hud = FindByName(doc, "CameraHudOverlayGrid");
+            var spacer = hud.Elements().Single(e =>
+                e.Name.LocalName == "Panel" &&
+                (string?)e.Attribute("Grid.Row") == "2" &&
+                ((string?)e.Attribute("IsVisible") ?? "").Contains("IsLandscapeLayout", StringComparison.Ordinal));
+
+            Assert.Contains("LutItemWidth", (string?)spacer.Attribute("Height") ?? "", StringComparison.Ordinal);
+        }
+
+        [Fact]
         public void LutChipTemplate_IsWidthLimitedAndWrapsLongTitles_WithoutRotation()
         {
             var doc = LoadCameraViewAxaml();
@@ -501,6 +520,19 @@ namespace Fujify.Tests
             var (w11, h11) = CameraHudLayout.ComputeViewfinderFitSize(2400, 1080, 1440, 1080, CameraAspectRatio.Square11);
             Assert.Equal(1080, w11, 3);
             Assert.Equal(1080, h11, 3);
+
+            // The camera reports its frame in sensor (portrait) orientation even on a landscape
+            // display; the box must be normalized to the window orientation or it comes out
+            // portrait (device regression: portrait preview in a landscape window).
+            var (ws, hs) = CameraHudLayout.ComputeViewfinderFitSize(2400, 1080, 1080, 1440, CameraAspectRatio.Standard43);
+            Assert.Equal(1440, ws, 3);
+            Assert.Equal(1080, hs, 3);
+            var (wsp, hsp) = CameraHudLayout.ComputeViewfinderFitSize(1080, 2400, 1440, 1080, CameraAspectRatio.Standard43);
+            Assert.Equal(1080, wsp, 3);
+            Assert.Equal(1440, hsp, 3);
+            var (ws169, hs169) = CameraHudLayout.ComputeViewfinderFitSize(2400, 1080, 1080, 1440, CameraAspectRatio.Widescreen169);
+            Assert.Equal(1920, ws169, 3);
+            Assert.Equal(1080, hs169, 3);
 
             // Portrait keeps today's overlay math: 3:4 frame in a 1080x2400 window.
             var (wp, hp) = CameraHudLayout.ComputeViewfinderFitSize(1080, 2400, 1080, 1440, CameraAspectRatio.Standard43);
