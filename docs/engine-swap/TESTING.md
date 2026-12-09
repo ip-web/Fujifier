@@ -25,7 +25,7 @@ suite exactly.
 
 | Category | Classes |
 |---|---|
-| Fast (44) | `AuditImprovementsTests`, `BackNavigationTests`, `BackupAndTrashOptionTests`, `CameraModeFixTests`, `CaptureOneIntegrationTests`, `ContextMenuAndCommandLineTests`, `DefaultEngineByteIdentityTests`, `ExportPipelineTests`, `FeatureEnhancementsTests`, `FileIntegrityTests`, `GreyCardCaptureSharpenMapperTests`, `GreyCardCustomLutTests`, `GreyCardDecodeThreadTests`, `GreyCardDngRouteTests`, `GreyCardEditMapperTests`, `GreyCardMigrationNoticeTests`, `GreyCardMaskConverterTests`, `GreyCardMaskTests`, `GreyCardViewportHostTests`, `GreyCardViewportStatusTests`, `LicensingAndTierGatingTests`, `LightroomPresetServiceTests`, `LocExtensionLiveBindingTests`, `LocalContrastAndDefringeTests`, `MacOsDngLabPathResolutionTests`, `MacQuickActionTests`, `MetadataAndConversionTests`, `MultilingualLocalizationTests`, `ObsidianGlassMobileUiTests`, `PhotoEditorCompareTests`, `PhotoEditorTests`, `PhotoEditorZoomRegionTests`, `RenderEngineContractTests`, `RenderEngineControlSupportTests`, `RenderEngineSeamTests`, `RightSidebarScrollTests`, `ScopeRendererTests`, `ScreenshotVerificationTests`, `SettingsPersistenceTests`, `SingleInstanceIpcTests`, `SubfolderAndLightroomOptionsTests`, `ThumbnailExtractionTests`, `UpdateServiceTests`, `WindowDecorationsTests` |
+| Fast (44) | `AuditImprovementsTests`, `BackNavigationTests`, `BackupAndTrashOptionTests`, `CameraModeFixTests`, `CaptureOneIntegrationTests`, `ContextMenuAndCommandLineTests`, `FujifyEngineByteIdentityTests`, `ExportPipelineTests`, `FeatureEnhancementsTests`, `FileIntegrityTests`, `GreyCardCaptureSharpenMapperTests`, `GreyCardByteIdentityTests`, `GreyCardCustomLutTests`, `GreyCardDecodeThreadTests`, `GreyCardDngRouteTests`, `GreyCardEditMapperTests`, `GreyCardMaskConverterTests`, `GreyCardMaskTests`, `GreyCardViewportHostTests`, `GreyCardViewportStatusTests`, `LicensingAndTierGatingTests`, `LightroomPresetServiceTests`, `LocExtensionLiveBindingTests`, `LocalContrastAndDefringeTests`, `MacOsDngLabPathResolutionTests`, `MacQuickActionTests`, `MetadataAndConversionTests`, `MultilingualLocalizationTests`, `ObsidianGlassMobileUiTests`, `PhotoEditorCompareTests`, `PhotoEditorTests`, `PhotoEditorZoomRegionTests`, `RenderEngineContractTests`, `RenderEngineControlSupportTests`, `RenderEngineSeamTests`, `RightSidebarScrollTests`, `ScopeRendererTests`, `ScreenshotVerificationTests`, `SettingsPersistenceTests`, `SingleInstanceIpcTests`, `SubfolderAndLightroomOptionsTests`, `ThumbnailExtractionTests`, `UpdateServiceTests`, `WindowDecorationsTests` |
 | Native (10) | `GreyCardCompareNativeTests`, `GreyCardCustomLutNativeTests`, `GreyCardDngNativeTests`, `GreyCardFujifilmTests`, `GreyCardLensSnapshotTests`, `GreyCardMaskRenderTests`, `GreyCardPreparedCacheTests`, `GreyCardScopesTests`, `GreyCardViewportHostNativeTests`, `GreyCardViewportTests` |
 | Slow (11) | `GreyCardColorDiagnosticsTests`, `GreyCardCropDevelopTests`, `GreyCardLensTests`, `GreyCardDetailCacheTests`, `GreyCardExportMetadataTests`, `GreyCardExportParityTests`, `GreyCardExportTests`, `GreyCardNativeContractTests`, `GreyCardParityDiagnosticsTests`, `GreyCardParityTests`, `GreyCardS15PreviewTests` |
 | Study (24) | `GreyCardColorFitTests`, `GreyCardCropTimingTests`, `GreyCardDatasetAuditTests`, `GreyCardDetailCacheTimingTests`, `GreyCardDetailSampleTests`, `GreyCardDetailTimingTests`, `GreyCardDynamicRangeStudyTests`, `GreyCardExportTimingTests`, `GreyCardFujifilmFilterStudyTests`, `GreyCardFujifilmStageTimingTests`, `GreyCardLensFramingTests`, `GreyCardLensStudyTests`, `GreyCardGeometrySampleTests`, `GreyCardGeometryTimingTests`, `GreyCardGroundTruthCorpusTests`, `GreyCardGroundTruthTests`, `GreyCardMemoryReportTests`, `GreyCardPostLutSampleTests`, `GreyCardPostLutTimingTests`, `GreyCardSceneSampleTests`, `GreyCardSceneTimingTests`, `GreyCardShoulderStudyTests`, `GreyCardViewportHostTimingTests`, `GreyCardViewportSplitTimingTests` |
@@ -155,7 +155,7 @@ C1; the gate record was held until the repair `15a5823` landed. The green
 `-All` gate after that repair ran 95 classes in 726.9 s: 838 passed, 0
 failed, 11 skipped (the visual-inspection `[Fact(Skip)]` cases). The
 native categories executed (36 cases, 0 skipped: 21 in the preserved
-class logs plus 15 re-run on the same build), `DefaultEngineByteIdentityTests`
+class logs plus 15 re-run on the same build), `FujifyEngineByteIdentityTests`
 ran its 3 cases with the six SHA-256 hashes matching the
 `M2_MASKS.md` baseline unchanged, and both repaired Study classes
 executed on all three RAWs with movable deltas (D60 sharpen
@@ -169,7 +169,7 @@ sample cases now drive `GreyCardSharpenAmount` and the
 adds a legacy-field-alone no-op guard. Gate command
 `pwsh scripts/run-tests-batched.ps1 -All`: 95 classes, 838 passed, 0
 failed, 11 skipped; native ran (36, 0 skipped);
-`DefaultEngineByteIdentityTests` 3/3 with the six hashes unchanged; both
+`FujifyEngineByteIdentityTests` 3/3 with the six hashes unchanged; both
 Study classes executed on D60/X-T4/Z6 with the printed deltas above. The
 `wip/engine-switch` merge-tree dry-check was clean before and after this
 merge.
@@ -185,7 +185,7 @@ debounced fit render when the viewport arrives or changes. The full gate
 `SpotViewContractTests` ran 57, `GreyCardRetouchViewNativeTests` ran 6
 with the real D60 bodies (changed-pixel boxes printed),
 `GreyCardRetouchNativeTests` ran 2 and `GreyCardRetouchParityTests`
-passed. `DefaultEngineByteIdentityTests` ran 3/3 and its six hashes
+passed. `FujifyEngineByteIdentityTests` ran 3/3 and its six hashes
 match S33 unchanged. The vendored snapshot matched 736 files and
 `greycard_ffi.dll` stayed at fingerprint `40cde2d…` (no rebuild).
 
@@ -212,7 +212,7 @@ visual-inspection `[Fact(Skip)]` cases). Both new classes passed
 (`RecipeSchemaNoOpTests` 4, `CameraRecipeRoundTripTests` 2),
 `RenderEngineControlSupportTests` passed with the exemption, and
 `SpotViewContractTests` passed 57 under per-class batching. The native
-category ran 42 cases, 0 skipped; `DefaultEngineByteIdentityTests` ran
+category ran 42 cases, 0 skipped; `FujifyEngineByteIdentityTests` ran
 3/3 with the six SHA-256 hashes matching the `M2_MASKS.md` baseline
 unchanged. The `wip/engine-switch` merge-tree dry-check was clean before
 (`3e553a0…`) and after (`950e1ad…`) the merge.
@@ -229,7 +229,7 @@ timings). The full gate (`-All`) ran 102 class runs in 871.7 s, exit 0,
 `[Fact(Skip)]` cases). `PhotoEditorInitialPreviewTests` ran 12,
 `SpotViewContractTests` 57, `GreyCardRetouchViewNativeTests` 6 with the
 real D60 bodies, `GreyCardRetouchParityTests` 2,
-`GreyCardRetouchNativeTests` 2, and `DefaultEngineByteIdentityTests`
+`GreyCardRetouchNativeTests` 2, and `FujifyEngineByteIdentityTests`
 3/3 with the six hashes matching S33 unchanged. The native category
 ran 42 cases, 0 skipped. Snapshot 736 files and DLL fingerprint
 `40cde2d…` unchanged (no Rust change). The `wip/engine-switch`
@@ -260,7 +260,7 @@ exit 0, 0 failures; 903 cases (885 at the retouch gate plus the 18 new),
 `PhotonRecipeMapperTests` ran 18/18; `PhotoEditorRetouchRenderQueueTests`
 and `GreyCardRetouchLatencyTests` were retained and passed;
 `SpotViewContractTests` passed 57 under per-class batching; the native
-category ran 42 cases, 0 skipped; `DefaultEngineByteIdentityTests` ran
+category ran 42 cases, 0 skipped; `FujifyEngineByteIdentityTests` ran
 3/3 with the six SHA-256 hashes matching the `M2_MASKS.md` baseline
 unchanged. The `wip/engine-switch` × `master` merge-tree dry-check was
 clean before (`5a3b4649…`) and the `master` × branch dry-check was clean
@@ -287,12 +287,12 @@ renderer source changed; the live camera consumes an imported PNG LUT
 through the unchanged custom-LUT id path. This is smoke-only; the full
 `-All` gate is at the next milestone. Tier-1 smoke: the Debug win-x64
 app and Release test builds both at 0 warnings; filter
-`FullyQualifiedName~LutImportPngTests|FullyQualifiedName~OfficialLut|FullyQualifiedName~CustomLut|FullyQualifiedName~DefaultEngineByteIdentityTests`
+`FullyQualifiedName~LutImportPngTests|FullyQualifiedName~OfficialLut|FullyQualifiedName~CustomLut|FullyQualifiedName~FujifyEngineByteIdentityTests`
 ran 44 tests in 10.6 s, exit 0, 44 passed, 0 failed — PNG import 8/8
 (HALD 4 identity and lattice order, unwrapped cube detected by content,
 `.cube` byte-for-byte storage, unsupported layouts), the existing LUT
 classes and the native GreyCard custom-LUT tests retained and green,
-and `DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes
+and `FujifyEngineByteIdentityTests` 3/3 with the six SHA-256 hashes
 matching the `M2_MASKS.md` baseline unchanged. Merge-tree dry-checks:
 `wip/engine-switch` × `master` clean (`e71e6a4b…`) and `master` ×
 `feat/camera-lut-png` clean (`a417c9f7…`).
@@ -322,13 +322,13 @@ consumes an imported XMP LUT through the unchanged custom-LUT id path.
 This is smoke-only; the full `-All` gate is at the next milestone. Tier-1
 smoke: the Debug win-x64 app and Release test builds both at 0 warnings;
 filter
-`FullyQualifiedName~LutImportXmpTests|FullyQualifiedName~LutImportPngTests|FullyQualifiedName~OfficialLut|FullyQualifiedName~CustomLut|FullyQualifiedName~DefaultEngineByteIdentityTests`
+`FullyQualifiedName~LutImportXmpTests|FullyQualifiedName~LutImportPngTests|FullyQualifiedName~OfficialLut|FullyQualifiedName~CustomLut|FullyQualifiedName~FujifyEngineByteIdentityTests`
 ran 62 tests in 8 s, exit 0, 62 passed, 0 failed — XMP import 18/18
 (base85 vectors and roundtrip, identity lattice and title, stored `.cube`
 re-parse, content detection, table fallback, no-table rejection, invalid
 XML, non-RGB table type, `.cube` byte-for-byte storage, PNG regression),
 the prior 44 LUT cases retained and green, and
-`DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes matching
+`FujifyEngineByteIdentityTests` 3/3 with the six SHA-256 hashes matching
 the `M2_MASKS.md` baseline unchanged. Merge-tree dry-checks:
 `wip/engine-switch` × `master` clean (`3786c1ab…`) and `master` ×
 `feat/camera-lut-xmp` clean (`972aa149…`).
@@ -355,9 +355,9 @@ twelve language dictionaries (English, fr, es, de in `LocalizationManager.cs`
 plus the eight satellite files). This is smoke-only; the full `-All` gate is
 at the next milestone. Tier-1 smoke: the Debug win-x64 app and Release test
 builds both at 0 warnings; filter
-`FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~ObsidianGlassMobileUiTests|FullyQualifiedName~DefaultEngineByteIdentityTests`
+`FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~ObsidianGlassMobileUiTests|FullyQualifiedName~FujifyEngineByteIdentityTests`
 ran 26 tests in 3 s, exit 0, 26 passed, 0 failed;
-`DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes matching the
+`FujifyEngineByteIdentityTests` 3/3 with the six SHA-256 hashes matching the
 `M2_MASKS.md` baseline unchanged. Merge-tree dry-checks: `wip/engine-switch` ×
 `master` clean (`f9e20e93…`) and `master` × `feat/camera-ui-tint` clean
 (`b619122a…`).
@@ -381,9 +381,9 @@ added to the Photon section of `THIRD_PARTY_NOTICES.md`; the host and
 non-pointwise branches are not ported. This is smoke-only; the full `-All` gate
 is at the next milestone. Tier-1 smoke: the Debug win-x64 app and Release test
 builds both at 0 warnings; filter
-`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~DefaultEngineByteIdentityTests`
+`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~FujifyEngineByteIdentityTests`
 ran 44 tests in 2 s, exit 0, 44 passed, 0 failed (9 new camera parity cases);
-`DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes matching the
+`FujifyEngineByteIdentityTests` 3/3 with the six SHA-256 hashes matching the
 `M2_MASKS.md` baseline unchanged (editor untouched). Merge-tree dry-checks:
 `wip/engine-switch` × `master` clean (`83c45c10…`) and `master` ×
 `feat/camera-c4b` clean (`590e1789…`).
@@ -411,9 +411,9 @@ GLSL was copied. This is smoke-only; the full `-All` gate is at the next
 milestone. Tier-1 smoke: the Debug win-x64 app and the Android head compile
 target both at 0 warnings (the full APK build keeps the three pre-existing
 XA4301 duplicate-native-lib packaging notices); filter
-`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~DefaultEngineByteIdentityTests`
+`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~FujifyEngineByteIdentityTests`
 ran 47 tests in 1 s, exit 0, 47 passed, 0 failed (44 prior + 3 new GL-parity
-cases); `DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes
+cases); `FujifyEngineByteIdentityTests` 3/3 with the six SHA-256 hashes
 matching the `M2_MASKS.md` baseline unchanged (editor untouched). Merge-tree
 dry-checks: `wip/engine-switch` × `master` clean (`95a5a026…`) and `master` ×
 `feat/camera-c4c` clean (`f55f825f…`).
@@ -455,7 +455,7 @@ upstream GLSL was copied. This is smoke-only; the full `-All` gate is at
 the next milestone. Tier-1 smoke: the Debug win-x64 app rebuilt at 0
 warnings and the Android head at 0 errors (three pre-existing XA4301
 duplicate-native-lib packaging notices); filter
-`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~DefaultEngineByteIdentityTests`
+`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~FujifyEngineByteIdentityTests`
 ran 61 tests, exit 0, 61 passed, 0 failed (47 prior + 14 new C4d cases) both
 on the branch and again on the integrated tip. Merge-tree dry-checks:
 `wip/engine-switch` × `master` clean (`52891def…`) and `master` ×
@@ -492,7 +492,7 @@ This is smoke-only; the full `-All` gate is at the next milestone.
 Tier-1 smoke plus the touched classes: 18 class runs in 58.8 s, exit
 0, 182 tests, 182 passed, 0 failed, 0 skipped. The camera smoke filter
 covered 61 cases (`CameraRenderParityTests` 26, `CameraModeFixTests`
-14, `PhotonRecipeMapperTests` 18, `DefaultEngineByteIdentityTests` 3).
+14, `PhotonRecipeMapperTests` 18, `FujifyEngineByteIdentityTests` 3).
 The touched set ran `GreyCardRetouchRegionParityTests` 2,
 `PhotoEditorRetouchRegionVmTests` 1, `GreyCardRetouchParityTests` 2,
 `GreyCardRetouchNativeTests` 2, `GreyCardRetouchViewNativeTests` 6,
@@ -575,7 +575,7 @@ GLSL or Kotlin was copied. This is smoke-only; the full `-All` gate is
 at the next milestone. Tier-1 smoke: the Debug win-x64 app rebuilt at 0
 warnings and the Android head at 0 errors (three pre-existing XA4301
 duplicate-native-lib packaging notices); filter
-`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~DefaultEngineByteIdentityTests`
+`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~FujifyEngineByteIdentityTests`
 ran 70 tests, exit 0, 70 passed, 0 failed (61 prior + 9 new C4e cases)
 both on the branch and again on the integrated tip. Merge-tree
 dry-checks: `wip/engine-switch` × `master` clean (`ce4934dc…`) and
@@ -597,14 +597,14 @@ native engine. It adds four status keys to all twelve languages,
 `PhotoEditorEngineSwitchTests` (Fast, five cases) and
 `docs/engine-swap/S44_ENGINE_SWITCH.md`. The switch only writes
 `EditorRenderEngine` on a user click, so the default engine is
-unchanged: `DefaultEngineByteIdentityTests` ran 3/3 with the six
+unchanged: `FujifyEngineByteIdentityTests` ran 3/3 with the six
 SHA-256 hashes matching the `M2_MASKS.md` baseline unchanged (D60
 neutral `662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` / flog2
 `21cb9a…`, Z6 neutral `8094dc…` / flog2 `4cc202…`). This is smoke-only;
 the full `-All` gate is at the next milestone. Tier-1 smoke on the
 integrated tip: the Debug win-x64 app and the Release test project both
 at 0 warnings; filter
-`PhotoEditorEngineSwitchTests|RenderEngineControlSupportTests|RenderEngineSeamTests|PhotoEditorTests|MultilingualLocalizationTests|CameraRenderParityTests|CameraModeFixTests|PhotonRecipeMapperTests|DefaultEngineByteIdentityTests`
+`PhotoEditorEngineSwitchTests|RenderEngineControlSupportTests|RenderEngineSeamTests|PhotoEditorTests|MultilingualLocalizationTests|CameraRenderParityTests|CameraModeFixTests|PhotonRecipeMapperTests|FujifyEngineByteIdentityTests`
 ran 208 tests in 14 s, exit 0, 0 failed (the five switch cases and the
 nine C4e SoftLight parity cases included).
 `PhotoEditorInitialPreviewTests` 12/12 and
@@ -637,7 +637,7 @@ category ran 45 cases across 16 classes with 0 skipped, and all 25 Study
 classes executed for real (ground truth 35.1 s, retouch latency 31.5 s,
 viewport host/split timing 24.9 s / 21.0 s). `SpotViewContractTests` is
 green under the per-class batching, as is the retouch render queue.
-`DefaultEngineByteIdentityTests` ran 3/3 with the six SHA-256 hashes
+`FujifyEngineByteIdentityTests` ran 3/3 with the six SHA-256 hashes
 matching the `M2_MASKS.md` baseline unchanged (D60 neutral `662813…` /
 flog2 `5cb590…`, X-T4 neutral `828811…` / flog2 `21cb9a…`, Z6 neutral
 `8094dc…` / flog2 `4cc202…`). A first attempt was discarded: an external
@@ -667,8 +667,8 @@ light, sRGB sharpness) exist in all 12 dictionaries. No renderer, math,
 (no concurrent merge landed). Tier-1 smoke only, not the full suite:
 `dotnet build` of `Fujify` Debug win-x64 and `Fujify.Tests` Release both
 0 warnings, 0 errors; the filtered run
-(`CameraModeFixTests|ObsidianGlassMobileUiTests|DefaultEngineByteIdentityTests`)
-passed 26/26 (14 + 9 + 3) with `DefaultEngineByteIdentityTests` 3/3 and
+(`CameraModeFixTests|ObsidianGlassMobileUiTests|FujifyEngineByteIdentityTests`)
+passed 26/26 (14 + 9 + 3) with `FujifyEngineByteIdentityTests` 3/3 and
 the six SHA-256 hashes matching the `M2_MASKS.md` baseline unchanged
 (D60 neutral `662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` /
 flog2 `21cb9a…`, Z6 neutral `8094dc…` / flog2 `4cc202…`). Owner's
@@ -704,7 +704,7 @@ localization, viewport host, engine switch, engine seam,
 `PhotoEditorTests`, optical native, compare native) exited 0 in 24.9 s;
 the 14-class retouch/mask/optical neighbour smoke exited 0 in 39.8 s.
 On the integrated master tip the eight touched classes re-ran at exit 0
-in 15.5 s. `DefaultEngineByteIdentityTests` ran 3/3 with the six
+in 15.5 s. `FujifyEngineByteIdentityTests` ran 3/3 with the six
 SHA-256 hashes matching the `M2_MASKS.md` baseline unchanged: D60
 neutral `662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` / flog2
 `21cb9a…`, Z6 neutral `8094dc…` / flog2 `4cc202…`. The vendored
@@ -733,7 +733,7 @@ suite ran 80/0 (2 ignored) and the patch regression 27/27, including the
 support, range visualizer, byte identity) ran 57/57; the compare-native
 case ran 1/1 with an active swatch, its neutral frame matching a fresh
 default; the 18-class SMOKE set exited 0 in 34.8 s with the native
-classes' 18 cases executed and 0 skipped. `DefaultEngineByteIdentityTests`
+classes' 18 cases executed and 0 skipped. `FujifyEngineByteIdentityTests`
 kept the six hashes unchanged: D60 neutral `662813…` / flog2 `5cb590…`,
 X-T4 neutral `828811…` / flog2 `21cb9a…`, Z6 neutral `8094dc…` / flog2
 `4cc202…`. The vendored snapshot matched 740 files, `greycard_ffi.dll`
@@ -789,7 +789,7 @@ and `RightSidebarScrollTests` 1 (need the headless platform runner in
 Avalonia 12). No native case was skipped: the DLL and `test_files/` were
 present.
 
-`DefaultEngineByteIdentityTests` ran 3/3 and the six SHA-256 hashes
+`FujifyEngineByteIdentityTests` ran 3/3 and the six SHA-256 hashes
 match S33/S14 byte-for-byte: D60 neutral `662813…` / flog2 `5cb590…`,
 X-T4 neutral `828811…` / flog2 `21cb9a…`, Z6 neutral `8094dc…` / flog2
 `4cc202…`. The `wip/engine-switch` × `master` merge-tree dry check is
@@ -826,7 +826,7 @@ locally) and then fails on the iOS head's pre-existing
 the GreyCard packaging.
 
 Local: `Fujify.Tests` 16/16 for the resolver, engine-switch fallback and
-`DefaultEngineByteIdentityTests` (six hashes unchanged); host
+`FujifyEngineByteIdentityTests` (six hashes unchanged); host
 `cargo check -D warnings` clean; the release `preview` and `viewport`
 tests pass; the rebuilt win-x64 library matches the fingerprint above.
 Not verified: loading win-arm64 on Windows ARM64 hardware, a Linux
@@ -848,7 +848,7 @@ and falls back to the same CPU operator on a cube readback. No native,
 ABI, `PhotoEditor*`, or RAW stacker change. Neutral H/S = 0 keeps the
 golden cube and frame hashes unchanged. Tier-1 smoke only, not the full
 suite: the render-parity class ran 45/45 and the combined smoke filter
-61/61; `DefaultEngineByteIdentityTests` ran 3/3 with the six SHA-256
+61/61; `FujifyEngineByteIdentityTests` ran 3/3 with the six SHA-256
 hashes matching the `M2_MASKS.md` baseline unchanged (D60 neutral
 `662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` / flog2 `21cb9a…`,
 Z6 neutral `8094dc…` / flog2 `4cc202…`). The full `-All` gate is at the
@@ -891,7 +891,7 @@ reasons (`IOSCameraService` has lacked `SetViewfinderHost`,
 the video members since `146ce23`; zero local diff), so its compile was
 not forced; the new method is default-implemented and a non-implementing
 fake compiles in the test project. Filtered run
-(`CameraBurstContractTests|CameraModeFixTests|DefaultEngineByteIdentityTests`)
+(`CameraBurstContractTests|CameraModeFixTests|FujifyEngineByteIdentityTests`)
 passed 20/20 (3 + 14 + 3), with the six SHA-256 hashes matching the
 `M2_MASKS.md` baseline unchanged (D60 neutral `662813…` / flog2
 `5cb590…`, X-T4 neutral `828811…` / flog2 `21cb9a…`, Z6 neutral
@@ -942,7 +942,7 @@ frozen recipe, neutral ~ ungraded, exposure lift brightens, one-frame
 ownership). Tier-1 smoke only: `Fujify` Debug win-x64 and `Fujify.Tests`
 Release 0 warnings; `Fujify.Android` Debug android-arm64 0 errors with the
 4 pre-existing XA4301 packaging warnings. Filter
-(`CameraBurstGrading|CameraBurstContractTests|CameraRenderParityTests|CameraModeFixTests|DefaultEngineByteIdentityTests`)
+(`CameraBurstGrading|CameraBurstContractTests|CameraRenderParityTests|CameraModeFixTests|FujifyEngineByteIdentityTests`)
 ran 75/75, 0 failed, 0 skipped; the six hashes are unchanged (D60 neutral
 `662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` / flog2 `21cb9a…`, Z6
 neutral `8094dc…` / flog2 `4cc202…`). Merge-tree dry checks:
@@ -1002,7 +1002,7 @@ win-x64 0 warnings, 0 errors; `Fujify.Tests` Release 0 warnings;
 `Fujify.Android` Debug android-arm64 0 errors with 0 XA4301 duplicate-native
 notices (was 4 pre-existing; the ABI 9 `Update` declarations remove them).
 Filter
-(`CameraBurstUiTests|CameraBurstContractTests|CameraRenderParityTests|CameraModeFixTests|ObsidianGlassMobileUiTests|DefaultEngineByteIdentityTests`)
+(`CameraBurstUiTests|CameraBurstContractTests|CameraRenderParityTests|CameraModeFixTests|ObsidianGlassMobileUiTests|FujifyEngineByteIdentityTests`)
 ran 78/78, 0 failed, 0 skipped (4 + 3 + 45 + 14 + 9 + 3); the six SHA-256
 hashes are unchanged (D60 neutral `662813…` / flog2 `5cb590…`, X-T4 neutral
 `828811…` / flog2 `21cb9a…`, Z6 neutral `8094dc…` / flog2 `4cc202…`).
@@ -1038,7 +1038,7 @@ classes with 0 skipped, and all 25 Study classes executed for real
 24.7 s / 21.3 s). `SpotViewContractTests` is green under the per-class
 batching, as is `PhotoEditorRetouchRenderQueueTests`. No run was
 discarded: no concurrent merge landed during the gate and no known flake
-appeared. `DefaultEngineByteIdentityTests` ran 3/3 with the six SHA-256
+appeared. `FujifyEngineByteIdentityTests` ran 3/3 with the six SHA-256
 hashes matching the `M2_MASKS.md` baseline unchanged (D60 neutral
 `662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` / flog2 `21cb9a…`,
 Z6 neutral `8094dc…` / flog2 `4cc202…`). C4fg: the camera
@@ -1388,7 +1388,7 @@ default no-op.
 
 Tier-1 build-only smoke, no device: `Fujify.iOS` Release ios-arm64 0
 errors, 0 warnings (also rebuilt on the integrated tip); `Fujify` Debug
-win-x64 0 warnings, 0 errors. `DefaultEngineByteIdentityTests` ran 3/3
+win-x64 0 warnings, 0 errors. `FujifyEngineByteIdentityTests` ran 3/3
 (0 failed, 0 skipped) and the renderer source is byte-identical to master
 (`git diff 239e326..HEAD -- Fujify/ Fujify.Android/ Fujify.Tests/
 native/ tools/ presets/` empty), so the six SHA-256 hashes are unchanged
@@ -1444,11 +1444,11 @@ Tier-1 build-only smoke, no device: on the integrated tip `Fujify.iOS`
 Release ios-arm64 0 errors / 0 warnings and `Fujify` Debug win-x64 0
 warnings / 0 errors; Android Debug arm64 built on the branch tip with 0
 warnings / 0 errors (no Android file differs from master). Fast headless
-filter `CameraBurst|DefaultEngineByteIdentityTests` ran 26/26 (0 failed, 0
+filter `CameraBurst|FujifyEngineByteIdentityTests` ran 26/26 (0 failed, 0
 skipped) including the six new BGRA tests (passthrough identity with padded
 row stride and alpha drop, wrong-stride and short-plane rejection, processor
 grading and exposure lift through the shared path, enum numbering stability).
-`DefaultEngineByteIdentityTests` stayed 3/3 with the six SHA-256 hashes
+`FujifyEngineByteIdentityTests` stayed 3/3 with the six SHA-256 hashes
 identical to the `M2_MASKS.md` baseline, unchanged by the concurrent S48
 merge: D60 neutral `662813ef...` / flog2 `5cb59070...`, X-T4 neutral
 `82881108...` / flog2 `21cb9ad7...`, Z6 neutral `8094dc71...` / flog2
@@ -1474,7 +1474,7 @@ disabled) all build with 0 warnings / 0 errors. The full canonical gate
 `CameraCaptureGalleryServiceTests`, `PreferencesCameraSettingsTests`,
 `CameraLifecycleRecoveryTests`, `CameraZoomPumpTests`,
 `CameraBurstUiTests`, `CameraModeFixTests`), and
-`DefaultEngineByteIdentityTests` kept the six SHA-256 hashes identical to
+`FujifyEngineByteIdentityTests` kept the six SHA-256 hashes identical to
 the baseline (D60 662813ef.../5cb59070..., X-T4 82881108.../21cb9ad7...,
 Z6 8094dc71.../4cc2025b...). One failure is pre-existing and unrelated:
 `GreyCardMigrationNoticeTests.InertFieldNamesListsRetiredAndOldOnlyFields`
@@ -1513,7 +1513,7 @@ optional. The push-triggered run needed three `gh run rerun --failed`
 attempts for macOS runner acquisition (infrastructure) before the heads
 job got a runner. Local gate: Debug win-x64 0 warnings, Release test
 project 0 warnings, 26 touched/SMOKE classes exit 0 in 45.1 s,
-`DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes identical
+`FujifyEngineByteIdentityTests` 3/3 with the six SHA-256 hashes identical
 to the baseline (D60 `662813ef...`/`5cb59070...`, X-T4
 `82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`), and the FFI
 crate's 96 lib tests plus 27 patch-regression tests pass locally.
@@ -1549,7 +1549,7 @@ processes in 692.2 s, all exit 0 (including `GreyCardMigrationNoticeTests`,
 `CameraCaptureGalleryServiceTests`, `CameraCaptureStorageTests`,
 `PreviewQualityTests`, `CameraModeFixTests`, `CameraBurstUiTests`, the
 `*NativeTests` classes and the GreyCard `*StudyTests`), and
-`DefaultEngineByteIdentityTests` kept the six SHA-256 hashes identical to
+`FujifyEngineByteIdentityTests` kept the six SHA-256 hashes identical to
 the baseline (D60 `662813ef...`/`5cb59070...`, X-T4
 `82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`).
 Device-unverified for the owner: capture persistence across cache
@@ -1586,7 +1586,7 @@ disabled) build with 0 warnings / 0 errors. `run-tests-batched.ps1 -All`
 ran 130 class processes in 813.3 s, all exit 0 (including
 `CameraGalleryViewerTests`, `CameraLensSwitchSerializationTests`,
 `CameraLevelMathTests`, `CameraModeFixTests`, `CameraBurstUiTests`, the
-native and GreyCard Study classes), and `DefaultEngineByteIdentityTests`
+native and GreyCard Study classes), and `FujifyEngineByteIdentityTests`
 kept the six SHA-256 hashes identical (D60 `662813ef...`/`5cb59070...`,
 X-T4 `82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`).
 Device-unverified for the owner: landscape fill/uprightness and the
@@ -1626,7 +1626,7 @@ APK and iOS Release ios-arm64 (signing disabled) build with 0 warnings /
 (`CameraVideoSettingsPlannerTests`, `CameraDngLibraryInsertTests`,
 `PreferencesCameraSettingsTests`, `CameraCaptureGalleryServiceTests`,
 `CameraBurstUiTests`, `CameraLifecycleRecoveryTests`), and
-`DefaultEngineByteIdentityTests` kept the six SHA-256 hashes identical (D60
+`FujifyEngineByteIdentityTests` kept the six SHA-256 hashes identical (D60
 `662813ef...`/`5cb59070...`, X-T4 `82881108...`/`21cb9ad7...`, Z6
 `8094dc71...`/`4cc2025b...`). The full `-All` gate is not run here (next
 milestone). Device-unverified for the owner: the real per-device video
@@ -1662,7 +1662,7 @@ Android Release android-arm64 APK and iOS Release ios-arm64 (signing
 disabled) build with 0 warnings / 0 errors. Targeted smoke on the integrated
 tip: 75/75 passed (`CameraShootingSettingsTests`, `PreferencesCameraSettingsTests`,
 `CameraVideoSettingsPlannerTests`, `CameraLevelMathTests`,
-`DefaultEngineByteIdentityTests`), and the six SHA-256 hashes are identical
+`FujifyEngineByteIdentityTests`), and the six SHA-256 hashes are identical
 to the master baseline (D60 `662813ef...`/`5cb59070...`, X-T4
 `82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`). The full `-All`
 gate is not run here. Escalations/hidden: iOS volume-button shutter is hidden
@@ -1701,7 +1701,7 @@ Release android-arm64 APK and iOS Release ios-arm64 (signing disabled) build
 with 0 warnings / 0 errors. Targeted smoke on the integrated tip: 43/43
 passed (`CameraAspectRatioTests`, `CameraBurstGradingProcessorTests`,
 `CameraBurstBgraTests`, `CameraBurstGradingConverterTests`,
-`CameraModeFixTests`, `DefaultEngineByteIdentityTests`), and the six SHA-256
+`CameraModeFixTests`, `FujifyEngineByteIdentityTests`), and the six SHA-256
 hashes are identical to master (D60 `662813ef...`/`5cb59070...`, X-T4
 `82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`). The full `-All`
 gate is not run here. Device-unverified for the owner: preview-vs-captured
@@ -1739,7 +1739,7 @@ same rectangle; portrait keeps the full-bleed host. New headless class
 Local gate: Fujify Debug win-x64, Android Release android-arm64 APK and iOS
 Release ios-arm64 (signing disabled) build with 0 warnings / 0 errors.
 Targeted smoke on the integrated tip: 252/252 passed (all `Camera*` test
-classes plus `DefaultEngineByteIdentityTests`), and the six SHA-256 hashes
+classes plus `FujifyEngineByteIdentityTests`), and the six SHA-256 hashes
 are identical to master (D60 `662813ef...`/`5cb59070...`, X-T4
 `82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`). The full
 `-All` gate is not run here. Device-unverified for the owner: landscape
@@ -1759,7 +1759,7 @@ removal of `CameraHudLayout`/`CameraHudLayoutTests`. No rotation work is
 retried here; per-element rotation remains a later step. Local gate: Fujify
 Debug win-x64, Android Release android-arm64 APK and iOS Release ios-arm64
 (signing disabled) build with 0 warnings / 0 errors. Targeted smoke:
-238/238 passed (all `Camera*` classes plus `DefaultEngineByteIdentityTests`),
+238/238 passed (all `Camera*` classes plus `FujifyEngineByteIdentityTests`),
 and the six SHA-256 hashes are identical to master (D60
 `662813ef...`/`5cb59070...`, X-T4 `82881108...`/`21cb9ad7...`, Z6
 `8094dc71...`/`4cc2025b...`). The full `-All` gate is not run here.
@@ -1803,7 +1803,7 @@ invariants, and the LUT width/wrap rule (markup + VM). Local gate: Fujify
 Debug win-x64, Android Release android-arm64 APK and iOS Release ios-arm64
 (signing disabled) build with 0 warnings / 0 errors. Targeted smoke on the
 merged tip: 260/260 passed (all `Camera*` test classes plus
-`DefaultEngineByteIdentityTests`), and the six SHA-256 hashes are identical
+`FujifyEngineByteIdentityTests`), and the six SHA-256 hashes are identical
 to master (D60 `662813ef...`/`5cb59070...`, X-T4 `82881108...`/`21cb9ad7...`,
 Z6 `8094dc71...`/`4cc2025b...`). The full `-All` gate is not run here.
 Device-unverified for the owner: landscape placement/rotation direction and
@@ -1847,7 +1847,7 @@ representative HUD proving element and sheet containment at 2400x1080,
 1920x1080 and 1440x1080. Local gate: Fujify Debug win-x64, Android Release
 android-arm64 APK and iOS Release ios-arm64 (signing disabled) build with
 0 warnings / 0 errors. Targeted smoke on the merged tip: 263/263 passed
-(all `Camera*` test classes plus `DefaultEngineByteIdentityTests`), and the
+(all `Camera*` test classes plus `FujifyEngineByteIdentityTests`), and the
 six SHA-256 hashes are identical to master (D60 `662813ef...`/`5cb59070...`,
 X-T4 `82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`). The full
 `-All` gate is not run here. Device-unverified for the owner: the letterboxed
@@ -1880,10 +1880,39 @@ landscape 4:3 box (1291x968 centred) and the zoom row at 2084..2146, clear of
 the rail at 2156. Local gate: Fujify Debug win-x64, Android Release
 android-arm64 APK and iOS Release ios-arm64 (signing disabled) build with
 0 warnings / 0 errors. Targeted smoke on the merged tip: 264/264 passed (all
-`Camera*` test classes plus `DefaultEngineByteIdentityTests`), and the six
+`Camera*` test classes plus `FujifyEngineByteIdentityTests`), and the six
 SHA-256 hashes are identical to master (D60 `662813ef...`/`5cb59070...`, X-T4
 `82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`). The full `-All`
 gate is not run here. Device-unverified for the owner: the letterboxed GL
 preview mapping on real sensors/display rotations, the lens/rail clearance at
 other aspect ratios and font scales, and the sheets' cap with the reserved
 band. Expect one visual iteration.
+
+
+Decouple stage 2-4 (2026-12-09), smoke gate only. Branch
+`refactor/decouple-stage2` from master `1326b39`. GreyCard is now the default
+editor engine; the Fujify GPU pipeline, engine switch and GreyCard migration
+notice were removed (see `S51_STAGE2_4.md`). Debug win-x64 app and Release
+test builds: 0 warnings, 0 errors. The gate ran each touched class in its own
+test-host process (the documented one-class-per-process shape):
+
+- `RenderEngineContractTests` 17/17, `RenderEngineControlSupportTests` 9/9,
+  `RenderEngineSeamTests` 3/3, `SpotViewContractTests` 56/56,
+  `ObsidianGlassMobileUiTests` 7/7, `NativeLibraryResolverTests` 8/8,
+  `MultilingualLocalizationTests` 53/53, `SettingsPersistenceTests` 7/7,
+  `GreyCardViewportHostTests` 18/18, `CameraModeFixTests` 14/14,
+  `CameraHudLayoutTests` 26/26, `PhotoEditorTests` 63/63 (Library cases
+  excluded), all 0 skipped, exit 0.
+- Native identity ran, not skipped: `GreyCardByteIdentityTests` 6/6 (the
+  asserted GreyCard hashes below) and `FujifyEngineByteIdentityTests` 3/3
+  (six Fujify adapter hashes unchanged).
+- `PhotoEditorInitialPreviewTests` remains red at 7/10 and the two
+  `PhotoEditorTests.Library*` cases remain red; the same failures reproduce
+  on a fresh build of unmodified master, so they are pre-existing and not
+  caused by this change.
+
+Asserted GreyCard hashes (512 px long edge, `PreviewFrame.BgraBytes`):
+D60 neutral `f8f006eb…`, flog2 `35abebdf…`; X-T4 neutral `3b50d575…`,
+flog2 `f229fdb2…`; Z6 neutral `83960d97…`, flog2 `1fe739e2…`. Two separate
+`dotnet test` processes produced 6/6 each, and the constants match both runs.
+The full `-All` gate is not run here.
