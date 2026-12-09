@@ -261,8 +261,9 @@ namespace Fujify.ViewModels
         private readonly PhotoCatalogService _catalogService;
         private readonly RawPhotoRenderEngine _renderEngine;
         private IRenderEngine _renderEngineSeam;
-        private readonly RawPhotoRenderEngine _thumbRenderEngine;
-        private readonly IRenderEngine _thumbRenderEngineSeam;
+        private readonly object _thumbSeamLock = new();
+        private RawPhotoRenderEngine? _thumbRenderEngine;
+        private IRenderEngine? _thumbRenderEngineSeam;
         private readonly OfficialLutService _lutService;
         internal GpuPhotoRenderPipeline GpuPipeline { get; } = new();
         private volatile bool _isHardwareGpuAvailable;
@@ -365,8 +366,6 @@ namespace Fujify.ViewModels
             _lutService = renderEngine?.LutService ?? new OfficialLutService();
             _renderEngine = renderEngine ?? new RawPhotoRenderEngine(_lutService);
             _renderEngineSeam = RenderEngineFactory.Create(_settingsService?.Settings, _renderEngine);
-            _thumbRenderEngine = new RawPhotoRenderEngine(_lutService);
-            _thumbRenderEngineSeam = new FujifyRenderEngineAdapter(_thumbRenderEngine);
             InitializeControlSupport(_renderEngineSeam);
             SwitchRenderEngineCommand = new AsyncRelayCommand<string>(SwitchRenderEngineAsync);
             if (IsRenderEngineFallbackActive)
@@ -1372,7 +1371,27 @@ namespace Fujify.ViewModels
         private DecodedLinearRaw? GetEffectiveDisplayRaw() => _activeDisplayRaw ?? _activePreviewRaw ?? _activeDecodedRaw;
 
         private IRenderEngine AuxiliaryPreviewEngine =>
-            _renderEngineSeam.Capabilities.IsAvailable ? _renderEngineSeam : _thumbRenderEngineSeam;
+            _renderEngineSeam.Capabilities.IsAvailable ? _renderEngineSeam : ThumbRenderEngineSeam;
+
+        /// <summary>Stage 1b: the Fujify thumbnail rail is created only when
+        /// Fujify is the active engine. GreyCard thumbnails never touch it.</summary>
+        private IRenderEngine ThumbRenderEngineSeam
+        {
+            get
+            {
+                var existing = _thumbRenderEngineSeam;
+                if (existing != null) return existing;
+                lock (_thumbSeamLock)
+                {
+                    if (_thumbRenderEngineSeam == null)
+                    {
+                        _thumbRenderEngine = new RawPhotoRenderEngine(_lutService);
+                        _thumbRenderEngineSeam = new FujifyRenderEngineAdapter(_thumbRenderEngine);
+                    }
+                    return _thumbRenderEngineSeam;
+                }
+            }
+        }
 
         /// <summary>The GreyCard engine serves the open image itself; the
         /// Fujify fallback and the Fujify selected engine serve wrapped
@@ -1449,10 +1468,12 @@ namespace Fujify.ViewModels
         }
 
         /// <summary>
-        /// The Fujify linear decode behind a preview-only engine. The
-        /// decoded arrays outlive the short-lived open image.
+        /// Stage 1a: the engine-neutral linear decode behind a preview-only
+        /// engine (GreyCard). DngLabNative returns unclipped, oriented linear
+        /// sRGB; the decoded arrays outlive the short-lived open image. No
+        /// Fujify adapter or RawPhotoRenderEngine is involved.
         /// </summary>
-        private async Task<(DecodedLinearRaw Full, DecodedLinearRaw Display)?> DecodeFujifyProxyAsync(
+        private async Task<(DecodedLinearRaw Full, DecodedLinearRaw Display)?> DecodeLinearProxyAsync(
             string path,
             int maxEdge,
             bool full,
@@ -1461,13 +1482,26 @@ namespace Fujify.ViewModels
         {
             try
             {
-                using var aux = await _thumbRenderEngineSeam.OpenAsync(
-                    path,
-                    new RenderOpenOptions(MaxEdge: maxEdge, DecodeFullResolution: full, DisplayEdge: displayEdge),
-                    ct).ConfigureAwait(false);
-                return TryGetFujifyPixels(aux, out var fullRaw, out var displayRaw)
-                    ? (fullRaw, displayRaw)
-                    : null;
+                bool decodeFull = full || maxEdge <= 0;
+                int decodeEdge = decodeFull ? 0 : maxEdge;
+                var (ok, decoded, _) = await DngLabNative.DecodeLinearRgbAsync(path, decodeEdge, ct)
+                    .ConfigureAwait(false);
+                if (!ok || decoded is null)
+                {
+                    return null;
+                }
+
+                DecodedLinearRaw display = decoded;
+                if (decodeFull &&
+                    displayEdge > 0 &&
+                    Math.Max(decoded.Width, decoded.Height) > displayEdge)
+                {
+                    display = await Task.Run(
+                        () => RenderSupport.DownsampleLinearRaw(decoded, displayEdge), ct)
+                        .ConfigureAwait(false);
+                }
+
+                return (decoded, display);
             }
             catch (OperationCanceledException)
             {
@@ -4339,12 +4373,11 @@ namespace Fujify.ViewModels
 
                 if (!TryGetFujifyPixels(openImage, out _, out var decoded))
                 {
-                    // A preview-only engine (GreyCard) has no linear
-                    // pixels of its own. The edit, geometry, lens and
-                    // display-linear consumers still need a Fujify
-                    // decode; keep the preview engine's open image and
-                    // take those pixels from the Fujify adapter.
-                    var proxy = await DecodeFujifyProxyAsync(
+                    // A preview-only engine (GreyCard) has no linear pixels
+                    // of its own. The edit, geometry, lens and display-linear
+                    // consumers still need linear data; decode it directly
+                    // with DngLabNative, not through the Fujify adapter.
+                    var proxy = await DecodeLinearProxyAsync(
                         item.FilePath, displayEdge, full: false, displayEdge, ct);
                     if (proxy == null)
                     {
@@ -4616,10 +4649,10 @@ namespace Fujify.ViewModels
             if (!TryGetFujifyPixels(openImage, out var fullRaw, out var displayRaw))
             {
                 // Same split as the preview open: GreyCard keeps the
-                // full-resolution develop, Fujify supplies the linear
-                // pixels the edit, geometry and display-linear consumers
-                // read.
-                var proxy = await DecodeFujifyProxyAsync(
+                // full-resolution develop; decode the linear pixels the
+                // edit, geometry and display-linear consumers read directly
+                // with DngLabNative, not through the Fujify adapter.
+                var proxy = await DecodeLinearProxyAsync(
                     item.FilePath, 0, full: true, displayEdge, ct).ConfigureAwait(false);
                 if (proxy == null)
                 {
@@ -6115,6 +6148,14 @@ namespace Fujify.ViewModels
                     }
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _thumbGeneration) != gen) return;
 
+                    if (IsGreyCardPreviewActive)
+                    {
+                        await RenderFilmThumbnailsOnGreyCardAsync(
+                            photo, filePath, baseLift, asShotK, asShotTint,
+                            options, paramsKey, gen, ct).ConfigureAwait(false);
+                        return;
+                    }
+
                     string lensKey = BuildLensCacheKey(filePath, isFull: false, snapshot);
                     DecodedLinearRaw? tinyRaw;
                     lock (_ctsLock)
@@ -6154,7 +6195,7 @@ namespace Fujify.ViewModels
 
                         snapshot.FilmProfile = opt.Id;
                         snapshot.CustomLutId = opt.CustomLutId;
-                        var frame = await _thumbRenderEngineSeam.RenderPreviewAsync(
+                        var frame = await ThumbRenderEngineSeam.RenderPreviewAsync(
                             FujifyOpenImage.Wrap(tinyRaw, tinyRaw, hasFullResolution: false, sourcePath: null),
                             snapshot, baseLift, asShotK, asShotTint,
                             ApplyPreviewCapabilities(new RenderPreviewRequest(
@@ -6191,6 +6232,93 @@ namespace Fujify.ViewModels
                     cts.Dispose();
                 }
             }, ct);
+        }
+
+        /// <summary>
+        /// Stage 1b: film-simulation thumbnails on the GreyCard engine. The
+        /// RAW is opened once at thumbnail resolution; each film profile is
+        /// rendered through the same GreyCard C ABI, so neither the Fujify
+        /// thumbnail engine nor its adapter is involved.
+        /// </summary>
+        private async Task RenderFilmThumbnailsOnGreyCardAsync(
+            EditorPhotoItem photo,
+            string filePath,
+            float baseLift,
+            float asShotK,
+            float asShotTint,
+            List<EditorFilmOption> options,
+            string paramsKey,
+            long gen,
+            CancellationToken ct)
+        {
+            var snapshot = photo.EditParameters.Clone();
+            snapshot.Clarity = 0f;
+            snapshot.Texture = 0f;
+            snapshot.Structure = 0f;
+            snapshot.Defringe = 0f;
+            snapshot.Sharpness = 0f;
+            snapshot.NoiseReduction = 0f;
+            snapshot.ColorNoiseReduction = 0f;
+            snapshot.RemoveHotPixels = false;
+            snapshot.Grain = EffectStrength.Off;
+            snapshot.GrainAmount = 0f;
+
+            IOpenImage? opened = null;
+            try
+            {
+                opened = await _renderEngineSeam.OpenAsync(
+                    filePath, new RenderOpenOptions(MaxEdge: 112), ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested || Interlocked.Read(ref _thumbGeneration) != gen) return;
+
+                int targetLong = 112;
+                int tw, th;
+                if (opened.Width >= opened.Height)
+                {
+                    tw = Math.Min(opened.Width, targetLong);
+                    th = Math.Max(1, (int)Math.Round((double)tw * opened.Height / Math.Max(1, opened.Width)));
+                }
+                else
+                {
+                    th = Math.Min(opened.Height, targetLong);
+                    tw = Math.Max(1, (int)Math.Round((double)th * opened.Width / Math.Max(1, opened.Height)));
+                }
+
+                var updates = new List<(EditorFilmOption opt, WriteableBitmap wb)>(options.Count);
+                foreach (var opt in options)
+                {
+                    if (ct.IsCancellationRequested || Interlocked.Read(ref _thumbGeneration) != gen) return;
+                    if (opt.IsSectionHeader || (opt.RequiresOfficialLut && !opt.IsInstalled)) continue;
+
+                    snapshot.FilmProfile = opt.Id;
+                    snapshot.CustomLutId = opt.CustomLutId;
+                    var request = ApplyPreviewCapabilities(new RenderPreviewRequest(
+                        TargetWidth: tw,
+                        TargetHeight: th,
+                        ImageAlreadyTransformed: true,
+                        ApplyLensCorrection: false,
+                        ApplyStraighten: false));
+                    var frame = await _renderEngineSeam.RenderPreviewAsync(
+                        opened, snapshot, baseLift, asShotK, asShotTint, request, ct)
+                        .ConfigureAwait(false);
+
+                    if (ct.IsCancellationRequested || Interlocked.Read(ref _thumbGeneration) != gen) return;
+                    updates.Add((opt, CreateWriteableBitmap(frame.ToRenderedPhotoResult())));
+                }
+
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (ct.IsCancellationRequested || Interlocked.Read(ref _thumbGeneration) != gen) return;
+                    foreach (var (opt, wb) in updates)
+                    {
+                        opt.ThumbnailPreview = wb;
+                    }
+                    _lastRenderedThumbParamsKey = paramsKey;
+                });
+            }
+            finally
+            {
+                opened?.Dispose();
+            }
         }
 
         private async Task RenderRegionPreviewAsync(

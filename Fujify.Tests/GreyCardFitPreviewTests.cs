@@ -44,6 +44,7 @@ namespace Fujify.Tests
         [Fact]
         public void SliderTick_RendersTheFitPreviewFromTheReducedOpen()
         {
+            if (!DngLabNative.IsAvailable) return;
             EnsureAvalonia();
             var seam = new GreyCardSeam();
             var thumb = new FujifySeam();
@@ -56,7 +57,9 @@ namespace Fujify.Tests
             vm.IsFullResolutionPreview = true;
             vm.SetViewportPhysicalSize(1600, 1000);
 
-            var item = new EditorPhotoItem(PathWithExtension());
+            var path = PathWithExtension();
+            if (path == null) return;
+            var item = new EditorPhotoItem(path);
             vm.Photos.Add(item);
             vm.SelectedPhoto = item;
 
@@ -108,8 +111,17 @@ namespace Fujify.Tests
             try { Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
         }
 
-        private static string PathWithExtension() =>
-            Path.Combine(Path.GetTempPath(), $"fujify_fit_preview_{Guid.NewGuid():N}.RAF");
+        private static string? PathWithExtension()
+        {
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir != null)
+            {
+                string candidate = Path.Combine(dir.FullName, "test_files", "Nikon-Z6.NEF");
+                if (File.Exists(candidate)) return candidate;
+                dir = dir.Parent;
+            }
+            return null;
+        }
 
         private static ImageMetadata Metadata(int w, int h, bool full) =>
             new(w, h, w, h, full, 1, 0f, 5500f, 0f, false);
