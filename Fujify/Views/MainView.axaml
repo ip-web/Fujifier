@@ -2604,19 +2604,6 @@
 
                                     <Separator Height="1" Background="{DynamicResource AppEdgeBrush}"/>
 
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,12,0">
-                                            <TextBlock Text="{loc:Loc EditorEngineLabel}" FontWeight="SemiBold" FontSize="12"
-                                                       Foreground="{DynamicResource AppTextPrimaryBrush}"/>
-                                            <TextBlock Text="GreyCard" FontWeight="SemiBold" FontSize="12"
-                                                       Foreground="{DynamicResource AppTextPrimaryBrush}"/>
-                                        </StackPanel>
-                                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding UseGreyCardEngine, Mode=TwoWay}" OnContent="" OffContent=""/>
-                                    </Grid>
-
-                                    <TextBlock Text="{Binding EngineRestartHint}" FontSize="11"
-                                               Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
-
                                     <Separator Height="1" Background="{DynamicResource AppEdgeBrush}"/>
 
                                     <TextBlock Text="{loc:Loc EditorExportSettingsHeader}" FontWeight="SemiBold" FontSize="12"

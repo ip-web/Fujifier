@@ -537,22 +537,6 @@ namespace Fujify.Services.PhotoEditor
             return copy;
         }
 
-        internal RawEditParameters CloneLightweightForGpu()
-        {
-            var copy = (RawEditParameters)MemberwiseClone();
-            if (CurveRgb.Count > 2) copy.CurveRgb = new List<ToneCurvePoint>(CurveRgb);
-            if (CurveRed.Count > 2) copy.CurveRed = new List<ToneCurvePoint>(CurveRed);
-            if (CurveGreen.Count > 2) copy.CurveGreen = new List<ToneCurvePoint>(CurveGreen);
-            if (CurveBlue.Count > 2) copy.CurveBlue = new List<ToneCurvePoint>(CurveBlue);
-            copy.ColorMixer = ColorMixer.Clone();
-            if (PointColors.Count > 0) copy.PointColors = PointColors.Select(pc => pc.Clone()).ToList();
-            if (!ColorGrading.IsNeutral) copy.ColorGrading = ColorGrading.Clone();
-            if (!Calibration.IsNeutral) copy.Calibration = Calibration.Clone();
-            if (!GrayscaleMix.IsNeutral) copy.GrayscaleMix = GrayscaleMix.Clone();
-            if (!ParametricCurve.IsNeutral) copy.ParametricCurve = ParametricCurve.Clone();
-            return copy;
-        }
-
         public void ResetAdjustments(float asShotKelvin = 5500f, float asShotTint = 0f)
         {
             if (FilmProfile == FilmProfileId.CustomLut)

@@ -1,18 +1,18 @@
 # AGENTS.md — Fujify/Services/PhotoEditor/ (render, color, export)
 
-Extends root + Fujify/AGENTS.md. High-risk subsystem: color science, orientation, large-image memory. Changes must keep CPU, GPU, and Android GLSL previews visually identical.
+Extends root + Fujify/AGENTS.md. High-risk subsystem: color science, orientation, large-image memory. GreyCard is the default editor engine; the Fujify adapter remains a CPU-only fallback.
 
 ## Engines & decode
 - Decode: `DngLabNative.DecodeLinearRgbAsync` → `DecodedLinearRaw` = unclipped float32 **linear sRGB D65**, already oriented + cropped (orientation applied in Rust). SkiaSharp is only for encode/reference previews.
-- CPU: `RawPhotoRenderEngine.cs` — `Render`, `RenderRegion` (ROI + halo), `RenderToDisplaySrgbFloat`, `ExportImageAsync`, `PrepareGpuBaseSnapshot`, `DownsampleLinearRaw`.
-- GPU: `GpuPhotoRenderPipeline.cs` (Skia SKSL `SKRuntimeEffect`) and `RenderGpuNative.cs` → Rust `render_gpu_ffi`. `NativeGpuUniforms` must mirror `native/render_gpu_ffi/src/types.rs` byte-for-byte.
+- GreyCard: `GreyCardRenderEngine.cs` → Rust `greycard_ffi` (default editor engine and native viewport).
+- Fujify fallback: `RawPhotoRenderEngine.cs` — CPU-only `Render`, `RenderRegion` (ROI + halo), `RenderToDisplaySrgbFloat`, `ExportImageAsync`, `DownsampleLinearRaw`. The old SKSL/wgpu pipeline was removed.
 
 ## Stage order (do not reorder)
 WB/exposure/ACROS → hot-pixel → 2-stage NR → scene-linear retouch/lens blur → defringe → guided-filter Texture/Clarity/Structure → calibration + scene tone (highlights/shadows) → F-Gamut → F-Log2 → official 3D LUT (tetrahedral) → display Blacks/Whites/Contrast → tone curves → dehaze → local masks → HSL/Point Color/grading → vignette/sharp → optical FX (bleach/fade/diffusion/halation) → grain. Scene tone precedes F-Log2; display tone follows the LUT. Texture/Clarity/Structure are scene-linear bands of log luminance (GreyCard `local_contrast.rs` port); per-mask Texture/Clarity remain display-referred.
 
-## CPU/GPU selection & fallback
-- `PhotoEditorViewModel.CanUseGpuInteractivePreview` / `CanUseGpuFastPath` gate the GPU path (fast path excludes dehaze, defringe, Texture/Clarity/Structure, calibration, grayscale, enabled masks, >4 point colors, overlays).
-- If `render_gpu_ffi` is missing/ABI-mismatched, `NativeGpuSession.Create` returns false → fall back to Skia GPU or CPU draft + debounced full settle. Never hard-require the GPU lib.
+## Engine selection & fallback
+- `RenderEngineFactory` defaults to GreyCard. `FUJIFY_EDITOR_ENGINE=fujify` is a developer-only override while the old engine exists.
+- `FallbackRenderEngine` delegates to the CPU Fujify adapter when `greycard_ffi` is unavailable, so every platform still previews without the native engine.
 
 ## Color math
 - `FLog2ColorPipeline.cs` (F-Log2 Data Sheet v1.1; BT.709→BT.2020 F-Gamut; tetrahedral LUT sampling), `OkLabColorMath.cs` (HSL/Point Color/grading), `WhiteBalanceMath.cs` (Bradford CAT, McCamy CCT). Keep constants exact; CPU/GPU/GLSL transfer functions must match.

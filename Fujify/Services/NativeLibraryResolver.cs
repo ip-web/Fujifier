@@ -39,7 +39,6 @@ namespace Fujify.Services
         {
             "dnglab_ffi",
             "raw2raf_ffi",
-            "render_gpu_ffi",
             "greycard_ffi"
         };
 
@@ -272,8 +271,6 @@ namespace Fujify.Services
             searchPaths.Add(Path.Combine(baseDir, "..", "..", "..", "Fujify", "libs", fileName));
             searchPaths.Add(Path.Combine(baseDir, "..", "..", "..", "native", "dnglab_ffi", "target", "release", fileName));
             searchPaths.Add(Path.Combine(baseDir, "..", "..", "..", "..", "native", "dnglab_ffi", "target", "release", fileName));
-            searchPaths.Add(Path.Combine(baseDir, "..", "..", "..", "native", "render_gpu_ffi", "target", "release", fileName));
-            searchPaths.Add(Path.Combine(baseDir, "..", "..", "..", "..", "native", "render_gpu_ffi", "target", "release", fileName));
             searchPaths.Add(Path.Combine(baseDir, "..", "..", "..", "tools", "Raw2Raf", "target", "release", fileName));
             searchPaths.Add(Path.Combine(baseDir, "..", "..", "..", "..", "tools", "Raw2Raf", "target", "release", fileName));
 

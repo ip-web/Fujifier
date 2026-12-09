@@ -588,12 +588,8 @@
                                     ToolTip.Tip="{Binding EngineBadgeTooltip}">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <TextBlock Text="{loc:Loc EditorEngineLabel}" FontSize="9.5" Foreground="{DynamicResource AppTextSecondaryBrush}" VerticalAlignment="Center"/>
-                                    <Button Classes="seg-btn" Classes.active="{Binding IsRenderEngineFujifyActive}"
-                                            Command="{Binding SwitchRenderEngineCommand}" CommandParameter="Fujify"
-                                            Content="Fujify" Height="20" Padding="6,1" FontSize="9" CornerRadius="8"/>
-                                    <Button Classes="seg-btn" Classes.active="{Binding IsRenderEngineGreyCardActive}"
-                                            Command="{Binding SwitchRenderEngineCommand}" CommandParameter="GreyCard"
-                                            Content="GreyCard" Height="20" Padding="5,1" FontSize="8.5" CornerRadius="8"/>
+                                    <TextBlock Text="{Binding ActiveRenderEngineName}" FontSize="9.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource AppAccentLightBrush}" VerticalAlignment="Center"/>
                                     <TextBlock Text="{Binding UnappliedControlsBadge}" FontSize="9.5" FontWeight="SemiBold" Foreground="#FFF5A623"
                                                VerticalAlignment="Center" IsVisible="{Binding HasUnappliedControls}"/>
                                 </StackPanel>
@@ -775,20 +771,8 @@
                                        Canvas.Left="0"
                                        Canvas.Top="0"
                                        Source="{Binding PreviewBitmap}"
-                                       IsVisible="{Binding !IsGpuOverlayActive}"
                                        Stretch="Fill"
                                        RenderOptions.BitmapInterpolationMode="HighQuality"/>
-                                <controls:GpuPreviewCanvas x:Name="GpuPreviewCanvas"
-                                                           Canvas.Left="0"
-                                                           Canvas.Top="0"
-                                                           MinWidth="1"
-                                                           MinHeight="1"
-                                                           IsHitTestVisible="False"
-                                                           RenderFrame="{Binding ActiveGpuFrame}"
-                                                           FrameVersion="{Binding GpuFrameVersion}"
-                                                           IsOverlayActive="{Binding IsSkiaGpuOverlayActive}"
-                                                           RoiFrame="{Binding ActiveGpuRoiFrame}"
-                                                           RoiBounds="{Binding ActiveGpuRoiBounds}"/>
                                 <Image x:Name="RoiPreviewImage"
                                        Canvas.Left="{Binding RoiLeft}"
                                        Canvas.Top="{Binding RoiTop}"
@@ -1036,13 +1020,6 @@
                                    Foreground="{DynamicResource AppTextPrimaryBrush}" TextWrapping="Wrap" TextAlignment="Center"/>
                     </Border>
 
-                    <!-- Native wgpu Direct Swapchain Viewport (bypass Avalonia/Skia during Loupe editing; hides automatically behind any overlay/Crop/Mask/modal) -->
-                    <controls:NativeGpuViewportControl x:Name="NativeGpuViewport"
-                                                       IsVisible="{Binding IsNativeGpuSurfaceVisible}"
-                                                       IsHitTestVisible="False"
-                                                       RenderFrame="{Binding ActiveGpuFrame}"
-                                                       FrameVersion="{Binding GpuFrameVersion}"
-                                                       RoiFrame="{Binding ActiveGpuRoiFrame}"/>
                     </Grid>
 
                     <!-- Docked Bottom EXIF + Render Timing Strip (outside native airspace; strict single-line clamping prevents mobile collision) -->
@@ -1317,18 +1294,6 @@
                                 <TextBlock Text="{Binding EngineLimitationsSummary}" Classes="engine-note"/>
                                 <TextBlock Text="{Binding UnappliedControlsSummary}" Classes="engine-note" FontWeight="SemiBold"
                                            IsVisible="{Binding HasUnappliedControls}"/>
-                            </StackPanel>
-                        </Border>
-
-                        <!-- GreyCard one-time migration notice: lists the Fujify-only saved values. -->
-                        <Border Classes="engine-banner" IsVisible="{Binding IsGreyCardMigrationNoticeVisible}">
-                            <StackPanel Spacing="3">
-                                <Grid ColumnDefinitions="*,Auto">
-                                    <TextBlock Grid.Column="0" Text="{loc:Loc EditorGcNoticeTitle}" FontSize="10" FontWeight="SemiBold" Foreground="#FFF5A623"/>
-                                    <Button Grid.Column="1" Classes="hyperlink" Command="{Binding DismissGreyCardMigrationNoticeCommand}"
-                                            Content="{loc:Loc EditorGcNoticeDismiss}" FontSize="9.5"/>
-                                </Grid>
-                                <TextBlock Text="{Binding GreyCardMigrationNoticeText}" Classes="engine-note"/>
                             </StackPanel>
                         </Border>
 
@@ -2411,16 +2376,7 @@
                                 <!-- Dynamic Range: Fujify's DR steps, GreyCard's continuous shoulder -->
                                 <Grid ColumnDefinitions="Auto,*" VerticalAlignment="Center">
                                     <TextBlock Grid.Column="0" Text="{loc:Loc EditorDynamicRange}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                    <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8"
-                                            IsVisible="{Binding IsRenderEngineFujifyActive}"
-                                            IsEnabled="{Binding Controls.DynamicRangeEnabled}" ToolTip.Tip="{Binding Controls.DynamicRangeReason}">
-                                        <Grid ColumnDefinitions="*,*,*">
-                                            <Button Grid.Column="0" Classes="seg-btn" Classes.active="{Binding IsDr100}" Command="{Binding SetDynamicRangeCommand}" CommandParameter="100" Content="DR100"/>
-                                            <Button Grid.Column="1" Classes="seg-btn" Classes.active="{Binding IsDr200}" Command="{Binding SetDynamicRangeCommand}" CommandParameter="200" Content="DR200"/>
-                                            <Button Grid.Column="2" Classes="seg-btn" Classes.active="{Binding IsDr400}" Command="{Binding SetDynamicRangeCommand}" CommandParameter="400" Content="DR400"/>
-                                        </Grid>
-                                    </Border>
-                                    <Grid Grid.Column="1" ColumnDefinitions="*,Auto" IsVisible="{Binding IsRenderEngineGreyCardActive}">
+                                    <Grid Grid.Column="1" ColumnDefinitions="*,Auto">
                                         <Slider Grid.Column="0" Classes="editor-slider" Minimum="100" Maximum="400" Value="{Binding GreyCardDynamicRange}"
                                                 IsEnabled="{Binding Controls.DynamicRangeEnabled}" ToolTip.Tip="{Binding Controls.DynamicRangeReason}"/>
                                         <TextBlock Grid.Column="1" Text="{Binding GreyCardDynamicRange, StringFormat='DR {0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>

@@ -4,13 +4,13 @@ Extends root. Different language/build from the C# core. Two crates live here; a
 
 ## Crates
 - `dnglab_ffi/` (edition 2024, LGPL-2.1) — RAW/DNG decode + convert + lensfun, on `rawler` (git dep `dnglab/dnglab`). `src/lib.rs`.
-- `render_gpu_ffi/` (edition 2024, GPL-3.0) — wgpu 30 compute/swapchain renderer (metal/vulkan/dx12/wgsl). `src/lib.rs`, `shaders.rs`, `types.rs`.
+- `render_gpu_ffi/` (edition 2024, GPL-3.0) — legacy wgpu renderer. No longer built, packaged, or loaded by the editor; kept only as source until the old engine is deleted.
 - Both `crate-type = ["cdylib","staticlib"]`; `Cargo.lock` committed (keep deps pinned). `mimalloc` excluded on iOS (`cfg(not(target_os="ios"))`).
 
 ## C-ABI contract (must match C# P/Invoke)
 - Export with `#[unsafe(no_mangle)] pub extern "C"` (edition 2024). snake_case, lib-prefixed: `dnglab_*` (version, is_extension_supported, convert_file, convert_file_with_options, decode_linear_rgb, free_linear_buffer, lensfun_*); `rgpu_*` (abi_version, create_renderer, destroy_renderer, resize, upload_base_image, update_detail_radii, upload_lut1d, upload_film_lut, clear_roi, set_uniforms_and_present, render_headless_bgra).
 - Strings = `*const c_char` (C# `LPUTF8Str`); errors via caller `[Out] byte[]` + len; return `int` 0=ok or `IntPtr`. Never panic/unwind across the boundary; catch and write errBuf.
-- `render_gpu_ffi/src/types.rs` structs are mirrored byte-for-byte by `RenderGpuNative.NativeGpuUniforms` (`[StructLayout(Sequential)]`). Change both together; bump `rgpu_abi_version` on layout changes.
+- `render_gpu_ffi` has no managed mirror anymore (the C# GPU pipeline was removed).
 - Free native buffers with the matching `*_free_*` export; C# owns marshaled copies.
 
 ## Build & placement

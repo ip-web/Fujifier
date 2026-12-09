@@ -255,25 +255,6 @@ namespace Fujify.Tests
             return (long)field.GetValue(vm)!;
         }
 
-        private static bool CanUseGpu(PhotoEditorViewModel vm, RawEditParameters snapshot)
-        {
-            MethodInfo method = typeof(PhotoEditorViewModel).GetMethod(
-                "CanUseGpuInteractivePreview",
-                BindingFlags.Instance | BindingFlags.NonPublic,
-                binder: null,
-                types: new[]
-                {
-                    typeof(RawEditParameters),
-                    typeof(DecodedLinearRaw).MakeByRefType(),
-                    typeof(bool).MakeByRefType(),
-                    typeof(bool).MakeByRefType()
-                },
-                modifiers: null)
-                ?? throw new MissingMethodException("CanUseGpuInteractivePreview");
-            object?[] args = { snapshot, null, false, false };
-            return (bool)method.Invoke(vm, args)!;
-        }
-
         // ---- failing gates: measured, then fixed ---------------------------
 
         [Theory]
@@ -456,21 +437,6 @@ namespace Fujify.Tests
 
             await InvokeRenderRegionAsync(vm, 3, x + 2, y + 1, w, h);
             Assert.Equal(afterFit, seam.Count);
-        }
-
-        [Fact]
-        public void GreyCardSeam_KeepsTheFujifyGpuPathOffThePreview()
-        {
-            if (!GpuPhotoRenderPipeline.IsSupported)
-            {
-                _output.WriteLine("SkSL pipeline not compiled in this environment; nothing to gate.");
-                return;
-            }
-            PhotoEditorViewModel vm = CreateVm(out _, out _, 300, 200);
-            SetField(vm, "_isHardwareGpuAvailable", true);
-            bool used = CanUseGpu(vm, vm.SelectedPhoto!.EditParameters.CloneLightweightForGpu());
-            _output.WriteLine("GreyCard seam: Fujify GPU fast path used = {0}", used);
-            Assert.False(used);
         }
 
         [Theory]

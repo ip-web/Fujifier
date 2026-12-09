@@ -30,7 +30,7 @@ Extends root AGENTS.md. Platform-neutral core: all UI, ViewModels, and business 
 ## Conversion / metadata boundary
 - `ConversionPipelineHelper.ExecuteSingleConversionAsync` is the single shared pipeline (GUI/QuickProcess/CLI). Preserve its backup/rollback/trash semantics.
 - `DngMetadataEditor` does in-process TIFF IFD writes (UniqueCameraModel 0xC614, XMP CameraProfiles 0x02BC). `MetadataService` orchestrates; ExifTool is a legacy fallback only.
-- Native access only via `DngLabNative`/`Raw2RafNative`/`RenderGpuNative` + `NativeLibraryResolver`; gate on `IsAvailable`.
+- Native access only via `DngLabNative`/`Raw2RafNative`/`GreyCardNative` + `NativeLibraryResolver`; gate on `IsAvailable`.
 
 ## Validate
 - `dotnet build Fujify/Fujify.csproj -c Debug -f net10.0 -r win-x64 --no-self-contained`; run `Fujify.Tests`. UI changes need a running desktop app — headless tests skip visual verification.

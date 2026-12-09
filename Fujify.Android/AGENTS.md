@@ -13,7 +13,7 @@ Extends root. Platform-specific runner (`net10.0-android36.0`, min SDK 26); refe
 - Canonicalize picked tree URIs with `DocumentsContract.BuildTreeDocumentUri` before `TryTakePersistableReadWritePermission`. Persist `(logicalPath → treeUri)` via `ContentResolver.PersistedUriPermissions` + `FujifierSafTrees` SharedPreferences; reload on start.
 
 ## Build
-- Natives: `cargo ndk -t arm64-v8a -t x86_64 -P 26 -o Fujify.Android/libs build --release` in each crate (`native/dnglab_ffi`, `native/render_gpu_ffi`, `tools/Raw2Raf`). Requires JDK 17, Android SDK/NDK, `cargo-ndk`, `dotnet workload install android`.
+- Natives: `cargo ndk -t arm64-v8a -t x86_64 -P 26 -o Fujify.Android/libs build --release` in each crate (`native/dnglab_ffi`, `native/greycard_ffi`, `tools/Raw2Raf`). Requires JDK 17, Android SDK/NDK, `cargo-ndk`, `dotnet workload install android`.
 - APK: `dotnet build Fujify.Android/Fujify.Android.csproj -c Release -r android-arm64 -p:AndroidPackageFormat=apk` (or `android-x64`, `aab`). Release uses R8 (`proguard.cfg`); `Xamarin.Kotlin.StdLib` is a TrimmerRootAssembly.
 - `build_mobile.ps1` orchestrates natives + APK/AAB + signing. Signing uses `fujifier-upload.keystore` (secret, git-ignored) — do not auto-run signing or expose the keystore.
 
