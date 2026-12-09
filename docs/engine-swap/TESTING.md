@@ -1887,3 +1887,30 @@ gate is not run here. Device-unverified for the owner: the letterboxed GL
 preview mapping on real sensors/display rotations, the lens/rail clearance at
 other aspect ratios and font scales, and the sheets' cap with the reserved
 band. Expect one visual iteration.
+
+Fotufilm foundation, build-only smoke gate (2026-12-09). Branch
+`feat/fotufilm-foundation` (`894305b`) merged with `--no-ff` on top of
+`1326b39` as `015d86a`; master did not move during the work and merge-tree of
+`wip/engine-switch` x master and master x the feature was clean. Vendored the
+approved C++ FotufilmCore port and the 47 CC BY-SA 4.0 film profiles from the
+Photon Camera source tree (pin `v1.29.2.3`, commit `666fb29ac`) into
+`native/vendor/fotufilm/`: 158 core files plus the reference JNI bridge, 47
+stock JSONs, the rec2020 reflectance prior, and the upstream LICENSE, NOTICE
+and THIRD_PARTY_NOTICES.md. The CC BY-SA 4.0 text was added under `LICENSES/`
+and the root `THIRD_PARTY_NOTICES.md` gained the Fotufilm section with the
+engine/asset terms, dataset attributions and the Halide note (Halide is not
+linked in this build). Added `scripts/build-fotufilm-ffi-android.ps1`, which
+finds NDK 27.2, configures the NDK CMake toolchain for arm64-v8a/API 26 with
+C++17, no fast-math and no FP contraction, and compiles the vendored core plus
+the minimal C-ABI shim `native/vendor/fotufilm/fotufilm_capi.cpp`. The resulting
+`libfotufilm_ffi.so` is 30,813,152 bytes, aligned to 16 KB pages, and exports
+`ff_abi_version` and `ff_stock_count`; the `.so` and the CMake build directory
+are git-ignored and were not committed. Local gate: Fujify Debug win-x64,
+Android Release android-arm64 APK and iOS Release ios-arm64 (signing disabled)
+build with 0 warnings / 0 errors. `DefaultEngineByteIdentityTests` passed 3/3
+and the six SHA-256 hashes are identical to master (D60 `662813ef...` /
+`5cb59070...`, X-T4 `82881108...` / `21cb9ad7...`, Z6 `8094dc71...` /
+`4cc2025b...`). The full `-All` gate is not run here. This is build-verified
+only: the engine is not referenced by the app yet, so no device or runtime path
+is exercised. Next step note: the frame round-trip will need the stock-pack and
+asset-loader wiring; the current build does not link Halide or any AOT kernel.
