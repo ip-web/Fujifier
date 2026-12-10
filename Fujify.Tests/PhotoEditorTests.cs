@@ -2880,14 +2880,16 @@ namespace Fujify.Tests
                     new[] { ".raf", ".dng", ".arw" },
                     ownerResolver: () => null,
                     openInConvert: p => convertedPaths = p,
-                    openInEditor: p => editedPaths = p);
+                    openInEditor: p => editedPaths = p)
+                {
+                    UiDispatch = static action => action()
+                };
 
                 Assert.False(lib.HasCatalogFolders);
                 Assert.True(lib.AddFolderPath(tempDir));
                 Assert.True(lib.HasCatalogFolders);
                 Assert.Single(settingsSvc.Settings.LibraryFolders);
 
-                // Wait briefly for async folder enumeration to populate
                 for (int i = 0; i < 40 && lib.FilteredPhotos.Count < 3; i++)
                 {
                     await Task.Delay(25);
@@ -3439,7 +3441,10 @@ namespace Fujify.Tests
                     new[] { ".raf", ".dng", ".arw" },
                     ownerResolver: () => null,
                     openInConvert: _ => { },
-                    openInEditor: p => tcsEdited.TrySetResult(p));
+                    openInEditor: p => tcsEdited.TrySetResult(p))
+                {
+                    UiDispatch = static action => action()
+                };
 
                 Assert.True(lib.AddFolderPath(virtualRoot));
 

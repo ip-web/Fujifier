@@ -922,7 +922,11 @@ namespace Fujify.ViewModels
             (OpenItemInEditorCommand as RelayCommand<LibraryPhotoItem>)?.NotifyCanExecuteChanged();
         }
 
-        private static void RunOnUi(Action action)
+        /// <summary>Headless tests have no running dispatcher loop and
+        /// cannot post to it; they supply an inline dispatcher here.</summary>
+        internal Action<Action> UiDispatch { get; set; } = PostToDispatcher;
+
+        private static void PostToDispatcher(Action action)
         {
             if (Application.Current != null && !Dispatcher.UIThread.CheckAccess())
             {
@@ -933,5 +937,7 @@ namespace Fujify.ViewModels
                 action();
             }
         }
+
+        private void RunOnUi(Action action) => UiDispatch(action);
     }
 }
