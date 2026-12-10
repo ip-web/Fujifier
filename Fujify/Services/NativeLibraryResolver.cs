@@ -103,10 +103,21 @@ namespace Fujify.Services
             }
         }
 
-        public static IntPtr DllImportResolver(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
+        public static IntPtr DllImportResolver(string libraryName, Assembly assembly, DllImportSearchPath? searchPath) =>
+            Resolve(libraryName, assembly, searchPath, out _);
+
+        /// <summary>
+        /// Same resolution as <see cref="DllImportResolver"/>, plus the OS
+        /// loader's message on failure so a head can report why the library
+        /// did not load.
+        /// </summary>
+        internal static IntPtr Resolve(
+            string libraryName, Assembly assembly, DllImportSearchPath? searchPath, out string? error)
         {
+            error = null;
             if (!IsKnownLibrary(libraryName))
             {
+                error = $"'{libraryName}' is not a Fujify native library.";
                 return IntPtr.Zero;
             }
 
@@ -115,6 +126,12 @@ namespace Fujify.Services
             if (TryIOSStaticHandle(libraryName, out IntPtr iosStaticHandle))
             {
                 return iosStaticHandle;
+            }
+
+            if (OperatingSystem.IsIOS() && IOSStaticProbeSymbol(libraryName) is { } probe)
+            {
+                error = $"'{probe}' was not found in the iOS main program; " +
+                        "the static archive is not linked into the app or its symbols were stripped.";
             }
 
             // 1. Direct try via standard dynamic linker
@@ -288,16 +305,37 @@ namespace Fujify.Services
                             NativeLibrary.TryLoad(unwindPath, assembly, searchPath, out _);
                         }
 
-                        if (NativeLibrary.TryLoad(path, out IntPtr handle) ||
-                            NativeLibrary.TryLoad(path, assembly, null, out handle))
+                        // Load (not TryLoad) so the OS loader message, for
+                        // example a missing dependency or wrong architecture,
+                        // reaches the fallback reason.
+                        try
                         {
-                            return handle;
+                            return NativeLibrary.Load(path);
+                        }
+                        catch (Exception ex)
+                        {
+                            error ??= ex.Message;
                         }
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
+                    error ??= ex.Message;
                     // Continue trying next candidate
+                }
+            }
+
+            if (error == null)
+            {
+                // No candidate file existed; ask the OS loader directly for
+                // its message so the fallback reason names the real failure.
+                try
+                {
+                    return NativeLibrary.Load(Path.Combine(baseDir, fileName));
+                }
+                catch (Exception ex)
+                {
+                    error = ex.Message;
                 }
             }
 

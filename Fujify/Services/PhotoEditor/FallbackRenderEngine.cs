@@ -68,8 +68,18 @@ namespace Fujify.Services.PhotoEditor
                 Kind = primary.Kind,
                 FallbackReason = primary.IsAvailable
                     ? $"{primary.Kind} preview is not implemented; using the Fujify fallback."
-                    : $"{primary.Kind} render engine is unavailable on {RuntimeInformation.RuntimeIdentifier}; using the Fujify fallback."
+                    : ComposeUnavailableReason(
+                        primary.Kind, RuntimeInformation.RuntimeIdentifier, primary.FallbackReason)
             };
+        }
+
+        internal static string ComposeUnavailableReason(
+            RenderEngineKind kind, string runtimeIdentifier, string? detail)
+        {
+            string prefix = $"{kind} render engine is unavailable on {runtimeIdentifier}";
+            return string.IsNullOrWhiteSpace(detail)
+                ? $"{prefix}; using the Fujify fallback."
+                : $"{prefix}: {detail!.Trim()} The Fujify fallback is in use.";
         }
 
         public Task<IOpenImage> OpenAsync(

@@ -13,6 +13,11 @@ sealed class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        if (NativeSelfTest.IsRequested())
+        {
+            Environment.Exit(NativeSelfTest.Run(Console.Out));
+        }
+
         var parsed = CommandLineArgs.Parse(args);
 
         if (parsed.UnregisterContextMenu)

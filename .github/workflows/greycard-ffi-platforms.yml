@@ -9,7 +9,7 @@ name: GreyCard FFI platforms
 
 on:
   push:
-    branches: [feat/greycard-platforms]
+    branches: [feat/greycard-platforms, fix/native-selftest]
     paths:
       - "native/**"
       - "scripts/**"
@@ -377,6 +377,19 @@ jobs:
             --self-contained true -o publish/osx-arm64
           test -f publish/osx-arm64/libs/osx-arm64/libgreycard_ffi.dylib
 
+      # Runtime proof: the published head loads the dylib and answers
+      # gc_abi_version/gc_build_fingerprint, then exits before any UI.
+      - name: macOS head native self-test
+        run: |
+          FP=$(tr -d '[:space:]' < native/greycard_ffi/FINGERPRINT.txt)
+          set +e
+          FUJIFY_NATIVE_SELFTEST=1 ./publish/osx-arm64/Fujifier | tee selftest-macos.log
+          CODE=${PIPESTATUS[0]}
+          set -e
+          cat selftest-macos.log
+          test "$CODE" -eq 0
+          grep -q "FUJIFY_SELFTEST abi=9 fingerprint=$FP engine=GreyCard" selftest-macos.log
+
       # The iOS head is built unsigned here: it proves the native packaging
       # and the static GreyCard link, not a signed app bundle.
       - name: Build iOS device head (unsigned)
@@ -393,10 +406,176 @@ jobs:
             -p:_SuppressXcodeRequirementCheck=true -p:Registrar=dynamic \
             -p:DynamicRegistrationSupported=true -p:MtouchEnableDsym=false
 
-      - name: Confirm greycard_ffi is statically linked on iOS
+      # Runtime proof in the simulator: install the unsigned app, launch it
+      # with the self-test flag and assert the line against FINGERPRINT.txt.
+      - name: iOS simulator native self-test
         run: |
-          APP=$(find Fujify.iOS/bin/Release/net10.0-ios/ios-arm64 -maxdepth 2 -name "*.app" -type d | head -1)
-          if [ -z "$APP" ]; then echo "no .app produced"; exit 1; fi
-          BIN=$(find "$APP" -maxdepth 1 -type f -perm -111 | head -1)
-          echo "app=$APP binary=$BIN"
-          nm -gU "$BIN" | grep -E "_gc_(abi_version|preview_region)" | head -5
+          APP=$(find Fujify.iOS/bin/Release/net10.0-ios/iossimulator-arm64 -maxdepth 2 -name "*.app" -type d | head -1)
+          if [ -z "$APP" ]; then echo "no simulator .app produced"; exit 1; fi
+          echo "app=$APP"
+
+          UDID=$(xcrun simctl list devices available --json | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; p=[x for v in d.values() for x in v if x.get('isAvailable') and x.get('name','').startswith('iPhone')]; sys.exit('no available iPhone simulator') if not p else print(p[0]['udid'])")
+          echo "simulator=$UDID"
+          xcrun simctl boot "$UDID" 2>/dev/null || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+
+          FP=$(tr -d '[:space:]' < native/greycard_ffi/FINGERPRINT.txt)
+          set +e
+          (SIMCTL_CHILD_FUJIFY_NATIVE_SELFTEST=1 \
+            xcrun simctl launch --console --terminate-running-process "$UDID" com.ipweb.fujifier \
+            > selftest-ios.log 2>&1) &
+          LAUNCH=$!
+          for _ in $(seq 1 60); do
+            grep -q "FUJIFY_SELFTEST" selftest-ios.log 2>/dev/null && break
+            sleep 2
+          done
+          kill "$LAUNCH" 2>/dev/null || true
+          xcrun simctl terminate "$UDID" com.ipweb.fujifier 2>/dev/null || true
+          set -e
+          cat selftest-ios.log
+          grep -q "FUJIFY_SELFTEST abi=9 fingerprint=$FP engine=GreyCard" selftest-ios.log
+
+      # Extra information only: the runtime self-test above is the verdict.
+      # -U is "defined symbols only" in Apple's nm, not undefined symbols.
+      - name: GreyCard symbols in the iOS app binaries (information only)
+        run: |
+          for RID in ios-arm64 iossimulator-arm64; do
+            APP=$(find "Fujify.iOS/bin/Release/net10.0-ios/$RID" -maxdepth 2 -name "*.app" -type d | head -1)
+            [ -z "$APP" ] && continue
+            BIN=$(find "$APP" -maxdepth 1 -type f -perm -111 | head -1)
+            echo "$RID binary=$BIN"
+            echo "  defined gc_ symbols:"
+            nm -gU "$BIN" | grep -E "_gc_" | head -8 || echo "  none"
+            echo "  any gc_ symbols in the symbol table:"
+            nm "$BIN" | grep -E "_gc_" | head -8 || echo "  none (stripped or not linked)"
+          done
+
+  heads-linux:
+    name: .NET Linux x64 head self-test (optional, non-required)
+    needs: [linux]
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download greycard-ffi-linux-x64
+        uses: actions/download-artifact@v4
+        with:
+          name: greycard-ffi-linux-x64
+          path: artifacts/linux-x64
+
+      - name: Place the library where the head loads it
+        run: |
+          mkdir -p Fujify/libs/linux-x64
+          cp artifacts/linux-x64/libgreycard_ffi.so Fujify/libs/linux-x64/
+          ls -l Fujify/libs/linux-x64
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build Linux head
+        run: |
+          dotnet publish Fujify/Fujify.csproj -f net10.0 -c Release -r linux-x64 \
+            --self-contained true -o publish/linux-x64
+          test -f publish/linux-x64/libs/linux-x64/libgreycard_ffi.so
+
+      - name: Linux head native self-test
+        run: |
+          FP=$(tr -d '[:space:]' < native/greycard_ffi/FINGERPRINT.txt)
+          set +e
+          FUJIFY_NATIVE_SELFTEST=1 ./publish/linux-x64/Fujifier | tee selftest-linux.log
+          CODE=${PIPESTATUS[0]}
+          set -e
+          cat selftest-linux.log
+          test "$CODE" -eq 0
+          grep -qx "FUJIFY_SELFTEST abi=9 fingerprint=$FP engine=GreyCard" selftest-linux.log
+
+  heads-windows:
+    name: .NET Windows x64 head self-test (optional, non-required)
+    needs: [windows]
+    runs-on: windows-2025
+    continue-on-error: true
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download greycard-ffi-win-x64
+        uses: actions/download-artifact@v4
+        with:
+          name: greycard-ffi-win-x64
+          path: artifacts/win-x64
+
+      - name: Place the library where the head loads it
+        run: |
+          mkdir -p Fujify/libs/win-x64
+          cp artifacts/win-x64/greycard_ffi.dll Fujify/libs/win-x64/
+          ls -l Fujify/libs/win-x64
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build Windows head
+        run: |
+          dotnet publish Fujify/Fujify.csproj -f net10.0 -c Release -r win-x64 \
+            --self-contained true -o publish/win-x64
+          test -f publish/win-x64/libs/win-x64/greycard_ffi.dll
+
+      - name: Windows head native self-test
+        run: |
+          FP=$(tr -d '[:space:]' < native/greycard_ffi/FINGERPRINT.txt)
+          set +e
+          FUJIFY_NATIVE_SELFTEST=1 ./publish/win-x64/Fujifier.exe | tee selftest-win.log
+          CODE=${PIPESTATUS[0]}
+          set -e
+          tr -d '\r' < selftest-win.log
+          test "$CODE" -eq 0
+          tr -d '\r' < selftest-win.log | grep -qx "FUJIFY_SELFTEST abi=9 fingerprint=$FP engine=GreyCard"
+
+  heads-windows-arm64:
+    name: .NET Windows ARM64 head self-test (optional, non-required)
+    needs: [windows]
+    runs-on: windows-11-arm
+    continue-on-error: true
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download greycard-ffi-win-arm64
+        uses: actions/download-artifact@v4
+        with:
+          name: greycard-ffi-win-arm64
+          path: artifacts/win-arm64
+
+      - name: Place the library where the head loads it
+        run: |
+          mkdir -p Fujify/libs/win-arm64
+          cp artifacts/win-arm64/greycard_ffi.dll Fujify/libs/win-arm64/
+          ls -l Fujify/libs/win-arm64
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build Windows ARM64 head
+        run: |
+          dotnet publish Fujify/Fujify.csproj -f net10.0 -c Release -r win-arm64 \
+            --self-contained true -o publish/win-arm64
+          test -f publish/win-arm64/libs/win-arm64/greycard_ffi.dll
+
+      - name: Windows ARM64 head native self-test
+        run: |
+          FP=$(tr -d '[:space:]' < native/greycard_ffi/FINGERPRINT.txt)
+          set +e
+          FUJIFY_NATIVE_SELFTEST=1 ./publish/win-arm64/Fujifier.exe | tee selftest-win-arm64.log
+          CODE=${PIPESTATUS[0]}
+          set -e
+          tr -d '\r' < selftest-win-arm64.log
+          test "$CODE" -eq 0
+          tr -d '\r' < selftest-win-arm64.log | grep -qx "FUJIFY_SELFTEST abi=9 fingerprint=$FP engine=GreyCard"

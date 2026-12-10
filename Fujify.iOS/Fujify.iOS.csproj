@@ -16,6 +16,10 @@
     <Registrar>dynamic</Registrar>
     <DynamicRegistrationSupported>true</DynamicRegistrationSupported>
     <MtouchEnableDsym>false</MtouchEnableDsym>
+    <!-- GreyCard is resolved by dlsym on the main program, so gc_* must stay
+         in the dynamic symbol table. The SDK's default explicit export list
+         only contains IL-referenced symbols and would localize them. -->
+    <_ExportSymbolsExplicitly>false</_ExportSymbolsExplicitly>
     <_TaskAssemblyFileNameWindows Condition="'$(OS)' == 'Windows_NT' and '$(_TaskAssemblyFileNameWindows)' == ''">C:\Program Files\dotnet\packs\Microsoft.iOS.Windows.Sdk.net10.0_26.0\26.0.11017\tools\msbuild\iOS\Xamarin.iOS.Tasks.Windows.dll</_TaskAssemblyFileNameWindows>
   </PropertyGroup>
 
@@ -47,6 +51,64 @@
       <Kind>Static</Kind>
       <ForceLoad>true</ForceLoad>
     </NativeReference>
+  </ItemGroup>
+
+  <!-- P/Invoke resolves gc_* through NativeLibrary.GetMainProgramHandle, so
+       IL never references them and -dead_strip drops them. Root every export
+       with -u. Regenerate this list from the extern gc_* declarations in
+       Fujify/Services/PhotoEditor/GreyCardNative.cs when the ABI grows. -->
+  <ItemGroup>
+    <ExtraLinkerArg Include="-u,_gc_abi_version" />
+    <ExtraLinkerArg Include="-u,_gc_build_fingerprint" />
+    <ExtraLinkerArg Include="-u,_gc_cancel" />
+    <ExtraLinkerArg Include="-u,_gc_debug_camera_profile_json" />
+    <ExtraLinkerArg Include="-u,_gc_debug_develop_crop" />
+    <ExtraLinkerArg Include="-u,_gc_debug_develop_stages" />
+    <ExtraLinkerArg Include="-u,_gc_debug_export_linear" />
+    <ExtraLinkerArg Include="-u,_gc_debug_finish" />
+    <ExtraLinkerArg Include="-u,_gc_debug_linear" />
+    <ExtraLinkerArg Include="-u,_gc_debug_profile_clear" />
+    <ExtraLinkerArg Include="-u,_gc_debug_profile_set" />
+    <ExtraLinkerArg Include="-u,_gc_debug_stage" />
+    <ExtraLinkerArg Include="-u,_gc_edit_set_json" />
+    <ExtraLinkerArg Include="-u,_gc_engine_create" />
+    <ExtraLinkerArg Include="-u,_gc_engine_destroy" />
+    <ExtraLinkerArg Include="-u,_gc_export" />
+    <ExtraLinkerArg Include="-u,_gc_export_metadata_packet" />
+    <ExtraLinkerArg Include="-u,_gc_flog2_encode" />
+    <ExtraLinkerArg Include="-u,_gc_fujifilm_apply" />
+    <ExtraLinkerArg Include="-u,_gc_image_detail_cache_info" />
+    <ExtraLinkerArg Include="-u,_gc_image_memory" />
+    <ExtraLinkerArg Include="-u,_gc_image_open" />
+    <ExtraLinkerArg Include="-u,_gc_image_prepared_cache_info" />
+    <ExtraLinkerArg Include="-u,_gc_image_release" />
+    <ExtraLinkerArg Include="-u,_gc_lens_database_set" />
+    <ExtraLinkerArg Include="-u,_gc_lens_import_lcp" />
+    <ExtraLinkerArg Include="-u,_gc_lens_list" />
+    <ExtraLinkerArg Include="-u,_gc_lens_profile_dir_set" />
+    <ExtraLinkerArg Include="-u,_gc_lens_resolve" />
+    <ExtraLinkerArg Include="-u,_gc_lens_set_choice" />
+    <ExtraLinkerArg Include="-u,_gc_lens_set_correction" />
+    <ExtraLinkerArg Include="-u,_gc_lut_clear" />
+    <ExtraLinkerArg Include="-u,_gc_lut_set" />
+    <ExtraLinkerArg Include="-u,_gc_masks_clear" />
+    <ExtraLinkerArg Include="-u,_gc_masks_set_json" />
+    <ExtraLinkerArg Include="-u,_gc_ping" />
+    <ExtraLinkerArg Include="-u,_gc_preview" />
+    <ExtraLinkerArg Include="-u,_gc_preview_region" />
+    <ExtraLinkerArg Include="-u,_gc_retouch_cache_clear" />
+    <ExtraLinkerArg Include="-u,_gc_scopes" />
+    <ExtraLinkerArg Include="-u,_gc_set_crop_develop" />
+    <ExtraLinkerArg Include="-u,_gc_set_detail_budget" />
+    <ExtraLinkerArg Include="-u,_gc_viewport_adapter_info" />
+    <ExtraLinkerArg Include="-u,_gc_viewport_capability" />
+    <ExtraLinkerArg Include="-u,_gc_viewport_create" />
+    <ExtraLinkerArg Include="-u,_gc_viewport_destroy" />
+    <ExtraLinkerArg Include="-u,_gc_viewport_memory" />
+    <ExtraLinkerArg Include="-u,_gc_viewport_plan" />
+    <ExtraLinkerArg Include="-u,_gc_viewport_render" />
+    <ExtraLinkerArg Include="-u,_gc_viewport_set_source" />
+    <ExtraLinkerArg Include="-u,_gc_viewport_set_view" />
   </ItemGroup>
 
   <ItemGroup>

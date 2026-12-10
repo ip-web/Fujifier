@@ -179,7 +179,9 @@ namespace Fujify.Services.PhotoEditor
                 kind => GreyCardFujifilmStage.ClearLut(_engine, (FilmProfileId)kind));
             if (!GreyCardNative.IsAvailable)
             {
-                _initError = "GreyCard native library is not available.";
+                _initError = GreyCardNative.LoadError is { Length: > 0 } loadError
+                    ? $"GreyCard native library failed to load: {loadError}"
+                    : "GreyCard native library is not available.";
                 return;
             }
 
@@ -416,7 +418,8 @@ namespace Fujify.Services.PhotoEditor
             // HEIC and UltraHDR come back as RGB16 for the C# encoders.
             // DNG is also written by GreyCard as a raw-preserving container.
             SupportsExport: _engine != IntPtr.Zero,
-            SupportsPreview: _engine != IntPtr.Zero)
+            SupportsPreview: _engine != IntPtr.Zero,
+            FallbackReason: _engine == IntPtr.Zero ? _initError : null)
         {
             Controls = GreyCardEditControls.Controls,
             InteractiveDetailBudgetBytes = _interactiveDetailBudgetBytes,

@@ -27,6 +27,11 @@ public class MainApplication : AvaloniaAndroidApplication<App>
 
     public override void OnCreate()
     {
+        if (Fujify.Services.NativeSelfTest.IsRequested())
+        {
+            Environment.Exit(Fujify.Services.NativeSelfTest.Run(Console.Out));
+        }
+
         base.OnCreate();
 
         try
