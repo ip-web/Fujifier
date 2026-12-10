@@ -1199,16 +1199,24 @@ fingerprint, host load), and fetched locally by
 `scripts/fetch-greycard-ci-artifacts.ps1`. Native tests are the crate's
 `patch_regression` suite plus the `preview`/`viewport` unit tests.
 
-| Target | Built by | Status | Verified | Not verified |
+"Loads in an app head" is the `FUJIFY_NATIVE_SELFTEST=1` startup path in
+`Fujify/Services/NativeSelfTest.cs`: the published head calls
+`gc_abi_version` and `gc_build_fingerprint` before creating any UI, prints
+`FUJIFY_SELFTEST abi=9 fingerprint=<hex> engine=GreyCard` and exits 0.
+The workflow asserts that line against `native/greycard_ffi/FINGERPRINT.txt`.
+
+| Target | Built by | Loads in an app head (CI) | Verified | Not verified |
 |---|---|---|---|---|
-| win-x64 | local + CI `windows` | working | symbols, fingerprint, host load, tests | — |
-| win-arm64 | CI `windows` | built | symbols, fingerprint | load on Windows ARM64 hardware |
-| linux-x64 | CI `linux` | built | symbols, fingerprint, host load, tests | run in a Linux desktop session |
-| macOS arm64/x64 | CI `apple` | built | symbols, fingerprint, host load (arm64), tests | launch on a real Mac |
-| macOS universal | CI `apple` (lipo) | built | symbols, fingerprint | lipo output load |
-| iOS device | CI `apple` | static lib built | symbols, fingerprint | link/run on an iPhone |
-| iOS simulator | CI `apple` | static lib built | symbols, fingerprint | run in the simulator |
-| iOS xcframework | CI `apple` | packaged | archive symbols | .NET iOS head packaging (optional job blocked by the head's pre-existing `IOSCameraService` drift); macOS head publish verified |
+| win-x64 | local + CI `windows` | proven: Windows x64 head, run `48614991012` | symbols, fingerprint, head load, tests | — |
+| win-arm64 | CI `windows` | proven: Windows ARM64 head on `windows-11-arm`, run `48614991012` | symbols, fingerprint, head load | — |
+| linux-x64 | CI `linux` | proven: Linux head, runs `48614991012` and `48624636325` | symbols, fingerprint, head load, tests | a Linux desktop session with UI |
+| macOS arm64 | CI `apple` | not obtained: GitHub never provisioned a hosted macOS runner (jobs cancelled 15 min after creation, zero steps, runs `48624636325`/`48630002231`) | symbols, fingerprint, tests (run `48614991012`) | head load; real Mac GUI session |
+| macOS x64 | CI `apple` | static only: no x64 head run (hosted macOS runners are arm64) | symbols, fingerprint | x64 dylib load |
+| macOS universal | CI `apple` (lipo) | static only | symbols, fingerprint | lipo output load |
+| iOS device | CI `apple` | built only: no iPhone on a hosted runner | static archive symbols, link | link/run on an iPhone |
+| iOS simulator | CI `apple` | not obtained: same macOS runner provisioning failure; the simulator self-test and the new `-u`/export linker settings are wired but unverified | symbols, fingerprint, static link | simulator load; static link with the `-u` roots |
+| iOS xcframework | CI `apple` | packaged only | archive symbols | .NET iOS xcframework head packaging |
+| Android arm64-v8a / x86_64 | `build-greycard-ffi-android.ps1` | built only: this workflow has no Android device or emulator | symbols, fingerprint | load on an Android device with the new `.so` |
 
 Risks per platform: wgpu viewport (Metal on Apple, Vulkan/GLES on Linux,
 DX12 on Windows ARM64 needs DXC at runtime); rayon/thread pools and

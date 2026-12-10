@@ -86,24 +86,32 @@ the exports. The only C dependency is lcms2 (vendored C through the target
 compiler); Linux additionally needs `pkg-config` and `libfontconfig1-dev`
 for fontique.
 
-The `heads` job is optional and non-required (`continue-on-error: true`):
-it publishes the macOS head unsigned (the dylib lands under
-`publish/osx-arm64/libs/osx-arm64/`) and builds the unsigned .NET iOS
-device and simulator heads to prove the csproj packaging. It needs
-`dotnet workload install ios` and Xcode. The iOS head compiles again at
-`731444f`; the core project reference passes `FujifyBundleNativeLibs=false`
-so the staged desktop natives under `Fujify/libs/` are not linked into the
-iOS app, which links the CI-built static archive from
-`Fujify.iOS/Frameworks/` instead. The job's last step, the `nm -gU`
-static-symbol probe, still reads red, and it is a true negative: `-U` is
-llvm-nm's `--defined-only`, so the step really does list defined globals,
-and the built app binary exposes neither `gc_abi_version` nor
-`gc_preview_region`. The device and simulator builds themselves succeed.
-Whether the archive symbols need explicit linker exports or the iOS head
-should load a bundled framework is a design decision; until it is made
-and the job goes green twice in a row it stays optional. Latest full run:
-`48582878300` at `686a8e2` — required jobs green, heads job red only at
-that probe.
+The heads jobs are optional and non-required (`continue-on-error: true`)
+until they are green twice in a row. They prove the library **loads**,
+not only that it builds: every head honors `FUJIFY_NATIVE_SELFTEST=1`
+before any UI exists, calls `gc_abi_version` and
+`gc_build_fingerprint`, prints one line and exits. The workflow asserts
+`FUJIFY_SELFTEST abi=9 fingerprint=<FINGERPRINT.txt> engine=GreyCard`.
+
+- `heads` (macOS): publishes the macOS arm64 head and runs the line
+  headlessly. It also builds the unsigned .NET iOS device and simulator
+  heads, boots an iPhone simulator with `xcrun simctl`, installs the
+  simulator app, launches it with
+  `SIMCTL_CHILD_FUJIFY_NATIVE_SELFTEST=1` and parses the console line.
+  It needs `dotnet workload install ios` and Xcode. The core project
+  reference passes `FujifyBundleNativeLibs=false` so the staged desktop
+  natives under `Fujify/libs/` are not linked into the iOS app, which
+  links the CI-built static archive from `Fujify.iOS/Frameworks/`.
+- `heads-linux` and `heads-windows` publish the Linux x64 and Windows
+  x64 heads from the matching native artifacts and run the line.
+- `heads-windows-arm64` does the same on the hosted `windows-11-arm`
+  runner.
+
+The `nm` step that used to fail is now information only: `-U` is
+llvm-nm's `--defined-only`, so the old check did list defined globals and
+the binary genuinely lacked them. Rooting the exports (below) fixes that;
+the runtime line is the verdict. Latest platform runs are recorded in
+`TESTING.md`.
 
 Fetch the latest successful run's libraries into the git-ignored locations
 the heads load from (nothing is committed):
@@ -127,6 +135,23 @@ failing if anything it wrote is not git-ignored.
 `gc_abi_version` in the main program (`NativeLibrary.GetMainProgramHandle`)
 before any bundle dylib, so the statically linked exports resolve without
 `__Internal` and the bundle-dylib path is unchanged on the other heads.
+
+That path needs two linker settings, both in `Fujify.iOS.csproj`:
+
+- `ExtraLinkerArg -u,_gc_*` for every exported entry point. IL never
+  references the symbols (the C# declarations are resolved by the
+  resolver), so without the roots `-dead_strip` drops them. Regenerate
+  the list from the `extern gc_*` declarations in
+  `Fujify/Services/PhotoEditor/GreyCardNative.cs`.
+- `_ExportSymbolsExplicitly=false`. The SDK otherwise passes an
+  `-exported_symbols_list` containing only IL-referenced native symbols,
+  which localizes `gc_*` so `dlsym` on the main program cannot see them.
+
+The simulator self-test is wired into the optional heads job. It has not
+run yet: on 2026-12-10 GitHub cancelled the macOS jobs 15 minutes after
+creation, on both `macos-15` and `macos-26`, without assigning a runner.
+Until a hosted macOS run goes green, the `-u`/export settings and the
+simulator load are unverified; see the platform matrix in `TESTING.md`.
 
 ## Re-running CI
 
