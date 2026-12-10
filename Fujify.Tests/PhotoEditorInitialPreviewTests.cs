@@ -185,7 +185,11 @@ namespace Fujify.Tests
         private static (PhotoEditorViewModel Vm, FakeSeam Seam) CreateVm(
             RenderEngineKind kind, bool withSpot)
         {
-            var seam = new FakeSeam(kind);
+            // Stage 1a decodes the linear pixels behind a preview-only engine
+            // with DngLabNative, not through the thumbnail seam. The synthetic
+            // path has no RAW behind it, so the primary fake must carry the
+            // pixels itself or the load stops before the first render.
+            var seam = new FakeSeam(kind) { OpenFujifyPixels = true };
             var thumb = new FakeSeam(RenderEngineKind.Fujify)
             {
                 OpenFujifyPixels = true
