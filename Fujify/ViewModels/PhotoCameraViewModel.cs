@@ -127,9 +127,44 @@ namespace Fujify.ViewModels
         private CancellationTokenSource? _recordingTimerCts;
         private DateTime _recordingStartUtc;
 
+        /// <summary>Delay before the first session-lost recovery attempt so duplicate platform events coalesce.</summary>
+        internal static int SessionRecoveryDebounceMs = 250;
+
+        /// <summary>Delay between consecutive session-lost recovery attempts.</summary>
+        internal static int SessionRecoveryRetryDelayMs = 500;
+
+        /// <summary>Maximum number of session-lost recovery attempts before the user is asked to reopen.</summary>
+        internal const int SessionRecoveryMaxAttempts = 3;
+
+        /// <summary>
+        /// True while the camera screen is the active workspace. Survives an app pause (the
+        /// viewfinder must come back on resume) and is cleared only by <see cref="StopCameraSessionAsync"/>.
+        /// </summary>
+        private volatile bool _sessionWanted;
+
+        private readonly object _recoveryLock = new();
+        private CancellationTokenSource? _recoveryCts;
+        private int _recoveryActive;
+        private int _resumeActive;
+        private int _lifecycleGeneration;
+
+        /// <summary>
+        /// Set once the capability-dependent persisted defaults have been clamped against the
+        /// hardware ranges of the current session. Reset by <see cref="StartCameraSessionAsync"/>
+        /// so a new session re-reads the persisted defaults, while in-session edits are kept.
+        /// </summary>
+        private bool _sessionDefaultsApplied;
+
         public ObservableCollection<EditorFilmOption> FilmOptions { get; } = new();
         public ObservableCollection<SavedFilmRecipeItem> SavedRecipes { get; } = new();
         public ObservableCollection<CameraLensOptionViewModel> Lenses { get; } = new();
+
+        /// <summary>
+        /// Back-facing lens options only (same instances as <see cref="Lenses"/> so selection
+        /// state stays in sync). The lens switcher row binds to this so the front camera never
+        /// appears as a zoom level; <see cref="Lenses"/> keeps driving flip logic.
+        /// </summary>
+        public ObservableCollection<CameraLensOptionViewModel> BackLenses { get; } = new();
         public ObservableCollection<CameraShutterStop> AvailableShutterStops { get; } = new();
         public ObservableCollection<float> AvailableApertures { get; } = new();
 
@@ -155,7 +190,7 @@ namespace Fujify.ViewModels
             LoadSavedRecipes();
             _previewRenderer.RebuildCompositeLut(_recipe);
 
-            CloseCameraCommand = new RelayCommand(() => _closeCameraCallback?.Invoke());
+            CloseCameraCommand = new RelayCommand(CloseCamera);
             SelectFilmCommand = new RelayCommand<EditorFilmOption>(opt =>
             {
                 if (opt != null && opt.IsSelectable) SelectFilmProfile(opt.Id, opt.CustomLutId);
@@ -180,6 +215,9 @@ namespace Fujify.ViewModels
 
             ToggleExpertModeCommand = new RelayCommand(() => IsExpertMode = !IsExpertMode);
             ToggleRecipePanelCommand = new RelayCommand(() => IsRecipePanelOpen = !IsRecipePanelOpen);
+            OpenCameraOptionsCommand = new RelayCommand(() => IsCameraOptionsOpen = true);
+            CloseCameraOptionsCommand = new RelayCommand(() => IsCameraOptionsOpen = false);
+            OpenAppSettingsCommand = new RelayCommand(OpenAppSettings);
             ToggleFlashCommand = new RelayCommand(() => FlashEnabled = !FlashEnabled);
             ToggleRawCaptureCommand = new RelayCommand(() =>
             {
@@ -217,14 +255,34 @@ namespace Fujify.ViewModels
             ResetRecipeCommand = new RelayCommand(ResetRecipe);
             CycleGridModeCommand = new RelayCommand(CycleGridMode);
             ToggleLevelCommand = new RelayCommand(() => ShowLevel = !ShowLevel);
+            CyclePreviewQualityCommand = new RelayCommand(CyclePreviewQuality);
+            ToggleHistogramCommand = new RelayCommand(() => ShowHistogram = !ShowHistogram);
+            CycleSelfTimerCommand = new RelayCommand(CycleSelfTimer);
+            CycleJpegQualityCommand = new RelayCommand(CycleJpegQuality);
+            CycleAspectRatioCommand = new RelayCommand(CycleAspectRatio);
+            ToggleMirrorFrontCommand = new RelayCommand(() => MirrorFrontCapture = !MirrorFrontCapture);
+            ToggleShutterSoundCommand = new RelayCommand(() => ShutterSound = !ShutterSound);
+            ToggleVolumeButtonShutterCommand = new RelayCommand(() => VolumeButtonShutter = !VolumeButtonShutter);
+            SetWhiteBalancePresetCommand = new RelayCommand<string>(preset =>
+            {
+                if (!string.IsNullOrWhiteSpace(preset)) SetWhiteBalancePreset(preset);
+            });
+            ToggleStabilizeBurstCommand = new RelayCommand(() => StabilizeBurst = !StabilizeBurst);
             ToggleAutoFocusCommand = new RelayCommand(() => IsAutoFocus = !IsAutoFocus);
             SetHyperfocalFocusCommand = new RelayCommand(ApplyHyperfocalFocus);
             CycleRawBurstModeCommand = new RelayCommand(CycleRawBurstMode);
             ToggleUltraHdrCommand = new RelayCommand(() => CaptureUltraHdr = !CaptureUltraHdr);
-            ToggleVideoModeCommand = new RelayCommand(() =>
-            {
-                if (!IsRecordingVideo) IsVideoMode = !IsVideoMode;
-            });
+            ToggleVideoModeCommand = new RelayCommand(
+                () =>
+                {
+                    if (!IsRecordingVideo) IsVideoMode = !IsVideoMode;
+                },
+                () => !IsRecordingVideo);
+            // Direct segment taps of the Photo | Video selector below the shutter. Both are
+            // disabled while recording so the capture mode can never change mid-clip.
+            SetPhotoModeCommand = new RelayCommand(SetPhotoMode, () => !IsRecordingVideo);
+            SetVideoModeCommand = new RelayCommand(SetVideoMode, () => !IsRecordingVideo);
+            OpenGalleryCommand = new RelayCommand(OpenGallery);
             ToggleAudioRecordingCommand = new RelayCommand(() => RecordAudioEnabled = !RecordAudioEnabled);
             PrimaryShutterCommand = new AsyncRelayCommand(ExecutePrimaryShutterAsync, () => (!IsCapturing && !IsStarting && !IsBurstCapturing) || IsVideoMode);
             StartBurstCommand = new AsyncRelayCommand(StartBurstAsync, () =>
@@ -251,6 +309,9 @@ namespace Fujify.ViewModels
         public ICommand OpenLastPhotoCommand { get; }
         public ICommand ToggleExpertModeCommand { get; }
         public ICommand ToggleRecipePanelCommand { get; }
+        public ICommand OpenCameraOptionsCommand { get; }
+        public ICommand CloseCameraOptionsCommand { get; }
+        public ICommand OpenAppSettingsCommand { get; }
         public ICommand ToggleFlashCommand { get; }
         public ICommand ToggleRawCaptureCommand { get; }
         public ICommand ToggleGridCommand { get; }
@@ -264,11 +325,24 @@ namespace Fujify.ViewModels
         public ICommand ResetRecipeCommand { get; }
         public ICommand CycleGridModeCommand { get; }
         public ICommand ToggleLevelCommand { get; }
+        public ICommand CyclePreviewQualityCommand { get; }
+        public ICommand ToggleHistogramCommand { get; }
+        public ICommand CycleSelfTimerCommand { get; }
+        public ICommand CycleJpegQualityCommand { get; }
+        public ICommand CycleAspectRatioCommand { get; }
+        public ICommand ToggleMirrorFrontCommand { get; }
+        public ICommand ToggleShutterSoundCommand { get; }
+        public ICommand ToggleVolumeButtonShutterCommand { get; }
+        public ICommand SetWhiteBalancePresetCommand { get; }
+        public ICommand ToggleStabilizeBurstCommand { get; }
         public ICommand ToggleAutoFocusCommand { get; }
         public ICommand SetHyperfocalFocusCommand { get; }
         public ICommand CycleRawBurstModeCommand { get; }
         public ICommand ToggleUltraHdrCommand { get; }
         public ICommand ToggleVideoModeCommand { get; }
+        public ICommand SetPhotoModeCommand { get; }
+        public ICommand SetVideoModeCommand { get; }
+        public ICommand OpenGalleryCommand { get; }
         public ICommand ToggleAudioRecordingCommand { get; }
         public ICommand PrimaryShutterCommand { get; }
         public ICommand StartBurstCommand { get; }
@@ -283,6 +357,7 @@ namespace Fujify.ViewModels
                 if (SetProperty(ref _viewfinderHost, value))
                 {
                     _cameraService?.SetViewfinderHost(value);
+                    ApplyAspectRatioToViewfinderHost();
                     OnPropertyChanged(nameof(UseGpuViewfinder));
                     SyncGpuPreviewShader();
                 }
@@ -325,8 +400,8 @@ namespace Fujify.ViewModels
             }
         }
 
-        public float MinZoomFactor => MathF.Max(0.2f, _capabilities.MinZoomRatio);
-        public float MaxZoomFactor => MathF.Max(MinZoomFactor, _capabilities.MaxZoomRatio);
+        public float MinZoomFactor => MathF.Max(0.2f, _zoomRangeMin);
+        public float MaxZoomFactor => MathF.Max(MinZoomFactor, _zoomRangeMax);
         public string ZoomBadgeText => CameraZoomHelper.FormatLiveZoomBadge(_currentZoomFactor);
 
         private bool _isPinchingZoom;
@@ -343,6 +418,14 @@ namespace Fujify.ViewModels
 
         private float _latestRequestedZoom;
         private int _zoomLoopActive;
+        private int _zoomFlushPending;
+        private float _lastSentZoom = float.NaN;
+        private long _lastSentZoomTimestampMs;
+
+        /// <summary>Hardware zoom range of the active camera; mirrored from the capabilities so a zoom
+        /// update does not have to replace the whole capability snapshot.</summary>
+        private float _zoomRangeMin = 1.0f;
+        private float _zoomRangeMax = 10.0f;
 
         private Points _histLumaPoints = new();
         public Points HistLumaPoints
@@ -456,6 +539,119 @@ namespace Fujify.ViewModels
             set => SetProperty(ref _isRecipePanelOpen, value);
         }
 
+        private bool _isCameraOptionsOpen;
+        public bool IsCameraOptionsOpen
+        {
+            get => _isCameraOptionsOpen;
+            set => SetProperty(ref _isCameraOptionsOpen, value);
+        }
+
+        private string _toastMessage = string.Empty;
+        public string ToastMessage
+        {
+            get => _toastMessage;
+            private set => SetProperty(ref _toastMessage, value);
+        }
+
+        private bool _isToastVisible;
+        public bool IsToastVisible
+        {
+            get => _isToastVisible;
+            private set => SetProperty(ref _isToastVisible, value);
+        }
+
+        private const int ToastVisibleMilliseconds = 2500;
+        private int _toastGeneration;
+
+        /// <summary>
+        /// Shows a transient HUD toast (auto-hides after <see cref="ToastVisibleMilliseconds"/>).
+        /// Used for capture errors and important messages now that the film/status caption under
+        /// the shutter is gone. Safe to call from any thread.
+        /// </summary>
+        public void ShowToast(string? message)
+        {
+            if (string.IsNullOrWhiteSpace(message)) return;
+
+            int generation = ++_toastGeneration;
+            ApplyBurstStatus(() =>
+            {
+                ToastMessage = message;
+                IsToastVisible = true;
+            });
+            _ = HideToastAfterDelayAsync(generation);
+        }
+
+        private async Task HideToastAfterDelayAsync(int generation)
+        {
+            try
+            {
+                await Task.Delay(ToastVisibleMilliseconds).ConfigureAwait(false);
+            }
+            catch
+            {
+                return;
+            }
+
+            ApplyBurstStatus(() =>
+            {
+                if (generation != Volatile.Read(ref _toastGeneration)) return;
+                IsToastVisible = false;
+            });
+        }
+
+        private void OpenAppSettings()
+        {
+            var main = MainViewModel.Instance;
+            if (main == null) return;
+
+            IsCameraOptionsOpen = false;
+            void Open() => main.OpenPreferencesCommand.Execute(null);
+
+            if (Dispatcher.UIThread.CheckAccess() || Application.Current?.ApplicationLifetime == null)
+            {
+                Open();
+            }
+            else
+            {
+                Dispatcher.UIThread.Post(Open);
+            }
+        }
+
+        /// <summary>
+        /// Opens the in-app camera gallery owned by <see cref="MainViewModel"/>. That command
+        /// deactivates the camera (which stops the session) and shows the gallery; this VM only
+        /// closes the options sheet and forwards the request on the UI thread.
+        /// </summary>
+        private void OpenGallery()
+        {
+            var main = MainViewModel.Instance;
+            if (main == null) return;
+
+            IsCameraOptionsOpen = false;
+            void Open() => main.OpenCameraGalleryCommand.Execute(null);
+
+            if (Dispatcher.UIThread.CheckAccess() || Application.Current?.ApplicationLifetime == null)
+            {
+                Open();
+            }
+            else
+            {
+                Dispatcher.UIThread.Post(Open);
+            }
+        }
+
+        private void SetPhotoMode()
+        {
+            if (IsRecordingVideo) return;
+            IsVideoMode = false;
+        }
+
+        private void SetVideoMode()
+        {
+            if (IsRecordingVideo) return;
+            IsVideoMode = true;
+        }
+
         private bool _showGrid = true;
         public bool ShowGrid
         {
@@ -505,6 +701,433 @@ namespace Fujify.ViewModels
             get => _showLevel;
             set => SetProperty(ref _showLevel, value);
         }
+
+        // ---- Batch 1 shooting settings (persisted; encode/geometry/preview only) ----
+
+        private bool _showHistogram;
+        public bool ShowHistogram
+        {
+            get => _showHistogram;
+            set
+            {
+                if (SetProperty(ref _showHistogram, value))
+                {
+                    PersistCameraSettings(camera => camera.ShowHistogram = value);
+                }
+            }
+        }
+
+        private int _selfTimerSeconds;
+        public int SelfTimerSeconds
+        {
+            get => _selfTimerSeconds;
+            set
+            {
+                int norm = CameraSelfTimer.NormalizeSeconds(value);
+                if (SetProperty(ref _selfTimerSeconds, norm))
+                {
+                    PersistCameraSettings(camera => camera.SelfTimerSeconds = norm);
+                    OnPropertyChanged(nameof(SelfTimerLabel));
+                }
+            }
+        }
+        public string SelfTimerLabel => _selfTimerSeconds <= 0
+            ? Localization.LocalizationManager.Tr("CamOptionsOff")
+            : $"{_selfTimerSeconds}s";
+
+        private string _jpegQuality = "High";
+        public string JpegQuality
+        {
+            get => _jpegQuality;
+            set
+            {
+                string norm = CameraJpegQuality.Normalize(value);
+                if (!string.Equals(_jpegQuality, norm, StringComparison.Ordinal))
+                {
+                    _jpegQuality = norm;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(JpegQualityLabel));
+                    PersistCameraSettings(camera => camera.JpegQuality = norm);
+                }
+            }
+        }
+        public string JpegQualityLabel => _jpegQuality switch
+        {
+            "Medium" => Localization.LocalizationManager.Tr("CamJpegMedium"),
+            "Low" => Localization.LocalizationManager.Tr("CamJpegLow"),
+            _ => Localization.LocalizationManager.Tr("CamJpegHigh")
+        };
+
+        // Aspect ratio: geometry only. Crops the preview framing and the graded still/burst JPEG
+        // (centre crop after orientation); the DNG/RAW path stays full-frame. 4:3 is the native
+        // still frame and the zero-change default.
+        private string _aspectRatio = CameraAspectRatio.Standard43;
+        public string AspectRatio
+        {
+            get => _aspectRatio;
+            set
+            {
+                string norm = CameraAspectRatio.Normalize(value);
+                if (!string.Equals(_aspectRatio, norm, StringComparison.Ordinal))
+                {
+                    _aspectRatio = norm;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(IsAspectCropped));
+                    PersistCameraSettings(camera => camera.AspectRatio = norm);
+                    ApplyAspectRatioToViewfinderHost();
+                }
+            }
+        }
+        public string AspectRatioLabel => _aspectRatio;
+        public bool IsAspectCropped => !CameraAspectRatio.IsDefault(_aspectRatio);
+
+        private bool _mirrorFrontCapture;
+        public bool MirrorFrontCapture
+        {
+            get => _mirrorFrontCapture;
+            set
+            {
+                if (SetProperty(ref _mirrorFrontCapture, value))
+                {
+                    PersistCameraSettings(camera => camera.MirrorFrontCapture = value);
+                }
+            }
+        }
+
+        private bool _shutterSound = true;
+        public bool ShutterSound
+        {
+            get => _shutterSound;
+            set
+            {
+                if (SetProperty(ref _shutterSound, value))
+                {
+                    _hwSettings.ShutterSound = value;
+                    PersistCameraSettings(camera => camera.ShutterSound = value);
+                    PushHardwareSettings();
+                }
+            }
+        }
+
+        private bool _volumeButtonShutter;
+        public bool VolumeButtonShutter
+        {
+            get => _volumeButtonShutter;
+            set
+            {
+                if (SetProperty(ref _volumeButtonShutter, value))
+                {
+                    PersistCameraSettings(camera => camera.VolumeButtonShutter = value);
+                }
+            }
+        }
+        /// <summary>Volume-button shutter is mapped from the Android activity; hidden on iOS.</summary>
+        public bool SupportsVolumeButtonShutter => OperatingSystem.IsAndroid();
+
+        private CancellationTokenSource? _selfTimerCts;
+        private bool _isSelfTimerActive;
+        public bool IsSelfTimerActive
+        {
+            get => _isSelfTimerActive;
+            private set
+            {
+                if (SetProperty(ref _isSelfTimerActive, value))
+                {
+                    (PrimaryShutterCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+                }
+            }
+        }
+
+        private int _selfTimerRemainingSeconds;
+        public int SelfTimerRemainingSeconds
+        {
+            get => _selfTimerRemainingSeconds;
+            private set => SetProperty(ref _selfTimerRemainingSeconds, value);
+        }
+
+        public bool IsWbPresetAuto => IsAutoWhiteBalance;
+        public bool IsWbPresetDaylight => IsWbPresetNamed("Daylight");
+        public bool IsWbPresetCloudy => IsWbPresetNamed("Cloudy");
+        public bool IsWbPresetShade => IsWbPresetNamed("Shade");
+        public bool IsWbPresetTungsten => IsWbPresetNamed("Tungsten");
+        public bool IsWbPresetFluorescent => IsWbPresetNamed("Fluorescent");
+
+        private bool IsWbPresetNamed(string preset) =>
+            !IsAutoWhiteBalance &&
+            string.Equals(CameraWhiteBalancePresets.MatchKelvin(TemperatureKelvin), preset, StringComparison.Ordinal);
+
+        private void NotifyWhiteBalancePresetFlags()
+        {
+            OnPropertyChanged(nameof(IsWbPresetAuto));
+            OnPropertyChanged(nameof(IsWbPresetDaylight));
+            OnPropertyChanged(nameof(IsWbPresetCloudy));
+            OnPropertyChanged(nameof(IsWbPresetShade));
+            OnPropertyChanged(nameof(IsWbPresetTungsten));
+            OnPropertyChanged(nameof(IsWbPresetFluorescent));
+        }
+
+        private void SetWhiteBalancePreset(string preset)
+        {
+            if (CameraWhiteBalancePresets.IsAuto(preset))
+            {
+                IsAutoWhiteBalance = true;
+                PersistCameraSettings(camera => camera.WhiteBalanceAuto = true);
+            }
+            else
+            {
+                float kelvin = CameraWhiteBalancePresets.KelvinFor(preset);
+                IsAutoWhiteBalance = false;
+                TemperatureKelvin = kelvin;
+                PersistCameraSettings(camera =>
+                {
+                    camera.WhiteBalanceAuto = false;
+                    camera.WhiteBalanceKelvin = kelvin;
+                });
+            }
+            NotifyWhiteBalancePresetFlags();
+        }
+
+        private bool IsFrontLensActive()
+        {
+            var selected = Lenses.FirstOrDefault(l => l.IsSelected);
+            if (selected != null) return selected.IsFront;
+            return Lenses.FirstOrDefault(l =>
+                string.Equals(l.Id, _capabilities.ActiveLensId, StringComparison.Ordinal))?.IsFront ?? false;
+        }
+
+        /// <summary>
+        /// Persisted preview quality level (see <see cref="CameraSettings.PreviewQualities"/>).
+        /// Preview only: Android tightens the Camera2 preview stream and CPU platforms decimate the
+        /// graded frame. Stills, RAW and burst capture are never affected by this value.
+        /// </summary>
+        public string PreviewQuality
+        {
+            get => CameraSettings.NormalizePreviewQuality(_hwSettings.PreviewQuality);
+            set
+            {
+                string norm = CameraSettings.NormalizePreviewQuality(value);
+                if (string.Equals(_hwSettings.PreviewQuality, norm, StringComparison.Ordinal)) return;
+
+                _hwSettings.PreviewQuality = norm;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(PreviewQualityLabel));
+                OnPropertyChanged(nameof(PreviewQualityIndex));
+                OnPropertyChanged(nameof(IsPreviewQualityCustom));
+                PersistCameraSettings(camera => camera.PreviewQuality = norm);
+                PushHardwareSettings();
+
+                // The GPU viewfinder size comes from the Camera2 preview session, which cannot be
+                // resized without reopening the camera; say so instead of silently ignoring it.
+                // CPU preview frames are decimated by this view model and apply immediately.
+                if (UseGpuViewfinder && _isRunning)
+                {
+                    string note = Localization.LocalizationManager.Tr("CamOptionsAppliesOnReopen");
+                    StatusMessage = note;
+                    ShowToast(note);
+                }
+            }
+        }
+
+        /// <summary>True when the sheet pill should render accent-filled (a non-default level).</summary>
+        public bool IsPreviewQualityCustom => !string.Equals(PreviewQuality, "Auto", StringComparison.Ordinal);
+
+        public string PreviewQualityLabel => PreviewQuality switch
+        {
+            "High" => Localization.LocalizationManager.Tr("CamQualityHigh"),
+            "Balanced" => Localization.LocalizationManager.Tr("CamQualityBalanced"),
+            "Performance" => Localization.LocalizationManager.Tr("CamQualityPerformance"),
+            _ => Localization.LocalizationManager.Tr("CamQualityAuto")
+        };
+
+        public int PreviewQualityIndex
+        {
+            get
+            {
+                for (int i = 0; i < CameraSettings.PreviewQualities.Count; i++)
+                {
+                    if (string.Equals(CameraSettings.PreviewQualities[i], PreviewQuality, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return i;
+                    }
+                }
+                return 0;
+            }
+        }
+
+        private void CyclePreviewQuality()
+        {
+            int idx = PreviewQualityIndex;
+            PreviewQuality = CameraSettings.PreviewQualities[(idx + 1) % CameraSettings.PreviewQualities.Count];
+        }
+
+        private void CycleSelfTimer()
+        {
+            int current = _selfTimerSeconds;
+            int idx = 0;
+            for (int i = 0; i < CameraSelfTimer.Delays.Count; i++)
+            {
+                if (CameraSelfTimer.Delays[i] == current) { idx = i; break; }
+            }
+            SelfTimerSeconds = CameraSelfTimer.Delays[(idx + 1) % CameraSelfTimer.Delays.Count];
+        }
+
+        private void CycleJpegQuality()
+        {
+            int idx = 0;
+            for (int i = 0; i < CameraJpegQuality.Qualities.Count; i++)
+            {
+                if (string.Equals(CameraJpegQuality.Qualities[i], _jpegQuality, StringComparison.OrdinalIgnoreCase))
+                {
+                    idx = i;
+                    break;
+                }
+            }
+            JpegQuality = CameraJpegQuality.Qualities[(idx + 1) % CameraJpegQuality.Qualities.Count];
+        }
+
+        private void CycleAspectRatio()
+        {
+            int idx = 0;
+            for (int i = 0; i < CameraAspectRatio.Choices.Count; i++)
+            {
+                if (string.Equals(CameraAspectRatio.Choices[i], _aspectRatio, StringComparison.Ordinal))
+                {
+                    idx = i;
+                    break;
+                }
+            }
+            AspectRatio = CameraAspectRatio.Choices[(idx + 1) % CameraAspectRatio.Choices.Count];
+        }
+
+        private void CloseCamera()
+        {
+            CancelSelfTimer();
+            _closeCameraCallback?.Invoke();
+        }
+
+        /// <summary>Android volume-key entry point. Returns true when the key was consumed.</summary>
+        public bool TryCaptureFromVolumeKey()
+        {
+            bool busy = IsCapturing || IsStarting || IsBurstCapturing;
+            if (!CameraVolumeShutterPlanner.ShouldCapture(
+                    _volumeButtonShutter, _isRunning && _cameraService != null, IsVideoMode, busy))
+            {
+                return false;
+            }
+            _ = ExecutePrimaryShutterAsync();
+            return true;
+        }
+
+        private void CancelSelfTimer()
+        {
+            try { _selfTimerCts?.Cancel(); } catch (ObjectDisposedException) { }
+            IsSelfTimerActive = false;
+            SelfTimerRemainingSeconds = 0;
+        }
+
+        /// <summary>
+        /// Counts down in whole seconds, then captures. A second shutter press (or back) cancels the
+        /// pending capture. Runs on the UI thread; the 1 s ticks stay cancellable.
+        /// </summary>
+        private async Task RunSelfTimerThenCaptureAsync(int seconds)
+        {
+            _selfTimerCts?.Dispose();
+            _selfTimerCts = new CancellationTokenSource();
+            var token = _selfTimerCts.Token;
+            IsSelfTimerActive = true;
+            try
+            {
+                for (int remaining = seconds; remaining > 0; remaining--)
+                {
+                    SelfTimerRemainingSeconds = remaining;
+                    await Task.Delay(1000, token);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                IsSelfTimerActive = false;
+                SelfTimerRemainingSeconds = 0;
+                return;
+            }
+
+            IsSelfTimerActive = false;
+            SelfTimerRemainingSeconds = 0;
+            if (!token.IsCancellationRequested)
+            {
+                await CapturePhotoAsync(deferProcessing: true);
+            }
+        }
+
+        /// <summary>
+        /// True when the platform can stabilize the preview and JPEG burst requests. RAW output is
+        /// never stabilized; iOS reports false because its burst comes from the photo output.
+        /// </summary>
+        public bool SupportsStabilization => _capabilities.SupportsStabilization;
+
+        /// <summary>Video recording matrix advertised by the current camera session (null before it opens).</summary>
+        public CameraVideoCapabilities? CurrentVideoCapabilities => _videoCapabilities;
+
+        /// <summary>True once the current session reported a usable video recorder.</summary>
+        public bool HasVideoRecordingSupport => _videoCapabilities?.IsSupported == true;
+
+        private CameraVideoCapabilities? _videoCapabilities;
+
+        /// <summary>Apply hardware video stabilization to the preview / still / burst JPEG requests.</summary>
+        public bool StabilizeBurst
+        {
+            get => _hwSettings.StabilizeBurst;
+            set
+            {
+                if (_hwSettings.StabilizeBurst == value) return;
+                _hwSettings.StabilizeBurst = value;
+                OnPropertyChanged();
+                PersistCameraSettings(camera => camera.StabilizeBurst = value);
+                PushHardwareSettings();
+            }
+        }
+
+        /// <summary>
+        /// Writes one persisted camera default and saves settings.json. A host without a settings
+        /// service (tests, embedded callers) keeps the in-session value only.
+        /// </summary>
+        private void PersistCameraSettings(Action<CameraSettings> apply)
+        {
+            var settings = _settingsService?.Settings;
+            if (settings?.Camera == null) return;
+
+            try
+            {
+                apply(settings.Camera);
+                _settingsService!.Save();
+            }
+            catch
+            {
+                // Persistence is best-effort; the live session keeps the new value.
+            }
+        }
+
+        /// <summary>Set by the camera view from its own bounds (width &gt; height * 1.15) so the HUD can
+        /// switch to its rotate-layout landscape arrangement. Purely a presentation flag; no camera
+        /// behaviour depends on it.</summary>
+        private bool _isLandscapeLayout;
+        public bool IsLandscapeLayout
+        {
+            get => _isLandscapeLayout;
+            set
+            {
+                if (SetProperty(ref _isLandscapeLayout, value))
+                {
+                    OnPropertyChanged(nameof(IsPortraitLayout));
+                    OnPropertyChanged(nameof(LutItemWidth));
+                }
+            }
+        }
+
+        public bool IsPortraitLayout => !_isLandscapeLayout;
+
+        /// <summary>Width of a film-simulation chip while it is counter-rotated in the landscape rail;
+        /// NaN keeps the natural width in portrait. Titles wrap inside the landscape limit.</summary>
+        public double LutItemWidth => CameraHudLayout.ComputeLutItemWidth(_isLandscapeLayout);
 
         private double _levelAngleDegrees;
         public double LevelAngleDegrees
@@ -586,7 +1209,16 @@ namespace Fujify.ViewModels
         public bool IsRecordingVideo
         {
             get => _isRecordingVideo;
-            private set => SetProperty(ref _isRecordingVideo, value);
+            private set
+            {
+                if (SetProperty(ref _isRecordingVideo, value))
+                {
+                    // The Photo | Video selector must be locked for the whole clip.
+                    (ToggleVideoModeCommand as RelayCommand)?.NotifyCanExecuteChanged();
+                    (SetPhotoModeCommand as RelayCommand)?.NotifyCanExecuteChanged();
+                    (SetVideoModeCommand as RelayCommand)?.NotifyCanExecuteChanged();
+                }
+            }
         }
 
         private bool _recordAudioEnabled = true;
@@ -619,6 +1251,7 @@ namespace Fujify.ViewModels
         public bool SupportsJpegBurst => _capabilities.SupportsJpegBurst;
         public bool SupportsFlash => _capabilities.SupportsFlash;
         public bool HasMultipleLenses => Lenses.Count > 1;
+        public bool HasMultipleBackLenses => BackLenses.Count >= 2;
         public bool HasCanFlipCamera => Lenses.Any(l => l.IsFront) && Lenses.Any(l => !l.IsFront);
 
         public bool IsAutoFocus
@@ -773,6 +1406,7 @@ namespace Fujify.ViewModels
                     _hwSettings.AutoWhiteBalance = value;
                     OnPropertyChanged();
                     PushHardwareSettings();
+                    NotifyWhiteBalancePresetFlags();
                 }
             }
         }
@@ -881,6 +1515,7 @@ namespace Fujify.ViewModels
                     _hwSettings.WhiteBalanceKelvin = c;
                     OnPropertyChanged();
                     BakeRecipe();
+                    NotifyWhiteBalancePresetFlags();
                 }
             }
         }
@@ -1156,65 +1791,31 @@ namespace Fujify.ViewModels
 
         public async Task StartCameraSessionAsync()
         {
+            _sessionWanted = true;
+            CancelSessionRecovery();
+
             await _sessionGate.WaitAsync();
             try
             {
                 if (_isRunning) return;
                 _isRunning = true;
+                _sessionDefaultsApplied = false;
+                // A fresh session has no zoom written yet, so the first pinch always sends.
+                Volatile.Write(ref _lastSentZoom, float.NaN);
+                Interlocked.Exchange(ref _zoomFlushPending, 0);
                 IsStarting = true;
                 ViewfinderBitmap = null;
                 StatusMessage = "Starting film camera...";
 
                 LoadSavedRecipes();
-                _cameraService ??= MobileCameraServiceRegistry.CreateService();
-                _cameraService.PreviewFrameReceived -= OnCameraFrameReceived;
-                _cameraService.CapabilitiesChanged -= OnCapabilitiesUpdated;
-                _cameraService.LevelAngleChanged -= OnCameraLevelAngleChanged;
-                _cameraService.PreviewFrameReceived += OnCameraFrameReceived;
-                _cameraService.CapabilitiesChanged += OnCapabilitiesUpdated;
-                _cameraService.LevelAngleChanged += OnCameraLevelAngleChanged;
-                if (_viewfinderHost != null)
-                {
-                    _cameraService.SetViewfinderHost(_viewfinderHost);
-                }
 
                 _sessionCts?.Cancel();
+                _sessionCts?.Dispose();
                 _sessionCts = new CancellationTokenSource();
 
                 try
                 {
-                    var caps = await _cameraService.StartAsync(_hwSettings.LensId, _sessionCts.Token);
-                    if (!_isRunning)
-                    {
-                        try { await _cameraService.StopAsync(); } catch { }
-                        return;
-                    }
-                    void ApplyStartedState()
-                    {
-                        ApplyCapabilities(caps);
-                        PushHardwareSettings();
-                        SyncGpuPreviewShader();
-                        StatusMessage = caps.IsAvailable
-                            ? $"{ActiveFilmName} ready"
-                            : "Native camera requires Android or iPhone hardware.";
-                    }
-
-                    if (Dispatcher.UIThread.CheckAccess() || Application.Current?.ApplicationLifetime == null)
-                    {
-                        ApplyStartedState();
-                    }
-                    else
-                    {
-                        Dispatcher.UIThread.Post(ApplyStartedState);
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                    StatusMessage = "Camera cancelled.";
-                }
-                catch (Exception ex)
-                {
-                    StatusMessage = $"Camera unavailable: {ex.Message}";
+                    await OpenSessionAsync(applyPersistedDefaults: true, _sessionCts.Token);
                 }
                 finally
                 {
@@ -1227,13 +1828,134 @@ namespace Fujify.ViewModels
             }
         }
 
+        /// <summary>
+        /// Opens the platform camera for the current session. Shared by the first open
+        /// (<paramref name="applyPersistedDefaults"/> = true, which seeds the persisted defaults)
+        /// and by pause/resume or session-lost recovery (false, so in-session user adjustments are
+        /// never overwritten). Returns true when the platform reported a usable camera.
+        /// </summary>
+        private async Task<bool> OpenSessionAsync(bool applyPersistedDefaults, CancellationToken ct)
+        {
+            if (applyPersistedDefaults)
+            {
+                ApplyPersistedCameraDefaults();
+            }
+
+            _cameraService ??= MobileCameraServiceRegistry.CreateService();
+            AttachCameraEvents(_cameraService);
+            if (_viewfinderHost != null)
+            {
+                _cameraService.SetViewfinderHost(_viewfinderHost);
+            }
+
+            // The platform reads PreviewQuality / StabilizeBurst while it builds the first capture
+            // session, so the settings have to be pushed before StartAsync.
+            PushHardwareSettings();
+
+            try
+            {
+                var caps = await _cameraService.StartAsync(_hwSettings.LensId, ct);
+                if (!_isRunning || !_sessionWanted)
+                {
+                    try { await _cameraService.StopAsync(); } catch { }
+                    return false;
+                }
+
+                void ApplyStartedState()
+                {
+                    ApplyCapabilities(caps);
+                    PushHardwareSettings();
+                    SyncGpuPreviewShader();
+                    StatusMessage = caps.IsAvailable
+                        ? $"{ActiveFilmName} ready"
+                        : "Native camera requires Android or iPhone hardware.";
+                }
+
+                ApplyBurstStatus(ApplyStartedState);
+                return caps.IsAvailable;
+            }
+            catch (OperationCanceledException)
+            {
+                ApplyBurstStatus(() => StatusMessage = "Camera cancelled.");
+                return false;
+            }
+            catch (Exception ex)
+            {
+                ApplyBurstStatus(() =>
+                {
+                    StatusMessage = $"Camera unavailable: {ex.Message}";
+                    ShowToast(StatusMessage);
+                });
+                return false;
+            }
+        }
+
+        private void AttachCameraEvents(IMobileCameraService service)
+        {
+            service.PreviewFrameReceived -= OnCameraFrameReceived;
+            service.CapabilitiesChanged -= OnCapabilitiesUpdated;
+            service.LevelAngleChanged -= OnCameraLevelAngleChanged;
+            service.SessionLost -= OnCameraSessionLost;
+            service.PreviewGeometryChanged -= OnCameraPreviewGeometryChanged;
+            service.PreviewFrameReceived += OnCameraFrameReceived;
+            service.CapabilitiesChanged += OnCapabilitiesUpdated;
+            service.LevelAngleChanged += OnCameraLevelAngleChanged;
+            service.SessionLost += OnCameraSessionLost;
+            service.PreviewGeometryChanged += OnCameraPreviewGeometryChanged;
+        }
+
+        private void DetachCameraEvents(IMobileCameraService service)
+        {
+            service.PreviewFrameReceived -= OnCameraFrameReceived;
+            service.CapabilitiesChanged -= OnCapabilitiesUpdated;
+            service.LevelAngleChanged -= OnCameraLevelAngleChanged;
+            service.SessionLost -= OnCameraSessionLost;
+            service.PreviewGeometryChanged -= OnCameraPreviewGeometryChanged;
+        }
+
+        /// <summary>
+        /// Tells the running camera about a UI rotation. The service only re-reads the display
+        /// rotation and restyles the preview composite; the capture session is never rebuilt.
+        /// </summary>
+        public void RefreshCameraOrientation()
+        {
+            var service = _cameraService;
+            if (service == null) return;
+            if (Dispatcher.UIThread.CheckAccess())
+            {
+                service.RefreshDisplayOrientation();
+            }
+            else
+            {
+                Dispatcher.UIThread.Post(() => service.RefreshDisplayOrientation());
+            }
+        }
+
+        private void OnCameraPreviewGeometryChanged(int width, int height)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (width > 0 && height > 0)
+                {
+                    PreviewFrameWidth = width;
+                    PreviewFrameHeight = height;
+                }
+            });
+        }
+
         public async Task StopCameraSessionAsync()
         {
+            // Cleared before the gate so a disconnect observed while the user closes the camera
+            // cannot start a recovery that would immediately reopen it.
+            _sessionWanted = false;
+            Interlocked.Increment(ref _lifecycleGeneration);
+            CancelSessionRecovery();
+
             await _sessionGate.WaitAsync();
             try
             {
-                if (!_isRunning) return;
                 _isRunning = false;
+                Volatile.Write(ref _lastSentZoom, float.NaN);
                 if (IsRecordingVideo)
                 {
                     try { await StopVideoRecordingInternalAsync(); } catch { }
@@ -1242,16 +1964,265 @@ namespace Fujify.ViewModels
 
                 if (_cameraService != null)
                 {
-                    _cameraService.PreviewFrameReceived -= OnCameraFrameReceived;
-                    _cameraService.CapabilitiesChanged -= OnCapabilitiesUpdated;
-                    _cameraService.LevelAngleChanged -= OnCameraLevelAngleChanged;
+                    DetachCameraEvents(_cameraService);
                     try { await _cameraService.StopAsync(); } catch { }
                 }
-                ViewfinderBitmap = null;
+                ApplyBurstStatus(() => ViewfinderBitmap = null);
             }
             finally
             {
                 _sessionGate.Release();
+            }
+        }
+
+        /// <summary>
+        /// App pause (background, screen lock, another activity taking over): releases the platform
+        /// camera so the OS can reclaim it, but keeps <see cref="_sessionWanted"/> and the service
+        /// instance plus its subscriptions so <see cref="HandleAppResumedAsync"/> can reopen in place.
+        /// </summary>
+        public async Task HandleAppPausedAsync()
+        {
+            int generation = Interlocked.Increment(ref _lifecycleGeneration);
+            CancelSessionRecovery();
+
+            await _sessionGate.WaitAsync();
+            try
+            {
+                // A resume arrived while this pause was queued behind an in-flight open (for example
+                // the camera-permission dialog closing): the app is in the foreground again, so the
+                // pause is stale and must not leave the session stopped.
+                if (Volatile.Read(ref _lifecycleGeneration) != generation) return;
+                if (!_isRunning) return;
+                _isRunning = false;
+
+                if (IsRecordingVideo)
+                {
+                    try { await StopVideoRecordingInternalAsync(); } catch { }
+                }
+                try { _sessionCts?.Cancel(); } catch { }
+
+                if (_cameraService != null)
+                {
+                    try { await _cameraService.StopAsync(); } catch { }
+                }
+
+                ApplyBurstStatus(() =>
+                {
+                    ViewfinderBitmap = null;
+                    StatusMessage = Localization.LocalizationManager.Tr("CamSessionPaused");
+                });
+            }
+            finally
+            {
+                _sessionGate.Release();
+            }
+        }
+
+        /// <summary>
+        /// App resume: reopens the camera for the still-wanted session and re-applies the in-session
+        /// lens/zoom/hardware settings. Guarded by the session gate plus a reentrancy flag so a burst
+        /// of pause/resume callbacks cannot stack multiple opens.
+        /// </summary>
+        public async Task HandleAppResumedAsync()
+        {
+            Interlocked.Increment(ref _lifecycleGeneration);
+            if (!_sessionWanted) return;
+            if (Interlocked.CompareExchange(ref _resumeActive, 1, 0) != 0) return;
+
+            try
+            {
+                await _sessionGate.WaitAsync();
+                try
+                {
+                    if (!_sessionWanted || _isRunning) return;
+
+                    IsStarting = true;
+                    _isRunning = true;
+                    StatusMessage = "Starting film camera...";
+                    CancelSessionRecovery();
+
+                    _sessionCts?.Cancel();
+                    _sessionCts?.Dispose();
+                    _sessionCts = new CancellationTokenSource();
+
+                    try
+                    {
+                        bool reopened = await OpenSessionAsync(applyPersistedDefaults: false, _sessionCts.Token);
+                        if (reopened)
+                        {
+                            await ReapplySessionStateAsync(_sessionCts.Token);
+                        }
+                        else
+                        {
+                            // Leave the session "wanted but not running" so the next resume retries.
+                            _isRunning = false;
+                        }
+                    }
+                    finally
+                    {
+                        IsStarting = false;
+                    }
+                }
+                finally
+                {
+                    _sessionGate.Release();
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _resumeActive, 0);
+            }
+        }
+
+        /// <summary>
+        /// Re-applies the settings that live in the view model (not in the platform service) after a
+        /// reopen: the current zoom ratio and the full hardware settings snapshot.
+        /// </summary>
+        private async Task ReapplySessionStateAsync(CancellationToken ct)
+        {
+            var service = _cameraService;
+            if (service == null) return;
+
+            float zoom = CurrentZoomFactor;
+            try
+            {
+                var caps = await service.SetZoomAsync(zoom, ct);
+                Volatile.Write(ref _lastSentZoom, zoom);
+                Volatile.Write(ref _lastSentZoomTimestampMs, Environment.TickCount64);
+                ApplyBurstStatus(() =>
+                {
+                    if (caps != null) ApplyCapabilities(caps);
+                    PushHardwareSettings();
+                });
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Camera] Zoom restore failed: {ex.Message}");
+                ApplyBurstStatus(PushHardwareSettings);
+            }
+        }
+
+        private void OnCameraSessionLost(string reason)
+        {
+            if (!_sessionWanted || !_isRunning) return;
+            System.Diagnostics.Debug.WriteLine($"[Camera] Session lost: {reason}");
+            _ = Task.Run(RecoverSessionAsync);
+        }
+
+        /// <summary>
+        /// Best-effort recovery after the platform took the camera away: a bounded number of
+        /// stop + reopen attempts, cancelled by a user stop or a pause. Never runs while the
+        /// session is not wanted, so a user-initiated close cannot be undone by a late event.
+        /// </summary>
+        private async Task RecoverSessionAsync()
+        {
+            if (Interlocked.CompareExchange(ref _recoveryActive, 1, 0) != 0) return;
+
+            CancellationTokenSource cts;
+            lock (_recoveryLock)
+            {
+                _recoveryCts?.Dispose();
+                cts = _recoveryCts = new CancellationTokenSource();
+            }
+
+            CancellationToken token = cts.Token;
+            try
+            {
+                if (!await DelayAsync(SessionRecoveryDebounceMs, token)) return;
+
+                for (int attempt = 1; attempt <= SessionRecoveryMaxAttempts; attempt++)
+                {
+                    if (attempt > 1 && !await DelayAsync(SessionRecoveryRetryDelayMs, token)) return;
+                    if (!_sessionWanted || !_isRunning || token.IsCancellationRequested) return;
+
+                    if (await TryReopenAfterLossAsync(token)) return;
+                }
+
+                if (token.IsCancellationRequested || !_sessionWanted) return;
+                ApplyBurstStatus(() =>
+                {
+                    StatusMessage = Localization.LocalizationManager.Tr("CamSessionLost");
+                    ShowToast(StatusMessage);
+                });
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _recoveryActive, 0);
+                lock (_recoveryLock)
+                {
+                    if (ReferenceEquals(_recoveryCts, cts)) _recoveryCts = null;
+                }
+                cts.Dispose();
+            }
+        }
+
+        /// <summary>One recovery attempt: stop the platform service (errors ignored) and reopen it.</summary>
+        private async Task<bool> TryReopenAfterLossAsync(CancellationToken token)
+        {
+            try
+            {
+                await _sessionGate.WaitAsync(token);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+
+            try
+            {
+                if (!_sessionWanted || !_isRunning || token.IsCancellationRequested) return false;
+                if (_cameraService == null) return false;
+
+                try { await _cameraService.StopAsync(); } catch { }
+                if (token.IsCancellationRequested) return false;
+
+                _sessionCts?.Cancel();
+                _sessionCts?.Dispose();
+                _sessionCts = new CancellationTokenSource();
+
+                bool reopened = await OpenSessionAsync(applyPersistedDefaults: false, _sessionCts.Token);
+                if (!reopened) return false;
+
+                await ReapplySessionStateAsync(_sessionCts.Token);
+                return true;
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Camera] Recovery attempt failed: {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                _sessionGate.Release();
+            }
+        }
+
+        private void CancelSessionRecovery()
+        {
+            lock (_recoveryLock)
+            {
+                try { _recoveryCts?.Cancel(); } catch { }
+            }
+        }
+
+        private static async Task<bool> DelayAsync(int milliseconds, CancellationToken token)
+        {
+            if (milliseconds <= 0) return !token.IsCancellationRequested;
+            try
+            {
+                await Task.Delay(milliseconds, token);
+                return true;
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
             }
         }
 
@@ -1356,12 +2327,34 @@ namespace Fujify.ViewModels
                 else await StartVideoRecordingInternalAsync();
                 return;
             }
+
+            // A second shutter press during the countdown cancels it instead of restarting.
+            if (IsSelfTimerActive)
+            {
+                CancelSelfTimer();
+                return;
+            }
+
+            if (CameraSelfTimer.ShouldDelay(IsVideoMode, _selfTimerSeconds))
+            {
+                await RunSelfTimerThenCaptureAsync(_selfTimerSeconds);
+                return;
+            }
+
             await CapturePhotoAsync(deferProcessing: true);
         }
 
         private async Task StartVideoRecordingInternalAsync()
         {
             if (_cameraService == null || IsRecordingVideo) return;
+
+            if (_videoCapabilities != null && !_videoCapabilities.IsSupported)
+            {
+                StatusMessage = "LUT video recording is unavailable on this device.";
+                ShowToast(StatusMessage);
+                return;
+            }
+
             string stagingDir = DialogService.PlatformStagingDirectoryResolver?.Invoke()
                 ?? Path.Combine(Path.GetTempPath(), "Fujifier_Staging");
             Directory.CreateDirectory(stagingDir);
@@ -1369,10 +2362,24 @@ namespace Fujify.ViewModels
             string filmSlug = ActiveFilmShortTag.Replace(" ", "_").ToLowerInvariant();
             string outMp4 = Path.Combine(stagingDir, $"FUJI_VID_{stamp}_{filmSlug}.mp4");
 
-            bool started = await _cameraService.StartVideoRecordingAsync(outMp4, RecordAudioEnabled);
+            var cameraDefaults = _settingsService?.Settings?.Camera ?? new CameraSettings();
+            var plan = CameraVideoSettingsPlanner.Build(
+                cameraDefaults.VideoResolution,
+                cameraDefaults.VideoCodec,
+                cameraDefaults.VideoFrameRate,
+                cameraDefaults.VideoBitrateQuality,
+                cameraDefaults.VideoOrientation,
+                RecordAudioEnabled,
+                cameraDefaults.VideoStabilization,
+                _videoCapabilities,
+                _capabilities.PreviewWidth > 0 ? _capabilities.PreviewWidth : PreviewFrameWidth,
+                _capabilities.PreviewHeight > 0 ? _capabilities.PreviewHeight : PreviewFrameHeight);
+
+            bool started = await _cameraService.StartVideoRecordingAsync(outMp4, plan);
             if (!started)
             {
                 StatusMessage = "LUT video recording is unavailable on this device.";
+                ShowToast(StatusMessage);
                 return;
             }
 
@@ -1421,18 +2428,64 @@ namespace Fujify.ViewModels
         public async Task SwitchLensAsync(string lensId)
         {
             if (_cameraService == null || string.IsNullOrWhiteSpace(lensId)) return;
+            if (IsCapturing || IsBurstCapturing) return;
+
+            // A flip shares the session gate with start/stop/pause/resume, so it cannot interleave
+            // with an in-flight open or close of the platform camera.
+            await _sessionGate.WaitAsync();
             try
             {
+                if (!_isRunning || _cameraService == null) return;
+
                 _isPinchingZoom = false;
-                var caps = await _cameraService.SwitchLensAsync(lensId);
-                ApplyCapabilities(caps);
-                PushHardwareSettings();
+                OnPropertyChanged(nameof(IsZoomBadgeVisible));
+                // A lens hop rewrites the total zoom, so the next pinch must send even if it lands
+                // near the ratio the previous lens had.
+                Volatile.Write(ref _lastSentZoom, float.NaN);
+                Interlocked.Exchange(ref _zoomFlushPending, 0);
+
+                var service = _cameraService;
+                MobileCameraCapabilities? caps = null;
+                try
+                {
+                    caps = await service.SwitchLensAsync(lensId);
+                }
+                catch (Exception ex)
+                {
+                    caps = null;
+                    StatusMessage = $"Lens switch failed: {ex.Message}";
+                    ShowToast(StatusMessage);
+                    return;
+                }
+
+                if (caps == null || !caps.IsAvailable)
+                {
+                    StatusMessage = $"Lens switch failed: {lensId}";
+                    ShowToast(StatusMessage);
+                    return;
+                }
+
+                ApplyBurstStatus(() =>
+                {
+                    ApplyCapabilities(caps);
+                    PushHardwareSettings();
+                });
             }
-            catch (Exception ex)
+            finally
             {
-                StatusMessage = $"Lens switch failed: {ex.Message}";
+                _sessionGate.Release();
             }
         }
+
+        /// <summary>
+        /// Minimum delay between two zoom writes to the camera while a pinch is in flight. Gesture
+        /// moves arriving faster are coalesced into the next send (latest target wins), which keeps the
+        /// repeating-request churn low enough for a smooth preview.
+        /// </summary>
+        internal static int ZoomSendMinIntervalMs = 60;
+
+        /// <summary>Relative zoom change that always triggers a send, regardless of the interval throttle.</summary>
+        internal const float ZoomSendMinDeltaFraction = 0.01f;
 
         public void BeginPinchZoom()
         {
@@ -1440,52 +2493,128 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(IsZoomBadgeVisible));
         }
 
+        /// <summary>
+        /// Records a pinch target. The badge follows the gesture immediately; the camera write is
+        /// coalesced by <see cref="ProcessZoomPumpAsync"/> and always uses the latest target.
+        /// </summary>
         public void RequestPinchZoom(float targetZoom)
         {
             if (_cameraService == null) return;
             float clamped = Math.Clamp(targetZoom, MinZoomFactor, MaxZoomFactor);
-            _isPinchingZoom = true;
+            if (!_isPinchingZoom)
+            {
+                _isPinchingZoom = true;
+                OnPropertyChanged(nameof(IsZoomBadgeVisible));
+            }
             CurrentZoomFactor = clamped;
             Volatile.Write(ref _latestRequestedZoom, clamped);
+            StartZoomPump();
+        }
 
+        /// <summary>
+        /// Ends the gesture and flushes the last requested zoom, so the lens settles exactly where the
+        /// user released even when the pointer stream stopped below the send threshold.
+        /// </summary>
+        public void EndPinchZoom()
+        {
+            _isPinchingZoom = false;
+            OnPropertyChanged(nameof(IsZoomBadgeVisible));
+            if (_cameraService == null) return;
+
+            float final = ClampZoomFactor(Volatile.Read(ref _latestRequestedZoom));
+            Volatile.Write(ref _latestRequestedZoom, final);
+            Interlocked.Exchange(ref _zoomFlushPending, 1);
+            StartZoomPump();
+        }
+
+        private void StartZoomPump()
+        {
+            if (_cameraService == null) return;
             if (Interlocked.CompareExchange(ref _zoomLoopActive, 1, 0) == 0)
             {
                 _ = Task.Run(ProcessZoomPumpAsync);
             }
         }
 
-        public void EndPinchZoom()
-        {
-            _isPinchingZoom = false;
-            OnPropertyChanged(nameof(IsZoomBadgeVisible));
-        }
+        private float ClampZoomFactor(float zoom) => Math.Clamp(zoom, MinZoomFactor, MaxZoomFactor);
 
+        private float ZoomSendMinDelta(float target) =>
+            MathF.Max(0.01f, MathF.Abs(target) * ZoomSendMinDeltaFraction);
+
+        /// <summary>
+        /// Single-flight zoom writer: every iteration sends the freshest target to the platform camera.
+        /// Requests are coalesced by a minimum delta (≈1% of the total zoom) and a minimum interval, so
+        /// a fast pinch issues a handful of writes instead of one per pointer event. A flush request
+        /// (<see cref="EndPinchZoom"/>) bypasses both throttles.
+        /// </summary>
         private async Task ProcessZoomPumpAsync()
         {
             try
             {
                 while (true)
                 {
-                    float target = Volatile.Read(ref _latestRequestedZoom);
-                    if (_cameraService == null || !_isRunning) break;
+                    var service = _cameraService;
+                    if (service == null || !_isRunning) break;
+
+                    float target = ClampZoomFactor(Volatile.Read(ref _latestRequestedZoom));
+                    bool flush = Interlocked.Exchange(ref _zoomFlushPending, 0) == 1;
+
+                    if (!flush)
+                    {
+                        float lastSent = Volatile.Read(ref _lastSentZoom);
+                        bool hasSent = !float.IsNaN(lastSent);
+
+                        if (hasSent && MathF.Abs(target - lastSent) < ZoomSendMinDelta(target))
+                        {
+                            // Still inside the dead band: a later gesture move restarts the pump.
+                            break;
+                        }
+
+                        if (hasSent)
+                        {
+                            long waitMs = ZoomSendMinIntervalMs - (Environment.TickCount64 - Volatile.Read(ref _lastSentZoomTimestampMs));
+                            if (waitMs > 0)
+                            {
+                                try { await Task.Delay((int)Math.Min(waitMs, ZoomSendMinIntervalMs)).ConfigureAwait(false); }
+                                catch (OperationCanceledException) { }
+                                if (!_isRunning) break;
+
+                                // Re-evaluate with the freshest target instead of the stale one.
+                                float refreshed = ClampZoomFactor(Volatile.Read(ref _latestRequestedZoom));
+                                if (MathF.Abs(refreshed - target) >= ZoomSendMinDelta(refreshed))
+                                {
+                                    continue;
+                                }
+                                target = refreshed;
+                            }
+                        }
+                    }
 
                     try
                     {
-                        var caps = await _cameraService.SetZoomAsync(target);
-                        Dispatcher.UIThread.Post(() => ApplyCapabilities(caps));
+                        var caps = await service.SetZoomAsync(target).ConfigureAwait(false);
+                        Volatile.Write(ref _lastSentZoom, target);
+                        Volatile.Write(ref _lastSentZoomTimestampMs, Environment.TickCount64);
+                        if (caps != null)
+                        {
+                            ApplyBurstStatus(() => ApplyZoomUpdate(caps));
+                        }
                     }
                     catch { }
 
-                    float nextTarget = Volatile.Read(ref _latestRequestedZoom);
-                    if (MathF.Abs(nextTarget - target) < 0.015f)
-                    {
-                        break;
-                    }
+                    float next = ClampZoomFactor(Volatile.Read(ref _latestRequestedZoom));
+                    if (MathF.Abs(next - target) < ZoomSendMinDelta(target)) break;
                 }
             }
             finally
             {
                 Interlocked.Exchange(ref _zoomLoopActive, 0);
+
+                // A flush requested while the pump was winding down must not be lost.
+                if (Volatile.Read(ref _zoomFlushPending) == 1 && _isRunning)
+                {
+                    StartZoomPump();
+                }
             }
         }
 
@@ -1517,6 +2646,11 @@ namespace Fujify.ViewModels
             bool wantRaw = CaptureRawDng && SupportsRawCapture;
             var burstMode = _rawBurstMode;
             bool wantUltraHdr = CaptureUltraHdr;
+            int jpegQuality = CameraJpegQuality.EncoderQuality(_jpegQuality);
+            bool mirrorFront = CameraCaptureMirror.ShouldMirror(IsFrontLensActive(), _mirrorFrontCapture);
+            // Geometry snapshot for the shared grading seam; null keeps the default full framing.
+            // Applies to the graded JPEG only: the DNG/RAW path below stays full-frame by design.
+            string? aspectCrop = CameraAspectRatio.IsDefault(_aspectRatio) ? null : _aspectRatio;
 
             StatusMessage = burstMode != RawBurstStackMode.Off && wantRaw
                 ? $"Capturing {RawBurstBadgeText} burst..."
@@ -1540,6 +2674,7 @@ namespace Fujify.ViewModels
                 if (!capture.Success && (burstFrames == null || burstFrames.Count == 0))
                 {
                     StatusMessage = capture.ErrorMessage ?? "Capture failed.";
+                    ShowToast(StatusMessage);
                     return;
                 }
 
@@ -1565,7 +2700,7 @@ namespace Fujify.ViewModels
                         {
                             string outJpg = Path.Combine(stagingDir, $"FUJI_{stamp}_{filmSlug}.jpg");
                             await _previewRenderer.ApplyRecipeToJpegFileAsync(
-                                capture.JpegPath, outJpg, recipeSnapshot, jpegQuality: 95, exportUltraHdr: wantUltraHdr);
+                                capture.JpegPath, outJpg, recipeSnapshot, jpegQuality: jpegQuality, exportUltraHdr: wantUltraHdr, mirrorHorizontal: mirrorFront, aspectRatio: aspectCrop);
                             try { File.Delete(capture.JpegPath); } catch { }
 
                             preferredEditorPath = outJpg;
@@ -1580,6 +2715,9 @@ namespace Fujify.ViewModels
                             MobileCameraServiceRegistry.PlatformSaveToGalleryCallback?.Invoke(outJpg);
                         }
 
+                        // DNG/RAW outputs intentionally stay full-frame: the aspect ratio crops the
+                        // preview and the graded JPEGs only. Changing the RAW geometry would touch
+                        // the DNG writer/editor contract and is escalated separately.
                         if (burstFrames is { Count: > 0 })
                         {
                             string outDng = Path.Combine(stagingDir, $"FUJI_{stamp}_{filmSlug}_stack.dng");
@@ -1624,7 +2762,11 @@ namespace Fujify.ViewModels
                     {
                         if (deferProcessing)
                         {
-                            Dispatcher.UIThread.Post(() => StatusMessage = $"Capture processing error: {ex.Message}");
+                            Dispatcher.UIThread.Post(() =>
+                            {
+                                StatusMessage = $"Capture processing error: {ex.Message}";
+                                ShowToast(StatusMessage);
+                            });
                         }
                         jobDoneTcs.TrySetException(ex);
                     }
@@ -1638,6 +2780,7 @@ namespace Fujify.ViewModels
             catch (Exception ex)
             {
                 StatusMessage = $"Capture failed: {ex.Message}";
+                ShowToast(StatusMessage);
             }
             finally
             {
@@ -1654,6 +2797,7 @@ namespace Fujify.ViewModels
             string filmNameSnapshot = ActiveFilmName;
             bool wantUltraHdr = CaptureUltraHdr;
             string groupId = $"BURST_{DateTime.Now:yyyyMMdd_HHmmss_fff}";
+            string? aspectCrop = CameraAspectRatio.IsDefault(_aspectRatio) ? null : _aspectRatio;
 
             IsBurstCapturing = true;
             ShutterFlashActive = true;
@@ -1683,7 +2827,11 @@ namespace Fujify.ViewModels
             catch (Exception ex)
             {
                 string failure = Localization.LocalizationManager.TrFormat("CamBurstFailed", ex.Message);
-                ApplyBurstStatus(() => StatusMessage = failure);
+                ApplyBurstStatus(() =>
+                {
+                    StatusMessage = failure;
+                    ShowToast(failure);
+                });
                 return;
             }
             finally
@@ -1695,7 +2843,12 @@ namespace Fujify.ViewModels
 
             if (frames == null || frames.Count == 0)
             {
-                ApplyBurstStatus(() => StatusMessage = Localization.LocalizationManager.Tr("CamBurstNoFrames"));
+                string noFrames = Localization.LocalizationManager.Tr("CamBurstNoFrames");
+                ApplyBurstStatus(() =>
+                {
+                    StatusMessage = noFrames;
+                    ShowToast(noFrames);
+                });
                 return;
             }
 
@@ -1711,7 +2864,8 @@ namespace Fujify.ViewModels
 
                     var result = await _burstProcessor.ProcessAsync(
                         recipeSnapshot, frames, groupId, stagingDir,
-                        jpegQuality: 95, exportUltraHdr: wantUltraHdr).ConfigureAwait(false);
+                        jpegQuality: CameraJpegQuality.EncoderQuality(_jpegQuality), exportUltraHdr: wantUltraHdr,
+                        aspectRatio: aspectCrop).ConfigureAwait(false);
                     frames = null;
 
                     if (!result.Success || result.Frames.Count == 0 || string.IsNullOrWhiteSpace(result.MainPath))
@@ -1894,12 +3048,118 @@ namespace Fujify.ViewModels
 
         private void OnCapabilitiesUpdated(MobileCameraCapabilities caps)
         {
-            Dispatcher.UIThread.Post(() => ApplyCapabilities(caps));
+            ApplyBurstStatus(() =>
+            {
+                // The zoom pump reports every write back through this event; a full capability rebuild
+                // per tick would recreate the lens row while the user is still pinching.
+                if (Volatile.Read(ref _zoomLoopActive) == 1 || _isPinchingZoom) ApplyZoomUpdate(caps);
+                else ApplyCapabilities(caps);
+            });
         }
+
+        /// <summary>
+        /// Seeds the session from the persisted <see cref="CameraSettings"/> defaults. Called once
+        /// per session start, before the camera is opened, so the very first preview already uses
+        /// them. Hardware ranges are unknown at this point: ISO, burst length and shutter speed are
+        /// written as-is and clamped later by <see cref="ApplyCapabilityClampedDefaults"/>.
+        /// A null settings service (tests, hosts without preferences) keeps the built-in defaults.
+        /// </summary>
+        private void ApplyPersistedCameraDefaults()
+        {
+            var camera = _settingsService?.Settings?.Camera;
+            if (camera == null) return;
+
+            try { camera.Normalize(); }
+            catch { return; }
+
+            // Capture defaults
+            _hwSettings.CaptureRawDng = camera.CaptureRaw;
+            OnPropertyChanged(nameof(CaptureRawDng));
+            OnPropertyChanged(nameof(FormatBadgeText));
+            CaptureUltraHdr = camera.UltraHdr;
+            _burstFrameCount = CameraSettings.ClampBurstFrameCount(camera.BurstFrameCount);
+            OnPropertyChanged(nameof(BurstFrameCount));
+            _hwSettings.FlashEnabled = camera.Flash;
+            OnPropertyChanged(nameof(FlashEnabled));
+            RecordAudioEnabled = camera.RecordAudio;
+
+            // Preview defaults
+            GridMode = ParsePersistedGridMode(camera.GridMode);
+            ShowLevel = camera.ShowLevel;
+            ShowHistogram = camera.ShowHistogram;
+            SelfTimerSeconds = camera.SelfTimerSeconds;
+            JpegQuality = camera.JpegQuality;
+            AspectRatio = camera.AspectRatio;
+            MirrorFrontCapture = camera.MirrorFrontCapture;
+            ShutterSound = camera.ShutterSound;
+            VolumeButtonShutter = camera.VolumeButtonShutter;
+            _hwSettings.ShutterSound = camera.ShutterSound;
+            _hwSettings.PreviewQuality = CameraSettings.NormalizePreviewQuality(camera.PreviewQuality);
+            OnPropertyChanged(nameof(PreviewQuality));
+            OnPropertyChanged(nameof(PreviewQualityLabel));
+            OnPropertyChanged(nameof(PreviewQualityIndex));
+            OnPropertyChanged(nameof(IsPreviewQualityCustom));
+            _hwSettings.StabilizeBurst = camera.StabilizeBurst;
+            OnPropertyChanged(nameof(StabilizeBurst));
+
+            // Exposure defaults
+            IsAutoExposure = camera.AutoExposure;
+            _hwSettings.ExposureCompensationEv = Math.Clamp(camera.ExposureCompensationEv, -5f, 5f);
+            OnPropertyChanged(nameof(ExposureCompensationEv));
+            OnPropertyChanged(nameof(EvDisplayText));
+            IsAutoWhiteBalance = camera.WhiteBalanceAuto;
+            _hwSettings.WhiteBalanceKelvin = camera.WhiteBalanceKelvin;
+            if (!camera.WhiteBalanceAuto)
+            {
+                // Manual WB restores the persisted Kelvin on the film recipe too.
+                TemperatureKelvin = camera.WhiteBalanceKelvin;
+            }
+            NotifyWhiteBalancePresetFlags();
+            _hwSettings.Iso = camera.Iso;
+            OnPropertyChanged(nameof(Iso));
+            OnPropertyChanged(nameof(IsoDisplayText));
+            _hwSettings.ShutterSeconds = camera.ShutterSeconds;
+
+            PushHardwareSettings();
+        }
+
+        /// <summary>
+        /// Re-applies the persisted defaults that depend on the hardware ranges (ISO, burst length,
+        /// shutter stop). Runs exactly once per session from the first <see cref="ApplyCapabilities"/>,
+        /// so zoom/lens refreshes and the user's in-session edits are never overwritten.
+        /// </summary>
+        private void ApplyCapabilityClampedDefaults()
+        {
+            var camera = _settingsService?.Settings?.Camera;
+            if (camera == null) return;
+
+            BurstFrameCount = camera.BurstFrameCount;
+            Iso = camera.Iso;
+
+            if (AvailableShutterStops.Count > 0)
+            {
+                int closest = 0;
+                double bestDiff = double.MaxValue;
+                for (int i = 0; i < AvailableShutterStops.Count; i++)
+                {
+                    double diff = Math.Abs(AvailableShutterStops[i].Seconds - camera.ShutterSeconds);
+                    if (diff < bestDiff) { bestDiff = diff; closest = i; }
+                }
+                _hwSettings.ShutterSeconds = AvailableShutterStops[closest].Seconds;
+                ShutterStopIndex = closest;
+                OnPropertyChanged(nameof(ShutterDisplayText));
+            }
+        }
+
+        private static FrameGridMode ParsePersistedGridMode(string? value) =>
+            Enum.TryParse<FrameGridMode>(CameraSettings.NormalizeGridMode(value), ignoreCase: true, out var mode)
+                ? mode
+                : FrameGridMode.RuleOfThirds;
 
         private void ApplyCapabilities(MobileCameraCapabilities caps)
         {
             _capabilities = caps;
+            _videoCapabilities = caps.Video;
             BurstFrameCount = _burstFrameCount;
             _hwSettings.LensId = caps.ActiveLensId;
             _hwSettings.ApertureFStop = caps.CurrentApertureFStop > 0.5f ? caps.CurrentApertureFStop : 1.8f;
@@ -1926,10 +3186,18 @@ namespace Fujify.ViewModels
                 Lenses.Add(vm);
             }
 
+            BackLenses.Clear();
+            foreach (var lens in Lenses)
+            {
+                if (!lens.IsFront) BackLenses.Add(lens);
+            }
+
             if (!_isPinchingZoom && caps.CurrentZoomRatio > 0.05f)
             {
                 CurrentZoomFactor = caps.CurrentZoomRatio;
             }
+            _zoomRangeMin = caps.MinZoomRatio;
+            _zoomRangeMax = caps.MaxZoomRatio;
             OnPropertyChanged(nameof(MinZoomFactor));
             OnPropertyChanged(nameof(MaxZoomFactor));
             OnPropertyChanged(nameof(IsZoomBadgeVisible));
@@ -1945,6 +3213,12 @@ namespace Fujify.ViewModels
             if (!caps.SupportsRawCapture) CaptureRawDng = false;
             RestoreFocusMemoryForActiveLens(caps.ActiveLensId);
 
+            if (!_sessionDefaultsApplied)
+            {
+                _sessionDefaultsApplied = true;
+                ApplyCapabilityClampedDefaults();
+            }
+
             OnPropertyChanged(nameof(SupportsManualIso));
             OnPropertyChanged(nameof(MinIso));
             OnPropertyChanged(nameof(MaxIso));
@@ -1959,7 +3233,11 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(SupportsJpegBurst));
             OnPropertyChanged(nameof(BurstFrameCount));
             OnPropertyChanged(nameof(SupportsFlash));
+            OnPropertyChanged(nameof(SupportsStabilization));
+            OnPropertyChanged(nameof(CurrentVideoCapabilities));
+            OnPropertyChanged(nameof(HasVideoRecordingSupport));
             OnPropertyChanged(nameof(HasMultipleLenses));
+            OnPropertyChanged(nameof(HasMultipleBackLenses));
             OnPropertyChanged(nameof(HasCanFlipCamera));
             OnPropertyChanged(nameof(ApertureDisplayText));
             OnPropertyChanged(nameof(SelectedApertureFStop));
@@ -1968,6 +3246,64 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(EvDisplayText));
             OnPropertyChanged(nameof(FocusDisplayText));
             (StartBurstCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+        }
+
+        /// <summary>
+        /// Lightweight capability refresh for a pure zoom change. Only the zoom range, the badge and the
+        /// active-lens flags are touched: rebuilding the lens rows, apertures, shutter stops or the
+        /// per-lens focus memory for every pinch tick is what made the preview stutter. A real lens
+        /// change (physical hop during the gesture) still falls back to the full refresh.
+        /// </summary>
+        private void ApplyZoomUpdate(MobileCameraCapabilities caps)
+        {
+            if (caps == null) return;
+
+            if (!string.Equals(_capabilities.ActiveLensId, caps.ActiveLensId, StringComparison.Ordinal))
+            {
+                ApplyCapabilities(caps);
+                return;
+            }
+
+            bool rangeChanged = MathF.Abs(_zoomRangeMin - caps.MinZoomRatio) > 0.0001f ||
+                                MathF.Abs(_zoomRangeMax - caps.MaxZoomRatio) > 0.0001f;
+            _zoomRangeMin = caps.MinZoomRatio;
+            _zoomRangeMax = caps.MaxZoomRatio;
+
+            if (!_isPinchingZoom && caps.CurrentZoomRatio > 0.05f)
+            {
+                CurrentZoomFactor = caps.CurrentZoomRatio;
+            }
+
+            bool selectionChanged = UpdateActiveLensFlags(caps.ActiveLensId);
+
+            if (rangeChanged)
+            {
+                OnPropertyChanged(nameof(MinZoomFactor));
+                OnPropertyChanged(nameof(MaxZoomFactor));
+            }
+            if (selectionChanged)
+            {
+                OnPropertyChanged(nameof(IsZoomBadgeVisible));
+            }
+        }
+
+        /// <summary>
+        /// Moves the selection flag on the existing lens items instead of recreating them, so the lens
+        /// row keeps its item instances (and its visual state) across a zoom tick.
+        /// </summary>
+        private bool UpdateActiveLensFlags(string activeLensId)
+        {
+            bool changed = false;
+            foreach (var lens in Lenses)
+            {
+                bool selected = string.Equals(lens.Id, activeLensId, StringComparison.Ordinal);
+                if (lens.IsSelected != selected)
+                {
+                    lens.IsSelected = selected;
+                    changed = true;
+                }
+            }
+            return changed;
         }
 
         private void RebuildShutterStops(double minSec, double maxSec)
@@ -2006,12 +3342,25 @@ namespace Fujify.ViewModels
             _cameraService?.ApplySettings(_hwSettings);
         }
 
+        /// <summary>Pushes the aspect crop to the GPU viewfinder (0 = default full-frame framing).</summary>
+        private void ApplyAspectRatioToViewfinderHost()
+        {
+            _viewfinderHost?.SetAspectRatio(CameraAspectRatio.LongOverShortOrZero(_aspectRatio));
+        }
+
         private void OnCameraFrameReceived(byte[] rawBgra, int width, int height)
         {
             if (!_isRunning || width <= 0 || height <= 0 || rawBgra == null) return;
             int needed = width * height * 4;
             if (rawBgra.Length < needed) return;
             if (Interlocked.CompareExchange(ref _frameProcessingBusy, 1, 0) != 0) return;
+
+            // Preview quality only decides how many pixels this CPU path grades and uploads.
+            // "Auto"/"High" keep the platform frame size untouched (today's behaviour).
+            var target = PreviewQualityMath.TargetSize(width, height, PreviewQuality);
+            int workWidth = target.Width;
+            int workHeight = target.Height;
+            int workBytes = workWidth * workHeight * 4;
 
             byte[]? srcCopy = null;
             try
@@ -2029,18 +3378,43 @@ namespace Fujify.ViewModels
             _ = Task.Run(() =>
             {
                 byte[]? rentedForUi = null;
+                byte[]? decimated = null;
                 try
                 {
                     if (!_isRunning) return;
 
-                    if (_gradedFrameBuf == null || _gradedFrameBuf.Length != needed)
+                    byte[] gradedSource = srcCopy;
+                    if (workWidth != width || workHeight != height)
                     {
-                        _gradedFrameBuf = new byte[needed];
+                        decimated = ArrayPool<byte>.Shared.Rent(workBytes);
+                        PreviewQualityMath.DecimateBgra(srcCopy, width, height, decimated, workWidth, workHeight);
+                        gradedSource = decimated;
                     }
 
-                    _previewRenderer.ApplyToPreviewBgra(srcCopy, width, height, _gradedFrameBuf, null);
-                    rentedForUi = ArrayPool<byte>.Shared.Rent(needed);
-                    Buffer.BlockCopy(_gradedFrameBuf, 0, rentedForUi, 0, needed);
+                    if (_gradedFrameBuf == null || _gradedFrameBuf.Length != workBytes)
+                    {
+                        _gradedFrameBuf = new byte[workBytes];
+                    }
+
+                    _previewRenderer.ApplyToPreviewBgra(gradedSource, workWidth, workHeight, _gradedFrameBuf, _showHistogram ? _histBins : null);
+                    Points? histPoints = _showHistogram ? BuildMiniHistogram(_histBins) : null;
+
+                    // Geometry only: centre-crop the graded preview to the capture aspect so the
+                    // CPU viewfinder framing matches the still. The HUD applies the same crop to
+                    // the frame size it reads from PreviewFrameWidth/Height (kept full-frame).
+                    byte[] previewBytes = _gradedFrameBuf;
+                    int previewWidth = workWidth;
+                    int previewHeight = workHeight;
+                    if (!CameraAspectRatio.IsDefault(_aspectRatio))
+                    {
+                        var cropped = CameraAspectRatio.CropBgra(_gradedFrameBuf, workWidth, workHeight, _aspectRatio);
+                        previewBytes = cropped.Bytes;
+                        previewWidth = cropped.Width;
+                        previewHeight = cropped.Height;
+                    }
+                    int previewBytesLength = previewWidth * previewHeight * 4;
+                    rentedForUi = ArrayPool<byte>.Shared.Rent(previewBytesLength);
+                    Buffer.BlockCopy(previewBytes, 0, rentedForUi, 0, previewBytesLength);
                     byte[] frameBytes = rentedForUi;
                     rentedForUi = null;
 
@@ -2053,12 +3427,12 @@ namespace Fujify.ViewModels
                             _viewfinderPoolIdx ^= 1;
                             var wb = _viewfinderPool[_viewfinderPoolIdx];
                             if (wb == null ||
-                                wb.PixelSize.Width != width ||
-                                wb.PixelSize.Height != height)
+                                wb.PixelSize.Width != previewWidth ||
+                                wb.PixelSize.Height != previewHeight)
                             {
                                 wb?.Dispose();
                                 wb = new WriteableBitmap(
-                                    new PixelSize(width, height),
+                                    new PixelSize(previewWidth, previewHeight),
                                     new Vector(96, 96),
                                     PixelFormat.Bgra8888,
                                     AlphaFormat.Opaque);
@@ -2067,14 +3441,14 @@ namespace Fujify.ViewModels
 
                             using (var fb = wb.Lock())
                             {
-                                int rowBytes = width * 4;
+                                int rowBytes = previewWidth * 4;
                                 if (fb.RowBytes == rowBytes)
                                 {
-                                    Marshal.Copy(frameBytes, 0, fb.Address, needed);
+                                    Marshal.Copy(frameBytes, 0, fb.Address, previewBytesLength);
                                 }
                                 else
                                 {
-                                    for (int y = 0; y < height; y++)
+                                    for (int y = 0; y < previewHeight; y++)
                                     {
                                         Marshal.Copy(frameBytes, y * rowBytes, fb.Address + y * fb.RowBytes, Math.Min(rowBytes, fb.RowBytes));
                                     }
@@ -2082,8 +3456,9 @@ namespace Fujify.ViewModels
                             }
 
                             ViewfinderBitmap = wb;
-                            PreviewFrameWidth = width;
-                            PreviewFrameHeight = height;
+                            PreviewFrameWidth = workWidth;
+                            PreviewFrameHeight = workHeight;
+                            if (histPoints != null) HistLumaPoints = histPoints;
                         }
                         catch
                         {
@@ -2104,6 +3479,7 @@ namespace Fujify.ViewModels
                 }
                 finally
                 {
+                    if (decimated != null) ArrayPool<byte>.Shared.Return(decimated);
                     ArrayPool<byte>.Shared.Return(srcCopy);
                     Interlocked.Exchange(ref _frameProcessingBusy, 0);
                 }
@@ -2179,20 +3555,13 @@ namespace Fujify.ViewModels
         {
             const double w = 88.0;
             const double h = 28.0;
-            int max = 1;
-            for (int i = 2; i < 254; i++)
-            {
-                if (bins[i] > max) max = bins[i];
-            }
+            const int buckets = 44;
+            double[] heights = CameraHistogramMath.BucketedHeights(bins, buckets);
             var pts = new Points { new Point(0, h) };
-            for (int i = 0; i < 44; i++)
+            for (int i = 0; i < buckets; i++)
             {
-                int b0 = i * 256 / 44;
-                int b1 = Math.Min(256, (i + 1) * 256 / 44);
-                int sum = 0;
-                for (int b = b0; b < b1; b++) sum += bins[b];
-                double norm = Math.Min(1.0, Math.Sqrt((sum / (double)Math.Max(1, b1 - b0)) / max));
-                pts.Add(new Point(i * w / 43.0, h - norm * (h - 2.0)));
+                double x = i * w / (buckets - 1);
+                pts.Add(new Point(x, h - heights[i] * (h - 2.0)));
             }
             pts.Add(new Point(w, h));
             return pts;
@@ -2255,6 +3624,8 @@ namespace Fujify.ViewModels
 
         public void Dispose()
         {
+            CancelSelfTimer();
+            _selfTimerCts?.Dispose();
             _recordingTimerCts?.Cancel();
             _recordingTimerCts?.Dispose();
             try { _burstCts?.Cancel(); } catch (ObjectDisposedException) { }

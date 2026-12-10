@@ -140,50 +140,6 @@ namespace Fujify.Tests
             try { Dispatcher.UIThread.RunJobs(); } catch { }
         }
 
-        [Fact]
-        public void GreyCard_DoesNotUseTheFujifySkiaGpuFastPath()
-        {
-            if (!GpuPhotoRenderPipeline.IsSupported)
-            {
-                _output.WriteLine("SkSL pipeline not compiled in this environment.");
-                return;
-            }
-            EnsureAvalonia();
-            (PhotoEditorViewModel vm, _) = CreateVm(RenderEngineKind.GreyCard, withSpot: false);
-            var item = new EditorPhotoItem(PathWithExtension());
-            vm.Photos.Add(item);
-            vm.SelectedPhoto = item;
-            PumpUntil(() => vm.PreviewBitmap != null, TimeSpan.FromSeconds(10));
-
-            SetField(vm, "_isHardwareGpuAvailable", true);
-            bool used = CanUseGpu(vm, vm.SelectedPhoto!.EditParameters.CloneLightweightForGpu());
-            _output.WriteLine("GreyCard Fujify GPU fast path used = {0}", used);
-            Assert.False(used);
-        }
-
-        [Fact]
-        public void NativeGpuSurface_IsNotShownWithoutAnActiveGpuFrame()
-        {
-            EnsureAvalonia();
-            (PhotoEditorViewModel vm, _) = CreateVm(RenderEngineKind.GreyCard, withSpot: false);
-            var item = new EditorPhotoItem(PathWithExtension());
-            vm.Photos.Add(item);
-            vm.SelectedPhoto = item;
-            PumpUntil(() => vm.PreviewBitmap != null, TimeSpan.FromSeconds(10));
-
-            SetField(vm, "_areLutsInstalled", true);
-            OnPropertyChanged(vm, nameof(PhotoEditorViewModel.AreLutsInstalled));
-            vm.SetNativeGpuAvailable(true);
-            Dispatcher.UIThread.RunJobs();
-
-            _output.WriteLine(
-                "native surface visible {0}, native active {1}, gpu overlay {2}",
-                vm.IsNativeGpuSurfaceVisible, vm.IsNativeGpuActive, vm.IsGpuOverlayActive);
-            Assert.False(vm.IsGpuOverlayActive, "no GPU frame was produced on the GreyCard seam");
-            Assert.False(vm.IsNativeGpuSurfaceVisible,
-                "a native GPU surface with no frame must not cover the CPU preview");
-        }
-
         private static (PhotoEditorViewModel Vm, FakeSeam Seam) Load(
             RenderEngineKind kind, bool withSpot,
             int beforeWidth, int beforeHeight, int afterWidth, int afterHeight)
@@ -229,7 +185,11 @@ namespace Fujify.Tests
         private static (PhotoEditorViewModel Vm, FakeSeam Seam) CreateVm(
             RenderEngineKind kind, bool withSpot)
         {
-            var seam = new FakeSeam(kind);
+            // Stage 1a decodes the linear pixels behind a preview-only engine
+            // with DngLabNative, not through the thumbnail seam. The synthetic
+            // path has no RAW behind it, so the primary fake must carry the
+            // pixels itself or the load stops before the first render.
+            var seam = new FakeSeam(kind) { OpenFujifyPixels = true };
             var thumb = new FakeSeam(RenderEngineKind.Fujify)
             {
                 OpenFujifyPixels = true
@@ -252,25 +212,6 @@ namespace Fujify.Tests
                 Thread.Yield();
             }
             try { Dispatcher.UIThread.RunJobs(); } catch { }
-        }
-
-        private static bool CanUseGpu(PhotoEditorViewModel vm, RawEditParameters snapshot)
-        {
-            var method = typeof(PhotoEditorViewModel).GetMethod(
-                "CanUseGpuInteractivePreview",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
-                binder: null,
-                types: new[]
-                {
-                    typeof(RawEditParameters),
-                    typeof(DecodedLinearRaw).MakeByRefType(),
-                    typeof(bool).MakeByRefType(),
-                    typeof(bool).MakeByRefType()
-                },
-                modifiers: null)
-                ?? throw new MissingMethodException("CanUseGpuInteractivePreview");
-            object?[] args = { snapshot, null, false, false };
-            return (bool)method.Invoke(vm, args)!;
         }
 
         private static void SetField(PhotoEditorViewModel vm, string name, object? value)

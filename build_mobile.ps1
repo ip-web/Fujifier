@@ -108,25 +108,6 @@ if (-not $SkipAndroid) {
         Pop-Location
     }
 
-    # Ensure native render_gpu_ffi libraries are present and up to date
-    $arm64RenderGpu = Join-Path $repoRoot "Fujify.Android\libs\arm64-v8a\librender_gpu_ffi.so"
-    $x64RenderGpu = Join-Path $repoRoot "Fujify.Android\libs\x86_64\librender_gpu_ffi.so"
-    $renderGpuDir = Join-Path $repoRoot "native\render_gpu_ffi"
-    $renderGpuLatest = @(
-        (Get-Item (Join-Path $renderGpuDir "src\lib.rs")).LastWriteTimeUtc,
-        (Get-Item (Join-Path $renderGpuDir "src\shaders.rs")).LastWriteTimeUtc,
-        (Get-Item (Join-Path $renderGpuDir "src\types.rs")).LastWriteTimeUtc,
-        (Get-Item (Join-Path $renderGpuDir "Cargo.toml")).LastWriteTimeUtc
-    ) | Sort-Object -Descending | Select-Object -First 1
-    if ((-not (Test-Path $arm64RenderGpu)) -or (-not (Test-Path $x64RenderGpu)) -or
-        ((Get-Item $arm64RenderGpu).LastWriteTimeUtc -lt $renderGpuLatest) -or
-        ((Get-Item $x64RenderGpu).LastWriteTimeUtc -lt $renderGpuLatest)) {
-        Write-Host "Building render_gpu_ffi native libraries for Android (arm64-v8a and x86_64)..." -ForegroundColor Cyan
-        $outputLibs = Join-Path $repoRoot "Fujify.Android\libs"
-        Push-Location $renderGpuDir
-        & cargo ndk -t arm64-v8a -t x86_64 -P 26 -o $outputLibs build --release
-        Pop-Location
-    }
     
     # Detect release upload keystore if not explicitly provided
     if (-not $KeystorePath) {

@@ -144,6 +144,21 @@ namespace Fujify.Services.Camera
         public int MaxJpegBurstFrames { get; init; }
         public CameraBurstSourceFormat JpegBurstSourceFormat { get; init; } = CameraBurstSourceFormat.Yuv420888;
 
+        /// <summary>
+        /// True when the platform can apply hardware video stabilization to the preview and the
+        /// JPEG/JPEG-burst requests. RAW sensor output is never stabilized. Android answers this
+        /// from <c>CameraCharacteristics.ControlAvailableVideoStabilizationModes</c>; iOS reports
+        /// false because its BGRA burst comes from the photo output, which has no stabilization
+        /// control.
+        /// </summary>
+        public bool SupportsStabilization { get; init; }
+
+        /// <summary>
+        /// Video recording capabilities. The settings hub shows only the resolutions, codecs and
+        /// frame rates advertised here; a head that does not support video leaves it unsupported.
+        /// </summary>
+        public CameraVideoCapabilities Video { get; init; } = new();
+
         public IReadOnlyList<CameraLensOption> Lenses { get; init; } = Array.Empty<CameraLensOption>();
         public string ActiveLensId { get; init; } = string.Empty;
         public float MinZoomRatio { get; init; } = 1.0f;
@@ -167,6 +182,19 @@ namespace Fujify.Services.Camera
         public bool FlashEnabled { get; set; }
         public bool CaptureRawDng { get; set; }
         public string? LensId { get; set; }
+
+        /// <summary>Preview quality level ("Auto","High","Balanced","Performance"); see
+        /// <see cref="Fujify.Services.CameraSettings.PreviewQualities"/>. Preview only: it changes
+        /// the preview stream/frame size, never the still capture outputs.</summary>
+        public string PreviewQuality { get; set; } = "Auto";
+
+        /// <summary>Apply hardware video stabilization to the burst/still JPEG requests when the
+        /// platform advertises it. Preview and JPEG only; RAW output is untouched.</summary>
+        public bool StabilizeBurst { get; set; }
+
+        /// <summary>Play the OS capture sound on shutter press (still and burst start). The
+        /// platform plays it fire-and-forget so capture latency is unchanged.</summary>
+        public bool ShutterSound { get; set; } = true;
     }
 
     public sealed record CameraCaptureResult(
@@ -181,6 +209,13 @@ namespace Fujify.Services.Camera
         void UpdateLutAndOpticalParams(float[] rgbCube17, OpticalShaderParams optical);
         void SetFrameGeometry(int frameWidth, int frameHeight, bool mirrorHorizontal);
         void SetStreamSize(int streamWidth, int streamHeight) { }
+
+        /// <summary>
+        /// Centre-crops the live preview framing to the capture aspect (long edge / short edge).
+        /// Zero keeps the default full-frame framing. Geometry only: the composite offscreen
+        /// frame, the video recorder and the saved JPEG/DNG are untouched by this call.
+        /// </summary>
+        void SetAspectRatio(double longOverShort) { }
         void RequestDestroySurface();
     }
 
@@ -190,9 +225,30 @@ namespace Fujify.Services.Camera
         event Action<MobileCameraCapabilities>? CapabilitiesChanged;
         event Action<double>? LevelAngleChanged;
 
+        /// <summary>
+        /// Raised when the platform took the camera away without an app-initiated stop
+        /// (device disconnected, camera error, iOS session interruption). The reason is a
+        /// short diagnostic string; the view model debounces it and reopens the session.
+        /// Never raised for closes triggered by <see cref="StopAsync"/> or a lens switch.
+        /// </summary>
+        event Action<string>? SessionLost;
+
+        /// <summary>
+        /// Raised when the display space preview frame changes size (a UI rotation swapped the
+        /// portrait/landscape frame) so the HUD framing overlay follows the live viewfinder aspect.
+        /// </summary>
+        event Action<int, int>? PreviewGeometryChanged { add { } remove { } }
+
         void SetViewfinderHost(ICameraViewfinderHost? host);
         void UpdatePreviewShader(float[] rgbCube17, OpticalShaderParams optical);
         void UpdatePreviewShaderPipeline(CameraGpuPipelinePayload payload) { }
+
+        /// <summary>
+        /// Re-applies the platform display orientation after the UI rotates. Implementations must not
+        /// rebuild the capture session: only the preview composite rotation and frame geometry change.
+        /// </summary>
+        void RefreshDisplayOrientation() { }
+
         Task<MobileCameraCapabilities> StartAsync(string? preferredLensId = null, CancellationToken ct = default);
         Task StopAsync();
         Task<MobileCameraCapabilities> SwitchLensAsync(string lensId, CancellationToken ct = default);
@@ -203,8 +259,20 @@ namespace Fujify.Services.Camera
         Task<IReadOnlyList<CameraBurstFrame>> CaptureJpegBurstAsync(int frameCount, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<CameraBurstFrame>>(Array.Empty<CameraBurstFrame>());
         Task<bool> StartVideoRecordingAsync(string outputPath, bool recordAudio, CancellationToken ct = default);
+
+        /// <summary>
+        /// Starts a recording with an explicit video plan (resolution, codec, frame rate, bitrate,
+        /// stabilization, orientation). Heads that implement it override this overload; the default
+        /// forwards to the audio-only overload so simple fakes keep working.
+        /// </summary>
+        Task<bool> StartVideoRecordingAsync(string outputPath, CameraVideoSettings settings, CancellationToken ct = default)
+            => StartVideoRecordingAsync(outputPath, settings.RecordAudio, ct);
+
         Task<string?> StopVideoRecordingAsync(CancellationToken ct = default);
     }
+
+    /// <summary>A camera output handed to the platform share sheet.</summary>
+    public sealed record CameraShareFile(string FilePath, string MimeType, string DisplayName);
 
     public static class MobileCameraServiceRegistry
     {
@@ -218,6 +286,12 @@ namespace Fujify.Services.Camera
         /// </summary>
         public static Action<string>? PlatformSaveToGalleryCallback { get; set; }
 
+        /// <summary>
+        /// Optional platform hook to share a camera output through the system share sheet.
+        /// When null, the camera gallery hides its Share action.
+        /// </summary>
+        public static Action<CameraShareFile>? PlatformShareFileCallback { get; set; }
+
         public static IMobileCameraService CreateService() =>
             PlatformFactory?.Invoke() ?? new UnsupportedMobileCameraService();
     }
@@ -227,6 +301,8 @@ namespace Fujify.Services.Camera
         public event Action<byte[], int, int>? PreviewFrameReceived { add { } remove { } }
         public event Action<MobileCameraCapabilities>? CapabilitiesChanged { add { } remove { } }
         public event Action<double>? LevelAngleChanged { add { } remove { } }
+        public event Action<string>? SessionLost { add { } remove { } }
+        public event Action<int, int>? PreviewGeometryChanged { add { } remove { } }
 
         public void SetViewfinderHost(ICameraViewfinderHost? host) { }
         public void UpdatePreviewShader(float[] rgbCube17, OpticalShaderParams optical) { }

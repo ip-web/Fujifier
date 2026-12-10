@@ -73,6 +73,36 @@ namespace Fujify.Android
         private readonly HashSet<string> _failedPhysicalOutputProfiles = new(StringComparer.Ordinal);
         private (string LensId, float TotalZoom, float HwZoom)? _pendingZoomOverride;
         private readonly SemaphoreSlim _zoomSwitchLock = new(1, 1);
+
+        /// <summary>
+        /// Serializes every operation that opens or closes the Camera2 pipeline (start, stop, lens
+        /// switch, including the implicit switch after a new GL surface). Zoom writes take this gate
+        /// from inside <see cref="SwitchLensInternalAsync"/> only, never from the other lifecycle
+        /// methods, so the lock order stays zoom switch -> session gate and cannot deadlock.
+        /// </summary>
+        private readonly SemaphoreSlim _sessionGate = new(1, 1);
+
+        /// <summary>
+        /// Bumped by every pipeline close. An open that was in flight when the close happened
+        /// carries the old value and must not publish (or close) the device of the next session.
+        /// </summary>
+        private int _openGeneration;
+
+        /// <summary>True between <see cref="StartAsync"/> and <see cref="StopAsync"/>: the session
+        /// is wanted by the app. A switch must reopen a stopped/lost pipeline only while wanted.</summary>
+        private volatile bool _cameraWanted;
+
+        /// <summary>Lens list/routes of the last full camera enumeration, reused by zoom ticks.</summary>
+        private List<CameraLensOption>? _cachedLenses;
+        private int _cachedLensesFailedProfileCount = -1;
+
+        /// <summary>Total zoom written by the last successful <see cref="ApplySettings"/>; NaN when unknown.</summary>
+        private float _lastAppliedTotalZoom = float.NaN;
+
+        /// <summary>Cancels a deferred zoom write when a newer one supersedes it.</summary>
+        private int _zoomApplyGeneration;
+        private const int DeferredZoomApplyDelayMs = 150;
+        private const float ZoomApplyDeadBandFraction = 0.005f;
         private PreviewListener? _previewListener;
         private StillJpegListener? _jpegListener;
         private StillRawListener? _rawListener;
@@ -81,6 +111,7 @@ namespace Fujify.Android
         private TaskCompletionSource<CameraCaptureResult>? _captureTcs;
         private TotalCaptureResult? _pendingCaptureResult;
         private byte[]? _pendingJpegBytes;
+        private MediaActionSound? _shutterClick;
         private Image? _pendingRawImage;
         private bool _expectingRaw;
 
@@ -108,6 +139,7 @@ namespace Fujify.Android
         private Sensor? _gravitySensor;
         private LevelSensorListener? _levelListener;
         private double _smoothedRollDeg;
+        private int _levelRotationDeg = -1;
         private long _lastLevelDispatchMs;
 
         private byte[]? _bgraFramePool;
@@ -115,7 +147,11 @@ namespace Fujify.Android
         private byte[]? _uDataPool;
         private byte[]? _vDataPool;
         private volatile bool _isClosing;
+        private volatile bool _sessionLost;
         private int _cachedDisplayRotationDeg;
+        private int _liveDisplayRotationDeg;
+        private int _previewStreamW;
+        private int _previewStreamH;
         private int _cachedDeviceOrientationDeg;
         private bool _hasDeviceOrientationSample;
         private IExecutor? _sessionExecutor;
@@ -123,6 +159,8 @@ namespace Fujify.Android
         public event Action<byte[], int, int>? PreviewFrameReceived;
         public event Action<MobileCameraCapabilities>? CapabilitiesChanged;
         public event Action<double>? LevelAngleChanged;
+        public event Action<string>? SessionLost;
+        public event Action<int, int>? PreviewGeometryChanged;
 
         public AndroidCameraService(MainActivity activity)
         {
@@ -145,12 +183,74 @@ namespace Fujify.Android
             {
                 _glView.PreviewSurfaceReady += OnGlPreviewSurfaceReady;
                 _glView.PreviewSurfaceDestroyed += OnGlPreviewSurfaceDestroyed;
+                _glView.SetDisplayRotation(ReadDisplayRotationDeg());
                 if (_glView.PreviewSurface is { IsValid: true } readySurf)
                 {
                     _glSurfaceTcs?.TrySetResult(readySurf);
                     OnGlPreviewSurfaceReady(readySurf);
                 }
             }
+        }
+
+        /// <summary>
+        /// Re-applies the live display orientation after the UI rotates. Only the composited
+        /// surface rotation and the preview frame geometry the HUD uses are refreshed: the capture
+        /// session, its surfaces and the JPEG/DNG orientation cache stay untouched.
+        /// </summary>
+        public void RefreshDisplayOrientation()
+        {
+            int displayRotation = ReadDisplayRotationDeg();
+            _liveDisplayRotationDeg = displayRotation;
+            _glView?.SetDisplayRotation(displayRotation);
+
+            if (_previewStreamW > 0 && _previewStreamH > 0)
+            {
+                var (displayW, displayH) = ComputeDisplayFrameSize(_previewStreamW, _previewStreamH, displayRotation);
+                if (displayW != _gpuPreviewW || displayH != _gpuPreviewH)
+                {
+                    _gpuPreviewW = displayW;
+                    _gpuPreviewH = displayH;
+                    PreviewGeometryChanged?.Invoke(displayW, displayH);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Frame size of the composited preview in the live display space. The GPU surface frame is
+        /// kept in the device's natural orientation (the SurfaceTexture transform rotates the buffer
+        /// there); the HUD only needs the aspect the preview ends up covering after the display
+        /// rotation, so 90/270 swaps the natural frame.
+        /// </summary>
+        private static (int Width, int Height) ComputeDisplayFrameSize(int streamWidth, int streamHeight, int displayRotationDeg)
+        {
+            int w = Math.Max(1, streamWidth);
+            int h = Math.Max(1, streamHeight);
+            return displayRotationDeg is 90 or 270 ? (h, w) : (w, h);
+        }
+
+        /// <summary>
+        /// Pushes the preview stream geometry to the GPU viewfinder. The offscreen frame stays in the
+        /// device's natural orientation (the producer's SurfaceTexture transform rotates the camera
+        /// buffer there), while the display rotation is forwarded separately so the composite can
+        /// face the live display. Capabilities report the display-space frame the HUD draws over.
+        /// </summary>
+        private void ApplyPreviewGeometry(int streamWidth, int streamHeight)
+        {
+            _previewStreamW = Math.Max(1, streamWidth);
+            _previewStreamH = Math.Max(1, streamHeight);
+            _liveDisplayRotationDeg = ReadDisplayRotationDeg();
+
+            bool naturalSwapped = _sensorOrientation % 180 != 0;
+            int frameW = naturalSwapped ? _previewStreamH : _previewStreamW;
+            int frameH = naturalSwapped ? _previewStreamW : _previewStreamH;
+
+            var (displayW, displayH) = ComputeDisplayFrameSize(_previewStreamW, _previewStreamH, _liveDisplayRotationDeg);
+            _gpuPreviewW = displayW;
+            _gpuPreviewH = displayH;
+
+            _glView?.SetStreamSize(_previewStreamW, _previewStreamH);
+            _glView?.SetFrameGeometry(frameW, frameH, _isFront);
+            _glView?.SetDisplayRotation(_liveDisplayRotationDeg);
         }
 
         public void UpdatePreviewShader(float[] rgbCube17, OpticalShaderParams optical)
@@ -166,7 +266,7 @@ namespace Fujify.Android
         private void OnGlPreviewSurfaceReady(Surface surface)
         {
             _glSurfaceTcs?.TrySetResult(surface);
-            if (_device != null && !_isClosing && !string.IsNullOrEmpty(_activeLensId) &&
+            if (_cameraWanted && _device != null && !_isClosing && !string.IsNullOrEmpty(_activeLensId) &&
                 !ReferenceEquals(_activePreviewTargetSurface, surface))
             {
                 _ = Task.Run(async () =>
@@ -187,41 +287,71 @@ namespace Fujify.Android
 
         public async Task<MobileCameraCapabilities> StartAsync(string? preferredLensId = null, CancellationToken ct = default)
         {
-            _isClosing = false;
-            RefreshCachedDisplayRotation();
-
-            bool granted = await _activity.RequestCameraPermissionAsync();
-            if (!granted || _manager == null)
+            await _sessionGate.WaitAsync(ct).ConfigureAwait(false);
+            try
             {
-                return new MobileCameraCapabilities { IsAvailable = false };
-            }
+                _cameraWanted = true;
+                _isClosing = false;
+                _sessionLost = false;
+                RefreshCachedDisplayRotation();
 
-            StartBackgroundThread();
-            StartLevelSensor();
-            var lenses = EnumerateLenses();
-            if (lenses.Count == 0)
+                bool granted = await _activity.RequestCameraPermissionAsync().ConfigureAwait(false);
+                if (!granted || _manager == null)
+                {
+                    return new MobileCameraCapabilities { IsAvailable = false };
+                }
+
+                StartBackgroundThread();
+                StartLevelSensor();
+                // A new session re-reads the camera topology: lenses can change between sessions and the
+                // failed physical-output profiles may have grown since the last enumeration.
+                var lenses = GetLenses(forceRefresh: true);
+                if (lenses.Count == 0)
+                {
+                    return new MobileCameraCapabilities { IsAvailable = false };
+                }
+
+                string targetId = !string.IsNullOrWhiteSpace(preferredLensId) && lenses.Any(l => l.Id == preferredLensId)
+                    ? preferredLensId
+                    : (lenses.FirstOrDefault(l => !l.IsFront && l.Label.StartsWith("1x", StringComparison.OrdinalIgnoreCase))?.Id
+                       ?? lenses.FirstOrDefault(l => !l.IsFront)?.Id
+                       ?? lenses[0].Id);
+
+                await OpenCameraInternalAsync(targetId, lenses, ct).ConfigureAwait(false);
+
+                // A device that closed while opening (OnDisconnected/OnError before or during the open)
+                // leaves no session behind: report it as unavailable so the caller can decide to retry
+                // instead of showing a frozen preview over a dead device.
+                if (_device == null || _session == null)
+                {
+                    _capabilities = new MobileCameraCapabilities { IsAvailable = false };
+                }
+
+                CapabilitiesChanged?.Invoke(_capabilities);
+                return _capabilities;
+            }
+            finally
             {
-                return new MobileCameraCapabilities { IsAvailable = false };
+                _sessionGate.Release();
             }
-
-            string targetId = !string.IsNullOrWhiteSpace(preferredLensId) && lenses.Any(l => l.Id == preferredLensId)
-                ? preferredLensId
-                : (lenses.FirstOrDefault(l => !l.IsFront && l.Label.StartsWith("1x", StringComparison.OrdinalIgnoreCase))?.Id
-                   ?? lenses.FirstOrDefault(l => !l.IsFront)?.Id
-                   ?? lenses[0].Id);
-
-            await OpenCameraInternalAsync(targetId, lenses, ct);
-            CapabilitiesChanged?.Invoke(_capabilities);
-            return _capabilities;
         }
 
         public async Task StopAsync()
         {
-            _isClosing = true;
-            await StopVideoRecordingAsync();
-            StopLevelSensor();
-            CloseCameraInternal();
-            StopBackgroundThread();
+            await _sessionGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                _cameraWanted = false;
+                _isClosing = true;
+                await StopVideoRecordingAsync().ConfigureAwait(false);
+                StopLevelSensor();
+                CloseCameraInternal();
+                StopBackgroundThread();
+            }
+            finally
+            {
+                _sessionGate.Release();
+            }
         }
 
         public async Task<MobileCameraCapabilities> SwitchLensAsync(string lensId, CancellationToken ct = default)
@@ -283,30 +413,96 @@ namespace Fujify.Android
             CancellationToken ct)
         {
             if (_manager == null || string.IsNullOrWhiteSpace(lensId)) return _capabilities;
+
+            // Every pipeline open/close shares this gate, so an explicit flip cannot interleave with
+            // a start, a stop, or the implicit switch that a new GL surface triggers. A switch that
+            // was queued behind a stop must not resurrect a session the app has already closed.
+            await _sessionGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (!_cameraWanted)
+                {
+                    Log.Info("FujifierCamera", $"Lens switch '{lensId}' ignored: the camera session is stopped.");
+                    return _capabilities;
+                }
+
+                return await SwitchLensCoreAsync(lensId, zoomOverride, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                _sessionGate.Release();
+            }
+        }
+
+        private async Task<MobileCameraCapabilities> SwitchLensCoreAsync(
+            string lensId,
+            (string LensId, float TotalZoom, float HwZoom)? zoomOverride,
+            CancellationToken ct)
+        {
             RefreshCachedDisplayRotation();
 
-            var lenses = EnumerateLenses();
+            var lenses = GetLenses(forceRefresh: false);
+
+            // CameraDevice was closed by a stop/loss (or was never opened): recover by building a
+            // fresh pipeline around the requested lens instead of surfacing "already closed".
+            if (_device == null || _session == null || _previewBuilder == null || _sessionLost)
+            {
+                Log.Info("FujifierCamera", $"Lens switch '{lensId}': the session was stopped or lost, reopening from a clean state.");
+                _pendingZoomOverride = zoomOverride;
+                if (_device != null || _session != null || _previewBuilder != null)
+                {
+                    _isClosing = true;
+                    CloseCameraInternal();
+                    await Task.Delay(60, ct).ConfigureAwait(false);
+                }
+                _isClosing = false;
+                _sessionLost = false;
+                lenses = GetLenses(forceRefresh: true);
+                StartBackgroundThread();
+                StartLevelSensor();
+                await OpenCameraInternalAsync(lensId, lenses, ct).ConfigureAwait(false);
+                if (_device == null || _session == null)
+                {
+                    _capabilities = new MobileCameraCapabilities { IsAvailable = false };
+                }
+                CapabilitiesChanged?.Invoke(_capabilities);
+                return _capabilities;
+            }
+
             var matchedLens = lenses.FirstOrDefault(l => string.Equals(l.Id, lensId, StringComparison.Ordinal));
             float targetTotalZoom = zoomOverride.HasValue && string.Equals(zoomOverride.Value.LensId, lensId, StringComparison.Ordinal)
                 ? zoomOverride.Value.TotalZoom
                 : (matchedLens?.ZoomRatio ?? 1.0f);
 
-            bool gpuReadyWhileUsingCpu = _previewReader != null && (_glView?.IsGpuSurfaceReady == true);
-            if (!gpuReadyWhileUsingCpu &&
-                _lensRoutes.TryGetValue(lensId, out var route) &&
-                _device != null && _session != null && _previewBuilder != null &&
-                string.Equals(_activeCameraId, route.CameraId, StringComparison.Ordinal) &&
-                string.Equals(_activePhysicalCameraId, route.PhysicalCameraId, StringComparison.Ordinal))
+            // Zoom is carried by the repeating request (CONTROL_ZOOM_RATIO, or ScalerCropRegion on
+            // devices without it), never by the output surfaces. A route that is already open on the
+            // same camera + physical camera can therefore be reconfigured in place: no device close,
+            // no capture-session rebuild, and the GPU viewfinder SurfaceTexture keeps receiving
+            // frames. Only a real lens/physical-camera hop still needs a rebuild.
+            bool hasRoute = _lensRoutes.TryGetValue(lensId, out var route);
+            bool sameCamera = hasRoute && string.Equals(_activeCameraId, route.CameraId, StringComparison.Ordinal);
+            bool sameRoute = sameCamera && string.Equals(_activePhysicalCameraId, route.PhysicalCameraId, StringComparison.Ordinal);
+            if (hasRoute && sameCamera && !sameRoute &&
+                string.Equals(_activeLensId, lensId, StringComparison.Ordinal) &&
+                string.IsNullOrEmpty(_activePhysicalCameraId) &&
+                !string.IsNullOrEmpty(route.PhysicalCameraId))
             {
-                _activeLensId = lensId;
-                _activeZoomRatio = zoomOverride.HasValue && string.Equals(zoomOverride.Value.LensId, lensId, StringComparison.Ordinal)
-                    ? zoomOverride.Value.HwZoom
-                    : route.ZoomRatio;
-                _activeTotalZoomRatio = targetTotalZoom;
-                _activeIsVirtualIsz = route.IsVirtualIsz;
-                _capabilities = CloneWithActiveLens(_capabilities, lensId, lenses, _gpuPreviewW, _gpuPreviewH, _activeTotalZoomRatio);
-                ApplySettings(_lastSettings);
-                CapabilitiesChanged?.Invoke(_capabilities);
+                // The session already fell back to the logical camera for this lens after the physical
+                // output profile failed once. Re-opening would fail the same way (and loop), so keep
+                // the running session and let the zoom land on the logical camera instead.
+                sameRoute = true;
+            }
+
+            // The single case that must still rebuild while the route matches: the camera is streaming
+            // into the YUV ImageReader fallback and a GL viewfinder surface has become available.
+            // Camera2 output surfaces can only be swapped by creating a new capture session.
+            Surface? readyGpuSurface = _glView?.PreviewSurface;
+            bool previewNeedsGpuUpgrade = readyGpuSurface is { IsValid: true } &&
+                !ReferenceEquals(_activePreviewTargetSurface, readyGpuSurface);
+
+            if (sameRoute && !previewNeedsGpuUpgrade)
+            {
+                ApplyZoomInPlace(lensId, route, targetTotalZoom, zoomOverride, lenses);
                 return _capabilities;
             }
 
@@ -316,14 +512,93 @@ namespace Fujify.Android
             await Task.Delay(60, ct).ConfigureAwait(false);
             _isClosing = false;
             StartBackgroundThread();
-            await OpenCameraInternalAsync(lensId, lenses, ct);
+            await OpenCameraInternalAsync(lensId, lenses, ct).ConfigureAwait(false);
+            if (_device == null || _session == null)
+            {
+                _capabilities = new MobileCameraCapabilities { IsAvailable = false };
+            }
             CapabilitiesChanged?.Invoke(_capabilities);
             return _capabilities;
+        }
+
+        /// <summary>
+        /// Reconfigures the running capture session for a lens route that is already open. Only the
+        /// repeating request changes (<see cref="ConfigureBuilder"/> writes the new
+        /// <c>CONTROL_ZOOM_RATIO</c> / <c>ScalerCropRegion</c>), so the device, the capture session and
+        /// the preview surfaces (including the GL viewfinder SurfaceTexture) are all reused.
+        /// Must be called with the session gate held (and, from a zoom write, <see cref="_zoomSwitchLock"/> too).
+        /// </summary>
+        private void ApplyZoomInPlace(
+            string lensId,
+            (string CameraId, float ZoomRatio, string? PhysicalCameraId, bool IsVirtualIsz) route,
+            float targetTotalZoom,
+            (string LensId, float TotalZoom, float HwZoom)? zoomOverride,
+            List<CameraLensOption> lenses)
+        {
+            bool routeFlagsChanged = _activeIsVirtualIsz != route.IsVirtualIsz;
+
+            _activeLensId = lensId;
+            _activeZoomRatio = zoomOverride.HasValue && string.Equals(zoomOverride.Value.LensId, lensId, StringComparison.Ordinal)
+                ? zoomOverride.Value.HwZoom
+                : route.ZoomRatio;
+            _activeTotalZoomRatio = targetTotalZoom;
+            _activeIsVirtualIsz = route.IsVirtualIsz;
+            _capabilities = CloneWithActiveLens(_capabilities, lensId, lenses, _gpuPreviewW, _gpuPreviewH, _activeTotalZoomRatio);
+
+            // A zoom move inside the perceptual dead band does not warrant another SetRepeatingRequest;
+            // the trailing apply below makes sure the value the user released on is still written.
+            float lastApplied = Volatile.Read(ref _lastAppliedTotalZoom);
+            bool zoomMovedEnough = float.IsNaN(lastApplied) ||
+                MathF.Abs(targetTotalZoom - lastApplied) >= MathF.Max(ZoomApplyDeadBandFraction, MathF.Abs(lastApplied) * ZoomApplyDeadBandFraction);
+
+            if (routeFlagsChanged || zoomMovedEnough)
+            {
+                ApplySettings(_lastSettings);
+            }
+            else
+            {
+                ScheduleDeferredZoomApply();
+            }
+
+            CapabilitiesChanged?.Invoke(_capabilities);
+        }
+
+        /// <summary>
+        /// Writes the pending (sub-threshold) zoom once the gesture settles, without overriding a newer
+        /// request that arrives in the meantime.
+        /// </summary>
+        private void ScheduleDeferredZoomApply()
+        {
+            int generation = Interlocked.Increment(ref _zoomApplyGeneration);
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(DeferredZoomApplyDelayMs).ConfigureAwait(false);
+                    if (generation != Volatile.Read(ref _zoomApplyGeneration)) return;
+                    if (_device == null || _session == null || _previewBuilder == null) return;
+
+                    float lastApplied = Volatile.Read(ref _lastAppliedTotalZoom);
+                    if (!float.IsNaN(lastApplied) &&
+                        MathF.Abs(_activeTotalZoomRatio - lastApplied) <= MathF.Abs(lastApplied) * ZoomApplyDeadBandFraction)
+                    {
+                        return;
+                    }
+
+                    ApplySettings(_lastSettings);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("FujifierCamera", $"Deferred zoom apply warning: {ex.Message}");
+                }
+            });
         }
 
         public void ApplySettings(MobileCameraSettings settings)
         {
             _lastSettings = settings;
+            // A direct apply supersedes any deferred (sub-threshold) zoom write.
+            Interlocked.Increment(ref _zoomApplyGeneration);
             lock (_sync)
             {
                 if (_device == null || _session == null || _previewBuilder == null || _bgHandler == null)
@@ -333,11 +608,26 @@ namespace Fujify.Android
                 {
                     ConfigureBuilder(_previewBuilder, settings);
                     _session.SetRepeatingRequest(_previewBuilder.Build(), null, _bgHandler);
+                    Volatile.Write(ref _lastAppliedTotalZoom, _activeTotalZoomRatio);
                 }
                 catch (Exception ex)
                 {
                     Log.Warn("FujifierCamera", $"ApplySettings warning: {ex.Message}");
                 }
+            }
+        }
+
+        private void PlayShutterSound()
+        {
+            try
+            {
+                if (_lastSettings?.ShutterSound == false) return;
+                _shutterClick ??= new MediaActionSound();
+                _shutterClick.Play(MediaActionSoundType.ShutterClick);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("FujifierCamera", $"Shutter sound skipped: {ex.Message}");
             }
         }
 
@@ -348,7 +638,9 @@ namespace Fujify.Android
             {
                 if (_device == null || _session == null || _jpegReader == null || _bgHandler == null)
                 {
-                    return new CameraCaptureResult(false, ErrorMessage: "Camera is not active.");
+                    return new CameraCaptureResult(false, ErrorMessage: _sessionLost
+                        ? "Camera disconnected. Reopen the camera."
+                        : "Camera is not active.");
                 }
 
                 tcs = new TaskCompletionSource<CameraCaptureResult>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -372,6 +664,7 @@ namespace Fujify.Android
                     captureBuilder.Set(CaptureRequest.JpegOrientation!, ComputeStillCaptureOrientation());
 
                     _session.Capture(captureBuilder.Build(), new CaptureDoneCallback(this), _bgHandler);
+                    PlayShutterSound();
                 }
                 catch (Exception ex)
                 {
@@ -416,12 +709,23 @@ namespace Fujify.Android
 
         private void RefreshCachedDisplayRotation()
         {
+            _cachedDisplayRotationDeg = ReadDisplayRotationDeg();
+        }
+
+        /// <summary>
+        /// Reads the display rotation straight from the activity instead of the session cache.
+        /// A session opened in portrait and then rotated to landscape must not keep subtracting the
+        /// stale portrait rotation from the HUD horizon, nor draw a portrait-sized preview frame.
+        /// Capture orientation still reads the session cache so JPEG/DNG output is unchanged.
+        /// </summary>
+        private int ReadDisplayRotationDeg()
+        {
             try
             {
                 var display = OperatingSystem.IsAndroidVersionAtLeast(30)
                     ? _activity.Display
                     : _activity.WindowManager?.DefaultDisplay;
-                _cachedDisplayRotationDeg = display?.Rotation switch
+                return display?.Rotation switch
                 {
                     SurfaceOrientation.Rotation90 => 90,
                     SurfaceOrientation.Rotation180 => 180,
@@ -431,7 +735,7 @@ namespace Fujify.Android
             }
             catch
             {
-                _cachedDisplayRotationDeg = 0;
+                return _cachedDisplayRotationDeg;
             }
         }
 
@@ -510,6 +814,26 @@ namespace Fujify.Android
                 catch { }
             }
             return (1.0f, 1.0f);
+        }
+
+        /// <summary>
+        /// Lens list for the current session. A full <see cref="EnumerateLenses"/> walks every camera id
+        /// (plus the Samsung hidden ids) and each physical camera's characteristics, which is far too
+        /// expensive to repeat for every pinch tick, so the result is cached until a physical output
+        /// profile fails (which changes the routing) or the caller asks for a refresh.
+        /// </summary>
+        private List<CameraLensOption> GetLenses(bool forceRefresh)
+        {
+            if (_cachedLenses != null && !forceRefresh &&
+                _cachedLensesFailedProfileCount == _failedPhysicalOutputProfiles.Count)
+            {
+                return _cachedLenses;
+            }
+
+            var lenses = EnumerateLenses();
+            _cachedLenses = lenses;
+            _cachedLensesFailedProfileCount = _failedPhysicalOutputProfiles.Count;
+            return lenses;
         }
 
         private List<CameraLensOption> EnumerateLenses()
@@ -788,6 +1112,7 @@ namespace Fujify.Android
         private async Task OpenCameraInternalAsync(string lensId, List<CameraLensOption> lenses, CancellationToken ct)
         {
             if (_manager == null || _bgHandler == null) return;
+            int openGeneration = Volatile.Read(ref _openGeneration);
 
             var route = _lensRoutes.TryGetValue(lensId, out var r)
                 ? r
@@ -864,17 +1189,12 @@ namespace Fujify.Android
 
             // Cap GPU preview to Camera2 mandatory PREVIEW bounds (<= 1920x1080, i.e. 1440x1080 for 4:3)
             // so concurrent JPEG + RAW_SENSOR + physical-lens streams never exceed HAL limits.
-            int maxPreviewW = useGpuPreview ? 1920 : 640;
-            int maxPreviewH = useGpuPreview ? 1080 : 480;
+            // The persisted PreviewQuality level only tightens these caps for the preview stream.
+            var (maxPreviewW, maxPreviewH) = GetPreviewSizeCaps(useGpuPreview);
 
             Size previewSize = PickBestSizeMatchingAspect(streamPool, maxW: maxPreviewW, maxH: maxPreviewH, targetAspect: sensorAspect)
                 ?? PickBestSize(streamPool, maxW: maxPreviewW, maxH: maxPreviewH)
                 ?? new Size(useGpuPreview ? 1440 : 640, useGpuPreview ? 1080 : 480);
-
-            int rot = ComputeJpegOrientation();
-            bool swap = rot == 90 || rot == 270;
-            _gpuPreviewW = swap ? previewSize.Height : previewSize.Width;
-            _gpuPreviewH = swap ? previewSize.Width : previewSize.Height;
 
             Size? rawSize = _capabilities.SupportsRawCapture ? PickLargestSize(map?.GetOutputSizes((int)ImageFormatType.RawSensor)) : null;
 
@@ -884,8 +1204,7 @@ namespace Fujify.Android
             Surface previewTargetSurface;
             if (useGpuPreview && _glView != null && gpuSurface != null)
             {
-                _glView.SetStreamSize(previewSize.Width, previewSize.Height);
-                _glView.SetFrameGeometry(_gpuPreviewW, _gpuPreviewH, _isFront);
+                ApplyPreviewGeometry(previewSize.Width, previewSize.Height);
                 previewTargetSurface = gpuSurface;
             }
             else
@@ -946,8 +1265,19 @@ namespace Fujify.Android
             _manager.OpenCamera(_activeCameraId, new DeviceStateCallback(openTcs, this), _bgHandler);
 
             using var reg = ct.Register(() => openTcs.TrySetCanceled(ct));
-            _device = await openTcs.Task.ConfigureAwait(false);
-            if (_device == null || _isClosing || ct.IsCancellationRequested) return;
+            CameraDevice? openedDevice = await openTcs.Task.ConfigureAwait(false);
+
+            // A close tore the pipeline down while this open was in flight (session lost, a
+            // superseding switch or stop): drop the device this open just produced. Closing it here, instead of
+            // through CloseCameraInternal, keeps a stale open from closing the device that the next
+            // open has just published.
+            if (Volatile.Read(ref _openGeneration) != openGeneration || _isClosing || ct.IsCancellationRequested)
+            {
+                try { openedDevice?.Close(); } catch { }
+                return;
+            }
+            _device = openedDevice;
+            if (_device == null) return;
 
             // If GL SurfaceTexture finished initializing while CameraDevice was opening, upgrade before creating session
             if (!useGpuPreview && _glView?.PreviewSurface is { IsValid: true } lateSurf)
@@ -960,13 +1290,11 @@ namespace Fujify.Android
                 Size[]? gpuPool = map?.GetOutputSizes(Java.Lang.Class.FromType(typeof(SurfaceTexture)))
                     ?? map?.GetOutputSizes((int)ImageFormatType.Yuv420888);
                 streamPool = gpuPool;
-                previewSize = PickBestSizeMatchingAspect(gpuPool, maxW: 1920, maxH: 1080, targetAspect: sensorAspect)
-                    ?? PickBestSize(gpuPool, maxW: 1920, maxH: 1080)
+                var (lateMaxW, lateMaxH) = GetPreviewSizeCaps(gpu: true);
+                previewSize = PickBestSizeMatchingAspect(gpuPool, maxW: lateMaxW, maxH: lateMaxH, targetAspect: sensorAspect)
+                    ?? PickBestSize(gpuPool, maxW: lateMaxW, maxH: lateMaxH)
                     ?? new Size(1440, 1080);
-                _gpuPreviewW = swap ? previewSize.Height : previewSize.Width;
-                _gpuPreviewH = swap ? previewSize.Width : previewSize.Height;
-                _glView.SetStreamSize(previewSize.Width, previewSize.Height);
-                _glView.SetFrameGeometry(_gpuPreviewW, _gpuPreviewH, _isFront);
+                ApplyPreviewGeometry(previewSize.Width, previewSize.Height);
                 previewTargetSurface = lateSurf;
                 _activePreviewTargetSurface = lateSurf;
             }
@@ -1011,10 +1339,7 @@ namespace Fujify.Android
                     if (boundedPreview.Width < previewSize.Width || boundedPreview.Height < previewSize.Height)
                     {
                         previewSize = boundedPreview;
-                        _gpuPreviewW = swap ? previewSize.Height : previewSize.Width;
-                        _gpuPreviewH = swap ? previewSize.Width : previewSize.Height;
-                        _glView.SetStreamSize(previewSize.Width, previewSize.Height);
-                        _glView.SetFrameGeometry(_gpuPreviewW, _gpuPreviewH, _isFront);
+                        ApplyPreviewGeometry(previewSize.Width, previewSize.Height);
                         try
                         {
                             _session = await CreateCaptureSessionWithFallbackAsync(_device, surfacesWithoutJpegBurst, _activePhysicalCameraId, ct).ConfigureAwait(false);
@@ -1063,12 +1388,21 @@ namespace Fujify.Android
                 _session = await CreateCaptureSessionWithFallbackAsync(_device, baseSurfaces, null, ct).ConfigureAwait(false);
             }
 
+            if (Volatile.Read(ref _openGeneration) != openGeneration)
+            {
+                try { _session?.Close(); } catch { }
+                _session = null;
+                return;
+            }
+
             if (_session != null && _device != null && !_isClosing && !ct.IsCancellationRequested)
             {
                 _previewBuilder = _device.CreateCaptureRequest(CameraTemplate.Preview);
                 _previewBuilder.AddTarget(previewTargetSurface);
                 ConfigureBuilder(_previewBuilder, _lastSettings);
                 _session.SetRepeatingRequest(_previewBuilder.Build(), null, _bgHandler);
+                Interlocked.Increment(ref _zoomApplyGeneration);
+                Volatile.Write(ref _lastAppliedTotalZoom, _activeTotalZoomRatio);
                 _capabilities = CloneWithActiveLens(
                     _capabilities,
                     _activeLensId,
@@ -1158,6 +1492,8 @@ namespace Fujify.Android
             SupportsJpegBurst = src.SupportsJpegBurst,
             MaxJpegBurstFrames = src.MaxJpegBurstFrames,
             JpegBurstSourceFormat = src.JpegBurstSourceFormat,
+            SupportsStabilization = src.SupportsStabilization,
+            Video = src.Video,
             Lenses = lenses,
             ActiveLensId = activeLensId,
             MinZoomRatio = src.MinZoomRatio,
@@ -1192,6 +1528,8 @@ namespace Fujify.Android
             SupportsJpegBurst = src.SupportsJpegBurst,
             MaxJpegBurstFrames = src.MaxJpegBurstFrames,
             JpegBurstSourceFormat = src.JpegBurstSourceFormat,
+            SupportsStabilization = src.SupportsStabilization,
+            Video = src.Video,
             Lenses = src.Lenses,
             ActiveLensId = src.ActiveLensId,
             MinZoomRatio = src.MinZoomRatio,
@@ -1226,6 +1564,8 @@ namespace Fujify.Android
             SupportsJpegBurst = false,
             MaxJpegBurstFrames = 0,
             JpegBurstSourceFormat = src.JpegBurstSourceFormat,
+            SupportsStabilization = src.SupportsStabilization,
+            Video = src.Video,
             Lenses = src.Lenses,
             ActiveLensId = src.ActiveLensId,
             MinZoomRatio = src.MinZoomRatio,
@@ -1239,6 +1579,11 @@ namespace Fujify.Android
         {
             lock (_sync)
             {
+                // Bump the open generation first: an open still awaiting its device callback carries
+                // the pre-close value and must drop its own device instead of leaking it into the
+                // pipeline the next session is about to build.
+                Interlocked.Increment(ref _openGeneration);
+                Volatile.Write(ref _lastAppliedTotalZoom, float.NaN);
                 try { _session?.StopRepeating(); } catch { }
                 try { _session?.Close(); } catch { }
                 _session = null;
@@ -1256,6 +1601,53 @@ namespace Fujify.Android
                 _jpegBurstReader = null;
                 _jpegBurstListener = null;
                 FinalizeJpegBurstLocked();
+            }
+        }
+
+        /// <summary>
+        /// Handles a camera that the platform took away while we were using it (another app grabbed
+        /// it, the device disconnected, or a driver error). Releases the stale Camera2 objects so a
+        /// later <see cref="StartAsync"/> rebuilds the whole pipeline, and notifies the view model so
+        /// it can reopen. Runs on the camera background thread; never for app-initiated closes.
+        /// </summary>
+        private void HandleDeviceLost(string reason)
+        {
+            _sessionLost = true;
+            _isClosing = true;
+
+            // Resolve an in-flight still capture before tearing the pipeline down: the session
+            // callbacks that would normally complete it never arrive once the device is gone.
+            try { OnCaptureFailed("Camera disconnected."); } catch { }
+            try { FailPendingBurst(); } catch { }
+
+            try { CloseCameraInternal(); } catch { }
+            Log.Warn("FujifierCamera", $"Camera session lost: {reason}");
+            try
+            {
+                SessionLost?.Invoke(reason);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("FujifierCamera", $"SessionLost handler failed: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Resolves an in-flight RAW burst with whatever frames arrived, so a lost device does not
+        /// leave the shutter waiting for the burst timeout.
+        /// </summary>
+        private void FailPendingBurst()
+        {
+            lock (_sync)
+            {
+                if (_burstTcs == null) return;
+
+                var tcs = _burstTcs;
+                var partial = _burstFrames?.ToArray() ?? Array.Empty<CameraRawFrame>();
+                _burstTcs = null;
+                _burstFrames = null;
+                _isCapturingBurst = false;
+                tcs.TrySetResult(partial);
             }
         }
 
@@ -1292,6 +1684,16 @@ namespace Fujify.Android
 
             bool hasFlash = false;
             try { hasFlash = (chars.Get(CameraCharacteristics.FlashInfoAvailable) as Java.Lang.Boolean)?.BooleanValue() ?? false; } catch { }
+
+            // Hardware video stabilization is usable only when the device advertises ON.
+            bool supportsStabilization = false;
+            try
+            {
+                int[]? stabModes = GetCharIntArray(chars, CameraCharacteristics.ControlAvailableVideoStabilizationModes);
+                supportsStabilization = stabModes != null
+                    && stabModes.Contains((int)global::Android.Hardware.Camera2.ControlVideoStabilizationMode.On);
+            }
+            catch { supportsStabilization = false; }
 
             var burstConfig = PickJpegBurstConfiguration(chars.Get(CameraCharacteristics.ScalerStreamConfigurationMap) as StreamConfigurationMap);
 
@@ -1372,6 +1774,8 @@ namespace Fujify.Android
                 SupportsJpegBurst = burstConfig != null,
                 MaxJpegBurstFrames = burstConfig != null ? JpegBurstMaxFrames : 0,
                 JpegBurstSourceFormat = burstConfig?.SourceFormat ?? CameraBurstSourceFormat.Yuv420888,
+                SupportsStabilization = supportsStabilization,
+                Video = ProbeVideoCapabilities(_gpuPreviewW, _gpuPreviewH, supportsStabilization),
                 Lenses = lenses,
                 ActiveLensId = id,
                 MinZoomRatio = MathF.Max(0.2f, minZoomCap),
@@ -1382,8 +1786,128 @@ namespace Fujify.Android
             };
         }
 
-        private void ConfigureBuilder(CaptureRequest.Builder builder, MobileCameraSettings s)
+        /// <summary>
+        /// Enumerates the video encoder support actually present on the device: which MediaCodec
+        /// encoders exist (H.264 / HEVC), which resolution tiers they can encode at the current
+        /// preview aspect, and whether 60 fps is reachable. The settings hub only offers these tiers.
+        /// </summary>
+        private static CameraVideoCapabilities ProbeVideoCapabilities(int previewWidth, int previewHeight, bool supportsStabilization)
         {
+            try
+            {
+                int pw = previewWidth > 0 ? previewWidth : 1920;
+                int ph = previewHeight > 0 ? previewHeight : 1080;
+
+                MediaCodecInfo? avc = FindVideoEncoder(MediaFormat.MimetypeVideoAvc, pw, ph);
+                MediaCodecInfo? hevc = FindVideoEncoder(MediaFormat.MimetypeVideoHevc, pw, ph);
+                MediaCodecInfo? best = avc ?? hevc;
+                if (best == null)
+                {
+                    return new CameraVideoCapabilities { IsSupported = false };
+                }
+
+                string mime = ReferenceEquals(best, avc) ? MediaFormat.MimetypeVideoAvc : MediaFormat.MimetypeVideoHevc;
+                MediaCodecInfo.VideoCapabilities? videoCaps = null;
+                try { videoCaps = best.GetCapabilitiesForType(mime)?.VideoCapabilities; } catch { }
+
+                var resolutions = new List<string>();
+                foreach (string tier in CameraVideoSettingsPlanner.Resolutions)
+                {
+                    var (w, h) = CameraVideoSettingsPlanner.ResolveEncodeSize(tier, pw, ph);
+                    bool ok;
+                    try { ok = videoCaps == null || videoCaps.IsSizeSupported(w, h); }
+                    catch { ok = true; }
+                    if (ok) resolutions.Add(tier);
+                }
+
+                if (resolutions.Count == 0)
+                {
+                    resolutions.Add("720p");
+                }
+
+                var frameRates = new List<int> { 30 };
+                var (maxW, maxH) = CameraVideoSettingsPlanner.ResolveEncodeSize(resolutions[resolutions.Count - 1], pw, ph);
+                bool sixty;
+                try { sixty = videoCaps != null && videoCaps.AreSizeAndRateSupported(maxW, maxH, 60.0); }
+                catch { sixty = false; }
+                if (sixty) frameRates.Add(60);
+
+                bool audio = true;
+                try { audio = DeviceHasMicrophone(); } catch { audio = true; }
+
+                return new CameraVideoCapabilities
+                {
+                    IsSupported = true,
+                    SupportsAudio = audio,
+                    SupportsHevc = hevc != null,
+                    SupportsStabilization = supportsStabilization,
+                    SupportedResolutions = resolutions,
+                    SupportedFrameRates = frameRates
+                };
+            }
+            catch
+            {
+                return new CameraVideoCapabilities { IsSupported = false };
+            }
+        }
+
+        private static MediaCodecInfo? FindVideoEncoder(string mime, int width, int height)
+        {
+            try
+            {
+                var list = new MediaCodecList(MediaCodecListKind.AllCodecs);
+                MediaCodecInfo[]? infos = list.GetCodecInfos();
+                if (infos == null)
+                {
+                    return null;
+                }
+
+                foreach (MediaCodecInfo info in infos)
+                {
+                    if (info == null || !info.IsEncoder) continue;
+
+                    string[]? types = info.GetSupportedTypes();
+                    if (types == null || !types.Any(t => string.Equals(t, mime, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        var vc = info.GetCapabilitiesForType(mime)?.VideoCapabilities;
+                        if (vc != null && !vc.IsSizeSupported(width, height))
+                        {
+                            continue;
+                        }
+                    }
+                    catch { }
+
+                    return info;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static bool DeviceHasMicrophone()
+        {
+            var pm = global::Android.App.Application.Context.PackageManager;
+            return pm?.HasSystemFeature(global::Android.Content.PM.PackageManager.FeatureMicrophone) ?? false;
+        }
+
+        /// <summary>
+        /// Writes the shared preview/still request keys. <paramref name="allowStabilization"/> is
+        /// false for the RAW sensor burst, which must stay untouched by video stabilization.
+        /// </summary>
+        private void ConfigureBuilder(CaptureRequest.Builder builder, MobileCameraSettings s, bool allowStabilization = true)
+        {
+            if (allowStabilization && s.StabilizeBurst && _capabilities.SupportsStabilization &&
+                CaptureRequest.ControlVideoStabilizationMode != null)
+            {
+                builder.Set(CaptureRequest.ControlVideoStabilizationMode,
+                    (int)global::Android.Hardware.Camera2.ControlVideoStabilizationMode.On);
+            }
+
             if (s.AutoExposure || !_capabilities.SupportsManualIso || !_capabilities.SupportsManualShutter)
             {
                 builder.Set(CaptureRequest.ControlAeMode!, (int)ControlAEMode.On);
@@ -1820,7 +2344,7 @@ namespace Fujify.Android
                     {
                         var rb = _device.CreateCaptureRequest(CameraTemplate.StillCapture);
                         rb.AddTarget(_rawReader.Surface);
-                        ConfigureBuilder(rb, _lastSettings);
+                        ConfigureBuilder(rb, _lastSettings, allowStabilization: false);
                         if (CaptureRequest.ControlAeLock != null) rb.Set(CaptureRequest.ControlAeLock, true);
                         if (CaptureRequest.ControlAwbLock != null) rb.Set(CaptureRequest.ControlAwbLock, true);
                         requests.Add(rb.Build());
@@ -1898,6 +2422,7 @@ namespace Fujify.Android
                         requests.Add(rb.Build());
                     }
                     _session.CaptureBurst(requests, new JpegBurstDoneCallback(this), _bgHandler);
+                    PlayShutterSound();
                 }
                 catch (Exception ex)
                 {
@@ -2156,9 +2681,13 @@ namespace Fujify.Android
             };
         }
 
-        public async Task<bool> StartVideoRecordingAsync(string outputPath, bool recordAudio, CancellationToken ct = default)
+        public Task<bool> StartVideoRecordingAsync(string outputPath, bool recordAudio, CancellationToken ct = default)
+            => StartVideoRecordingAsync(outputPath, CameraVideoSettings.Default(recordAudio), ct);
+
+        public async Task<bool> StartVideoRecordingAsync(string outputPath, CameraVideoSettings settings, CancellationToken ct = default)
         {
             if (_glView == null) return false;
+            bool recordAudio = settings.RecordAudio;
             if (recordAudio)
             {
                 recordAudio = await _activity.RequestAudioPermissionAsync().ConfigureAwait(false);
@@ -2167,21 +2696,13 @@ namespace Fujify.Android
             await StopVideoRecordingAsync(ct).ConfigureAwait(false);
 
             var rec = new AndroidCameraVideoRecorder(outputPath);
-            // Match sensor preview aspect cleanly in HD/1080p bounds
-            double aspect = (double)_gpuPreviewW / Math.Max(1, _gpuPreviewH);
-            int vidW, vidH;
-            if (_gpuPreviewW >= _gpuPreviewH)
-            {
-                vidW = 1440;
-                vidH = Math.Max(480, (int)Math.Round(vidW / aspect));
-            }
-            else
-            {
-                vidH = 1440;
-                vidW = Math.Max(480, (int)Math.Round(vidH * aspect));
-            }
+            // Recompute the encoder size against the live display preview aspect so a rotation or
+            // lens change between capability snapshots cannot stretch the recording.
+            var (vidW, vidH) = CameraVideoSettingsPlanner.ResolveEncodeSize(settings.Resolution, _gpuPreviewW, _gpuPreviewH);
+            int bitrateBps = CameraVideoSettingsPlanner.BitrateBps(vidW, vidH, settings.FrameRate, settings.BitrateQuality);
+            int rotationHint = CameraVideoSettingsPlanner.ResolveRotationHint(settings.Orientation, ReadDisplayRotationDeg());
 
-            if (!rec.Start(vidW, vidH, rotationHint: 0, recordAudio: recordAudio))
+            if (!rec.Start(vidW, vidH, settings.Codec, settings.FrameRate, bitrateBps, rotationHint, recordAudio))
             {
                 rec.Dispose();
                 return false;
@@ -2266,14 +2787,22 @@ namespace Fujify.Android
                 _hasDeviceOrientationSample = true;
             }
 
-            double rawDeg = Math.Atan2(-gx, gy) * (180.0 / Math.PI) - _cachedDisplayRotationDeg;
-            while (rawDeg > 180.0) rawDeg -= 360.0;
-            while (rawDeg < -180.0) rawDeg += 360.0;
+            // HUD convention (see CameraLevelMath.ComputeHorizonAngleDeg): the line represents the
+            // horizon, not the phone. A clockwise roll (gx < 0) yields a negative angle so the line
+            // stays parallel to the real horizon instead of inclining with the device. The display
+            // rotation must come from the live display: a session opened in portrait still samples
+            // the sensor after the UI rotated, and the stale cache would show the phone tilt as ~90°.
+            _liveDisplayRotationDeg = ReadDisplayRotationDeg();
+            double rawDeg = CameraLevelMath.ComputeHorizonAngleDeg(gx, gy, _liveDisplayRotationDeg);
 
-            double diff = rawDeg - _smoothedRollDeg;
-            while (diff > 180.0) diff -= 360.0;
-            while (diff < -180.0) diff += 360.0;
-            _smoothedRollDeg += diff * 0.25;
+            // A display rotation changes the raw angle by a quarter turn. Snap the smoothed value to
+            // the compensated reading instead of sliding through 45° of bogus tilt on the way.
+            bool rotationChanged = _levelRotationDeg != _liveDisplayRotationDeg;
+            _levelRotationDeg = _liveDisplayRotationDeg;
+            _smoothedRollDeg = rotationChanged
+                ? rawDeg
+                : CameraLevelMath.NormalizeDeg(_smoothedRollDeg +
+                    CameraLevelMath.ShortestDeltaDeg(_smoothedRollDeg, rawDeg) * 0.25);
 
             long now = Java.Lang.JavaSystem.CurrentTimeMillis();
             if (now - _lastLevelDispatchMs >= 40)
@@ -2302,6 +2831,33 @@ namespace Fujify.Android
                 .Where(s => s.Width <= maxW && s.Height <= maxH)
                 .OrderByDescending(s => s.Width * s.Height)
                 .FirstOrDefault() ?? sizes.OrderBy(s => s.Width * s.Height).First();
+        }
+
+        /// <summary>
+        /// Preview stream bounding box for the persisted PreviewQuality level. "Auto" and "High"
+        /// return today's mandatory Camera2 PREVIEW caps; "Balanced"/"Performance" step the
+        /// preview stream down. This only sizes the preview output: JPEG, RAW and burst readers
+        /// keep their own sizes and stay byte-identical across quality levels.
+        /// </summary>
+        private (int MaxW, int MaxH) GetPreviewSizeCaps(bool gpu)
+        {
+            string quality = Fujify.Services.CameraSettings.NormalizePreviewQuality(_lastSettings.PreviewQuality);
+            if (gpu)
+            {
+                return quality switch
+                {
+                    "Balanced" => (1280, 720),
+                    "Performance" => (960, 540),
+                    _ => (1920, 1080)
+                };
+            }
+
+            return quality switch
+            {
+                "Balanced" => (512, 384),
+                "Performance" => (320, 240),
+                _ => (640, 480)
+            };
         }
 
         private static Size? PickBestSizeMatchingAspect(Size[]? sizes, int maxW, int maxH, double targetAspect)
@@ -2352,6 +2908,8 @@ namespace Fujify.Android
         public void Dispose()
         {
             _ = StopAsync();
+            try { _shutterClick?.Release(); } catch { }
+            _shutterClick = null;
         }
 
         private sealed class DeviceStateCallback : CameraDevice.StateCallback
@@ -2366,15 +2924,41 @@ namespace Fujify.Android
             public override void OnOpened(CameraDevice camera) => _tcs.TrySetResult(camera);
             public override void OnDisconnected(CameraDevice camera)
             {
-                _owner._isClosing = true;
+                // A device that was already handed to us (open completed) and is now taken away by
+                // the platform is a lost session; a close we issued ourselves arrives here only for
+                // a stale instance, which must not reset the closing state of a fresh reopen.
+                bool liveDevice = ReferenceEquals(_owner._device, camera);
+                bool opening = !_tcs.Task.IsCompleted;
                 try { camera.Close(); } catch { }
                 _tcs.TrySetResult(null);
+
+                if (liveDevice)
+                {
+                    _owner.HandleDeviceLost("Camera device disconnected");
+                }
+                else if (opening)
+                {
+                    _owner._isClosing = true;
+                }
             }
             public override void OnError(CameraDevice camera, global::Android.Hardware.Camera2.CameraError error)
             {
-                _owner._isClosing = true;
+                bool liveDevice = ReferenceEquals(_owner._device, camera);
+                bool opening = !_tcs.Task.IsCompleted;
                 try { camera.Close(); } catch { }
-                _tcs.TrySetException(new InvalidOperationException($"Camera error: {error}"));
+
+                if (liveDevice)
+                {
+                    _owner.HandleDeviceLost($"Camera device error: {error}");
+                }
+                else
+                {
+                    _owner._isClosing = true;
+                    if (opening)
+                    {
+                        _tcs.TrySetException(new InvalidOperationException($"Camera error: {error}"));
+                    }
+                }
             }
         }
 

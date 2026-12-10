@@ -271,6 +271,7 @@ public sealed class CameraBurstUiTests
         public event Action<byte[], int, int>? PreviewFrameReceived { add { } remove { } }
         public event Action<MobileCameraCapabilities>? CapabilitiesChanged { add { } remove { } }
         public event Action<double>? LevelAngleChanged { add { } remove { } }
+        public event Action<string>? SessionLost { add { } remove { } }
 
         public int CaptureJpegBurstCalls { get; private set; }
         public int CapturePhotoCalls { get; private set; }

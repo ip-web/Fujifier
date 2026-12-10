@@ -61,3 +61,11 @@
 #*.PDF   diff=astextplain
 #*.rtf   diff=astextplain
 #*.RTF   diff=astextplain
+
+###############################################################################
+# The vendored reflectance prior is a binary RPR1 resource whose raw bytes are
+# length-validated by the engine; pin it so no EOL filter can touch it. The
+# stock JSONs are parsed as text, so they stay under text=auto (CRLF is
+# harmless to the JSON decoder).
+###############################################################################
+native/vendor/fotufilm/assets/rec2020-reflectance-prior.coeff -text

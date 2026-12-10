@@ -148,9 +148,6 @@ namespace Fujify.ViewModels
         /// native ones.</summary>
         public bool UsesNativeDetailControls => _controls.UsesNativeDetailControls;
 
-        public bool GeometryFineEnabled => IsEnabled(EditControlGroup.GeometryFine);
-        public string GeometryFineReason => Reason(EditControlGroup.GeometryFine);
-
         public bool GeometryKeystoneEnabled => IsEnabled(EditControlGroup.GeometryKeystone);
         public string GeometryKeystoneReason => Reason(EditControlGroup.GeometryKeystone);
 
@@ -162,9 +159,6 @@ namespace Fujify.ViewModels
 
         public bool RetouchEnabled => IsEnabled(EditControlGroup.Retouch);
         public string RetouchReason => Reason(EditControlGroup.Retouch);
-
-        public bool LensBlurEnabled => IsEnabled(EditControlGroup.LensBlur);
-        public string LensBlurReason => Reason(EditControlGroup.LensBlur);
 
         internal IReadOnlyList<EditControlDefinition> Unapplied(RawEditParameters edit) =>
             EditControlCatalog.Unapplied(edit, _controls);
@@ -186,10 +180,6 @@ namespace Fujify.ViewModels
         /// must never cross over (the GreyCard database vs Fujify's).</summary>
         public RenderEngineKind ActiveEngineKind { get; private set; } = RenderEngineKind.Fujify;
 
-        public bool IsRenderEngineFujifyActive => ActiveEngineKind == RenderEngineKind.Fujify;
-
-        public bool IsRenderEngineGreyCardActive => ActiveEngineKind == RenderEngineKind.GreyCard;
-
         public bool IsRenderEngineLimited => Controls.HasDisabledControls;
 
         /// <summary>The ACROS filter is only meaningful with the ACROS LUT,
@@ -210,20 +200,19 @@ namespace Fujify.ViewModels
         public bool CanUseMasks => HasSelectedPhoto && Controls.MasksEnabled;
         public bool CanUseRetouch => HasSelectedPhoto && Controls.RetouchEnabled;
 
-        /// <summary>Test hook: supplies the seam a live switch installs,
-        /// so the switch can be exercised without the native engines.</summary>
-        internal Func<RenderEngineKind, IRenderEngine>? RenderEngineFactoryOverride { get; set; }
-
         internal void InitializeControlSupport(IRenderEngine seam)
         {
             ArgumentNullException.ThrowIfNull(seam);
             RenderEngineCapabilities caps = seam.Capabilities;
             _controlSet = caps.Controls;
             Controls = new EditorControlAvailability(_controlSet);
-            ActiveRenderEngineName = caps.IsAvailable
-                ? seam.Kind.ToString()
-                : $"Fujify (fallback from {seam.Kind})";
-            ActiveEngineKind = caps.IsAvailable ? seam.Kind : RenderEngineKind.Fujify;
+            bool usingFallback = seam is FallbackRenderEngine { IsFallbackActive: true };
+            ActiveRenderEngineName = usingFallback
+                ? $"Fujify (fallback from {seam.Kind})"
+                : caps.IsAvailable
+                    ? seam.Kind.ToString()
+                    : $"Fujify (fallback from {seam.Kind})";
+            ActiveEngineKind = usingFallback || !caps.IsAvailable ? RenderEngineKind.Fujify : seam.Kind;
             EngineLimitationsSummary = Controls.HasDisabledControls
                 ? $"{LocalizationManager.Tr("EditorControlNotApplied")}: {Controls.DisabledSummary}"
                 : string.Empty;
@@ -231,8 +220,6 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(MonoFilterAvailable));
             OnPropertyChanged(nameof(ActiveRenderEngineName));
             OnPropertyChanged(nameof(ActiveEngineKind));
-            OnPropertyChanged(nameof(IsRenderEngineFujifyActive));
-            OnPropertyChanged(nameof(IsRenderEngineGreyCardActive));
             OnPropertyChanged(nameof(CanUseMasks));
             OnPropertyChanged(nameof(CanUseRetouch));
             OnPropertyChanged(nameof(SupportsLcpImport));
@@ -241,13 +228,11 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(IsRenderEngineLimited));
             OnPropertyChanged(nameof(EngineLimitationsSummary));
             OnPropertyChanged(nameof(EngineBadgeTooltip));
-            RaiseGreyCardBrushBindings();
             RefreshUnappliedControls();
         }
 
         internal void RefreshUnappliedControls()
         {
-            RefreshGreyCardMigrationNotice();
             IReadOnlyList<EditControlDefinition> unapplied =
                 Controls.Unapplied(CurrentEdit);
             bool has = unapplied.Count > 0;
@@ -276,88 +261,5 @@ namespace Fujify.ViewModels
             }
         }
 
-        private async Task SwitchRenderEngineAsync(string? parameter)
-        {
-            if (!RenderEngineFactory.TryParseKind(parameter, out var kind))
-            {
-                return;
-            }
-            if (_renderEngineSeam.Kind == kind)
-            {
-                return;
-            }
-
-            if (_settingsService != null)
-            {
-                _settingsService.Settings.EditorRenderEngine = kind.ToString();
-                _settingsService.Save();
-            }
-
-            StatusMessage = LocalizationManager.TrFormat("EditorEngineSwitching", kind);
-            _suppressRender = true;
-            try
-            {
-                Interlocked.Increment(ref _renderGeneration);
-
-                CancellationTokenSource? decode;
-                CancellationTokenSource? render;
-                lock (_ctsLock)
-                {
-                    decode = _decodeCts;
-                    render = _renderCts;
-                }
-                try { decode?.Cancel(); } catch { }
-                try { render?.Cancel(); } catch { }
-
-                // S44: the old engine's native calls run on worker threads and
-                // the FFI destroy has no global lock; wait for the decode and
-                // the whole-frame retouch settle before releasing the old engine.
-                CancellationTokenSource? retouchPreview = Volatile.Read(ref _retouchPreviewCts);
-                try { retouchPreview?.Cancel(); } catch { }
-                CancellationTokenSource? retouchSettle = Volatile.Read(ref _retouchSettleCts);
-                try { retouchSettle?.Cancel(); } catch { }
-                Task? pendingDecode = _decodeTask;
-                Task? pendingSettle = _retouchSettleTask;
-                if (pendingDecode != null)
-                {
-                    try { await pendingDecode.ConfigureAwait(true); } catch { }
-                }
-                if (pendingSettle != null)
-                {
-                    try { await pendingSettle.ConfigureAwait(true); } catch { }
-                }
-
-                ClearScopeBitmap();
-                DisposeViewportHost();
-                ReplaceActiveImages(null, null);
-                RebuildSeamImages();
-
-                IRenderEngine previous = _renderEngineSeam;
-                IRenderEngine next = RenderEngineFactoryOverride?.Invoke(kind)
-                    ?? RenderEngineFactory.Create(kind, _renderEngine);
-                _renderEngineSeam = next;
-                try { await previous.DisposeAsync(); } catch { }
-                InitializeControlSupport(_renderEngineSeam);
-
-                StatusMessage = _renderEngineSeam.Capabilities.IsAvailable
-                    ? LocalizationManager.TrFormat("EditorEngineActive", _renderEngineSeam.Kind)
-                    : RenderEngineFallbackReason
-                        ?? LocalizationManager.TrFormat("EditorEngineUnavailable", kind);
-            }
-            catch (Exception ex)
-            {
-                StatusMessage = LocalizationManager.TrFormat("EditorEngineSwitchFailed", ex.Message);
-                return;
-            }
-            finally
-            {
-                _suppressRender = false;
-            }
-
-            if (SelectedPhoto != null)
-            {
-                await LoadAndDecodePhotoAsync(SelectedPhoto);
-            }
-        }
     }
 }

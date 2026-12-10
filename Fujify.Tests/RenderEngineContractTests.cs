@@ -39,13 +39,13 @@ namespace Fujify.Tests
     public class RenderEngineContractTests : IClassFixture<GcAfterClassFixture>
     {
         [Fact]
-        public void Factory_DefaultsToFujify()
+        public void Factory_DefaultsToGreyCard()
         {
             string? old = Environment.GetEnvironmentVariable(RenderEngineFactory.EnvironmentVariable);
             try
             {
                 Environment.SetEnvironmentVariable(RenderEngineFactory.EnvironmentVariable, null);
-                Assert.Equal(RenderEngineKind.Fujify, RenderEngineFactory.ResolveKind());
+                Assert.Equal(RenderEngineKind.GreyCard, RenderEngineFactory.ResolveKind());
                 Assert.True(RenderEngineFactory.TryParseKind("fujify", out var fujify));
                 Assert.Equal(RenderEngineKind.Fujify, fujify);
                 Assert.True(RenderEngineFactory.TryParseKind("GreyCard", out var grey));

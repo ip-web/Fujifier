@@ -75,7 +75,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public async Task FillSpot_IsAdded_AndTheNoticeNoLongerNamesIt()
+        public async Task FillSpot_IsAdded_AndReachesTheNextEdit()
         {
             var vm = CreateVm(out RecordingFakeSeam seam, PathWithExtension());
             vm.ActiveSpotMode = SpotMode.Fill;
@@ -87,12 +87,6 @@ namespace Fujify.Tests
             Assert.True(await seam.WaitForAsync(r => r.Edit.Spots.Count == 1, TimeSpan.FromSeconds(5)),
                 "the fill spot must reach the next edit");
             Assert.Equal(SpotMode.Fill, seam.Last(r => r.Edit.Spots.Count == 1).Edit.Spots[0].Mode);
-
-            Assert.NotNull(vm.RetouchUnsupportedNotice);
-            string notice = vm.RetouchUnsupportedNotice!;
-            Assert.DoesNotContain("Fill", notice, StringComparison.Ordinal);
-            Assert.DoesNotContain("RedEye", notice, StringComparison.Ordinal);
-            Assert.Contains("LensBlur", notice, StringComparison.Ordinal);
         }
 
         [Fact]

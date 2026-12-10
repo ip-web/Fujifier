@@ -1978,11 +1978,11 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void Phase3LocalMaskingAndRetouchLensBlur_WorkCleanly()
+        public void Phase3LocalMaskingAndRetouch_WorkCleanly()
         {
             var engine = new RawPhotoRenderEngine();
 
-            // 1. Semantic AI Heuristics (Sky / Subject / Background / ObjectSelection) + RefineEdges + Local Amount/Colorize
+            // Brush Density cap & Amount=0 suppression & Colorize
             int w = 48, h = 48;
             float[] scenePx = new float[w * h * 3];
             for (int y = 0; y < h; y++)
@@ -1990,53 +1990,10 @@ namespace Fujify.Tests
                 for (int x = 0; x < w; x++)
                 {
                     int i3 = (y * w + x) * 3;
-                    if (y < 14)
-                    {
-                        // Top blue sky
-                        scenePx[i3] = 0.16f; scenePx[i3 + 1] = 0.36f; scenePx[i3 + 2] = 0.80f;
-                    }
-                    else if (x >= 16 && x < 32 && y >= 18 && y < 38)
-                    {
-                        // Textured warm foreground subject
-                        float tex = ((x + y) & 1) == 0 ? 0.55f : 0.25f;
-                        scenePx[i3] = tex; scenePx[i3 + 1] = tex * 0.65f; scenePx[i3 + 2] = tex * 0.45f;
-                    }
-                    else
-                    {
-                        // Dark neutral ground
-                        scenePx[i3] = 0.05f; scenePx[i3 + 1] = 0.06f; scenePx[i3 + 2] = 0.05f;
-                    }
+                    float tex = ((x + y) & 1) == 0 ? 0.55f : 0.25f;
+                    scenePx[i3] = tex; scenePx[i3 + 1] = tex * 0.65f; scenePx[i3 + 2] = tex * 0.45f;
                 }
             }
-            var skyMask = new ImageMask
-            {
-                Components = [new MaskComponent { Type = MaskComponentType.Sky }]
-            };
-            float[] skyAlpha = Fujify.Services.PhotoEditor.LocalMaskEnhancements.ComputeMaskAlphaPlane(
-                skyMask, scenePx, w, h, 0, 0, w, h, 0, 0, 1, 1, 1, 1, CancellationToken.None);
-            Assert.True(skyAlpha[4 * w + 24] > skyAlpha[40 * w + 24] + 0.3f);
-
-            var subjMask = new ImageMask
-            {
-                Components = [new MaskComponent { Type = MaskComponentType.Subject }]
-            };
-            float[] subjAlpha = Fujify.Services.PhotoEditor.LocalMaskEnhancements.ComputeMaskAlphaPlane(
-                subjMask, scenePx, w, h, 0, 0, w, h, 0, 0, 1, 1, 1, 1, CancellationToken.None);
-            Assert.True(subjAlpha[26 * w + 24] > subjAlpha[44 * w + 2]);
-
-            var objMask = new ImageMask
-            {
-                Components = [new MaskComponent
-                {
-                    Type = MaskComponentType.ObjectSelection,
-                    ObjectHints = [new MaskStrokePoint(0.5f, 26f / h)]
-                }]
-            };
-            float[] objAlpha = Fujify.Services.PhotoEditor.LocalMaskEnhancements.ComputeMaskAlphaPlane(
-                objMask, scenePx, w, h, 0, 0, w, h, 0, 0, 1, 1, 1, 1, CancellationToken.None);
-            Assert.True(objAlpha[26 * w + 24] > objAlpha[4 * w + 24]);
-
-            // Brush Density cap & Amount=0 suppression & Colorize
             var brushMask = new ImageMask
             {
                 Components = [new MaskComponent
@@ -2104,37 +2061,6 @@ namespace Fujify.Tests
             });
             int centerB = (15 * ew + 15) * 4;
             Assert.True(eyeFixed.BgraBytes[centerB + 2] < 120); // R channel neutralized sharply
-
-            // 4. Disc Bokeh Lens Blur keeps center sharp and softens out-of-focus border pattern
-            int bw = 48, bh = 48;
-            var blurPx = new float[bw * bh * 3];
-            for (int y = 0; y < bh; y++)
-            {
-                for (int x = 0; x < bw; x++)
-                {
-                    float stripe = (x & 1) == 0 ? 0.80f : 0.10f;
-                    int i3 = (y * bw + x) * 3;
-                    blurPx[i3] = blurPx[i3 + 1] = blurPx[i3 + 2] = stripe;
-                }
-            }
-            var blurRaw = new DecodedLinearRaw(blurPx, bw, bh, new[] { 1f, 1f, 1f }, new[] { 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f }, 0f, 1, false);
-            var blurred = engine.Render(blurRaw, new RawEditParameters
-            {
-                FilmProfile = FilmProfileId.Neutral,
-                LensBlur = new Fujify.Services.PhotoEditor.LensBlurSettings
-                {
-                    Enabled = true,
-                    Amount = 90f,
-                    Transition = 10f,
-                    Shape = Fujify.Services.PhotoEditor.FocusShape.Round,
-                    FocusX = 0.5f,
-                    FocusY = 0.5f,
-                    FocusRadius = 0.12f
-                }
-            });
-            int centerDiff = Math.Abs(blurred.BgraBytes[(24 * bw + 24) * 4] - blurred.BgraBytes[(24 * bw + 25) * 4]);
-            int edgeDiff = Math.Abs(blurred.BgraBytes[(2 * bw + 2) * 4] - blurred.BgraBytes[(2 * bw + 3) * 4]);
-            Assert.True(centerDiff > edgeDiff + 30);
         }
 
         [Fact]
@@ -2619,6 +2545,7 @@ namespace Fujify.Tests
             public event Action<byte[], int, int>? PreviewFrameReceived;
             public event Action<Fujify.Services.Camera.MobileCameraCapabilities>? CapabilitiesChanged;
             public event Action<double>? LevelAngleChanged;
+            public event Action<string>? SessionLost { add { } remove { } }
 
             public TestMobileCameraService(string dir) => _dir = dir;
 
@@ -2699,201 +2626,6 @@ namespace Fujify.Tests
             public Task<string?> ShowFolderBrowserDialogAsync(Avalonia.Controls.Window? owner, string title) => Task.FromResult<string?>(null);
             public Task ShowPreferencesDialogAsync(Avalonia.Controls.Window? owner) => Task.CompletedTask;
             public Task ShowAboutDialogAsync(Avalonia.Controls.Window? owner) => Task.CompletedTask;
-        }
-
-        [Fact]
-        public void GpuShaderPipeline_CompilesAndMatchesCpuReferenceAndDecoupledDetailPlanes()
-        {
-            Assert.True(GpuPhotoRenderPipeline.IsSupported, $"SKSL compile error: {GpuPhotoRenderPipeline.CompileError}");
-
-            int w = 48, h = 36;
-            float[] px = new float[w * h * 3];
-            for (int y = 0; y < h; y++)
-            {
-                for (int x = 0; x < w; x++)
-                {
-                    int idx = (y * w + x) * 3;
-                    px[idx] = 0.06f + 0.42f * (x / (float)w);
-                    px[idx + 1] = 0.05f + 0.34f * (y / (float)h);
-                    px[idx + 2] = 0.04f + 0.25f * (((x + y) % 5) / 4f);
-                }
-            }
-            var raw = new DecodedLinearRaw(px, w, h, [1f, 1f, 1f, 1f], [1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f], 0f, 1, false);
-            var engine = new RawPhotoRenderEngine();
-            var gpuPipeline = new GpuPhotoRenderPipeline();
-
-            // Synthetic identity-plus-grade 17-grid 3D LUT for offline deterministic testing
-            int lutN = 17;
-            float[] lutData = new float[lutN * lutN * lutN * 3];
-            for (int b = 0; b < lutN; b++)
-            {
-                for (int g = 0; g < lutN; g++)
-                {
-                    for (int r = 0; r < lutN; r++)
-                    {
-                        int idx = ((b * lutN + g) * lutN + r) * 3;
-                        float fr = r / (float)(lutN - 1);
-                        float fg = g / (float)(lutN - 1);
-                        float fb = b / (float)(lutN - 1);
-                        lutData[idx] = Math.Clamp(fr * 1.04f, 0f, 1f);
-                        lutData[idx + 1] = Math.Clamp(fg * 0.98f + 0.01f, 0f, 1f);
-                        lutData[idx + 2] = Math.Clamp(fb * 0.94f + 0.02f, 0f, 1f);
-                    }
-                }
-            }
-            var lut = new LutCube3D(lutN, lutData);
-
-            var p = new RawEditParameters
-            {
-                FilmProfile = FilmProfileId.Neutral,
-                TemperatureKelvin = 5900f,
-                Tint = 6f,
-                ExposureEv = 0.45f,
-                Contrast = 22f,
-                Highlights = -25f,
-                Shadows = 30f,
-                Whites = 12f,
-                Blacks = -14f,
-                Saturation = 14f,
-                Vibrance = 18f,
-                Texture = 25f,
-                Clarity = 20f,
-                Sharpness = 35f,
-                Vignette = -28f
-            };
-            p.ColorMixer.Blue = new HslBandAdjustment(10f, 16f, -6f);
-            p.ColorGrading.Midtones = new GradingWheel(45f, 22f, 3f);
-
-            // 1. CPU reference vs GPU shader pixel parity
-            var cpuRes = engine.Render(raw, p);
-            var baseSnap = engine.PrepareGpuBaseSnapshot(raw, p, isCroppedCanvas: true, isInteractiveDraft: false);
-            var gpuFrame = new GpuRenderFrame(baseSnap, p, 0f, 5500f, 0f, false, w, h, FilmLut: null, CustomLutIsFLog2: false);
-            byte[]? gpuBgra = GpuPhotoRenderPipeline.RenderToBgraBytes(gpuPipeline, gpuFrame);
-            Assert.NotNull(gpuBgra);
-            Assert.Equal(cpuRes.BgraBytes.Length, gpuBgra!.Length);
-
-            double sumDiff = 0;
-            for (int i = 0; i < cpuRes.BgraBytes.Length; i += 4)
-            {
-                sumDiff += Math.Abs(cpuRes.BgraBytes[i] - gpuBgra[i]);
-                sumDiff += Math.Abs(cpuRes.BgraBytes[i + 1] - gpuBgra[i + 1]);
-                sumDiff += Math.Abs(cpuRes.BgraBytes[i + 2] - gpuBgra[i + 2]);
-            }
-            double meanDiff = sumDiff / (w * h * 3.0);
-            Assert.True(meanDiff < 3.5, $"Expected mean CPU vs GPU channel diff < 3.5, got {meanDiff:F2}");
-
-            // 2. Changing Exposure, WB, Contrast, and LUT preserves exact same BaseVersion & DetailVersion (zero blur recompute!)
-            var p2 = p.Clone();
-            p2.ExposureEv = 1.15f;
-            p2.TemperatureKelvin = 6400f;
-            p2.Contrast = -15f;
-            p2.Vignette = -55f;
-            var cachedSnap = engine.TryGetCachedGpuBaseSnapshot(raw, p2, isCroppedCanvas: true, isInteractiveDraft: false);
-            Assert.NotNull(cachedSnap);
-            Assert.Equal(baseSnap.BaseVersion, cachedSnap!.BaseVersion);
-            Assert.Equal(baseSnap.DetailVersion, cachedSnap.DetailVersion);
-
-            // 3. 3D LUT GPU frame renders distinctly and validly
-            var gpuLutFrame = new GpuRenderFrame(cachedSnap, p2, 0f, 5500f, 0f, false, w, h, FilmLut: lut, CustomLutIsFLog2: true);
-            byte[]? gpuLutBgra = GpuPhotoRenderPipeline.RenderToBgraBytes(gpuPipeline, gpuLutFrame);
-            Assert.NotNull(gpuLutBgra);
-            Assert.NotEqual(gpuBgra, gpuLutBgra);
-
-            // 4. Cropped zoomed ROI GPU frame matches full-frame vignette/tone center region accurately
-            int rx = 12, ry = 8, rw = 24, rh = 20;
-            var roiRaw = RenderSupport.ResampleRegionLinearRaw(raw, rx, ry, rw, rh, rw, rh);
-            var roiBaseSnap = engine.PrepareGpuBaseSnapshot(roiRaw, p, isCroppedCanvas: true, isInteractiveDraft: false, isRoiCache: true);
-            var roiFrame = new GpuRenderFrame(
-                roiBaseSnap, p, 0f, 5500f, 0f, false, w, h, FilmLut: null, CustomLutIsFLog2: false,
-                RoiNormX: rx / (float)w, RoiNormY: ry / (float)h, RoiNormW: rw / (float)w, RoiNormH: rh / (float)h,
-                RoiPixelOffsetX: rx, RoiPixelOffsetY: ry);
-            byte[]? gpuRoiBgra = GpuPhotoRenderPipeline.RenderToBgraBytes(gpuPipeline, roiFrame);
-            Assert.NotNull(gpuRoiBgra);
-
-            double roiSumDiff = 0;
-            for (int y = 0; y < rh; y++)
-            {
-                for (int x = 0; x < rw; x++)
-                {
-                    int fullIdx = ((ry + y) * w + (rx + x)) * 4;
-                    int roiIdx = (y * rw + x) * 4;
-                    roiSumDiff += Math.Abs(gpuBgra[fullIdx] - gpuRoiBgra![roiIdx]);
-                    roiSumDiff += Math.Abs(gpuBgra[fullIdx + 1] - gpuRoiBgra[roiIdx + 1]);
-                    roiSumDiff += Math.Abs(gpuBgra[fullIdx + 2] - gpuRoiBgra[roiIdx + 2]);
-                }
-            }
-            double roiMeanDiff = roiSumDiff / (rw * rh * 3.0);
-            Assert.True(roiMeanDiff < 2.5, $"Expected cropped GPU ROI vs full GPU center diff < 2.5, got {roiMeanDiff:F2}");
-        }
-
-        [Fact]
-        public void NativeGpuRenderer_MatchesAbiStructLayoutAndHeadlessWgpuParity()
-        {
-            // Verify C# NativeGpuUniforms matches Rust #[repr(C)] NativeGpuUniforms (37 Vec4f = 592 bytes)
-            Assert.Equal(592, System.Runtime.InteropServices.Marshal.SizeOf<NativeGpuUniforms>());
-            Assert.Equal(1u, RenderGpuNative.rgpu_abi_version());
-
-            using var session = new NativeGpuSession();
-            if (!session.Create(RenderGpuNative.HandleHeadless, UIntPtr.Zero, UIntPtr.Zero, 64, 48))
-            {
-                // Headless CI runner without GPU/WARP/SwiftShader adapter: ABI & FFI symbol loading verified cleanly
-                return;
-            }
-
-            int w = 48, h = 32;
-            float[] px = new float[w * h * 3];
-            for (int y = 0; y < h; y++)
-            {
-                for (int x = 0; x < w; x++)
-                {
-                    int i = (y * w + x) * 3;
-                    px[i] = 0.04f + 0.45f * (x / (float)(w - 1));
-                    px[i + 1] = 0.06f + 0.40f * (y / (float)(h - 1));
-                    px[i + 2] = 0.08f + 0.30f * ((x + y) / (float)(w + h - 2));
-                }
-            }
-            var raw = new DecodedLinearRaw(px, w, h, [1f, 1f, 1f, 1f], [1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f], 0f, 1, false);
-            var engine = new RawPhotoRenderEngine();
-            var p = new RawEditParameters
-            {
-                FilmProfile = FilmProfileId.Neutral,
-                TemperatureKelvin = 5800f,
-                Tint = 5f,
-                ExposureEv = 0.35f,
-                Contrast = 18f,
-                Highlights = -20f,
-                Shadows = 25f,
-                Saturation = 12f,
-                Vibrance = 15f,
-                Texture = 20f,
-                Clarity = 15f,
-                Sharpness = 30f,
-                Vignette = -22f
-            };
-            p.ColorMixer.Blue = new HslBandAdjustment(8f, 14f, -4f);
-            p.ColorGrading.Midtones = new GradingWheel(42f, 20f, 2f);
-
-            var cpuRes = engine.Render(raw, p);
-            var nativeSnap = engine.PrepareGpuBaseSnapshot(raw, p, isCroppedCanvas: true, isInteractiveDraft: false, includeSkiaResources: false);
-            Assert.Null(nativeSnap.BaseImage);
-            Assert.NotNull(nativeSnap.BaseHalfRgba);
-
-            var frame = new GpuRenderFrame(nativeSnap, p, 0f, 5500f, 0f, false, w, h, FilmLut: null, CustomLutIsFLog2: false);
-            session.SetViewportRect(0, 0, w, h, w, h, presentIfReady: false);
-            Assert.True(session.RenderFrame(frame, roiFrame: null, present: false));
-
-            byte[] nativeBgra = new byte[w * h * 4];
-            Assert.True(session.RenderHeadlessBgra((uint)w, (uint)h, nativeBgra));
-
-            double sumDiff = 0;
-            for (int i = 0; i < cpuRes.BgraBytes.Length; i += 4)
-            {
-                sumDiff += Math.Abs(cpuRes.BgraBytes[i] - nativeBgra[i]);
-                sumDiff += Math.Abs(cpuRes.BgraBytes[i + 1] - nativeBgra[i + 1]);
-                sumDiff += Math.Abs(cpuRes.BgraBytes[i + 2] - nativeBgra[i + 2]);
-            }
-            double meanDiff = sumDiff / (w * h * 3.0);
-            Assert.True(meanDiff < 4.0, $"Expected CPU vs Native wgpu mean channel diff < 4.0, got {meanDiff:F2}");
         }
 
         [Fact]
@@ -3074,14 +2806,16 @@ namespace Fujify.Tests
                     new[] { ".raf", ".dng", ".arw" },
                     ownerResolver: () => null,
                     openInConvert: p => convertedPaths = p,
-                    openInEditor: p => editedPaths = p);
+                    openInEditor: p => editedPaths = p)
+                {
+                    UiDispatch = static action => action()
+                };
 
                 Assert.False(lib.HasCatalogFolders);
                 Assert.True(lib.AddFolderPath(tempDir));
                 Assert.True(lib.HasCatalogFolders);
                 Assert.Single(settingsSvc.Settings.LibraryFolders);
 
-                // Wait briefly for async folder enumeration to populate
                 for (int i = 0; i < 40 && lib.FilteredPhotos.Count < 3; i++)
                 {
                     await Task.Delay(25);
@@ -3513,11 +3247,6 @@ namespace Fujify.Tests
                 Assert.Single(vm.FilmRecipesList);
                 Assert.Single(vm.EditorPresetsList);
 
-                // Opening Import Text Recipe modal hides Native GPU HWND surface so dialog is never obscured
-                vm.SetNativeGpuAvailable(true);
-                vm.IsImportTextRecipeModalOpen = true;
-                Assert.False(vm.IsNativeGpuSurfaceVisible);
-                vm.IsImportTextRecipeModalOpen = false;
             }
             finally
             {
@@ -3638,7 +3367,10 @@ namespace Fujify.Tests
                     new[] { ".raf", ".dng", ".arw" },
                     ownerResolver: () => null,
                     openInConvert: _ => { },
-                    openInEditor: p => tcsEdited.TrySetResult(p));
+                    openInEditor: p => tcsEdited.TrySetResult(p))
+                {
+                    UiDispatch = static action => action()
+                };
 
                 Assert.True(lib.AddFolderPath(virtualRoot));
 

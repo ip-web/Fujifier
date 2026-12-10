@@ -45,8 +45,7 @@ namespace Fujify.Views
             RadialAxisY,
             RadialRotate,
             SpotStroke,
-            RedEyeDrag,
-            LensBlurStroke
+            RedEyeDrag
         }
 
         private Canvas? _maskOverlayCanvas;
@@ -70,7 +69,6 @@ namespace Fujify.Views
         private SpotAdjustment? _activeSpot;
         private MaskStrokePoint? _pendingSpotSourcePt;
         private float _redEyeStartUx, _redEyeStartUy, _redEyeCurUx, _redEyeCurUy;
-        private MaskBrushStroke? _activeLensBlurStroke;
         private MaskStrokePoint? _lastBrushUncroppedPt;
 
         private void InitializeMaskOverlayControls()
@@ -345,7 +343,7 @@ namespace Fujify.Views
         private bool TryHandleMaskPointerPressed(PointerPressedEventArgs e, Point vpPos)
         {
             if (_boundVm == null || _viewportHost == null || _appliedScale <= 0) return false;
-            bool isRetouchTool = _boundVm.IsSpotMode || _boundVm.IsRedEyeMode || _boundVm.IsLensBlurBrushActive;
+            bool isRetouchTool = _boundVm.IsSpotMode || _boundVm.IsRedEyeMode;
             if (!_boundVm.IsMaskMode && !isRetouchTool) return false;
 
             int refW = _boundVm.ReferencePixelWidth;
@@ -379,15 +377,6 @@ namespace Fujify.Views
                 _redEyeStartUx = _redEyeCurUx = ux;
                 _redEyeStartUy = _redEyeCurUy = uy;
                 _activeMaskDrag = MaskDragMode.RedEyeDrag;
-                e.Pointer.Capture(_viewportHost);
-                e.Handled = true;
-                return true;
-            }
-
-            if (_boundVm.IsLensBlurBrushActive)
-            {
-                _activeLensBlurStroke = _boundVm.StartLensBlurStrokeNormalized(ux, uy);
-                _activeMaskDrag = MaskDragMode.LensBlurStroke;
                 e.Pointer.Capture(_viewportHost);
                 e.Handled = true;
                 return true;
@@ -427,12 +416,6 @@ namespace Fujify.Views
                 case MaskComponentType.LuminanceRange:
                 case MaskComponentType.ColorRange:
                     _boundVm.SampleAndApplyRangeAt(ux, uy);
-                    UpdateMaskOverlay();
-                    e.Handled = true;
-                    return true;
-
-                case MaskComponentType.ObjectSelection:
-                    _boundVm.AddObjectHintAt(ux, uy);
                     UpdateMaskOverlay();
                     e.Handled = true;
                     return true;
@@ -520,7 +503,7 @@ namespace Fujify.Views
         private bool TryHandleMaskPointerMoved(PointerEventArgs e, Point vpPos)
         {
             if (_boundVm == null || _viewportHost == null || _appliedScale <= 0) return false;
-            bool isRetouchTool = _boundVm.IsSpotMode || _boundVm.IsRedEyeMode || _boundVm.IsLensBlurBrushActive;
+            bool isRetouchTool = _boundVm.IsSpotMode || _boundVm.IsRedEyeMode;
             if (!_boundVm.IsMaskMode && !isRetouchTool && _activeMaskDrag == MaskDragMode.None) return false;
 
             int refW = _boundVm.ReferencePixelWidth;
@@ -553,17 +536,6 @@ namespace Fujify.Views
                 {
                     _redEyeCurUx = ux;
                     _redEyeCurUy = uy;
-                    e.Handled = true;
-                    return true;
-                }
-
-                if (_activeMaskDrag == MaskDragMode.LensBlurStroke && _activeLensBlurStroke != null)
-                {
-                    var pts = _activeLensBlurStroke.Points;
-                    if (pts.Count == 0 || Hypot(ux - pts[^1].X, uy - pts[^1].Y) >= MathF.Max(0.002f, _activeLensBlurStroke.RadiusNorm * 0.20f))
-                    {
-                        pts.Add(new MaskStrokePoint(ux, uy));
-                    }
                     e.Handled = true;
                     return true;
                 }
@@ -688,7 +660,6 @@ namespace Fujify.Views
             _draggingMaskComp = null;
             _activeBrushStroke = null;
             _activeSpot = null;
-            _activeLensBlurStroke = null;
             if (pointer != null) pointer.Capture(null);
             if (_viewportHost != null) _viewportHost.Cursor = Cursor.Default;
 
@@ -700,7 +671,7 @@ namespace Fujify.Views
                 return true;
             }
 
-            if (finishedDrag is MaskDragMode.SpotStroke or MaskDragMode.LensBlurStroke && _boundVm != null)
+            if (finishedDrag is MaskDragMode.SpotStroke && _boundVm != null)
             {
                 _boundVm.CommitRetouchInteraction();
                 return true;

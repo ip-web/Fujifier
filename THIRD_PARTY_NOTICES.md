@@ -195,6 +195,57 @@ Oplus tone tables, Apple Depth Pro 2, brand LUTs, and unlicensed fonts,
 audio and models. The Apache-2.0 grant applies only to material authored
 by the Photon Camera project.
 
+## Fotufilm
+
+The vendored Fotufilm engine core and film profiles.
+Source: https://github.com/DhaliwalX/fotufilm-engine (project https://fotufilm.com).
+Snapshot: Photon Camera source tree pin `v1.29.2.3`, commit
+`666fb29acbcd306d5f3fea4eb82c5b3020b41eb` (`git describe 1.29.2.3-18-g666fb29ac`);
+upstream paths `app/src/main/cpp/fotufilm/` and `app/src/main/assets/fotufilm/`.
+
+Vendored at `native/vendor/fotufilm/`:
+- the engine code in `core/` is a C++ port of FotufilmCore authored by
+  MUAStudio Inc., licensed under the Apache License, Version 2.0
+  (`LICENSES/Apache-2.0.txt`; upstream copy at `native/vendor/fotufilm/LICENSE`).
+- the 47 runtime film profiles in `assets/stocks/` are licensed under
+  Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0):
+  https://creativecommons.org/licenses/by-sa/4.0/
+  Attribution: Fotufilm, https://fotufilm.com. Source and profile manifest:
+  https://github.com/DhaliwalX/fotufilm-engine.
+  Full licence text: `LICENSES/CC-BY-SA-4.0.txt` (also
+  `native/vendor/fotufilm/assets/license/CC-BY-SA-4.0.txt`).
+- the upstream engine and asset notices are kept beside the vendored code:
+  `native/vendor/fotufilm/NOTICE`, `THIRD_PARTY_NOTICES.md`, and
+  `assets/license/{FILM-PROFILES.txt,FILM-PROFILES.json,FOTUFILM-APACHE-2.0.txt,CC-BY-SA-4.0.txt}`.
+
+Changes: none to the vendored core source or asset contents. The only
+additions are the Fujify CMake build glue (`native/vendor/fotufilm/CMakeLists.txt`
+and `fotufilm_capi.cpp`) plus file paths. The engine is compiled into the
+Android FFI library but is not referenced by the application yet.
+Adaptations made to the profiles must be licensed under CC BY-SA 4.0 or an
+officially compatible licence, with attribution to Fotufilm, a licence link
+and an indication of changes; retain the copyright and licence notices.
+Rendering photographs or videos with these profiles does not make the
+rendered work a ShareAlike adaptation, and film or manufacturer names remain
+their owners' trademarks without implying endorsement.
+
+Third-party material inside the vendored core retains its own terms; see
+`native/vendor/fotufilm/THIRD_PARTY_NOTICES.md` for the full statements.
+In particular:
+- `assets/rec2020-reflectance-prior.coeff` is a derived posterior table from
+  open measurement datasets: USGS Spectral Library Version 7 (CC0 1.0 /
+  public domain), rawtoaces-data (Apache-2.0), Southern-cone natural-object
+  reflectance and Barro Colorado plant reflectance (CC BY 4.0). It is a
+  bounded resampling, clipping and quadratic-optimisation adaptation for the
+  engine's 41 bands, not a copy of the source records.
+- The Xenon projector spectrum transcribed from colour-science is
+  BSD 3-Clause.
+- Halide is MIT-licensed. The current CMake build does not fetch or link
+  Halide and carries no Halide runtime; if a later ahead-of-time frame build
+  links a Halide archive, the MIT notice must travel with that binary.
+
+These notices accompany every binary that links the vendored engine.
+
 ## Other components
 
 The application also uses DNGLab/rawler, Avalonia UI, SkiaSharp and their

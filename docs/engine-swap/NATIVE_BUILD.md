@@ -57,15 +57,17 @@ machine cannot, on hosted runners, and verifies each library before
 publishing it. It runs on a push to `feat/greycard-platforms` (paths
 `native/**`, `scripts/**`, the workflow) and on a pull request touching
 `native/**`; `workflow_dispatch` re-runs it from the default branch once
-the file is merged. Runner images are pinned (`ubuntu-24.04`, `macos-15`,
-`windows-2025`), Rust is pinned to `1.99.1`, and the job needs only
-`contents: read`.
+the file is merged. Runner images are pinned (`ubuntu-24.04`,
+`ubuntu-24.04-arm`, `macos-15`, `windows-2025`), Rust is pinned to
+`1.99.1`, and the jobs need only `contents: read`. Linux arm64 is built
+natively on the arm64 runner, not cross-compiled.
 
 | Target | Cargo target | Artifact | Job |
 |---|---|---|---|
 | win-x64 | `x86_64-pc-windows-msvc` | `greycard_ffi.dll` | `windows` |
 | win-arm64 | `aarch64-pc-windows-msvc` | `greycard_ffi.dll` | `windows` |
 | linux-x64 | `x86_64-unknown-linux-gnu` | `libgreycard_ffi.so`, `.a` | `linux` |
+| linux-arm64 | `aarch64-unknown-linux-gnu` | `libgreycard_ffi.so`, `.a` | `linux-arm64` |
 | macOS arm64 | `aarch64-apple-darwin` | `libgreycard_ffi.dylib`, `.a` | `apple` |
 | macOS x64 | `x86_64-apple-darwin` | `libgreycard_ffi.dylib`, `.a` | `apple` |
 | macOS universal | lipo of the two | `libgreycard_ffi.dylib`, `.a` | `apple` |
@@ -86,13 +88,18 @@ for fontique.
 
 The `heads` job is optional and non-required (`continue-on-error: true`):
 it publishes the macOS head unsigned (the dylib lands under
-`publish/osx-arm64/libs/osx-arm64/`) and builds the .NET iOS device and
-simulator heads to prove the csproj packaging. It needs
-`dotnet workload install ios` and Xcode. The iOS head currently does not
-compile on master — `IOSCameraService` is missing several
-`IMobileCameraService` members — so that part of the job fails on a
-pre-existing drift unrelated to GreyCard; the macOS publication is the
-usable evidence.
+`publish/osx-arm64/libs/osx-arm64/`) and builds the unsigned .NET iOS
+device and simulator heads to prove the csproj packaging. It needs
+`dotnet workload install ios` and Xcode. The iOS head compiles again at
+`731444f`; the core project reference passes `FujifyBundleNativeLibs=false`
+so the staged desktop natives under `Fujify/libs/` are not linked into the
+iOS app, which links the CI-built static archive from
+`Fujify.iOS/Frameworks/` instead. The job's last step, the `nm -gU`
+static-symbol probe, still reads red: `nm -gU` lists only undefined
+symbols, so it cannot see the statically linked `gc_*` definitions and
+reports a false negative; the device and simulator builds themselves
+succeed. Until that probe is corrected and the job goes green twice in a
+row it stays optional.
 
 Fetch the latest successful run's libraries into the git-ignored locations
 the heads load from (nothing is committed):

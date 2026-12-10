@@ -167,19 +167,6 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void UnsupportedItemsNameLensBlurOnly()
-        {
-            var fields = new List<string>();
-            foreach (UnsupportedMask item in GreyCardRetouch.Unsupported)
-            {
-                fields.Add(item.Field);
-            }
-            Assert.DoesNotContain("Fill", fields);
-            Assert.DoesNotContain("RedEye", fields);
-            Assert.Contains("LensBlur", fields);
-        }
-
-        [Fact]
         public void HashWithTheTopBitSetStillWritesAU64Id()
         {
             var edit = new RawEditParameters();

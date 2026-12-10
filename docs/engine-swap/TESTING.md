@@ -25,7 +25,7 @@ suite exactly.
 
 | Category | Classes |
 |---|---|
-| Fast (44) | `AuditImprovementsTests`, `BackNavigationTests`, `BackupAndTrashOptionTests`, `CameraModeFixTests`, `CaptureOneIntegrationTests`, `ContextMenuAndCommandLineTests`, `DefaultEngineByteIdentityTests`, `ExportPipelineTests`, `FeatureEnhancementsTests`, `FileIntegrityTests`, `GreyCardCaptureSharpenMapperTests`, `GreyCardCustomLutTests`, `GreyCardDecodeThreadTests`, `GreyCardDngRouteTests`, `GreyCardEditMapperTests`, `GreyCardMigrationNoticeTests`, `GreyCardMaskConverterTests`, `GreyCardMaskTests`, `GreyCardViewportHostTests`, `GreyCardViewportStatusTests`, `LicensingAndTierGatingTests`, `LightroomPresetServiceTests`, `LocExtensionLiveBindingTests`, `LocalContrastAndDefringeTests`, `MacOsDngLabPathResolutionTests`, `MacQuickActionTests`, `MetadataAndConversionTests`, `MultilingualLocalizationTests`, `ObsidianGlassMobileUiTests`, `PhotoEditorCompareTests`, `PhotoEditorTests`, `PhotoEditorZoomRegionTests`, `RenderEngineContractTests`, `RenderEngineControlSupportTests`, `RenderEngineSeamTests`, `RightSidebarScrollTests`, `ScopeRendererTests`, `ScreenshotVerificationTests`, `SettingsPersistenceTests`, `SingleInstanceIpcTests`, `SubfolderAndLightroomOptionsTests`, `ThumbnailExtractionTests`, `UpdateServiceTests`, `WindowDecorationsTests` |
+| Fast (44) | `AuditImprovementsTests`, `BackNavigationTests`, `BackupAndTrashOptionTests`, `CameraModeFixTests`, `CaptureOneIntegrationTests`, `ContextMenuAndCommandLineTests`, `FujifyEngineByteIdentityTests`, `ExportPipelineTests`, `FeatureEnhancementsTests`, `FileIntegrityTests`, `GreyCardCaptureSharpenMapperTests`, `GreyCardByteIdentityTests`, `GreyCardCustomLutTests`, `GreyCardDecodeThreadTests`, `GreyCardDngRouteTests`, `GreyCardEditMapperTests`, `GreyCardMaskConverterTests`, `GreyCardMaskTests`, `GreyCardViewportHostTests`, `GreyCardViewportStatusTests`, `LicensingAndTierGatingTests`, `LightroomPresetServiceTests`, `LocExtensionLiveBindingTests`, `LocalContrastAndDefringeTests`, `MacOsDngLabPathResolutionTests`, `MacQuickActionTests`, `MetadataAndConversionTests`, `MultilingualLocalizationTests`, `ObsidianGlassMobileUiTests`, `PhotoEditorCompareTests`, `PhotoEditorTests`, `PhotoEditorZoomRegionTests`, `RenderEngineContractTests`, `RenderEngineControlSupportTests`, `RenderEngineSeamTests`, `RightSidebarScrollTests`, `ScopeRendererTests`, `ScreenshotVerificationTests`, `SettingsPersistenceTests`, `SingleInstanceIpcTests`, `SubfolderAndLightroomOptionsTests`, `ThumbnailExtractionTests`, `UpdateServiceTests`, `WindowDecorationsTests` |
 | Native (10) | `GreyCardCompareNativeTests`, `GreyCardCustomLutNativeTests`, `GreyCardDngNativeTests`, `GreyCardFujifilmTests`, `GreyCardLensSnapshotTests`, `GreyCardMaskRenderTests`, `GreyCardPreparedCacheTests`, `GreyCardScopesTests`, `GreyCardViewportHostNativeTests`, `GreyCardViewportTests` |
 | Slow (11) | `GreyCardColorDiagnosticsTests`, `GreyCardCropDevelopTests`, `GreyCardLensTests`, `GreyCardDetailCacheTests`, `GreyCardExportMetadataTests`, `GreyCardExportParityTests`, `GreyCardExportTests`, `GreyCardNativeContractTests`, `GreyCardParityDiagnosticsTests`, `GreyCardParityTests`, `GreyCardS15PreviewTests` |
 | Study (24) | `GreyCardColorFitTests`, `GreyCardCropTimingTests`, `GreyCardDatasetAuditTests`, `GreyCardDetailCacheTimingTests`, `GreyCardDetailSampleTests`, `GreyCardDetailTimingTests`, `GreyCardDynamicRangeStudyTests`, `GreyCardExportTimingTests`, `GreyCardFujifilmFilterStudyTests`, `GreyCardFujifilmStageTimingTests`, `GreyCardLensFramingTests`, `GreyCardLensStudyTests`, `GreyCardGeometrySampleTests`, `GreyCardGeometryTimingTests`, `GreyCardGroundTruthCorpusTests`, `GreyCardGroundTruthTests`, `GreyCardMemoryReportTests`, `GreyCardPostLutSampleTests`, `GreyCardPostLutTimingTests`, `GreyCardSceneSampleTests`, `GreyCardSceneTimingTests`, `GreyCardShoulderStudyTests`, `GreyCardViewportHostTimingTests`, `GreyCardViewportSplitTimingTests` |
@@ -155,7 +155,7 @@ C1; the gate record was held until the repair `15a5823` landed. The green
 `-All` gate after that repair ran 95 classes in 726.9 s: 838 passed, 0
 failed, 11 skipped (the visual-inspection `[Fact(Skip)]` cases). The
 native categories executed (36 cases, 0 skipped: 21 in the preserved
-class logs plus 15 re-run on the same build), `DefaultEngineByteIdentityTests`
+class logs plus 15 re-run on the same build), `FujifyEngineByteIdentityTests`
 ran its 3 cases with the six SHA-256 hashes matching the
 `M2_MASKS.md` baseline unchanged, and both repaired Study classes
 executed on all three RAWs with movable deltas (D60 sharpen
@@ -169,7 +169,7 @@ sample cases now drive `GreyCardSharpenAmount` and the
 adds a legacy-field-alone no-op guard. Gate command
 `pwsh scripts/run-tests-batched.ps1 -All`: 95 classes, 838 passed, 0
 failed, 11 skipped; native ran (36, 0 skipped);
-`DefaultEngineByteIdentityTests` 3/3 with the six hashes unchanged; both
+`FujifyEngineByteIdentityTests` 3/3 with the six hashes unchanged; both
 Study classes executed on D60/X-T4/Z6 with the printed deltas above. The
 `wip/engine-switch` merge-tree dry-check was clean before and after this
 merge.
@@ -185,7 +185,7 @@ debounced fit render when the viewport arrives or changes. The full gate
 `SpotViewContractTests` ran 57, `GreyCardRetouchViewNativeTests` ran 6
 with the real D60 bodies (changed-pixel boxes printed),
 `GreyCardRetouchNativeTests` ran 2 and `GreyCardRetouchParityTests`
-passed. `DefaultEngineByteIdentityTests` ran 3/3 and its six hashes
+passed. `FujifyEngineByteIdentityTests` ran 3/3 and its six hashes
 match S33 unchanged. The vendored snapshot matched 736 files and
 `greycard_ffi.dll` stayed at fingerprint `40cde2d…` (no rebuild).
 
@@ -212,7 +212,7 @@ visual-inspection `[Fact(Skip)]` cases). Both new classes passed
 (`RecipeSchemaNoOpTests` 4, `CameraRecipeRoundTripTests` 2),
 `RenderEngineControlSupportTests` passed with the exemption, and
 `SpotViewContractTests` passed 57 under per-class batching. The native
-category ran 42 cases, 0 skipped; `DefaultEngineByteIdentityTests` ran
+category ran 42 cases, 0 skipped; `FujifyEngineByteIdentityTests` ran
 3/3 with the six SHA-256 hashes matching the `M2_MASKS.md` baseline
 unchanged. The `wip/engine-switch` merge-tree dry-check was clean before
 (`3e553a0…`) and after (`950e1ad…`) the merge.
@@ -229,7 +229,7 @@ timings). The full gate (`-All`) ran 102 class runs in 871.7 s, exit 0,
 `[Fact(Skip)]` cases). `PhotoEditorInitialPreviewTests` ran 12,
 `SpotViewContractTests` 57, `GreyCardRetouchViewNativeTests` 6 with the
 real D60 bodies, `GreyCardRetouchParityTests` 2,
-`GreyCardRetouchNativeTests` 2, and `DefaultEngineByteIdentityTests`
+`GreyCardRetouchNativeTests` 2, and `FujifyEngineByteIdentityTests`
 3/3 with the six hashes matching S33 unchanged. The native category
 ran 42 cases, 0 skipped. Snapshot 736 files and DLL fingerprint
 `40cde2d…` unchanged (no Rust change). The `wip/engine-switch`
@@ -260,7 +260,7 @@ exit 0, 0 failures; 903 cases (885 at the retouch gate plus the 18 new),
 `PhotonRecipeMapperTests` ran 18/18; `PhotoEditorRetouchRenderQueueTests`
 and `GreyCardRetouchLatencyTests` were retained and passed;
 `SpotViewContractTests` passed 57 under per-class batching; the native
-category ran 42 cases, 0 skipped; `DefaultEngineByteIdentityTests` ran
+category ran 42 cases, 0 skipped; `FujifyEngineByteIdentityTests` ran
 3/3 with the six SHA-256 hashes matching the `M2_MASKS.md` baseline
 unchanged. The `wip/engine-switch` × `master` merge-tree dry-check was
 clean before (`5a3b4649…`) and the `master` × branch dry-check was clean
@@ -287,12 +287,12 @@ renderer source changed; the live camera consumes an imported PNG LUT
 through the unchanged custom-LUT id path. This is smoke-only; the full
 `-All` gate is at the next milestone. Tier-1 smoke: the Debug win-x64
 app and Release test builds both at 0 warnings; filter
-`FullyQualifiedName~LutImportPngTests|FullyQualifiedName~OfficialLut|FullyQualifiedName~CustomLut|FullyQualifiedName~DefaultEngineByteIdentityTests`
+`FullyQualifiedName~LutImportPngTests|FullyQualifiedName~OfficialLut|FullyQualifiedName~CustomLut|FullyQualifiedName~FujifyEngineByteIdentityTests`
 ran 44 tests in 10.6 s, exit 0, 44 passed, 0 failed — PNG import 8/8
 (HALD 4 identity and lattice order, unwrapped cube detected by content,
 `.cube` byte-for-byte storage, unsupported layouts), the existing LUT
 classes and the native GreyCard custom-LUT tests retained and green,
-and `DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes
+and `FujifyEngineByteIdentityTests` 3/3 with the six SHA-256 hashes
 matching the `M2_MASKS.md` baseline unchanged. Merge-tree dry-checks:
 `wip/engine-switch` × `master` clean (`e71e6a4b…`) and `master` ×
 `feat/camera-lut-png` clean (`a417c9f7…`).
@@ -322,13 +322,13 @@ consumes an imported XMP LUT through the unchanged custom-LUT id path.
 This is smoke-only; the full `-All` gate is at the next milestone. Tier-1
 smoke: the Debug win-x64 app and Release test builds both at 0 warnings;
 filter
-`FullyQualifiedName~LutImportXmpTests|FullyQualifiedName~LutImportPngTests|FullyQualifiedName~OfficialLut|FullyQualifiedName~CustomLut|FullyQualifiedName~DefaultEngineByteIdentityTests`
+`FullyQualifiedName~LutImportXmpTests|FullyQualifiedName~LutImportPngTests|FullyQualifiedName~OfficialLut|FullyQualifiedName~CustomLut|FullyQualifiedName~FujifyEngineByteIdentityTests`
 ran 62 tests in 8 s, exit 0, 62 passed, 0 failed — XMP import 18/18
 (base85 vectors and roundtrip, identity lattice and title, stored `.cube`
 re-parse, content detection, table fallback, no-table rejection, invalid
 XML, non-RGB table type, `.cube` byte-for-byte storage, PNG regression),
 the prior 44 LUT cases retained and green, and
-`DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes matching
+`FujifyEngineByteIdentityTests` 3/3 with the six SHA-256 hashes matching
 the `M2_MASKS.md` baseline unchanged. Merge-tree dry-checks:
 `wip/engine-switch` × `master` clean (`3786c1ab…`) and `master` ×
 `feat/camera-lut-xmp` clean (`972aa149…`).
@@ -355,9 +355,9 @@ twelve language dictionaries (English, fr, es, de in `LocalizationManager.cs`
 plus the eight satellite files). This is smoke-only; the full `-All` gate is
 at the next milestone. Tier-1 smoke: the Debug win-x64 app and Release test
 builds both at 0 warnings; filter
-`FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~ObsidianGlassMobileUiTests|FullyQualifiedName~DefaultEngineByteIdentityTests`
+`FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~ObsidianGlassMobileUiTests|FullyQualifiedName~FujifyEngineByteIdentityTests`
 ran 26 tests in 3 s, exit 0, 26 passed, 0 failed;
-`DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes matching the
+`FujifyEngineByteIdentityTests` 3/3 with the six SHA-256 hashes matching the
 `M2_MASKS.md` baseline unchanged. Merge-tree dry-checks: `wip/engine-switch` ×
 `master` clean (`f9e20e93…`) and `master` × `feat/camera-ui-tint` clean
 (`b619122a…`).
@@ -381,9 +381,9 @@ added to the Photon section of `THIRD_PARTY_NOTICES.md`; the host and
 non-pointwise branches are not ported. This is smoke-only; the full `-All` gate
 is at the next milestone. Tier-1 smoke: the Debug win-x64 app and Release test
 builds both at 0 warnings; filter
-`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~DefaultEngineByteIdentityTests`
+`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~FujifyEngineByteIdentityTests`
 ran 44 tests in 2 s, exit 0, 44 passed, 0 failed (9 new camera parity cases);
-`DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes matching the
+`FujifyEngineByteIdentityTests` 3/3 with the six SHA-256 hashes matching the
 `M2_MASKS.md` baseline unchanged (editor untouched). Merge-tree dry-checks:
 `wip/engine-switch` × `master` clean (`83c45c10…`) and `master` ×
 `feat/camera-c4b` clean (`590e1789…`).
@@ -411,9 +411,9 @@ GLSL was copied. This is smoke-only; the full `-All` gate is at the next
 milestone. Tier-1 smoke: the Debug win-x64 app and the Android head compile
 target both at 0 warnings (the full APK build keeps the three pre-existing
 XA4301 duplicate-native-lib packaging notices); filter
-`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~DefaultEngineByteIdentityTests`
+`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~FujifyEngineByteIdentityTests`
 ran 47 tests in 1 s, exit 0, 47 passed, 0 failed (44 prior + 3 new GL-parity
-cases); `DefaultEngineByteIdentityTests` 3/3 with the six SHA-256 hashes
+cases); `FujifyEngineByteIdentityTests` 3/3 with the six SHA-256 hashes
 matching the `M2_MASKS.md` baseline unchanged (editor untouched). Merge-tree
 dry-checks: `wip/engine-switch` × `master` clean (`95a5a026…`) and `master` ×
 `feat/camera-c4c` clean (`f55f825f…`).
@@ -455,7 +455,7 @@ upstream GLSL was copied. This is smoke-only; the full `-All` gate is at
 the next milestone. Tier-1 smoke: the Debug win-x64 app rebuilt at 0
 warnings and the Android head at 0 errors (three pre-existing XA4301
 duplicate-native-lib packaging notices); filter
-`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~DefaultEngineByteIdentityTests`
+`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~FujifyEngineByteIdentityTests`
 ran 61 tests, exit 0, 61 passed, 0 failed (47 prior + 14 new C4d cases) both
 on the branch and again on the integrated tip. Merge-tree dry-checks:
 `wip/engine-switch` × `master` clean (`52891def…`) and `master` ×
@@ -492,7 +492,7 @@ This is smoke-only; the full `-All` gate is at the next milestone.
 Tier-1 smoke plus the touched classes: 18 class runs in 58.8 s, exit
 0, 182 tests, 182 passed, 0 failed, 0 skipped. The camera smoke filter
 covered 61 cases (`CameraRenderParityTests` 26, `CameraModeFixTests`
-14, `PhotonRecipeMapperTests` 18, `DefaultEngineByteIdentityTests` 3).
+14, `PhotonRecipeMapperTests` 18, `FujifyEngineByteIdentityTests` 3).
 The touched set ran `GreyCardRetouchRegionParityTests` 2,
 `PhotoEditorRetouchRegionVmTests` 1, `GreyCardRetouchParityTests` 2,
 `GreyCardRetouchNativeTests` 2, `GreyCardRetouchViewNativeTests` 6,
@@ -575,7 +575,7 @@ GLSL or Kotlin was copied. This is smoke-only; the full `-All` gate is
 at the next milestone. Tier-1 smoke: the Debug win-x64 app rebuilt at 0
 warnings and the Android head at 0 errors (three pre-existing XA4301
 duplicate-native-lib packaging notices); filter
-`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~DefaultEngineByteIdentityTests`
+`FullyQualifiedName~CameraRenderParityTests|FullyQualifiedName~CameraModeFixTests|FullyQualifiedName~PhotonRecipeMapperTests|FullyQualifiedName~FujifyEngineByteIdentityTests`
 ran 70 tests, exit 0, 70 passed, 0 failed (61 prior + 9 new C4e cases)
 both on the branch and again on the integrated tip. Merge-tree
 dry-checks: `wip/engine-switch` × `master` clean (`ce4934dc…`) and
@@ -597,14 +597,14 @@ native engine. It adds four status keys to all twelve languages,
 `PhotoEditorEngineSwitchTests` (Fast, five cases) and
 `docs/engine-swap/S44_ENGINE_SWITCH.md`. The switch only writes
 `EditorRenderEngine` on a user click, so the default engine is
-unchanged: `DefaultEngineByteIdentityTests` ran 3/3 with the six
+unchanged: `FujifyEngineByteIdentityTests` ran 3/3 with the six
 SHA-256 hashes matching the `M2_MASKS.md` baseline unchanged (D60
 neutral `662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` / flog2
 `21cb9a…`, Z6 neutral `8094dc…` / flog2 `4cc202…`). This is smoke-only;
 the full `-All` gate is at the next milestone. Tier-1 smoke on the
 integrated tip: the Debug win-x64 app and the Release test project both
 at 0 warnings; filter
-`PhotoEditorEngineSwitchTests|RenderEngineControlSupportTests|RenderEngineSeamTests|PhotoEditorTests|MultilingualLocalizationTests|CameraRenderParityTests|CameraModeFixTests|PhotonRecipeMapperTests|DefaultEngineByteIdentityTests`
+`PhotoEditorEngineSwitchTests|RenderEngineControlSupportTests|RenderEngineSeamTests|PhotoEditorTests|MultilingualLocalizationTests|CameraRenderParityTests|CameraModeFixTests|PhotonRecipeMapperTests|FujifyEngineByteIdentityTests`
 ran 208 tests in 14 s, exit 0, 0 failed (the five switch cases and the
 nine C4e SoftLight parity cases included).
 `PhotoEditorInitialPreviewTests` 12/12 and
@@ -637,7 +637,7 @@ category ran 45 cases across 16 classes with 0 skipped, and all 25 Study
 classes executed for real (ground truth 35.1 s, retouch latency 31.5 s,
 viewport host/split timing 24.9 s / 21.0 s). `SpotViewContractTests` is
 green under the per-class batching, as is the retouch render queue.
-`DefaultEngineByteIdentityTests` ran 3/3 with the six SHA-256 hashes
+`FujifyEngineByteIdentityTests` ran 3/3 with the six SHA-256 hashes
 matching the `M2_MASKS.md` baseline unchanged (D60 neutral `662813…` /
 flog2 `5cb590…`, X-T4 neutral `828811…` / flog2 `21cb9a…`, Z6 neutral
 `8094dc…` / flog2 `4cc202…`). A first attempt was discarded: an external
@@ -667,8 +667,8 @@ light, sRGB sharpness) exist in all 12 dictionaries. No renderer, math,
 (no concurrent merge landed). Tier-1 smoke only, not the full suite:
 `dotnet build` of `Fujify` Debug win-x64 and `Fujify.Tests` Release both
 0 warnings, 0 errors; the filtered run
-(`CameraModeFixTests|ObsidianGlassMobileUiTests|DefaultEngineByteIdentityTests`)
-passed 26/26 (14 + 9 + 3) with `DefaultEngineByteIdentityTests` 3/3 and
+(`CameraModeFixTests|ObsidianGlassMobileUiTests|FujifyEngineByteIdentityTests`)
+passed 26/26 (14 + 9 + 3) with `FujifyEngineByteIdentityTests` 3/3 and
 the six SHA-256 hashes matching the `M2_MASKS.md` baseline unchanged
 (D60 neutral `662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` /
 flog2 `21cb9a…`, Z6 neutral `8094dc…` / flog2 `4cc202…`). Owner's
@@ -704,7 +704,7 @@ localization, viewport host, engine switch, engine seam,
 `PhotoEditorTests`, optical native, compare native) exited 0 in 24.9 s;
 the 14-class retouch/mask/optical neighbour smoke exited 0 in 39.8 s.
 On the integrated master tip the eight touched classes re-ran at exit 0
-in 15.5 s. `DefaultEngineByteIdentityTests` ran 3/3 with the six
+in 15.5 s. `FujifyEngineByteIdentityTests` ran 3/3 with the six
 SHA-256 hashes matching the `M2_MASKS.md` baseline unchanged: D60
 neutral `662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` / flog2
 `21cb9a…`, Z6 neutral `8094dc…` / flog2 `4cc202…`. The vendored
@@ -733,7 +733,7 @@ suite ran 80/0 (2 ignored) and the patch regression 27/27, including the
 support, range visualizer, byte identity) ran 57/57; the compare-native
 case ran 1/1 with an active swatch, its neutral frame matching a fresh
 default; the 18-class SMOKE set exited 0 in 34.8 s with the native
-classes' 18 cases executed and 0 skipped. `DefaultEngineByteIdentityTests`
+classes' 18 cases executed and 0 skipped. `FujifyEngineByteIdentityTests`
 kept the six hashes unchanged: D60 neutral `662813…` / flog2 `5cb590…`,
 X-T4 neutral `828811…` / flog2 `21cb9a…`, Z6 neutral `8094dc…` / flog2
 `4cc202…`. The vendored snapshot matched 740 files, `greycard_ffi.dll`
@@ -789,7 +789,7 @@ and `RightSidebarScrollTests` 1 (need the headless platform runner in
 Avalonia 12). No native case was skipped: the DLL and `test_files/` were
 present.
 
-`DefaultEngineByteIdentityTests` ran 3/3 and the six SHA-256 hashes
+`FujifyEngineByteIdentityTests` ran 3/3 and the six SHA-256 hashes
 match S33/S14 byte-for-byte: D60 neutral `662813…` / flog2 `5cb590…`,
 X-T4 neutral `828811…` / flog2 `21cb9a…`, Z6 neutral `8094dc…` / flog2
 `4cc202…`. The `wip/engine-switch` × `master` merge-tree dry check is
@@ -826,7 +826,7 @@ locally) and then fails on the iOS head's pre-existing
 the GreyCard packaging.
 
 Local: `Fujify.Tests` 16/16 for the resolver, engine-switch fallback and
-`DefaultEngineByteIdentityTests` (six hashes unchanged); host
+`FujifyEngineByteIdentityTests` (six hashes unchanged); host
 `cargo check -D warnings` clean; the release `preview` and `viewport`
 tests pass; the rebuilt win-x64 library matches the fingerprint above.
 Not verified: loading win-arm64 on Windows ARM64 hardware, a Linux
@@ -848,7 +848,7 @@ and falls back to the same CPU operator on a cube readback. No native,
 ABI, `PhotoEditor*`, or RAW stacker change. Neutral H/S = 0 keeps the
 golden cube and frame hashes unchanged. Tier-1 smoke only, not the full
 suite: the render-parity class ran 45/45 and the combined smoke filter
-61/61; `DefaultEngineByteIdentityTests` ran 3/3 with the six SHA-256
+61/61; `FujifyEngineByteIdentityTests` ran 3/3 with the six SHA-256
 hashes matching the `M2_MASKS.md` baseline unchanged (D60 neutral
 `662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` / flog2 `21cb9a…`,
 Z6 neutral `8094dc…` / flog2 `4cc202…`). The full `-All` gate is at the
@@ -891,7 +891,7 @@ reasons (`IOSCameraService` has lacked `SetViewfinderHost`,
 the video members since `146ce23`; zero local diff), so its compile was
 not forced; the new method is default-implemented and a non-implementing
 fake compiles in the test project. Filtered run
-(`CameraBurstContractTests|CameraModeFixTests|DefaultEngineByteIdentityTests`)
+(`CameraBurstContractTests|CameraModeFixTests|FujifyEngineByteIdentityTests`)
 passed 20/20 (3 + 14 + 3), with the six SHA-256 hashes matching the
 `M2_MASKS.md` baseline unchanged (D60 neutral `662813…` / flog2
 `5cb590…`, X-T4 neutral `828811…` / flog2 `21cb9a…`, Z6 neutral
@@ -942,7 +942,7 @@ frozen recipe, neutral ~ ungraded, exposure lift brightens, one-frame
 ownership). Tier-1 smoke only: `Fujify` Debug win-x64 and `Fujify.Tests`
 Release 0 warnings; `Fujify.Android` Debug android-arm64 0 errors with the
 4 pre-existing XA4301 packaging warnings. Filter
-(`CameraBurstGrading|CameraBurstContractTests|CameraRenderParityTests|CameraModeFixTests|DefaultEngineByteIdentityTests`)
+(`CameraBurstGrading|CameraBurstContractTests|CameraRenderParityTests|CameraModeFixTests|FujifyEngineByteIdentityTests`)
 ran 75/75, 0 failed, 0 skipped; the six hashes are unchanged (D60 neutral
 `662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` / flog2 `21cb9a…`, Z6
 neutral `8094dc…` / flog2 `4cc202…`). Merge-tree dry checks:
@@ -1002,7 +1002,7 @@ win-x64 0 warnings, 0 errors; `Fujify.Tests` Release 0 warnings;
 `Fujify.Android` Debug android-arm64 0 errors with 0 XA4301 duplicate-native
 notices (was 4 pre-existing; the ABI 9 `Update` declarations remove them).
 Filter
-(`CameraBurstUiTests|CameraBurstContractTests|CameraRenderParityTests|CameraModeFixTests|ObsidianGlassMobileUiTests|DefaultEngineByteIdentityTests`)
+(`CameraBurstUiTests|CameraBurstContractTests|CameraRenderParityTests|CameraModeFixTests|ObsidianGlassMobileUiTests|FujifyEngineByteIdentityTests`)
 ran 78/78, 0 failed, 0 skipped (4 + 3 + 45 + 14 + 9 + 3); the six SHA-256
 hashes are unchanged (D60 neutral `662813…` / flog2 `5cb590…`, X-T4 neutral
 `828811…` / flog2 `21cb9a…`, Z6 neutral `8094dc…` / flog2 `4cc202…`).
@@ -1038,7 +1038,7 @@ classes with 0 skipped, and all 25 Study classes executed for real
 24.7 s / 21.3 s). `SpotViewContractTests` is green under the per-class
 batching, as is `PhotoEditorRetouchRenderQueueTests`. No run was
 discarded: no concurrent merge landed during the gate and no known flake
-appeared. `DefaultEngineByteIdentityTests` ran 3/3 with the six SHA-256
+appeared. `FujifyEngineByteIdentityTests` ran 3/3 with the six SHA-256
 hashes matching the `M2_MASKS.md` baseline unchanged (D60 neutral
 `662813…` / flog2 `5cb590…`, X-T4 neutral `828811…` / flog2 `21cb9a…`,
 Z6 neutral `8094dc…` / flog2 `4cc202…`). C4fg: the camera
@@ -1388,7 +1388,7 @@ default no-op.
 
 Tier-1 build-only smoke, no device: `Fujify.iOS` Release ios-arm64 0
 errors, 0 warnings (also rebuilt on the integrated tip); `Fujify` Debug
-win-x64 0 warnings, 0 errors. `DefaultEngineByteIdentityTests` ran 3/3
+win-x64 0 warnings, 0 errors. `FujifyEngineByteIdentityTests` ran 3/3
 (0 failed, 0 skipped) and the renderer source is byte-identical to master
 (`git diff 239e326..HEAD -- Fujify/ Fujify.Android/ Fujify.Tests/
 native/ tools/ presets/` empty), so the six SHA-256 hashes are unchanged
@@ -1444,11 +1444,11 @@ Tier-1 build-only smoke, no device: on the integrated tip `Fujify.iOS`
 Release ios-arm64 0 errors / 0 warnings and `Fujify` Debug win-x64 0
 warnings / 0 errors; Android Debug arm64 built on the branch tip with 0
 warnings / 0 errors (no Android file differs from master). Fast headless
-filter `CameraBurst|DefaultEngineByteIdentityTests` ran 26/26 (0 failed, 0
+filter `CameraBurst|FujifyEngineByteIdentityTests` ran 26/26 (0 failed, 0
 skipped) including the six new BGRA tests (passthrough identity with padded
 row stride and alpha drop, wrong-stride and short-plane rejection, processor
 grading and exposure lift through the shared path, enum numbering stability).
-`DefaultEngineByteIdentityTests` stayed 3/3 with the six SHA-256 hashes
+`FujifyEngineByteIdentityTests` stayed 3/3 with the six SHA-256 hashes
 identical to the `M2_MASKS.md` baseline, unchanged by the concurrent S48
 merge: D60 neutral `662813ef...` / flog2 `5cb59070...`, X-T4 neutral
 `82881108...` / flog2 `21cb9ad7...`, Z6 neutral `8094dc71...` / flog2
@@ -1460,3 +1460,546 @@ the BGRA preview photo at the requested size, per-frame callback count and
 timing, AE/AWB lock/restore feel, as-shot Exif and WB-gain values, the Skia
 JPEG fallback on devices without BGRA preview, and the whole burst ->
 grading -> gallery flow on real iPhone hardware.
+
+Camera UX overhaul milestone (2026-12-07). The camera chain landed on
+`master` through `b55108b` (options-sheet shell + level sign, video
+selector + gallery entry + persisted camera defaults, in-app gallery with
+share, camera/LUT/recipe settings on desktop and mobile, pause/resume and
+device-lost recovery, in-place pinch zoom, landscape HUD). Headless
+verification on the integrated tip: `Fujify` Debug win-x64, the Android
+Release android-arm64 APK and `Fujify.iOS` Release ios-arm64 (signing
+disabled) all build with 0 warnings / 0 errors. The full canonical gate
+`pwsh scripts/run-tests-batched.ps1 -All` ran 125 class processes in
+728.9 s: 124 exit 0 (including `CameraLevelMathTests`,
+`CameraCaptureGalleryServiceTests`, `PreferencesCameraSettingsTests`,
+`CameraLifecycleRecoveryTests`, `CameraZoomPumpTests`,
+`CameraBurstUiTests`, `CameraModeFixTests`), and
+`FujifyEngineByteIdentityTests` kept the six SHA-256 hashes identical to
+the baseline (D60 662813ef.../5cb59070..., X-T4 82881108.../21cb9ad7...,
+Z6 8094dc71.../4cc2025b...). One failure is pre-existing and unrelated:
+`GreyCardMigrationNoticeTests.InertFieldNamesListsRetiredAndOldOnlyFields`
+expects `WbShiftRed` to be inert, but `76113cc` made the Fujifilm R/B fine
+shift a supported GreyCard control; the same test fails on the session's
+base tree, so it is not a regression from the camera work and is left for
+the editor track to update. Device-unverified for the owner: the level
+direction on real hardware, the modal sheet and options entry over the
+live preview, recording with the Photo/Video selector, gallery share
+intent and thumbnail loading, the Android share chooser, camera
+settings visuals on a phone, camera defaults taking effect, lock/unlock
+and camera-stealing recovery, real pinch-zoom feel (including physical
+lens hops), and the landscape HUD on notch phones.
+
+GreyCard FFI platform CI and iOS head (2026-12-07). Branch
+`feat/greycard-platforms` merged into `master` as `c19feb7` (merge commit;
+`master` had advanced to `ee5a97c` with the camera UX milestone, so a
+fast-forward was not possible; the merge tree `4ef6a931...` equals the
+dry-run tree and the `wip/engine-switch` x `master` dry-check is clean at
+the same tree). The merge brought `master` `5ddfd84`; only
+`native/greycard_ffi/FINGERPRINT.txt` and `VENDORED_SNAPSHOT.sha256`
+conflicted and both were regenerated with `scripts/update-greycard-*.ps1`
+after the source merge rather than hand-merged. The final fingerprint is
+`b99ad6dc...` at ABI 9, the vendored snapshot matches 742 files, and the
+win-x64 DLL rebuilt with `scripts/build-greycard-ffi.ps1` matches it. The
+merge exposed two unused imports in `native/greycard_ffi/src/fill.rs` from
+the red-eye/fill port; they moved into the test module so the CI
+`RUSTFLAGS=-D warnings` build passes. CI run `47921689900` at `731444f`:
+Linux x64, Linux arm64 (native `ubuntu-24.04-arm`, no cross-compile),
+macOS/iOS and Windows all green. The optional heads job now builds the
+macOS head and both unsigned iOS device and simulator heads after
+`Fujify.iOS.csproj` passes `FujifyBundleNativeLibs=false` to the core
+project; its final `nm -gU` static-symbol probe remains red because
+`-U` lists only undefined symbols, a false negative, so the job stays
+optional. The push-triggered run needed three `gh run rerun --failed`
+attempts for macOS runner acquisition (infrastructure) before the heads
+job got a runner. Local gate: Debug win-x64 0 warnings, Release test
+project 0 warnings, 26 touched/SMOKE classes exit 0 in 45.1 s,
+`FujifyEngineByteIdentityTests` 3/3 with the six SHA-256 hashes identical
+to the baseline (D60 `662813ef...`/`5cb59070...`, X-T4
+`82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`), and the FFI
+crate's 96 lib tests plus 27 patch-regression tests pass locally.
+Device-unverified: a real iPhone load of the statically linked `gc_*`
+exports, and the camera head on hardware.
+
+Camera UX follow-ups (2026-12-08). Step 0 fixed the pre-existing red
+`GreyCardMigrationNoticeTests` fixture (WB fine-shift is a supported
+control since `76113cc`; `WbShiftRed` removed from the inert expectation)
+without touching production code: `6ec068e`. Step 1 (`30fe960`) keeps
+Android camera outputs in the app-private `GetExternalFilesDir(Documents)`
+(fallback `files/Documents`) instead of the evictable cache, migrates
+legacy `FUJI_*` cache captures via a headless `CameraCaptureStorage`
+helper, and proves the default gallery reads the Documents resolver, not
+the cache; MediaStore/share/open-RAW paths are unchanged. Step 2/3
+(`30067e8`) wires the already-persisted Auto/High/Balanced/Performance
+preview quality into the preview only: Android Camera2 preview caps step
+to 1280x720/960x540 (GPU) and 512x384/320x240 (YUV) while Auto/High keep
+today's 1920x1080/640x480 caps; the CPU path decimates to a 384/256
+long edge. GPU stream changes announce `Applies when the camera reopens`;
+capture readers, builders and encoding are untouched. `Stabilize burst`
+(default off) sets Camera2 video stabilization on the preview, still and
+JPEG-burst requests only when the device advertises `ON`; RAW burst is
+excluded and iOS reports unsupported, so the row stays hidden there.
+Step 4 was not shipped: the camera has no focus peaking (only the vendored
+GreyCard viewport does), so an intensity knob would have required a new
+Android GL pass plus an iOS CPU overlay with no device verification in
+this run; it is escalated as a separate focused workstream. Local gate:
+`Fujify` Debug win-x64, Android Release android-arm64 APK and iOS Release
+ios-arm64 (signing disabled) all build with 0 warnings / 0 errors. The full
+canonical gate `pwsh scripts/run-tests-batched.ps1 -All` ran 128 class
+processes in 692.2 s, all exit 0 (including `GreyCardMigrationNoticeTests`,
+`CameraCaptureGalleryServiceTests`, `CameraCaptureStorageTests`,
+`PreviewQualityTests`, `CameraModeFixTests`, `CameraBurstUiTests`, the
+`*NativeTests` classes and the GreyCard `*StudyTests`), and
+`FujifyEngineByteIdentityTests` kept the six SHA-256 hashes identical to
+the baseline (D60 `662813ef...`/`5cb59070...`, X-T4
+`82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`).
+Device-unverified for the owner: capture persistence across cache
+eviction/reboot, MediaStore/share of Documents-dir files, Balanced/
+Performance preview look and frame rate (including nearest-aspect stream
+choice on 4:3 sensors), the reopen notice behaviour, and the actual
+stabilization crop/effect on supported hardware.
+
+Camera Phase-1 device-bug fixes (2026-12-08). Three workstreams merged on
+top of `2ed6aef`: gallery UX (`10c9a52`), landscape viewfinder/level/HUD
+(`b4fac0b`) and front-lens switching (`061ff5a`). The gallery is now
+inset-aware, has a full-screen viewer with paging, pinch/pan/double-tap
+zoom, complete filename chrome, share/open-RAW actions, and closes back to
+the live camera instead of the editor; the HUD thumbnail is clipped and
+rounded inside its slot. Landscape no longer draws a rotated portrait
+strip: the GPU offscreen frame stays in the sensor's natural orientation,
+the live display rotation is applied at the final Skia composite with
+centre-crop fill, and the level samples the live display rotation (with a
+display-rotation snap) instead of the session cache, so 0/90/180/270 all
+read zero; iOS subtracts the interface orientation through the same math.
+The landscape top actions stack vertically (settings gear removed from the
+row), the LUT strip is a fixed vertical left rail, Photo/Video labels are
+explicitly centred, and the options sheet docks top with the recipe-panel
+blur styling. Front/back flips now share a session gate with
+start/stop/pause/resume, stale opens are dropped by generation, a stopped
+or lost pipeline is reopened cleanly on switch, and the front preview is
+mirrored in the display composite only. Capture JPEG/DNG orientation and
+pixels are unchanged (separate live rotation reads). Note: the G2 agent
+was cut off by the daily model quota mid-run; its worktree contained a
+complete fix which the orchestrator independently verified (31/31 targeted
+smoke) and committed before merging. Local gate: Fujify Debug win-x64,
+Android Release android-arm64 APK and iOS Release ios-arm64 (signing
+disabled) build with 0 warnings / 0 errors. `run-tests-batched.ps1 -All`
+ran 130 class processes in 813.3 s, all exit 0 (including
+`CameraGalleryViewerTests`, `CameraLensSwitchSerializationTests`,
+`CameraLevelMathTests`, `CameraModeFixTests`, `CameraBurstUiTests`, the
+native and GreyCard Study classes), and `FujifyEngineByteIdentityTests`
+kept the six SHA-256 hashes identical (D60 `662813ef...`/`5cb59070...`,
+X-T4 `82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`).
+Device-unverified for the owner: landscape fill/uprightness and the
+composite rotation direction on the real sensor/HAL, live-rotation
+timing while rotating and starting in landscape, level sign in
+landscape L/R and upside down (Android and iOS), vertical rails/pill
+centring/top-docked sheet, gallery viewer zoom/pan/swipe feel and insets,
+front/back flip on cold start and after lock/resume, front-preview mirror,
+and thumbnail clipping. Escalations: the options sheet appears by growing
+down from the top rather than a timed slide; reverse portrait (display
+rotation 180) is centre-fit without the extra rotation/crop applied to
+90/270; capture EXIF still uses the session-cached rotation (pre-existing,
+kept per the capture-identical guardrail); a narrow stale-device window
+remains if a close races the final publish of an in-flight open.
+
+Camera P2a video settings + DNG-to-library (2026-12-08), smoke gate only.
+Merged on top of `0a124af` (concurrent perf merge) as `5eb058e`. The camera
+settings hub gains a capability-gated Video section (resolution 720p/1080p/4K,
+codec H.264/HEVC, frame rate 30/60, bitrate quality High/Medium/Low, video
+stabilization, orientation Auto/Portrait/Landscape); only tiers the live
+session advertises are listed, and persisted defaults are clamped to them.
+Android probes MediaCodec AVC/HEVC encoders (`MediaCodecInfo.VideoCapabilities`
+size/frame-rate support) plus `ControlAvailableVideoStabilizationModes`;
+iOS probes `AVCaptureDevice.Formats` dimensions/frame-rate ranges,
+`AVCaptureMovieFileOutput.AvailableVideoCodecTypes` and the active format's
+stabilization support. The selected plan is wired into
+`AndroidCameraVideoRecorder` (mime, bitrate, frame rate, muxer rotation hint)
+and the iOS movie output (session preset, output codec/bitrate, frame
+duration, stabilization mode, connection orientation); still capture is
+untouched. Single and stacked DNG captures already called
+`PlatformSaveToGalleryCallback` with the platform DNG mime (Android MediaStore
+`image/x-adobe-dng`, iOS Photos) and the in-app gallery already classifies
+`.dng`; a headless fake-callback regression test now locks the single-DNG
+insert path. Local gate: Fujify Debug win-x64, Android Release android-arm64
+APK and iOS Release ios-arm64 (signing disabled) build with 0 warnings /
+0 errors. Targeted smoke on the integrated tip: 57/57 passed
+(`CameraVideoSettingsPlannerTests`, `CameraDngLibraryInsertTests`,
+`PreferencesCameraSettingsTests`, `CameraCaptureGalleryServiceTests`,
+`CameraBurstUiTests`, `CameraLifecycleRecoveryTests`), and
+`FujifyEngineByteIdentityTests` kept the six SHA-256 hashes identical (D60
+`662813ef...`/`5cb59070...`, X-T4 `82881108...`/`21cb9ad7...`, Z6
+`8094dc71...`/`4cc2025b...`). The full `-All` gate is not run here (next
+milestone). Device-unverified for the owner: the real per-device video
+matrix (4K/HEVC/60 fps availability), actual recording at each tier, HEVC
+playback, stabilization crop/effect, rotation-hint correctness for Auto vs
+fixed orientation, audio sync, and DNG visibility in the device Photos app
+and the in-app gallery.
+
+Camera P2b shooting settings batch 1 (2026-12-08), smoke gate only.
+Merged on top of `333a6a9` as `cab18f2` (no concurrent merge landed, so the
+integrated tip equals the tested branch tree `274073c`). Shooting toggles
+live in the camera options sheet (quick settings), with WB presets in the
+expert panel. Grid overlay (Off/Thirds/Golden, plus Crosshair/Diagonal) and
+the digital level already existed and are unchanged. New and persisted in
+`CameraSettings`: live luma histogram (wired the existing `_histBins` /
+`HistLumaPoints` scaffold through `RealTimeFilmPreviewRenderer.ApplyToPreviewBgra`,
+reduced by the new pure `CameraHistogramMath`), self-timer Off/3/5/10 s
+(`CameraSelfTimer`) that delays still + burst start with a cancel-on-retap/back
+countdown and never delays video, JPEG quality High/Medium/Low
+(`CameraJpegQuality` → encoder 92/80/65; encode-only, DNG unaffected),
+front-mirror of the graded still JPEG (`CameraCaptureMirror`, flipped after
+orientation in `ApplyRecipeToJpegFileAsync`; preview mirroring separate,
+RAW/DNG and JPEG-burst frames not mirrored), system shutter sound (Android
+`MediaActionSound.ShutterClick`, iOS `AudioServicesPlaySystemSound(1108)`
+via P/Invoke; fire-and-forget, gated by `MobileCameraSettings.ShutterSound`),
+Android volume-button shutter (activity `DispatchKeyEvent` → `CameraVolumeShutterBridge`,
+pure `CameraVolumeShutterPlanner` gates photo/running/not-busy; off by
+default), and WB preset chips Auto/Daylight/Cloudy/Shade/Tungsten/Fluorescent
+(`CameraWhiteBalancePresets` → Kelvin 5500/6500/7500/3200/4000) that set
+`WhiteBalanceAuto`/Kelvin while the custom Kelvin ruler keeps working. All 14
+new strings are added to the 12 languages. Local gate: Fujify Debug win-x64,
+Android Release android-arm64 APK and iOS Release ios-arm64 (signing
+disabled) build with 0 warnings / 0 errors. Targeted smoke on the integrated
+tip: 75/75 passed (`CameraShootingSettingsTests`, `PreferencesCameraSettingsTests`,
+`CameraVideoSettingsPlannerTests`, `CameraLevelMathTests`,
+`FujifyEngineByteIdentityTests`), and the six SHA-256 hashes are identical
+to the master baseline (D60 `662813ef...`/`5cb59070...`, X-T4
+`82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`). The full `-All`
+gate is not run here. Escalations/hidden: iOS volume-button shutter is hidden
+(no straightforward public AVFoundation mapping); front-mirror is scoped to
+the graded still JPEG only. Device-unverified for the owner: overlay visuals
+(histogram/grid/countdown placement and legibility), timer feel and
+cancellation on the real shutter/back, actual JPEG-quality file sizes and
+artifacts, front-mirror result in the saved photo, shutter-sound on both
+platforms, Android volume-key capture, and the WB preset look on real light.
+
+Camera P2c aspect ratio for preview and still/burst JPEG (2026-12-08), smoke
+gate only. Merged on top of `bb68851` as `bd91d51` (no concurrent merge
+landed; the integrated tree equals the tested branch tree `fe03739`). New
+persisted `CameraSettings.AspectRatio` (default "4:3", options 4:3 / 16:9 /
+1:1, normalized through the pure `CameraAspectRatio`, long-edge/short-edge so
+it applies to portrait and landscape alike). Camera options sheet row cycles
+the choice; the label string `CamOptionsAspect` is added to all 12 languages
+(the numeric values are not translated). Preview WYSIWYG: the CPU preview
+centre-crops the graded frame before the bitmap upload
+(`OnCameraFrameReceived`), the Android GL viewfinder applies the same centre
+crop at draw time via a new display-only `ICameraViewfinderHost.SetAspectRatio`
+(the offscreen composite, video recorder and outputs are untouched), and the
+HUD framing overlay computes its box from the same crop so grid/level/
+histogram align to the visible frame. Landscape keeps today's aspect-fill only
+for the 4:3 default; any crop uses aspect-fit. Capture: the shared grading
+seam crops after EXIF orientation + mirror (`ApplyRecipeToJpegFileAsync`) and
+the JPEG-burst seam does the same (`ApplyPreparedRecipeToBgraJpegFileAsync` /
+`CameraBurstProcessor.ProcessAsync`), so single graded JPEGs and burst frames
+share one crop and the encoded JPEG dimensions equal the preview crop. 4:3 /
+null is a true no-op (same buffer, no allocation). DNG policy: single and
+stacked DNG stay full-frame; no DefaultCropOrigin/DefaultCropSize tag was
+added because the editor-side honouring of such tags was not verified here,
+so the DNG-aspect decision is escalated, not attempted. Video is unaffected
+(video plan/codec untouched). Local gate: Fujify Debug win-x64, Android
+Release android-arm64 APK and iOS Release ios-arm64 (signing disabled) build
+with 0 warnings / 0 errors. Targeted smoke on the integrated tip: 43/43
+passed (`CameraAspectRatioTests`, `CameraBurstGradingProcessorTests`,
+`CameraBurstBgraTests`, `CameraBurstGradingConverterTests`,
+`CameraModeFixTests`, `FujifyEngineByteIdentityTests`), and the six SHA-256
+hashes are identical to master (D60 `662813ef...`/`5cb59070...`, X-T4
+`82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`). The full `-All`
+gate is not run here. Device-unverified for the owner: preview-vs-captured
+JPEG framing per aspect (portrait and landscape), GL crop/mirror/rotation
+combination correctness, HUD overlay alignment over the cropped frame,
+single and burst JPEG dimensions on real sensors, and front-camera mirror +
+aspect together. Escalation: whether DNG should also be cropped by aspect
+requires a RAW-writer/editor contract decision.
+
+Camera landscape rotate-layout HUD (2026-12-08), smoke gate only. Branch
+`feat/camera-landscape3` (`e2188ac`) merged with `--no-ff` on top of
+`8dcff2c` as `c1c31f7`; no concurrent merge landed, so the integrated tree
+equals the tested branch tree. The landscape HUD is now the portrait
+arrangement rotated: the view sizes `CameraHudOverlayGrid` to portrait
+bounds inside a clipped host and rotates it -90 degrees (counter-clockwise)
+about its centre, so the portrait bottom edge (shutter deck) lands on the
+screen's right edge and the top bar on the left. Elements wrapped in an
+`upright` `LayoutTransformControl` are counter-rotated +90 (layout
+transform, so their footprint swaps and wide chips/bars cannot overflow):
+the back button, format/REC/queue badges, PRO/Recipe/Options actions, the
+centre stack (recipe + expert modals, zoom badge, lens row), gallery and
+flip buttons, and every film-simulation chip. The Photo|Video switch and
+the round shutter intentionally stay at the layout rotation. The LUT rail
+container keeps the layout rotation; each chip is counter-rotated and
+width-limited to 88 px (`CameraHudLayout.ComputeLutItemWidth` in landscape,
+NaN in portrait) with wrapped titles. The camera options modal is now
+full-width with a tiled `UniformGrid` (2 columns portrait, 4 landscape) and
+no darkening scrim; a transparent backdrop still dismisses on an empty-area
+tap. In landscape the viewfinder slot is aspect-fitted to the P2c capture
+aspect (letterbox/pillarbox, never stretched) via the new pure
+`CameraHudLayout.ComputeViewfinderFitSize`, and the framing overlays use the
+same rectangle; portrait keeps the full-bleed host. New headless class
+`CameraHudLayoutTests` (10 cases: orientation threshold, rotated frame,
+4:3/16:9/1:1 and portrait-frame fits, unmeasured bounds, LUT width rule).
+Local gate: Fujify Debug win-x64, Android Release android-arm64 APK and iOS
+Release ios-arm64 (signing disabled) build with 0 warnings / 0 errors.
+Targeted smoke on the integrated tip: 252/252 passed (all `Camera*` test
+classes plus `FujifyEngineByteIdentityTests`), and the six SHA-256 hashes
+are identical to master (D60 `662813ef...`/`5cb59070...`, X-T4
+`82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`). The full
+`-All` gate is not run here. Device-unverified for the owner: landscape
+placement/rotation direction (shutter right, top bar left), counter-rotated
+element visuals and clipping, LUT rail item order/wrap/legibility, modal
+sizing and reachability in landscape, options tile grid density, the GL
+viewfinder slot/letterbox mapping, overlay alignment over the letterboxed
+frame, and safe-area interaction. Expect one visual iteration.
+
+Camera landscape rotate-layout revert (2026-12-08), smoke gate only. The
+rotate-layout landscape merged as `c1c31f7` was broken on device (rotated
+viewfinder, invisible HUD). `git revert -m 1 c1c31f7` on branch
+`fix/revert-landscape3` (`aebcb2d`) restores the camera UI to the pre-rotate
+tree `8dcff2c`: the previous landscape reflow HUD, the full-bleed landscape
+viewfinder, the centered 440-px options sheet with its scrim, and the
+removal of `CameraHudLayout`/`CameraHudLayoutTests`. No rotation work is
+retried here; per-element rotation remains a later step. Local gate: Fujify
+Debug win-x64, Android Release android-arm64 APK and iOS Release ios-arm64
+(signing disabled) build with 0 warnings / 0 errors. Targeted smoke:
+238/238 passed (all `Camera*` classes plus `FujifyEngineByteIdentityTests`),
+and the six SHA-256 hashes are identical to master (D60
+`662813ef...`/`5cb59070...`, X-T4 `82881108...`/`21cb9ad7...`, Z6
+`8094dc71...`/`4cc2025b...`). The full `-All` gate is not run here.
+Device-unverified for the owner: that landscape is usable again (upright
+viewfinder, visible HUD); the owner confirms on device.
+
+Camera landscape rotate HUD (2026-12-08), smoke gate only. Branch
+`feat/camera-landscape-rotate` (`e91784c`) merged with `--no-ff` on top of
+`53c0ce6` as `c15b4c4`; master did not move during the work (merge-tree of
+`wip/engine-switch` x master and master x the feature was clean), so the
+integrated tree equals the tested branch tree. The landscape HUD is again the
+portrait arrangement rotated, but the rotation is now layout-aware: the new
+`CameraHudRotationHost` measures `CameraHudOverlayGrid` at swapped (portrait)
+bounds and rotates it -90 degrees (counter-clockwise) with a render transform
+whose matrix maps the overlay rect exactly onto the padded window rect, so the
+rotated HUD covers the window and cannot be clipped to a portrait strip (the
+previous attempt sized the grid manually inside a clipping host). The host's
+padding is screen-space: portrait keeps the classic outer margin, landscape
+maps the portrait margins onto the matching screen edges. The live viewfinder
+(`ViewfinderRootGrid` and its GPU slot, overlays, level, histogram) was not
+modified, stays outside the rotated host and carries no rotation; its P2c
+aspect/overlay math is untouched. Label-bearing elements (back, format/REC/
+queue badges, PRO/Recipe/Options, recipe and expert panels, zoom badge, lens
+chips, every film chip, gallery, flip) are counter-rotated +90 with
+`LayoutTransformControl`, so their footprint swaps and they read upright; the
+round shutter and the Photo/Video switch intentionally keep the layout
+rotation. Result on screen: top bar/actions on the left edge (actions top,
+back bottom), shutter mid-right with gallery below and flip above, the
+Photo/Video switch on the outer right edge, the LUT rail vertical on the
+right and the lens row vertical just inboard of it. LUT chips are counter-
+rotated per item, width-limited to 88 px in landscape (`LutItemWidth`, NaN in
+portrait) with wrapped titles. The camera options sheet is now a full-width
+tile `UniformGrid` (2 columns portrait, 4 landscape) without a dimming scrim;
+the close button or a tap on the empty backdrop dismisses it. New headless
+`CameraHudLayoutTests` (22 cases) pin: axis/threshold, the counter-clockwise
+direction (top bar left, shutter right), matrix coverage of the padded window,
+the real host's measure/arrange in both orientations, representative-element
+containment/side placement/reading orientation at 2400x1080, 1920x1080 and
+1440x1080, viewfinder layer separation and no-clip/no-manual-rotation markup
+invariants, and the LUT width/wrap rule (markup + VM). Local gate: Fujify
+Debug win-x64, Android Release android-arm64 APK and iOS Release ios-arm64
+(signing disabled) build with 0 warnings / 0 errors. Targeted smoke on the
+merged tip: 260/260 passed (all `Camera*` test classes plus
+`FujifyEngineByteIdentityTests`), and the six SHA-256 hashes are identical
+to master (D60 `662813ef...`/`5cb59070...`, X-T4 `82881108...`/`21cb9ad7...`,
+Z6 `8094dc71...`/`4cc2025b...`). The full `-All` gate is not run here.
+Device-unverified for the owner: landscape placement/rotation direction and
+counter-rotated element visuals, touch hit-testing through the rotation,
+LUT rail order/wrap/legibility, zoom/lens rail and modal placement, options
+tile density and backdrop dismissal, safe-area mapping under a notch, and the
+GL viewfinder staying upright with the rotated HUD compositing above it.
+Expect one visual iteration.
+
+Camera landscape refinement after the owner device pass (2026-12-08), smoke
+gate only. Branch `feat/camera-landscape-refine` (`df270a0`) merged with
+`--no-ff` on top of `92ffea7` as `161746a`; master did not move during the
+work (merge-tree of `wip/engine-switch` x master and master x the feature
+was clean), so the integrated tree equals the tested branch tree. Four
+owner-reported quirks fixed. (1) Viewfinder aspect-fit: a new
+`ViewfinderFrameSlot` wraps the GPU slot, the fallback image and the framing
+overlays (grid/level/histogram); landscape sizes it with the new pure
+`CameraHudLayout.ComputeViewfinderFitSize` (full frame, or its capture crop
+when the aspect is not 4:3, aspect-fitted inside the window - letterbox/
+pillarbox, never full-bleed and never centre-cropped) and the GL surface
+fills that box; portrait keeps its full-bleed host and overlay math
+numerically unchanged. (2) LUT rail: the landscape rail moved out of the
+rotated HUD into screen space - a right-edge vertical `ScrollViewer`
+(`CameraLutRailHost`, sibling of the rotation host, just inboard of the
+shutter deck: right margin = safe inset + deck strip) that scrolls with
+normal unrotated input (a vertical finger drag scrolls the strip); the
+in-HUD rail is now portrait-only and both rails share one chip template
+(88-DIP width limit in landscape, wrapped titles, no rotation wrapper).
+(3) Top icons: the PRO / recipe / options group stacks into a vertical
+column in landscape via styles (the local Orientation attribute was removed
+because it would beat the style). (4) Sheets: the recipe/expert panels stay
+counter-rotated but are anchored flush after the top-bar strip and the
+screen bottom, with their host height capped from code-behind to the band
+between that strip and the screen-space rail, so both fit the window
+instead of sliding off the right edge. New/extended `CameraHudLayoutTests`
+(25 cases) pin the viewfinder fit math and frame-slot containment, the
+screen-space rail markup (not under the rotating host, no transforms,
+vertical scroller, right edge), the shared chip width/wrap rule, the
+vertical top-icon style (and the absence of a local Orientation), and a
+representative HUD proving element and sheet containment at 2400x1080,
+1920x1080 and 1440x1080. Local gate: Fujify Debug win-x64, Android Release
+android-arm64 APK and iOS Release ios-arm64 (signing disabled) build with
+0 warnings / 0 errors. Targeted smoke on the merged tip: 263/263 passed
+(all `Camera*` test classes plus `FujifyEngineByteIdentityTests`), and the
+six SHA-256 hashes are identical to master (D60 `662813ef...`/`5cb59070...`,
+X-T4 `82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`). The full
+`-All` gate is not run here. Device-unverified for the owner: the letterboxed
+GL preview mapping (fill vs fit) per aspect and display rotation, rail drag
+feel and scrollbar overlap, vertical icon column spacing, sheet cap at
+sensor-gesture sizes, safe-area band math under a notch, and touch input on
+the counter-rotated sheets. Expect one visual iteration.
+
+Camera landscape fit fix after the owner device pass (2026-12-08), smoke gate
+only. Branch `feat/camera-landscape-fit2` (`0058f63`) merged with `--no-ff` on
+top of `3aa62bd` as `d2f1fb3`; master did not move during the work
+(merge-tree of `wip/engine-switch` x master and master x the feature was
+clean). Two follow-ups from the device pass. (1) The camera reports its
+preview frame in sensor (portrait) orientation even on a landscape display,
+so the new aspect-fit box came out portrait inside the landscape window.
+`CameraHudLayout.ComputeViewfinderFitSize` now swaps a frame whose orientation
+differs from the window's before fitting, so a 3:4 frame in a landscape
+window produces the letterboxed 4:3 landscape box (and the 16:9 crop yields
+1440x810 -> 1920x1080 in a 2400x1080 window). (2) Hiding the in-HUD LUT rail
+in landscape widened the centre row and slid the rotated lens/zoom row
+underneath the screen-space rail; a landscape-only spacer in the HUD rail row
+(height bound to `LutItemWidth`, i.e. the strip the rotated rail used)
+reserves the band again, so the zoom row ends before the rail. Headless
+`CameraHudLayoutTests` extended to 26 cases: swapped-frame fit math (portrait-
+reported frame in landscape and portrait), the rail-band spacer markup guard,
+and a representative-layout assertion that the zoom row clears the rail at
+2400x1080, 1920x1080 and 1440x1080. Real-view headless probe at the device's
+2376x968 (with lens chips and a portrait-reported frame) confirmed the
+landscape 4:3 box (1291x968 centred) and the zoom row at 2084..2146, clear of
+the rail at 2156. Local gate: Fujify Debug win-x64, Android Release
+android-arm64 APK and iOS Release ios-arm64 (signing disabled) build with
+0 warnings / 0 errors. Targeted smoke on the merged tip: 264/264 passed (all
+`Camera*` test classes plus `FujifyEngineByteIdentityTests`), and the six
+SHA-256 hashes are identical to master (D60 `662813ef...`/`5cb59070...`, X-T4
+`82881108...`/`21cb9ad7...`, Z6 `8094dc71...`/`4cc2025b...`). The full `-All`
+gate is not run here. Device-unverified for the owner: the letterboxed GL
+preview mapping on real sensors/display rotations, the lens/rail clearance at
+other aspect ratios and font scales, and the sheets' cap with the reserved
+band. Expect one visual iteration.
+
+Fotufilm foundation, build-only smoke gate (2026-12-09). Branch
+`feat/fotufilm-foundation` (`894305b`) merged with `--no-ff` on top of
+`1326b39` as `015d86a`; master did not move during the work and merge-tree of
+`wip/engine-switch` x master and master x the feature was clean. Vendored the
+approved C++ FotufilmCore port and the 47 CC BY-SA 4.0 film profiles from the
+Photon Camera source tree (pin `v1.29.2.3`, commit `666fb29ac`) into
+`native/vendor/fotufilm/`: 158 core files plus the reference JNI bridge, 47
+stock JSONs, the rec2020 reflectance prior, and the upstream LICENSE, NOTICE
+and THIRD_PARTY_NOTICES.md. The CC BY-SA 4.0 text was added under `LICENSES/`
+and the root `THIRD_PARTY_NOTICES.md` gained the Fotufilm section with the
+engine/asset terms, dataset attributions and the Halide note (Halide is not
+linked in this build). Added `scripts/build-fotufilm-ffi-android.ps1`, which
+finds NDK 27.2, configures the NDK CMake toolchain for arm64-v8a/API 26 with
+C++17, no fast-math and no FP contraction, and compiles the vendored core plus
+the minimal C-ABI shim `native/vendor/fotufilm/fotufilm_capi.cpp`. The resulting
+`libfotufilm_ffi.so` is 30,813,152 bytes, aligned to 16 KB pages, and exports
+`ff_abi_version` and `ff_stock_count`; the `.so` and the CMake build directory
+are git-ignored and were not committed. Local gate: Fujify Debug win-x64,
+Android Release android-arm64 APK and iOS Release ios-arm64 (signing disabled)
+build with 0 warnings / 0 errors. `FujifyEngineByteIdentityTests` passed 3/3
+and the six SHA-256 hashes are identical to master (D60 `662813ef...` /
+`5cb59070...`, X-T4 `82881108...` / `21cb9ad7...`, Z6 `8094dc71...` /
+`4cc2025b...`). The full `-All` gate is not run here. This is build-verified
+only: the engine is not referenced by the app yet, so no device or runtime path
+is exercised. Next step note: the frame round-trip will need the stock-pack and
+asset-loader wiring; the current build does not link Halide or any AOT kernel.
+
+Decouple stage 2-4 (2026-12-09), smoke gate only. Branch
+`refactor/decouple-stage2` from master `1326b39`. GreyCard is now the default
+editor engine; the Fujify GPU pipeline, engine switch and GreyCard migration
+notice were removed (see `S51_STAGE2_4.md`). Debug win-x64 app and Release
+test builds: 0 warnings, 0 errors. The gate ran each touched class in its own
+test-host process (the documented one-class-per-process shape):
+
+- `RenderEngineContractTests` 17/17, `RenderEngineControlSupportTests` 9/9,
+  `RenderEngineSeamTests` 3/3, `SpotViewContractTests` 56/56,
+  `ObsidianGlassMobileUiTests` 7/7, `NativeLibraryResolverTests` 8/8,
+  `MultilingualLocalizationTests` 53/53, `SettingsPersistenceTests` 7/7,
+  `GreyCardViewportHostTests` 18/18, `CameraModeFixTests` 14/14,
+  `CameraHudLayoutTests` 26/26, `PhotoEditorTests` 63/63 (Library cases
+  excluded), all 0 skipped, exit 0.
+- Native identity ran, not skipped: `GreyCardByteIdentityTests` 6/6 (the
+  asserted GreyCard hashes below) and `FujifyEngineByteIdentityTests` 3/3
+  (six Fujify adapter hashes unchanged).
+- `PhotoEditorInitialPreviewTests` remains red at 7/10 and the two
+  `PhotoEditorTests.Library*` cases remain red; the same failures reproduce
+  on a fresh build of unmodified master, so they are pre-existing and not
+  caused by this change.
+
+Asserted GreyCard hashes (512 px long edge, `PreviewFrame.BgraBytes`):
+D60 neutral `f8f006eb…`, flog2 `35abebdf…`; X-T4 neutral `3b50d575…`,
+flog2 `f229fdb2…`; Z6 neutral `83960d97…`, flog2 `1fe739e2…`. Two separate
+`dotnet test` processes produced 6/6 each, and the constants match both runs.
+The full `-All` gate is not run here.
+
+Fotufilm C-ABI frame round-trip, smoke gate only (2026-12-10). Branch
+`feat/fotufilm-cabi-roundtrip` (`e6ee573`) merged with `--no-ff` onto master
+`729883d` as `fbebde6`; merge-tree of `wip/engine-switch` x master and master
+x the feature was clean. Master moved once during the work (editor/library
+fixes), so the smoke tier was re-run on the merged tree. The foundation stub
+became ABI v2 in `native/vendor/fotufilm/fotufilm_capi.cpp`: `ff_install`
+(stock JSON array, raw reflectance-prior bytes, grain cache directory),
+`ff_stocks` and `ff_catalogue` (interned UTF-8 owned by the library for the
+process lifetime), and `ff_build_frame`, which fills caller buffers through the
+`ff_frame_output` struct: three 33^3 RGBA cubes, 18,271 configuration floats,
+feature mask, seed, supports, halation radii, optional grain tiles and their
+cache key. Return codes are 0-7; a too-small buffer still reports the required
+cube/configuration/grain counts. `ff_abi_version`/`ff_stock_count` stay. The
+CMake project now builds the same sources with MSVC (`/O2 /fp:precise`) as well
+as the NDK. `scripts/build-fotufilm-ffi-windows.ps1` produced
+`fotufilm_ffi.dll` (1,272,832 bytes, six exports) in the git-ignored
+`Fujify/libs/win-x64`; the Android script produced `libfotufilm_ffi.so`
+(32,866,808 bytes, arm64-v8a) exporting the same six symbols. New
+`Fujify/Services/Camera/Fotufilm/FotufilmNative.cs` marshals the ABI
+(IsAvailable/LoadError through `NativeLibraryResolver`, no native exception
+escapes), and `FotufilmRoundTripTests` exercises install -> 47 stocks -> a
+55-control catalogue for `acros100` -> an 8x8 synthetic linear Rec.2020 frame.
+Measured cubes: exposure 0..1 (mean 0.638), film output -1.77..1, paper output
+-0.117..1.10; configuration 18,271 floats finite; feature mask 0x000200A0.
+`.gitattributes` pins only the binary reflectance prior as `-text` (the engine
+length-validates its raw RPR1 bytes); the stock JSONs stay `text=auto` because
+they are parsed and CRLF-insensitive. The Windows DLL is runtime-verified;
+the Android `.so` is build-verified only (load/execute on device not run).
+Self-fix: the Android head did not compile at `ae8edac` - the stage 2-4
+decouple left `NativeGpuPlatformBridge`/`INativeGpuAndroidSurfaceFactory`
+references behind - so the dead assignment in `MainActivity` and
+`AndroidNativeGpuSurfaceFactory.cs` were removed. Gate: `FotufilmRoundTripTests`
+1/1 and `GreyCardByteIdentityTests` 6/6 (hashes unchanged), 0 skipped; Debug
+win-x64, Android Release arm64 APK and iOS Release ios-arm64 unsigned build
+with 0 warnings / 0 errors. The full `-All` gate is not run here.
+
+S52 cleanup (2026-12-10), smoke gate only. Branch
+`refactor/cleanup-dropped`; removals and the red-test root causes are recorded
+in `S52_CLEANUP.md`. Two test-only/environment fixes: the initial-preview fake
+seam carries linear pixels again, and `LibraryViewModel` has an internal inline
+`UiDispatch` seam so headless tests do not depend on a running dispatcher loop.
+Debug win-x64 app and Release test builds: 0 warnings, 0 errors. One class per
+test-host process, all 0 skipped:
+
+- `SpotViewContractTests` 56, `ObsidianGlassMobileUiTests` 7,
+  `GreyCardViewportHostTests` 18, `CameraModeFixTests` 14,
+  `CameraHudLayoutTests` 26, `NativeLibraryResolverTests` 8,
+  `SettingsPersistenceTests` 7, `LocExtensionLiveBindingTests` 4,
+  `FujifyEngineByteIdentityTests` 3, `GreyCardMaskTests` 6,
+  `GreyCardEditMapperTests` 43, `GreyCardMaskRenderTests` 2,
+  `RenderEngineContractTests` 17, `RenderEngineSeamTests` 3,
+  `RenderEngineControlSupportTests` 9, `PhotoEditorInitialPreviewTests` 10.
+- `PhotoEditorTests` 65/65, including both previously red `Library*` cases.
+- `GreyCardByteIdentityTests` 6/6 natively, hashes unchanged; the batch of
+  131 capability/contract/identity/localization cases was green.
+
+`dotnet test` with two UI classes in one process can still surface the
+headless-dispatcher order issue (for example `SpotViewContractTests` after
+another class has initialized Avalonia); the per-class runner used above is the
+gate shape and is green. The full `-All` gate is not run here.

@@ -1,19 +1,19 @@
 # AGENTS.md — Fujifier (FujifyNET)
 
 ## Project
-Fujifier converts any camera RAW into DNG (Lightroom/ACR) or RAF (Capture One) with Fujifilm camera-calibration metadata to unlock film simulations, and adds a Lightroom-style editor, a Fujifilm-simulation editor, and a mobile LUT camera. Cross-platform C#/.NET 10 + Avalonia 12.1.2 on desktop (Windows/macOS/Linux) and mobile (Android/iOS), with Rust FFI for RAW decode, RAF repack, and GPU rendering. One solution `FujifyNET.sln`; there is no web/JS app. Trust config files over stale docs (some docs still say Avalonia 11 / SDK 34).
+Fujifier converts any camera RAW into DNG (Lightroom/ACR) or RAF (Capture One) with Fujifilm camera-calibration metadata to unlock film simulations, and adds a Lightroom-style editor, a Fujifilm-simulation editor, and a mobile LUT camera. Cross-platform C#/.NET 10 + Avalonia 12.1.2 on desktop (Windows/macOS/Linux) and mobile (Android/iOS), with Rust FFI for RAW decode, RAF repack, and the GreyCard editor engine. One solution `FujifyNET.sln`; there is no web/JS app. Trust config files over stale docs (some docs still say Avalonia 11 / SDK 34).
 
 ## Layout & architecture map
 - `Fujify/` — shared core (UI + logic). `WinExe` on desktop; built as `Library` for mobile/tests. Read `Fujify/AGENTS.md`.
   - `ViewModels/` MVVM state · `Views/`+`Controls/` AXAML/Skia UI · `Services/` conversion/metadata/native/dialogs/settings · `Services/PhotoEditor/` render+color+export (read its AGENTS.md) · `Services/Camera/` camera abstraction · `Common/` CLI/helpers · `Localization/` 12 languages · `RawMetadataReader.cs` EXIF reader · `libs/{RID}/` prebuilt natives.
 - `Fujify.Android/`, `Fujify.iOS/` — platform heads (read their AGENTS.md).
 - `Fujify.Tests/` — xUnit suite (read its AGENTS.md).
-- `native/dnglab_ffi/`, `native/render_gpu_ffi/` — Rust FFI (read `native/AGENTS.md`).
+- `native/dnglab_ffi/`, `native/greycard_ffi/` — Rust FFI (read `native/AGENTS.md`); `native/render_gpu_ffi/` is no longer built or packaged.
 - `tools/Raw2Raf/` — VENDORED separate git repo producing `raw2raf_ffi`. Read-only; do not modify or commit into this repo.
 - `presets/lightroom/` — 20 simulation `.xmp` presets (tracked assets).
 - `docs/`, `scripts/`, `build_assets/`, `.github/workflows/multiplatform.yml` — docs, packaging, CI.
 
-Data flow: import (`DialogService`/SAF/picker → `MainViewModel` queue) → convert (`ConversionPipelineHelper` → `RawConverterService`→`dnglab_ffi`/CLI → `MetadataService`/`DngMetadataEditor` inject UniqueCameraModel + XMP; or `RafConverterService`→`raw2raf_ffi`) → editor decode (`DngLabNative.DecodeLinearRgbAsync` → linear sRGB D65) → render (CPU `RawPhotoRenderEngine` / GPU `render_gpu_ffi`) → export (`ImageExportEncoders`/`UltraHdrJpegEncoder`) → persist (`SettingsService` settings.json, `PhotoCatalogService` editor-catalog.json).
+Data flow: import (`DialogService`/SAF/picker → `MainViewModel` queue) → convert (`ConversionPipelineHelper` → `RawConverterService`→`dnglab_ffi`/CLI → `MetadataService`/`DngMetadataEditor` inject UniqueCameraModel + XMP; or `RafConverterService`→`raw2raf_ffi`) → editor decode (`DngLabNative.DecodeLinearRgbAsync` → linear sRGB D65) → render (GreyCard native engine; the Fujify adapter is a CPU-only fallback) → export (`ImageExportEncoders`/`UltraHdrJpegEncoder`) → persist (`SettingsService` settings.json, `PhotoCatalogService` editor-catalog.json).
 
 ## Commands (from repo root unless noted; verified in CI/scripts/config)
 | Purpose | Command |

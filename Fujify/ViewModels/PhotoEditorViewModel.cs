@@ -261,17 +261,10 @@ namespace Fujify.ViewModels
         private readonly PhotoCatalogService _catalogService;
         private readonly RawPhotoRenderEngine _renderEngine;
         private IRenderEngine _renderEngineSeam;
-        private readonly RawPhotoRenderEngine _thumbRenderEngine;
-        private readonly IRenderEngine _thumbRenderEngineSeam;
+        private readonly object _thumbSeamLock = new();
+        private RawPhotoRenderEngine? _thumbRenderEngine;
+        private IRenderEngine? _thumbRenderEngineSeam;
         private readonly OfficialLutService _lutService;
-        internal GpuPhotoRenderPipeline GpuPipeline { get; } = new();
-        private volatile bool _isHardwareGpuAvailable;
-        private volatile bool _isNativeGpuAvailable;
-        private volatile bool _nativeGpuUnsupported;
-        private bool _lastNativeGpuActive;
-        private bool _lastSkiaGpuActive;
-        private bool _lastNativeGpuSurfaceVisible;
-        internal Func<GpuRenderFrame, GpuRenderFrame?, bool>? NativeGpuFrameSink { get; set; }
 
         public PhotoCatalogService CatalogService => _catalogService;
         public bool IsRenderEngineFallbackActive => !string.IsNullOrEmpty(_renderEngineSeam.Capabilities.FallbackReason);
@@ -365,10 +358,7 @@ namespace Fujify.ViewModels
             _lutService = renderEngine?.LutService ?? new OfficialLutService();
             _renderEngine = renderEngine ?? new RawPhotoRenderEngine(_lutService);
             _renderEngineSeam = RenderEngineFactory.Create(_settingsService?.Settings, _renderEngine);
-            _thumbRenderEngine = new RawPhotoRenderEngine(_lutService);
-            _thumbRenderEngineSeam = new FujifyRenderEngineAdapter(_thumbRenderEngine);
             InitializeControlSupport(_renderEngineSeam);
-            SwitchRenderEngineCommand = new AsyncRelayCommand<string>(SwitchRenderEngineAsync);
             if (IsRenderEngineFallbackActive)
             {
                 StatusMessage = RenderEngineFallbackReason ?? string.Empty;
@@ -606,7 +596,6 @@ namespace Fujify.ViewModels
         public ICommand UndoCommand { get; }
         public ICommand RedoCommand { get; }
         public ICommand SetEditorModeCommand { get; }
-        public ICommand SwitchRenderEngineCommand { get; }
         public ICommand ToggleCompareCommand { get; }
         public ICommand ZoomInCommand { get; }
         public ICommand ZoomOutCommand { get; }
@@ -876,13 +865,8 @@ namespace Fujify.ViewModels
                         RoiPreviewBitmap = null;
                         BeforePreviewBitmap = null;
                         CompareCandidateBitmap = null;
-                        ActiveGpuFrame = null;
-                        ActiveGpuRoiFrame = null;
-                        ActiveGpuRoiBounds = default;
-                        IsGpuOverlayActive = false;
                         _cachedHistRaw = null;
                         _cachedHistSourceRef = null;
-                        ClearGpuRoiCache();
                         ReferencePixelWidth = 0;
                         ReferencePixelHeight = 0;
                         ImageDimensionsText = string.Empty;
@@ -1092,202 +1076,6 @@ namespace Fujify.ViewModels
         }
         public bool HasRoiPreview => RoiPreviewBitmap != null;
 
-        private GpuRenderFrame? _activeGpuFrame;
-        internal GpuRenderFrame? ActiveGpuFrame
-        {
-            get => _activeGpuFrame;
-            private set => SetProperty(ref _activeGpuFrame, value);
-        }
-
-        private GpuRenderFrame? _activeGpuRoiFrame;
-        internal GpuRenderFrame? ActiveGpuRoiFrame
-        {
-            get => _activeGpuRoiFrame;
-            private set => SetProperty(ref _activeGpuRoiFrame, value);
-        }
-
-        private Avalonia.Rect _activeGpuRoiBounds;
-        public Avalonia.Rect ActiveGpuRoiBounds
-        {
-            get => _activeGpuRoiBounds;
-            private set => SetProperty(ref _activeGpuRoiBounds, value);
-        }
-
-        private DecodedLinearRaw? _gpuRoiSrcEffFull;
-        private DecodedLinearRaw? _gpuRoiCropRaw;
-        private int _gpuRoiCropX, _gpuRoiCropY, _gpuRoiCropW, _gpuRoiCropH;
-        private double _gpuRoiScale;
-
-        private void ClearGpuRoiCache()
-        {
-            lock (_ctsLock)
-            {
-                _gpuRoiSrcEffFull = null;
-                _gpuRoiCropRaw = null;
-                _gpuRoiCropX = _gpuRoiCropY = _gpuRoiCropW = _gpuRoiCropH = 0;
-                _gpuRoiScale = 0;
-            }
-        }
-
-        private long _gpuFrameVersion;
-        public long GpuFrameVersion
-        {
-            get => _gpuFrameVersion;
-            private set => SetProperty(ref _gpuFrameVersion, value);
-        }
-
-        private bool _isGpuOverlayActive;
-        public bool IsGpuOverlayActive
-        {
-            get => _isGpuOverlayActive;
-            private set
-            {
-                if (SetProperty(ref _isGpuOverlayActive, value))
-                {
-                    OnPropertyChanged(nameof(HasPreviewErrorBanner));
-                    RefreshNativeGpuActiveState();
-                }
-            }
-        }
-
-        private bool IsOverlayBlockingNativeGpu =>
-            !AreLutsInstalled || IsDecoding || HasPreviewErrorBanner ||
-            IsExportModalOpen || IsLutSetupOpen || IsCopySettingsModalOpen || IsImportTextRecipeModalOpen ||
-            IsCropMode || IsMaskMode || IsBeforeAfterActive || IsComparingOriginal ||
-            !IsLoupeViewMode || ShowMobileFloatingHistogram;
-
-        public bool IsNativeGpuSurfaceVisible =>
-            !OperatingSystem.IsAndroid() && HasSelectedPhoto && !_nativeGpuUnsupported &&
-            IsGpuOverlayActive && !IsOverlayBlockingNativeGpu;
-
-        public bool IsNativeGpuActive =>
-            _isNativeGpuAvailable && !_nativeGpuUnsupported && IsGpuOverlayActive && !IsOverlayBlockingNativeGpu && HasSelectedPhoto;
-
-        public bool IsSkiaGpuOverlayActive =>
-            IsGpuOverlayActive && !IsNativeGpuActive;
-
-        protected override void OnPropertyChanged(PropertyChangedEventArgs e)
-        {
-            base.OnPropertyChanged(e);
-            if (e.PropertyName is nameof(HasSelectedPhoto) or nameof(AreLutsInstalled) or nameof(IsDecoding) or
-                nameof(HasPreviewErrorBanner) or nameof(IsExportModalOpen) or nameof(IsLutSetupOpen) or
-                nameof(IsCopySettingsModalOpen) or nameof(IsImportTextRecipeModalOpen) or nameof(IsCropMode) or nameof(IsMaskMode) or
-                nameof(IsBeforeAfterActive) or nameof(IsComparingOriginal) or nameof(IsLoupeViewMode) or
-                nameof(ShowMobileFloatingHistogram))
-            {
-                RefreshNativeGpuActiveState();
-            }
-        }
-
-        private void RefreshNativeGpuActiveState()
-        {
-            bool nextSurface = IsNativeGpuSurfaceVisible;
-            if (_lastNativeGpuSurfaceVisible != nextSurface)
-            {
-                _lastNativeGpuSurfaceVisible = nextSurface;
-                base.OnPropertyChanged(new PropertyChangedEventArgs(nameof(IsNativeGpuSurfaceVisible)));
-            }
-
-            bool nextNative = IsNativeGpuActive;
-            bool nextSkia = IsSkiaGpuOverlayActive;
-            bool nativeChanged = _lastNativeGpuActive != nextNative;
-            bool skiaChanged = _lastSkiaGpuActive != nextSkia;
-            _lastNativeGpuActive = nextNative;
-            _lastSkiaGpuActive = nextSkia;
-
-            if (nativeChanged)
-            {
-                base.OnPropertyChanged(new PropertyChangedEventArgs(nameof(IsNativeGpuActive)));
-            }
-            if (skiaChanged)
-            {
-                base.OnPropertyChanged(new PropertyChangedEventArgs(nameof(IsSkiaGpuOverlayActive)));
-            }
-
-            if (nativeChanged && !nextNative && SelectedPhoto != null && !IsDecoding && !IsCropMode && !IsComparingOriginal)
-            {
-                ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
-            }
-            else if (nativeChanged && nextNative && SelectedPhoto != null && _activeGpuFrame != null)
-            {
-                NativeGpuFrameSink?.Invoke(_activeGpuFrame, _activeGpuRoiFrame);
-            }
-        }
-
-        internal void SetNativeGpuAvailable(bool available)
-        {
-            _nativeGpuUnsupported = !available;
-            if (_isNativeGpuAvailable == available && available) return;
-            _isNativeGpuAvailable = available;
-            Dispatcher.UIThread.Post(() =>
-            {
-                RefreshNativeGpuActiveState();
-                if (available)
-                {
-                    var photo = SelectedPhoto;
-                    if (photo != null && CanUseGpuInteractivePreview(photo.EditParameters, out var raw, out bool isFull, out bool isZoomedRoi) && raw != null)
-                    {
-                        var snapshot = photo.EditParameters.CloneLightweightForGpu();
-                        if (isZoomedRoi)
-                        {
-                            if (!TryUpdateGpuRoiFrameSynchronous(photo, raw, snapshot))
-                            {
-                                long gen = Interlocked.Increment(ref _renderGeneration);
-                                ScheduleGpuRoiColdPrepareAndDraw(gen, photo, raw, snapshot);
-                            }
-                        }
-                        else if (!TryUpdateGpuFrameSynchronous(photo, raw, isFull, snapshot))
-                        {
-                            long gen = Interlocked.Increment(ref _renderGeneration);
-                            ScheduleGpuColdPrepareAndDraw(gen, photo, raw, isFull, snapshot);
-                        }
-                    }
-                }
-            });
-        }
-
-        internal void SetHardwareGpuAvailable(bool available)
-        {
-            if (_isHardwareGpuAvailable == available) return;
-            _isHardwareGpuAvailable = available;
-            if (available)
-            {
-                Dispatcher.UIThread.Post(() =>
-                {
-                    var photo = SelectedPhoto;
-                    if (photo != null && CanUseGpuInteractivePreview(photo.EditParameters, out var raw, out bool isFull, out bool isZoomedRoi) && raw != null)
-                    {
-                        var snapshot = photo.EditParameters.CloneLightweightForGpu();
-                        if (isZoomedRoi)
-                        {
-                            if (!TryUpdateGpuRoiFrameSynchronous(photo, raw, snapshot))
-                            {
-                                long gen = Interlocked.Increment(ref _renderGeneration);
-                                ScheduleGpuRoiColdPrepareAndDraw(gen, photo, raw, snapshot);
-                            }
-                        }
-                        else if (!TryUpdateGpuFrameSynchronous(photo, raw, isFull, snapshot))
-                        {
-                            long gen = Interlocked.Increment(ref _renderGeneration);
-                            ScheduleGpuColdPrepareAndDraw(gen, photo, raw, isFull, snapshot);
-                        }
-                    }
-                });
-            }
-            else
-            {
-                Dispatcher.UIThread.Post(() =>
-                {
-                    bool wasOverlay = IsGpuOverlayActive;
-                    IsGpuOverlayActive = false;
-                    if (wasOverlay && SelectedPhoto != null && !IsDecoding && !IsCropMode && !IsComparingOriginal)
-                    {
-                        ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
-                    }
-                });
-            }
-        }
-
         private double _roiLeft;
         public double RoiLeft { get => _roiLeft; private set => SetProperty(ref _roiLeft, value); }
         private double _roiTop;
@@ -1372,7 +1160,27 @@ namespace Fujify.ViewModels
         private DecodedLinearRaw? GetEffectiveDisplayRaw() => _activeDisplayRaw ?? _activePreviewRaw ?? _activeDecodedRaw;
 
         private IRenderEngine AuxiliaryPreviewEngine =>
-            _renderEngineSeam.Capabilities.IsAvailable ? _renderEngineSeam : _thumbRenderEngineSeam;
+            _renderEngineSeam.Capabilities.IsAvailable ? _renderEngineSeam : ThumbRenderEngineSeam;
+
+        /// <summary>Stage 1b: the Fujify thumbnail rail is created only when
+        /// Fujify is the active engine. GreyCard thumbnails never touch it.</summary>
+        private IRenderEngine ThumbRenderEngineSeam
+        {
+            get
+            {
+                var existing = _thumbRenderEngineSeam;
+                if (existing != null) return existing;
+                lock (_thumbSeamLock)
+                {
+                    if (_thumbRenderEngineSeam == null)
+                    {
+                        _thumbRenderEngine = new RawPhotoRenderEngine(_lutService);
+                        _thumbRenderEngineSeam = new FujifyRenderEngineAdapter(_thumbRenderEngine);
+                    }
+                    return _thumbRenderEngineSeam;
+                }
+            }
+        }
 
         /// <summary>The GreyCard engine serves the open image itself; the
         /// Fujify fallback and the Fujify selected engine serve wrapped
@@ -1449,10 +1257,12 @@ namespace Fujify.ViewModels
         }
 
         /// <summary>
-        /// The Fujify linear decode behind a preview-only engine. The
-        /// decoded arrays outlive the short-lived open image.
+        /// Stage 1a: the engine-neutral linear decode behind a preview-only
+        /// engine (GreyCard). DngLabNative returns unclipped, oriented linear
+        /// sRGB; the decoded arrays outlive the short-lived open image. No
+        /// Fujify adapter or RawPhotoRenderEngine is involved.
         /// </summary>
-        private async Task<(DecodedLinearRaw Full, DecodedLinearRaw Display)?> DecodeFujifyProxyAsync(
+        private async Task<(DecodedLinearRaw Full, DecodedLinearRaw Display)?> DecodeLinearProxyAsync(
             string path,
             int maxEdge,
             bool full,
@@ -1461,13 +1271,26 @@ namespace Fujify.ViewModels
         {
             try
             {
-                using var aux = await _thumbRenderEngineSeam.OpenAsync(
-                    path,
-                    new RenderOpenOptions(MaxEdge: maxEdge, DecodeFullResolution: full, DisplayEdge: displayEdge),
-                    ct).ConfigureAwait(false);
-                return TryGetFujifyPixels(aux, out var fullRaw, out var displayRaw)
-                    ? (fullRaw, displayRaw)
-                    : null;
+                bool decodeFull = full || maxEdge <= 0;
+                int decodeEdge = decodeFull ? 0 : maxEdge;
+                var (ok, decoded, _) = await DngLabNative.DecodeLinearRgbAsync(path, decodeEdge, ct)
+                    .ConfigureAwait(false);
+                if (!ok || decoded is null)
+                {
+                    return null;
+                }
+
+                DecodedLinearRaw display = decoded;
+                if (decodeFull &&
+                    displayEdge > 0 &&
+                    Math.Max(decoded.Width, decoded.Height) > displayEdge)
+                {
+                    display = await Task.Run(
+                        () => RenderSupport.DownsampleLinearRaw(decoded, displayEdge), ct)
+                        .ConfigureAwait(false);
+                }
+
+                return (decoded, display);
             }
             catch (OperationCanceledException)
             {
@@ -1577,7 +1400,7 @@ namespace Fujify.ViewModels
         }
 
         public bool HasPreviewErrorBanner =>
-            HasSelectedPhoto && !IsDecoding && PreviewBitmap == null && !IsGpuOverlayActive && !string.IsNullOrWhiteSpace(StatusMessage);
+            HasSelectedPhoto && !IsDecoding && PreviewBitmap == null && !string.IsNullOrWhiteSpace(StatusMessage);
 
         private bool _isRendering;
         public bool IsRendering
@@ -1715,12 +1538,6 @@ namespace Fujify.ViewModels
                     if (value)
                     {
                         RoiPreviewBitmap = null;
-                        ActiveGpuRoiFrame = null;
-                        ActiveGpuRoiBounds = default;
-                        if (_activeGpuFrame != null && IsNativeGpuActive)
-                        {
-                            NativeGpuFrameSink?.Invoke(_activeGpuFrame, null);
-                        }
                     }
                     else
                     {
@@ -4339,12 +4156,11 @@ namespace Fujify.ViewModels
 
                 if (!TryGetFujifyPixels(openImage, out _, out var decoded))
                 {
-                    // A preview-only engine (GreyCard) has no linear
-                    // pixels of its own. The edit, geometry, lens and
-                    // display-linear consumers still need a Fujify
-                    // decode; keep the preview engine's open image and
-                    // take those pixels from the Fujify adapter.
-                    var proxy = await DecodeFujifyProxyAsync(
+                    // A preview-only engine (GreyCard) has no linear pixels
+                    // of its own. The edit, geometry, lens and display-linear
+                    // consumers still need linear data; decode it directly
+                    // with DngLabNative, not through the Fujify adapter.
+                    var proxy = await DecodeLinearProxyAsync(
                         item.FilePath, displayEdge, full: false, displayEdge, ct);
                     if (proxy == null)
                     {
@@ -4616,10 +4432,10 @@ namespace Fujify.ViewModels
             if (!TryGetFujifyPixels(openImage, out var fullRaw, out var displayRaw))
             {
                 // Same split as the preview open: GreyCard keeps the
-                // full-resolution develop, Fujify supplies the linear
-                // pixels the edit, geometry and display-linear consumers
-                // read.
-                var proxy = await DecodeFujifyProxyAsync(
+                // full-resolution develop; decode the linear pixels the
+                // edit, geometry and display-linear consumers read directly
+                // with DngLabNative, not through the Fujify adapter.
+                var proxy = await DecodeLinearProxyAsync(
                     item.FilePath, 0, full: true, displayEdge, ct).ConfigureAwait(false);
                 if (proxy == null)
                 {
@@ -4655,7 +4471,17 @@ namespace Fujify.ViewModels
 
                 _activeFullRaw = fullRaw;
                 _activeDisplayRaw = displayRaw;
-                ReplaceActiveImages(openImage, openImage);
+                // GreyCard has no separate display picture: a fit preview
+                // drawn from the full open resizes the whole develop on
+                // every slider tick. Keep the reduced preview open for the
+                // display seam; zoom, retouch and export use the full one.
+                IOpenImage previewImage =
+                    IsGreyCardPreviewActive &&
+                    _activePreviewOpenImage is GreyCardOpenImage reduced &&
+                    !ReferenceEquals(reduced, openImage)
+                        ? reduced
+                        : openImage;
+                ReplaceActiveImages(previewImage, openImage);
                 RebuildSeamImages();
                 bool keepLowResCropProxy = IsCropMode && _activePreviewRaw != null;
                 bool deferMobileHeavyWork = (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()) && IsFitZoom && !IsBeforeAfterActive && !IsComparingOriginal;
@@ -5014,35 +4840,6 @@ namespace Fujify.ViewModels
                 return;
             }
             var photo = SelectedPhoto;
-            var snap = photo.EditParameters.CloneLightweightForGpu();
-            if (CanUseGpuInteractivePreview(snap, out _, out _, out bool isZoomedRoi) && isZoomedRoi)
-            {
-                if (TryUpdateGpuRoiFrameSynchronous(photo, _activeFullRaw, snap))
-                {
-                    var prevGpuCts = Interlocked.Exchange(ref _zoomRoiRefreshCts, null);
-                    try { prevGpuCts?.Cancel(); } catch { }
-                    return;
-                }
-
-                var nextGpuCts = new CancellationTokenSource();
-                var prevGpu = Interlocked.Exchange(ref _zoomRoiRefreshCts, nextGpuCts);
-                try { prevGpu?.Cancel(); } catch { }
-                var gpuCt = nextGpuCts.Token;
-                _ = Task.Run(async () =>
-                {
-                    try
-                    {
-                        await Task.Delay(45, gpuCt).ConfigureAwait(false);
-                        if (gpuCt.IsCancellationRequested || IsFitZoom || IsCropMode || _isExplicitSliderDrag || SelectedPhoto != photo || _activeFullRaw == null)
-                            return;
-                        long gpuGen = Interlocked.Increment(ref _renderGeneration);
-                        ScheduleGpuRoiColdPrepareAndDraw(gpuGen, photo, _activeFullRaw, photo.EditParameters.CloneLightweightForGpu());
-                    }
-                    catch (OperationCanceledException) { }
-                }, CancellationToken.None);
-                return;
-            }
-
             var nextCts = new CancellationTokenSource();
             var prev = Interlocked.Exchange(ref _zoomRoiRefreshCts, nextCts);
             try { prev?.Cancel(); } catch { }
@@ -5128,7 +4925,6 @@ namespace Fujify.ViewModels
                     bool compare = IsComparingOriginal;
                     string? overlayMaskId = !compare ? GetActiveMaskOverlayId() : null;
                     var visualizePointColor = !compare ? GetVisualizePointColorTarget() : null;
-                    bool visualizeSpots = !compare && VisualizeSpots;
                     float baseLift = photo.BaseLiftEv;
                     float asShotK = photo.AsShotKelvin;
                     float asShotTint = photo.AsShotTint;
@@ -5175,7 +4971,7 @@ namespace Fujify.ViewModels
                             OverlayMaskId: overlayMaskId,
                             VisualizePointColor: visualizePointColor,
                             OverlayStyle: MaskOverlayStyleMode,
-                            VisualizeSpots: visualizeSpots,
+                            VisualizeSpots: false,
                             IsInteractiveDraft: true,
                             ApplyStraighten: applyStraighten,
                             UseFullResolution: true,
@@ -5227,7 +5023,7 @@ namespace Fujify.ViewModels
                             OverlayMaskId: overlayMaskId,
                             VisualizePointColor: visualizePointColor,
                             OverlayStyle: MaskOverlayStyleMode,
-                            VisualizeSpots: visualizeSpots,
+                            VisualizeSpots: false,
                             IsInteractiveDraft: true,
                             ApplyStraighten: applyStraighten,
                             DraftMaxEdge: usedReducedDraft ? targetEdge : 0,
@@ -5316,72 +5112,6 @@ namespace Fujify.ViewModels
                     await Task.Delay(delayMs, ct).ConfigureAwait(false);
                     if (ct.IsCancellationRequested || _isExplicitSliderDrag) return;
                     var photo = SelectedPhoto;
-                    if (photo != null && IsGpuOverlayActive && CanUseGpuInteractivePreview(photo.EditParameters, out var idleRaw, out _, out bool idleIsZoomed))
-                    {
-                        var snap = photo.EditParameters.CloneLightweightForGpu();
-                        if (idleIsZoomed)
-                        {
-                            // Render the whole underlying display image on idle so pan/zoom-out stays fresh everywhere
-                            var dispRaw = GetEffectiveDisplayRaw();
-                            if (dispRaw != null)
-                            {
-                                bool applyCrop = !IsCropMode;
-                                bool useSkiaRes = !IsNativeGpuActive;
-                                var effDisp = GetOrComputeTransformedRaw(photo, dispRaw, snap, isFull: false, applyCrop: applyCrop, applyStraighten: applyCrop);
-                                var dispSnap = _renderEngine.PrepareGpuBaseSnapshot(effDisp, snap, isCroppedCanvas: applyCrop, isInteractiveDraft: false, ct: ct, isRoiCache: false, includeSkiaResources: useSkiaRes);
-                                if (_renderEngine.TryResolveLut(snap, forceNeutralCompare: false, out LutCube3D? lut, out bool customFLog2, out bool customStdLog) &&
-                                    !ct.IsCancellationRequested && SelectedPhoto == photo)
-                                {
-                                    var fullFrame = new GpuRenderFrame(dispSnap, snap, photo.BaseLiftEv, photo.AsShotKelvin, photo.AsShotTint,
-                                        ForceNeutralCompare: false, effDisp.Width, effDisp.Height, lut, customFLog2, CustomLutIsStandardLog: customStdLog);
-                                    Dispatcher.UIThread.Post(() =>
-                                    {
-                                        if (!ct.IsCancellationRequested && SelectedPhoto == photo && IsGpuOverlayActive)
-                                        {
-                                            _activeGpuFrame = fullFrame;
-                                            if (IsNativeGpuActive && NativeGpuFrameSink?.Invoke(fullFrame, _activeGpuRoiFrame) == true)
-                                            {
-                                                return;
-                                            }
-                                            base.OnPropertyChanged(new PropertyChangedEventArgs(nameof(ActiveGpuFrame)));
-                                        }
-                                    });
-                                }
-                            }
-                        }
-
-                        bool needHist = !IsMobileLayout || IsMobileHistogramVisible;
-                        var histRaw = needHist ? GetTinyHistogramRaw() : null;
-                        if (histRaw != null)
-                        {
-                            var histImage = FujifyOpenImage.Wrap(
-                                histRaw, histRaw, hasFullResolution: false, sourcePath: null);
-                            var histRequest = ApplyPreviewCapabilities(new RenderPreviewRequest(
-                                IsCroppedCanvas: !IsCropMode,
-                                ApplyStraighten: !IsCropMode,
-                                IsInteractiveDraft: true));
-                            var histFrame = await _renderEngineSeam.RenderPreviewAsync(
-                                histImage, snap, photo.BaseLiftEv, photo.AsShotKelvin,
-                                photo.AsShotTint, histRequest, ct).ConfigureAwait(false);
-                            var rendered = histFrame.ToRenderedPhotoResult();
-                            if (!ct.IsCancellationRequested && SelectedPhoto == photo)
-                            {
-                                var histL = BuildHistogramPolygon(rendered.HistLuma);
-                                var histR = BuildHistogramPolygon(rendered.HistR);
-                                var histG = BuildHistogramPolygon(rendered.HistG);
-                                var histB = BuildHistogramPolygon(rendered.HistB);
-                                Dispatcher.UIThread.Post(() =>
-                                {
-                                    if (ct.IsCancellationRequested || SelectedPhoto != photo) return;
-                                    HistLumaPoints = histL;
-                                    HistRedPoints = histR;
-                                    HistGreenPoints = histG;
-                                    HistBluePoints = histB;
-                                });
-                            }
-                        }
-                        return;
-                    }
                     if (!IsFitZoom && _activeFullRaw != null && IsFullResolutionPreview && !IsCropMode)
                     {
                         int rx, ry, rw, rh;
@@ -5448,462 +5178,6 @@ namespace Fujify.ViewModels
             return null;
         }
 
-        private bool CanUseGpuInteractivePreview(RawEditParameters snapshot, out DecodedLinearRaw? sourceRaw, out bool isFullRaw) =>
-            CanUseGpuInteractivePreview(snapshot, out sourceRaw, out isFullRaw, out _);
-
-        private bool CanUseGpuInteractivePreview(RawEditParameters snapshot, out DecodedLinearRaw? sourceRaw, out bool isFullRaw, out bool isZoomedRoi)
-        {
-            sourceRaw = null;
-            isFullRaw = false;
-            isZoomedRoi = false;
-            if ((!_isHardwareGpuAvailable && !_isNativeGpuAvailable) || SelectedPhoto == null || IsCropMode || IsComparingOriginal || IsBeforeAfterActive || !IsLoupeViewMode)
-            {
-                return false;
-            }
-            // The GreyCard seam owns the picture; the Fujify Skia finish
-            // carries the old engine's retouch and colour, so it must not
-            // take the editor preview over.
-            if (IsGreyCardPreviewActive)
-            {
-                return false;
-            }
-            if (!GpuPhotoRenderPipeline.CanUseGpuFastPath(
-                    snapshot,
-                    hasOverlayMask: GetActiveMaskOverlayId() != null,
-                    visualizePointColor: GetVisualizePointColorTarget() != null,
-                    visualizeSpots: VisualizeSpots,
-                    forceNeutral: false))
-            {
-                return false;
-            }
-
-            bool zoomed = !IsFitZoom && IsFullResolutionPreview && _activeFullRaw != null;
-            if (zoomed)
-            {
-                sourceRaw = _activeFullRaw;
-                isFullRaw = true;
-                isZoomedRoi = true;
-                return true;
-            }
-
-            sourceRaw = GetEffectiveDisplayRaw();
-            return sourceRaw != null;
-        }
-
-        private bool TryGetCachedZoomedGpuRoi(
-            DecodedLinearRaw effFull,
-            out DecodedLinearRaw roiRaw,
-            out int cropX,
-            out int cropY,
-            out int cropW,
-            out int cropH)
-        {
-            int rx, ry, rw, rh, vpW, vpH;
-            lock (_ctsLock)
-            {
-                rx = _roiPxX; ry = _roiPxY; rw = _roiPxW; rh = _roiPxH;
-                vpW = _viewportPhysW > 100 ? _viewportPhysW : 1600;
-                vpH = _viewportPhysH > 100 ? _viewportPhysH : 1000;
-
-                if (_gpuRoiCropRaw != null &&
-                    ReferenceEquals(_gpuRoiSrcEffFull, effFull) &&
-                    rw > 8 && rh > 8 &&
-                    rx >= _gpuRoiCropX && ry >= _gpuRoiCropY &&
-                    (rx + rw) <= (_gpuRoiCropX + _gpuRoiCropW) &&
-                    (ry + rh) <= (_gpuRoiCropY + _gpuRoiCropH))
-                {
-                    long maxTargetPixels = Math.Max((long)(vpW * 1.25) * (long)(vpH * 1.25), 1_800_000L);
-                    double idealScale = (double)_gpuRoiCropW * _gpuRoiCropH > maxTargetPixels
-                        ? Math.Min((vpW * 1.20) / _gpuRoiCropW, (vpH * 1.20) / _gpuRoiCropH)
-                        : 1.0;
-                    if (Math.Abs(idealScale - _gpuRoiScale) <= 0.15 || (idealScale >= 0.85 && _gpuRoiScale >= 0.85))
-                    {
-                        roiRaw = _gpuRoiCropRaw;
-                        cropX = _gpuRoiCropX; cropY = _gpuRoiCropY;
-                        cropW = _gpuRoiCropW; cropH = _gpuRoiCropH;
-                        return true;
-                    }
-                }
-            }
-            roiRaw = null!;
-            cropX = cropY = cropW = cropH = 0;
-            return false;
-        }
-
-        private DecodedLinearRaw ExtractOrReuseZoomedGpuRoi(
-            DecodedLinearRaw effFull,
-            out int cropX,
-            out int cropY,
-            out int cropW,
-            out int cropH,
-            out bool coversFullCanvas)
-        {
-            int rx, ry, rw, rh, vpW, vpH;
-            lock (_ctsLock)
-            {
-                rx = _roiPxX; ry = _roiPxY; rw = _roiPxW; rh = _roiPxH;
-                vpW = _viewportPhysW > 100 ? _viewportPhysW : 1600;
-                vpH = _viewportPhysH > 100 ? _viewportPhysH : 1000;
-            }
-
-            if (rw <= 8 || rh <= 8 || ((double)rw * rh) >= (effFull.Width * (double)effFull.Height * 0.72))
-            {
-                coversFullCanvas = true;
-                cropX = 0; cropY = 0; cropW = effFull.Width; cropH = effFull.Height;
-                return effFull;
-            }
-
-            coversFullCanvas = false;
-            if (TryGetCachedZoomedGpuRoi(effFull, out var cachedRoi, out cropX, out cropY, out cropW, out cropH))
-            {
-                return cachedRoi;
-            }
-
-            // 10% pan-cushion margin around viewport ROI so micro-pans reuse the cropped GPU texture seamlessly
-            int marginX = Math.Max(48, rw / 10);
-            int marginY = Math.Max(48, rh / 10);
-            int x0 = Math.Clamp(rx - marginX, 0, Math.Max(0, effFull.Width - 1));
-            int y0 = Math.Clamp(ry - marginY, 0, Math.Max(0, effFull.Height - 1));
-            int x1 = Math.Clamp(rx + rw + marginX, x0 + 1, effFull.Width);
-            int y1 = Math.Clamp(ry + rh + marginY, y0 + 1, effFull.Height);
-            cropX = x0; cropY = y0; cropW = x1 - x0; cropH = y1 - y0;
-
-            long maxTargetPixels = Math.Max((long)(vpW * 1.25) * (long)(vpH * 1.25), 1_800_000L);
-            double scale = 1.0;
-            int dstW = cropW, dstH = cropH;
-            if ((long)cropW * cropH > maxTargetPixels && (cropW > vpW || cropH > vpH))
-            {
-                double s = Math.Min((vpW * 1.20) / cropW, (vpH * 1.20) / cropH);
-                if (s < 0.85)
-                {
-                    scale = s;
-                    dstW = Math.Max(32, (int)Math.Round(cropW * s));
-                    dstH = Math.Max(32, (int)Math.Round(cropH * s));
-                }
-            }
-
-            var roi = RenderSupport.ResampleRegionLinearRaw(effFull, cropX, cropY, cropW, cropH, dstW, dstH);
-            lock (_ctsLock)
-            {
-                _gpuRoiSrcEffFull = effFull;
-                _gpuRoiCropRaw = roi;
-                _gpuRoiCropX = cropX; _gpuRoiCropY = cropY;
-                _gpuRoiCropW = cropW; _gpuRoiCropH = cropH;
-                _gpuRoiScale = scale;
-            }
-            return roi;
-        }
-
-        private bool TryUpdateGpuRoiFrameSynchronous(EditorPhotoItem photo, DecodedLinearRaw fullSourceRaw, RawEditParameters snapshot)
-        {
-            bool applyCrop = !IsCropMode;
-            var effFull = TryGetCachedTransformedRaw(photo, fullSourceRaw, snapshot, isFull: true, applyCrop: applyCrop, applyStraighten: applyCrop);
-            if (effFull == null) return false;
-
-            if (!TryGetCachedZoomedGpuRoi(effFull, out var roiRaw, out int cropX, out int cropY, out int cropW, out int cropH))
-            {
-                int rw, rh;
-                lock (_ctsLock) { rw = _roiPxW; rh = _roiPxH; }
-                if (rw <= 8 || rh <= 8 || ((double)rw * rh) >= (effFull.Width * (double)effFull.Height * 0.72))
-                {
-                    var dispRaw = GetEffectiveDisplayRaw();
-                    if (dispRaw != null && TryUpdateGpuFrameSynchronous(photo, dispRaw, false, snapshot))
-                    {
-                        if (ActiveGpuRoiFrame != null) ActiveGpuRoiFrame = null;
-                        return true;
-                    }
-                }
-                return false;
-            }
-
-            bool useNativeDirect = _isNativeGpuAvailable && !_nativeGpuUnsupported && !IsOverlayBlockingNativeGpu;
-            var roiSnap = _renderEngine.TryGetCachedGpuBaseSnapshot(roiRaw, snapshot, isCroppedCanvas: true, isInteractiveDraft: false, isRoiCache: true, requireSkiaResources: !useNativeDirect);
-            if (roiSnap == null) return false;
-
-            if (!_renderEngine.TryResolveLut(snapshot, forceNeutralCompare: false, out LutCube3D? lut, out bool customIsFLog2, out bool customIsStdLog))
-            {
-                return false;
-            }
-
-            var roiFrame = new GpuRenderFrame(
-                roiSnap,
-                snapshot,
-                photo.BaseLiftEv,
-                photo.AsShotKelvin,
-                photo.AsShotTint,
-                ForceNeutralCompare: false,
-                FullWidth: effFull.Width,
-                FullHeight: effFull.Height,
-                FilmLut: lut,
-                CustomLutIsFLog2: customIsFLog2,
-                RoiNormX: cropX / (float)Math.Max(1, effFull.Width),
-                RoiNormY: cropY / (float)Math.Max(1, effFull.Height),
-                RoiNormW: cropW / (float)Math.Max(1, effFull.Width),
-                RoiNormH: cropH / (float)Math.Max(1, effFull.Height),
-                RoiPixelOffsetX: cropX,
-                RoiPixelOffsetY: cropY,
-                CustomLutIsStandardLog: customIsStdLog);
-
-            _activeGpuRoiBounds = new Avalonia.Rect(cropX, cropY, cropW, cropH);
-            _activeGpuRoiFrame = roiFrame;
-            if (!IsGpuOverlayActive) IsGpuOverlayActive = true;
-            if (RoiPreviewBitmap != null) RoiPreviewBitmap = null;
-            if (ReferencePixelWidth != effFull.Width) ReferencePixelWidth = effFull.Width;
-            if (ReferencePixelHeight != effFull.Height) ReferencePixelHeight = effFull.Height;
-
-            if (useNativeDirect && _activeGpuFrame != null && NativeGpuFrameSink?.Invoke(_activeGpuFrame, roiFrame) == true)
-            {
-                string nativeLabel = $"{ActiveFilmName} • Native GPU ROI";
-                if (!string.Equals(RenderTimingText, nativeLabel, StringComparison.Ordinal))
-                {
-                    RenderTimingText = nativeLabel;
-                }
-                return true;
-            }
-
-            GpuFrameVersion++;
-            OnPropertyChanged(nameof(ActiveGpuRoiBounds));
-            OnPropertyChanged(nameof(ActiveGpuRoiFrame));
-            string timingLabel = $"{ActiveFilmName} • GPU ROI";
-            if (!string.Equals(RenderTimingText, timingLabel, StringComparison.Ordinal))
-            {
-                RenderTimingText = timingLabel;
-            }
-            return true;
-        }
-
-        private void ScheduleGpuRoiColdPrepareAndDraw(long gen, EditorPhotoItem photo, DecodedLinearRaw fullSourceRaw, RawEditParameters snapshot)
-        {
-            bool useSkiaRes = !_isNativeGpuAvailable || _nativeGpuUnsupported || IsOverlayBlockingNativeGpu;
-            _ = Task.Run(() =>
-            {
-                if (Interlocked.Read(ref _renderGeneration) != gen) return;
-                bool applyCrop = !IsCropMode;
-                var effFull = GetOrComputeTransformedRaw(photo, fullSourceRaw, snapshot, isFull: true, applyCrop: applyCrop, applyStraighten: applyCrop);
-                var roiRaw = ExtractOrReuseZoomedGpuRoi(effFull, out int cropX, out int cropY, out int cropW, out int cropH, out bool coversFullCanvas);
-                if (coversFullCanvas)
-                {
-                    var dispRaw = GetEffectiveDisplayRaw() ?? effFull;
-                    var effDisp = GetOrComputeTransformedRaw(photo, dispRaw, snapshot, isFull: false, applyCrop: applyCrop, applyStraighten: applyCrop);
-                    var baseSnap = _renderEngine.PrepareGpuBaseSnapshot(effDisp, snapshot, isCroppedCanvas: applyCrop, isInteractiveDraft: false, isRoiCache: false, includeSkiaResources: useSkiaRes);
-                    if (!_renderEngine.TryResolveLut(snapshot, false, out LutCube3D? fLut, out bool fCustom, out bool fStdLog) || Interlocked.Read(ref _renderGeneration) != gen) return;
-                    var fullFrame = new GpuRenderFrame(baseSnap, snapshot, photo.BaseLiftEv, photo.AsShotKelvin, photo.AsShotTint,
-                        false, effDisp.Width, effDisp.Height, fLut, fCustom, CustomLutIsStandardLog: fStdLog);
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        if (Interlocked.Read(ref _renderGeneration) != gen || SelectedPhoto != photo) return;
-                        _activeGpuRoiFrame = null;
-                        _activeGpuRoiBounds = default;
-                        _activeGpuFrame = fullFrame;
-                        if (!IsGpuOverlayActive) IsGpuOverlayActive = true;
-                        if (IsNativeGpuActive && NativeGpuFrameSink?.Invoke(fullFrame, null) == true) return;
-                        OnPropertyChanged(nameof(ActiveGpuRoiFrame));
-                        OnPropertyChanged(nameof(ActiveGpuRoiBounds));
-                        GpuFrameVersion++;
-                        OnPropertyChanged(nameof(ActiveGpuFrame));
-                    });
-                    return;
-                }
-
-                var roiSnap = _renderEngine.PrepareGpuBaseSnapshot(roiRaw, snapshot, isCroppedCanvas: true, isInteractiveDraft: false, isRoiCache: true, includeSkiaResources: useSkiaRes);
-                GpuRenderFrame? bgFullFrame = null;
-                if (_activeGpuFrame == null)
-                {
-                    var dispRaw = GetEffectiveDisplayRaw();
-                    if (dispRaw != null)
-                    {
-                        var effDisp = GetOrComputeTransformedRaw(photo, dispRaw, snapshot, isFull: false, applyCrop: applyCrop, applyStraighten: applyCrop);
-                        var bgSnap = _renderEngine.PrepareGpuBaseSnapshot(effDisp, snapshot, isCroppedCanvas: applyCrop, isInteractiveDraft: false, isRoiCache: false, includeSkiaResources: useSkiaRes);
-                        if (_renderEngine.TryResolveLut(snapshot, false, out LutCube3D? bLut, out bool bCustom, out bool bStdLog))
-                        {
-                            bgFullFrame = new GpuRenderFrame(bgSnap, snapshot, photo.BaseLiftEv, photo.AsShotKelvin, photo.AsShotTint, false, effDisp.Width, effDisp.Height, bLut, bCustom, CustomLutIsStandardLog: bStdLog);
-                        }
-                    }
-                }
-                if (!_renderEngine.TryResolveLut(snapshot, forceNeutralCompare: false, out LutCube3D? lut, out bool customIsFLog2, out bool customIsStdLog))
-                {
-                    return;
-                }
-                if (Interlocked.Read(ref _renderGeneration) != gen) return;
-
-                var roiFrame = new GpuRenderFrame(
-                    roiSnap,
-                    snapshot,
-                    photo.BaseLiftEv,
-                    photo.AsShotKelvin,
-                    photo.AsShotTint,
-                    ForceNeutralCompare: false,
-                    FullWidth: effFull.Width,
-                    FullHeight: effFull.Height,
-                    FilmLut: lut,
-                    CustomLutIsFLog2: customIsFLog2,
-                    RoiNormX: cropX / (float)Math.Max(1, effFull.Width),
-                    RoiNormY: cropY / (float)Math.Max(1, effFull.Height),
-                    RoiNormW: cropW / (float)Math.Max(1, effFull.Width),
-                    RoiNormH: cropH / (float)Math.Max(1, effFull.Height),
-                    RoiPixelOffsetX: cropX,
-                    RoiPixelOffsetY: cropY,
-                    CustomLutIsStandardLog: customIsStdLog);
-
-                Dispatcher.UIThread.Post(() =>
-                {
-                    if (Interlocked.Read(ref _renderGeneration) != gen || SelectedPhoto != photo) return;
-                    if (!CanUseGpuInteractivePreview(photo.EditParameters, out _, out _))
-                    {
-                        IsGpuOverlayActive = false;
-                        return;
-                    }
-                    _activeGpuRoiBounds = new Avalonia.Rect(cropX, cropY, cropW, cropH);
-                    _activeGpuRoiFrame = roiFrame;
-                    if (bgFullFrame != null && _activeGpuFrame == null)
-                    {
-                        _activeGpuFrame = bgFullFrame;
-                    }
-                    if (!IsGpuOverlayActive) IsGpuOverlayActive = true;
-                    RoiPreviewBitmap = null;
-                    if (ReferencePixelWidth != effFull.Width) ReferencePixelWidth = effFull.Width;
-                    if (ReferencePixelHeight != effFull.Height) ReferencePixelHeight = effFull.Height;
-                    if (IsNativeGpuActive && _activeGpuFrame != null && NativeGpuFrameSink?.Invoke(_activeGpuFrame, roiFrame) == true)
-                    {
-                        string nativeLabel = $"{ActiveFilmName} • Native GPU ROI";
-                        if (!string.Equals(RenderTimingText, nativeLabel, StringComparison.Ordinal))
-                        {
-                            RenderTimingText = nativeLabel;
-                        }
-                        return;
-                    }
-                    OnPropertyChanged(nameof(ActiveGpuRoiBounds));
-                    OnPropertyChanged(nameof(ActiveGpuRoiFrame));
-                    GpuFrameVersion++;
-                    OnPropertyChanged(nameof(ActiveGpuFrame));
-                    string timingLabel = $"{ActiveFilmName} • GPU ROI";
-                    if (!string.Equals(RenderTimingText, timingLabel, StringComparison.Ordinal))
-                    {
-                        RenderTimingText = timingLabel;
-                    }
-                });
-            });
-        }
-
-        private bool TryUpdateGpuFrameSynchronous(EditorPhotoItem photo, DecodedLinearRaw sourceRaw, bool isFullRaw, RawEditParameters snapshot)
-        {
-            bool applyCrop = !IsCropMode;
-            var effectiveRaw = TryGetCachedTransformedRaw(photo, sourceRaw, snapshot, isFullRaw, applyCrop, applyCrop);
-            if (effectiveRaw == null) return false;
-
-            bool useNativeDirect = _isNativeGpuAvailable && !_nativeGpuUnsupported && !IsOverlayBlockingNativeGpu;
-            var baseSnap = _renderEngine.TryGetCachedGpuBaseSnapshot(effectiveRaw, snapshot, isCroppedCanvas: applyCrop, isInteractiveDraft: false, requireSkiaResources: !useNativeDirect);
-            if (baseSnap == null) return false;
-
-            if (!_renderEngine.TryResolveLut(snapshot, forceNeutralCompare: false, out LutCube3D? lut, out bool customIsFLog2, out bool customIsStdLog))
-            {
-                return false;
-            }
-
-            var frame = new GpuRenderFrame(
-                baseSnap,
-                snapshot,
-                photo.BaseLiftEv,
-                photo.AsShotKelvin,
-                photo.AsShotTint,
-                ForceNeutralCompare: false,
-                FullWidth: effectiveRaw.Width,
-                FullHeight: effectiveRaw.Height,
-                FilmLut: lut,
-                CustomLutIsFLog2: customIsFLog2,
-                CustomLutIsStandardLog: customIsStdLog);
-
-            _activeGpuFrame = frame;
-            if (!IsGpuOverlayActive) IsGpuOverlayActive = true;
-            if (RoiPreviewBitmap != null) RoiPreviewBitmap = null;
-            bool sameAspect = ReferencePixelWidth > 0 && ReferencePixelHeight > 0 &&
-                Math.Abs(((float)ReferencePixelWidth / ReferencePixelHeight) - ((float)effectiveRaw.Width / Math.Max(1, effectiveRaw.Height))) < 0.025f;
-            bool keepCanonicalFullResDims = !isFullRaw && !IsCropMode && sameAspect && ReferencePixelWidth > effectiveRaw.Width;
-            if (!keepCanonicalFullResDims)
-            {
-                if (ReferencePixelWidth != effectiveRaw.Width) ReferencePixelWidth = effectiveRaw.Width;
-                if (ReferencePixelHeight != effectiveRaw.Height) ReferencePixelHeight = effectiveRaw.Height;
-            }
-            if (useNativeDirect && NativeGpuFrameSink?.Invoke(frame, null) == true)
-            {
-                string nativeLabel = $"{ActiveFilmName} • Native GPU";
-                if (!string.Equals(RenderTimingText, nativeLabel, StringComparison.Ordinal))
-                {
-                    RenderTimingText = nativeLabel;
-                }
-                return true;
-            }
-
-            GpuFrameVersion++;
-            OnPropertyChanged(nameof(ActiveGpuFrame));
-            string timingLabel = $"{ActiveFilmName} • GPU";
-            if (!string.Equals(RenderTimingText, timingLabel, StringComparison.Ordinal))
-            {
-                RenderTimingText = timingLabel;
-            }
-            return true;
-        }
-
-        private void ScheduleGpuColdPrepareAndDraw(long gen, EditorPhotoItem photo, DecodedLinearRaw sourceRaw, bool isFullRaw, RawEditParameters snapshot)
-        {
-            bool useSkiaRes = !_isNativeGpuAvailable || _nativeGpuUnsupported || IsOverlayBlockingNativeGpu;
-            _ = Task.Run(() =>
-            {
-                if (Interlocked.Read(ref _renderGeneration) != gen) return;
-                bool applyCrop = !IsCropMode;
-                var effectiveRaw = GetOrComputeTransformedRaw(photo, sourceRaw, snapshot, isFull: isFullRaw, applyCrop: applyCrop, applyStraighten: applyCrop);
-                var baseSnap = _renderEngine.PrepareGpuBaseSnapshot(effectiveRaw, snapshot, isCroppedCanvas: applyCrop, isInteractiveDraft: false, includeSkiaResources: useSkiaRes);
-                if (!_renderEngine.TryResolveLut(snapshot, forceNeutralCompare: false, out LutCube3D? lut, out bool customIsFLog2, out bool customIsStdLog))
-                {
-                    return;
-                }
-                if (Interlocked.Read(ref _renderGeneration) != gen) return;
-
-                var frame = new GpuRenderFrame(
-                    baseSnap,
-                    snapshot,
-                    photo.BaseLiftEv,
-                    photo.AsShotKelvin,
-                    photo.AsShotTint,
-                    ForceNeutralCompare: false,
-                    FullWidth: effectiveRaw.Width,
-                    FullHeight: effectiveRaw.Height,
-                    FilmLut: lut,
-                    CustomLutIsFLog2: customIsFLog2,
-                    CustomLutIsStandardLog: customIsStdLog);
-
-                Dispatcher.UIThread.Post(() =>
-                {
-                    if (Interlocked.Read(ref _renderGeneration) != gen || SelectedPhoto != photo) return;
-                    if (!CanUseGpuInteractivePreview(photo.EditParameters, out _, out _))
-                    {
-                        IsGpuOverlayActive = false;
-                        return;
-                    }
-                    _activeGpuFrame = frame;
-                    IsGpuOverlayActive = true;
-                    RoiPreviewBitmap = null;
-                    bool sameAspect = ReferencePixelWidth > 0 && ReferencePixelHeight > 0 &&
-                        Math.Abs(((float)ReferencePixelWidth / ReferencePixelHeight) - ((float)effectiveRaw.Width / Math.Max(1, effectiveRaw.Height))) < 0.025f;
-                    bool keepCanonicalFullResDims = !isFullRaw && !IsCropMode && sameAspect && ReferencePixelWidth > effectiveRaw.Width;
-                    if (!keepCanonicalFullResDims)
-                    {
-                        if (ReferencePixelWidth != effectiveRaw.Width) ReferencePixelWidth = effectiveRaw.Width;
-                        if (ReferencePixelHeight != effectiveRaw.Height) ReferencePixelHeight = effectiveRaw.Height;
-                    }
-                    if (IsNativeGpuActive && NativeGpuFrameSink?.Invoke(frame, null) == true)
-                    {
-                        RenderTimingText = $"{ActiveFilmName} • Native GPU";
-                        return;
-                    }
-                    GpuFrameVersion++;
-                    GpuFrameVersion++;
-                    OnPropertyChanged(nameof(ActiveGpuFrame));
-                    RenderTimingText = $"{ActiveFilmName} • GPU";
-                });
-            });
-        }
-
         private void ScheduleRender(bool immediate = false, bool skipDebounce = false, bool saveToCatalog = true)
         {
             // S43: a new edit supersedes the idle whole-frame settle an
@@ -5924,63 +5198,6 @@ namespace Fujify.ViewModels
             }
 
             var photo = SelectedPhoto;
-            var gpuSnapshot = photo.EditParameters.CloneLightweightForGpu();
-            if (CanUseGpuInteractivePreview(gpuSnapshot, out var gpuSourceRaw, out bool gpuIsFull, out bool isZoomedRoi) && gpuSourceRaw != null)
-            {
-                long nowGpu = Environment.TickCount64;
-                long prevGpu = Interlocked.Exchange(ref _lastSliderChangeTicksMs, nowGpu);
-                bool rapidGpu = !immediate && !skipDebounce && (nowGpu - prevGpu) < 160;
-                bool draggingGpu = !immediate && (_isExplicitSliderDrag || rapidGpu);
-
-                var prevDraftSettle = Interlocked.Exchange(ref _settleRefineCts, null);
-                try { prevDraftSettle?.Cancel(); } catch { }
-                long gpuGen = Interlocked.Increment(ref _renderGeneration);
-
-                if (isZoomedRoi)
-                {
-                    if (TryUpdateGpuRoiFrameSynchronous(photo, gpuSourceRaw, gpuSnapshot))
-                    {
-                        _interactiveNeedsFullSettle = true;
-                        ScheduleDebouncedFullSettle(delayMs: draggingGpu ? 220 : 120);
-                    }
-                    else
-                    {
-                        ScheduleGpuRoiColdPrepareAndDraw(gpuGen, photo, gpuSourceRaw, gpuSnapshot);
-                        _interactiveNeedsFullSettle = true;
-                        ScheduleDebouncedFullSettle(delayMs: draggingGpu ? 240 : 140);
-                    }
-                }
-                else
-                {
-                    if (ActiveGpuRoiFrame != null)
-                    {
-                        ActiveGpuRoiFrame = null;
-                        ActiveGpuRoiBounds = default;
-                    }
-                    if (TryUpdateGpuFrameSynchronous(photo, gpuSourceRaw, gpuIsFull, gpuSnapshot))
-                    {
-                        _interactiveNeedsFullSettle = true;
-                        ScheduleDebouncedFullSettle(delayMs: draggingGpu ? 220 : 120);
-                    }
-                    else
-                    {
-                        ScheduleGpuColdPrepareAndDraw(gpuGen, photo, gpuSourceRaw, gpuIsFull, gpuSnapshot);
-                        _interactiveNeedsFullSettle = true;
-                        ScheduleDebouncedFullSettle(delayMs: draggingGpu ? 240 : 140);
-                    }
-                }
-
-                if (IsFilmBrowserExpanded && !draggingGpu)
-                {
-                    ScheduleFilmThumbnailsRefresh(skipDebounce: false);
-                }
-                return;
-            }
-
-            ActiveGpuRoiFrame = null;
-            ActiveGpuRoiBounds = default;
-            IsGpuOverlayActive = false;
-
             long nowMs = Environment.TickCount64;
             long prevMs = Interlocked.Exchange(ref _lastSliderChangeTicksMs, nowMs);
             bool rapidScrub = !immediate && !skipDebounce && (nowMs - prevMs) < 160;
@@ -6105,6 +5322,14 @@ namespace Fujify.ViewModels
                     }
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _thumbGeneration) != gen) return;
 
+                    if (IsGreyCardPreviewActive)
+                    {
+                        await RenderFilmThumbnailsOnGreyCardAsync(
+                            photo, filePath, baseLift, asShotK, asShotTint,
+                            options, paramsKey, gen, ct).ConfigureAwait(false);
+                        return;
+                    }
+
                     string lensKey = BuildLensCacheKey(filePath, isFull: false, snapshot);
                     DecodedLinearRaw? tinyRaw;
                     lock (_ctsLock)
@@ -6144,7 +5369,7 @@ namespace Fujify.ViewModels
 
                         snapshot.FilmProfile = opt.Id;
                         snapshot.CustomLutId = opt.CustomLutId;
-                        var frame = await _thumbRenderEngineSeam.RenderPreviewAsync(
+                        var frame = await ThumbRenderEngineSeam.RenderPreviewAsync(
                             FujifyOpenImage.Wrap(tinyRaw, tinyRaw, hasFullResolution: false, sourcePath: null),
                             snapshot, baseLift, asShotK, asShotTint,
                             ApplyPreviewCapabilities(new RenderPreviewRequest(
@@ -6181,6 +5406,93 @@ namespace Fujify.ViewModels
                     cts.Dispose();
                 }
             }, ct);
+        }
+
+        /// <summary>
+        /// Stage 1b: film-simulation thumbnails on the GreyCard engine. The
+        /// RAW is opened once at thumbnail resolution; each film profile is
+        /// rendered through the same GreyCard C ABI, so neither the Fujify
+        /// thumbnail engine nor its adapter is involved.
+        /// </summary>
+        private async Task RenderFilmThumbnailsOnGreyCardAsync(
+            EditorPhotoItem photo,
+            string filePath,
+            float baseLift,
+            float asShotK,
+            float asShotTint,
+            List<EditorFilmOption> options,
+            string paramsKey,
+            long gen,
+            CancellationToken ct)
+        {
+            var snapshot = photo.EditParameters.Clone();
+            snapshot.Clarity = 0f;
+            snapshot.Texture = 0f;
+            snapshot.Structure = 0f;
+            snapshot.Defringe = 0f;
+            snapshot.Sharpness = 0f;
+            snapshot.NoiseReduction = 0f;
+            snapshot.ColorNoiseReduction = 0f;
+            snapshot.RemoveHotPixels = false;
+            snapshot.Grain = EffectStrength.Off;
+            snapshot.GrainAmount = 0f;
+
+            IOpenImage? opened = null;
+            try
+            {
+                opened = await _renderEngineSeam.OpenAsync(
+                    filePath, new RenderOpenOptions(MaxEdge: 112), ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested || Interlocked.Read(ref _thumbGeneration) != gen) return;
+
+                int targetLong = 112;
+                int tw, th;
+                if (opened.Width >= opened.Height)
+                {
+                    tw = Math.Min(opened.Width, targetLong);
+                    th = Math.Max(1, (int)Math.Round((double)tw * opened.Height / Math.Max(1, opened.Width)));
+                }
+                else
+                {
+                    th = Math.Min(opened.Height, targetLong);
+                    tw = Math.Max(1, (int)Math.Round((double)th * opened.Width / Math.Max(1, opened.Height)));
+                }
+
+                var updates = new List<(EditorFilmOption opt, WriteableBitmap wb)>(options.Count);
+                foreach (var opt in options)
+                {
+                    if (ct.IsCancellationRequested || Interlocked.Read(ref _thumbGeneration) != gen) return;
+                    if (opt.IsSectionHeader || (opt.RequiresOfficialLut && !opt.IsInstalled)) continue;
+
+                    snapshot.FilmProfile = opt.Id;
+                    snapshot.CustomLutId = opt.CustomLutId;
+                    var request = ApplyPreviewCapabilities(new RenderPreviewRequest(
+                        TargetWidth: tw,
+                        TargetHeight: th,
+                        ImageAlreadyTransformed: true,
+                        ApplyLensCorrection: false,
+                        ApplyStraighten: false));
+                    var frame = await _renderEngineSeam.RenderPreviewAsync(
+                        opened, snapshot, baseLift, asShotK, asShotTint, request, ct)
+                        .ConfigureAwait(false);
+
+                    if (ct.IsCancellationRequested || Interlocked.Read(ref _thumbGeneration) != gen) return;
+                    updates.Add((opt, CreateWriteableBitmap(frame.ToRenderedPhotoResult())));
+                }
+
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (ct.IsCancellationRequested || Interlocked.Read(ref _thumbGeneration) != gen) return;
+                    foreach (var (opt, wb) in updates)
+                    {
+                        opt.ThumbnailPreview = wb;
+                    }
+                    _lastRenderedThumbParamsKey = paramsKey;
+                });
+            }
+            finally
+            {
+                opened?.Dispose();
+            }
         }
 
         private async Task RenderRegionPreviewAsync(
@@ -6251,7 +5563,7 @@ namespace Fujify.ViewModels
                     OverlayMaskId: overlayMaskId,
                     VisualizePointColor: visualizePointColor,
                     OverlayStyle: MaskOverlayStyleMode,
-                    VisualizeSpots: VisualizeSpots && !compare,
+                    VisualizeSpots: false,
                     IsInteractiveDraft: false,
                     ApplyStraighten: applyStraighten,
                     UseFullResolution: true,
@@ -6266,7 +5578,7 @@ namespace Fujify.ViewModels
                     greyImage.Width == raw.Width && greyImage.Height == raw.Height &&
                     CanUseViewportHost(
                         seamImage, snapshot, compare, overlayMaskId,
-                        visualizePointColor, VisualizeSpots && !compare))
+                        visualizePointColor, false))
                 {
                     RoiHostView(
                         wOut, hOut, out int hostWidth, out int hostHeight, out float hostZoom);
@@ -6446,7 +5758,7 @@ namespace Fujify.ViewModels
                     OverlayMaskId: overlayMaskId,
                     VisualizePointColor: visualizePointColor,
                     OverlayStyle: MaskOverlayStyleMode,
-                    VisualizeSpots: VisualizeSpots && !compare,
+                    VisualizeSpots: false,
                     IsInteractiveDraft: false,
                     ApplyStraighten: applyStraighten,
                     UseFullResolution: fullFit,
@@ -6462,7 +5774,7 @@ namespace Fujify.ViewModels
                 if (!ReferenceEquals(raw, _activeFullRaw) &&
                     CanUseViewportHost(
                         seamImage, snapshot, compare, overlayMaskId,
-                        visualizePointColor, VisualizeSpots && !compare) &&
+                        visualizePointColor, false) &&
                     seamImage is GreyCardOpenImage greyImage)
                 {
                     WholeHostView(
@@ -6524,28 +5836,11 @@ namespace Fujify.ViewModels
                     HistGreenPoints = histG;
                     HistBluePoints = histB;
                     UpdateScopeSource(rendered);
-                    if (!IsGpuOverlayActive)
-                    {
-                        RenderTimingText = compare
-                            ? $"Original Reference • {sw.ElapsedMilliseconds} ms"
-                            : hosted
-                                ? $"{ActiveFilmName} • GPU viewport {sw.ElapsedMilliseconds} ms"
-                                : $"{ActiveFilmName} • {sw.ElapsedMilliseconds} ms";
-                    }
-                    if (!compare && CanUseGpuInteractivePreview(snapshot, out var gpuRawAfter, out bool gpuFullAfter, out bool gpuZoomedAfter) && gpuRawAfter != null)
-                    {
-                        if (gpuZoomedAfter)
-                        {
-                            if (!TryUpdateGpuRoiFrameSynchronous(photo, gpuRawAfter, snapshot))
-                            {
-                                ScheduleGpuRoiColdPrepareAndDraw(gen, photo, gpuRawAfter, snapshot);
-                            }
-                        }
-                        else if (!TryUpdateGpuFrameSynchronous(photo, gpuRawAfter, gpuFullAfter, snapshot))
-                        {
-                            ScheduleGpuColdPrepareAndDraw(gen, photo, gpuRawAfter, gpuFullAfter, snapshot);
-                        }
-                    }
+                    RenderTimingText = compare
+                        ? $"Original Reference • {sw.ElapsedMilliseconds} ms"
+                        : hosted
+                            ? $"{ActiveFilmName} • GPU viewport {sw.ElapsedMilliseconds} ms"
+                            : $"{ActiveFilmName} • {sw.ElapsedMilliseconds} ms";
                 });
             }
             catch (OperationCanceledException) { }

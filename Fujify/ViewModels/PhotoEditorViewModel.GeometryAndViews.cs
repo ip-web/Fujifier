@@ -288,8 +288,6 @@ namespace Fujify.ViewModels
         public ICommand ToggleStraightenLineToolCommand { get; private set; } = null!;
         public ICommand AutoStraightenCommand { get; private set; } = null!;
         public ICommand CycleCropOverlayCommand { get; private set; } = null!;
-        public ICommand SetUprightModeCommand { get; private set; } = null!;
-        public ICommand ClearPerspectiveGuidesCommand { get; private set; } = null!;
         public ICommand ResetPerspectiveCommand { get; private set; } = null!;
 
         public ICommand OpenCopySettingsModalCommand { get; private set; } = null!;
@@ -322,25 +320,6 @@ namespace Fujify.ViewModels
                     CropOverlayType.Diagonal => CropOverlayType.GoldenSpiral,
                     _ => CropOverlayType.Thirds
                 };
-            });
-            SetUprightModeCommand = new RelayCommand<string>(val =>
-            {
-                if (Enum.TryParse<UprightMode>(val, true, out var mode))
-                {
-                    ApplyUprightMode(mode);
-                }
-            });
-            ClearPerspectiveGuidesCommand = new RelayCommand(() =>
-            {
-                if (SelectedPhoto == null) return;
-                RecordUndoBeforeMutation(nameof(ClearPerspectiveGuidesCommand), discrete: true);
-                CurrentEdit.PerspectiveGuides.Clear();
-                if (CurrentEdit.UprightMode == UprightMode.Guided)
-                {
-                    CurrentEdit.UprightHomography = null;
-                }
-                OnPropertyChanged(nameof(PerspectiveGuidesCount));
-                ScheduleRender(immediate: false, skipDebounce: true);
             });
             ResetPerspectiveCommand = new RelayCommand(ExecuteResetPerspective, () => SelectedPhoto != null);
 
@@ -516,16 +495,7 @@ namespace Fujify.ViewModels
             ScheduleRender(immediate: false, skipDebounce: true);
         }
 
-        // ---- Upright & Manual Perspective Transform ----
-
-        public UprightMode UprightMode => CurrentEdit.UprightMode;
-        public bool IsUprightOff => UprightMode == UprightMode.Off;
-        public bool IsUprightAuto => UprightMode == UprightMode.Auto;
-        public bool IsUprightLevel => UprightMode == UprightMode.Level;
-        public bool IsUprightVertical => UprightMode == UprightMode.Vertical;
-        public bool IsUprightFull => UprightMode == UprightMode.Full;
-        public bool IsUprightGuided => UprightMode == UprightMode.Guided;
-        public int PerspectiveGuidesCount => CurrentEdit.PerspectiveGuides.Count;
+        // ---- Manual Perspective Transform ----
 
         public float PerspectiveVertical
         {
@@ -539,42 +509,6 @@ namespace Fujify.ViewModels
             set => UpdatePerspectiveParam(p => p.PerspectiveHorizontal = Math.Clamp(value, -100f, 100f), nameof(PerspectiveHorizontal));
         }
 
-        public float PerspectiveRotate
-        {
-            get => CurrentEdit.PerspectiveRotate;
-            set => UpdatePerspectiveParam(p => p.PerspectiveRotate = Math.Clamp(value, -45f, 45f), nameof(PerspectiveRotate));
-        }
-
-        public float PerspectiveAspect
-        {
-            get => CurrentEdit.PerspectiveAspect;
-            set => UpdatePerspectiveParam(p => p.PerspectiveAspect = Math.Clamp(value, -100f, 100f), nameof(PerspectiveAspect));
-        }
-
-        public float PerspectiveScale
-        {
-            get => CurrentEdit.PerspectiveScale;
-            set => UpdatePerspectiveParam(p => p.PerspectiveScale = Math.Clamp(value, 50f, 200f), nameof(PerspectiveScale));
-        }
-
-        public float PerspectiveOffsetX
-        {
-            get => CurrentEdit.PerspectiveOffsetX;
-            set => UpdatePerspectiveParam(p => p.PerspectiveOffsetX = Math.Clamp(value, -100f, 100f), nameof(PerspectiveOffsetX));
-        }
-
-        public float PerspectiveOffsetY
-        {
-            get => CurrentEdit.PerspectiveOffsetY;
-            set => UpdatePerspectiveParam(p => p.PerspectiveOffsetY = Math.Clamp(value, -100f, 100f), nameof(PerspectiveOffsetY));
-        }
-
-        public bool PerspectiveConstrainCrop
-        {
-            get => CurrentEdit.PerspectiveConstrainCrop;
-            set => UpdatePerspectiveParam(p => p.PerspectiveConstrainCrop = value, nameof(PerspectiveConstrainCrop));
-        }
-
         private void UpdatePerspectiveParam(Action<RawEditParameters> mutator, string propName)
         {
             if (SelectedPhoto == null) return;
@@ -582,67 +516,13 @@ namespace Fujify.ViewModels
             UpdateEditParam(mutator, propName);
         }
 
-        public void ApplyUprightMode(UprightMode mode)
-        {
-            if (SelectedPhoto == null) return;
-            RecordUndoBeforeMutation(nameof(ApplyUprightMode), discrete: true);
-            CurrentEdit.UprightMode = mode;
-
-            if (mode == UprightMode.Off)
-            {
-                CurrentEdit.UprightHomography = null;
-            }
-            else if (_activeDecodedRaw != null)
-            {
-                var optical = GetOrComputeLensCorrectedRaw(SelectedPhoto, _activePreviewRaw ?? _activeDecodedRaw, CurrentEdit, isFull: false);
-                CurrentEdit.UprightHomography = PerspectiveSolver.SolveUprightHomography(optical, mode, CurrentEdit.PerspectiveGuides);
-            }
-
-            ClearLensRawCaches();
-            RaisePerspectiveBindings();
-            ScheduleRender(immediate: false, skipDebounce: true);
-        }
-
-        public void AddPerspectiveGuideNormalized(float x1, float y1, float x2, float y2)
-        {
-            if (SelectedPhoto == null) return;
-            if ((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1) < 0.0004f) return;
-
-            RecordUndoBeforeMutation(nameof(AddPerspectiveGuideNormalized), discrete: true);
-            if (CurrentEdit.PerspectiveGuides.Count >= 4)
-            {
-                CurrentEdit.PerspectiveGuides.RemoveAt(0);
-            }
-            CurrentEdit.PerspectiveGuides.Add(new PerspectiveGuide(
-                Math.Clamp(x1, 0f, 1f), Math.Clamp(y1, 0f, 1f),
-                Math.Clamp(x2, 0f, 1f), Math.Clamp(y2, 0f, 1f)));
-            CurrentEdit.UprightMode = UprightMode.Guided;
-
-            if (_activeDecodedRaw != null)
-            {
-                var optical = GetOrComputeLensCorrectedRaw(SelectedPhoto, _activePreviewRaw ?? _activeDecodedRaw, CurrentEdit, isFull: false);
-                CurrentEdit.UprightHomography = PerspectiveSolver.SolveUprightHomography(optical, UprightMode.Guided, CurrentEdit.PerspectiveGuides);
-            }
-
-            ClearLensRawCaches();
-            RaisePerspectiveBindings();
-            ScheduleRender(immediate: false, skipDebounce: true);
-        }
-
         private void ExecuteResetPerspective()
         {
             if (SelectedPhoto == null) return;
             RecordUndoBeforeMutation(nameof(ExecuteResetPerspective), discrete: true);
-            CurrentEdit.UprightMode = UprightMode.Off;
-            CurrentEdit.PerspectiveGuides.Clear();
-            CurrentEdit.UprightHomography = null;
+            CurrentEdit.StraightenAngleDeg = 0f;
             CurrentEdit.PerspectiveVertical = 0f;
             CurrentEdit.PerspectiveHorizontal = 0f;
-            CurrentEdit.PerspectiveRotate = 0f;
-            CurrentEdit.PerspectiveAspect = 0f;
-            CurrentEdit.PerspectiveScale = 100f;
-            CurrentEdit.PerspectiveOffsetX = 0f;
-            CurrentEdit.PerspectiveOffsetY = 0f;
             ClearLensRawCaches();
             RaisePerspectiveBindings();
             ScheduleRender(immediate: false, skipDebounce: true);
@@ -652,22 +532,8 @@ namespace Fujify.ViewModels
         {
             OnPropertyChanged(nameof(FlipHorizontal));
             OnPropertyChanged(nameof(FlipVertical));
-            OnPropertyChanged(nameof(UprightMode));
-            OnPropertyChanged(nameof(IsUprightOff));
-            OnPropertyChanged(nameof(IsUprightAuto));
-            OnPropertyChanged(nameof(IsUprightLevel));
-            OnPropertyChanged(nameof(IsUprightVertical));
-            OnPropertyChanged(nameof(IsUprightFull));
-            OnPropertyChanged(nameof(IsUprightGuided));
-            OnPropertyChanged(nameof(PerspectiveGuidesCount));
             OnPropertyChanged(nameof(PerspectiveVertical));
             OnPropertyChanged(nameof(PerspectiveHorizontal));
-            OnPropertyChanged(nameof(PerspectiveRotate));
-            OnPropertyChanged(nameof(PerspectiveAspect));
-            OnPropertyChanged(nameof(PerspectiveScale));
-            OnPropertyChanged(nameof(PerspectiveOffsetX));
-            OnPropertyChanged(nameof(PerspectiveOffsetY));
-            OnPropertyChanged(nameof(PerspectiveConstrainCrop));
         }
 
         // ---- Selective Copy / Paste & Auto Sync ----

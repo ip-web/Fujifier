@@ -588,12 +588,8 @@
                                     ToolTip.Tip="{Binding EngineBadgeTooltip}">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <TextBlock Text="{loc:Loc EditorEngineLabel}" FontSize="9.5" Foreground="{DynamicResource AppTextSecondaryBrush}" VerticalAlignment="Center"/>
-                                    <Button Classes="seg-btn" Classes.active="{Binding IsRenderEngineFujifyActive}"
-                                            Command="{Binding SwitchRenderEngineCommand}" CommandParameter="Fujify"
-                                            Content="Fujify" Height="20" Padding="6,1" FontSize="9" CornerRadius="8"/>
-                                    <Button Classes="seg-btn" Classes.active="{Binding IsRenderEngineGreyCardActive}"
-                                            Command="{Binding SwitchRenderEngineCommand}" CommandParameter="GreyCard"
-                                            Content="GreyCard" Height="20" Padding="5,1" FontSize="8.5" CornerRadius="8"/>
+                                    <TextBlock Text="{Binding ActiveRenderEngineName}" FontSize="9.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource AppAccentLightBrush}" VerticalAlignment="Center"/>
                                     <TextBlock Text="{Binding UnappliedControlsBadge}" FontSize="9.5" FontWeight="SemiBold" Foreground="#FFF5A623"
                                                VerticalAlignment="Center" IsVisible="{Binding HasUnappliedControls}"/>
                                 </StackPanel>
@@ -775,20 +771,8 @@
                                        Canvas.Left="0"
                                        Canvas.Top="0"
                                        Source="{Binding PreviewBitmap}"
-                                       IsVisible="{Binding !IsGpuOverlayActive}"
                                        Stretch="Fill"
                                        RenderOptions.BitmapInterpolationMode="HighQuality"/>
-                                <controls:GpuPreviewCanvas x:Name="GpuPreviewCanvas"
-                                                           Canvas.Left="0"
-                                                           Canvas.Top="0"
-                                                           MinWidth="1"
-                                                           MinHeight="1"
-                                                           IsHitTestVisible="False"
-                                                           RenderFrame="{Binding ActiveGpuFrame}"
-                                                           FrameVersion="{Binding GpuFrameVersion}"
-                                                           IsOverlayActive="{Binding IsSkiaGpuOverlayActive}"
-                                                           RoiFrame="{Binding ActiveGpuRoiFrame}"
-                                                           RoiBounds="{Binding ActiveGpuRoiBounds}"/>
                                 <Image x:Name="RoiPreviewImage"
                                        Canvas.Left="{Binding RoiLeft}"
                                        Canvas.Top="{Binding RoiTop}"
@@ -814,10 +798,7 @@
                                 <Line x:Name="CropDiag1" IsVisible="False" Stroke="#66FFFFFF" StrokeThickness="1"/>
                                 <Line x:Name="CropDiag2" IsVisible="False" Stroke="#66FFFFFF" StrokeThickness="1"/>
                                 <Line x:Name="CropStraightenLine" IsVisible="False" Stroke="#FF4DF0FF" StrokeThickness="2" StrokeDashArray="4,3"/>
-                                <Line x:Name="GuidedLine0" IsVisible="False" Stroke="#FFFFC458" StrokeThickness="2"/>
-                                <Line x:Name="GuidedLine1" IsVisible="False" Stroke="#FFFFC458" StrokeThickness="2"/>
-                                <Line x:Name="GuidedLine2" IsVisible="False" Stroke="#FFFFC458" StrokeThickness="2"/>
-                                <Line x:Name="GuidedLine3" IsVisible="False" Stroke="#FFFFC458" StrokeThickness="2"/>
+                                
                                 <Border x:Name="CropFrameBorder" BorderBrush="#FFFFFFFF" BorderThickness="1.5" Background="Transparent"/>
                                 <Border x:Name="CropHandleTL" Background="#FFFFFFFF" BorderBrush="#FF1A1B24" BorderThickness="1" CornerRadius="2"/>
                                 <Border x:Name="CropHandleTR" Background="#FFFFFFFF" BorderBrush="#FF1A1B24" BorderThickness="1" CornerRadius="2"/>
@@ -1036,13 +1017,6 @@
                                    Foreground="{DynamicResource AppTextPrimaryBrush}" TextWrapping="Wrap" TextAlignment="Center"/>
                     </Border>
 
-                    <!-- Native wgpu Direct Swapchain Viewport (bypass Avalonia/Skia during Loupe editing; hides automatically behind any overlay/Crop/Mask/modal) -->
-                    <controls:NativeGpuViewportControl x:Name="NativeGpuViewport"
-                                                       IsVisible="{Binding IsNativeGpuSurfaceVisible}"
-                                                       IsHitTestVisible="False"
-                                                       RenderFrame="{Binding ActiveGpuFrame}"
-                                                       FrameVersion="{Binding GpuFrameVersion}"
-                                                       RoiFrame="{Binding ActiveGpuRoiFrame}"/>
                     </Grid>
 
                     <!-- Docked Bottom EXIF + Render Timing Strip (outside native airspace; strict single-line clamping prevents mobile collision) -->
@@ -1320,18 +1294,6 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- GreyCard one-time migration notice: lists the Fujify-only saved values. -->
-                        <Border Classes="engine-banner" IsVisible="{Binding IsGreyCardMigrationNoticeVisible}">
-                            <StackPanel Spacing="3">
-                                <Grid ColumnDefinitions="*,Auto">
-                                    <TextBlock Grid.Column="0" Text="{loc:Loc EditorGcNoticeTitle}" FontSize="10" FontWeight="SemiBold" Foreground="#FFF5A623"/>
-                                    <Button Grid.Column="1" Classes="hyperlink" Command="{Binding DismissGreyCardMigrationNoticeCommand}"
-                                            Content="{loc:Loc EditorGcNoticeDismiss}" FontSize="9.5"/>
-                                </Grid>
-                                <TextBlock Text="{Binding GreyCardMigrationNoticeText}" Classes="engine-note"/>
-                            </StackPanel>
-                        </Border>
-
                         <!-- ACTIVE CROP & ROTATE WORKSPACE -->
                         <Border IsVisible="{Binding IsDesktopCropCardVisible}"
                                 Background="#181924" BorderBrush="{DynamicResource AppAccentBrush}" BorderThickness="1"
@@ -1362,7 +1324,7 @@
 
                                 <!-- Interactive Straighten Line Tool + Auto Level + Overlay Cycle -->
                                 <Grid ColumnDefinitions="*,*,*" ColumnSpacing="4"
-                                      IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}">
+                                      IsEnabled="{Binding Controls.GeometryKeystoneEnabled}" ToolTip.Tip="{Binding Controls.GeometryKeystoneReason}">
                                     <ToggleButton Grid.Column="0" IsChecked="{Binding IsStraightenLineToolActive, Mode=TwoWay}"
                                                   Classes="seg-btn" CornerRadius="7" Padding="4,4" FontSize="9.5"
                                                   ToolTip.Tip="Draw a line along any horizon or vertical edge" Content="📏 Line"/>
@@ -1443,20 +1405,6 @@
                                             </Button>
                                             <Button Classes="seg-btn" CornerRadius="7" Margin="1" Padding="2,4" Command="{Binding SelectMaskToolCommand}" CommandParameter="ColorRange" Classes.active="{Binding IsMaskToolColor}" ToolTip.Tip="Color Range (click photo to sample hue)">
                                                 <TextBlock Text="Color" FontSize="9"/>
-                                            </Button>
-                                        </UniformGrid>
-                                        <UniformGrid Columns="4">
-                                            <Button Classes="seg-btn" CornerRadius="7" Margin="1" Padding="2,3" Command="{Binding SelectMaskToolCommand}" CommandParameter="Subject" Classes.active="{Binding IsMaskToolSubject}" ToolTip.Tip="Select Subject">
-                                                <TextBlock Text="Subject" FontSize="8.5"/>
-                                            </Button>
-                                            <Button Classes="seg-btn" CornerRadius="7" Margin="1" Padding="2,3" Command="{Binding SelectMaskToolCommand}" CommandParameter="Sky" Classes.active="{Binding IsMaskToolSky}" ToolTip.Tip="Select Sky">
-                                                <TextBlock Text="Sky" FontSize="8.5"/>
-                                            </Button>
-                                            <Button Classes="seg-btn" CornerRadius="7" Margin="1" Padding="2,3" Command="{Binding SelectMaskToolCommand}" CommandParameter="Background" Classes.active="{Binding IsMaskToolBackground}" ToolTip.Tip="Select Background">
-                                                <TextBlock Text="Bg" FontSize="8.5"/>
-                                            </Button>
-                                            <Button Classes="seg-btn" CornerRadius="7" Margin="1" Padding="2,3" Command="{Binding SelectMaskToolCommand}" CommandParameter="ObjectSelection" Classes.active="{Binding IsMaskToolObject}" ToolTip.Tip="Object Selection (click on object in photo)">
-                                                <TextBlock Text="Object" FontSize="8.5"/>
                                             </Button>
                                         </UniformGrid>
                                     </StackPanel>
@@ -1589,9 +1537,6 @@
                                         <TextBlock Grid.Column="1" Text="{Binding BrushDensity, StringFormat='{}{0:F0}%'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                     </Grid>
                                     <Slider Classes="editor-slider" Minimum="5" Maximum="100" Value="{Binding BrushDensity}" Tag="100"/>
-                                    <CheckBox IsChecked="{Binding BrushAutoMask}" Content="Auto Mask (edge-aware)" FontSize="9.5" MinHeight="22" Padding="6,0,0,0" ToolTip.Tip="Constrain brush strokes to matching color/luma edges; hold Shift to connect lines"/>
-                                    <TextBlock Text="{Binding BrushAutoMaskNotice}" IsVisible="{Binding IsBrushAutoMaskDropped}"
-                                               FontSize="8.5" Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
                                 </StackPanel>
 
                                 <!-- Radial Gradient Feather -->
@@ -1779,12 +1724,6 @@
                                     <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding SelectedMaskTexture}" Tag="0"/>
 
                                     <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="Moiré Reduction" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
-                                        <TextBlock Grid.Column="1" Text="{Binding SelectedMaskMoire, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
-                                    </Grid>
-                                    <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding SelectedMaskMoire}" Tag="0"/>
-
-                                    <Grid ColumnDefinitions="*,Auto">
                                         <TextBlock Text="Defringe" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                         <TextBlock Grid.Column="1" Text="{Binding SelectedMaskDefringe, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                     </Grid>
@@ -1801,13 +1740,6 @@
                                         <TextBlock Grid.Column="1" Text="{Binding SelectedMaskColorSat, StringFormat='{}{0:F0}%'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                     </Grid>
                                     <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding SelectedMaskColorSat}" Tag="0"/>
-
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="Local Lens Blur" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
-                                        <TextBlock Grid.Column="1" Text="{Binding SelectedMaskLensBlur, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
-                                    </Grid>
-                                    <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding SelectedMaskLensBlur}" Tag="0"/>
-                                    <CheckBox IsChecked="{Binding SelectedMaskLensBlurOutside}" Content="Blur Outside Selection" FontSize="9.5" MinHeight="22" Padding="6,0,0,0"/>
                                 </StackPanel>
                             </StackPanel>
                         </Border>
@@ -1850,17 +1782,13 @@
                                 </Grid>
                                 <Slider Classes="editor-slider" Minimum="1" Maximum="100" Value="{Binding SpotOpacity}" Tag="100"/>
 
-                                <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
-                                    <CheckBox Grid.Column="0" IsChecked="{Binding VisualizeSpots}" Content="Visualize Spots" FontSize="9.5" MinHeight="22" Padding="6,0,0,0"/>
-                                    <TextBlock Grid.Column="1" Text="{Binding SpotsCountLabel}" FontSize="9.5" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
-                                </Grid>
+                                <TextBlock Text="{Binding SpotsCountLabel}" FontSize="9.5" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
 
                                 <UniformGrid Columns="3" ColumnSpacing="4">
                                     <Button Classes="secondary compact-action" Command="{Binding FindDustSpotsCommand}" Content="Find Dust" FontSize="9"/>
                                     <Button Classes="secondary compact-action" Command="{Binding FindBlemishesCommand}" Content="Find Blemishes" FontSize="9"/>
                                     <Button Classes="secondary compact-action" Command="{Binding UndoLastSpotCommand}" Content="Undo Spot" FontSize="9"/>
                                 </UniformGrid>
-                                <TextBlock Text="{Binding RetouchUnsupportedNotice}" FontSize="8.5" Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
                                 <TextBlock Text="Click/drag to retouch; Alt+click sets Clone/Heal source." FontSize="8.5" Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
@@ -2411,16 +2339,7 @@
                                 <!-- Dynamic Range: Fujify's DR steps, GreyCard's continuous shoulder -->
                                 <Grid ColumnDefinitions="Auto,*" VerticalAlignment="Center">
                                     <TextBlock Grid.Column="0" Text="{loc:Loc EditorDynamicRange}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                    <Border Grid.Column="1" Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8"
-                                            IsVisible="{Binding IsRenderEngineFujifyActive}"
-                                            IsEnabled="{Binding Controls.DynamicRangeEnabled}" ToolTip.Tip="{Binding Controls.DynamicRangeReason}">
-                                        <Grid ColumnDefinitions="*,*,*">
-                                            <Button Grid.Column="0" Classes="seg-btn" Classes.active="{Binding IsDr100}" Command="{Binding SetDynamicRangeCommand}" CommandParameter="100" Content="DR100"/>
-                                            <Button Grid.Column="1" Classes="seg-btn" Classes.active="{Binding IsDr200}" Command="{Binding SetDynamicRangeCommand}" CommandParameter="200" Content="DR200"/>
-                                            <Button Grid.Column="2" Classes="seg-btn" Classes.active="{Binding IsDr400}" Command="{Binding SetDynamicRangeCommand}" CommandParameter="400" Content="DR400"/>
-                                        </Grid>
-                                    </Border>
-                                    <Grid Grid.Column="1" ColumnDefinitions="*,Auto" IsVisible="{Binding IsRenderEngineGreyCardActive}">
+                                    <Grid Grid.Column="1" ColumnDefinitions="*,Auto">
                                         <Slider Grid.Column="0" Classes="editor-slider" Minimum="100" Maximum="400" Value="{Binding GreyCardDynamicRange}"
                                                 IsEnabled="{Binding Controls.DynamicRangeEnabled}" ToolTip.Tip="{Binding Controls.DynamicRangeReason}"/>
                                         <TextBlock Grid.Column="1" Text="{Binding GreyCardDynamicRange, StringFormat='DR {0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
@@ -3371,68 +3290,6 @@
 
                             <Separator Classes="editor-sep" Height="1" Background="{DynamicResource AppEdgeBrush}" IsVisible="{Binding IsDesktopLayout}"/>
 
-                            <!-- DISC BOKEH LENS BLUR -->
-                            <StackPanel Classes="editor-group" IsVisible="{Binding IsFullEditorLensBlurVisible}">
-                                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
-                                    <Button Grid.Column="0" Classes="section-header-btn" Command="{Binding ToggleSectionCommand}" CommandParameter="LensBlur"
-                                            Background="Transparent" BorderThickness="0" Padding="0"
-                                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" VerticalAlignment="Center" Cursor="Hand">
-                                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                                            <PathIcon Data="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"
-                                                      Width="9" Height="9" Foreground="{DynamicResource AppAccentLightBrush}"
-                                                      IsVisible="{Binding IsLensBlurSectionExpanded}"/>
-                                            <PathIcon Data="M8.59 16.59 13.17 12 8.59 7.41 10 6l6 6-6 6z"
-                                                      Width="9" Height="9" Foreground="{DynamicResource AppTextSecondaryBrush}"
-                                                      IsVisible="{Binding !IsLensBlurSectionExpanded}"/>
-                                            <TextBlock Text="LENS BLUR (BOKEH)" Classes="editor-section-title" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}"/>
-                                        </StackPanel>
-                                    </Button>
-                                    <CheckBox Grid.Column="1" IsChecked="{Binding LensBlurEnabled}" Content="On" FontSize="10" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center"
-                                              IsEnabled="{Binding Controls.LensBlurEnabled}" ToolTip.Tip="{Binding Controls.LensBlurReason}"/>
-                                    <Button Grid.Column="2" Command="{Binding ResetLensBlurCommand}" Classes="hyperlink" Content="{loc:Loc EditorReset}" FontSize="9.5"/>
-                                </Grid>
-
-                                <StackPanel IsVisible="{Binding IsLensBlurSectionExpanded}" Spacing="4"
-                                    IsEnabled="{Binding Controls.LensBlurEnabled}" ToolTip.Tip="{Binding Controls.LensBlurReason}">
-                                    <StackPanel IsVisible="{Binding LensBlurEnabled}" Classes="editor-sub" Spacing="4">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="Blur Amount" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
-                                        <TextBlock Grid.Column="1" Text="{Binding LensBlurAmount, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
-                                    </Grid>
-                                    <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding LensBlurAmount}" Tag="50"/>
-
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="Bokeh Boost" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
-                                        <TextBlock Grid.Column="1" Text="{Binding LensBlurBoost, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
-                                    </Grid>
-                                    <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding LensBlurBoost}" Tag="25"/>
-
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="Transition" Classes="editor-label" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
-                                        <TextBlock Grid.Column="1" Text="{Binding LensBlurTransition, StringFormat='{}{0:F0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
-                                    </Grid>
-                                    <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding LensBlurTransition}" Tag="45"/>
-
-                                    <Border Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8">
-                                        <UniformGrid Columns="4">
-                                            <Button Classes="seg-btn" Classes.active="{Binding IsLensFocusAuto}" Command="{Binding SetLensBlurShapeCommand}" CommandParameter="Auto" Content="Auto" FontSize="9"/>
-                                            <Button Classes="seg-btn" Classes.active="{Binding IsLensFocusRound}" Command="{Binding SetLensBlurShapeCommand}" CommandParameter="Round" Content="Round" FontSize="9"/>
-                                            <Button Classes="seg-btn" Classes.active="{Binding IsLensFocusWide}" Command="{Binding SetLensBlurShapeCommand}" CommandParameter="Wide" Content="Wide" FontSize="9"/>
-                                            <Button Classes="seg-btn" Classes.active="{Binding IsLensFocusTall}" Command="{Binding SetLensBlurShapeCommand}" CommandParameter="Tall" Content="Tall" FontSize="9"/>
-                                        </UniformGrid>
-                                    </Border>
-
-                                    <UniformGrid Columns="3" ColumnSpacing="4">
-                                        <ToggleButton IsChecked="{Binding IsLensBlurBrushFocus, Mode=OneWay}" Command="{Binding SetLensBlurBrushCommand}" CommandParameter="Focus" Height="24" CornerRadius="6" FontSize="8.5" Content="Focus Brush"/>
-                                        <ToggleButton IsChecked="{Binding IsLensBlurBrushBlur, Mode=OneWay}" Command="{Binding SetLensBlurBrushCommand}" CommandParameter="Blur" Height="24" CornerRadius="6" FontSize="8.5" Content="Blur Brush"/>
-                                        <Button Classes="secondary compact-action" Command="{Binding ClearLensBlurBrushesCommand}" Content="Clear Brushes" FontSize="8.5"/>
-                                    </UniformGrid>
-                                </StackPanel>
-                                </StackPanel>
-                            </StackPanel>
-
-                            <Separator Classes="editor-sep" Height="1" Background="{DynamicResource AppEdgeBrush}" IsVisible="{Binding IsDesktopLayout}"/>
-
                             <!-- LENS CORRECTION (Lensfun Profile + Manual Optics) -->
                             <StackPanel Classes="editor-group" IsVisible="{Binding IsFullEditorLensCorrectionVisible}">
                                 <Button Classes="section-header-btn" Command="{Binding ToggleSectionCommand}" CommandParameter="LensCorrection"
@@ -3536,7 +3393,7 @@
 
                             <Separator Classes="editor-sep" Height="1" Background="{DynamicResource AppEdgeBrush}" IsVisible="{Binding IsDesktopLayout}"/>
 
-                            <!-- TRANSFORM & UPRIGHT PERSPECTIVE -->
+                            <!-- KEYSTONE TRANSFORM -->
                             <StackPanel Classes="editor-group" IsVisible="{Binding IsFullEditorTransformVisible}">
                                 <Grid ColumnDefinitions="*,Auto">
                                     <Button Grid.Column="0" Classes="section-header-btn" Command="{Binding ToggleSectionCommand}" CommandParameter="Transform"
@@ -3549,7 +3406,7 @@
                                             <PathIcon Data="M8.59 16.59 13.17 12 8.59 7.41 10 6l6 6-6 6z"
                                                       Width="9" Height="9" Foreground="{DynamicResource AppTextSecondaryBrush}"
                                                       IsVisible="{Binding !IsTransformSectionExpanded}"/>
-                                            <TextBlock Text="UPRIGHT &amp; TRANSFORM" Classes="editor-section-title" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                            <TextBlock Text="KEYSTONE" Classes="editor-section-title" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}"/>
                                         </StackPanel>
                                     </Button>
                                     <Button Grid.Column="1" Command="{Binding ResetPerspectiveCommand}" Classes="hyperlink" Content="{loc:Loc EditorReset}" FontSize="10"/>
@@ -3557,47 +3414,12 @@
 
                                 <StackPanel Spacing="6" IsVisible="{Binding IsTransformSectionExpanded}">
 
-                                <Border Classes="seg-wrap" Background="{DynamicResource AppSurfaceSecondaryBrush}" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="8"
-                                        IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}">
-                                    <UniformGrid Columns="3">
-                                        <Button Classes="seg-btn" CornerRadius="6" Margin="1" Classes.active="{Binding IsUprightOff}" Command="{Binding SetUprightModeCommand}" CommandParameter="Off" Content="Off"/>
-                                        <Button Classes="seg-btn" CornerRadius="6" Margin="1" Classes.active="{Binding IsUprightAuto}" Command="{Binding SetUprightModeCommand}" CommandParameter="Auto" Content="Auto"/>
-                                        <Button Classes="seg-btn" CornerRadius="6" Margin="1" Classes.active="{Binding IsUprightLevel}" Command="{Binding SetUprightModeCommand}" CommandParameter="Level" Content="Level"/>
-                                        <Button Classes="seg-btn" CornerRadius="6" Margin="1" Classes.active="{Binding IsUprightVertical}" Command="{Binding SetUprightModeCommand}" CommandParameter="Vertical" Content="Vertical"/>
-                                        <Button Classes="seg-btn" CornerRadius="6" Margin="1" Classes.active="{Binding IsUprightFull}" Command="{Binding SetUprightModeCommand}" CommandParameter="Full" Content="Full"/>
-                                        <Button Classes="seg-btn" CornerRadius="6" Margin="1" Classes.active="{Binding IsUprightGuided}" Command="{Binding SetUprightModeCommand}" CommandParameter="Guided" Content="Guided"/>
-                                    </UniformGrid>
-                                </Border>
-
-                                <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding IsUprightGuided}"
-                                      IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}">
-                                    <TextBlock Text="{Binding PerspectiveGuidesCount, StringFormat='Guides drawn: {0}/4 (enable Crop to draw)'}" FontSize="10" Foreground="{DynamicResource AppTextSecondaryBrush}" VerticalAlignment="Center"/>
-                                    <Button Grid.Column="1" Command="{Binding ClearPerspectiveGuidesCommand}" Classes="hyperlink" Content="Clear Guides" FontSize="10"/>
-                                </Grid>
-
                                 <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Vertical" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding PerspectiveVertical, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                 <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding PerspectiveVertical}"
                                         IsEnabled="{Binding Controls.GeometryKeystoneEnabled}" ToolTip.Tip="{Binding Controls.GeometryKeystoneReason}"/>
                                 <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Horizontal" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding PerspectiveHorizontal, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
                                 <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding PerspectiveHorizontal}"
                                         IsEnabled="{Binding Controls.GeometryKeystoneEnabled}" ToolTip.Tip="{Binding Controls.GeometryKeystoneReason}"/>
-                                <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Rotate" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding PerspectiveRotate, StringFormat='{}{0:+0.0;-0.0;0.0}°'}" Classes="editor-value"/></Grid>
-                                <Slider Classes="editor-slider" Minimum="-45" Maximum="45" Value="{Binding PerspectiveRotate}"
-                                        IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}"/>
-                                <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Aspect" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding PerspectiveAspect, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
-                                <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding PerspectiveAspect}"
-                                        IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}"/>
-                                <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Scale" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding PerspectiveScale, StringFormat='{}{0:F0}%'}" Classes="editor-value"/></Grid>
-                                <Slider Classes="editor-slider" Minimum="50" Maximum="200" Value="{Binding PerspectiveScale}" Tag="100"
-                                        IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}"/>
-                                <Grid ColumnDefinitions="*,Auto"><TextBlock Text="X Offset" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding PerspectiveOffsetX, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
-                                <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding PerspectiveOffsetX}"
-                                        IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}"/>
-                                <Grid ColumnDefinitions="*,Auto"><TextBlock Text="Y Offset" Classes="editor-label"/><TextBlock Grid.Column="1" Text="{Binding PerspectiveOffsetY, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value"/></Grid>
-                                <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding PerspectiveOffsetY}"
-                                        IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}"/>
-                                <CheckBox Classes="editor-check" IsChecked="{Binding PerspectiveConstrainCrop}" Content="Constrain Crop to Valid Frame"
-                                          IsEnabled="{Binding Controls.GeometryFineEnabled}" ToolTip.Tip="{Binding Controls.GeometryFineReason}"/>
                                 </StackPanel>
                             </StackPanel>
 

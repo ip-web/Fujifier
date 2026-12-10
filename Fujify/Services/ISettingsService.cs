@@ -92,9 +92,7 @@ namespace Fujify.Services
         public bool AutoOpenInCaptureOne { get; set; } = false;
 
         // Photo Editor Preferences
-        public string EditorRenderEngine { get; set; } = "Fujify"; // "Fujify" or "GreyCard"
-        // Whether the GreyCard engine migration notice has been dismissed.
-        public bool EditorGreyCardMigrationNoticeDismissed { get; set; } = false;
+        public string EditorRenderEngine { get; set; } = "GreyCard"; // developer override only; GreyCard is the editor default
         // Developer setting, no UI: the GreyCard GPU viewport host in
         // the editor preview. Off keeps master's behavior exactly.
         public bool EditorViewportHost { get; set; } = false;
@@ -131,6 +129,126 @@ namespace Fujify.Services
             "Tone",
             "ColorEffects"
         };
+
+        // Live camera defaults. A new nested object keeps older settings.json
+        // files loadable: the serializer leaves the defaults untouched when the
+        // property is absent.
+        public CameraSettings Camera { get; set; } = new();
+    }
+
+    /// <summary>
+    /// Persisted defaults for the live camera session. Values are consumed by
+    /// the camera chain when a session starts; no rendering math lives here.
+    /// </summary>
+    public class CameraSettings
+    {
+        public const int MinBurstFrameCount = 1;
+        public const int MaxBurstFrameCount = 8;
+
+        /// <summary>Canonical grid mode names, matching Camera.FrameGridMode.</summary>
+        public static readonly System.Collections.Generic.IReadOnlyList<string> GridModes = new[]
+        {
+            "Off", "RuleOfThirds", "GoldenRatio", "Crosshair", "Diagonal"
+        };
+
+        /// <summary>Canonical preview quality names.</summary>
+        public static readonly System.Collections.Generic.IReadOnlyList<string> PreviewQualities = new[]
+        {
+            "Auto", "High", "Balanced", "Performance"
+        };
+
+        // Capture defaults
+        public bool CaptureRaw { get; set; } = false;
+        public bool UltraHdr { get; set; } = false;
+        public int BurstFrameCount { get; set; } = 6;
+        public bool Flash { get; set; } = false;
+        public bool RecordAudio { get; set; } = true;
+
+        // Opt-in hardware video stabilization on the JPEG burst frames. Default off: it crops and
+        // resamples the still pipeline, so the identical-pixel capture path stays the default.
+        public bool StabilizeBurst { get; set; } = false;
+
+        // Preview defaults
+        public string GridMode { get; set; } = "RuleOfThirds"; // see GridModes
+        public bool ShowLevel { get; set; } = true;
+        public bool ShowHistogram { get; set; } = false;
+        public string PreviewQuality { get; set; } = "Auto"; // see PreviewQualities
+
+        // Shooting defaults (batch 1). Encode/geometry/preview only: no color pipeline math.
+        public int SelfTimerSeconds { get; set; } = 0; // 0=Off, 3, 5, 10; see CameraSelfTimer
+        public string JpegQuality { get; set; } = "High"; // see CameraJpegQuality
+        // Preview framing and still/burst JPEG aspect. Geometry only: DNG output stays full-frame.
+        public string AspectRatio { get; set; } = "4:3"; // see CameraAspectRatio
+        public bool MirrorFrontCapture { get; set; } = false;
+        public bool ShutterSound { get; set; } = true;
+        public bool VolumeButtonShutter { get; set; } = false; // Android only; hidden on iOS
+
+        // Video recording defaults. The settings hub shows only options the device advertises
+        // (see CameraVideoCapabilities); unsupported persisted values fall back at record time.
+        public string VideoResolution { get; set; } = "1080p"; // see CameraVideoSettingsPlanner.Resolutions
+        public string VideoCodec { get; set; } = "HEVC"; // H.264 forced when HEVC is unavailable
+        public int VideoFrameRate { get; set; } = 30;
+        public string VideoBitrateQuality { get; set; } = "High"; // see BitrateQualities
+        public bool VideoStabilization { get; set; } = true;
+        public string VideoOrientation { get; set; } = "Auto"; // see Orientations
+
+        // Exposure defaults
+        public bool AutoExposure { get; set; } = true;
+        public float ExposureCompensationEv { get; set; } = 0f;
+        public bool WhiteBalanceAuto { get; set; } = true;
+        public float WhiteBalanceKelvin { get; set; } = 5500f;
+        public int Iso { get; set; } = 200;
+        public double ShutterSeconds { get; set; } = 1.0 / 125.0;
+
+        public static int ClampBurstFrameCount(int value) =>
+            System.Math.Clamp(value, MinBurstFrameCount, MaxBurstFrameCount);
+
+        public static string NormalizeGridMode(string? value)
+        {
+            foreach (var mode in GridModes)
+            {
+                if (string.Equals(mode, value?.Trim(), System.StringComparison.OrdinalIgnoreCase))
+                {
+                    return mode;
+                }
+            }
+            return "RuleOfThirds";
+        }
+
+        public static string NormalizePreviewQuality(string? value)
+        {
+            foreach (var quality in PreviewQualities)
+            {
+                if (string.Equals(quality, value?.Trim(), System.StringComparison.OrdinalIgnoreCase))
+                {
+                    return quality;
+                }
+            }
+            return "Auto";
+        }
+
+        /// <summary>
+        /// Clamps persisted numeric defaults into sane bounds. Hardware-specific
+        /// limits (ISO range, exposure bias range) are applied by the camera VM.
+        /// </summary>
+        public void Normalize()
+        {
+            BurstFrameCount = ClampBurstFrameCount(BurstFrameCount);
+            GridMode = NormalizeGridMode(GridMode);
+            PreviewQuality = NormalizePreviewQuality(PreviewQuality);
+            SelfTimerSeconds = Camera.CameraSelfTimer.NormalizeSeconds(SelfTimerSeconds);
+            JpegQuality = Camera.CameraJpegQuality.Normalize(JpegQuality);
+            AspectRatio = Camera.CameraAspectRatio.Normalize(AspectRatio);
+            VideoResolution = Camera.CameraVideoSettingsPlanner.NormalizeResolution(VideoResolution);
+            VideoCodec = string.Equals(VideoCodec?.Trim(), "HEVC", System.StringComparison.OrdinalIgnoreCase) ? "HEVC" : "H264";
+            VideoFrameRate = VideoFrameRate >= 60 ? 60 : 30;
+            VideoBitrateQuality = Camera.CameraVideoSettingsPlanner.NormalizeBitrateQuality(VideoBitrateQuality);
+            VideoOrientation = Camera.CameraVideoSettingsPlanner.NormalizeOrientation(VideoOrientation);
+            Iso = System.Math.Clamp(Iso, 25, 409600);
+            ExposureCompensationEv = System.Math.Clamp(ExposureCompensationEv, -5f, 5f);
+            WhiteBalanceKelvin = System.Math.Clamp(WhiteBalanceKelvin, 2500f, 9500f);
+            ShutterSeconds = System.Math.Clamp(ShutterSeconds, 1.0 / 8000.0, 30.0);
+        }
     }
 
     public interface ISettingsService

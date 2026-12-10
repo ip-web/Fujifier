@@ -5,12 +5,13 @@ using Android.Media;
 using Android.OS;
 using Android.Util;
 using Android.Views;
+using Fujify.Services.Camera;
 using Java.Nio;
 
 namespace Fujify.Android
 {
     /// <summary>
-    /// Hardware H.264 + AAC MediaCodec/MediaMuxer recorder fed directly by the GLES 3D-LUT camera shader surface.
+    /// Hardware H.264/H.265 + AAC MediaCodec/MediaMuxer recorder fed directly by the GLES 3D-LUT camera shader surface.
     /// </summary>
     internal sealed class AndroidCameraVideoRecorder : IDisposable
     {
@@ -41,11 +42,11 @@ namespace Fujify.Android
             OutputPath = outputPath;
         }
 
-        public bool Start(int width, int height, int rotationHint, bool recordAudio)
+        public bool Start(int width, int height, CameraVideoCodec codec, int frameRate, int bitrateBps, int rotationHint, bool recordAudio)
         {
             try
             {
-                // Align dimensions to even numbers for H.264 compatibility
+                // Align dimensions to even numbers for H.264/H.265 compatibility
                 VideoWidth = Math.Max(320, (width & ~1));
                 VideoHeight = Math.Max(240, (height & ~1));
                 _hasAudio = recordAudio;
@@ -53,13 +54,17 @@ namespace Fujify.Android
                 string? dir = System.IO.Path.GetDirectoryName(OutputPath);
                 if (!string.IsNullOrEmpty(dir)) System.IO.Directory.CreateDirectory(dir);
 
-                var videoFormat = MediaFormat.CreateVideoFormat(MediaFormat.MimetypeVideoAvc, VideoWidth, VideoHeight);
+                string mime = codec == CameraVideoCodec.Hevc ? MediaFormat.MimetypeVideoHevc : MediaFormat.MimetypeVideoAvc;
+                int fps = Math.Clamp(frameRate, 15, 120);
+                int bitrate = Math.Max(1_000_000, bitrateBps);
+
+                var videoFormat = MediaFormat.CreateVideoFormat(mime, VideoWidth, VideoHeight);
                 videoFormat.SetInteger(MediaFormat.KeyColorFormat, (int)MediaCodecCapabilities.Formatsurface);
-                videoFormat.SetInteger(MediaFormat.KeyBitRate, 14_000_000);
-                videoFormat.SetInteger(MediaFormat.KeyFrameRate, 30);
+                videoFormat.SetInteger(MediaFormat.KeyBitRate, bitrate);
+                videoFormat.SetInteger(MediaFormat.KeyFrameRate, fps);
                 videoFormat.SetInteger(MediaFormat.KeyIFrameInterval, 1);
 
-                _videoEncoder = MediaCodec.CreateEncoderByType(MediaFormat.MimetypeVideoAvc);
+                _videoEncoder = MediaCodec.CreateEncoderByType(mime);
                 _videoEncoder.Configure(videoFormat, null, null, MediaCodecConfigFlags.Encode);
                 InputSurface = _videoEncoder.CreateInputSurface();
                 _videoEncoder.Start();
@@ -85,7 +90,7 @@ namespace Fujify.Android
                     _audioThread.Start();
                 }
 
-                Log.Info(Tag, $"Started LUT video recording: {VideoWidth}x{VideoHeight}, audio={_hasAudio}, path={OutputPath}");
+                Log.Info(Tag, $"Started LUT video recording: {VideoWidth}x{VideoHeight} {codec} {fps}fps {bitrate / 1000}kbps, rotation={rotationHint}, audio={_hasAudio}, path={OutputPath}");
                 return true;
             }
             catch (Exception ex)

@@ -7,6 +7,7 @@ using Avalonia;
 using Avalonia.Android;
 using Avalonia.Skia;
 using Fujify.Services;
+using Fujify.Services.Camera;
 using Fujify.ViewModels;
 using System;
 using System.Collections.Generic;
@@ -65,7 +66,6 @@ public class MainActivity : AvaloniaMainActivity
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         Instance = this;
-        Fujify.Controls.NativeGpuPlatformBridge.AndroidSurfaceFactory = new AndroidNativeGpuSurfaceFactory();
         Fujify.Controls.CameraViewfinderPlatformBridge.Factory = new AndroidCameraViewfinderFactory();
         WirePlatformStorageAndCameraBridges();
         ApplyEdgeToEdgeWindow();
@@ -156,11 +156,85 @@ public class MainActivity : AvaloniaMainActivity
         AdManager.Instance.Initialize(this);
     }
 
+    /// <summary>
+    /// Flat, app-private directory holding the camera outputs (<c>FUJI_*</c>). Prefers the external files
+    /// directory so the files survive cache eviction and app updates; falls back to internal
+    /// <c>files/Documents</c>. The directory is created on demand and stays a flat list of files, which the
+    /// in-app gallery (<see cref="CameraCaptureGalleryService"/>) relies on.
+    /// </summary>
+    private string ResolveCameraCaptureDirectory()
+    {
+        try
+        {
+            string? external = GetExternalFilesDir(global::Android.OS.Environment.DirectoryDocuments)?.AbsolutePath;
+            string? files = FilesDir?.AbsolutePath;
+            string directory = !string.IsNullOrWhiteSpace(external)
+                ? external!
+                : !string.IsNullOrWhiteSpace(files)
+                    ? Path.Combine(files!, "Documents")
+                    : Path.Combine(CacheDir?.AbsolutePath ?? Path.GetTempPath(), "Documents");
+
+            Directory.CreateDirectory(directory);
+            return directory;
+        }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Warn("Fujifier", $"Could not resolve camera capture directory: {ex.Message}");
+            return FilesDir?.AbsolutePath ?? CacheDir?.AbsolutePath ?? "";
+        }
+    }
+
+    /// <summary>
+    /// Moves camera captures written by older builds into the cache staging directory to the persistent
+    /// capture directory. Runs in the background and is idempotent; only <c>FUJI_*</c> camera outputs move.
+    /// </summary>
+    private void MigrateLegacyCameraCaptures(string? legacyDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(legacyDirectory))
+        {
+            return;
+        }
+
+        string target = ResolveCameraCaptureDirectory();
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            return;
+        }
+
+        string legacy = legacyDirectory!;
+        if (string.Equals(
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(legacy)),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(target)),
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var result = CameraCaptureStorage.MigrateLegacyCaptures(legacy, target);
+                if (result.Total > 0)
+                {
+                    global::Android.Util.Log.Info(
+                        "Fujifier",
+                        $"Camera capture migration: moved={result.Moved}, skipped={result.Skipped}.");
+                }
+            }
+            catch (Exception ex)
+            {
+                global::Android.Util.Log.Warn("Fujifier", $"Camera capture migration failed: {ex.Message}");
+            }
+        });
+    }
+
     private void WirePlatformStorageAndCameraBridges()
     {
-        // Configure persistent writable staging directory for Android
-        DialogService.PlatformStagingDirectoryResolver = () =>
-            CacheDir?.AbsolutePath ?? FilesDir?.AbsolutePath ?? "";
+        // Camera captures live in an app-private, persistent Documents directory (not the evictable cache dir).
+        // Both the camera output path and the in-app gallery resolve this same flat directory.
+        DialogService.PlatformStagingDirectoryResolver = ResolveCameraCaptureDirectory;
+        MigrateLegacyCameraCaptures(CacheDir?.AbsolutePath);
 
         // Wire folder resolver to translate Android SAF tree URIs into real POSIX storage paths
         DialogService.PlatformFolderResolver = (uri) =>
@@ -254,6 +328,7 @@ public class MainActivity : AvaloniaMainActivity
         {
             SaveConvertedPhotoToGallery(this, filePath);
         };
+        Fujify.Services.Camera.MobileCameraServiceRegistry.PlatformShareFileCallback = ShareCameraFile;
 
         // Wire Open in Lightroom handler
         MainViewModel.PlatformOpenInLightroomCallback = OpenInLightroom;
@@ -307,6 +382,7 @@ public class MainActivity : AvaloniaMainActivity
         ApplyEdgeToEdgeWindow();
         EnableHighRefreshRate();
         AdManager.Instance.Resume();
+        NotifyCameraAppLifecycle(paused: false);
     }
 
     public override void OnWindowFocusChanged(bool hasFocus)
@@ -322,12 +398,77 @@ public class MainActivity : AvaloniaMainActivity
     {
         base.OnConfigurationChanged(newConfig);
         EnableHighRefreshRate();
+        NotifyCameraOrientationChanged();
+    }
+
+    /// <summary>
+    /// A rotation does not recreate the activity (the manifest keeps orientation changes), so the
+    /// camera has to be told. The view model forwards this to the running service, which only
+    /// re-reads the display rotation for the viewfinder and level: no capture-session rebuild.
+    /// </summary>
+    private void NotifyCameraOrientationChanged()
+    {
+        void Invoke()
+        {
+            var main = MainViewModel.Instance;
+            if (main == null || !main.IsCameraActive) return;
+            main.Camera.RefreshCameraOrientation();
+        }
+
+        if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+        {
+            Invoke();
+        }
+        else
+        {
+            Avalonia.Threading.Dispatcher.UIThread.Post(Invoke);
+        }
     }
 
     protected override void OnPause()
     {
         base.OnPause();
         AdManager.Instance.Pause();
+        NotifyCameraAppLifecycle(paused: true);
+    }
+
+    /// <summary>
+    /// Releases the camera when the activity leaves the foreground and reopens it when it comes
+    /// back, but only while the camera workspace is the active screen. Hooks are fire-and-forget:
+    /// activity lifecycle callbacks must not block, and the view model serializes its own opens.
+    /// </summary>
+    private void NotifyCameraAppLifecycle(bool paused)
+    {
+        void Invoke()
+        {
+            var main = MainViewModel.Instance;
+            if (main == null || !main.IsCameraActive) return;
+
+            var camera = main.Camera;
+            Task Hook() => paused ? camera.HandleAppPausedAsync() : camera.HandleAppResumedAsync();
+            _ = RunCameraLifecycleHookAsync(Hook, paused ? "pause" : "resume");
+        }
+
+        if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+        {
+            Invoke();
+        }
+        else
+        {
+            Avalonia.Threading.Dispatcher.UIThread.Post(Invoke);
+        }
+    }
+
+    private static async Task RunCameraLifecycleHookAsync(Func<Task> hook, string name)
+    {
+        try
+        {
+            await hook().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Warn("Fujifier", $"Camera {name} lifecycle hook failed: {ex.Message}");
+        }
     }
 
     protected override void OnDestroy()
@@ -789,6 +930,14 @@ public class MainActivity : AvaloniaMainActivity
             HandleBackNavigation();
             return true;
         }
+        // Volume-button shutter: the camera screen installs the bridge while attached and only
+        // consumes the key when the setting is on, photo mode is active and nothing is capturing.
+        if (e != null && e.Action == KeyEventActions.Down &&
+            (e.KeyCode == Keycode.VolumeUp || e.KeyCode == Keycode.VolumeDown) &&
+            Fujify.Services.Camera.CameraVolumeShutterBridge.TryTriggerShutter?.Invoke() == true)
+        {
+            return true;
+        }
         return base.DispatchKeyEvent(e);
     }
 
@@ -901,6 +1050,45 @@ public class MainActivity : AvaloniaMainActivity
             cleaned = cleaned.Replace(c, '_');
         }
         return cleaned;
+    }
+
+    private void ShareCameraFile(Fujify.Services.Camera.CameraShareFile request)
+    {
+        if (request == null || string.IsNullOrWhiteSpace(request.FilePath)) return;
+
+        try
+        {
+            var javaFile = new Java.IO.File(request.FilePath);
+            if (!javaFile.Exists()) return;
+
+            var contentUri = AndroidX.Core.Content.FileProvider.GetUriForFile(
+                this,
+                "com.ipweb.fujifier.fileprovider",
+                javaFile);
+            if (contentUri == null) return;
+
+            string mime = string.IsNullOrWhiteSpace(request.MimeType) ? "application/octet-stream" : request.MimeType;
+            var intent = new Intent(Intent.ActionSend);
+            intent.SetType(mime);
+            intent.PutExtra(Intent.ExtraStream, contentUri);
+            intent.ClipData = ClipData.NewRawUri(request.DisplayName ?? "Fujifier", contentUri);
+            intent.AddFlags(ActivityFlags.GrantReadUriPermission);
+
+            var chooser = Intent.CreateChooser(intent, request.DisplayName ?? string.Empty);
+            if (chooser != null)
+            {
+                chooser.AddFlags(ActivityFlags.GrantReadUriPermission);
+                StartActivity(chooser);
+            }
+            else
+            {
+                StartActivity(intent);
+            }
+        }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Error("Fujifier", $"Error sharing camera capture {request.FilePath}: {ex}");
+        }
     }
 
     public static void SaveConvertedPhotoToGallery(Context context, string filePath)
