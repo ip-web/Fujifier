@@ -2052,3 +2052,45 @@ Builds: core Debug win-x64, Android Release arm64 APK and iOS Release
 unsigned 0 warnings / 0 errors. Runtime-verified on Windows against the local
 `fotufilm_ffi.dll` (git-ignored); device/GPU parity of the composed look is
 still unverified.
+
+Rendering-engine selector and per-engine LUT rail (2026-12-11). Branch
+`wip/engine-selector` from `3fe1996`; merged with `--no-ff` as `71a9b12`
+(master had not moved; concurrent worktrees retained). Merge-tree
+`master x wip/engine-selector` and `wip/engine-selector x master` were both
+clean (`c464f424…`); the concurrent `feat/engine-switch` tree was clean too
+(`06df535c…`). This step adds selection and rail binding only — no renderer,
+GL, capture, Spektrafilm, GreyCard, or editor-view change.
+
+Recipe: `RawEditParameters` gains `RenderingEngine` (Fujifier = 0 default,
+omitted from the JSON while default), `FotufilmStock` and `FotufilmDocument`
+(both null and omitted while unset). Clone, `ResetAdjustments` and the
+editor-catalog round-trip cover them; older entries deserialize to Fujifier.
+`FujifyEngineByteIdentityTests` keeps the six SHA-256 hashes identical
+(D60 `662813ef…`/`5cb59070…`, X-T4 `82881108…`/`21cb9ad7…`, Z6
+`8094dc71…`/`4cc2025b…`).
+
+Assets: the 47 vendored stock JSONs and `rec2020-reflectance-prior.coeff`
+are `EmbeddedResource`s globbed from `native/vendor/fotufilm/assets` into
+the Fujifier assembly; `FotufilmService.InstallOnce` loads them first and
+keeps the repository path only as a source-checkout fallback. The camera
+options sheet gains a localized 12-language "Rendering engine" row
+(Fujifier / Fotufilm / disabled "Spektrafilm (soon)"); selecting Fotufilm
+lazily installs behind `FotufilmNative.IsAvailable` and the rail switches
+from the Fujifier film simulations to the 47 stocks. Selecting a stock sets
+the recipe's `FotufilmStock`. The preview and capture look intentionally
+stay on the Fujifier composite path until the render wiring lands (next
+step).
+
+Local SMOKE gate (smoke-only, not the full `-All` set): newly added
+`CameraEngineSelectionTests` 5/5 (default JSON unchanged; engine/stock/
+document clone + catalog round-trip; reset; per-engine rail + refused
+Spektrafilm; embedded 47-stock install), plus `FotufilmPreviewLutTests` 5/5,
+`FotufilmRoundTripTests` 1/1, `CameraRecipeRoundTripTests` 2/2,
+`CameraHudLayoutTests` 25/25 (chip-template type updated to the rail option)
+and `FujifyEngineByteIdentityTests` 3/3; 41/41 focused cases green.
+Localization dependents `MultilingualLocalizationTests` and
+`LocExtensionLiveBindingTests` 57/57. Builds: core Debug win-x64, Android
+Release arm64 APK and iOS Release unsigned, 0 warnings / 0 errors.
+Runtime-verified on Windows against the local git-ignored `fotufilm_ffi.dll`
+(embedded assets install 47 stocks, rail binds 47 chips). Device-unverified:
+the Android/iOS embedded-asset load and the selector/rail on hardware.
