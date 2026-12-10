@@ -1942,3 +1942,39 @@ D60 neutral `f8f006eb…`, flog2 `35abebdf…`; X-T4 neutral `3b50d575…`,
 flog2 `f229fdb2…`; Z6 neutral `83960d97…`, flog2 `1fe739e2…`. Two separate
 `dotnet test` processes produced 6/6 each, and the constants match both runs.
 The full `-All` gate is not run here.
+
+Fotufilm C-ABI frame round-trip, smoke gate only (2026-12-10). Branch
+`feat/fotufilm-cabi-roundtrip` (`e6ee573`) merged with `--no-ff` onto master
+`729883d` as `fbebde6`; merge-tree of `wip/engine-switch` x master and master
+x the feature was clean. Master moved once during the work (editor/library
+fixes), so the smoke tier was re-run on the merged tree. The foundation stub
+became ABI v2 in `native/vendor/fotufilm/fotufilm_capi.cpp`: `ff_install`
+(stock JSON array, raw reflectance-prior bytes, grain cache directory),
+`ff_stocks` and `ff_catalogue` (interned UTF-8 owned by the library for the
+process lifetime), and `ff_build_frame`, which fills caller buffers through the
+`ff_frame_output` struct: three 33^3 RGBA cubes, 18,271 configuration floats,
+feature mask, seed, supports, halation radii, optional grain tiles and their
+cache key. Return codes are 0-7; a too-small buffer still reports the required
+cube/configuration/grain counts. `ff_abi_version`/`ff_stock_count` stay. The
+CMake project now builds the same sources with MSVC (`/O2 /fp:precise`) as well
+as the NDK. `scripts/build-fotufilm-ffi-windows.ps1` produced
+`fotufilm_ffi.dll` (1,272,832 bytes, six exports) in the git-ignored
+`Fujify/libs/win-x64`; the Android script produced `libfotufilm_ffi.so`
+(32,866,808 bytes, arm64-v8a) exporting the same six symbols. New
+`Fujify/Services/Camera/Fotufilm/FotufilmNative.cs` marshals the ABI
+(IsAvailable/LoadError through `NativeLibraryResolver`, no native exception
+escapes), and `FotufilmRoundTripTests` exercises install -> 47 stocks -> a
+55-control catalogue for `acros100` -> an 8x8 synthetic linear Rec.2020 frame.
+Measured cubes: exposure 0..1 (mean 0.638), film output -1.77..1, paper output
+-0.117..1.10; configuration 18,271 floats finite; feature mask 0x000200A0.
+`.gitattributes` pins only the binary reflectance prior as `-text` (the engine
+length-validates its raw RPR1 bytes); the stock JSONs stay `text=auto` because
+they are parsed and CRLF-insensitive. The Windows DLL is runtime-verified;
+the Android `.so` is build-verified only (load/execute on device not run).
+Self-fix: the Android head did not compile at `ae8edac` - the stage 2-4
+decouple left `NativeGpuPlatformBridge`/`INativeGpuAndroidSurfaceFactory`
+references behind - so the dead assignment in `MainActivity` and
+`AndroidNativeGpuSurfaceFactory.cs` were removed. Gate: `FotufilmRoundTripTests`
+1/1 and `GreyCardByteIdentityTests` 6/6 (hashes unchanged), 0 skipped; Debug
+win-x64, Android Release arm64 APK and iOS Release ios-arm64 unsigned build
+with 0 warnings / 0 errors. The full `-All` gate is not run here.
