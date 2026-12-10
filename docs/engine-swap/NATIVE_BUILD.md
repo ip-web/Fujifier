@@ -95,11 +95,15 @@ device and simulator heads to prove the csproj packaging. It needs
 so the staged desktop natives under `Fujify/libs/` are not linked into the
 iOS app, which links the CI-built static archive from
 `Fujify.iOS/Frameworks/` instead. The job's last step, the `nm -gU`
-static-symbol probe, still reads red: `nm -gU` lists only undefined
-symbols, so it cannot see the statically linked `gc_*` definitions and
-reports a false negative; the device and simulator builds themselves
-succeed. Until that probe is corrected and the job goes green twice in a
-row it stays optional.
+static-symbol probe, still reads red, and it is a true negative: `-U` is
+llvm-nm's `--defined-only`, so the step really does list defined globals,
+and the built app binary exposes neither `gc_abi_version` nor
+`gc_preview_region`. The device and simulator builds themselves succeed.
+Whether the archive symbols need explicit linker exports or the iOS head
+should load a bundled framework is a design decision; until it is made
+and the job goes green twice in a row it stays optional. Latest full run:
+`48582878300` at `686a8e2` — required jobs green, heads job red only at
+that probe.
 
 Fetch the latest successful run's libraries into the git-ignored locations
 the heads load from (nothing is committed):

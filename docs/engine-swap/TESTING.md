@@ -1507,8 +1507,9 @@ Linux x64, Linux arm64 (native `ubuntu-24.04-arm`, no cross-compile),
 macOS/iOS and Windows all green. The optional heads job now builds the
 macOS head and both unsigned iOS device and simulator heads after
 `Fujify.iOS.csproj` passes `FujifyBundleNativeLibs=false` to the core
-project; its final `nm -gU` static-symbol probe remains red because
-`-U` lists only undefined symbols, a false negative, so the job stays
+project; its final `nm -gU` static-symbol probe remains red (corrected on
+2026-12-10: `-U` is llvm-nm's `--defined-only`, so that probe is a true
+negative, not a false one), so the job stays
 optional. The push-triggered run needed three `gh run rerun --failed`
 attempts for macOS runner acquisition (infrastructure) before the heads
 job got a runner. Local gate: Debug win-x64 0 warnings, Release test
@@ -2003,3 +2004,30 @@ test-host process, all 0 skipped:
 headless-dispatcher order issue (for example `SpotViewContractTests` after
 another class has initialized Avalonia); the per-class runner used above is the
 gate shape and is green. The full `-All` gate is not run here.
+
+GreyCard FFI platforms at current master (2026-12-10). Branch
+`feat/greycard-platforms` merged current `master` (`c36718a`) as `686a8e2`
+with no conflicts; the merge tree `d1651406…` equals both the dry-run tree
+and master's tree, so the CI verdict at the branch tip attests the pushed
+master content. `FINGERPRINT.txt` is `b99ad6dc…` at ABI 9 and the vendored
+snapshot matches 742 files; `verify-greycard-ffi.ps1` rebuilt the win-x64
+`greycard_ffi.dll` from the merged sources and loaded it at ABI 9. The iOS
+head compile drift (`IOSCameraService` vs `IMobileCameraService`) stays
+fixed by the head implementing the current interface; no interface file
+changed. CI run `48582878300` at `686a8e2`: Linux x64, Linux arm64
+(native `ubuntu-24.04-arm`), macOS/iOS and Windows all green, including
+the Apple job. The optional heads job built the macOS head and both
+unsigned iOS heads and failed only at its `nm -gU` probe; `-U` is
+llvm-nm's `--defined-only`, so this is a true negative — the built app
+binary exposes no defined global `gc_*`, and choosing explicit linker
+exports versus a bundled framework is a design decision, so the job stays
+optional. The branch was then merged into `master` as `d154767`.
+Local gate: `Fujify` Debug win-x64 0 warnings, the Fast+Native SMOKE set
+ran 103 class processes in 304.5 s, all exit 0; `GreyCardByteIdentityTests`
+6/6 and `FujifyEngineByteIdentityTests` 3/3 with the six SHA-256 hashes
+unchanged (`662813ef…`/`5cb59070…`, `82881108…`/`21cb9ad7…`,
+`8094dc71…`/`4cc2025b…`), `NativeLibraryResolverTests` 8/8. The GreyCard
+identity gate asserts only on win-x64 against the Release DLL; on any
+other host it returns early and is not a real pass. Device-unverified: a
+real iPhone load of the statically linked `gc_*` exports, and the camera
+head on hardware.
