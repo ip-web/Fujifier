@@ -416,6 +416,9 @@ jobs:
 
           UDID=$(xcrun simctl list devices available --json | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; p=[x for v in d.values() for x in v if x.get('isAvailable') and x.get('name','').startswith('iPhone')]; sys.exit('no available iPhone simulator') if not p else print(p[0]['udid'])")
           echo "simulator=$UDID"
+          # Simulator bundles install unsigned, but an ad-hoc signature keeps
+          # the bundle self-consistent for the loader.
+          codesign --force --deep --sign - "$APP"
           xcrun simctl boot "$UDID" 2>/dev/null || true
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$APP"
