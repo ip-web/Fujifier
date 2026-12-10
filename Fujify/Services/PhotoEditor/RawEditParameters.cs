@@ -122,6 +122,17 @@ namespace Fujify.Services.PhotoEditor
         Guided
     }
 
+    /// <summary>The camera rendering engine a recipe targets. Fujifier is the
+    /// existing Fujifilm-simulation path and the default, so older recipes and
+    /// the current look are unchanged. The engine is not wired into the
+    /// renderer yet; switching engines only retargets the LUT rail.</summary>
+    public enum RenderingEngine
+    {
+        Fujifier,
+        Fotufilm,
+        Spektrafilm
+    }
+
     public record struct PerspectiveGuide(float X1, float Y1, float X2, float Y2);
 
     public record struct ToneCurvePoint(float X, float Y);
@@ -329,6 +340,17 @@ namespace Fujify.Services.PhotoEditor
     public sealed class RawEditParameters
     {
         public FilmProfileId FilmProfile { get; set; } = FilmProfileId.Provia;
+        // Camera rendering-engine selection. Fujifier (the enum default) is
+        // written as the default so a Fujifier recipe keeps its existing JSON.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public RenderingEngine RenderingEngine { get; set; } = RenderingEngine.Fujifier;
+        // Fotufilm stock id and document JSON; null means no stock / the
+        // stock's default document. Omitted from the JSON while null so older
+        // catalog entries keep their exact serialization.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? FotufilmStock { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? FotufilmDocument { get; set; }
         public string? CustomLutId { get; set; }
         public float LutStrength { get; set; } = 100f; // 0..100
         public float LutOverdrive { get; set; } = 0f; // 0..100; camera-only LUT extrapolation past 100% strength
@@ -545,6 +567,9 @@ namespace Fujify.Services.PhotoEditor
             }
             LutStrength = 100f;
             LutOverdrive = 0f;
+            RenderingEngine = RenderingEngine.Fujifier;
+            FotufilmStock = null;
+            FotufilmDocument = null;
             MonoFilter = MonoColorFilter.None;
             WhiteBalance = WhiteBalancePreset.AsShot;
             TemperatureKelvin = asShotKelvin;

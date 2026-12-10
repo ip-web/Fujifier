@@ -405,6 +405,8 @@ namespace Fujify.Localization
             dict["CamSessionLost"] = "Camera lost — reopen the camera";
             dict["CamOptionsBtn"] = "Options";
             dict["CamOptionsHeader"] = "CAMERA OPTIONS";
+            dict["CamOptionsEngine"] = "Motore di rendering";
+            dict["CamEngineSpektrafilmSoon"] = "Spektrafilm (in arrivo)";
             dict["CamOptionsClose"] = "Close";
             dict["CamOptionsVideo"] = "Video mode";
             dict["CamModePhoto"] = "Foto";

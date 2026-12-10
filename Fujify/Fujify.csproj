@@ -34,6 +34,15 @@
                       LogicalName="Fujifier.Lensfun.LENSFUN_SNAPSHOT.json" />
     <EmbeddedResource Include="Assets\Lensfun\CC-BY-SA-3.0.txt"
                       LogicalName="Fujifier.Lensfun.CC-BY-SA-3.0.txt" />
+    <!-- Fotufilm stock profiles and reflectance prior travel as embedded
+         resources so every device head installs the engine from the assembly
+         without a repository checkout. The stock ids are the file stems. -->
+    <EmbeddedResource Include="..\native\vendor\fotufilm\assets\stocks\*.json"
+                      LogicalName="Fujifier.Fotufilm.stocks.%(Filename)%(Extension)"
+                      Condition="Exists('..\native\vendor\fotufilm\assets\stocks')" />
+    <EmbeddedResource Include="..\native\vendor\fotufilm\assets\rec2020-reflectance-prior.coeff"
+                      LogicalName="Fujifier.Fotufilm.rec2020-reflectance-prior.coeff"
+                      Condition="Exists('..\native\vendor\fotufilm\assets\rec2020-reflectance-prior.coeff')" />
     <!-- S-L5: the notice files ship beside the application. -->
     <Content Include="..\THIRD_PARTY_NOTICES.md"
              Link="THIRD_PARTY_NOTICES.md"

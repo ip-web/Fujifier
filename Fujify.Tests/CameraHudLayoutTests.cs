@@ -486,7 +486,7 @@ namespace Fujify.Tests
             var template = doc.Descendants().Single(e =>
                 e.Name.LocalName == "DataTemplate" &&
                 (string?)e.Attribute(Xaml + "Key") == "CameraLutChipTemplate");
-            Assert.Equal("vm:EditorFilmOption", (string?)template.Attribute(Xaml + "DataType"));
+            Assert.Equal("vm:CameraRailOption", (string?)template.Attribute(Xaml + "DataType"));
 
             // In screen space the chips are upright by construction: no rotation wrapper anywhere.
             Assert.DoesNotContain(template.Descendants(), e => e.Name.LocalName == "LayoutTransformControl");
