@@ -159,7 +159,7 @@ foreach ($t in $Targets) {
     if (Test-Path $nm) {
         $symbols = & $nm -D --defined-only $so 2>$null
         $missing = @()
-        foreach ($want in @("ff_abi_version", "ff_stock_count")) {
+        foreach ($want in @("ff_abi_version", "ff_stock_count", "ff_install", "ff_stocks", "ff_catalogue", "ff_build_frame")) {
             if ($symbols -match "\b$want\b") {
                 Write-Host "symbol: $want" -ForegroundColor Green
             } else {

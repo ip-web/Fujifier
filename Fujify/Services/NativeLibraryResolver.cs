@@ -39,7 +39,8 @@ namespace Fujify.Services
         {
             "dnglab_ffi",
             "raw2raf_ffi",
-            "greycard_ffi"
+            "greycard_ffi",
+            "fotufilm_ffi"
         };
 
         internal static bool IsKnownLibrary(string libraryName) => KnownLibraries.Contains(libraryName);

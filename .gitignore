@@ -402,3 +402,6 @@ Fujify.iOS/Frameworks/GreyCardFFI.xcframework/
 # Fotufilm FFI is built locally by scripts/build-fotufilm-ffi-android.ps1.
 Fujify.Android/libs/*/libfotufilm_ffi.so
 native/vendor/fotufilm/build/
+
+# Fotufilm Windows FFI is built locally by scripts/build-fotufilm-ffi-windows.ps1.
+Fujify/libs/*/fotufilm_ffi.dll

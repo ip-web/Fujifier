@@ -66,7 +66,6 @@ public class MainActivity : AvaloniaMainActivity
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         Instance = this;
-        Fujify.Controls.NativeGpuPlatformBridge.AndroidSurfaceFactory = new AndroidNativeGpuSurfaceFactory();
         Fujify.Controls.CameraViewfinderPlatformBridge.Factory = new AndroidCameraViewfinderFactory();
         WirePlatformStorageAndCameraBridges();
         ApplyEdgeToEdgeWindow();

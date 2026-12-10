@@ -27,17 +27,32 @@ target_compile_definitions(fotufilm_ffi PRIVATE
 
 # Fotufilm mirrors Swift Float semantics: no fast-math reassociation and no
 # FMA contraction. Keep the flags in one place for the whole core.
-target_compile_options(fotufilm_ffi PRIVATE
-    -O3
-    -fno-fast-math
-    -ffp-contract=off
-    -fvisibility=hidden)
+if(MSVC)
+    target_compile_options(fotufilm_ffi PRIVATE
+        /O2
+        /fp:precise
+        /utf-8)
+else()
+    target_compile_options(fotufilm_ffi PRIVATE
+        -O3
+        -fno-fast-math
+        -ffp-contract=off
+        -fvisibility=hidden)
+endif()
 
-set_target_properties(fotufilm_ffi PROPERTIES
-    OUTPUT_NAME fotufilm_ffi
-    PREFIX "lib")
+# Windows produces fotufilm_ffi.dll (DllImport "fotufilm_ffi"); the other
+# platforms keep the standard lib prefix.
+if(WIN32)
+    set_target_properties(fotufilm_ffi PROPERTIES
+        OUTPUT_NAME fotufilm_ffi
+        PREFIX "")
+else()
+    set_target_properties(fotufilm_ffi PROPERTIES
+        OUTPUT_NAME fotufilm_ffi
+        PREFIX "lib")
 
-# Android 15/16 devices use 16 KB pages; the packaged .so must declare the
-# same segment alignment (upstream builds with the identical flag).
-target_link_options(fotufilm_ffi PRIVATE
-    -Wl,-z,max-page-size=16384)
+    # Android 15/16 devices use 16 KB pages; the packaged .so must declare the
+    # same segment alignment (upstream builds with the identical flag).
+    target_link_options(fotufilm_ffi PRIVATE
+        -Wl,-z,max-page-size=16384)
+endif()
