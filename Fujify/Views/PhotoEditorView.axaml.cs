@@ -54,14 +54,12 @@ namespace Fujify.Views
         private Avalonia.Controls.Shapes.Line? _cropDiag1;
         private Avalonia.Controls.Shapes.Line? _cropDiag2;
         private Avalonia.Controls.Shapes.Line? _cropStraightenLine;
-        private readonly Avalonia.Controls.Shapes.Line?[] _guidedLines = new Avalonia.Controls.Shapes.Line?[4];
         private Border? _splitWipeHost;
         private Border? _splitBeforeClip;
         private Border? _splitDividerLine;
         private Image? _splitBeforeImage;
         private bool _isDraggingSplitWipe;
         private bool _isDrawingStraightenLine;
-        private bool _isDrawingGuidedLine;
         private Point _drawLineStartImg;
         private Border? _cropHandleTL, _cropHandleTR, _cropHandleBL, _cropHandleBR;
         private Border? _cropHandleT, _cropHandleB, _cropHandleL, _cropHandleR;
@@ -163,10 +161,6 @@ namespace Fujify.Views
             _cropDiag1 = this.FindControl<Avalonia.Controls.Shapes.Line>("CropDiag1");
             _cropDiag2 = this.FindControl<Avalonia.Controls.Shapes.Line>("CropDiag2");
             _cropStraightenLine = this.FindControl<Avalonia.Controls.Shapes.Line>("CropStraightenLine");
-            _guidedLines[0] = this.FindControl<Avalonia.Controls.Shapes.Line>("GuidedLine0");
-            _guidedLines[1] = this.FindControl<Avalonia.Controls.Shapes.Line>("GuidedLine1");
-            _guidedLines[2] = this.FindControl<Avalonia.Controls.Shapes.Line>("GuidedLine2");
-            _guidedLines[3] = this.FindControl<Avalonia.Controls.Shapes.Line>("GuidedLine3");
             _splitWipeHost = this.FindControl<Border>("SplitWipeHost");
             _splitBeforeClip = this.FindControl<Border>("SplitBeforeClip");
             _splitDividerLine = this.FindControl<Border>("SplitDividerLine");
@@ -610,8 +604,6 @@ namespace Fujify.Views
             }
             else if (e.PropertyName is nameof(PhotoEditorViewModel.CropHeight)
                 or nameof(PhotoEditorViewModel.CropOverlay)
-                or nameof(PhotoEditorViewModel.PerspectiveGuidesCount)
-                or nameof(PhotoEditorViewModel.UprightMode)
                 or nameof(PhotoEditorViewModel.IsStraightenLineToolActive)
                 or nameof(PhotoEditorViewModel.FlipHorizontal)
                 or nameof(PhotoEditorViewModel.FlipVertical)
@@ -812,7 +804,6 @@ namespace Fujify.Views
             }
 
             UpdateCropGridLines(x, y, w, h, r, b, scaleInv);
-            UpdateGuidedOverlayLines(refW, refH, scaleInv);
 
             double hs = Math.Clamp(10.0 * scaleInv, 4.0, Math.Min(w, h) * 0.35);
             double half = hs * 0.5;
@@ -912,34 +903,6 @@ namespace Fujify.Views
                     HideRuleLine(_cropDiag1);
                     HideRuleLine(_cropDiag2);
                     break;
-            }
-        }
-
-        private void UpdateGuidedOverlayLines(int refW, int refH, double scaleInv)
-        {
-            var guides = _boundVm?.SelectedPhoto?.EditParameters?.PerspectiveGuides;
-            bool showGuided = _boundVm != null && _boundVm.IsCropMode && _boundVm.UprightMode == Fujify.Services.PhotoEditor.UprightMode.Guided && guides != null;
-            for (int i = 0; i < _guidedLines.Length; i++)
-            {
-                var line = _guidedLines[i];
-                if (line == null) continue;
-                if (showGuided && i < guides!.Count)
-                {
-                    var g = guides[i];
-                    line.IsVisible = true;
-                    line.StartPoint = new Point(g.X1 * refW, g.Y1 * refH);
-                    line.EndPoint = new Point(g.X2 * refW, g.Y2 * refH);
-                    line.StrokeThickness = Math.Max(1.5, 2.2 * scaleInv);
-                }
-                else
-                {
-                    line.IsVisible = false;
-                }
-            }
-
-            if (_cropStraightenLine != null && !_isDrawingStraightenLine && !_isDrawingGuidedLine)
-            {
-                _cropStraightenLine.IsVisible = false;
             }
         }
 
@@ -1446,28 +1409,6 @@ namespace Fujify.Views
                 }
 
                 var hit = HitTestCropHandle(imgPt, refW, refH);
-                if (_boundVm.UprightMode == Fujify.Services.PhotoEditor.UprightMode.Guided &&
-                    !e.KeyModifiers.HasFlag(KeyModifiers.Alt) &&
-                    _boundVm.PerspectiveGuidesCount < 4 &&
-                    (hit == CropDragHandle.None || hit == CropDragHandle.Move) &&
-                    refW > 0 && refH > 0)
-                {
-                    _isDrawingGuidedLine = true;
-                    _drawLineStartImg = imgPt;
-                    if (_cropStraightenLine != null)
-                    {
-                        _cropStraightenLine.StartPoint = imgPt;
-                        _cropStraightenLine.EndPoint = imgPt;
-                        _cropStraightenLine.Stroke = Avalonia.Media.Brushes.Gold;
-                        _cropStraightenLine.StrokeThickness = Math.Max(1.5, 2.0 / Math.Max(0.05, _appliedScale));
-                        _cropStraightenLine.IsVisible = true;
-                    }
-                    e.Pointer.Capture(_viewportHost);
-                    _viewportHost.Cursor = new Cursor(StandardCursorType.Cross);
-                    e.Handled = true;
-                    return;
-                }
-
                 if (hit != CropDragHandle.None)
                 {
                     _activeCropHandle = hit;
@@ -1517,7 +1458,7 @@ namespace Fujify.Views
                 return;
             }
 
-            if ((_isDrawingStraightenLine || _isDrawingGuidedLine) && _appliedScale > 0)
+            if (_isDrawingStraightenLine && _appliedScale > 0)
             {
                 Point vpPos = e.GetPosition(_viewportHost);
                 Point imgPt = new((vpPos.X - _panX) / _appliedScale, (vpPos.Y - _panY) / _appliedScale);
@@ -1713,9 +1654,7 @@ namespace Fujify.Views
                 {
                     Point imgPt = new((vpPos.X - _panX) / _appliedScale, (vpPos.Y - _panY) / _appliedScale);
                     var hit = HitTestCropHandle(imgPt, _boundVm.ReferencePixelWidth, _boundVm.ReferencePixelHeight);
-                    _viewportHost.Cursor = (_boundVm.UprightMode == Fujify.Services.PhotoEditor.UprightMode.Guided && (hit == CropDragHandle.None || hit == CropDragHandle.Move))
-                        ? new Cursor(StandardCursorType.Cross)
-                        : GetCursorForCropHandle(hit);
+                    _viewportHost.Cursor = GetCursorForCropHandle(hit);
                 }
             }
 
@@ -1765,11 +1704,9 @@ namespace Fujify.Views
                 if (_viewportHost != null) _viewportHost.Cursor = Cursor.Default;
                 return;
             }
-            if (_isDrawingStraightenLine || _isDrawingGuidedLine)
+            if (_isDrawingStraightenLine)
             {
-                bool wasStraighten = _isDrawingStraightenLine;
                 _isDrawingStraightenLine = false;
-                _isDrawingGuidedLine = false;
                 if (_cropStraightenLine != null && _boundVm != null && _boundVm.ReferencePixelWidth > 0 && _boundVm.ReferencePixelHeight > 0)
                 {
                     double refW = _boundVm.ReferencePixelWidth;
@@ -1779,15 +1716,7 @@ namespace Fujify.Views
                     float x2 = (float)(_cropStraightenLine.EndPoint.X / refW);
                     float y2 = (float)(_cropStraightenLine.EndPoint.Y / refH);
                     _cropStraightenLine.IsVisible = false;
-                    if (wasStraighten)
-                    {
-                        _boundVm.ApplyStraightenLineNormalized(x1, y1, x2, y2);
-                    }
-                    else
-                    {
-                        _boundVm.AddPerspectiveGuideNormalized(x1, y1, x2, y2);
-                        UpdateCropOverlay();
-                    }
+                    _boundVm.ApplyStraightenLineNormalized(x1, y1, x2, y2);
                 }
                 else if (_cropStraightenLine != null)
                 {

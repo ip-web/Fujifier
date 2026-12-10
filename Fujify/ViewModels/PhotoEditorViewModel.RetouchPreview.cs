@@ -136,7 +136,7 @@ namespace Fujify.ViewModels
                 GetActiveMaskOverlayId() ?? "-",
                 GetVisualizePointColorTarget()?.ToString() ?? "-",
                 MaskOverlayStyleMode.ToString(),
-                VisualizeSpots ? "spots" : "-",
+                "-",
                 edit);
         }
 
@@ -162,7 +162,7 @@ namespace Fujify.ViewModels
                 GetActiveMaskOverlayId() ?? "-",
                 GetVisualizePointColorTarget()?.ToString() ?? "-",
                 MaskOverlayStyleMode.ToString(),
-                VisualizeSpots ? "spots" : "-",
+                "-",
                 edit);
         }
 
@@ -196,11 +196,6 @@ namespace Fujify.ViewModels
             if (snapshot.HighlightDiffusion > 0.005f || snapshot.Halation > 0.005f)
             {
                 reason = "diffusion or halation";
-                return false;
-            }
-            if (VisualizeSpots)
-            {
-                reason = "the spot overlay";
                 return false;
             }
             if (GetActiveMaskOverlayId() != null || GetVisualizePointColorTarget() != null)
@@ -474,7 +469,7 @@ namespace Fujify.ViewModels
                 OverlayMaskId: GetActiveMaskOverlayId(),
                 VisualizePointColor: GetVisualizePointColorTarget(),
                 OverlayStyle: MaskOverlayStyleMode,
-                VisualizeSpots: VisualizeSpots,
+                VisualizeSpots: false,
                 IsInteractiveDraft: false,
                 ApplyStraighten: true,
                 UseFullResolution: true,

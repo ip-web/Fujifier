@@ -59,6 +59,22 @@ namespace Fujify.Tests
             "SkinAdjustment"
         };
 
+        // The editor no longer exposes these fields; the model keeps them
+        // until the old engine is deleted.
+        private static readonly HashSet<string> DroppedEditorFields = new(StringComparer.Ordinal)
+        {
+            "UprightMode",
+            "PerspectiveGuides",
+            "UprightHomography",
+            "PerspectiveRotate",
+            "PerspectiveAspect",
+            "PerspectiveScale",
+            "PerspectiveOffsetX",
+            "PerspectiveOffsetY",
+            "PerspectiveConstrainCrop",
+            "LensBlur"
+        };
+
         [Fact]
         public void CatalogCoversEverySettableEditField()
         {
@@ -70,7 +86,9 @@ namespace Fujify.Tests
                 .GetProperties(BindingFlags.Public | BindingFlags.Instance)
                 .Where(p => p.CanWrite)
                 .Select(p => p.Name)
-                .Where(name => !covered.Contains(name) && !CameraOnlyFields.Contains(name))
+                .Where(name => !covered.Contains(name) &&
+                           !CameraOnlyFields.Contains(name) &&
+                           !DroppedEditorFields.Contains(name))
                 .ToList();
 
             Assert.True(missing.Count == 0,
@@ -121,9 +139,7 @@ namespace Fujify.Tests
                          EditControlGroup.SharpenDetail,
                          EditControlGroup.NoiseDetail,
                          EditControlGroup.ColorNoise,
-                         EditControlGroup.HotPixels,
-                         EditControlGroup.GeometryFine,
-                         EditControlGroup.LensBlur
+                         EditControlGroup.HotPixels
                      })
             {
                 Assert.False(controls.IsEnabled(group), $"{group} should be unsupported on GreyCard.");
@@ -303,7 +319,6 @@ namespace Fujify.Tests
                 Assert.True(greyVm.Controls.GeometryKeystoneEnabled);
                 Assert.True(greyVm.Controls.MonoFilterEnabled);
                 Assert.True(greyVm.Controls.ColorChromeEnabled);
-                Assert.False(greyVm.Controls.GeometryFineEnabled);
                 Assert.True(greyVm.Controls.GrainEnabled);
                 Assert.True(greyVm.Controls.IsApproximate(EditControlGroup.ToneCurve));
                 Assert.True(greyVm.Controls.IsApproximate(EditControlGroup.Vignette));
@@ -424,7 +439,6 @@ namespace Fujify.Tests
                     edit.GreyCardGrainKind = GrainKind.Tabular;
                     break;
                 case EditControlGroup.OpticalEffects: edit.Halation = 50f; break;
-                case EditControlGroup.GeometryFine: edit.PerspectiveRotate = 5f; break;
                 case EditControlGroup.GeometryKeystone: edit.StraightenAngleDeg = 5f; break;
                 case EditControlGroup.LensCorrection:
                     edit.LensCorrectionMode = LensCorrectionMode.Manual;
@@ -432,7 +446,6 @@ namespace Fujify.Tests
                     break;
                 case EditControlGroup.Masks: edit.Masks.Add(new ImageMask()); break;
                 case EditControlGroup.Retouch: edit.Spots.Add(new SpotAdjustment()); break;
-                case EditControlGroup.LensBlur: edit.LensBlur.Enabled = true; break;
             }
         }
 

@@ -29,7 +29,6 @@ using Avalonia;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using Fujify.Localization;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
 
@@ -222,7 +221,6 @@ namespace Fujify.ViewModels
                         if (IsSpotMode) IsSpotMode = false;
                         if (IsRedEyeMode) IsRedEyeMode = false;
                         if (IsFilmRecipeMode) SetEditorModeCommand.Execute("FullEditor");
-                        LensBlurBrush = LensBlurBrushMode.None;
                         NotifyToolModeActivatedForMobile("Mask");
                     }
                     else
@@ -268,10 +266,6 @@ namespace Fujify.ViewModels
                     OnPropertyChanged(nameof(IsMaskToolRadial));
                     OnPropertyChanged(nameof(IsMaskToolLuma));
                     OnPropertyChanged(nameof(IsMaskToolColor));
-                    OnPropertyChanged(nameof(IsMaskToolSubject));
-                    OnPropertyChanged(nameof(IsMaskToolSky));
-                    OnPropertyChanged(nameof(IsMaskToolBackground));
-                    OnPropertyChanged(nameof(IsMaskToolObject));
                     MaskOverlayInvalidated?.Invoke();
                 }
             }
@@ -282,10 +276,6 @@ namespace Fujify.ViewModels
         public bool IsMaskToolRadial => ActiveMaskTool == MaskComponentType.RadialGradient;
         public bool IsMaskToolLuma => ActiveMaskTool == MaskComponentType.LuminanceRange;
         public bool IsMaskToolColor => ActiveMaskTool == MaskComponentType.ColorRange;
-        public bool IsMaskToolSubject => ActiveMaskTool == MaskComponentType.Subject;
-        public bool IsMaskToolSky => ActiveMaskTool == MaskComponentType.Sky;
-        public bool IsMaskToolBackground => ActiveMaskTool == MaskComponentType.Background;
-        public bool IsMaskToolObject => ActiveMaskTool == MaskComponentType.ObjectSelection;
 
         private bool _showAllMaskOverlays;
         public bool ShowAllMaskOverlays
@@ -432,19 +422,6 @@ namespace Fujify.ViewModels
         {
             get => _brushDensity;
             set => SetProperty(ref _brushDensity, Math.Clamp(value, 5f, 100f));
-        }
-
-        private bool _brushAutoMask;
-        public bool BrushAutoMask
-        {
-            get => _brushAutoMask;
-            set
-            {
-                if (SetProperty(ref _brushAutoMask, value))
-                {
-                    OnPropertyChanged(nameof(IsBrushAutoMaskDropped));
-                }
-            }
         }
 
         public string SelectedMaskName
@@ -629,12 +606,6 @@ namespace Fujify.ViewModels
             set => SetMaskAdj(a => a.Texture, (a, v) => a.Texture = Math.Clamp(v, -100f, 100f), value, nameof(SelectedMaskTexture));
         }
 
-        public float SelectedMaskMoire
-        {
-            get => SelectedMask?.Model.Adjustments.Moire ?? 0f;
-            set => SetMaskAdj(a => a.Moire, (a, v) => a.Moire = Math.Clamp(v, 0f, 100f), value, nameof(SelectedMaskMoire));
-        }
-
         public float SelectedMaskDefringe
         {
             get => SelectedMask?.Model.Adjustments.Defringe ?? 0f;
@@ -651,25 +622,6 @@ namespace Fujify.ViewModels
         {
             get => SelectedMask?.Model.Adjustments.ColorSat ?? 0f;
             set => SetMaskAdj(a => a.ColorSat, (a, v) => a.ColorSat = Math.Clamp(v, 0f, 100f), value, nameof(SelectedMaskColorSat));
-        }
-
-        public float SelectedMaskLensBlur
-        {
-            get => SelectedMask?.Model.Adjustments.LensBlur ?? 0f;
-            set => SetMaskAdj(a => a.LensBlur, (a, v) => a.LensBlur = Math.Clamp(v, 0f, 100f), value, nameof(SelectedMaskLensBlur));
-        }
-
-        public bool SelectedMaskLensBlurOutside
-        {
-            get => SelectedMask?.Model.Adjustments.LensBlurOutside ?? false;
-            set
-            {
-                if (SelectedMask == null || SelectedMask.Model.Adjustments.LensBlurOutside == value) return;
-                RecordUndoBeforeMutation("MaskLensBlurOutside", discrete: true);
-                SelectedMask.Model.Adjustments.LensBlurOutside = value;
-                OnPropertyChanged();
-                ScheduleMaskRender();
-            }
         }
 
         public IReadOnlyList<MaskEffectPreset> MaskPresets => MaskEffectPreset.BuiltIns;
@@ -838,12 +790,8 @@ namespace Fujify.ViewModels
                 else
                 {
                     ActiveMaskTool = tool;
-                    // Instant one-click masks for AI heuristic Subject / Sky / Background, and Luma / Color
-                    if (tool is MaskComponentType.Subject or MaskComponentType.Sky or MaskComponentType.Background)
-                    {
-                        CreateMaskWithComponent(tool, MaskBooleanOp.Add, initializeDefaults: true);
-                    }
-                    else if (SelectedMask == null && (tool == MaskComponentType.LuminanceRange || tool == MaskComponentType.ColorRange))
+                    // Instant one-click masks for Luma / Color
+                    if (SelectedMask == null && (tool == MaskComponentType.LuminanceRange || tool == MaskComponentType.ColorRange))
                     {
                         CreateMaskWithComponent(tool, MaskBooleanOp.Add, initializeDefaults: true);
                     }
@@ -1304,43 +1252,12 @@ namespace Fujify.ViewModels
                 Flow = BrushFlow,
                 Density = BrushDensity,
                 IsEraser = isEraser,
-                AutoMask = BrushAutoMask,
+                AutoMask = false,
                 Points = new() { new MaskStrokePoint(ux, uy) },
                 Pressures = new() { Math.Clamp(pressure, 0.05f, 1f) }
             };
             targetBrush.Strokes.Add(stroke);
             return stroke;
-        }
-
-        public void AddObjectHintAt(float ux, float uy)
-        {
-            if (SelectedPhoto == null) return;
-            RecordUndoBeforeMutation("ObjectMaskHint", discrete: true);
-
-            MaskComponent? comp = null;
-            if (SelectedMaskComponent?.Model.Type == MaskComponentType.ObjectSelection && !IsAppendingToSelectedMask)
-            {
-                comp = SelectedMaskComponent.Model;
-            }
-            else
-            {
-                var op = IsAppendingToSelectedMask ? _pendingMaskBooleanOp : MaskBooleanOp.Add;
-                if (IsAppendingToSelectedMask && SelectedMask != null)
-                {
-                    comp = CreateDefaultComponent(MaskComponentType.ObjectSelection, op, initializeDefaults: false);
-                    SelectedMask.Model.Components.Add(comp);
-                    IsAppendingToSelectedMask = false;
-                    RefreshMasksFromParameters(selectMaskId: SelectedMask.Id, selectComponentId: comp.Id);
-                }
-                else
-                {
-                    comp = CreateMaskWithComponent(MaskComponentType.ObjectSelection, MaskBooleanOp.Add, initializeDefaults: false);
-                }
-            }
-
-            comp.ObjectHints.Add(new MaskStrokePoint(Math.Clamp(ux, 0f, 1f), Math.Clamp(uy, 0f, 1f)));
-            SetMaskOverlayVisibleSilently(true);
-            ScheduleMaskRender();
         }
 
         public bool SampleAndApplyRangeAt(float ux, float uy)
@@ -1433,9 +1350,7 @@ namespace Fujify.ViewModels
                 {
                     string[] fields = unsupported
                         .Where(u => string.Equals(u.MaskId, mask.Id, StringComparison.Ordinal))
-                        .Select(u => string.Equals(u.Field, "brush.stroke.automask", StringComparison.Ordinal)
-                            ? LocalizationManager.Tr("EditorGcBrushAutoMask")
-                            : u.Field)
+                        .Select(u => u.Field)
                         .Distinct()
                         .ToArray();
                     if (fields.Length > 0)
@@ -1509,12 +1424,9 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(SelectedMaskDehaze));
             OnPropertyChanged(nameof(SelectedMaskSharpness));
             OnPropertyChanged(nameof(SelectedMaskNoiseReduction));
-            OnPropertyChanged(nameof(SelectedMaskMoire));
             OnPropertyChanged(nameof(SelectedMaskDefringe));
             OnPropertyChanged(nameof(SelectedMaskColorHue));
             OnPropertyChanged(nameof(SelectedMaskColorSat));
-            OnPropertyChanged(nameof(SelectedMaskLensBlur));
-            OnPropertyChanged(nameof(SelectedMaskLensBlurOutside));
             (ApplyMaskPresetCommand as RelayCommand<MaskEffectPreset>)?.NotifyCanExecuteChanged();
             (InvertSelectedMaskCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (ResetSelectedMaskAdjustmentsCommand as RelayCommand)?.NotifyCanExecuteChanged();

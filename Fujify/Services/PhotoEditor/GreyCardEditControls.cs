@@ -89,8 +89,6 @@ namespace Fujify.Services.PhotoEditor
                 "GreyCard uses its own grain amount, size, roughness and kind; the Fujify grain sliders are kept but not applied."),
             EditControlGroup.OpticalEffects => Supported(group,
                 "Diffusion, halation, bleach bypass and fade map to GreyCard's optical finish, after the look table and before the grain."),
-            EditControlGroup.GeometryFine => Unsupported(group,
-                "Automatic upright, guided lines, rotate, aspect, scale and offset are not mapped; straighten and the vertical/horizontal keystone are."),
             EditControlGroup.GeometryKeystone => Approximate(group,
                 "Straighten maps to GreyCard's fine angle and vertical/horizontal keystone to its camera tilt; the tilt is converted for the frame's shape, and the centre alignment under a strong keystone differs."),
             EditControlGroup.LensCorrection => Approximate(group,
@@ -99,8 +97,6 @@ namespace Fujify.Services.PhotoEditor
                 "Local masks map to GreyCard's finish locals; components GreyCard cannot carry are named in the mask panel."),
             EditControlGroup.Retouch => Supported(group,
                 "Spot removal, healing, clone, fill and red-eye map to GreyCard's retouch."),
-            EditControlGroup.LensBlur => Unsupported(group,
-                "Disc bokeh lens blur is not available with the GreyCard engine."),
             _ => Unsupported(group, "Not mapped.")
         }, nativeDetailControls: true);
 

@@ -845,9 +845,7 @@ namespace Fujify.Localization
                 ["SettingsCustomLutsTitle"] = "Custom 3D LUTs (.cube)",
                 ["SettingsCustomLutsDesc"] = "Import any third-party 3D .cube LUT (17/33/65 grid). Imported LUTs appear separated inside the Film Simulation menu and live Camera.",
                 ["SettingsImportCubeBtn"] = "Import .cube LUT(s)...",
-                            ["EditorGcRetouchUnsupported"] = "Not supported on this engine: {0}",
                 ["EditorMaskDensity"] = "Density",
-                ["EditorGcBrushAutoMask"] = "Auto mask is not applied by the GreyCard engine; the stroke paints without it.",
 };
             _translations["en"] = en;
 
@@ -1175,9 +1173,7 @@ namespace Fujify.Localization
                 ["OpenInCaptureOne"] = "Ouvrir dans Capture One",
                 ["AutoOpenInCaptureOne"] = "Ouvrir automatiquement dans Capture One",
                 ["AutoOpenInCaptureOneDesc"] = "Lance automatiquement Capture One avec les fichiers RAF traités",
-                            ["EditorGcRetouchUnsupported"] = "Not supported on this engine: {0}",
                 ["EditorMaskDensity"] = "Density",
-                ["EditorGcBrushAutoMask"] = "Auto mask is not applied by the GreyCard engine; the stroke paints without it.",
 };
             fr["EditorExportWideGamutNote"] = "Les exports à gamme étendue convertissent des pixels issus d'un résultat limité au sRGB d'affichage ; les nouvelles couleurs hors sRGB ne sont pas récupérées.";
             fr["EditorDynamicRange"] = "DRange";
@@ -1639,9 +1635,7 @@ namespace Fujify.Localization
                 ["OpenInCaptureOne"] = "Abrir en Capture One",
                 ["AutoOpenInCaptureOne"] = "Abrir fotos automáticamente en Capture One",
                 ["AutoOpenInCaptureOneDesc"] = "Inicia Capture One automáticamente con los archivos RAF procesados",
-                            ["EditorGcRetouchUnsupported"] = "Not supported on this engine: {0}",
                 ["EditorMaskDensity"] = "Density",
-                ["EditorGcBrushAutoMask"] = "Auto mask is not applied by the GreyCard engine; the stroke paints without it.",
 };
             es["EditorExportWideGamutNote"] = "Las exportaciones de gama amplia convierten píxeles de un resultado limitado al sRGB de pantalla; el color nuevo fuera de sRGB no se recupera.";
             es["EditorDynamicRange"] = "DRange";
@@ -2103,9 +2097,7 @@ namespace Fujify.Localization
                 ["OpenInCaptureOne"] = "In Capture One öffnen",
                 ["AutoOpenInCaptureOne"] = "Fotos automatisch in Capture One öffnen",
                 ["AutoOpenInCaptureOneDesc"] = "Startet Capture One automatisch mit verarbeiteten RAF-Dateien",
-                            ["EditorGcRetouchUnsupported"] = "Not supported on this engine: {0}",
                 ["EditorMaskDensity"] = "Density",
-                ["EditorGcBrushAutoMask"] = "Auto mask is not applied by the GreyCard engine; the stroke paints without it.",
 };
             de["EditorExportWideGamutNote"] = "Exporte mit großem Farbraum wandeln Pixel aus einem auf Anzeige-sRGB begrenzten Ergebnis um; neue Farben außerhalb von sRGB werden nicht zurückgewonnen.";
             de["EditorDynamicRange"] = "DRange";

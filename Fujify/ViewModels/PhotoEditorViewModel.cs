@@ -4925,7 +4925,6 @@ namespace Fujify.ViewModels
                     bool compare = IsComparingOriginal;
                     string? overlayMaskId = !compare ? GetActiveMaskOverlayId() : null;
                     var visualizePointColor = !compare ? GetVisualizePointColorTarget() : null;
-                    bool visualizeSpots = !compare && VisualizeSpots;
                     float baseLift = photo.BaseLiftEv;
                     float asShotK = photo.AsShotKelvin;
                     float asShotTint = photo.AsShotTint;
@@ -4972,7 +4971,7 @@ namespace Fujify.ViewModels
                             OverlayMaskId: overlayMaskId,
                             VisualizePointColor: visualizePointColor,
                             OverlayStyle: MaskOverlayStyleMode,
-                            VisualizeSpots: visualizeSpots,
+                            VisualizeSpots: false,
                             IsInteractiveDraft: true,
                             ApplyStraighten: applyStraighten,
                             UseFullResolution: true,
@@ -5024,7 +5023,7 @@ namespace Fujify.ViewModels
                             OverlayMaskId: overlayMaskId,
                             VisualizePointColor: visualizePointColor,
                             OverlayStyle: MaskOverlayStyleMode,
-                            VisualizeSpots: visualizeSpots,
+                            VisualizeSpots: false,
                             IsInteractiveDraft: true,
                             ApplyStraighten: applyStraighten,
                             DraftMaxEdge: usedReducedDraft ? targetEdge : 0,
@@ -5564,7 +5563,7 @@ namespace Fujify.ViewModels
                     OverlayMaskId: overlayMaskId,
                     VisualizePointColor: visualizePointColor,
                     OverlayStyle: MaskOverlayStyleMode,
-                    VisualizeSpots: VisualizeSpots && !compare,
+                    VisualizeSpots: false,
                     IsInteractiveDraft: false,
                     ApplyStraighten: applyStraighten,
                     UseFullResolution: true,
@@ -5579,7 +5578,7 @@ namespace Fujify.ViewModels
                     greyImage.Width == raw.Width && greyImage.Height == raw.Height &&
                     CanUseViewportHost(
                         seamImage, snapshot, compare, overlayMaskId,
-                        visualizePointColor, VisualizeSpots && !compare))
+                        visualizePointColor, false))
                 {
                     RoiHostView(
                         wOut, hOut, out int hostWidth, out int hostHeight, out float hostZoom);
@@ -5759,7 +5758,7 @@ namespace Fujify.ViewModels
                     OverlayMaskId: overlayMaskId,
                     VisualizePointColor: visualizePointColor,
                     OverlayStyle: MaskOverlayStyleMode,
-                    VisualizeSpots: VisualizeSpots && !compare,
+                    VisualizeSpots: false,
                     IsInteractiveDraft: false,
                     ApplyStraighten: applyStraighten,
                     UseFullResolution: fullFit,
@@ -5775,7 +5774,7 @@ namespace Fujify.ViewModels
                 if (!ReferenceEquals(raw, _activeFullRaw) &&
                     CanUseViewportHost(
                         seamImage, snapshot, compare, overlayMaskId,
-                        visualizePointColor, VisualizeSpots && !compare) &&
+                        visualizePointColor, false) &&
                     seamImage is GreyCardOpenImage greyImage)
                 {
                     WholeHostView(

@@ -371,9 +371,7 @@ namespace Fujify.Localization
             dict["EditorGcKind"] = "Kind";
             dict["EditorGcKindCubic"] = "Cubic";
             dict["EditorGcKindTabular"] = "Tabular";
-            dict["EditorGcRetouchUnsupported"] = "Not supported on this engine: {0}";
             dict["EditorMaskDensity"] = "Density";
-            dict["EditorGcBrushAutoMask"] = "Auto mask is not applied by the GreyCard engine; the stroke paints without it.";
             dict["EditorDynamicRange"] = "DRange";
             dict["EditorCalibration"] = "CALIBRATION";
             dict["EditorCalShadowTint"] = "Shadow Tint";

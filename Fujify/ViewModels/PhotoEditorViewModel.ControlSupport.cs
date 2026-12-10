@@ -148,9 +148,6 @@ namespace Fujify.ViewModels
         /// native ones.</summary>
         public bool UsesNativeDetailControls => _controls.UsesNativeDetailControls;
 
-        public bool GeometryFineEnabled => IsEnabled(EditControlGroup.GeometryFine);
-        public string GeometryFineReason => Reason(EditControlGroup.GeometryFine);
-
         public bool GeometryKeystoneEnabled => IsEnabled(EditControlGroup.GeometryKeystone);
         public string GeometryKeystoneReason => Reason(EditControlGroup.GeometryKeystone);
 
@@ -162,9 +159,6 @@ namespace Fujify.ViewModels
 
         public bool RetouchEnabled => IsEnabled(EditControlGroup.Retouch);
         public string RetouchReason => Reason(EditControlGroup.Retouch);
-
-        public bool LensBlurEnabled => IsEnabled(EditControlGroup.LensBlur);
-        public string LensBlurReason => Reason(EditControlGroup.LensBlur);
 
         internal IReadOnlyList<EditControlDefinition> Unapplied(RawEditParameters edit) =>
             EditControlCatalog.Unapplied(edit, _controls);
@@ -234,7 +228,6 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(IsRenderEngineLimited));
             OnPropertyChanged(nameof(EngineLimitationsSummary));
             OnPropertyChanged(nameof(EngineBadgeTooltip));
-            RaiseGreyCardBrushBindings();
             RefreshUnappliedControls();
         }
 

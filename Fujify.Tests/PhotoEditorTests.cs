@@ -1978,11 +1978,11 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void Phase3LocalMaskingAndRetouchLensBlur_WorkCleanly()
+        public void Phase3LocalMaskingAndRetouch_WorkCleanly()
         {
             var engine = new RawPhotoRenderEngine();
 
-            // 1. Semantic AI Heuristics (Sky / Subject / Background / ObjectSelection) + RefineEdges + Local Amount/Colorize
+            // Brush Density cap & Amount=0 suppression & Colorize
             int w = 48, h = 48;
             float[] scenePx = new float[w * h * 3];
             for (int y = 0; y < h; y++)
@@ -1990,53 +1990,10 @@ namespace Fujify.Tests
                 for (int x = 0; x < w; x++)
                 {
                     int i3 = (y * w + x) * 3;
-                    if (y < 14)
-                    {
-                        // Top blue sky
-                        scenePx[i3] = 0.16f; scenePx[i3 + 1] = 0.36f; scenePx[i3 + 2] = 0.80f;
-                    }
-                    else if (x >= 16 && x < 32 && y >= 18 && y < 38)
-                    {
-                        // Textured warm foreground subject
-                        float tex = ((x + y) & 1) == 0 ? 0.55f : 0.25f;
-                        scenePx[i3] = tex; scenePx[i3 + 1] = tex * 0.65f; scenePx[i3 + 2] = tex * 0.45f;
-                    }
-                    else
-                    {
-                        // Dark neutral ground
-                        scenePx[i3] = 0.05f; scenePx[i3 + 1] = 0.06f; scenePx[i3 + 2] = 0.05f;
-                    }
+                    float tex = ((x + y) & 1) == 0 ? 0.55f : 0.25f;
+                    scenePx[i3] = tex; scenePx[i3 + 1] = tex * 0.65f; scenePx[i3 + 2] = tex * 0.45f;
                 }
             }
-            var skyMask = new ImageMask
-            {
-                Components = [new MaskComponent { Type = MaskComponentType.Sky }]
-            };
-            float[] skyAlpha = Fujify.Services.PhotoEditor.LocalMaskEnhancements.ComputeMaskAlphaPlane(
-                skyMask, scenePx, w, h, 0, 0, w, h, 0, 0, 1, 1, 1, 1, CancellationToken.None);
-            Assert.True(skyAlpha[4 * w + 24] > skyAlpha[40 * w + 24] + 0.3f);
-
-            var subjMask = new ImageMask
-            {
-                Components = [new MaskComponent { Type = MaskComponentType.Subject }]
-            };
-            float[] subjAlpha = Fujify.Services.PhotoEditor.LocalMaskEnhancements.ComputeMaskAlphaPlane(
-                subjMask, scenePx, w, h, 0, 0, w, h, 0, 0, 1, 1, 1, 1, CancellationToken.None);
-            Assert.True(subjAlpha[26 * w + 24] > subjAlpha[44 * w + 2]);
-
-            var objMask = new ImageMask
-            {
-                Components = [new MaskComponent
-                {
-                    Type = MaskComponentType.ObjectSelection,
-                    ObjectHints = [new MaskStrokePoint(0.5f, 26f / h)]
-                }]
-            };
-            float[] objAlpha = Fujify.Services.PhotoEditor.LocalMaskEnhancements.ComputeMaskAlphaPlane(
-                objMask, scenePx, w, h, 0, 0, w, h, 0, 0, 1, 1, 1, 1, CancellationToken.None);
-            Assert.True(objAlpha[26 * w + 24] > objAlpha[4 * w + 24]);
-
-            // Brush Density cap & Amount=0 suppression & Colorize
             var brushMask = new ImageMask
             {
                 Components = [new MaskComponent
@@ -2104,37 +2061,6 @@ namespace Fujify.Tests
             });
             int centerB = (15 * ew + 15) * 4;
             Assert.True(eyeFixed.BgraBytes[centerB + 2] < 120); // R channel neutralized sharply
-
-            // 4. Disc Bokeh Lens Blur keeps center sharp and softens out-of-focus border pattern
-            int bw = 48, bh = 48;
-            var blurPx = new float[bw * bh * 3];
-            for (int y = 0; y < bh; y++)
-            {
-                for (int x = 0; x < bw; x++)
-                {
-                    float stripe = (x & 1) == 0 ? 0.80f : 0.10f;
-                    int i3 = (y * bw + x) * 3;
-                    blurPx[i3] = blurPx[i3 + 1] = blurPx[i3 + 2] = stripe;
-                }
-            }
-            var blurRaw = new DecodedLinearRaw(blurPx, bw, bh, new[] { 1f, 1f, 1f }, new[] { 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f }, 0f, 1, false);
-            var blurred = engine.Render(blurRaw, new RawEditParameters
-            {
-                FilmProfile = FilmProfileId.Neutral,
-                LensBlur = new Fujify.Services.PhotoEditor.LensBlurSettings
-                {
-                    Enabled = true,
-                    Amount = 90f,
-                    Transition = 10f,
-                    Shape = Fujify.Services.PhotoEditor.FocusShape.Round,
-                    FocusX = 0.5f,
-                    FocusY = 0.5f,
-                    FocusRadius = 0.12f
-                }
-            });
-            int centerDiff = Math.Abs(blurred.BgraBytes[(24 * bw + 24) * 4] - blurred.BgraBytes[(24 * bw + 25) * 4]);
-            int edgeDiff = Math.Abs(blurred.BgraBytes[(2 * bw + 2) * 4] - blurred.BgraBytes[(2 * bw + 3) * 4]);
-            Assert.True(centerDiff > edgeDiff + 30);
         }
 
         [Fact]
