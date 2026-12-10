@@ -19,7 +19,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Text.Json;
 
 namespace Fujify.Services.PhotoEditor
@@ -34,14 +33,6 @@ namespace Fujify.Services.PhotoEditor
         public const string Heal = "heal";
         public const string Clone = "clone";
         public const string Fill = "fill";
-
-        public static readonly IReadOnlyList<UnsupportedMask> Unsupported = new UnsupportedMask[]
-        {
-            new("retouch", "LensBlur", "Lens blur is not supported on this engine"),
-        };
-
-        public static string UnsupportedNotice =>
-            string.Join(", ", Unsupported.Select(u => u.Field));
 
         public static void WriteJson(Utf8JsonWriter writer, RawEditParameters edit, float frameAspect)
         {

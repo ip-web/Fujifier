@@ -58,12 +58,10 @@ namespace Fujify.Services.PhotoEditor
         Grain,
         OpticalEffects,
         Geometry,
-        GeometryFine,
         GeometryKeystone,
         LensCorrection,
         Masks,
-        Retouch,
-        LensBlur
+        Retouch
     }
 
     public enum EditControlSupport
@@ -496,34 +494,6 @@ namespace Fujify.Services.PhotoEditor
                     e.CropCustomHeightRatio = 3f;
                     e.CropAspectPortrait = false;
                 }),
-            new(EditControlGroup.GeometryFine, "Straighten & perspective",
-                "Upright detection, guided lines, rotate, aspect, scale and offset are not mapped.",
-                [
-                    "UprightMode", "PerspectiveGuides",
-                    "UprightHomography", "PerspectiveRotate", "PerspectiveAspect",
-                    "PerspectiveScale", "PerspectiveOffsetX", "PerspectiveOffsetY",
-                    "PerspectiveConstrainCrop"
-                ],
-                e => e.UprightMode != UprightMode.Off ||
-                     e.PerspectiveGuides.Count > 0 ||
-                     e.UprightHomography != null ||
-                     MathF.Abs(e.PerspectiveRotate) > 0.05f ||
-                     MathF.Abs(e.PerspectiveAspect) > 0.05f ||
-                     MathF.Abs(e.PerspectiveScale - 100f) > 0.1f ||
-                     MathF.Abs(e.PerspectiveOffsetX) > 0.05f ||
-                     MathF.Abs(e.PerspectiveOffsetY) > 0.05f,
-                e =>
-                {
-                    e.UprightMode = UprightMode.Off;
-                    e.PerspectiveGuides.Clear();
-                    e.UprightHomography = null;
-                    e.PerspectiveRotate = 0f;
-                    e.PerspectiveAspect = 0f;
-                    e.PerspectiveScale = 100f;
-                    e.PerspectiveOffsetX = 0f;
-                    e.PerspectiveOffsetY = 0f;
-                    e.PerspectiveConstrainCrop = true;
-                }),
             new(EditControlGroup.GeometryKeystone, "Straighten & keystone",
                 "Fine rotation and the vertical/horizontal keystone.",
                 ["StraightenAngleDeg", "PerspectiveVertical", "PerspectiveHorizontal"],
@@ -580,14 +550,7 @@ namespace Fujify.Services.PhotoEditor
                 {
                     e.Spots.Clear();
                     e.RedEyes.Clear();
-                }),
-            new(EditControlGroup.LensBlur, "Lens blur",
-                "Disc bokeh lens blur is not available with the GreyCard engine.",
-                ["LensBlur"],
-                e => e.LensBlur.Enabled ||
-                     e.LensBlur.FocusStrokes.Count > 0 ||
-                     e.LensBlur.BlurStrokes.Count > 0,
-                e => e.LensBlur = new LensBlurSettings())
+                })
         ];
 
         private static readonly IReadOnlyDictionary<EditControlGroup, EditControlDefinition> _byGroup =

@@ -41,7 +41,6 @@ namespace Fujify.ViewModels
             public const string ColorGrading = "ColorGrading";
             public const string Calibration = "Calibration";
             public const string Detail = "Detail";
-            public const string LensBlur = "LensBlur";
             public const string CropQuick = "CropQuick";
             public const string LensCorrection = "LensCorrection";
             public const string Transform = "Transform";
@@ -59,7 +58,6 @@ namespace Fujify.ViewModels
             SectionKeys.ColorGrading,
             SectionKeys.Calibration,
             SectionKeys.Detail,
-            SectionKeys.LensBlur,
             SectionKeys.CropQuick,
             SectionKeys.LensCorrection,
             SectionKeys.Transform
@@ -222,12 +220,6 @@ namespace Fujify.ViewModels
             set => SetSectionExpanded(SectionKeys.Detail, value);
         }
 
-        public bool IsLensBlurSectionExpanded
-        {
-            get => _expandedSections.Contains(SectionKeys.LensBlur);
-            set => SetSectionExpanded(SectionKeys.LensBlur, value);
-        }
-
         public bool IsCropQuickSectionExpanded
         {
             get => _expandedSections.Contains(SectionKeys.CropQuick);
@@ -359,7 +351,6 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(IsGradingSectionExpanded));
             OnPropertyChanged(nameof(IsCalibrationSectionExpanded));
             OnPropertyChanged(nameof(IsDetailSectionExpanded));
-            OnPropertyChanged(nameof(IsLensBlurSectionExpanded));
             OnPropertyChanged(nameof(IsCropQuickSectionExpanded));
             OnPropertyChanged(nameof(IsLensCorrectionSectionExpanded));
             OnPropertyChanged(nameof(IsTransformSectionExpanded));
@@ -630,7 +621,6 @@ namespace Fujify.ViewModels
                     ExitInteractiveToolModesForSliders();
                     if (IsFilmRecipeMode) WorkMode = EditorWorkMode.FullEditor;
                     _expandedSections.Add(SectionKeys.LensCorrection);
-                    _expandedSections.Add(SectionKeys.LensBlur);
                     _expandedSections.Add(SectionKeys.Transform);
                     PersistAndRaiseSections();
                     break;

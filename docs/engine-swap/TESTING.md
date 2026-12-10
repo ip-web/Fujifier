@@ -1942,3 +1942,28 @@ D60 neutral `f8f006eb…`, flog2 `35abebdf…`; X-T4 neutral `3b50d575…`,
 flog2 `f229fdb2…`; Z6 neutral `83960d97…`, flog2 `1fe739e2…`. Two separate
 `dotnet test` processes produced 6/6 each, and the constants match both runs.
 The full `-All` gate is not run here.
+
+S52 cleanup (2026-12-10), smoke gate only. Branch
+`refactor/cleanup-dropped`; removals and the red-test root causes are recorded
+in `S52_CLEANUP.md`. Two test-only/environment fixes: the initial-preview fake
+seam carries linear pixels again, and `LibraryViewModel` has an internal inline
+`UiDispatch` seam so headless tests do not depend on a running dispatcher loop.
+Debug win-x64 app and Release test builds: 0 warnings, 0 errors. One class per
+test-host process, all 0 skipped:
+
+- `SpotViewContractTests` 56, `ObsidianGlassMobileUiTests` 7,
+  `GreyCardViewportHostTests` 18, `CameraModeFixTests` 14,
+  `CameraHudLayoutTests` 26, `NativeLibraryResolverTests` 8,
+  `SettingsPersistenceTests` 7, `LocExtensionLiveBindingTests` 4,
+  `FujifyEngineByteIdentityTests` 3, `GreyCardMaskTests` 6,
+  `GreyCardEditMapperTests` 43, `GreyCardMaskRenderTests` 2,
+  `RenderEngineContractTests` 17, `RenderEngineSeamTests` 3,
+  `RenderEngineControlSupportTests` 9, `PhotoEditorInitialPreviewTests` 10.
+- `PhotoEditorTests` 65/65, including both previously red `Library*` cases.
+- `GreyCardByteIdentityTests` 6/6 natively, hashes unchanged; the batch of
+  131 capability/contract/identity/localization cases was green.
+
+`dotnet test` with two UI classes in one process can still surface the
+headless-dispatcher order issue (for example `SpotViewContractTests` after
+another class has initialized Avalonia); the per-class runner used above is the
+gate shape and is green. The full `-All` gate is not run here.

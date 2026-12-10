@@ -23,18 +23,10 @@ using System.Linq;
 using System.Threading;
 using System.Windows.Input;
 using CommunityToolkit.Mvvm.Input;
-using Fujify.Localization;
 using Fujify.Services.PhotoEditor;
 
 namespace Fujify.ViewModels
 {
-    public enum LensBlurBrushMode
-    {
-        None,
-        Focus,
-        Blur
-    }
-
     public sealed partial class PhotoEditorViewModel
     {
         private bool _isSpotMode;
@@ -52,13 +44,7 @@ namespace Fujify.ViewModels
                         if (IsMaskMode) IsMaskMode = false;
                         if (IsRedEyeMode) IsRedEyeMode = false;
                         if (IsFilmRecipeMode) SetEditorModeCommand.Execute("FullEditor");
-                        LensBlurBrush = LensBlurBrushMode.None;
                         NotifyToolModeActivatedForMobile("Heal");
-                    }
-                    else if (VisualizeSpots)
-                    {
-                        _visualizeSpots = false;
-                        OnPropertyChanged(nameof(VisualizeSpots));
                     }
                     if (!value) RaiseMobileLayoutProperties();
                     ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
@@ -81,7 +67,6 @@ namespace Fujify.ViewModels
                         if (IsMaskMode) IsMaskMode = false;
                         if (IsSpotMode) IsSpotMode = false;
                         if (IsFilmRecipeMode) SetEditorModeCommand.Execute("FullEditor");
-                        LensBlurBrush = LensBlurBrushMode.None;
                         NotifyToolModeActivatedForMobile("Heal");
                     }
                     else
@@ -135,33 +120,10 @@ namespace Fujify.ViewModels
             set => SetProperty(ref _spotOpacity, Math.Clamp(value, 1f, 100f));
         }
 
-        private bool _visualizeSpots;
-        public bool VisualizeSpots
-        {
-            get => _visualizeSpots;
-            set
-            {
-                if (SetProperty(ref _visualizeSpots, value))
-                {
-                    ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
-                }
-            }
-        }
-
         public int SpotsCount => CurrentEdit.Spots.Count;
         public string SpotsCountLabel => SpotsCount == 0 ? "No spots" : $"{SpotsCount} spot{(SpotsCount == 1 ? "" : "s")}";
 
-        private bool IsGreyCardRetouchEngine =>
-            _renderEngineSeam.Kind == RenderEngineKind.GreyCard &&
-            !(_renderEngineSeam is FallbackRenderEngine { IsFallbackActive: true });
-
         public bool SupportsRedEye => Controls.RetouchEnabled;
-
-        public string? RetouchUnsupportedNotice =>
-            IsGreyCardRetouchEngine && GreyCardRetouch.Unsupported.Count > 0
-                ? LocalizationManager.TrFormat(
-                    "EditorGcRetouchUnsupported", GreyCardRetouch.UnsupportedNotice)
-                : null;
 
         // ---- Red-Eye / Pet-Eye Tool ----
         private float _redEyePupilSize = 50f;
@@ -195,92 +157,6 @@ namespace Fujify.ViewModels
         public int RedEyesCount => CurrentEdit.RedEyes.Count;
         public string RedEyesCountLabel => RedEyesCount == 0 ? "No eyes" : $"{RedEyesCount} eye{(RedEyesCount == 1 ? "" : "s")}";
 
-        // ---- Global Disc Bokeh Lens Blur ----
-        public bool LensBlurEnabled
-        {
-            get => CurrentEdit.LensBlur.Enabled;
-            set
-            {
-                if (CurrentEdit.LensBlur.Enabled != value)
-                {
-                    RecordUndoBeforeMutation(nameof(LensBlurEnabled), discrete: true);
-                    CurrentEdit.LensBlur.Enabled = value;
-                    OnPropertyChanged();
-                    ScheduleRender(immediate: false, skipDebounce: true);
-                    PropagateAutoSyncIfEnabled();
-                }
-            }
-        }
-
-        public float LensBlurAmount
-        {
-            get => CurrentEdit.LensBlur.Amount;
-            set => UpdateLensBlurParam(lb => lb.Amount, (lb, v) => lb.Amount = Math.Clamp(v, 0f, 100f), value, nameof(LensBlurAmount));
-        }
-
-        public float LensBlurBoost
-        {
-            get => CurrentEdit.LensBlur.Boost;
-            set => UpdateLensBlurParam(lb => lb.Boost, (lb, v) => lb.Boost = Math.Clamp(v, 0f, 100f), value, nameof(LensBlurBoost));
-        }
-
-        public float LensBlurTransition
-        {
-            get => CurrentEdit.LensBlur.Transition;
-            set => UpdateLensBlurParam(lb => lb.Transition, (lb, v) => lb.Transition = Math.Clamp(v, 0f, 100f), value, nameof(LensBlurTransition));
-        }
-
-        public FocusShape LensBlurShape
-        {
-            get => CurrentEdit.LensBlur.Shape;
-            set
-            {
-                if (CurrentEdit.LensBlur.Shape != value)
-                {
-                    RecordUndoBeforeMutation(nameof(LensBlurShape), discrete: true);
-                    CurrentEdit.LensBlur.Shape = value;
-                    OnPropertyChanged();
-                    OnPropertyChanged(nameof(IsLensFocusAuto));
-                    OnPropertyChanged(nameof(IsLensFocusRound));
-                    OnPropertyChanged(nameof(IsLensFocusWide));
-                    OnPropertyChanged(nameof(IsLensFocusTall));
-                    ScheduleRender(immediate: false, skipDebounce: true);
-                    PropagateAutoSyncIfEnabled();
-                }
-            }
-        }
-
-        public bool IsLensFocusAuto => LensBlurShape == FocusShape.Auto;
-        public bool IsLensFocusRound => LensBlurShape == FocusShape.Round;
-        public bool IsLensFocusWide => LensBlurShape == FocusShape.Wide;
-        public bool IsLensFocusTall => LensBlurShape == FocusShape.Tall;
-
-        private LensBlurBrushMode _lensBlurBrush = LensBlurBrushMode.None;
-        public LensBlurBrushMode LensBlurBrush
-        {
-            get => _lensBlurBrush;
-            set
-            {
-                if (SetProperty(ref _lensBlurBrush, value))
-                {
-                    if (value != LensBlurBrushMode.None)
-                    {
-                        if (IsCropMode) IsCropMode = false;
-                        if (IsMaskMode) IsMaskMode = false;
-                        if (IsSpotMode) IsSpotMode = false;
-                        if (IsRedEyeMode) IsRedEyeMode = false;
-                    }
-                    OnPropertyChanged(nameof(IsLensBlurBrushFocus));
-                    OnPropertyChanged(nameof(IsLensBlurBrushBlur));
-                    OnPropertyChanged(nameof(IsLensBlurBrushActive));
-                }
-            }
-        }
-
-        public bool IsLensBlurBrushFocus => LensBlurBrush == LensBlurBrushMode.Focus;
-        public bool IsLensBlurBrushBlur => LensBlurBrush == LensBlurBrushMode.Blur;
-        public bool IsLensBlurBrushActive => LensBlurBrush != LensBlurBrushMode.None;
-
         public ICommand ToggleSpotModeCommand { get; private set; } = null!;
         public ICommand ToggleRedEyeModeCommand { get; private set; } = null!;
         public ICommand SelectSpotModeCommand { get; private set; } = null!;
@@ -290,10 +166,6 @@ namespace Fujify.ViewModels
         public ICommand ClearAllSpotsCommand { get; private set; } = null!;
         public ICommand UndoLastRedEyeCommand { get; private set; } = null!;
         public ICommand ClearAllRedEyesCommand { get; private set; } = null!;
-        public ICommand SetLensBlurShapeCommand { get; private set; } = null!;
-        public ICommand SetLensBlurBrushCommand { get; private set; } = null!;
-        public ICommand ClearLensBlurBrushesCommand { get; private set; } = null!;
-        public ICommand ResetLensBlurCommand { get; private set; } = null!;
 
         private void InitRetouchAndBlurCommands()
         {
@@ -339,55 +211,6 @@ namespace Fujify.ViewModels
                 RaiseRetouchAndBlurBindings();
                 ScheduleRender(immediate: false, skipDebounce: true);
             }, () => SelectedPhoto != null && RedEyesCount > 0);
-
-            SetLensBlurShapeCommand = new RelayCommand<string>(val =>
-            {
-                if (Enum.TryParse<FocusShape>(val, true, out var shape)) LensBlurShape = shape;
-            }, _ => SelectedPhoto != null);
-
-            SetLensBlurBrushCommand = new RelayCommand<string>(val =>
-            {
-                if (Enum.TryParse<LensBlurBrushMode>(val, true, out var mode))
-                {
-                    LensBlurBrush = LensBlurBrush == mode ? LensBlurBrushMode.None : mode;
-                }
-            }, _ => SelectedPhoto != null);
-
-            ClearLensBlurBrushesCommand = new RelayCommand(() =>
-            {
-                if (SelectedPhoto == null) return;
-                RecordUndoBeforeMutation("ClearLensBlurBrushes", discrete: true);
-                CurrentEdit.LensBlur.FocusStrokes.Clear();
-                CurrentEdit.LensBlur.BlurStrokes.Clear();
-                ScheduleRender(immediate: false, skipDebounce: true);
-            }, () => SelectedPhoto != null);
-
-            ResetLensBlurCommand = new RelayCommand(() =>
-            {
-                if (SelectedPhoto == null) return;
-                RecordUndoBeforeMutation("ResetLensBlur", discrete: true);
-                CurrentEdit.LensBlur.Reset();
-                RaiseRetouchAndBlurBindings();
-                ScheduleRender(immediate: false, skipDebounce: true);
-            }, () => SelectedPhoto != null);
-        }
-
-        private void UpdateLensBlurParam(Func<LensBlurSettings, float> getter, Action<LensBlurSettings, float> setter, float value, string propName)
-        {
-            if (SelectedPhoto == null) return;
-            if (MathF.Abs(getter(CurrentEdit.LensBlur) - value) > 0.01f)
-            {
-                RecordUndoBeforeMutation(propName);
-                setter(CurrentEdit.LensBlur, value);
-                if (!CurrentEdit.LensBlur.Enabled && value > 0.1f && propName == nameof(LensBlurAmount))
-                {
-                    CurrentEdit.LensBlur.Enabled = true;
-                    OnPropertyChanged(nameof(LensBlurEnabled));
-                }
-                OnPropertyChanged(propName);
-                ScheduleRender();
-                PropagateAutoSyncIfEnabled();
-            }
         }
 
         public SpotAdjustment StartSpotAtNormalized(float ux, float uy, float? sourceUx = null, float? sourceUy = null)
@@ -427,28 +250,6 @@ namespace Fujify.ViewModels
             ScheduleRender(immediate: false, skipDebounce: true);
         }
 
-        public MaskBrushStroke StartLensBlurStrokeNormalized(float ux, float uy)
-        {
-            RecordUndoBeforeMutation("LensBlurBrush", discrete: true);
-            if (!CurrentEdit.LensBlur.Enabled)
-            {
-                CurrentEdit.LensBlur.Enabled = true;
-                OnPropertyChanged(nameof(LensBlurEnabled));
-            }
-            var stroke = new MaskBrushStroke
-            {
-                RadiusNorm = Math.Clamp(SpotSize * 0.0015f, 0.01f, 0.15f),
-                Feather = 60f,
-                Flow = 100f,
-                Points = [new MaskStrokePoint(Math.Clamp(ux, 0f, 1f), Math.Clamp(uy, 0f, 1f))]
-            };
-            if (LensBlurBrush == LensBlurBrushMode.Blur)
-                CurrentEdit.LensBlur.BlurStrokes.Add(stroke);
-            else
-                CurrentEdit.LensBlur.FocusStrokes.Add(stroke);
-            return stroke;
-        }
-
         public void NotifyRetouchSourcePicked()
         {
             StatusMessage = "Heal/Clone source point picked. Click destination spot to retouch.";
@@ -456,20 +257,6 @@ namespace Fujify.ViewModels
 
         public void CommitRetouchInteraction()
         {
-            ScheduleRender(immediate: false, skipDebounce: true);
-        }
-
-        public void SetLensBlurFocusPointNormalized(float ux, float uy)
-        {
-            if (SelectedPhoto == null) return;
-            RecordUndoBeforeMutation("LensFocusPoint", discrete: true);
-            CurrentEdit.LensBlur.FocusX = Math.Clamp(ux, 0f, 1f);
-            CurrentEdit.LensBlur.FocusY = Math.Clamp(uy, 0f, 1f);
-            if (!CurrentEdit.LensBlur.Enabled)
-            {
-                CurrentEdit.LensBlur.Enabled = true;
-                OnPropertyChanged(nameof(LensBlurEnabled));
-            }
             ScheduleRender(immediate: false, skipDebounce: true);
         }
 
@@ -516,19 +303,9 @@ namespace Fujify.ViewModels
         {
             OnPropertyChanged(nameof(SpotsCount));
             OnPropertyChanged(nameof(SpotsCountLabel));
-            OnPropertyChanged(nameof(RetouchUnsupportedNotice));
             OnPropertyChanged(nameof(SupportsRedEye));
             OnPropertyChanged(nameof(RedEyesCount));
             OnPropertyChanged(nameof(RedEyesCountLabel));
-            OnPropertyChanged(nameof(LensBlurEnabled));
-            OnPropertyChanged(nameof(LensBlurAmount));
-            OnPropertyChanged(nameof(LensBlurBoost));
-            OnPropertyChanged(nameof(LensBlurTransition));
-            OnPropertyChanged(nameof(LensBlurShape));
-            OnPropertyChanged(nameof(IsLensFocusAuto));
-            OnPropertyChanged(nameof(IsLensFocusRound));
-            OnPropertyChanged(nameof(IsLensFocusWide));
-            OnPropertyChanged(nameof(IsLensFocusTall));
             NotifyRetouchAndBlurCommandStates();
         }
 
@@ -542,10 +319,6 @@ namespace Fujify.ViewModels
             (ClearAllSpotsCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (UndoLastRedEyeCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (ClearAllRedEyesCommand as RelayCommand)?.NotifyCanExecuteChanged();
-            (SetLensBlurShapeCommand as RelayCommand<string>)?.NotifyCanExecuteChanged();
-            (SetLensBlurBrushCommand as RelayCommand<string>)?.NotifyCanExecuteChanged();
-            (ClearLensBlurBrushesCommand as RelayCommand)?.NotifyCanExecuteChanged();
-            (ResetLensBlurCommand as RelayCommand)?.NotifyCanExecuteChanged();
         }
     }
 }
