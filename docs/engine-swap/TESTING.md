@@ -2031,3 +2031,24 @@ identity gate asserts only on win-x64 against the Release DLL; on any
 other host it returns early and is not a real pass. Device-unverified: a
 real iPhone load of the statically linked `gc_*` exports, and the camera
 head on hardware.
+
+Fotufilm preview-LUT composer at current master (2026-12-10). Branch
+`feat/fotufilm-preview-compose` from `caa58ce`; merged with `--no-ff` as
+`a181ad0` (master had not moved, concurrent worktrees retained). Merge-tree
+`master x wip/engine-switch` and `master x feat/fotufilm-preview-compose` were
+both clean (`eff1e9d1…`). The branch adds one headless service layer only — no
+camera, GL, renderer, or GreyCard/editor change.
+
+Local SMOKE gate (smoke-only, not the full `-All` set):
+`FotufilmPreviewLutTests` 5/5 (color-contract reference vectors; affine
+cross-check of the 33³ tetrahedral sampler against the editor sampler;
+47-stock install + catalogue; 65³ compose finite/neutral/rising/deterministic
+and cache identity), `FotufilmRoundTripTests` 1/1,
+`GreyCardByteIdentityTests` 6/6 and `FujifyEngineByteIdentityTests` 3/3 with
+the six SHA-256 hashes unchanged. Composer sanity on `aerocolor2460` (`{}`
+document): neutral input 0.25/0.5/0.75 prints 0.178/0.523/0.816, black 0.088,
+white 0.948, max neutral tint 0.0386; red input prints 0.868/0.021 (r/b).
+Builds: core Debug win-x64, Android Release arm64 APK and iOS Release
+unsigned 0 warnings / 0 errors. Runtime-verified on Windows against the local
+`fotufilm_ffi.dll` (git-ignored); device/GPU parity of the composed look is
+still unverified.
