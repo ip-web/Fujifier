@@ -35,6 +35,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Fujify.Services;
 using Fujify.Services.Camera;
+using Fujify.Services.Camera.Fotufilm;
 using Fujify.Services.PhotoEditor;
 
 namespace Fujify.ViewModels
@@ -156,6 +157,9 @@ namespace Fujify.ViewModels
         private bool _sessionDefaultsApplied;
 
         public ObservableCollection<EditorFilmOption> FilmOptions { get; } = new();
+        /// <summary>The LUT rail's per-engine list: Fujifier film simulations or
+        /// the selected Fotufilm stocks. Rebuilt when the rendering engine changes.</summary>
+        public ObservableCollection<CameraRailOption> RailOptions { get; } = new();
         public ObservableCollection<SavedFilmRecipeItem> SavedRecipes { get; } = new();
         public ObservableCollection<CameraLensOptionViewModel> Lenses { get; } = new();
 
@@ -186,6 +190,7 @@ namespace Fujify.ViewModels
             _closeCameraCallback = closeCameraCallback;
 
             BuildFilmOptions();
+            RebuildRailOptions();
             RebuildShutterStops(1.0 / 4000.0, 0.5);
             LoadSavedRecipes();
             _previewRenderer.RebuildCompositeLut(_recipe);
@@ -198,6 +203,20 @@ namespace Fujify.ViewModels
             ApplySavedRecipeCommand = new RelayCommand<SavedFilmRecipeItem>(item =>
             {
                 if (item != null) ApplySavedRecipe(item);
+            });
+            SelectEngineCommand = new RelayCommand<string>(name =>
+            {
+                if (!string.IsNullOrWhiteSpace(name) &&
+                    Enum.TryParse(name, ignoreCase: true, out RenderingEngine engine))
+                {
+                    SelectRenderingEngine(engine);
+                }
+            });
+            SelectRailOptionCommand = new RelayCommand<CameraRailOption>(option =>
+            {
+                if (option == null || !option.IsSelectable) return;
+                if (option.IsFotufilmStock) SelectFotufilmStock(option.FotufilmStockId!);
+                else SelectFilmProfile(option.Id, option.CustomLutId);
             });
             SelectLensCommand = new AsyncRelayCommand<CameraLensOptionViewModel>(async lens =>
             {
@@ -302,6 +321,8 @@ namespace Fujify.ViewModels
 
         public ICommand CloseCameraCommand { get; }
         public ICommand SelectFilmCommand { get; }
+        public ICommand SelectEngineCommand { get; }
+        public ICommand SelectRailOptionCommand { get; }
         public ICommand ApplySavedRecipeCommand { get; }
         public ICommand SelectLensCommand { get; }
         public ICommand FlipCameraCommand { get; }
@@ -1448,6 +1469,11 @@ namespace Fujify.ViewModels
         }
 
         // Recipe Parameters applied live on viewfinder + capture
+        public RenderingEngine RenderingEngine => _recipe.RenderingEngine;
+        public bool IsFujifierEngine => _recipe.RenderingEngine == RenderingEngine.Fujifier;
+        public bool IsFotufilmEngine => _recipe.RenderingEngine == RenderingEngine.Fotufilm;
+        public bool IsSpektrafilmEngine => _recipe.RenderingEngine == RenderingEngine.Spektrafilm;
+        public string? FotufilmStock => _recipe.FotufilmStock;
         public FilmProfileId FilmProfile => _recipe.FilmProfile;
         public string ActiveFilmName => FindActiveFilmOption()?.DisplayName ?? "PROVIA / Standard";
         public string ActiveFilmShortTag => FindActiveFilmOption()?.ShortTag ?? "STD";
@@ -2927,6 +2953,85 @@ namespace Fujify.ViewModels
             }
         }
 
+        /// <summary>
+        /// Selects the camera rendering engine. Spektrafilm is not ported yet, so
+        /// requesting it is refused instead of becoming a dead selection. Selecting
+        /// Fotufilm lazily installs the engine and lists its stocks; the preview
+        /// look stays on the Fujifier composite path until the render wiring lands.
+        /// </summary>
+        public void SelectRenderingEngine(RenderingEngine engine)
+        {
+            if (engine == RenderingEngine.Spektrafilm) return;
+            _recipe.RenderingEngine = engine;
+            OnPropertyChanged(nameof(RenderingEngine));
+            OnPropertyChanged(nameof(IsFujifierEngine));
+            OnPropertyChanged(nameof(IsFotufilmEngine));
+            OnPropertyChanged(nameof(IsSpektrafilmEngine));
+            RebuildRailOptions();
+        }
+
+        public void SelectFotufilmStock(string stockId)
+        {
+            if (string.IsNullOrWhiteSpace(stockId)) return;
+            _recipe.FotufilmStock = stockId;
+            SyncRailSelection();
+            OnPropertyChanged(nameof(FotufilmStock));
+        }
+
+        private void RebuildRailOptions()
+        {
+            RailOptions.Clear();
+            if (_recipe.RenderingEngine == RenderingEngine.Fotufilm)
+            {
+                var stocks = FotufilmService.Instance.Stocks();
+                if (stocks == null) return;
+                foreach (var stock in stocks)
+                {
+                    RailOptions.Add(new CameraRailOption(
+                        FilmProfileId.Neutral,
+                        stock.Name,
+                        "FOTO",
+                        isSelectable: true,
+                        isSelected: string.Equals(_recipe.FotufilmStock, stock.Id, StringComparison.Ordinal),
+                        fotufilmStockId: stock.Id));
+                }
+                return;
+            }
+            foreach (var option in FilmOptions)
+            {
+                RailOptions.Add(new CameraRailOption(
+                    option.Id,
+                    option.DisplayName,
+                    option.ShortTag,
+                    option.IsSelectable,
+                    IsFilmSettingActive(option.Id, option.CustomLutId),
+                    option.IsSectionHeader,
+                    option.CustomLutId));
+            }
+        }
+
+        private void SyncRailSelection()
+        {
+            if (_recipe.RenderingEngine == RenderingEngine.Fotufilm)
+            {
+                foreach (var option in RailOptions)
+                {
+                    option.IsSelected = option.IsFotufilmStock &&
+                        string.Equals(option.FotufilmStockId, _recipe.FotufilmStock, StringComparison.Ordinal);
+                }
+                return;
+            }
+            foreach (var option in RailOptions)
+            {
+                option.IsSelected = IsFilmSettingActive(option.Id, option.CustomLutId);
+            }
+        }
+
+        private bool IsFilmSettingActive(FilmProfileId id, string? customLutId) =>
+            _recipe.FilmProfile == id &&
+            (id != FilmProfileId.CustomLut ||
+             string.Equals(_recipe.CustomLutId, customLutId, StringComparison.OrdinalIgnoreCase));
+
         public void SelectFilmProfile(FilmProfileId id, string? customLutId = null)
         {
             _recipe.FilmProfile = id;
@@ -2936,6 +3041,7 @@ namespace Fujify.ViewModels
                 opt.IsSelected = opt.IsSelectable && opt.Id == id &&
                                  (id != FilmProfileId.CustomLut || string.Equals(opt.CustomLutId, customLutId, StringComparison.OrdinalIgnoreCase));
             }
+            SyncRailSelection();
             OnPropertyChanged(nameof(FilmProfile));
             OnPropertyChanged(nameof(ActiveFilmName));
             OnPropertyChanged(nameof(ActiveFilmShortTag));
@@ -2950,6 +3056,7 @@ namespace Fujify.ViewModels
             {
                 rec.IsActive = rec.Id == item.Id;
             }
+            RebuildRailOptions();
             RaiseAllRecipeBindings();
             BakeRecipe();
             StatusMessage = $"Applied recipe: {item.Name}";
@@ -2978,6 +3085,7 @@ namespace Fujify.ViewModels
             var keepFilm = _recipe.FilmProfile;
             _recipe.ResetAdjustments();
             _recipe.FilmProfile = keepFilm;
+            RebuildRailOptions();
             RaiseAllRecipeBindings();
             BakeRecipe();
         }
@@ -3026,6 +3134,12 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(IsMonoYellow));
             OnPropertyChanged(nameof(IsMonoRed));
             OnPropertyChanged(nameof(IsMonoGreen));
+            OnPropertyChanged(nameof(RenderingEngine));
+            OnPropertyChanged(nameof(IsFujifierEngine));
+            OnPropertyChanged(nameof(IsFotufilmEngine));
+            OnPropertyChanged(nameof(IsSpektrafilmEngine));
+            OnPropertyChanged(nameof(FotufilmStock));
+            SyncRailSelection();
         }
 
         private void BakeRecipe()
@@ -3570,6 +3684,7 @@ namespace Fujify.ViewModels
         public void RefreshLutOptions()
         {
             BuildFilmOptions();
+            RebuildRailOptions();
             OnPropertyChanged(nameof(ActiveFilmName));
             OnPropertyChanged(nameof(ActiveFilmShortTag));
             _previewRenderer.RebuildCompositeLut(_recipe);

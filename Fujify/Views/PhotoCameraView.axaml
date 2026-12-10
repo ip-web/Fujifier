@@ -13,12 +13,12 @@
              landscape rail is a screen-space vertical scroller on the right. Chips stay upright and
              width-limited (wrapping titles) in both; no rotation wrapper is needed because the
              landscape rail lives outside the rotated HUD. -->
-        <DataTemplate x:Key="CameraLutChipTemplate" x:DataType="vm:EditorFilmOption">
+        <DataTemplate x:Key="CameraLutChipTemplate" x:DataType="vm:CameraRailOption">
             <Panel>
                 <!-- Section divider between Official Fuji and Custom LUTs -->
                 <Border Classes="lut-divider" IsVisible="{Binding IsSectionHeader}" Width="1" Height="28" Background="#55FFFFFF" Margin="4,0" VerticalAlignment="Center"/>
                 <Button IsVisible="{Binding IsSelectable}"
-                        Command="{Binding $parent[UserControl].((vm:PhotoCameraViewModel)DataContext).SelectFilmCommand}"
+                        Command="{Binding $parent[UserControl].((vm:PhotoCameraViewModel)DataContext).SelectRailOptionCommand}"
                         CommandParameter="{Binding}"
                         Background="Transparent" BorderThickness="0" Padding="0">
                     <Border Classes="film-chip" Classes.selected="{Binding IsSelected}" Padding="10,6" CornerRadius="10"
@@ -737,7 +737,7 @@
                      (CameraLutRailHost, a sibling of the rotated HUD) so its input stays unrotated. -->
                 <ScrollViewer Classes="hud-lut" Grid.Row="2" IsVisible="{Binding IsPortraitLayout}"
                               HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-                    <ItemsControl ItemsSource="{Binding FilmOptions}" ItemTemplate="{StaticResource CameraLutChipTemplate}">
+                    <ItemsControl ItemsSource="{Binding RailOptions}" ItemTemplate="{StaticResource CameraLutChipTemplate}">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
                                 <StackPanel Classes="hud-lut-items" Orientation="Horizontal" Spacing="6"/>
@@ -853,7 +853,7 @@
                       IsVisible="{Binding IsLandscapeLayout}"
                       HorizontalAlignment="Right" VerticalAlignment="Stretch"
                       HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-            <ItemsControl ItemsSource="{Binding FilmOptions}" ItemTemplate="{StaticResource CameraLutChipTemplate}">
+            <ItemsControl ItemsSource="{Binding RailOptions}" ItemTemplate="{StaticResource CameraLutChipTemplate}">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
                         <StackPanel Orientation="Vertical" Spacing="6"/>
@@ -885,7 +885,28 @@
 
                         <!-- MaxHeight is re-capped from code-behind so the sheet always fits a short landscape viewport. -->
                         <ScrollViewer x:Name="CameraOptionsScrollViewer" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" MaxHeight="360">
-                            <UniformGrid Classes="cam-options-grid">
+                            <StackPanel Spacing="8">
+                                <!-- Rendering engine. Spektrafilm is visible but disabled until its
+                                     renderer is ported, so it cannot become a dead selection. -->
+                                <Border Classes="opt-tile">
+                                    <StackPanel Spacing="6">
+                                        <TextBlock Text="{loc:Loc CamOptionsEngine}" FontSize="11" Foreground="#FFE8E8F0"
+                                                   TextWrapping="Wrap"/>
+                                        <Grid ColumnDefinitions="*,*,*" ColumnSpacing="6">
+                                            <Button Grid.Column="0" Classes="cam-pill" Classes.active="{Binding IsFujifierEngine}"
+                                                    Command="{Binding SelectEngineCommand}" CommandParameter="Fujifier"
+                                                    Content="Fujifier" Height="28" HorizontalAlignment="Stretch" FontSize="9.5"/>
+                                            <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding IsFotufilmEngine}"
+                                                    Command="{Binding SelectEngineCommand}" CommandParameter="Fotufilm"
+                                                    Content="Fotufilm" Height="28" HorizontalAlignment="Stretch" FontSize="9.5"/>
+                                            <Button Grid.Column="2" Classes="cam-pill" IsEnabled="False" Opacity="0.45"
+                                                    Content="{loc:Loc CamEngineSpektrafilmSoon}"
+                                                    ToolTip.Tip="{loc:Loc CamEngineSpektrafilmSoon}"
+                                                    Height="28" HorizontalAlignment="Stretch" FontSize="9.5"/>
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+                                <UniformGrid Classes="cam-options-grid">
                                 <!-- RAW (DNG) -->
                                 <Border Classes="opt-tile" IsVisible="{Binding SupportsRawCapture}">
                                     <Grid ColumnDefinitions="*,Auto">
@@ -1088,7 +1109,8 @@
                                         </Button>
                                     </Grid>
                                 </Border>
-                            </UniformGrid>
+                                </UniformGrid>
+                            </StackPanel>
                         </ScrollViewer>
 
                         <Button Command="{Binding OpenAppSettingsCommand}" Background="#1AFFFFFF"

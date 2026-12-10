@@ -22,6 +22,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 
 namespace Fujify.Services.Camera.Fotufilm
@@ -85,30 +86,14 @@ namespace Fujify.Services.Camera.Fotufilm
                     error = FotufilmNative.LoadError ?? "fotufilm_ffi is unavailable.";
                     return false;
                 }
-                string? root = FindRepoRoot();
-                if (root == null)
+                // Device packaging: the stock JSONs and the reflectance prior are
+                // embedded in this assembly. The repository path is only a test/
+                // source-checkout fallback for incremental builds.
+                if (!FotufilmAssets.TryLoadEmbedded(out string[] stockJsons, out byte[] prior) &&
+                    !TryLoadRepoAssets(out stockJsons, out prior, out error))
                 {
-                    error = "The repository root holding native/vendor/fotufilm/assets was not found.";
                     return false;
                 }
-                string assets = Path.Combine(root, "native", "vendor", "fotufilm", "assets");
-                string stocksDirectory = Path.Combine(assets, "stocks");
-                string priorPath = Path.Combine(assets, "rec2020-reflectance-prior.coeff");
-                if (!Directory.Exists(stocksDirectory) || !File.Exists(priorPath))
-                {
-                    error = $"The vendored Fotufilm assets are incomplete under {assets}.";
-                    return false;
-                }
-                string[] stockJsons = Directory.GetFiles(stocksDirectory, "*.json")
-                    .OrderBy(path => path, StringComparer.Ordinal)
-                    .Select(File.ReadAllText)
-                    .ToArray();
-                if (stockJsons.Length == 0)
-                {
-                    error = "No Fotufilm stock JSONs were found.";
-                    return false;
-                }
-                byte[] prior = File.ReadAllBytes(priorPath);
                 string grainDirectory = Path.Combine(Path.GetTempPath(), "fujify-fotufilm-grain");
                 Directory.CreateDirectory(grainDirectory);
                 if (!FotufilmNative.TryInstall(stockJsons, prior, grainDirectory, out error))
@@ -124,6 +109,38 @@ namespace Fujify.Services.Camera.Fotufilm
                 error = exception.Message;
                 return false;
             }
+        }
+
+        private static bool TryLoadRepoAssets(out string[] stockJsons, out byte[] prior, out string? error)
+        {
+            stockJsons = Array.Empty<string>();
+            prior = Array.Empty<byte>();
+            string? root = FindRepoRoot();
+            if (root == null)
+            {
+                error = "The repository root holding native/vendor/fotufilm/assets was not found.";
+                return false;
+            }
+            string assets = Path.Combine(root, "native", "vendor", "fotufilm", "assets");
+            string stocksDirectory = Path.Combine(assets, "stocks");
+            string priorPath = Path.Combine(assets, "rec2020-reflectance-prior.coeff");
+            if (!Directory.Exists(stocksDirectory) || !File.Exists(priorPath))
+            {
+                error = $"The vendored Fotufilm assets are incomplete under {assets}.";
+                return false;
+            }
+            stockJsons = Directory.GetFiles(stocksDirectory, "*.json")
+                .OrderBy(path => path, StringComparer.Ordinal)
+                .Select(File.ReadAllText)
+                .ToArray();
+            if (stockJsons.Length == 0)
+            {
+                error = "No Fotufilm stock JSONs were found.";
+                return false;
+            }
+            prior = File.ReadAllBytes(priorPath);
+            error = null;
+            return true;
         }
 
         /// <summary>The registered stocks, or null when the runtime could not be installed.</summary>
@@ -266,6 +283,57 @@ namespace Fujify.Services.Camera.Fotufilm
                 Debug.WriteLine($"[FotufilmService] repo-root search failed: {exception.Message}");
             }
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Reads the Fotufilm install assets embedded in the Fujifier assembly. The
+    /// csproj globs the vendored stock JSONs and reflectance prior, so a device
+    /// head needs no repository checkout or writable asset directory.
+    /// </summary>
+    internal static class FotufilmAssets
+    {
+        public const string StockResourcePrefix = "Fujifier.Fotufilm.stocks.";
+        public const string PriorResourceName = "Fujifier.Fotufilm.rec2020-reflectance-prior.coeff";
+
+        /// <summary>Loads every embedded stock JSON in ordinal name order plus the prior.</summary>
+        public static bool TryLoadEmbedded(out string[] stockJsons, out byte[] prior)
+        {
+            stockJsons = Array.Empty<string>();
+            prior = Array.Empty<byte>();
+            try
+            {
+                var assembly = typeof(FotufilmAssets).Assembly;
+                string[] names = assembly.GetManifestResourceNames()
+                    .Where(name => name.StartsWith(StockResourcePrefix, StringComparison.Ordinal) &&
+                                   name.EndsWith(".json", StringComparison.Ordinal))
+                    .OrderBy(name => name, StringComparer.Ordinal)
+                    .ToArray();
+                if (names.Length == 0) return false;
+
+                var jsons = new string[names.Length];
+                for (int i = 0; i < names.Length; i++)
+                {
+                    using Stream? stream = assembly.GetManifestResourceStream(names[i]);
+                    if (stream == null) return false;
+                    using var reader = new StreamReader(stream, Encoding.UTF8);
+                    jsons[i] = reader.ReadToEnd();
+                }
+
+                using Stream? priorStream = assembly.GetManifestResourceStream(PriorResourceName);
+                if (priorStream == null) return false;
+                using var memory = new MemoryStream();
+                priorStream.CopyTo(memory);
+
+                stockJsons = jsons;
+                prior = memory.ToArray();
+                return prior.Length > 0;
+            }
+            catch (Exception exception)
+            {
+                Debug.WriteLine($"[FotufilmAssets] embedded load failed: {exception.Message}");
+                return false;
+            }
         }
     }
 
