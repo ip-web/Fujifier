@@ -2094,3 +2094,64 @@ Release arm64 APK and iOS Release unsigned, 0 warnings / 0 errors.
 Runtime-verified on Windows against the local git-ignored `fotufilm_ffi.dll`
 (embedded assets install 47 stocks, rail binds 47 chips). Device-unverified:
 the Android/iOS embedded-asset load and the selector/rail on hardware.
+
+Fotufilm live preview, CPU + GL (2026-12-11). Branch `wip/fotufilm-preview`
+from `941ffea`; merged with `--no-ff` as `3b89b97` (master had not moved;
+concurrent worktrees retained). Merge-tree `master x wip/fotufilm-preview`
+and the reverse were both clean (`e8514e92…`); the concurrent
+`wip/engine-switch` tree was clean too (`9a0d9296…`). This step makes the
+live preview show the selected stock when the engine is Fotufilm — CPU
+preview and Android GL viewfinder. Capture/burst stay on Fujifier (R3d);
+no recipe controls, no Spektrafilm, no PhotoEditor VM/view change.
+
+Engine branch (CPU): `CameraPreviewEngineRouter` sends `engine == Fotufilm`
+with a composed LUT to the new `FotufilmPreviewRenderer`, a pointwise
+tetrahedral (clamped) BGRA pass over the same `FLog2ColorPipeline`
+sampler the editor uses; every other case — including a null or malformed
+LUT — takes today's `RealTimeFilmPreviewRenderer.ApplyToPreviewBgra` call
+unchanged. Engine, renderer and payload additions are additive; the
+Fujifier class body is untouched. `FotufilmPreviewLutTracker` keys the
+composed 65³ cube on (stock, document, expansion) and holds a generation
+stamp, so the frame loop reuses one instance and a stale compose cannot
+overwrite a newer selection.
+
+Async compose and fallback: `PhotoCameraViewModel` composes through
+`FotufilmService.TryComposePreviewLut(stock, document,
+expandDisplayLinearToSceneLinear: false)` on `Task.Run` when the engine or
+stock changes; preview frames only read the cached LUT. A missing native
+library or a failed compose clears the look, writes a status line and
+keeps the Fujifier preview. Selecting Fujifier restores the composite push.
+
+GL viewfinder: `PreviewLutAtlasPacker` (new, core) generalizes the atlas
+tiling to any n and serves both the Fujifier 33³ push and the Fotufilm
+65³ atlas (`uLutDim = 65`, 585x520, RGBA16F with RGBA8 fallback).
+`CameraGpuPipelinePayload` gains `RenderingEngine`, `FotufilmLutSize` and
+`FotufilmLutDataRgb`; the view pushes the composed cube only when the same
+array instance was not already uploaded. Under Fotufilm the shader's
+`uFotufilm` branch samples the LUT and returns (no flash, sharpness, HDF,
+halation or grain), `RenderToneAwarePass` skips the Local Laplacian pass
+and `RenderPreviewScene` skips soft-light. The `uFotufilm = 0` path is the
+existing code verbatim; rotation/aspect handling is untouched.
+
+Local SMOKE gate (smoke-only, not the full `-All` set): 118/118 focused
+cases green, 0 skipped, with the local `fotufilm_ffi.dll` and repo
+`test_files/`. New Fast classes: `FotufilmPreviewRendererTests` 6 (grid
+points exact, affine probes across the tetrahedral corners, clamp, BGRA
+order/alpha, pointwise neighbourhood independence + determinism,
+histogram coverage), `FotufilmPreviewLutTrackerTests` 4 (same-key reuse,
+stale-generation rejection, failed-compose retry, reset),
+`PreviewLutAtlasPackerTests` 4 (33³ and 65³ layout, clamped 65³
+round-trip, identity ramp) and `CameraPreviewEngineRouterTests` 4
+(Fujifier byte-identical fallback, Fotufilm branch differs and matches the
+renderer, engine/LUT guards). Dependents retained green:
+`CameraEngineSelectionTests`, `CameraRenderParityTests`,
+`FotufilmPreviewLutTests` (install 47, compose, `Assert.Same` cache),
+`FotufilmRoundTripTests`, `CameraRecipeRoundTripTests`,
+`CameraModeFixTests`, `CameraHudLayoutTests`. `FujifyEngineByteIdentityTests`
+3/3 with the six SHA-256 hashes unchanged (D60
+`662813ef…`/`5cb59070…`, X-T4 `82881108…`/`21cb9ad7…`, Z6
+`8094dc71…`/`4cc2025b…`). Builds: core Debug win-x64, Android Release
+arm64 APK and iOS Release ios-arm64 unsigned, 0 warnings / 0 errors.
+Runtime-verified on Windows (CPU routing, composer cache, fallback).
+Device-unverified: the Android GL preview look, fps and thermal cost of
+the 65³ atlas, and the iOS CPU path on hardware.
