@@ -38,6 +38,7 @@ namespace Fujify.Services.Camera.Fotufilm
     internal sealed class FotufilmService
     {
         private const int PreviewLutCacheCapacity = 4;
+        private const int CatalogueCacheCapacity = 16;
 
         public static FotufilmService Instance { get; } = new();
 
@@ -49,6 +50,13 @@ namespace Fujify.Services.Camera.Fotufilm
         private readonly object _cacheLock = new();
         private readonly Dictionary<(string Stock, string Document, bool Expand), FotufilmPreviewLut> _cache = new();
         private readonly Queue<(string Stock, string Document, bool Expand)> _cacheOrder = new();
+
+        // The catalogue depends on the stock and the document (its medium and values), so both
+        // form the key; a different stock or edit is a different entry. Bounded to keep the
+        // per-slider-value documents from growing the cache without limit.
+        private readonly object _catalogueLock = new();
+        private readonly Dictionary<(string Stock, string Document), string> _catalogueCache = new();
+        private readonly Queue<(string Stock, string Document)> _catalogueOrder = new();
 
         public bool IsAvailable => FotufilmNative.IsAvailable;
 
@@ -191,8 +199,30 @@ namespace Fujify.Services.Camera.Fotufilm
         public string? Catalogue(string stockId, string documentJson = "{}")
         {
             if (string.IsNullOrWhiteSpace(stockId)) return null;
+            string document = string.IsNullOrWhiteSpace(documentJson) ? "{}" : documentJson;
+            var key = (stockId, document);
+            lock (_catalogueLock)
+            {
+                if (_catalogueCache.TryGetValue(key, out string? cached)) return cached;
+            }
+
             if (!InstallOnce(out _)) return null;
-            return FotufilmNative.Catalogue(stockId, documentJson ?? "{}");
+            string? json = FotufilmNative.Catalogue(stockId, document);
+            if (json == null) return null;
+
+            lock (_catalogueLock)
+            {
+                if (!_catalogueCache.ContainsKey(key))
+                {
+                    _catalogueCache[key] = json;
+                    _catalogueOrder.Enqueue(key);
+                    while (_catalogueOrder.Count > CatalogueCacheCapacity)
+                    {
+                        _catalogueCache.Remove(_catalogueOrder.Dequeue());
+                    }
+                }
+            }
+            return json;
         }
 
         /// <summary>

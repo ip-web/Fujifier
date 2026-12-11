@@ -79,7 +79,7 @@ namespace Fujify.ViewModels
         }
     }
 
-    public sealed class PhotoCameraViewModel : ViewModelBase, IDisposable
+    public sealed partial class PhotoCameraViewModel : ViewModelBase, IDisposable
     {
         private static readonly CameraShutterStop[] StandardShutterStops =
         {
@@ -200,6 +200,7 @@ namespace Fujify.ViewModels
             RebuildShutterStops(1.0 / 4000.0, 0.5);
             LoadSavedRecipes();
             _previewRenderer.RebuildCompositeLut(_recipe);
+            InitializeFotufilmControls();
 
             CloseCameraCommand = new RelayCommand(CloseCamera);
             SelectFilmCommand = new RelayCommand<EditorFilmOption>(opt =>
@@ -3002,6 +3003,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(IsFotufilmEngine));
             OnPropertyChanged(nameof(IsSpektrafilmEngine));
             RebuildRailOptions();
+            RefreshFotufilmControls(resetDocument: false);
             RequestFotufilmPreviewLut();
         }
 
@@ -3009,9 +3011,16 @@ namespace Fujify.ViewModels
         {
             if (string.IsNullOrWhiteSpace(stockId)) return;
             _recipe.FotufilmStock = stockId;
+            // A stock change loads that stock's default document; values from the previous
+            // film never leak into its catalogue.
+            _recipe.FotufilmDocument = null;
             SyncRailSelection();
             OnPropertyChanged(nameof(FotufilmStock));
-            if (IsFotufilmEngine) RequestFotufilmPreviewLut();
+            if (IsFotufilmEngine)
+            {
+                RefreshFotufilmControls(resetDocument: true);
+                RequestFotufilmPreviewLut();
+            }
         }
 
         private void RebuildRailOptions()
@@ -3094,6 +3103,7 @@ namespace Fujify.ViewModels
             }
             RebuildRailOptions();
             RaiseAllRecipeBindings();
+            RefreshFotufilmControls(resetDocument: false);
             RequestFotufilmPreviewLut();
             BakeRecipe();
             StatusMessage = $"Applied recipe: {item.Name}";
@@ -3124,6 +3134,7 @@ namespace Fujify.ViewModels
             _recipe.FilmProfile = keepFilm;
             RebuildRailOptions();
             RaiseAllRecipeBindings();
+            RefreshFotufilmControls(resetDocument: false);
             BakeRecipe();
         }
 
@@ -3852,6 +3863,7 @@ namespace Fujify.ViewModels
 
         public void Dispose()
         {
+            DisposeFotufilmControls();
             CancelSelfTimer();
             _selfTimerCts?.Dispose();
             _recordingTimerCts?.Cancel();
