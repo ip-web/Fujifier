@@ -553,6 +553,8 @@ namespace Fujify.Android
 
         private bool RenderToneAwarePass(int width, int height, GpuShaderParams p, int targetFbo, bool video)
         {
+            // Fotufilm's composed LUT carries no spatial Local Laplacian stage.
+            if (p.FotufilmMode) return false;
             if (!CameraLocalTone.IsActive(p.Highlights, p.Shadows))
             {
                 return false;

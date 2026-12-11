@@ -9,6 +9,7 @@ using Android.Views;
 using Avalonia.Threading;
 using Fujify.Controls;
 using Fujify.Services.Camera;
+using Fujify.Services.PhotoEditor;
 using Java.Nio;
 using SkiaSharp;
 
@@ -56,6 +57,10 @@ namespace Fujify.Android
             public OpticalShaderParams Optical;
             public float Highlights;
             public float Shadows;
+            // Fotufilm: the atlas above is the 65^3 display-sRGB look, so the
+            // shader skips the flash/sharpness/HDF/halation/grain stages and the
+            // renderer skips the Local Laplacian tone and soft-light passes.
+            public bool FotufilmMode;
         }
 
         private sealed class GlRenderTarget
@@ -144,6 +149,10 @@ namespace Fujify.Android
         private bool _lutDirty = true;
         private bool _useHalfFloatLut = true;
         private bool _opticalDirty = true;
+        // The composer LUT array is immutable and reused across frames, so the same
+        // instance/size means the 65^3 atlas already holds this look.
+        private float[]? _pushedFotufilmCube;
+        private int _pushedFotufilmSize;
         private GpuShaderParams _shaderParams = CreateDefaultShaderParams();
 
         private int _streamW = 1440;
@@ -183,6 +192,7 @@ namespace Fujify.Android
         private int _uTimeLoc;
         private int _uFlashLoc;
         private int _uSharpnessLoc;
+        private int _uFotufilmLoc;
         private int _aPosLoc;
         private int _aTexLoc;
 
@@ -276,7 +286,11 @@ namespace Fujify.Android
         public AndroidCameraPreviewGlView()
         {
             global::Android.Opengl.Matrix.SetIdentityM(_stMatrix, 0);
-            (_pendingLutRgba16f, _pendingLutRgba8, _pendingLutW, _pendingLutH) = BuildIdentityLutAtlas(33);
+            var identity = PreviewLutAtlasPacker.Identity(33);
+            _pendingLutRgba16f = identity.HalfRgba;
+            _pendingLutRgba8 = identity.ByteRgba;
+            _pendingLutW = identity.Width;
+            _pendingLutH = identity.Height;
         }
 
         public void AttachInvalidateAction(Action? invalidateVisual)
@@ -298,57 +312,23 @@ namespace Fujify.Android
         {
             if (rgbCube != null && rgbCube.Length >= LegacyLutSize * LegacyLutSize * LegacyLutSize * 3)
             {
-                int n = LegacyLutSize;
-                int cols = (int)Math.Ceiling(Math.Sqrt(n));
-                int rows = (n + cols - 1) / cols;
-                int atlasW = cols * n;
-                int atlasH = rows * n;
-                ushort[] halfRgba = new ushort[atlasW * atlasH * 4];
-                byte[] byteRgba = new byte[atlasW * atlasH * 4];
-                ushort oneHalf = BitConverter.HalfToUInt16Bits((System.Half)1f);
-
-                for (int b = 0; b < n; b++)
-                {
-                    int row = b / cols;
-                    int col = b - row * cols;
-                    for (int g = 0; g < n; g++)
-                    {
-                        for (int r = 0; r < n; r++)
-                        {
-                            int srcIdx = ((r * n + g) * n + b) * 3;
-                            int dstX = col * n + r;
-                            int dstY = row * n + g;
-                            int dstIdx = (dstY * atlasW + dstX) * 4;
-
-                            float cr = Math.Clamp(rgbCube[srcIdx], 0f, 1f);
-                            float cg = Math.Clamp(rgbCube[srcIdx + 1], 0f, 1f);
-                            float cb = Math.Clamp(rgbCube[srcIdx + 2], 0f, 1f);
-
-                            halfRgba[dstIdx] = BitConverter.HalfToUInt16Bits((System.Half)cr);
-                            halfRgba[dstIdx + 1] = BitConverter.HalfToUInt16Bits((System.Half)cg);
-                            halfRgba[dstIdx + 2] = BitConverter.HalfToUInt16Bits((System.Half)cb);
-                            halfRgba[dstIdx + 3] = oneHalf;
-
-                            byteRgba[dstIdx] = (byte)Math.Clamp((int)(cr * 255f + 0.5f), 0, 255);
-                            byteRgba[dstIdx + 1] = (byte)Math.Clamp((int)(cg * 255f + 0.5f), 0, 255);
-                            byteRgba[dstIdx + 2] = (byte)Math.Clamp((int)(cb * 255f + 0.5f), 0, 255);
-                            byteRgba[dstIdx + 3] = 255;
-                        }
-                    }
-                }
+                var atlas = PreviewLutAtlasPacker.Pack(rgbCube, LegacyLutSize);
                 lock (_stateLock)
                 {
-                    _pendingLutRgba16f = halfRgba;
-                    _pendingLutRgba8 = byteRgba;
-                    _pendingLutW = atlasW;
-                    _pendingLutH = atlasH;
+                    _pendingLutRgba16f = atlas.HalfRgba;
+                    _pendingLutRgba8 = atlas.ByteRgba;
+                    _pendingLutW = atlas.Width;
+                    _pendingLutH = atlas.Height;
                     _lutDirty = true;
-                    _shaderParams.LutSize = n;
-                    _shaderParams.LutCols = cols;
-                    _shaderParams.AtlasW = atlasW;
-                    _shaderParams.AtlasH = atlasH;
+                    _shaderParams.LutSize = atlas.Dimension;
+                    _shaderParams.LutCols = atlas.Columns;
+                    _shaderParams.AtlasW = atlas.Width;
+                    _shaderParams.AtlasH = atlas.Height;
                     _shaderParams.Optical = optical;
+                    _shaderParams.FotufilmMode = false;
                     _opticalDirty = true;
+                    _pushedFotufilmCube = null;
+                    _pushedFotufilmSize = 0;
                 }
             }
             else
@@ -366,12 +346,55 @@ namespace Fujify.Android
         {
             if (payload == null) return;
 
+            if (payload.RenderingEngine == RenderingEngine.Fotufilm &&
+                payload.FotufilmLutSize >= 2 &&
+                payload.FotufilmLutDataRgb is { Length: > 0 } fotufilmCube)
+            {
+                lock (_stateLock)
+                {
+                    if (_shaderParams.FotufilmMode &&
+                        ReferenceEquals(_pushedFotufilmCube, fotufilmCube) &&
+                        _pushedFotufilmSize == payload.FotufilmLutSize)
+                    {
+                        // Same composed look already uploaded; recipe bakes for the
+                        // Fujifier capture path do not need to re-pack it.
+                        return;
+                    }
+                }
+
+                // The composed look is the whole preview: push it as the atlas with
+                // the engine flag that drops the Fuji tone and display-effect stages.
+                var atlas = PreviewLutAtlasPacker.Pack(fotufilmCube, payload.FotufilmLutSize);
+                lock (_stateLock)
+                {
+                    _pendingLutRgba16f = atlas.HalfRgba;
+                    _pendingLutRgba8 = atlas.ByteRgba;
+                    _pendingLutW = atlas.Width;
+                    _pendingLutH = atlas.Height;
+                    _lutDirty = true;
+                    _shaderParams.LutSize = atlas.Dimension;
+                    _shaderParams.LutCols = atlas.Columns;
+                    _shaderParams.AtlasW = atlas.Width;
+                    _shaderParams.AtlasH = atlas.Height;
+                    _shaderParams.FotufilmMode = true;
+                    _shaderParams.Optical = default;
+                    _shaderParams.Highlights = 0f;
+                    _shaderParams.Shadows = 0f;
+                    _opticalDirty = true;
+                    _pushedFotufilmCube = fotufilmCube;
+                    _pushedFotufilmSize = payload.FotufilmLutSize;
+                }
+                TriggerInvalidate();
+                return;
+            }
+
             lock (_stateLock)
             {
                 // The viewfinder samples the composite cube pushed by UpdateLutAndOpticalParams.
                 // The payload's pointwise tone fields are already fused into the cube; the
                 // spatial Local Laplacian Highlights/Shadows are the exception and run as a
                 // post-cube multi-pass with the values carried here.
+                _shaderParams.FotufilmMode = false;
                 _shaderParams.Optical = payload.Optical;
                 _shaderParams.Highlights = payload.Highlights;
                 _shaderParams.Shadows = payload.Shadows;
@@ -1234,6 +1257,7 @@ namespace Fujify.Android
             GLES20.GlUniform1f(_uTimeLoc, (float)((DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() % 10000L) * 0.001));
             GLES20.GlUniform1f(_uFlashLoc, p.Optical.Flash);
             GLES20.GlUniform1f(_uSharpnessLoc, p.Optical.SrgbSharpness);
+            GLES20.GlUniform1f(_uFotufilmLoc, p.FotufilmMode ? 1f : 0f);
 
             GLES20.GlBindBuffer(GLES20.GlArrayBuffer, _vboId);
             if (_aPosLoc >= 0)
@@ -1257,7 +1281,8 @@ namespace Fujify.Android
         // The final (composited) texture is recorded for the Skia draw and readback.
         private void RenderPreviewScene(int width, int height, GpuShaderParams p)
         {
-            float strength = Math.Clamp(p.Optical.SoftLight, 0f, 1f);
+            // Fotufilm's composed LUT is the whole look: no soft-light diffusion.
+            float strength = p.FotufilmMode ? 0f : Math.Clamp(p.Optical.SoftLight, 0f, 1f);
             if (strength >= CameraDisplayOperators.SoftLightMinStrength &&
                 TryRenderSoftLightPreview(width, height, p, strength))
             {
@@ -1673,6 +1698,7 @@ namespace Fujify.Android
                 "uniform float uTime;\n" +
                 "uniform float uFlash;\n" +
                 "uniform float uSharpness;\n" +
+                "uniform float uFotufilm;\n" +
                 "float hash12(vec2 p) {\n" +
                 "    vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n" +
                 "    p3 += dot(p3, p3.yzx + 33.33);\n" +
@@ -1722,6 +1748,13 @@ namespace Fujify.Android
                 "    float tri = (hash12(gl_FragCoord.xy) - hash12(gl_FragCoord.xy + vec2(17.3, 31.7))) / 255.0;\n" +
                 "    float preTri = tri * 0.75;\n" +
                 "    vec3 src = texture2D(uCameraTexture, vTexCoord).rgb;\n" +
+                "    if (uFotufilm > 0.5) {\n" +
+                "        // Fotufilm: the 65^3 display-sRGB look is the whole preview. No\n" +
+                "        // flash, sharpness, HDF, halation or grain; keep the dither only.\n" +
+                "        vec3 look = sampleLut3D(clamp(src, 0.0, 1.0));\n" +
+                "        gl_FragColor = vec4(clamp(look + vec3(tri), 0.0, 1.0), 1.0);\n" +
+                "        return;\n" +
+                "    }\n" +
                 "    vec3 color = evaluateColor(src, preTri);\n" +
                 "    color = applyDirectFlash(color, vTexCoord);\n" +
                 "    if (abs(uSharpness) > 0.0005) {\n" +
@@ -1802,6 +1835,7 @@ namespace Fujify.Android
             _uTimeLoc = GLES20.GlGetUniformLocation(_programId, "uTime");
             _uFlashLoc = GLES20.GlGetUniformLocation(_programId, "uFlash");
             _uSharpnessLoc = GLES20.GlGetUniformLocation(_programId, "uSharpness");
+            _uFotufilmLoc = GLES20.GlGetUniformLocation(_programId, "uFotufilm");
         }
 
         private void CompileSoftLightPrograms()
@@ -1948,47 +1982,6 @@ namespace Fujify.Android
                 return 0;
             }
             return shader;
-        }
-
-        private static (ushort[] HalfRgba, byte[] ByteRgba, int AtlasW, int AtlasH) BuildIdentityLutAtlas(int n)
-        {
-            int cols = (int)Math.Ceiling(Math.Sqrt(n));
-            int rows = (n + cols - 1) / cols;
-            int atlasW = cols * n;
-            int atlasH = rows * n;
-            ushort[] halfRgba = new ushort[atlasW * atlasH * 4];
-            byte[] byteRgba = new byte[atlasW * atlasH * 4];
-            ushort oneHalf = BitConverter.HalfToUInt16Bits((System.Half)1f);
-            for (int b = 0; b < n; b++)
-            {
-                int row = b / cols;
-                int col = b - row * cols;
-                float bf = b / (float)(n - 1);
-                ushort bh = BitConverter.HalfToUInt16Bits((System.Half)bf);
-                byte bb = (byte)Math.Round(bf * 255f);
-                for (int g = 0; g < n; g++)
-                {
-                    float gf = g / (float)(n - 1);
-                    ushort gh = BitConverter.HalfToUInt16Bits((System.Half)gf);
-                    byte gb = (byte)Math.Round(gf * 255f);
-                    for (int r = 0; r < n; r++)
-                    {
-                        float rf = r / (float)(n - 1);
-                        int dstX = col * n + r;
-                        int dstY = row * n + g;
-                        int idx = (dstY * atlasW + dstX) * 4;
-                        halfRgba[idx] = BitConverter.HalfToUInt16Bits((System.Half)rf);
-                        halfRgba[idx + 1] = gh;
-                        halfRgba[idx + 2] = bh;
-                        halfRgba[idx + 3] = oneHalf;
-                        byteRgba[idx] = (byte)Math.Round(rf * 255f);
-                        byteRgba[idx + 1] = gb;
-                        byteRgba[idx + 2] = bb;
-                        byteRgba[idx + 3] = 255;
-                    }
-                }
-            }
-            return (halfRgba, byteRgba, atlasW, atlasH);
         }
     }
 }

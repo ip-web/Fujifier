@@ -67,6 +67,13 @@ namespace Fujify.Services.Camera
         public OpticalShaderParams Optical { get; init; }
         // Optional 257*4 RGBA bytes: R=CurveRed, G=CurveGreen, B=CurveBlue, A=CurveRgb
         public byte[]? Curve1DRgba { get; init; }
+        // Fotufilm live-preview look: a 65^3 display-sRGB cube in native .cube
+        // order ((b * n + g) * n + r) * 3. When the engine is Fotufilm the
+        // viewfinder replaces the Fujifier 33^3 push with this cube and skips
+        // the Fuji tone/display stages; the optical fields above stay zero.
+        public RenderingEngine RenderingEngine { get; init; }
+        public int FotufilmLutSize { get; init; }
+        public float[]? FotufilmLutDataRgb { get; init; }
     }
 
     /// <summary>
