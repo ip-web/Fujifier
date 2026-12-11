@@ -408,35 +408,71 @@ jobs:
 
       # Runtime proof in the simulator: install the unsigned app, launch it
       # with the self-test flag and assert the line against FINGERPRINT.txt.
+      # Every simulator command is bounded and timestamped, and the app's
+      # output is captured from the unified log rather than a blocking
+      # --console attach.
       - name: iOS simulator native self-test
+        timeout-minutes: 8
         run: |
+          run_bounded() {
+            local limit=$1 label=$2
+            shift 2
+            echo "[$(date -u +%H:%M:%S)] START $label"
+            "$@" > "$label.log" 2>&1 &
+            local pid=$! waited=0 code=0
+            while kill -0 "$pid" 2>/dev/null; do
+              if [ "$waited" -ge "$limit" ]; then
+                echo "[$(date -u +%H:%M:%S)] TIMEOUT $label after ${limit}s"
+                kill "$pid" 2>/dev/null || true
+                cat "$label.log" 2>/dev/null || true
+                return 124
+              fi
+              sleep 2
+              waited=$((waited + 2))
+            done
+            wait "$pid" || code=$?
+            echo "[$(date -u +%H:%M:%S)] END $label exit=$code"
+            cat "$label.log" 2>/dev/null || true
+            return "$code"
+          }
+
           APP=$(find Fujify.iOS/bin/Release/net10.0-ios/iossimulator-arm64 -maxdepth 2 -name "*.app" -type d | head -1)
           if [ -z "$APP" ]; then echo "no simulator .app produced"; exit 1; fi
           echo "app=$APP"
 
           UDID=$(xcrun simctl list devices available --json | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; p=[x for v in d.values() for x in v if x.get('isAvailable') and x.get('name','').startswith('iPhone')]; sys.exit('no available iPhone simulator') if not p else print(p[0]['udid'])")
-          echo "simulator=$UDID"
-          # Simulator bundles install unsigned, but an ad-hoc signature keeps
-          # the bundle self-consistent for the loader.
-          codesign --force --deep --sign - "$APP"
-          xcrun simctl boot "$UDID" 2>/dev/null || true
-          xcrun simctl bootstatus "$UDID" -b
-          xcrun simctl install "$UDID" "$APP"
+          echo "[$(date -u +%H:%M:%S)] simulator=$UDID"
 
-          FP=$(tr -d '[:space:]' < native/greycard_ffi/FINGERPRINT.txt)
+          run_bounded 120 boot xcrun simctl boot "$UDID" || true
+          run_bounded 120 bootstatus xcrun simctl bootstatus "$UDID" -b || { echo "simulator did not boot"; exit 1; }
+          run_bounded 120 install xcrun simctl install "$UDID" "$APP" || { echo "simulator install failed"; exit 1; }
+
           set +e
-          (SIMCTL_CHILD_FUJIFY_NATIVE_SELFTEST=1 \
-            xcrun simctl launch --console --terminate-running-process "$UDID" com.ipweb.fujifier \
-            > selftest-ios.log 2>&1) &
-          LAUNCH=$!
+          ( xcrun simctl spawn "$UDID" log stream --level info --style compact \
+              --predicate 'eventMessage CONTAINS "FUJIFY_SELFTEST"' > selftest-ios.log 2>&1 ) &
+          LOG_PID=$!
+          sleep 2
+          export SIMCTL_CHILD_FUJIFY_NATIVE_SELFTEST=1
+          run_bounded 120 launch xcrun simctl launch --terminate-running-process "$UDID" com.ipweb.fujifier
+          LAUNCH_CODE=$?
+          unset SIMCTL_CHILD_FUJIFY_NATIVE_SELFTEST
           for _ in $(seq 1 60); do
             grep -q "FUJIFY_SELFTEST" selftest-ios.log 2>/dev/null && break
             sleep 2
           done
-          kill "$LAUNCH" 2>/dev/null || true
+          echo "[$(date -u +%H:%M:%S)] STOP log stream"
+          kill "$LOG_PID" 2>/dev/null || true
           xcrun simctl terminate "$UDID" com.ipweb.fujifier 2>/dev/null || true
+          if ! grep -q "FUJIFY_SELFTEST" selftest-ios.log; then
+            echo "[$(date -u +%H:%M:%S)] stream missed the line; reading recent log"
+            xcrun simctl spawn "$UDID" log show --last 5m --style compact \
+              --predicate 'eventMessage CONTAINS "FUJIFY_SELFTEST"' >> selftest-ios.log 2>&1 || true
+          fi
           set -e
+          echo "----- launch exit=$LAUNCH_CODE; unified log -----"
           cat selftest-ios.log
+
+          FP=$(tr -d '[:space:]' < native/greycard_ffi/FINGERPRINT.txt)
           grep -q "FUJIFY_SELFTEST abi=9 fingerprint=$FP engine=GreyCard" selftest-ios.log
 
       # Extra information only: the runtime self-test above is the verdict.
