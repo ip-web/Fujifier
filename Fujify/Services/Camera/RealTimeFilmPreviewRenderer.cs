@@ -977,25 +977,7 @@ namespace Fujify.Services.Camera
 
             await Task.Run(() =>
             {
-                using var inStream = File.OpenRead(inputJpegPath);
-                using var codec = SKCodec.Create(inStream);
-                if (codec == null)
-                {
-                    throw new InvalidOperationException("Could not decode captured image.");
-                }
-
-                var origin = codec.EncodedOrigin;
-                var decodeInfo = new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Bgra8888, SKAlphaType.Opaque);
-                using var decoded = SKBitmap.Decode(codec, decodeInfo);
-                if (decoded == null)
-                {
-                    throw new InvalidOperationException("Could not decode captured image.");
-                }
-
-                using var oriented = ApplyEncodedOrigin(decoded, origin);
-                int w = oriented.Width;
-                int h = oriented.Height;
-                byte[] srcBytes = oriented.Bytes;
+                var (srcBytes, w, h) = DecodeJpegToBgra(inputJpegPath);
                 if (mirrorHorizontal)
                 {
                     byte[] flipped = new byte[srcBytes.Length];
@@ -1066,15 +1048,43 @@ namespace Fujify.Services.Camera
                 ApplySubtleJpegGrain(dstBytes, w, h, recipe.Grain, recipe.GrainSize);
             }
 
+            EncodeBgraJpegToFile(dstBytes, w, h, outputJpegPath, jpegQuality, exportUltraHdr);
+        }
+
+        /// <summary>Decodes a captured JPEG honouring its EXIF orientation, as packed BGRA.</summary>
+        internal static (byte[] Bytes, int Width, int Height) DecodeJpegToBgra(string inputJpegPath)
+        {
+            using var inStream = File.OpenRead(inputJpegPath);
+            using var codec = SKCodec.Create(inStream);
+            if (codec == null)
+            {
+                throw new InvalidOperationException("Could not decode captured image.");
+            }
+
+            var decodeInfo = new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Bgra8888, SKAlphaType.Opaque);
+            using var decoded = SKBitmap.Decode(codec, decodeInfo);
+            if (decoded == null)
+            {
+                throw new InvalidOperationException("Could not decode captured image.");
+            }
+
+            using var oriented = ApplyEncodedOrigin(decoded, codec.EncodedOrigin);
+            return (oriented.Bytes, oriented.Width, oriented.Height);
+        }
+
+        /// <summary>The capture JPEG tail: SKImage encode, optional UltraHDR, atomic write.</summary>
+        internal static void EncodeBgraJpegToFile(
+            byte[] bgra, int w, int h, string outputJpegPath, int jpegQuality, bool exportUltraHdr)
+        {
             var info = new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Opaque);
             using var outBitmap = new SKBitmap(info);
-            System.Runtime.InteropServices.Marshal.Copy(dstBytes, 0, outBitmap.GetPixels(), dstBytes.Length);
+            System.Runtime.InteropServices.Marshal.Copy(bgra, 0, outBitmap.GetPixels(), bgra.Length);
             using var image = SKImage.FromBitmap(outBitmap);
             using var data = image.Encode(SKEncodedImageFormat.Jpeg, Math.Clamp(jpegQuality, 60, 100));
             byte[] jpegBytes = data.ToArray();
             if (exportUltraHdr)
             {
-                jpegBytes = UltraHdrJpegEncoder.EncodeFromSdrBytes(jpegBytes, dstBytes, w, h);
+                jpegBytes = UltraHdrJpegEncoder.EncodeFromSdrBytes(jpegBytes, bgra, w, h);
             }
             string? dir = Path.GetDirectoryName(outputJpegPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
