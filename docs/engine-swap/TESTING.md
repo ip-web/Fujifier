@@ -2208,3 +2208,43 @@ Device-unverified: Android/iOS capture colours and JPEG-vs-preview match on
 hardware. Deferred: scene metering and grain tiles belong to a later
 full-engine capture step; R3c's GL (trilinear) preview can still diverge from
 the CPU (tetrahedral) preview.
+
+## Fotufilm catalogue-driven recipe controls (R3e)
+
+The Fotufilm engine now exposes its own recipe controls while a stock is
+selected. `FotufilmCatalogue` parses `ff_catalogue` (slider/chips/toggle/menu,
+scales with admitted ranges and stops, foldsUnder), `FotufilmEditDocument`
+round-trips the sparse document (sorted keys, null = engine default), and
+`FotufilmRecipeController` applies edits: a resting value/default choice clears
+the field, values clamp to the track, push/pull selects a published stop only
+(no interpolation), and a stock change reloads that stock's default document.
+`PhotoCameraViewModel.FotufilmControls` (partial; the shared VM file gains only
+the `partial` keyword and hook calls) groups the visible controls and persists
+each edit into `RawEditParameters.FotufilmDocument`; the preview LUT recompose
+is debounced (180 ms) through `FotufilmPreviewLutTracker`, so the live preview
+and the capture cube catch up after the drag instead of per tick. Fujifier's
+recipe drawer is unchanged (the Fujifilm controls are simply hidden while the
+Fotufilm catalogue is shown). `FotufilmService.Catalogue` caches per
+(stock, document). A missing `fotufilm_ffi` or failed catalogue hides the
+panel. `PhotoEditorViewModel*.cs` / `PhotoEditorView.axaml` untouched; no GL,
+capture or vendored Fotufilm changes.
+
+Local SMOKE gate (smoke-only, not `-All`) on merged master (merge
+`5b7a4b4`): 373/373 focused cases green, 0 skipped. New Fast class
+`FotufilmControlsTests` 10 (catalogue kinds/fields, document round-trip and
+sorted JSON, edit persist + recompose callback, stock-change reset, discrete
+push stops, grain/light filtering with preflash retained, native-unavailable
+hide, real portra400 catalogue, real push edit recomposing a different 65^3
+cube, headless camera-VM panel load/edit/reset). Dependents retained green:
+`FotufilmPreviewLutTests`, `FotufilmPreviewLutTrackerTests`,
+`FotufilmPreviewRendererTests`, `FotufilmCaptureGradingTests`,
+`FotufilmRoundTripTests`, `Camera*`, `MultilingualLocalizationTests`,
+`LocExtensionLiveBindingTests`, `SettingsPersistenceTests`.
+`FujifyEngineByteIdentityTests` 3/3 with the six SHA-256 hashes unchanged
+(D60 `662813ef…`/`5cb59070…`, X-T4 `82881108…`/`21cb9ad7…`, Z6
+`8094dc71…`/`4cc2025b…`). Builds: core Debug win-x64, Android Release arm64
+APK and iOS Release ios-arm64 unsigned, 0 warnings / 0 errors.
+Runtime-verified on Windows: catalogue parse, document persistence, controller
+edits, headless camera-VM panel load/edit/stock-reset, and a real push edit
+recomposing a different preview cube. Device-unverified: on-device control
+rendering and live preview update on hardware (no device run here).
