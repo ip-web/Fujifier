@@ -2155,3 +2155,56 @@ arm64 APK and iOS Release ios-arm64 unsigned, 0 warnings / 0 errors.
 Runtime-verified on Windows (CPU routing, composer cache, fallback).
 Device-unverified: the Android GL preview look, fps and thermal cost of
 the 65³ atlas, and the iOS CPU path on hardware.
+
+Fotufilm capture and burst grading (2026-12-11). Branch
+`feat/fotufilm-capture` from `1b6c169`; merged with `--no-ff` as
+`25fbea3`. Master had not moved (actual local tip `1b6c169`; `origin/master`
+`caa58ce` is an ancestor). Concurrent `wip/engine-switch` retained. Merge-trees
+`wip/engine-switch x master` (`5db04ae…`) and `master x feat/fotufilm-capture`
+(`baac3f1…`) both clean. This step grades still capture and JPEG bursts with
+the same composed 65³ display-sRGB cube the preview samples; the Fujifier
+path, DNG output, recipe controls and Spektrafilm are untouched.
+
+Branches: still capture in `PhotoCameraViewModel.CapturePhotoAsync` reads the
+recipe snapshot's engine/stock/document; `FotufilmCaptureRenderer.TryResolveLut`
+uses the `FotufilmPreviewLutTracker` cube when the key matches, otherwise
+composes once through `FotufilmService.TryComposePreviewLut` (the tracker is
+read-only here so a queued job cannot retarget the viewfinder). The graded
+JPEG takes the same decode → optional mirror → aspect crop → JPEG-quality /
+UltraHDR pipeline as Fujifier; a null cube, native failure or grading error
+falls back to `RealTimeFilmPreviewRenderer.ApplyRecipeToJpegFileAsync`. Burst:
+`CameraBurstProcessor.ProcessAsync` resolves one cube at group start and every
+frame goes through `FotufilmCaptureRenderer.ApplyLutToBgraJpegFileAsync`;
+frames keep the platform mirror. Burst DNG stacking is unchanged.
+
+Single colour source: `FotufilmCaptureRenderer` delegates every pixel to
+`FotufilmPreviewRenderer.ApplyToPreviewBgra` (the
+`FLog2ColorPipeline.SampleTetrahedral` step over the composed cube), so
+capture is pointwise-identical to the CPU preview for the same input. The
+Fujifier capture refactor only extracted `DecodeJpegToBgra` /
+`EncodeBgraJpegToFile` (same SKCodec/SKImage calls and order) and is
+byte-identical.
+
+Local SMOKE gate (smoke-only, not the full `-All` set) on merged master:
+158/158 focused cases green, 0 skipped. New Fast class
+`FotufilmCaptureGradingTests` 11 (engine/stock routing, tracker-cube reuse,
+one normalized compose, malformed/native-failure fallback, tetrahedral grade
+determinism, still mirror/1:1 crop at 16x12→12x12, burst per-frame cube match,
+frozen group cube, no-stock Fujifier fallback, platform-mirror preservation).
+Dependents retained green: `FotufilmPreviewRendererTests`,
+`FotufilmPreviewLutTrackerTests`, `CameraPreviewEngineRouterTests`,
+`FotufilmPreviewLutTests`, `CameraBurstGradingProcessorTests`,
+`CameraBurstBgraTests`, `CameraBurstContractTests`,
+`CameraBurstGradingConverterTests`, `CameraBurstUiTests`,
+`CameraAspectRatioTests`, `CameraModeFixTests`, `CameraEngineSelectionTests`,
+`CameraRenderParityTests`, `FotufilmRoundTripTests`,
+`CameraRecipeRoundTripTests`, `CameraHudLayoutTests`.
+`FujifyEngineByteIdentityTests` 3/3 with the six SHA-256 hashes unchanged
+(D60 `662813ef…`/`5cb59070…`, X-T4 `82881108…`/`21cb9ad7…`, Z6
+`8094dc71…`/`4cc2025b…`). Builds: core Debug win-x64, Android Release arm64
+APK and iOS Release ios-arm64 unsigned, 0 warnings / 0 errors.
+Runtime-verified on Windows CPU (still/burst grading, fallback, cube parity).
+Device-unverified: Android/iOS capture colours and JPEG-vs-preview match on
+hardware. Deferred: scene metering and grain tiles belong to a later
+full-engine capture step; R3c's GL (trilinear) preview can still diverge from
+the CPU (tetrahedral) preview.
