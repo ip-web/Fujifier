@@ -412,7 +412,7 @@ jobs:
       # output is captured from the unified log rather than a blocking
       # --console attach.
       - name: iOS simulator native self-test
-        timeout-minutes: 8
+        timeout-minutes: 10
         run: |
           run_bounded() {
             local limit=$1 label=$2
@@ -456,14 +456,16 @@ jobs:
           run_bounded 120 launch xcrun simctl launch --terminate-running-process "$UDID" com.ipweb.fujifier
           LAUNCH_CODE=$?
           unset SIMCTL_CHILD_FUJIFY_NATIVE_SELFTEST
+          # Match the machine line or FAIL, never the log-stream banner that
+          # echoes the predicate text itself.
           for _ in $(seq 1 60); do
-            grep -q "FUJIFY_SELFTEST" selftest-ios.log 2>/dev/null && break
+            grep -Eq "FUJIFY_SELFTEST (abi=|FAIL)" selftest-ios.log 2>/dev/null && break
             sleep 2
           done
           echo "[$(date -u +%H:%M:%S)] STOP log stream"
           kill "$LOG_PID" 2>/dev/null || true
           xcrun simctl terminate "$UDID" com.ipweb.fujifier 2>/dev/null || true
-          if ! grep -q "FUJIFY_SELFTEST" selftest-ios.log; then
+          if ! grep -Eq "FUJIFY_SELFTEST (abi=|FAIL)" selftest-ios.log; then
             echo "[$(date -u +%H:%M:%S)] stream missed the line; reading recent log"
             xcrun simctl spawn "$UDID" log show --last 5m --style compact \
               --predicate 'eventMessage CONTAINS "FUJIFY_SELFTEST"' >> selftest-ios.log 2>&1 || true
@@ -473,7 +475,14 @@ jobs:
           cat selftest-ios.log
 
           FP=$(tr -d '[:space:]' < native/greycard_ffi/FINGERPRINT.txt)
-          grep -q "FUJIFY_SELFTEST abi=9 fingerprint=$FP engine=GreyCard" selftest-ios.log
+          if ! grep -q "FUJIFY_SELFTEST abi=9 fingerprint=$FP engine=GreyCard" selftest-ios.log; then
+            echo "[$(date -u +%H:%M:%S)] self-test line missing or FAIL; dumping app process log"
+            xcrun simctl spawn "$UDID" log show --last 10m --info --style compact \
+              --predicate 'processImagePath CONTAINS "Fujify.iOS" OR process == "Fujifier"' \
+              >> selftest-ios.log 2>&1 || true
+            cat selftest-ios.log
+            exit 1
+          fi
 
       # Extra information only: the runtime self-test above is the verdict.
       # -U is "defined symbols only" in Apple's nm, not undefined symbols.
