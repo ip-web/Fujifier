@@ -106,10 +106,11 @@ namespace Fujify.ViewModels
         private readonly ISettingsService? _settingsService;
         private readonly RealTimeFilmPreviewRenderer _previewRenderer;
         private readonly FotufilmPreviewRenderer _fotufilmPreviewRenderer = new();
+        private readonly FotufilmCaptureRenderer _fotufilmCaptureRenderer = new();
         private readonly FotufilmPreviewLutTracker _fotufilmPreviewLut = new();
         // Camera preview frames are ISP-toned display sRGB, so the Fotufilm preview
         // LUT is composed display-linear-to-display-linear (no scene-linear expansion).
-        private const bool FotufilmPreviewExpand = false;
+        private const bool FotufilmPreviewExpand = FotufilmCaptureRenderer.DefaultExpandDisplayLinearToSceneLinear;
         private readonly CameraBurstProcessor _burstProcessor;
         private readonly Action<string, RawEditParameters?>? _openInEditorCallback;
         private readonly Action? _closeCameraCallback;
@@ -2730,8 +2731,36 @@ namespace Fujify.ViewModels
                         if (!string.IsNullOrWhiteSpace(capture.JpegPath) && File.Exists(capture.JpegPath))
                         {
                             string outJpg = Path.Combine(stagingDir, $"FUJI_{stamp}_{filmSlug}.jpg");
-                            await _previewRenderer.ApplyRecipeToJpegFileAsync(
-                                capture.JpegPath, outJpg, recipeSnapshot, jpegQuality: jpegQuality, exportUltraHdr: wantUltraHdr, mirrorHorizontal: mirrorFront, aspectRatio: aspectCrop);
+                            // Engine snapshot, not the live recipe: a queued capture keeps the look it
+                            // was taken with. Fotufilm grades with the same 65^3 display-sRGB cube the
+                            // preview samples (tetrahedral), so preview and still match pointwise.
+                            bool fotufilmGraded = false;
+                            if (recipeSnapshot.RenderingEngine == RenderingEngine.Fotufilm &&
+                                FotufilmCaptureRenderer.TryResolveLut(
+                                    recipeSnapshot.RenderingEngine, recipeSnapshot.FotufilmStock,
+                                    recipeSnapshot.FotufilmDocument, FotufilmPreviewExpand,
+                                    _fotufilmPreviewLut.Current, FotufilmCaptureRenderer.ComposeViaService,
+                                    out FotufilmPreviewLut? captureLut))
+                            {
+                                try
+                                {
+                                    await _fotufilmCaptureRenderer.ApplyRecipeToJpegFileAsync(
+                                        capture.JpegPath, outJpg, captureLut!, jpegQuality: jpegQuality,
+                                        exportUltraHdr: wantUltraHdr, mirrorHorizontal: mirrorFront,
+                                        aspectRatio: aspectCrop);
+                                    fotufilmGraded = true;
+                                }
+                                catch (Exception ex)
+                                {
+                                    System.Diagnostics.Debug.WriteLine(
+                                        $"[PhotoCamera] Fotufilm capture grading failed; using the Fujifier look: {ex.Message}");
+                                }
+                            }
+                            if (!fotufilmGraded)
+                            {
+                                await _previewRenderer.ApplyRecipeToJpegFileAsync(
+                                    capture.JpegPath, outJpg, recipeSnapshot, jpegQuality: jpegQuality, exportUltraHdr: wantUltraHdr, mirrorHorizontal: mirrorFront, aspectRatio: aspectCrop);
+                            }
                             try { File.Delete(capture.JpegPath); } catch { }
 
                             preferredEditorPath = outJpg;
@@ -2896,7 +2925,7 @@ namespace Fujify.ViewModels
                     var result = await _burstProcessor.ProcessAsync(
                         recipeSnapshot, frames, groupId, stagingDir,
                         jpegQuality: CameraJpegQuality.EncoderQuality(_jpegQuality), exportUltraHdr: wantUltraHdr,
-                        aspectRatio: aspectCrop).ConfigureAwait(false);
+                        aspectRatio: aspectCrop, cachedPreviewLut: _fotufilmPreviewLut.Current).ConfigureAwait(false);
                     frames = null;
 
                     if (!result.Success || result.Frames.Count == 0 || string.IsNullOrWhiteSpace(result.MainPath))

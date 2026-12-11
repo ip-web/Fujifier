@@ -24,6 +24,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Fujify.Services.Camera.Fotufilm;
 using Fujify.Services.PhotoEditor;
 
 namespace Fujify.Services.Camera
@@ -52,6 +53,7 @@ namespace Fujify.Services.Camera
     public sealed class CameraBurstProcessor
     {
         private readonly RealTimeFilmPreviewRenderer _renderer;
+        private readonly FotufilmCaptureRenderer _fotufilmCapture = new();
         private int _inFlight;
         private int _peakInFlight;
 
@@ -73,6 +75,7 @@ namespace Fujify.Services.Camera
             bool exportUltraHdr = false,
             string? aspectRatio = null,
             Action<CameraBurstGradedFrame>? frameGraded = null,
+            FotufilmPreviewLut? cachedPreviewLut = null,
             CancellationToken ct = default)
         {
             ArgumentNullException.ThrowIfNull(recipe);
@@ -87,7 +90,21 @@ namespace Fujify.Services.Camera
             try
             {
                 Directory.CreateDirectory(outputDirectory);
-                _renderer.RebuildCompositeLut(snapshot);
+
+                // The Fotufilm look is resolved once for the whole group: every frame is
+                // sampled from this one cube, and a mid-burst compose cannot change it.
+                // When the engine is Fotufilm but no cube can be produced (native absent,
+                // compose failure), the group falls back to the Fujifier capture path.
+                FotufilmPreviewLut? fotufilmLut = null;
+                bool useFotufilm = snapshot.RenderingEngine == RenderingEngine.Fotufilm &&
+                    FotufilmCaptureRenderer.TryResolveLut(
+                        snapshot.RenderingEngine, snapshot.FotufilmStock, snapshot.FotufilmDocument,
+                        FotufilmCaptureRenderer.DefaultExpandDisplayLinearToSceneLinear,
+                        cachedPreviewLut, FotufilmCaptureRenderer.ComposeViaService, out fotufilmLut);
+                if (!useFotufilm)
+                {
+                    _renderer.RebuildCompositeLut(snapshot);
+                }
 
                 string safeGroup = SanitizeGroupId(groupId);
                 for (int i = 0; i < frames.Count; i++)
@@ -111,9 +128,18 @@ namespace Fujify.Services.Camera
                         {
                             CameraBurstYuvConverter.ConvertToBgra(frame, bgra);
                         }
-                        await _renderer.ApplyPreparedRecipeToBgraJpegFileAsync(
-                            bgra, frame.Width, frame.Height, path, snapshot,
-                            jpegQuality, exportUltraHdr, aspectRatio, ct).ConfigureAwait(false);
+                        if (useFotufilm)
+                        {
+                            await _fotufilmCapture.ApplyLutToBgraJpegFileAsync(
+                                bgra, frame.Width, frame.Height, path, fotufilmLut!,
+                                jpegQuality, exportUltraHdr, aspectRatio, ct).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            await _renderer.ApplyPreparedRecipeToBgraJpegFileAsync(
+                                bgra, frame.Width, frame.Height, path, snapshot,
+                                jpegQuality, exportUltraHdr, aspectRatio, ct).ConfigureAwait(false);
+                        }
                     }
                     finally
                     {
