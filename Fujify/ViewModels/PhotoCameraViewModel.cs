@@ -105,6 +105,11 @@ namespace Fujify.ViewModels
         private readonly PhotoCatalogService _catalogService;
         private readonly ISettingsService? _settingsService;
         private readonly RealTimeFilmPreviewRenderer _previewRenderer;
+        private readonly FotufilmPreviewRenderer _fotufilmPreviewRenderer = new();
+        private readonly FotufilmPreviewLutTracker _fotufilmPreviewLut = new();
+        // Camera preview frames are ISP-toned display sRGB, so the Fotufilm preview
+        // LUT is composed display-linear-to-display-linear (no scene-linear expansion).
+        private const bool FotufilmPreviewExpand = false;
         private readonly CameraBurstProcessor _burstProcessor;
         private readonly Action<string, RawEditParameters?>? _openInEditorCallback;
         private readonly Action? _closeCameraCallback;
@@ -2955,9 +2960,9 @@ namespace Fujify.ViewModels
 
         /// <summary>
         /// Selects the camera rendering engine. Spektrafilm is not ported yet, so
-        /// requesting it is refused instead of becoming a dead selection. Selecting
-        /// Fotufilm lazily installs the engine and lists its stocks; the preview
-        /// look stays on the Fujifier composite path until the render wiring lands.
+        /// requesting it is refused instead of becoming a dead selection. Fotufilm
+        /// lazily installs the engine, lists its stocks and composes the selected
+        /// stock's preview LUT asynchronously; Fujifier keeps today's composite.
         /// </summary>
         public void SelectRenderingEngine(RenderingEngine engine)
         {
@@ -2968,6 +2973,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(IsFotufilmEngine));
             OnPropertyChanged(nameof(IsSpektrafilmEngine));
             RebuildRailOptions();
+            RequestFotufilmPreviewLut();
         }
 
         public void SelectFotufilmStock(string stockId)
@@ -2976,6 +2982,7 @@ namespace Fujify.ViewModels
             _recipe.FotufilmStock = stockId;
             SyncRailSelection();
             OnPropertyChanged(nameof(FotufilmStock));
+            if (IsFotufilmEngine) RequestFotufilmPreviewLut();
         }
 
         private void RebuildRailOptions()
@@ -3058,6 +3065,7 @@ namespace Fujify.ViewModels
             }
             RebuildRailOptions();
             RaiseAllRecipeBindings();
+            RequestFotufilmPreviewLut();
             BakeRecipe();
             StatusMessage = $"Applied recipe: {item.Name}";
         }
@@ -3154,10 +3162,77 @@ namespace Fujify.ViewModels
 
         private void SyncGpuPreviewShader()
         {
+            FotufilmPreviewLut? fotufilm = IsFotufilmEngine ? _fotufilmPreviewLut.Current : null;
+            if (fotufilm != null)
+            {
+                // The composed look replaces the Fujifier cube, the Local Laplacian
+                // tone pass and the display effects; the viewfinder skips them all.
+                _cameraService?.UpdatePreviewShaderPipeline(new CameraGpuPipelinePayload
+                {
+                    RenderingEngine = RenderingEngine.Fotufilm,
+                    FotufilmLutSize = fotufilm.Dimension,
+                    FotufilmLutDataRgb = fotufilm.Rgb,
+                    LutCacheKey = $"fotufilm:{fotufilm.StockId}",
+                    UseDirectLinearInput = _previewRenderer.UseDirectLinearSensorInput,
+                    Optical = default,
+                    Highlights = 0f,
+                    Shadows = 0f
+                });
+                return;
+            }
+
             _cameraService?.UpdatePreviewShader(
                 _previewRenderer.GetCompositeCubeCopy(),
                 _previewRenderer.GetOpticalShaderParams());
             _cameraService?.UpdatePreviewShaderPipeline(_previewRenderer.GetGpuPipelinePayload());
+        }
+
+        /// <summary>
+        /// Installs and composes the selected stock's 65^3 display-sRGB preview LUT
+        /// off the UI thread and hands it to the CPU and GL preview paths. Runs on a
+        /// stock/document/engine selection change only; the frame loop reads the
+        /// cached instance. A missing native library or a failed compose reverts the
+        /// look to the Fujifier preview and reports the reason instead of breaking
+        /// the viewfinder.
+        /// </summary>
+        private void RequestFotufilmPreviewLut()
+        {
+            if (!IsFotufilmEngine)
+            {
+                _ = Task.Run(SyncGpuPreviewShader);
+                return;
+            }
+
+            string? stock = _recipe.FotufilmStock;
+            if (string.IsNullOrWhiteSpace(stock))
+            {
+                _fotufilmPreviewLut.Reset();
+                StatusMessage = "Select a Fotufilm stock.";
+                _ = Task.Run(SyncGpuPreviewShader);
+                return;
+            }
+
+            string document = string.IsNullOrWhiteSpace(_recipe.FotufilmDocument) ? "{}" : _recipe.FotufilmDocument!;
+            if (!_fotufilmPreviewLut.TryBeginRequest(stock!, document, FotufilmPreviewExpand, out int generation))
+            {
+                // Cached for this stock/document: reuse it without recomposing.
+                _ = Task.Run(SyncGpuPreviewShader);
+                return;
+            }
+
+            StatusMessage = "Composing Fotufilm preview...";
+            _ = Task.Run(() =>
+            {
+                bool ok = FotufilmService.Instance.TryComposePreviewLut(
+                    stock!, document, FotufilmPreviewExpand,
+                    out FotufilmPreviewLut? lut, out string? error);
+                if (!_fotufilmPreviewLut.TryComplete(generation, ok ? lut : null)) return;
+
+                ApplyBurstStatus(() => StatusMessage = ok && lut != null
+                    ? $"Fotufilm preview: {stock}"
+                    : $"Fotufilm preview unavailable ({(error ?? "compose failed")}); using the Fujifier preview.");
+                SyncGpuPreviewShader();
+            });
         }
 
         private void OnCapabilitiesUpdated(MobileCameraCapabilities caps)
@@ -3510,8 +3585,17 @@ namespace Fujify.ViewModels
                         _gradedFrameBuf = new byte[workBytes];
                     }
 
-                    _previewRenderer.ApplyToPreviewBgra(gradedSource, workWidth, workHeight, _gradedFrameBuf, _showHistogram ? _histBins : null);
-                    Points? histPoints = _showHistogram ? BuildMiniHistogram(_histBins) : null;
+                    bool showHistogram = _showHistogram;
+                    int[]? histogram = showHistogram ? _histBins : null;
+                    if (!CameraPreviewEngineRouter.TryApplyFotufilm(
+                            _recipe.RenderingEngine, _fotufilmPreviewLut.Current,
+                            _fotufilmPreviewRenderer, gradedSource, workWidth, workHeight,
+                            _gradedFrameBuf, histogram))
+                    {
+                        _previewRenderer.ApplyToPreviewBgra(
+                            gradedSource, workWidth, workHeight, _gradedFrameBuf, histogram);
+                    }
+                    Points? histPoints = showHistogram ? BuildMiniHistogram(_histBins) : null;
 
                     // Geometry only: centre-crop the graded preview to the capture aspect so the
                     // CPU viewfinder framing matches the still. The HUD applies the same crop to
