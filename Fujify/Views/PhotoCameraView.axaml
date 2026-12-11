@@ -405,6 +405,9 @@
                                                 </ScrollViewer>
                                             </StackPanel>
 
+                                            <!-- Fujifier keeps today's recipe controls unchanged; the Fotufilm
+                                                 engine replaces them with the selected stock's catalogue. -->
+                                            <StackPanel IsVisible="{Binding IsFujifierEngine}" Spacing="9">
                                             <!-- Direct Fujifilm Recipe Controls -->
                                             <Grid ColumnDefinitions="*,Auto">
                                                 <TextBlock Text="{loc:Loc EditorLutStrength}" FontSize="10.5" Foreground="#FFE8E8F0"/>
@@ -560,6 +563,58 @@
                                                     <Button Classes="cam-pill" Classes.active="{Binding IsMonoGreen}" Command="{Binding SetMonoFilterCommand}" CommandParameter="Green" Content="G" Margin="2,0" Height="25" FontSize="9"/>
                                                 </UniformGrid>
                                             </Grid>
+                                            </StackPanel>
+
+                                            <!-- FOTUFILM STOCK CONTROLS: the selected stock's engine catalogue,
+                                                 grouped by section. Labels are the catalogue's film terms. -->
+                                            <StackPanel IsVisible="{Binding HasFotufilmControls}" Spacing="6">
+                                                <Grid ColumnDefinitions="*,Auto">
+                                                    <TextBlock Text="{loc:Loc CamFotufilmControlsHeader}" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}" VerticalAlignment="Center"/>
+                                                    <Button Grid.Column="1" Command="{Binding ResetFotufilmControlsCommand}" Classes="hyperlink" Content="{loc:Loc CamFotufilmReset}" FontSize="10"/>
+                                                </Grid>
+                                                <ItemsControl ItemsSource="{Binding FotufilmControlGroups}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate x:DataType="vm:FotufilmControlGroup">
+                                                            <StackPanel Spacing="5" Margin="0,4,0,2">
+                                                                <TextBlock Text="{Binding Title}" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                                                <ItemsControl ItemsSource="{Binding Items}">
+                                                                    <ItemsControl.ItemTemplate>
+                                                                        <DataTemplate x:DataType="vm:FotufilmControlItem">
+                                                                            <StackPanel IsVisible="{Binding IsVisible}" Spacing="2" Margin="0,3,0,3">
+                                                                                <Grid ColumnDefinitions="*,Auto">
+                                                                                    <TextBlock Text="{Binding Title}" FontSize="10.5" Foreground="#FFE8E8F0" VerticalAlignment="Center"/>
+                                                                                    <TextBlock Grid.Column="1" Text="{Binding ValueText}" FontSize="10.5" Foreground="{DynamicResource AppAccentLightBrush}"
+                                                                                               IsVisible="{Binding IsSlider}" VerticalAlignment="Center"/>
+                                                                                </Grid>
+                                                                                <TextBlock Text="{Binding Detail}" IsVisible="{Binding HasDetail}"
+                                                                                           FontSize="9" Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
+                                                                                <Slider IsVisible="{Binding IsSlider}" Minimum="{Binding Minimum}" Maximum="{Binding Maximum}"
+                                                                                        Value="{Binding SliderValue, Mode=TwoWay}"/>
+                                                                                <ItemsControl IsVisible="{Binding IsDiscrete}" ItemsSource="{Binding Options}">
+                                                                                    <ItemsControl.ItemsPanel>
+                                                                                        <ItemsPanelTemplate>
+                                                                                            <WrapPanel Orientation="Horizontal"/>
+                                                                                        </ItemsPanelTemplate>
+                                                                                    </ItemsControl.ItemsPanel>
+                                                                                    <ItemsControl.ItemTemplate>
+                                                                                        <DataTemplate x:DataType="vm:FotufilmControlOption">
+                                                                                            <Button Classes="cam-pill" Classes.active="{Binding IsSelected}"
+                                                                                                    Command="{Binding SelectCommand}" Content="{Binding Label}"
+                                                                                                    Margin="0,0,4,4" Height="26" Padding="10,0" FontSize="9.5"/>
+                                                                                        </DataTemplate>
+                                                                                    </ItemsControl.ItemTemplate>
+                                                                                </ItemsControl>
+                                                                                <ToggleSwitch IsVisible="{Binding IsToggle}" IsChecked="{Binding IsOn, Mode=TwoWay}"
+                                                                                              OnContent="" OffContent="" HorizontalAlignment="Left" MinWidth="0"/>
+                                                                            </StackPanel>
+                                                                        </DataTemplate>
+                                                                    </ItemsControl.ItemTemplate>
+                                                                </ItemsControl>
+                                                            </StackPanel>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </StackPanel>
                                         </StackPanel>
                                         </ScrollViewer>
                                     </Panel>
