@@ -1125,6 +1125,7 @@ parallelism and the shared fixtures.
 | Viewport host status (`GreyCardViewportHostTests`) | 1 | — | 154 ms | 2026-12-05, 15/15 stress runs under `--blame-hang` |
 | Full gate (`-All`, C4 camera-core milestone) | 109 | — | 695.0 s | 2026-12-07, exit 0; 972 discovered, 961 passed, 0 failed, 11 skipped; native 45/0 skipped; Study 25 classes executed; six byte-identity hashes unchanged; SpotView green |
 | Full gate (`-All`, Android camera parity milestone) | 114 | — | 738.4 s | 2026-12-07, exit 0; 1014 discovered, 1003 passed, 0 failed, 11 skipped; native 46/0 skipped; Study 25 classes executed; six byte-identity hashes unchanged; SpotView green |
+| Full gate (`-All`, Fotufilm rendering-engine milestone) | 148 | — | 914.7 s | 2026-12-13, exit 0; 1255 discovered, 1244 passed, 0 failed, 11 skipped; native 58/0 skipped; Study 26 classes executed; `FotufilmRoundTripTests` ran the real FFI 11.7 s; six byte-identity hashes unchanged; SpotView green |
 
 The fast loop is dominated by the five serial heavy `Fast` classes (~37 s);
 the other 34 classes finish in about 60 s at three-way parallelism instead of
@@ -2248,3 +2249,42 @@ Runtime-verified on Windows: catalogue parse, document persistence, controller
 edits, headless camera-VM panel load/edit/stock-reset, and a real push edit
 recomposing a different preview cube. Device-unverified: on-device control
 rendering and live preview update on hardware (no device run here).
+
+## Fotufilm rendering-engine MILESTONE gate record
+
+Milestone gate record, 2026-12-13, Fotufilm rendering engine. The gate was
+blocked by one deterministic failure, `RenderEngineControlSupportTests.
+CatalogCoversEverySettableEditField`: the R3b recipe fields `RenderingEngine`,
+`FotufilmStock` and `FotufilmDocument` are camera-recipe-only and are never
+sent to an editor render engine, exactly like the existing `CameraOnlyFields`
+entries. Branch `fix/catalog-fotufilm-camera-only` (commit `6ae14ba`) adds the
+three names to that set and touches no production code; it merged `--no-ff`
+as `01c65b1` on top of `2504f03` with the concurrent tree retained. The
+integrated tip is `01c65b1` (tree `b264e39b…`), byte-identical to the tested
+branch tree, and `master` did not move during the gate (verified before and
+after). Focused smoke 27/27 green: `RenderEngineControlSupportTests` 9
+(including the catalog case), `RecipeSchemaNoOpTests` 4,
+`FotufilmControlsTests` 10, `FotufilmRoundTripTests` 1 and
+`FujifyEngineByteIdentityTests` 3.
+
+`pwsh scripts/run-tests-batched.ps1 -All` exited 0: 148 class runs in
+914.7 s, 1255 discovered cases, 1244 passed, 0 failed, 11 skipped (the static
+visual-inspection skips: 7 `ScreenshotVerificationTests`, 3
+`WindowDecorationsTests`, 1 `RightSidebarScrollTests`). The Native category
+ran 58 cases across 20 classes with 0 skipped; `FotufilmRoundTripTests` ran
+the real `fotufilm_ffi` in 11.7 s (not skipped); all 26 Study classes
+executed (`GreyCardShoulderStudyTests` 14.3 s, `GreyCardSliderLatencyTests`
+13.2 s, viewport host/split 25.7 s / 22.8 s). `SpotViewContractTests` is
+green under the per-class batching, as is the retouch render queue.
+`FujifyEngineByteIdentityTests` ran 3/3 with the six SHA-256 hashes matching
+the baseline unchanged (D60 `662813ef…`/`5cb59070…`, X-T4
+`82881108…`/`21cb9ad7…`, Z6 `8094dc71…`/`4cc2025b…`). No run was discarded:
+`master` never moved and no class failed. Merge-tree `wip/engine-switch` ×
+`master` is clean before and after the record (`wip/engine-switch` at
+`c526041`, already an ancestor of `master`), and `master` ×
+`feat/engine-switch` is clean too.
+
+Fotufilm end to end: stock catalogue → recipe controls → preview LUT recompose
+→ capture/burst grading cube → RAF/DNG recipe JSON, all through
+`fotufilm_ffi`; the Fujifier editor and its six byte-identity hashes are
+untouched.
