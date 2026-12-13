@@ -56,7 +56,10 @@ namespace Fujify.Tests
             "LowRes",
             "SrgbSharpness",
             "LutOverdrive",
-            "SkinAdjustment"
+            "SkinAdjustment",
+            "RenderingEngine",
+            "FotufilmStock",
+            "FotufilmDocument"
         };
 
         // The editor no longer exposes these fields; the model keeps them
