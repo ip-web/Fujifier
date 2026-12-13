@@ -1210,11 +1210,11 @@ The workflow asserts that line against `native/greycard_ffi/FINGERPRINT.txt`.
 | win-x64 | local + CI `windows` | proven: Windows x64 head, run `48614991012` | symbols, fingerprint, head load, tests | — |
 | win-arm64 | CI `windows` | proven: Windows ARM64 head on `windows-11-arm`, run `48614991012` | symbols, fingerprint, head load | — |
 | linux-x64 | CI `linux` | proven: Linux head, runs `48614991012` and `48624636325` | symbols, fingerprint, head load, tests | a Linux desktop session with UI |
-| macOS arm64 | CI `apple` | not obtained: GitHub never provisioned a hosted macOS runner (jobs cancelled 15 min after creation, zero steps, runs `48624636325`/`48630002231`) | symbols, fingerprint, tests (run `48614991012`) | head load; real Mac GUI session |
+| macOS arm64 | CI `apple` | proven: macOS head, runs `48685142512`, `48720336436`, `49043629989` | symbols, fingerprint, head load, tests | a real Mac GUI session |
 | macOS x64 | CI `apple` | static only: no x64 head run (hosted macOS runners are arm64) | symbols, fingerprint | x64 dylib load |
 | macOS universal | CI `apple` (lipo) | static only | symbols, fingerprint | lipo output load |
 | iOS device | CI `apple` | built only: no iPhone on a hosted runner | static archive symbols, link | link/run on an iPhone |
-| iOS simulator | CI `apple` | not obtained: same macOS runner provisioning failure; the simulator self-test and the new `-u`/export linker settings are wired but unverified | symbols, fingerprint, static link | simulator load; static link with the `-u` roots |
+| iOS simulator | CI `apple` | not obtained: the app launches (pid reported) then exits ~13 s later with no managed stdout and no result file in its data container (runs `48720336436`, `49043629989`); startup failure not yet diagnosed | symbols, fingerprint, static link | simulator load; static link with the `-u` roots |
 | iOS xcframework | CI `apple` | packaged only | archive symbols | .NET iOS xcframework head packaging |
 | Android arm64-v8a / x86_64 | `build-greycard-ffi-android.ps1` | built only: this workflow has no Android device or emulator | symbols, fingerprint | load on an Android device with the new `.so` |
 

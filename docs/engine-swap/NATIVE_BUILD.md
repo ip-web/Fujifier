@@ -147,11 +147,13 @@ That path needs two linker settings, both in `Fujify.iOS.csproj`:
   `-exported_symbols_list` containing only IL-referenced native symbols,
   which localizes `gc_*` so `dlsym` on the main program cannot see them.
 
-The simulator self-test is wired into the optional heads job. It has not
-run yet: on 2026-12-10 GitHub cancelled the macOS jobs 15 minutes after
-creation, on both `macos-15` and `macos-26`, without assigning a runner.
-Until a hosted macOS run goes green, the `-u`/export settings and the
-simulator load are unverified; see the platform matrix in `TESTING.md`.
+The macOS head self-test is green (runs `48685142512`, `48720336436`,
+`49043629989`). The iOS simulator step builds and installs the app, but
+the app exits about 13 s after `simctl launch` with no managed stdout on
+`--console` and no `fujify-selftest.txt` in its data container (runs
+`48720336436`, `49043629989`). The simulator runtime load therefore stays
+unverified until that startup failure is diagnosed; see the platform
+matrix in `TESTING.md`.
 
 ## Re-running CI
 
