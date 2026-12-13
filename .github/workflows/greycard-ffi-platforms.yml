@@ -454,7 +454,7 @@ jobs:
           # a timeout still prints the captured output and container state.
           set +e
           export SIMCTL_CHILD_FUJIFY_NATIVE_SELFTEST=1
-          run_bounded 150 launch xcrun simctl launch --console --terminate-running-process "$UDID" com.ipweb.fujifier
+          run_bounded 150 launch xcrun simctl launch --console --terminate-running-process "$UDID" com.ipweb.fujifier --native-selftest
           LAUNCH_CODE=$?
           unset SIMCTL_CHILD_FUJIFY_NATIVE_SELFTEST
 
@@ -484,6 +484,19 @@ jobs:
             exit 0
           fi
           echo "self-test line missing from stdout and the container file"
+          echo "----- crash reports (host) -----"
+          ls -1t ~/Library/Logs/DiagnosticReports/*Fujif* 2>/dev/null | head -3 || true
+          CRASH=$(ls -1t ~/Library/Logs/DiagnosticReports/*Fujif* 2>/dev/null | head -1 || true)
+          if [ -n "$CRASH" ]; then
+            echo "----- $CRASH -----"
+            sed -n '1,120p' "$CRASH" || true
+          else
+            echo "no Fujifier report; latest .ips files:"
+            for IPS in $(ls -1t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -3 || true); do
+              echo "===== $IPS ====="
+              sed -n '1,40p' "$IPS" || true
+            done
+          fi
           exit 1
 
       # Extra information only: the runtime self-test above is the verdict.

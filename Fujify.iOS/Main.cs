@@ -7,7 +7,7 @@ public class Application
 {
     static void Main(string[] args)
     {
-        if (NativeSelfTest.IsRequested())
+        if (NativeSelfTest.IsRequested(args))
         {
             Environment.Exit(NativeSelfTest.Run(Console.Out));
         }

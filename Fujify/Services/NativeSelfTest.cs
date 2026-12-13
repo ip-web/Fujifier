@@ -32,6 +32,7 @@ namespace Fujify.Services
     public static class NativeSelfTest
     {
         public const string EnvironmentVariable = "FUJIFY_NATIVE_SELFTEST";
+        public const string CommandLineFlag = "--native-selftest";
         public const string OutputPathVariable = "FUJIFY_NATIVE_SELFTEST_OUT";
         public const string IosOutputFileName = "fujify-selftest.txt";
         public const string LinePrefix = "FUJIFY_SELFTEST";
@@ -51,6 +52,11 @@ namespace Fujify.Services
 
         public static bool IsRequested(string? value = null) =>
             string.Equals(value ?? Environment.GetEnvironmentVariable(EnvironmentVariable), "1", StringComparison.Ordinal);
+
+        // The environment flag is the primary trigger; the launch argument is
+        // a fallback for hosts that cannot forward the variable (simulators).
+        public static bool IsRequested(string[]? args) =>
+            IsRequested() || (args is not null && Array.IndexOf(args, CommandLineFlag) >= 0);
 
         public static Outcome Evaluate(IProbe probe)
         {
