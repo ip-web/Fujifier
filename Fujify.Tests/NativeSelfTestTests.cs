@@ -17,6 +17,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+using System;
 using System.IO;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
@@ -112,6 +113,34 @@ namespace Fujify.Tests
             Assert.True(NativeSelfTest.IsRequested("1"));
             Assert.False(NativeSelfTest.IsRequested("0"));
             Assert.False(NativeSelfTest.IsRequested(""));
+        }
+
+        [Fact]
+        public void WritesTheResultLineToTheGivenFile()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "fujify-selftest-" + Guid.NewGuid().ToString("N"));
+            string path = Path.Combine(dir, "Caches", "fujify-selftest.txt");
+            try
+            {
+                string? written = NativeSelfTest.WriteResult("FUJIFY_SELFTEST FAIL reason=x", path);
+
+                Assert.Equal(path, written);
+                Assert.Equal("FUJIFY_SELFTEST FAIL reason=x", File.ReadAllText(path).Trim());
+            }
+            finally
+            {
+                if (Directory.Exists(dir))
+                {
+                    Directory.Delete(dir, recursive: true);
+                }
+            }
+        }
+
+        [Fact]
+        public void WriteResultIsANoopWithoutAPath()
+        {
+            Assert.Null(NativeSelfTest.WriteResult("line", null));
+            Assert.Null(NativeSelfTest.WriteResult("line", " "));
         }
 
         [Fact]

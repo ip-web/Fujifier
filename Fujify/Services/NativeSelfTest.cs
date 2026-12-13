@@ -19,6 +19,7 @@
 
 using System;
 using System.IO;
+using System.Text;
 using Fujify.Services.PhotoEditor;
 
 namespace Fujify.Services
@@ -31,6 +32,8 @@ namespace Fujify.Services
     public static class NativeSelfTest
     {
         public const string EnvironmentVariable = "FUJIFY_NATIVE_SELFTEST";
+        public const string OutputPathVariable = "FUJIFY_NATIVE_SELFTEST_OUT";
+        public const string IosOutputFileName = "fujify-selftest.txt";
         public const string LinePrefix = "FUJIFY_SELFTEST";
         public const string EngineName = "GreyCard";
         public const uint ExpectedAbiVersion = GreyCardNative.AbiVersion;
@@ -109,9 +112,66 @@ namespace Fujify.Services
         public static int Run(IProbe probe, TextWriter output)
         {
             Outcome outcome = Evaluate(probe);
-            output.WriteLine(Format(outcome));
+            string line = Format(outcome);
+            output.WriteLine(line);
             output.Flush();
+            WriteResult(line, ResolveOutputPath());
             return outcome.Ok ? 0 : 1;
+        }
+
+        private static string? ResolveOutputPath()
+        {
+            string? path = Environment.GetEnvironmentVariable(OutputPathVariable);
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                return path;
+            }
+
+            if (!OperatingSystem.IsIOS())
+            {
+                return null;
+            }
+
+            string baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrEmpty(baseDir))
+            {
+                baseDir = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            }
+            if (string.IsNullOrEmpty(baseDir))
+            {
+                baseDir = Path.GetTempPath();
+            }
+            return Path.Combine(baseDir, "Caches", IosOutputFileName);
+        }
+
+        /// <summary>Writes the same line to disk and flushes it so a CI
+        /// harness can read it from the app container when stdout is not
+        /// observable. Returns the path written, or null on failure.</summary>
+        internal static string? WriteResult(string line, string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return null;
+            }
+
+            try
+            {
+                string? dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+                using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read);
+                using var writer = new StreamWriter(stream, new UTF8Encoding(false));
+                writer.WriteLine(line);
+                writer.Flush();
+                stream.Flush(flushToDisk: true);
+                return path;
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         private sealed class GreyCardProbe : IProbe
