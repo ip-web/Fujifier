@@ -82,21 +82,30 @@ namespace Fujify.Services.PhotoEditor
             try
             {
                 NativeLibraryResolver.EnsureRegistered();
-                IntPtr handle = NativeLibraryResolver.DllImportResolver(
-                    LibraryName, typeof(GreyCardNative).Assembly, null);
+                IntPtr handle = NativeLibraryResolver.Resolve(
+                    LibraryName, typeof(GreyCardNative).Assembly, null, out string? error);
                 if (handle != IntPtr.Zero) return handle;
-                return NativeLibrary.TryLoad(
-                    LibraryName, typeof(GreyCardNative).Assembly, searchPath: null, out IntPtr direct)
-                    ? direct
-                    : IntPtr.Zero;
+                if (NativeLibrary.TryLoad(
+                    LibraryName, typeof(GreyCardNative).Assembly, searchPath: null, out IntPtr direct))
+                {
+                    return direct;
+                }
+
+                LoadError = error ?? $"Unable to load '{LibraryName}'.";
+                return IntPtr.Zero;
             }
-            catch
+            catch (Exception ex)
             {
+                LoadError = ex.Message;
                 return IntPtr.Zero;
             }
         });
 
         public static bool IsAvailable => Library.Value != IntPtr.Zero;
+
+        /// <summary>The loader's own message when the library could not be
+        /// resolved; shown in the editor's fallback reason.</summary>
+        public static string? LoadError { get; private set; }
 
         /// <summary>S29: the source fingerprint embedded in the built
         /// library, checked against the checked-in value.</summary>
