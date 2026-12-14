@@ -2609,3 +2609,41 @@ changes the probe pixel 150,90,40 → 151,65,15). Device-unverified: Android/iOS
 still and burst output on hardware, and capture latency. Builds: core Debug
 win-x64, Android Release arm64 APK and iOS Release ios-arm64 unsigned, all
 0 warnings / 0 errors.
+
+## Spektrafilm tuning gate record (S7, smoke)
+
+Tuning-panel gate, 2026-12-14, Spektrafilm Film / Print / Scan controls, Windows
+CPU. `SpektrafilmTuning` is the sparse, named tuning document behind the
+recipe's `SpektrafilmOptions`: upstream field names, defaults and clamps
+(`SpectralFilmTuning.kt`, Apache-2.0 pin v1.29.2.3), a document that rests at
+the engine defaults encodes to null, and only changed fields are written.
+`ToOptions()` is pinned slot for slot against
+`SpektrafilmOptions.CreateDefault()` — the DIR flag/amount/layers and the
+no-matrix slot 15, the print exposure-compensation, preflash and chemistry
+conditionals, the scan white/black flags and levels, and the three grain
+defaults. `SpektrafilmCatalogue` is the app-owned Film / Print / Scan catalogue:
+the print block exists only for a negative film with a paper, preflash shifts
+only above zero, chemistry gammas only when enabled, scanner levels only with
+their correction and a direct scan, and the gamut knees follow the chosen
+method. `SpektrafilmControlPanel` renders the catalogue as slider/pill/toggle
+rows without rebuilding on an edit, so a drag keeps its thumb; edits persist
+immediately and a 180 ms debounce coalesces the 65³ recompose. The capture
+router now decodes the same document through the same helper, passes the option
+arrays into the compose delegate, and only reuses a cached preview cube when its
+`OptionsKey` matches. All panel copy is localized in the twelve languages.
+
+Smoke on `feat/spektrafilm-tuning`: 436/436 camera-group tests green (0 failed,
+0 skipped), including the new `SpektrafilmTuningTests` 10/10 and
+`SpektrafilmCatalogueTests` 13/13, `SpektrafilmCaptureGradingTests` 19/19
+(a default-options cache entry is not reused for a tuned document, a tuned entry
+still is, preview and capture derive the same key through the panel, and the
+native-gated tuned compose differs from the default cube), and the narrower
+Spektrafilm/recipe/localization tier 131/131. `GreyCardByteIdentityTests` 6/6
+with the six asserted hashes unchanged (D60 `f8f006eb…`/`35abebdf…`, X-T4
+`3b50d575…`/`f229fdb2…`, Z6 `83960d97…`/`1fe739e2…`). Runtime-verified with the
+real `spektrafilm_ffi.dll` from `libs/win-x64`: the tuned compose and the
+routing-parity test ran against the native engine. Builds: core Debug win-x64,
+Android Release arm64 APK and iOS Release ios-arm64 unsigned, all 0 warnings /
+0 errors. Device-unverified: the panel's look and layout on a phone, and the
+Android GL viewfinder picking up a replaced tuned cube. No full `-All` gate was
+run; this is the milestone smoke.

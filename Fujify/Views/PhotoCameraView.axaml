@@ -985,6 +985,66 @@
                                         </ItemsControl>
                                     </StackPanel>
                                 </Border>
+                                <!-- SPEKTRAFILM TUNING: the engine's own Film / Print / Scan
+                                     controls. The print block appears only for a negative film
+                                     with a paper; conditional rows hide in place. -->
+                                <Border Classes="opt-tile" IsVisible="{Binding HasSpektrafilmControls}">
+                                    <StackPanel Spacing="6">
+                                        <Grid ColumnDefinitions="*,Auto">
+                                            <TextBlock Text="{loc:Loc CamSpektrafilmControlsHeader}"
+                                                       FontSize="10.5" FontWeight="Bold"
+                                                       Foreground="{DynamicResource AppAccentLightBrush}"
+                                                       VerticalAlignment="Center"/>
+                                            <Button Grid.Column="1" Command="{Binding ResetSpektrafilmControlsCommand}"
+                                                    Classes="hyperlink" Content="{loc:Loc CamSpektrafilmReset}" FontSize="10"/>
+                                        </Grid>
+                                        <ItemsControl ItemsSource="{Binding SpektrafilmControlGroups}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="vm:SpektrafilmControlGroup">
+                                                    <StackPanel Spacing="5" Margin="0,4,0,2">
+                                                        <TextBlock Text="{Binding Title}" FontSize="9.5" FontWeight="SemiBold"
+                                                                   Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                                        <ItemsControl ItemsSource="{Binding Items}">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate x:DataType="vm:SpektrafilmControlItem">
+                                                                    <StackPanel IsVisible="{Binding IsVisible}" Spacing="2" Margin="0,3,0,3">
+                                                                        <Grid ColumnDefinitions="*,Auto">
+                                                                            <TextBlock Text="{Binding Title}" FontSize="10.5"
+                                                                                       Foreground="#FFE8E8F0" VerticalAlignment="Center"
+                                                                                       TextWrapping="Wrap"/>
+                                                                            <TextBlock Grid.Column="1" Text="{Binding ValueText}" FontSize="10.5"
+                                                                                       Foreground="{DynamicResource AppAccentLightBrush}"
+                                                                                       IsVisible="{Binding IsSlider}" VerticalAlignment="Center"/>
+                                                                        </Grid>
+                                                                        <Slider IsVisible="{Binding IsSlider}"
+                                                                                Minimum="{Binding Minimum}" Maximum="{Binding Maximum}"
+                                                                                Value="{Binding SliderValue, Mode=TwoWay}"/>
+                                                                        <ItemsControl IsVisible="{Binding IsDiscrete}" ItemsSource="{Binding Options}">
+                                                                            <ItemsControl.ItemsPanel>
+                                                                                <ItemsPanelTemplate>
+                                                                                    <WrapPanel Orientation="Horizontal"/>
+                                                                                </ItemsPanelTemplate>
+                                                                            </ItemsControl.ItemsPanel>
+                                                                            <ItemsControl.ItemTemplate>
+                                                                                <DataTemplate x:DataType="vm:SpektrafilmControlOption">
+                                                                                    <Button Classes="cam-pill" Classes.active="{Binding IsSelected}"
+                                                                                            Command="{Binding SelectCommand}" Content="{Binding Label}"
+                                                                                            Margin="0,0,4,4" Height="26" Padding="10,0" FontSize="9.5"/>
+                                                                                </DataTemplate>
+                                                                            </ItemsControl.ItemTemplate>
+                                                                        </ItemsControl>
+                                                                        <ToggleSwitch IsVisible="{Binding IsToggle}" IsChecked="{Binding IsOn, Mode=TwoWay}"
+                                                                                      OnContent="" OffContent="" HorizontalAlignment="Left" MinWidth="0"/>
+                                                                    </StackPanel>
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </Border>
                                 <UniformGrid Classes="cam-options-grid">
                                 <!-- RAW (DNG) -->
                                 <Border Classes="opt-tile" IsVisible="{Binding SupportsRawCapture}">

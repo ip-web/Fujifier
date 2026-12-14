@@ -19,7 +19,9 @@
 
 using System;
 using System.IO;
+using System.Text.Json;
 using Fujify.Services;
+using Fujify.Services.Camera.Spektrafilm;
 using Fujify.Services.PhotoEditor;
 using Xunit;
 
@@ -63,7 +65,7 @@ namespace Fujify.Tests
 
         [Fact]
         public void SavedFilmRecipe_ShouldRoundTripThroughSettingsService()
-        {
+      {
             string tempDir = Path.Combine(Path.GetTempPath(), $"recipe_settings_{Guid.NewGuid():N}");
             Directory.CreateDirectory(tempDir);
             try
@@ -93,6 +95,27 @@ namespace Fujify.Tests
             {
                 try { Directory.Delete(tempDir, true); } catch { }
             }
+        }
+
+        [Fact]
+        public void TunedSpektrafilmDocument_ShouldReDecodeEqualAfterJsonRoundTrip()
+        {
+            string document = SpektrafilmTuning.Decode(
+                "{\"filmGamma\":1.8,\"printChemistryEnabled\":true,\"filmDyeOrder\":\"CYM\"}")
+                .Encode()!;
+            var recipe = new RawEditParameters
+            {
+                RenderingEngine = RenderingEngine.Spektrafilm,
+                SpektrafilmFilm = "kodak_portra_400",
+                SpektrafilmPaper = "kodak_portra_endura",
+                SpektrafilmOptions = document
+            };
+
+            string json = JsonSerializer.Serialize(recipe);
+            var restored = JsonSerializer.Deserialize<RawEditParameters>(json);
+            Assert.NotNull(restored);
+            Assert.Equal(document, restored!.SpektrafilmOptions);
+            Assert.Equal(document, SpektrafilmTuning.Decode(restored.SpektrafilmOptions).Encode());
         }
 
         private static RawEditParameters BuildCameraRecipe()

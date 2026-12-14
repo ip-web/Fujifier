@@ -182,6 +182,7 @@ namespace Fujify.Services.Camera
                 recipe.FotufilmDocument,
                 recipe.SpektrafilmFilm,
                 recipe.SpektrafilmPaper,
+                recipe.SpektrafilmOptions,
                 cachedFotufilm,
                 cachedSpektrafilm,
                 FotufilmCaptureRenderer.ComposeViaService,
@@ -191,9 +192,10 @@ namespace Fujify.Services.Camera
         }
 
         /// <summary>Composes through the Spektrafilm service cache; null when native is unavailable.</summary>
-        public static SpektrafilmPreviewLut? ComposeSpektrafilmViaService(string filmId, string? paperId) =>
+        internal static SpektrafilmPreviewLut? ComposeSpektrafilmViaService(
+            string filmId, string? paperId, SpektrafilmOptions options) =>
             SpektrafilmService.Instance.TryComposePreviewLut(
-                filmId, paperId, out SpektrafilmPreviewLut? lut, out _)
+                filmId, paperId, options, out SpektrafilmPreviewLut? lut, out _)
                 ? lut
                 : null;
 
@@ -207,17 +209,18 @@ namespace Fujify.Services.Camera
             string? fotufilmDocument,
             string? spektrafilmFilm,
             string? spektrafilmPaper,
+            string? spektrafilmOptions,
             FotufilmPreviewLut? cachedFotufilm,
             SpektrafilmPreviewLut? cachedSpektrafilm,
             Func<string, string, bool, FotufilmPreviewLut?>? composeFotufilm,
-            Func<string, string?, SpektrafilmPreviewLut?>? composeSpektrafilm,
+            Func<string, string?, SpektrafilmOptions, SpektrafilmPreviewLut?>? composeSpektrafilm,
             Func<string?, bool>? isPositiveFilm,
             out EngineCaptureLut? lut)
         {
             if (engine == RenderingEngine.Spektrafilm)
             {
                 return TryResolveSpektrafilm(
-                    spektrafilmFilm, spektrafilmPaper, cachedSpektrafilm,
+                    spektrafilmFilm, spektrafilmPaper, spektrafilmOptions, cachedSpektrafilm,
                     composeSpektrafilm, isPositiveFilm, out lut);
             }
 
@@ -239,8 +242,9 @@ namespace Fujify.Services.Camera
         private static bool TryResolveSpektrafilm(
             string? filmId,
             string? paperId,
+            string? tuningJson,
             SpektrafilmPreviewLut? cachedPreviewLut,
-            Func<string, string?, SpektrafilmPreviewLut?>? compose,
+            Func<string, string?, SpektrafilmOptions, SpektrafilmPreviewLut?>? compose,
             Func<string?, bool>? isPositiveFilm,
             out EngineCaptureLut? lut)
         {
@@ -249,7 +253,8 @@ namespace Fujify.Services.Camera
 
             string film = filmId!;
             string? paper = ResolvePaper(film, paperId, isPositiveFilm);
-            string optionsKey = SpektrafilmOptions.CreateDefault().CacheKey();
+            SpektrafilmOptions options = ResolveOptions(film, paper, tuningJson, isPositiveFilm);
+            string optionsKey = options.CacheKey();
 
             if (EngineCaptureLut.FromSpektrafilm(cachedPreviewLut) is { } cached &&
                 string.Equals(cachedPreviewLut!.FilmId, film, StringComparison.Ordinal) &&
@@ -260,9 +265,23 @@ namespace Fujify.Services.Camera
                 return true;
             }
 
-            SpektrafilmPreviewLut? composed = compose(film, paper);
+            SpektrafilmPreviewLut? composed = compose(film, paper, options);
             lut = EngineCaptureLut.FromSpektrafilm(composed);
             return lut != null;
+        }
+
+        /// <summary>
+        /// The option arrays a capture grades with: the recipe's sparse tuning
+        /// document decoded through the same helper the preview panel uses, with
+        /// the scanner-correction rule that follows the resolved paper.
+        /// </summary>
+        internal static SpektrafilmOptions ResolveOptions(
+            string filmId, string? paperId, string? tuningJson,
+            Func<string?, bool>? isPositiveFilm = null)
+        {
+            SpektrafilmTuning tuning = SpektrafilmTuning.Decode(tuningJson);
+            bool positive = (isPositiveFilm ?? SpektrafilmService.Instance.IsPositiveFilm)(filmId);
+            return tuning.ToOptions(positive || paperId != null);
         }
 
         /// <summary>
