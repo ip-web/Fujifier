@@ -36,12 +36,17 @@ namespace Fujify.Services.Camera.Spektrafilm
     internal sealed class SpektrafilmService
     {
         private const int CacheCapacity = 4;
+        private const int PreviewCacheCapacity = 4;
 
         public static SpektrafilmService Instance { get; } = new();
 
         private readonly object _cacheLock = new();
         private readonly Dictionary<string, SpektrafilmGenerated> _cache = new(StringComparer.Ordinal);
         private readonly Queue<string> _cacheOrder = new();
+
+        private readonly object _previewCacheLock = new();
+        private readonly Dictionary<string, SpektrafilmPreviewLut> _previewCache = new(StringComparer.Ordinal);
+        private readonly Queue<string> _previewCacheOrder = new();
 
         private readonly object _modelLock = new();
         private readonly Dictionary<string, byte[]> _models = new(StringComparer.Ordinal);
@@ -241,6 +246,66 @@ namespace Fujify.Services.Camera.Spektrafilm
             }
         }
 
+        /// <summary>
+        /// Builds (or returns the cached) 65^3 display-sRGB preview LUT for one film and
+        /// print paper. A null paper performs a direct scan, which positive films require.
+        /// The pointwise composition is described in <see cref="SpektrafilmPreviewComposer"/>;
+        /// results are cached by film/paper/options.
+        /// </summary>
+        public bool TryComposePreviewLut(
+            string filmId,
+            string? paperId,
+            out SpektrafilmPreviewLut? lut,
+            out string? error) =>
+            TryComposePreviewLut(filmId, paperId, SpektrafilmOptions.CreateDefault(), out lut, out error);
+
+        public bool TryComposePreviewLut(
+            string filmId,
+            string? paperId,
+            SpektrafilmOptions options,
+            out SpektrafilmPreviewLut? lut,
+            out string? error)
+        {
+            lut = null;
+            string optionsKey = options.CacheKey();
+            string cacheKey = $"{filmId}|{paperId ?? "-"}|{optionsKey}";
+            lock (_previewCacheLock)
+            {
+                if (_previewCache.TryGetValue(cacheKey, out SpektrafilmPreviewLut? cached))
+                {
+                    lut = cached;
+                    error = null;
+                    return true;
+                }
+            }
+
+            if (!TryGenerate(filmId, paperId, options, buildGraph: false,
+                    out SpektrafilmGenerated? generated, out error) || generated == null)
+            {
+                return false;
+            }
+            float[]? rgb = SpektrafilmPreviewComposer.Compose(generated, out error);
+            if (rgb == null) return false;
+
+            lut = new SpektrafilmPreviewLut(filmId, paperId, optionsKey, rgb);
+            lock (_previewCacheLock)
+            {
+                if (!_previewCache.ContainsKey(cacheKey))
+                {
+                    _previewCache[cacheKey] = lut;
+                    _previewCacheOrder.Enqueue(cacheKey);
+                    while (_previewCacheOrder.Count > PreviewCacheCapacity)
+                    {
+                        _previewCache.Remove(_previewCacheOrder.Dequeue());
+                    }
+                }
+            }
+            Debug.WriteLine($"[SpektrafilmService] composed preview film={filmId} paper={paperId ?? "-"} " +
+                            $"{SpektrafilmPreviewComposer.LutDimension}^3 display sRGB");
+            error = null;
+            return true;
+        }
+
         private bool TryLoadModel(SpektrafilmModelEntry entry, out byte[]? data, out string? error)
         {
             data = LoadModelBytes(entry, out error);
@@ -340,4 +405,17 @@ namespace Fujify.Services.Camera.Spektrafilm
         float[] FilmTable,
         float[]? PrintTable,
         float[][]? GraphTables);
+
+    /// <summary>
+    /// A composed 65^3 preview LUT in display sRGB, RGB interleaved
+    /// `((blue * 65 + green) * 65 + red) * 3`, values in [0,1].
+    /// </summary>
+    public sealed record SpektrafilmPreviewLut(
+        string FilmId,
+        string? PaperId,
+        string OptionsKey,
+        float[] Rgb)
+    {
+        public int Dimension => SpektrafilmPreviewComposer.LutDimension;
+    }
 }
