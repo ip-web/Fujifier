@@ -539,7 +539,10 @@ namespace Fujify.ViewModels
                     IsSpotMode = true;
                 }
             });
-            ActivateEditorToolCommand = new RelayCommand<string>(ActivateEditorTool, _ => HasSelectedPhoto);
+            // No CanExecute here: it would be cached until a notification the
+            // VM never raises, leaving the strip disabled after a photo loads.
+            // The strip buttons carry their own IsEnabled bindings.
+            ActivateEditorToolCommand = new RelayCommand<string>(ActivateEditorTool);
         }
 
         /// <summary>

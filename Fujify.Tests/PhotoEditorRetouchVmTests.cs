@@ -228,6 +228,24 @@ namespace Fujify.Tests
             Assert.False(vm.IsDesktopSpotCardVisible);
         }
 
+        [Fact]
+        public void ToolStripCommand_IsNotGatedBeforeAPhotoLoads()
+        {
+            // The strip is created with the editor VM, long before a photo
+            // arrives; a CanExecute snapshot would keep every button disabled.
+            var vm = new PhotoEditorViewModel(
+                new NoopDialogService(),
+                new ThumbnailService(),
+                new MetadataService(),
+                new RecordingFakeSeam());
+
+            Assert.Null(vm.SelectedPhoto);
+            Assert.True(vm.ActivateEditorToolCommand.CanExecute("Crop"));
+            Assert.True(vm.ActivateEditorToolCommand.CanExecute("Heal"));
+            Assert.True(vm.ActivateEditorToolCommand.CanExecute("Mask"));
+            Assert.True(vm.ActivateEditorToolCommand.CanExecute("Edit"));
+        }
+
         private static string PathWithExtension() => Path.Combine(Path.GetTempPath(), $"fujify_retouch_{Guid.NewGuid():N}.RAF");
 
         private static PhotoEditorViewModel CreateVm(out RecordingFakeSeam seam, string path)
