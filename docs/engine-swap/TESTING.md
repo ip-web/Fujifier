@@ -2296,3 +2296,40 @@ Fotufilm end to end: stock catalogue → recipe controls → preview LUT recompo
 → capture/burst grading cube → RAF/DNG recipe JSON, all through
 `fotufilm_ffi`; the Fujifier editor and its six byte-identity hashes are
 untouched.
+
+## Spektrafilm foundation gate record (build-only)
+
+Foundation gate record, 2026-12-14, Spektrafilm spectral engine. Vendored
+the Spektrafilm engine (`spectral_*.cpp/.h`, GPL-3.0), its colour-science
+BSD-3 constants and its CC BY-SA 4.0 spectral profiles (28 film/print models
+plus the shared basis grid, 3.2 MB) from the Photon Camera tree pin
+`v1.29.2.3` / `666fb29` (Spektrafilm `0.3.4` / `3bb2c2d`) into
+`native/vendor/spektrafilm/`. Licence discipline: engine GPL-3.0 is
+compatible with the GPL-3.0-or-later application; colour-science BSD-3 and
+the CC BY-SA 4.0 profiles are recorded in `THIRD_PARTY_NOTICES.md` with the
+full texts retained beside the code. `spectral_jni.cpp` is vendored for
+reference but not compiled (JNI dependency); the FFI compiles only the six
+plain-C++ engine sources.
+
+This step is build-only: a minimal C-ABI stub exposes `spektra_abi_version()`
+(1) and `spektra_film_count()` (28, baked from the shipped model files). No
+`generate()`/LUT/graph entry point, no render or UI wiring.
+
+Build smoke (`feat/spektrafilm-foundation`, merged `--no-ff` as `78d17f1` on
+`27a0891`; merge-tree `master` × `feat/spektrafilm-foundation` and
+`master` × `feat/engine-switch` both clean):
+- `scripts/build-spektrafilm-ffi-android.ps1`: NDK 27.2, arm64-v8a, API 26,
+  C++17, `-fno-fast-math -ffp-contract=off`, 16 KB page align (`LOAD` align
+  `0x4000`); produced `Fujify.Android/libs/arm64-v8a/libspektrafilm_ffi.so`
+  (1,615,656 bytes); exported `spektra_abi_version` and `spektra_film_count`
+  present (llvm-nm); packaged into the arm64 APK.
+- `scripts/build-spektrafilm-ffi-windows.ps1`: MSVC host toolchain; produced
+  `Fujify/libs/win-x64/spektrafilm_ffi.dll` (22,016 bytes); both symbols
+  present (dumpbin).
+- Builds: core Debug win-x64, Android Release arm64 APK and iOS Release
+  ios-arm64 unsigned, all 0 warnings / 0 errors.
+- `FujifyEngineByteIdentityTests` 3/3 with the six SHA-256 hashes unchanged
+  (D60 `662813ef…`/`5cb59070…`, X-T4 `82881108…`/`21cb9ad7…`, Z6
+  `8094dc71…`/`4cc2025b…`).
+
+Build-verified only; runtime (generate/render round-trip) is a later step.
