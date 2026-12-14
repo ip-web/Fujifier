@@ -411,6 +411,7 @@ namespace Fujify.Localization
             dict["CamOptionsHeader"] = "CAMERA OPTIONS";
             dict["CamOptionsEngine"] = "렌더링 엔진";
             dict["CamEngineSpektrafilmSoon"] = "Spektrafilm (곧 출시)";
+            dict["CamOptionsPaper"] = "인화지";
             dict["CamOptionsClose"] = "Close";
             dict["CamOptionsVideo"] = "Video mode";
             dict["CamModePhoto"] = "사진";

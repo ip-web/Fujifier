@@ -36,6 +36,7 @@ using CommunityToolkit.Mvvm.Input;
 using Fujify.Services;
 using Fujify.Services.Camera;
 using Fujify.Services.Camera.Fotufilm;
+using Fujify.Services.Camera.Spektrafilm;
 using Fujify.Services.PhotoEditor;
 
 namespace Fujify.ViewModels
@@ -201,6 +202,7 @@ namespace Fujify.ViewModels
             LoadSavedRecipes();
             _previewRenderer.RebuildCompositeLut(_recipe);
             InitializeFotufilmControls();
+            InitializeSpektrafilmControls();
 
             CloseCameraCommand = new RelayCommand(CloseCamera);
             SelectFilmCommand = new RelayCommand<EditorFilmOption>(opt =>
@@ -223,6 +225,7 @@ namespace Fujify.ViewModels
             {
                 if (option == null || !option.IsSelectable) return;
                 if (option.IsFotufilmStock) SelectFotufilmStock(option.FotufilmStockId!);
+                else if (option.IsSpektrafilmFilm) SelectSpektrafilmFilm(option.SpektrafilmFilmId!);
                 else SelectFilmProfile(option.Id, option.CustomLutId);
             });
             SelectLensCommand = new AsyncRelayCommand<CameraLensOptionViewModel>(async lens =>
@@ -2989,22 +2992,25 @@ namespace Fujify.ViewModels
         }
 
         /// <summary>
-        /// Selects the camera rendering engine. Spektrafilm is not ported yet, so
-        /// requesting it is refused instead of becoming a dead selection. Fotufilm
-        /// lazily installs the engine, lists its stocks and composes the selected
-        /// stock's preview LUT asynchronously; Fujifier keeps today's composite.
+        /// Selects the camera rendering engine. Fotufilm lazily installs the engine,
+        /// lists its stocks and composes the selected stock's preview LUT
+        /// asynchronously; Spektrafilm lists its films, shows the paper selector for
+        /// negative films and composes the preview cube on selection (the capture and
+        /// GL preview paths land in a later step). Fujifier keeps today's composite.
         /// </summary>
         public void SelectRenderingEngine(RenderingEngine engine)
         {
-            if (engine == RenderingEngine.Spektrafilm) return;
             _recipe.RenderingEngine = engine;
             OnPropertyChanged(nameof(RenderingEngine));
             OnPropertyChanged(nameof(IsFujifierEngine));
             OnPropertyChanged(nameof(IsFotufilmEngine));
             OnPropertyChanged(nameof(IsSpektrafilmEngine));
+            OnPropertyChanged(nameof(ShowSpektrafilmPaperSelector));
             RebuildRailOptions();
             RefreshFotufilmControls(resetDocument: false);
             RequestFotufilmPreviewLut();
+            RebuildSpektrafilmPaperOptions();
+            RequestSpektrafilmPreviewLut();
         }
 
         public void SelectFotufilmStock(string stockId)
@@ -3042,6 +3048,20 @@ namespace Fujify.ViewModels
                 }
                 return;
             }
+            if (_recipe.RenderingEngine == RenderingEngine.Spektrafilm)
+            {
+                foreach (SpektrafilmFilmInfo film in SpektrafilmService.Instance.Films())
+                {
+                    RailOptions.Add(new CameraRailOption(
+                        FilmProfileId.Neutral,
+                        film.DisplayName,
+                        "SPEK",
+                        isSelectable: true,
+                        isSelected: string.Equals(_recipe.SpektrafilmFilm, film.Id, StringComparison.Ordinal),
+                        spektrafilmFilmId: film.Id));
+                }
+                return;
+            }
             foreach (var option in FilmOptions)
             {
                 RailOptions.Add(new CameraRailOption(
@@ -3063,6 +3083,15 @@ namespace Fujify.ViewModels
                 {
                     option.IsSelected = option.IsFotufilmStock &&
                         string.Equals(option.FotufilmStockId, _recipe.FotufilmStock, StringComparison.Ordinal);
+                }
+                return;
+            }
+            if (_recipe.RenderingEngine == RenderingEngine.Spektrafilm)
+            {
+                foreach (var option in RailOptions)
+                {
+                    option.IsSelected = option.IsSpektrafilmFilm &&
+                        string.Equals(option.SpektrafilmFilmId, _recipe.SpektrafilmFilm, StringComparison.Ordinal);
                 }
                 return;
             }
@@ -3105,6 +3134,8 @@ namespace Fujify.ViewModels
             RaiseAllRecipeBindings();
             RefreshFotufilmControls(resetDocument: false);
             RequestFotufilmPreviewLut();
+            RebuildSpektrafilmPaperOptions();
+            RequestSpektrafilmPreviewLut();
             BakeRecipe();
             StatusMessage = $"Applied recipe: {item.Name}";
         }
@@ -3135,6 +3166,8 @@ namespace Fujify.ViewModels
             RebuildRailOptions();
             RaiseAllRecipeBindings();
             RefreshFotufilmControls(resetDocument: false);
+            RebuildSpektrafilmPaperOptions();
+            RequestSpektrafilmPreviewLut();
             BakeRecipe();
         }
 
@@ -3187,6 +3220,10 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(IsFotufilmEngine));
             OnPropertyChanged(nameof(IsSpektrafilmEngine));
             OnPropertyChanged(nameof(FotufilmStock));
+            OnPropertyChanged(nameof(SelectedSpektrafilmFilm));
+            OnPropertyChanged(nameof(SelectedSpektrafilmFilmName));
+            OnPropertyChanged(nameof(SelectedSpektrafilmPaper));
+            OnPropertyChanged(nameof(ShowSpektrafilmPaperSelector));
             SyncRailSelection();
         }
 

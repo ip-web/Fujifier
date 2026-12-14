@@ -123,7 +123,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void RailFollowsTheSelectedEngineAndSpektrafilmIsRefused()
+        public void RailFollowsTheSelectedEngineAcrossAllThreeEngines()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"engine_rail_{Guid.NewGuid():N}");
             Directory.CreateDirectory(tempDir);
@@ -140,9 +140,18 @@ namespace Fujify.Tests
                     Assert.All(vm.RailOptions, option => Assert.False(option.IsFotufilmStock));
 
                     vm.SelectRenderingEngine(RenderingEngine.Spektrafilm);
-                    Assert.True(vm.IsFujifierEngine);
-                    Assert.False(vm.IsSpektrafilmEngine);
-                    Assert.Equal(vm.FilmOptions.Count, vm.RailOptions.Count);
+                    Assert.True(vm.IsSpektrafilmEngine);
+                    Assert.False(vm.IsFujifierEngine);
+                    // The rail lists the 20 vendored films; the paper selector lists 8 papers.
+                    Assert.Equal(20, vm.RailOptions.Count);
+                    Assert.All(vm.RailOptions, option =>
+                    {
+                        Assert.True(option.IsSpektrafilmFilm);
+                        Assert.False(option.IsFotufilmStock);
+                        Assert.False(string.IsNullOrWhiteSpace(option.SpektrafilmFilmId));
+                    });
+                    Assert.Equal(8, vm.SpektrafilmPaperOptions.Count);
+                    Assert.False(vm.ShowSpektrafilmPaperSelector); // no film selected yet
 
                     vm.SelectRenderingEngine(RenderingEngine.Fotufilm);
                     Assert.True(vm.IsFotufilmEngine);
@@ -160,6 +169,7 @@ namespace Fujify.Tests
                     Assert.All(vm.RailOptions, option =>
                     {
                         Assert.True(option.IsFotufilmStock);
+                        Assert.False(option.IsSpektrafilmFilm);
                         Assert.False(string.IsNullOrWhiteSpace(option.FotufilmStockId));
                         Assert.False(option.IsSelected);
                     });

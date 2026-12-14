@@ -66,6 +66,11 @@ namespace Fujify.Services.Camera
                 {
                     for (int r = 0; r < dimension; r++)
                     {
+                        // TODO(S5): this reads a red-major source cube while the
+                        // Spektrafilm/Fotufilm record docs claim blue-major
+                        // (((blue*n+green)*n+red)*3). PreviewLutAtlasPackerTests pins
+                        // this red-major order, so do not flip it before verifying the
+                        // composer output and the GL atlas sampler agree.
                         int srcIdx = ((r * dimension + g) * dimension + b) * 3;
                         int dstX = col * dimension + r;
                         int dstY = row * dimension + g;

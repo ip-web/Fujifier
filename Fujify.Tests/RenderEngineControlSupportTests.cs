@@ -59,7 +59,10 @@ namespace Fujify.Tests
             "SkinAdjustment",
             "RenderingEngine",
             "FotufilmStock",
-            "FotufilmDocument"
+            "FotufilmDocument",
+            "SpektrafilmFilm",
+            "SpektrafilmPaper",
+            "SpektrafilmOptions"
         };
 
         // The editor no longer exposes these fields; the model keeps them
