@@ -471,6 +471,7 @@ namespace Fujify.ViewModels
         public bool IsDesktopSpotCardVisible => IsSpotMode && (!IsMobileLayout || ActiveMobileTab == "Heal");
         public bool IsDesktopRedEyeCardVisible => IsRedEyeMode && (!IsMobileLayout || ActiveMobileTab == "Heal");
         public bool IsHealSubModeBarVisible => IsMobileLayout && ActiveMobileTab == "Heal";
+        public bool IsEditToolActive => !IsCropMode && !IsSpotMode && !IsRedEyeMode && !IsMaskMode;
 
         public bool IsFullEditorWbVisible => !IsMobileLayout || ActiveMobileTab == "Color";
         public bool IsFullEditorToneVisible => !IsMobileLayout || ActiveMobileTab == "Light";
@@ -495,6 +496,7 @@ namespace Fujify.ViewModels
         public ICommand ToggleMobileOverflowCommand { get; private set; } = null!;
         public ICommand ToggleMobileHistogramCommand { get; private set; } = null!;
         public ICommand SwitchHealSubModeCommand { get; private set; } = null!;
+        public ICommand ActivateEditorToolCommand { get; private set; } = null!;
 
         private void InitMobileTabCommands()
         {
@@ -537,6 +539,38 @@ namespace Fujify.ViewModels
                     IsSpotMode = true;
                 }
             });
+            ActivateEditorToolCommand = new RelayCommand<string>(ActivateEditorTool, _ => HasSelectedPhoto);
+        }
+
+        /// <summary>
+        /// The right-sidebar tool strip: Edit returns to the main sliders,
+        /// the four tools activate their mode (whose setter closes the other
+        /// tool and opens its own card).
+        /// </summary>
+        public void ActivateEditorTool(string? tool)
+        {
+            switch (tool)
+            {
+                case "Edit":
+                    ExitInteractiveToolModesForSliders();
+                    break;
+                case "Crop":
+                    if (!HasSelectedPhoto) return;
+                    IsCropMode = true;
+                    break;
+                case "Heal":
+                    if (!CanUseRetouch) return;
+                    IsSpotMode = true;
+                    break;
+                case "RedEye":
+                    if (!CanUseRetouch || !SupportsRedEye) return;
+                    IsRedEyeMode = true;
+                    break;
+                case "Mask":
+                    if (!CanUseMasks) return;
+                    IsMaskMode = true;
+                    break;
+            }
         }
 
         public void SelectMobileTab(string tab)
@@ -642,6 +676,23 @@ namespace Fujify.ViewModels
             IsMobileDrawerOpen = true;
         }
 
+        /// <summary>
+        /// The tool cards and the tool strip bind to computed visibility
+        /// properties. Every tool-mode change must raise them: the setters
+        /// used to notify only through the "other tool switched off" branch,
+        /// so activating a tool from Edit never refreshed its card.
+        /// </summary>
+        internal void RaiseToolVisibilityProperties()
+        {
+            OnPropertyChanged(nameof(IsDesktopCropCardVisible));
+            OnPropertyChanged(nameof(IsDesktopMaskCardVisible));
+            OnPropertyChanged(nameof(IsDesktopSpotCardVisible));
+            OnPropertyChanged(nameof(IsDesktopRedEyeCardVisible));
+            OnPropertyChanged(nameof(IsHealSubModeBarVisible));
+            OnPropertyChanged(nameof(IsFullEditorCropQuickVisible));
+            OnPropertyChanged(nameof(IsEditToolActive));
+        }
+
         private void RaiseMobileLayoutProperties()
         {
             OnPropertyChanged(nameof(IsDesktopLayout));
@@ -664,11 +715,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(IsFilmRecipesPanelVisible));
             OnPropertyChanged(nameof(IsEditorPresetsPanelVisible));
             OnPropertyChanged(nameof(HasActiveEditorPreset));
-            OnPropertyChanged(nameof(IsDesktopCropCardVisible));
-            OnPropertyChanged(nameof(IsDesktopMaskCardVisible));
-            OnPropertyChanged(nameof(IsDesktopSpotCardVisible));
-            OnPropertyChanged(nameof(IsDesktopRedEyeCardVisible));
-            OnPropertyChanged(nameof(IsHealSubModeBarVisible));
+            RaiseToolVisibilityProperties();
             OnPropertyChanged(nameof(IsFullEditorWbVisible));
             OnPropertyChanged(nameof(IsFullEditorToneVisible));
             OnPropertyChanged(nameof(IsFullEditorToneCurveVisible));

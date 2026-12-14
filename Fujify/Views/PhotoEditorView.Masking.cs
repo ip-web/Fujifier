@@ -98,6 +98,7 @@ namespace Fujify.Views
                 {
                     _isPointerInsideViewport = false;
                     UpdateBrushCursorVisual();
+                    UpdateHealCursorVisual();
                 };
             }
         }
@@ -105,6 +106,7 @@ namespace Fujify.Views
         private void UpdateMaskOverlay()
         {
             UpdateSpotOverlay();
+            UpdateHealCursorVisual();
             if (_maskOverlayCanvas == null) return;
             if (_boundVm == null || !_boundVm.IsMaskMode || _boundVm.ReferencePixelWidth <= 0 || _boundVm.ReferencePixelHeight <= 0)
             {
@@ -367,6 +369,7 @@ namespace Fujify.Views
                 _activeSpot = _boundVm.StartSpotAtNormalized(ux, uy, _pendingSpotSourcePt?.X, _pendingSpotSourcePt?.Y);
                 _pendingSpotSourcePt = null;
                 _activeMaskDrag = MaskDragMode.SpotStroke;
+                UpdateHealLiveStroke();
                 e.Pointer.Capture(_viewportHost);
                 e.Handled = true;
                 return true;
@@ -528,6 +531,8 @@ namespace Fujify.Views
                     {
                         pts.Add(new MaskStrokePoint(ux, uy));
                     }
+                    UpdateHealLiveStroke();
+                    UpdateHealCursorVisual();
                     e.Handled = true;
                     return true;
                 }
@@ -625,6 +630,7 @@ namespace Fujify.Views
             if (!_isPointerDown)
             {
                 UpdateBrushCursorVisual();
+                UpdateHealCursorVisual();
                 var hoverHit = HitTestMaskHandle(imgPt, refW, refH, out _);
                 if (hoverHit == MaskDragMode.RadialRotate)
                 {
@@ -673,7 +679,9 @@ namespace Fujify.Views
 
             if (finishedDrag is MaskDragMode.SpotStroke && _boundVm != null)
             {
+                HideHealLiveStroke();
                 _boundVm.CommitRetouchInteraction();
+                UpdateSpotOverlay();
                 return true;
             }
 

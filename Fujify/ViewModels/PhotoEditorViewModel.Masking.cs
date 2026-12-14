@@ -227,6 +227,7 @@ namespace Fujify.ViewModels
                     {
                         RaiseMobileLayoutProperties();
                     }
+                    RaiseToolVisibilityProperties();
                     OnPropertyChanged(nameof(IsShowingActiveMaskOverlay));
                     MaskOverlayInvalidated?.Invoke();
                     ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);

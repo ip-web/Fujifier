@@ -706,6 +706,10 @@ namespace Fujify.Localization
                 ["EditorExportScopeAll"] = "All open photos",
                 ["EditorMaskingTitle"] = "MASKING",
                 ["EditorMaskToggleBtn"] = "Mask",
+                ["EditorHealRemoveTitle"] = "HEAL & REMOVE",
+                ["EditorToolEdit"] = "Edit",
+                ["EditorToolHeal"] = "Heal",
+                ["EditorToolRedEye"] = "Red-Eye",
                 ["EditorMaskOverlay"] = "Overlay (O)",
                 ["EditorMaskInvert"] = "Invert",
                 ["EditorMaskClear"] = "Clear All",
@@ -1322,6 +1326,10 @@ namespace Fujify.Localization
             fr["CamQualityAuto"] = "Auto";
             fr["CamQualityHigh"] = "Élevée";
             fr["CamQualityBalanced"] = "Équilibrée";
+            fr["EditorHealRemoveTitle"] = "RETOUCHE & SUPPRESSION";
+            fr["EditorToolEdit"] = "Édition";
+            fr["EditorToolHeal"] = "Retouche";
+            fr["EditorToolRedEye"] = "Yeux rouges";
             fr["CamQualityPerformance"] = "Performance";
             _translations["fr"] = fr;
 
@@ -1792,6 +1800,10 @@ namespace Fujify.Localization
             es["CamQualityHigh"] = "Alta";
             es["CamQualityBalanced"] = "Equilibrada";
             es["CamQualityPerformance"] = "Rendimiento";
+            es["EditorHealRemoveTitle"] = "RETOCAR Y ELIMINAR";
+            es["EditorToolEdit"] = "Editar";
+            es["EditorToolHeal"] = "Retocar";
+            es["EditorToolRedEye"] = "Ojos rojos";
             _translations["es"] = es;
 
             // German (Deutsch)
@@ -2260,6 +2272,10 @@ namespace Fujify.Localization
             de["CamQualityAuto"] = "Automatisch";
             de["CamQualityHigh"] = "Hoch";
             de["CamQualityBalanced"] = "Ausgewogen";
+            de["EditorHealRemoveTitle"] = "RETUSCHE & ENTFERNEN";
+            de["EditorToolEdit"] = "Bearbeiten";
+            de["EditorToolHeal"] = "Retusche";
+            de["EditorToolRedEye"] = "Rote Augen";
             de["CamQualityPerformance"] = "Leistung";
             _translations["de"] = de;
 
