@@ -150,7 +150,7 @@ namespace Fujify.Views
                         Stroke = HealFeatherStroke,
                         StrokeThickness = strokeFeather,
                         StrokeDashArray = new Avalonia.Collections.AvaloniaList<double> { 4, 4 },
-                            IsHitTestVisible = false
+                        IsHitTestVisible = false
                     });
                 }
 

@@ -549,7 +549,7 @@
             <Setter Property="HorizontalContentAlignment" Value="Center"/>
             <Setter Property="Foreground" Value="{DynamicResource AppTextSecondaryBrush}"/>
         </Style>
-        <Style Selector="Button.toolstrip-btn:pointerover /template/ ContentPresenter">
+        <Style Selector="Button.toolstrip-btn:not(.active):pointerover /template/ ContentPresenter">
             <Setter Property="Background" Value="#14FFFFFF"/>
         </Style>
         <Style Selector="Button.toolstrip-btn.active">
