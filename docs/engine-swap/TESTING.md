@@ -2333,3 +2333,50 @@ Build smoke (`feat/spektrafilm-foundation`, merged `--no-ff` as `78d17f1` on
   `8094dc71…`/`4cc2025b…`).
 
 Build-verified only; runtime (generate/render round-trip) is a later step.
+
+## Spektrafilm generate round-trip gate record (smoke)
+
+Round-trip gate record, 2026-12-14, Spektrafilm spectral generate. `generate()`
+is now a real C-ABI entry point (`spektra_generate`, ABI v2): the two model
+payloads travel as (bytes, length) with upstream cache keys, the 25/15/11
+option arrays as `const float*`, dye orders as ints, and the 2 (or 9 with the
+spatial graph) tables go into caller-provided RGBA float buffers. A non-null
+table array reports every required length without copying (size-query mode);
+too-small buffers return `SPEKTRA_ERR_BUFFER_TOO_SMALL` after filling
+`size_out`; the topology check and model-cache invalidation mirror
+`spectral_jni.cpp`. Builds: Windows `spektrafilm_ffi.dll` (127,488 bytes, MSVC,
+`spektra_abi_version`/`spektra_film_count`/`spektra_generate` exported) and
+Android arm64 `libspektrafilm_ffi.so` (1,906,656 bytes, same three symbols,
+packaged in the arm64 APK).
+
+The managed side embeds `assets/manifest.json` and the 28 gzip spectral models
+(shared basis + 20 films + 8 prints, 3.2 MB) and re-verifies the compressed
+SHA-256 and exact inflated length before generate. Defaults reproduce upstream
+`SpectralFilmTuning.DEFAULT` (film 0,1,1,1,1,1,1,0,0,1,0,0,0,1,6 + zero DIR
+matrix; print 1,0,1,0…,1,1,1,1,1,1,0; scan 0,0.98,0,0.01,0,0,1,6,0.03×3; CMY
+dye order). `SpektrafilmService.TryGenerate(film, paper, …)` returns the film
+and print tables (and the seven graph tables when asked) and caches by
+film/paper/options; nothing is wired to the camera, renderer or UI.
+
+Smoke (`feat/spektrafilm-roundtrip`, commit `665ce56`, merged `--no-ff` as
+`b79945f` on `4876351`; tree `953ff8a…`): 8/8 green, 0 failures.
+`SpektrafilmRoundTripTests` 4 — default `kodak_portra_400` +
+`kodak_portra_endura`: film rgb range [0.0874, 0.9628], print [0.0426,
+0.8437], every alpha 1 and every value finite/in [0,1] (1,098,500 floats per
+table); film black `0.0971/0.1009/0.0874` → white `0.7563/0.7580/0.7565`,
+print black `0.0431/0.0426/0.0522` → white `0.8232/0.8235/0.8159`. Two direct
+native runs are bit-identical (film `23c02aa2…`, print `534e5cb8…`). A
+buildGraph run returns 9 tables with every graph value finite. `film_count`
+28 = 20 films + 8 prints; embedded manifest schema 4, lattice 65, model
+resources present in the assembly. `FotufilmRoundTripTests` 1 (resolver path
+still loads the other FFI) and `FujifyEngineByteIdentityTests` 3/3 with the six
+SHA-256 hashes unchanged (D60 `662813ef…`/`5cb59070…`, X-T4
+`82881108…`/`21cb9ad7…`, Z6 `8094dc71…`/`4cc2025b…`). Builds: core Debug
+win-x64, Android Release arm64 APK and iOS Release ios-arm64 unsigned, all
+0 warnings / 0 errors. `master` was verified at `4876351` before and after;
+merge-tree `wip/engine-switch` × `master` and `master` ×
+`feat/spektrafilm-roundtrip` both clean.
+
+Runtime-verified on Windows (real LUT generation through the DLL). Device-
+unverified: Android .so generation and iOS linking (the iOS head does not ship
+the static archive yet); the camera/GL integration is a later step.
