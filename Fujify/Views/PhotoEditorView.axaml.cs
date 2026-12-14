@@ -183,6 +183,7 @@ namespace Fujify.Views
                 _viewportHost.AddHandler(PointerWheelChangedEvent, Viewport_PointerWheelChanged, RoutingStrategies.Tunnel);
             }
             InitializeMaskOverlayControls();
+            InitializeHealOverlayControls();
 
             AttachedToVisualTree += OnAttachedToVisualTree;
             DetachedFromVisualTree += OnDetachedFromVisualTree;
@@ -591,6 +592,31 @@ namespace Fujify.Views
                     if (sv != null) sv.Offset = new Vector(0, 0);
                 }
                 UpdateMaskOverlay();
+            }
+            else if (e.PropertyName is nameof(PhotoEditorViewModel.IsSpotMode)
+                or nameof(PhotoEditorViewModel.IsRedEyeMode))
+            {
+                if (_boundVm?.IsSpotMode == true || _boundVm?.IsRedEyeMode == true)
+                {
+                    var sv = this.FindControl<ScrollViewer>("InspectorScrollViewer");
+                    if (sv != null) sv.Offset = new Vector(0, 0);
+                }
+                if (_boundVm?.IsSpotMode != true)
+                {
+                    HideHealLiveStroke();
+                }
+                UpdateSpotOverlay();
+                UpdateHealCursorVisual();
+            }
+            else if (e.PropertyName is nameof(PhotoEditorViewModel.SpotSize)
+                or nameof(PhotoEditorViewModel.SpotFeather)
+                or nameof(PhotoEditorViewModel.SpotOpacity))
+            {
+                UpdateHealCursorVisual();
+            }
+            else if (e.PropertyName is nameof(PhotoEditorViewModel.SpotsCount))
+            {
+                UpdateSpotOverlay();
             }
             else if (e.PropertyName is nameof(PhotoEditorViewModel.SplitWipePosition)
                 or nameof(PhotoEditorViewModel.BeforeAfterMode)

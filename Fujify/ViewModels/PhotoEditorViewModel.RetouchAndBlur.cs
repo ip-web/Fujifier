@@ -47,6 +47,7 @@ namespace Fujify.ViewModels
                         NotifyToolModeActivatedForMobile("Heal");
                     }
                     if (!value) RaiseMobileLayoutProperties();
+                    RaiseToolVisibilityProperties();
                     ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
                 }
             }
@@ -73,6 +74,7 @@ namespace Fujify.ViewModels
                     {
                         RaiseMobileLayoutProperties();
                     }
+                    RaiseToolVisibilityProperties();
                     ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
                 }
             }

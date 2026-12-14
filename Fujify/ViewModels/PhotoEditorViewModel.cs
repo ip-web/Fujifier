@@ -3318,12 +3318,21 @@ namespace Fujify.ViewModels
                     {
                         IsMaskMode = false;
                     }
+                    if (value && IsSpotMode)
+                    {
+                        IsSpotMode = false;
+                    }
+                    if (value && IsRedEyeMode)
+                    {
+                        IsRedEyeMode = false;
+                    }
                     if (!value && SelectedPhoto != null)
                     {
                         _catalogService.UpsertEntry(SelectedPhoto.FilePath, SelectedPhoto.EditParameters, persistImmediately: false);
                     }
                     if (value) NotifyToolModeActivatedForMobile("Crop");
                     else RaiseMobileLayoutProperties();
+                    RaiseToolVisibilityProperties();
                     IsFitZoom = true;
                     ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
                 }

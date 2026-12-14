@@ -511,6 +511,10 @@ namespace Fujify.Localization
             dict["CamQualityHigh"] = "High";
             dict["CamQualityBalanced"] = "Balanced";
             dict["CamQualityPerformance"] = "Performance";
+            dict["EditorHealRemoveTitle"] = "RETUSZ I USUWANIE";
+            dict["EditorToolEdit"] = "Edycja";
+            dict["EditorToolHeal"] = "Retusz";
+            dict["EditorToolRedEye"] = "Czerwone oczy";
             _translations["pl"] = dict;
         }
     }

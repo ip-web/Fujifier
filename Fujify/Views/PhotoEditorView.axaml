@@ -538,6 +538,24 @@
             <Setter Property="Background" Value="{DynamicResource AppAccentSoftBrush}"/>
             <Setter Property="Foreground" Value="{DynamicResource AppAccentBrush}"/>
         </Style>
+        <!-- Lightroom-style tool strip in the desktop sidebar -->
+        <Style Selector="Button.toolstrip-btn">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="2,5"/>
+            <Setter Property="CornerRadius" Value="9"/>
+            <Setter Property="Height" Value="46"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="Foreground" Value="{DynamicResource AppTextSecondaryBrush}"/>
+        </Style>
+        <Style Selector="Button.toolstrip-btn:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="#14FFFFFF"/>
+        </Style>
+        <Style Selector="Button.toolstrip-btn.active">
+            <Setter Property="Background" Value="{DynamicResource AppAccentSoftBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource AppAccentBrush}"/>
+        </Style>
     </UserControl.Styles>
 
     <Grid x:Name="RootLayoutGrid" RowDefinitions="*,Auto,Auto" ColumnDefinitions="*,12,288" Margin="12,18,24,24">
@@ -555,7 +573,7 @@
                                                 IsVisible="{Binding IsMobileLayout}"/>
                     <Grid x:Name="EditorTopBarContent" Margin="10,7">
                     <Grid IsVisible="{Binding IsDesktopLayout}" ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
-                        <!-- Left: Open RAW / Folder -->
+                        <!-- Left zone: Open RAW / Folder / active film simulation -->
                         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                             <Button Classes="primary" Command="{Binding OpenFilesCommand}" Height="30" Padding="12,0" CornerRadius="15">
                                 <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -576,28 +594,15 @@
                                     <TextBlock Text="LUTs" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Button>
-                        </StackPanel>
 
-                        <!-- Center: Active Film & Status -->
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="8,0">
-                            <Border Background="#16FFFFFF" BorderBrush="#24FFFFFF" BorderThickness="1" CornerRadius="6" Padding="8,3"
-                                    IsVisible="{Binding HasSelectedPhoto}">
+                            <Border Background="#16FFFFFF" BorderBrush="#24FFFFFF" BorderThickness="1" CornerRadius="6" Padding="8,3" Margin="4,0,0,0"
+                                    IsVisible="{Binding HasSelectedPhoto}" VerticalAlignment="Center">
                                 <TextBlock Text="{Binding ActiveFilmName}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AppAccentLightBrush}"/>
                             </Border>
-                            <Border Background="#12131A" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="6" Padding="8,3"
-                                    ToolTip.Tip="{Binding EngineBadgeTooltip}">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <TextBlock Text="{loc:Loc EditorEngineLabel}" FontSize="9.5" Foreground="{DynamicResource AppTextSecondaryBrush}" VerticalAlignment="Center"/>
-                                    <TextBlock Text="{Binding ActiveRenderEngineName}" FontSize="9.5" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource AppAccentLightBrush}" VerticalAlignment="Center"/>
-                                    <TextBlock Text="{Binding UnappliedControlsBadge}" FontSize="9.5" FontWeight="SemiBold" Foreground="#FFF5A623"
-                                               VerticalAlignment="Center" IsVisible="{Binding HasUnappliedControls}"/>
-                                </StackPanel>
-                            </Border>
                         </StackPanel>
 
-                        <!-- Right: View Modes, Copy/Sync, Masking, Crop, Compare, Full Res & Zoom Controls -->
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <!-- Center zone: view modes + Before/After -->
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="8,0">
                             <Border Background="#12131A" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="14" Padding="2"
                                     IsVisible="{Binding HasPhotos}">
                                 <StackPanel Orientation="Horizontal" Spacing="2">
@@ -613,7 +618,10 @@
                                     Height="28" Padding="9,0" CornerRadius="14" FontSize="10" FontWeight="SemiBold"
                                     ToolTip.Tip="Cycle Before / After Split &amp; Side-by-Side"
                                     Content="{Binding BeforeAfterButtonLabel}"/>
+                        </StackPanel>
 
+                        <!-- Right zone: Copy / AutoSync / Full Res / Zoom -->
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                             <Button Classes="secondary" Command="{Binding OpenCopySettingsModalCommand}"
                                     IsEnabled="{Binding HasSelectedPhoto}"
                                     Height="28" Padding="9,0" CornerRadius="14" FontSize="10" FontWeight="SemiBold"
@@ -626,46 +634,6 @@
                                           VerticalContentAlignment="Center" HorizontalContentAlignment="Center"
                                           ToolTip.Tip="Auto Sync edits across selected (or all open) photos">
                                 <TextBlock Text="AutoSync" VerticalAlignment="Center"/>
-                            </ToggleButton>
-
-                            <ToggleButton IsChecked="{Binding IsSpotMode, Mode=TwoWay}"
-                                          IsEnabled="{Binding CanUseRetouch}"
-                                          Height="28" Padding="10,0" CornerRadius="14"
-                                          FontSize="10.5" FontWeight="SemiBold"
-                                          ToolTip.Tip="Spot Removal, Healing, Clone &amp; Content-Aware Fill">
-                                <TextBlock Text="Heal" VerticalAlignment="Center"/>
-                            </ToggleButton>
-
-                            <ToggleButton IsChecked="{Binding IsRedEyeMode, Mode=TwoWay}"
-                                          IsEnabled="{Binding SupportsRedEye}"
-                                          Height="28" Padding="10,0" CornerRadius="14"
-                                          FontSize="10.5" FontWeight="SemiBold"
-                                          ToolTip.Tip="Red-Eye &amp; Pet-Eye Correction">
-                                <TextBlock Text="Red-Eye" VerticalAlignment="Center"/>
-                            </ToggleButton>
-
-                            <ToggleButton IsChecked="{Binding IsMaskMode, Mode=TwoWay}"
-                                          IsEnabled="{Binding CanUseMasks}"
-                                          Height="28" Padding="10,0" CornerRadius="14"
-                                          FontSize="10.5" FontWeight="SemiBold"
-                                          ToolTip.Tip="Local Adjustments &amp; Masking (Brush, Gradients, Luma, Color)">
-                                <TextBlock Text="{loc:Loc EditorMaskToggleBtn}" VerticalAlignment="Center"/>
-                            </ToggleButton>
-
-                            <ToggleButton IsChecked="{Binding IsCropMode, Mode=TwoWay}"
-                                          IsEnabled="{Binding HasSelectedPhoto}"
-                                          Height="28" Padding="10,0" CornerRadius="14"
-                                          FontSize="10.5" FontWeight="SemiBold"
-                                          ToolTip.Tip="Crop &amp; Rotate">
-                                <TextBlock Text="{loc:Loc EditorCropToggleBtn}" VerticalAlignment="Center"/>
-                            </ToggleButton>
-
-                            <ToggleButton IsChecked="{Binding IsComparingOriginal}"
-                                          IsEnabled="{Binding HasSelectedPhoto}"
-                                          Height="28" Padding="10,0" CornerRadius="14"
-                                          FontSize="10.5" FontWeight="SemiBold"
-                                          ToolTip.Tip="{loc:Loc EditorCompareTooltip}">
-                                <TextBlock Text="{loc:Loc EditorCompare}" VerticalAlignment="Center"/>
                             </ToggleButton>
 
                             <ToggleButton IsChecked="{Binding IsFullResolutionPreview}"
@@ -831,6 +799,19 @@
                                 <Ellipse x:Name="MaskBrushCursorInner" IsVisible="False" Stroke="#77FFFFFF" StrokeDashArray="3,3" Fill="Transparent"/>
                                 <Line x:Name="MaskBrushCursorHoriz" IsVisible="False" Stroke="#EEFFFFFF" StrokeLineCap="Round"/>
                                 <Line x:Name="MaskBrushCursorVert" IsVisible="False" Stroke="#EEFFFFFF" StrokeLineCap="Round"/>
+                            </Canvas>
+                            <!-- Heal / Remove / Clone / Fill cursor and live unified stroke -->
+                            <Canvas x:Name="HealOverlayCanvas"
+                                    IsVisible="{Binding IsSpotMode}"
+                                    IsHitTestVisible="False"
+                                    Canvas.ZIndex="5">
+                                <Path x:Name="HealLiveStrokePath" IsVisible="False"
+                                      Fill="#1AFFFFFF" Stroke="#EEFFFFFF"/>
+                                <Line x:Name="HealSourceConnector" IsVisible="False" Stroke="#FFFFC458" StrokeDashArray="3,3" StrokeLineCap="Round"/>
+                                <Ellipse x:Name="HealBrushCursorOuter" IsVisible="False" Stroke="#EEFFFFFF" Fill="Transparent"/>
+                                <Ellipse x:Name="HealBrushCursorInner" IsVisible="False" Stroke="#88FFFFFF" StrokeDashArray="3,3" Fill="Transparent"/>
+                                <Line x:Name="HealBrushCursorHoriz" IsVisible="False" Stroke="#EEFFFFFF" StrokeLineCap="Round"/>
+                                <Line x:Name="HealBrushCursorVert" IsVisible="False" Stroke="#EEFFFFFF" StrokeLineCap="Round"/>
                             </Canvas>
                         </Canvas>
                     </Canvas>
@@ -1200,7 +1181,7 @@
                                             CornerRadius="24,24,0,0" BlurRadius="24" Saturation="1.4"
                                             TintBrush="{DynamicResource AppGlassSheetBgBrush}"
                                             IsVisible="{Binding IsMobileLayout}"/>
-                <Grid RowDefinitions="Auto,Auto,*,Auto">
+                <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
 
                     <!-- 1. Desktop Utility Bar (Solo, Fold All, Undo, Reset) OR Mobile Contextual Drawer Header -->
                     <Border x:Name="InspectorHeaderBorder" Grid.Row="0" Classes="mode-bar" CornerRadius="22,22,0,0" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1" Background="Transparent">
@@ -1278,21 +1259,67 @@
                     </Grid>
                 </Border>
 
-                <!-- 2. Scrollable Sliders & Film Simulation Controls -->
-                <ScrollViewer x:Name="InspectorScrollViewer" Grid.Row="2" Classes="inspector-scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                    <StackPanel x:Name="InspectorRootStack" Classes="editor-root-stack" IsEnabled="{Binding HasSelectedPhoto}">
-
-                        <Border Classes="engine-banner" IsVisible="{Binding IsRenderEngineLimited}">
-                            <StackPanel Spacing="3">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <TextBlock Text="{loc:Loc EditorEngineLimitedTitle}" FontSize="10" FontWeight="SemiBold" Foreground="#FFF5A623"/>
-                                    <TextBlock Text="{Binding ActiveRenderEngineName}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
-                                </StackPanel>
-                                <TextBlock Text="{Binding EngineLimitationsSummary}" Classes="engine-note"/>
-                                <TextBlock Text="{Binding UnappliedControlsSummary}" Classes="engine-note" FontWeight="SemiBold"
-                                           IsVisible="{Binding HasUnappliedControls}"/>
+                <!-- 2. Tool strip: Edit / Crop / Heal / Red-Eye / Mask (desktop sidebar) -->
+                <Border Grid.Row="2" IsVisible="{Binding IsDesktopLayout}"
+                        Background="#101118" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1"
+                        Padding="5,4">
+                    <UniformGrid Columns="5">
+                        <Button Classes="toolstrip-btn" Classes.active="{Binding IsEditToolActive}"
+                                Command="{Binding ActivateEditorToolCommand}" CommandParameter="Edit"
+                                ToolTip.Tip="Edit (return to adjustments)">
+                            <StackPanel Spacing="3" HorizontalAlignment="Center">
+                                <PathIcon Data="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"
+                                          Width="14" Height="14" HorizontalAlignment="Center"
+                                          Foreground="{Binding $parent[Button].Foreground}"/>
+                                <TextBlock Text="{loc:Loc EditorToolEdit}" FontSize="8.5" HorizontalAlignment="Center" FontWeight="SemiBold"/>
                             </StackPanel>
-                        </Border>
+                        </Button>
+                        <Button Classes="toolstrip-btn" Classes.active="{Binding IsCropMode}"
+                                Command="{Binding ActivateEditorToolCommand}" CommandParameter="Crop"
+                                IsEnabled="{Binding HasSelectedPhoto}" ToolTip.Tip="Crop &amp; Rotate">
+                            <StackPanel Spacing="3" HorizontalAlignment="Center">
+                                <PathIcon Data="M17 15h2V7a2 2 0 0 0-2-2H9v2h8v8zM7 17V1H5v4H1v2h4v10a2 2 0 0 0 2 2h10v4h2v-4h4v-2H7z"
+                                          Width="14" Height="14" HorizontalAlignment="Center"
+                                          Foreground="{Binding $parent[Button].Foreground}"/>
+                                <TextBlock Text="{loc:Loc EditorCropToggleBtn}" FontSize="8.5" HorizontalAlignment="Center" FontWeight="SemiBold"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Classes="toolstrip-btn" Classes.active="{Binding IsSpotMode}"
+                                Command="{Binding ActivateEditorToolCommand}" CommandParameter="Heal"
+                                IsEnabled="{Binding CanUseRetouch}" ToolTip.Tip="Heal, Clone, Remove &amp; Fill">
+                            <StackPanel Spacing="3" HorizontalAlignment="Center">
+                                <PathIcon Data="M17.73 12.02l3.98-3.98a1 1 0 0 0 0-1.41l-4.34-4.34a1 1 0 0 0-1.41 0l-3.98 3.98L8 2.29A1 1 0 0 0 7.29 2a1 1 0 0 0-.7.29L2.25 6.63a1 1 0 0 0 0 1.41l3.98 3.98L2.25 16a1 1 0 0 0 0 1.41l4.34 4.34a1 1 0 0 0 1.41 0l3.98-3.98 3.98 3.98a1 1 0 0 0 1.41 0l4.34-4.34a1 1 0 0 0 0-1.41l-3.99-3.98zM12 9a1 1 0 1 1 0 2 1 1 0 0 1 0-2zM7.29 10.96L3.66 7.34l3.63-3.63 3.62 3.62-3.62 3.63zM10 14a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm2 2a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm2-4a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm2.66 9.34l-3.63-3.63 3.63-3.63 3.63 3.63-3.63 3.63z"
+                                          Width="14" Height="14" HorizontalAlignment="Center"
+                                          Foreground="{Binding $parent[Button].Foreground}"/>
+                                <TextBlock Text="{loc:Loc EditorToolHeal}" FontSize="8.5" HorizontalAlignment="Center" FontWeight="SemiBold"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Classes="toolstrip-btn" Classes.active="{Binding IsRedEyeMode}"
+                                Command="{Binding ActivateEditorToolCommand}" CommandParameter="RedEye"
+                                IsEnabled="{Binding SupportsRedEye}" ToolTip.Tip="Red-Eye &amp; Pet-Eye">
+                            <StackPanel Spacing="3" HorizontalAlignment="Center">
+                                <PathIcon Data="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zm0 12.5a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-8a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"
+                                          Width="14" Height="14" HorizontalAlignment="Center"
+                                          Foreground="{Binding $parent[Button].Foreground}"/>
+                                <TextBlock Text="{loc:Loc EditorToolRedEye}" FontSize="8.5" HorizontalAlignment="Center" FontWeight="SemiBold"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Classes="toolstrip-btn" Classes.active="{Binding IsMaskMode}"
+                                Command="{Binding ActivateEditorToolCommand}" CommandParameter="Mask"
+                                IsEnabled="{Binding CanUseMasks}" ToolTip.Tip="Local Adjustments &amp; Masking">
+                            <StackPanel Spacing="3" HorizontalAlignment="Center">
+                                <PathIcon Data="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18V4a8 8 0 0 1 0 16z"
+                                          Width="14" Height="14" HorizontalAlignment="Center"
+                                          Foreground="{Binding $parent[Button].Foreground}"/>
+                                <TextBlock Text="{loc:Loc EditorMaskToggleBtn}" FontSize="8.5" HorizontalAlignment="Center" FontWeight="SemiBold"/>
+                            </StackPanel>
+                        </Button>
+                    </UniformGrid>
+                </Border>
+
+                <!-- 3. Scrollable Sliders & Film Simulation Controls -->
+                <ScrollViewer x:Name="InspectorScrollViewer" Grid.Row="3" Classes="inspector-scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="InspectorRootStack" Classes="editor-root-stack" IsEnabled="{Binding HasSelectedPhoto}">
 
                         <!-- ACTIVE CROP & ROTATE WORKSPACE -->
                         <Border IsVisible="{Binding IsDesktopCropCardVisible}"
@@ -1749,9 +1776,9 @@
                                 Background="#181924" BorderBrush="{DynamicResource AppAccentBrush}" BorderThickness="1"
                                 CornerRadius="12" Padding="10,9">
                             <StackPanel Classes="editor-group" Spacing="7">
-                                <Grid ColumnDefinitions="*,Auto,Auto">
-                                    <TextBlock Grid.Column="0" Text="SPOT REMOVAL &amp; HEALING" Classes="editor-section-title" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}" VerticalAlignment="Center"/>
-                                    <Button Grid.Column="1" Command="{Binding ClearAllSpotsCommand}" Classes="hyperlink" Content="Clear" FontSize="9.5" Margin="0,0,8,0"/>
+                                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                                    <TextBlock Grid.Column="0" Text="{loc:Loc EditorHealRemoveTitle}" Classes="editor-section-title" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    <Button Grid.Column="1" Command="{Binding ClearAllSpotsCommand}" Classes="hyperlink" Content="Clear" FontSize="9.5" Margin="0,0,4,0"/>
                                     <Button Grid.Column="2" Classes="primary" Command="{Binding ToggleSpotModeCommand}" Height="22" Padding="10,0" CornerRadius="11" FontSize="10" Content="{loc:Loc EditorCropDoneBtn}"/>
                                 </Grid>
 
@@ -1785,9 +1812,9 @@
                                 <TextBlock Text="{Binding SpotsCountLabel}" FontSize="9.5" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
 
                                 <UniformGrid Columns="3" ColumnSpacing="4">
-                                    <Button Classes="secondary compact-action" Command="{Binding FindDustSpotsCommand}" Content="Find Dust" FontSize="9"/>
-                                    <Button Classes="secondary compact-action" Command="{Binding FindBlemishesCommand}" Content="Find Blemishes" FontSize="9"/>
-                                    <Button Classes="secondary compact-action" Command="{Binding UndoLastSpotCommand}" Content="Undo Spot" FontSize="9"/>
+                                    <Button Classes="secondary compact-action" Command="{Binding FindDustSpotsCommand}" Content="Find Dust" FontSize="8.5" Padding="3,4"/>
+                                    <Button Classes="secondary compact-action" Command="{Binding FindBlemishesCommand}" Content="Blemishes" FontSize="8.5" Padding="3,4"/>
+                                    <Button Classes="secondary compact-action" Command="{Binding UndoLastSpotCommand}" Content="Undo Spot" FontSize="8.5" Padding="3,4"/>
                                 </UniformGrid>
                                 <TextBlock Text="Click/drag to retouch; Alt+click sets Clone/Heal source." FontSize="8.5" Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
                             </StackPanel>
@@ -3429,7 +3456,7 @@
                 </ScrollViewer>
 
                 <!-- 3. Export Footer (Desktop Only; Mobile uses Top Export Pill + Mobile Bottom Bar) -->
-                <Border Grid.Row="3" Classes="export-footer" IsVisible="{Binding IsDesktopLayout}" CornerRadius="0,0,22,22" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,1,0,0" Background="{DynamicResource AppFooterBrush}">
+                <Border Grid.Row="4" Classes="export-footer" IsVisible="{Binding IsDesktopLayout}" CornerRadius="0,0,22,22" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,1,0,0" Background="{DynamicResource AppFooterBrush}">
                     <Grid ColumnDefinitions="*,*">
                         <Button Grid.Column="0" Classes="primary export-btn" Command="{Binding OpenExportModalCommand}"
                                 CornerRadius="18" HorizontalAlignment="Stretch" Margin="0,0,4,0"

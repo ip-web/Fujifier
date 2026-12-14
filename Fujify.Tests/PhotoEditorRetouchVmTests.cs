@@ -147,6 +147,87 @@ namespace Fujify.Tests
             Assert.Equal(0, vm.SpotsCount);
         }
 
+        [Fact]
+        public void ActivatingHealFromEdit_ShowsTheHealCardOnTheFirstClick()
+        {
+            var vm = CreateVm(out _, PathWithExtension());
+            Assert.True(vm.IsEditToolActive);
+
+            var raised = new List<string>();
+            vm.PropertyChanged += (_, e) =>
+            {
+                if (!string.IsNullOrEmpty(e.PropertyName)) raised.Add(e.PropertyName!);
+            };
+
+            vm.ActivateEditorToolCommand.Execute("Heal");
+
+            Assert.True(vm.IsSpotMode);
+            Assert.True(vm.IsDesktopSpotCardVisible);
+            Assert.Contains(nameof(PhotoEditorViewModel.IsDesktopSpotCardVisible), raised);
+            Assert.False(vm.IsEditToolActive);
+        }
+
+        [Fact]
+        public void ActivatingMaskFromEdit_ShowsTheMaskCardOnTheFirstClick()
+        {
+            var vm = CreateVm(out _, PathWithExtension());
+
+            var raised = new List<string>();
+            vm.PropertyChanged += (_, e) =>
+            {
+                if (!string.IsNullOrEmpty(e.PropertyName)) raised.Add(e.PropertyName!);
+            };
+
+            vm.ActivateEditorToolCommand.Execute("Mask");
+
+            Assert.True(vm.IsMaskMode);
+            Assert.True(vm.IsDesktopMaskCardVisible);
+            Assert.Contains(nameof(PhotoEditorViewModel.IsDesktopMaskCardVisible), raised);
+            Assert.False(vm.IsDesktopSpotCardVisible);
+        }
+
+        [Fact]
+        public void SwitchingToolsDirectly_KeepsExactlyOneCardOpen()
+        {
+            var vm = CreateVm(out _, PathWithExtension());
+
+            vm.IsSpotMode = true;
+            vm.IsMaskMode = true;
+            Assert.False(vm.IsSpotMode);
+            Assert.True(vm.IsDesktopMaskCardVisible);
+            Assert.False(vm.IsDesktopSpotCardVisible);
+
+            vm.IsRedEyeMode = true;
+            Assert.False(vm.IsMaskMode);
+            Assert.True(vm.IsDesktopRedEyeCardVisible);
+            Assert.False(vm.IsDesktopMaskCardVisible);
+
+            vm.IsCropMode = true;
+            Assert.False(vm.IsRedEyeMode);
+            Assert.True(vm.IsDesktopCropCardVisible);
+            Assert.False(vm.IsDesktopRedEyeCardVisible);
+
+            vm.ActivateEditorToolCommand.Execute("Edit");
+            Assert.False(vm.IsCropMode);
+            Assert.True(vm.IsEditToolActive);
+            Assert.False(vm.IsDesktopCropCardVisible);
+        }
+
+        [Fact]
+        public void CropActivatedWhileHealing_ClearsTheHealCard()
+        {
+            var vm = CreateVm(out _, PathWithExtension());
+            vm.IsSpotMode = true;
+            Assert.True(vm.IsDesktopSpotCardVisible);
+
+            vm.ActivateEditorToolCommand.Execute("Crop");
+
+            Assert.True(vm.IsCropMode);
+            Assert.False(vm.IsSpotMode);
+            Assert.True(vm.IsDesktopCropCardVisible);
+            Assert.False(vm.IsDesktopSpotCardVisible);
+        }
+
         private static string PathWithExtension() => Path.Combine(Path.GetTempPath(), $"fujify_retouch_{Guid.NewGuid():N}.RAF");
 
         private static PhotoEditorViewModel CreateVm(out RecordingFakeSeam seam, string path)
