@@ -266,7 +266,7 @@ namespace Fujify.ViewModels
             var raw = _activePreviewRaw ?? _activeDecodedRaw!;
             var snapshot = CurrentEdit.Clone();
             var image = _activeSeamDisplayImage
-                ?? FujifyOpenImage.Wrap(raw, raw, hasFullResolution: false, sourcePath: null);
+                ?? MemoryOpenImage.Wrap(raw, raw, hasFullResolution: false, sourcePath: null);
             var request = ApplyPreviewCapabilities(new RenderPreviewRequest(
                 IsCroppedCanvas: !IsCropMode,
                 ApplyStraighten: true,

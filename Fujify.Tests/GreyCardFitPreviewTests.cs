@@ -1,4 +1,4 @@
-/*
+﻿/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -52,8 +52,7 @@ namespace Fujify.Tests
                 new NoopDialogService(),
                 new ThumbnailService(),
                 new NoopMetadataService(),
-                seam,
-                thumb);
+seam);
             vm.IsFullResolutionPreview = true;
             vm.SetViewportPhysicalSize(1600, 1000);
 
@@ -218,7 +217,7 @@ namespace Fujify.Tests
 
             public Task<IOpenImage> OpenAsync(
                 string path, RenderOpenOptions? options = null, CancellationToken ct = default) =>
-                Task.FromResult<IOpenImage>(new FujifyOpenImage(
+                Task.FromResult<IOpenImage>(new MemoryOpenImage(
                     Raw(400, 300), Raw(200, 150), true, Metadata(400, 300, full: true),
                     sourcePath: null));
 

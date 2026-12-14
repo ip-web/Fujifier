@@ -377,8 +377,7 @@ namespace Fujify.Tests
             {
                 throw new InvalidOperationException(error ?? "decode for the base lift failed");
             }
-            var renderer = new RawPhotoRenderEngine();
-            return await Task.Run(() => renderer.ComputeNormalizedBaseLiftEv(frame.RawPath, decoded, 100));
+            return await Task.Run(() => RenderSupport.ComputeNormalizedBaseLiftEv(frame.RawPath, decoded, 100));
         }
 
         /// <summary>Opens the file for metadata only: no develop, no LUT,

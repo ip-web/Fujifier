@@ -127,8 +127,7 @@ $heavyFast = @(
     'FeatureEnhancementsTests',
     'MetadataAndConversionTests',
     'ObsidianGlassMobileUiTests',
-    'PhotoEditorTests',
-    'RenderEngineContractTests'
+    'PhotoEditorTests'
 )
 $heavy = @($selected | Where-Object { $traitByClass[$_] -in @('Slow', 'Study') -or $heavyFast -contains $_ })
 $light = @($selected | Where-Object { $heavy -notcontains $_ })

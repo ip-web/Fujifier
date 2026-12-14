@@ -1,4 +1,4 @@
-/*
+﻿/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -198,8 +198,7 @@ namespace Fujify.Tests
                 new NoopDialogService(),
                 new ThumbnailService(),
                 new NoopMetadataService(),
-                seam,
-                thumb);
+seam);
             return (vm, seam);
         }
 
@@ -280,7 +279,7 @@ namespace Fujify.Tests
             {
                 if (Kind == RenderEngineKind.Fujify || OpenFujifyPixels)
                 {
-                    return Task.FromResult<IOpenImage>(new FujifyOpenImage(
+                    return Task.FromResult<IOpenImage>(new MemoryOpenImage(
                         Raw(300, 200), Raw(300, 200), true, Metadata(300, 200), sourcePath: null));
                 }
                 return Task.FromResult<IOpenImage>(new FakeOpenImage());

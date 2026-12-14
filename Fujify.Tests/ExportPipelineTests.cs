@@ -1,4 +1,4 @@
-/*
+﻿/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -33,72 +33,6 @@ namespace Fujify.Tests
         private static uint ReadBigEndian32(byte[] buffer, int offset) =>
             ((uint)buffer[offset] << 24) | ((uint)buffer[offset + 1] << 16) |
             ((uint)buffer[offset + 2] << 8) | buffer[offset + 3];
-
-        [Fact]
-        public async System.Threading.Tasks.Task ExportImageAsync_ResizedP3WithSharpening_WritesTaggedJpeg()
-        {
-            string? root = FindRepoRoot();
-            if (root == null)
-            {
-                return;
-            }
-
-            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw))
-            {
-                return;
-            }
-
-            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_export_p3_{Guid.NewGuid():N}");
-            Directory.CreateDirectory(tempDir);
-            try
-            {
-                string output = Path.Combine(tempDir, "xt4_p3_512.jpg");
-                var engine = new RawPhotoRenderEngine();
-                await engine.ExportImageAsync(
-                    raw,
-                    output,
-                    new RawEditParameters(),
-                    new PhotoExportSettings
-                    {
-                        Format = PhotoExportFormat.Jpeg,
-                        Quality = 95,
-                        LongEdge = 512,
-                        ColorSpace = ExportColorSpace.DisplayP3,
-                        OutputSharpening = OutputSharpeningLevel.Standard,
-                        Author = "Fujify Test"
-                    },
-                    fujiDevelopmentDr: 100,
-                    overrideBaseLiftEv: 0f);
-
-                Assert.True(File.Exists(output));
-                byte[] bytes = File.ReadAllBytes(output);
-                Assert.Contains("ICC_PROFILE", Encoding.ASCII.GetString(bytes));
-
-                using var decoded = SKBitmap.Decode(bytes);
-                Assert.NotNull(decoded);
-                Assert.Equal(512, Math.Max(decoded!.Width, decoded.Height));
-            }
-            finally
-            {
-                try { Directory.Delete(tempDir, true); } catch { }
-            }
-        }
-
-        private static string? FindRepoRoot()
-        {
-            var dir = new DirectoryInfo(AppContext.BaseDirectory);
-            while (dir != null)
-            {
-                if (Directory.Exists(Path.Combine(dir.FullName, "test_files")) &&
-                    File.Exists(Path.Combine(dir.FullName, "FujifyNET.sln")))
-                {
-                    return dir.FullName;
-                }
-                dir = dir.Parent;
-            }
-            return null;
-        }
 
         [Fact]
         public void ExportColorProfiles_BuildIcc_HasValidHeaderAndTags()
@@ -194,47 +128,6 @@ namespace Fujify.Tests
             double mean = sum / (w * h);
             Assert.InRange(mean, 126.5, 128.5);
             Assert.True(distinct > 0, "TPDF dither should vary quantized values");
-        }
-
-        [Fact]
-        public void OutputSharpener_LeavesFlatFieldAloneAndSteepensAnEdge()
-        {
-            const int w = 64, h = 64;
-            var flat = new float[w * h * 3];
-            for (int i = 0; i < flat.Length; i += 3)
-            {
-                flat[i] = 0.2f;
-                flat[i + 1] = 0.1f;
-                flat[i + 2] = 0.05f;
-            }
-
-            OutputSharpener.Apply(flat, w, h, 0.55);
-            for (int i = 0; i < flat.Length; i++)
-            {
-                Assert.InRange(flat[i], 0f, 1f);
-            }
-            Assert.Equal(0.2f, flat[0], 4);
-            Assert.Equal(0.1f, flat[1], 4);
-            Assert.Equal(0.05f, flat[2], 4);
-
-            var edge = new float[w * h * 3];
-            for (int y = 0; y < h; y++)
-            {
-                for (int x = 0; x < w; x++)
-                {
-                    int i = (y * w + x) * 3;
-                    bool right = x >= w / 2;
-                    edge[i] = right ? 0.6f : 0.05f;
-                    edge[i + 1] = right ? 0.6f : 0.05f;
-                    edge[i + 2] = right ? 0.6f : 0.05f;
-                }
-            }
-
-            int mid = h / 2;
-            float before = edge[(mid * w + w / 2) * 3] - edge[(mid * w + w / 2 - 1) * 3];
-            OutputSharpener.Apply(edge, w, h, 0.55);
-            float after = edge[(mid * w + w / 2) * 3] - edge[(mid * w + w / 2 - 1) * 3];
-            Assert.True(after > before, $"edge should steepen ({before} -> {after})");
         }
 
         [Fact]

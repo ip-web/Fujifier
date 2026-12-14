@@ -22,14 +22,14 @@ using System;
 namespace Fujify.Services.PhotoEditor
 {
     /// <summary>
-    /// Chooses the editor's render engine. GreyCard is the default and only
-    /// editor engine; the environment variable stays as a developer override
-    /// so the old Fujify adapter can still be reached while it exists.
+    /// Creates the editor's render engine. GreyCard is the only engine;
+    /// a persisted "Fujify" selection from an older settings file resolves
+    /// to GreyCard. When the native library cannot load, the returned
+    /// engine reports itself unavailable and every call carries the real
+    /// loader error.
     /// </summary>
     public static class RenderEngineFactory
     {
-        public const string EnvironmentVariable = "FUJIFY_EDITOR_ENGINE";
-
         /// <summary>
         /// Android's interactive FFI budget. The retouch rail's
         /// whole-frame base and L* plane are 16 bytes a pixel, so
@@ -42,13 +42,8 @@ namespace Fujify.Services.PhotoEditor
 
         public static RenderEngineKind ResolveKind(AppSettings? settings = null)
         {
-            string? requested = Environment.GetEnvironmentVariable(EnvironmentVariable);
-            if (string.IsNullOrWhiteSpace(requested))
-            {
-                requested = settings?.EditorRenderEngine;
-            }
-
-            return TryParseKind(requested, out var kind) ? kind : RenderEngineKind.GreyCard;
+            _ = settings;
+            return RenderEngineKind.GreyCard;
         }
 
         public static bool TryParseKind(string? value, out RenderEngineKind kind)
@@ -60,7 +55,8 @@ namespace Fujify.Services.PhotoEditor
             }
             if (string.Equals(value, "Fujify", StringComparison.OrdinalIgnoreCase))
             {
-                kind = RenderEngineKind.Fujify;
+                // Persisted from before the old engine was deleted.
+                kind = RenderEngineKind.GreyCard;
                 return true;
             }
 
@@ -68,21 +64,13 @@ namespace Fujify.Services.PhotoEditor
             return false;
         }
 
-        public static IRenderEngine Create(AppSettings? settings = null, RawPhotoRenderEngine? fujifyEngine = null) =>
-            Create(ResolveKind(settings), fujifyEngine);
-
-        public static IRenderEngine Create(RenderEngineKind kind, RawPhotoRenderEngine? fujifyEngine = null) =>
-            kind switch
-            {
-                RenderEngineKind.Fujify => new FujifyRenderEngineAdapter(
-                    fujifyEngine ?? new RawPhotoRenderEngine()),
-                RenderEngineKind.GreyCard => new FallbackRenderEngine(
-                    new GreyCardRenderEngine(
-                        interactiveDetailBudgetBytes: OperatingSystem.IsAndroid()
-                            ? AndroidInteractiveDetailBudgetBytes
-                            : long.MaxValue),
-                    new FujifyRenderEngineAdapter(fujifyEngine ?? new RawPhotoRenderEngine())),
-                _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown render engine.")
-            };
+        public static IRenderEngine Create(AppSettings? settings = null)
+        {
+            _ = ResolveKind(settings);
+            return new GreyCardRenderEngine(
+                interactiveDetailBudgetBytes: OperatingSystem.IsAndroid()
+                    ? AndroidInteractiveDetailBudgetBytes
+                    : long.MaxValue);
+        }
     }
 }

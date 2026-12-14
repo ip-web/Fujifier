@@ -1,4 +1,4 @@
-/*
+﻿/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -47,8 +47,7 @@ namespace Fujify.Tests
         {
             EnsureAvalonia();
             var grey = new GreyCardSeam();
-            var thumb = new CountingThumbSeam();
-            var vm = CreateVm(grey, thumb);
+            var vm = CreateVm(grey);
 
             vm.IsFilmBrowserExpanded = true;
 
@@ -69,9 +68,6 @@ namespace Fujify.Tests
             });
 
             Assert.Equal(expected.Count, grey.RenderCalls);
-            Assert.Equal(0, thumb.OpenCalls);
-            Assert.Equal(0, thumb.RenderCalls);
-            Assert.Null(GetField(vm, "_thumbRenderEngine"));
 
             if (expected.Count >= 2)
             {
@@ -86,8 +82,7 @@ namespace Fujify.Tests
         {
             EnsureAvalonia();
             var grey = new BlockingGreyCardSeam();
-            var thumb = new CountingThumbSeam();
-            var vm = CreateVm(grey, thumb);
+            var vm = CreateVm(grey);
 
             vm.IsFilmBrowserExpanded = true;
             PumpUntil(() => grey.Entered, TimeSpan.FromSeconds(10));
@@ -105,19 +100,16 @@ namespace Fujify.Tests
 
             Assert.Null(GetField(vm, "_thumbCts"));
             Assert.All(vm.FilmOptions, o => Assert.Null(o.ThumbnailPreview));
-            Assert.Equal(0, thumb.OpenCalls);
-            Assert.Equal(0, thumb.RenderCalls);
         }
 
         private static PhotoEditorViewModel CreateVm(
-            IRenderEngine grey, IRenderEngine thumb)
+            IRenderEngine grey)
         {
             var vm = new PhotoEditorViewModel(
                 new NoopDialogService(),
                 new ThumbnailService(),
                 new NoopMetadataService(),
-                grey,
-                thumb);
+grey);
             var item = new EditorPhotoItem(Path.Combine(Path.GetTempPath(), "stage1b.nrw"));
             vm.Photos.Add(item);
             SetField(vm, "_selectedPhoto", item);
@@ -308,67 +300,6 @@ namespace Fujify.Tests
                 IOpenImage image, RawEditParameters edit, bool useFullResolution,
                 bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
                 Task.FromResult((image.Width, image.Height));
-
-            public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
-                IOpenImage image, RawEditParameters edit, float baseLiftEv, float asShotKelvin,
-                float asShotTint, RenderPreviewRequest request, CancellationToken ct = default) =>
-                Task.FromResult<LinearPreviewFrame?>(null);
-
-            public Task ExportAsync(
-                string rawPath, string outputPath, RawEditParameters edit, PhotoExportSettings settings,
-                int fujiDevelopmentDr = 100, float? overrideBaseLiftEv = null,
-                IProgress<RenderProgress>? progress = null, CancellationToken ct = default) =>
-                Task.CompletedTask;
-
-            public Task<ScopeData?> ComputeScopesAsync(
-                byte[] bgra, int width, int height, ScopeKind kind, int outWidth, int outHeight,
-                CancellationToken ct = default) => Task.FromResult<ScopeData?>(null);
-
-            public void Cancel() { }
-            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-        }
-
-        private sealed class CountingThumbSeam : IRenderEngine
-        {
-            private RawEditParameters _edit = new();
-            public int OpenCalls { get; private set; }
-            public int RenderCalls { get; private set; }
-
-            public RenderEngineKind Kind => RenderEngineKind.Fujify;
-
-            public RenderEngineCapabilities Capabilities { get; } = new(
-                RenderEngineKind.Fujify,
-                IsAvailable: true, SupportsRoi: true, SupportsDraft: true, SupportsCompare: true,
-                SupportsMaskOverlay: true, SupportsScopes: false, SupportsExport: false,
-                FallbackReason: null, SupportsPreview: true);
-
-            public Task<IOpenImage> OpenAsync(
-                string path, RenderOpenOptions? options = null, CancellationToken ct = default)
-            {
-                OpenCalls++;
-                throw new InvalidOperationException("thumb rail must not open");
-            }
-
-            public void SetEdit(RawEditParameters edit) => _edit = edit;
-            public RawEditParameters GetEdit() => _edit;
-
-            public Task<float> ComputeBaseLiftAsync(
-                string rawPath, IOpenImage image, int fujiDevelopmentDr, CancellationToken ct = default) =>
-                Task.FromResult(0f);
-
-            public Task<PreviewFrame> RenderPreviewAsync(
-                IOpenImage image, RawEditParameters edit, float baseLiftEv,
-                float asShotKelvin, float asShotTint, RenderPreviewRequest request,
-                CancellationToken ct = default)
-            {
-                RenderCalls++;
-                throw new InvalidOperationException("thumb rail must not render");
-            }
-
-            public Task<(int Width, int Height)> GetPreviewSizeAsync(
-                IOpenImage image, RawEditParameters edit, bool useFullResolution,
-                bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
-                Task.FromResult((1, 1));
 
             public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
                 IOpenImage image, RawEditParameters edit, float baseLiftEv, float asShotKelvin,

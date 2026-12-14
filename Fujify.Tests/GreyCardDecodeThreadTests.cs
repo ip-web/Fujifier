@@ -1,4 +1,4 @@
-/*
+﻿/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -59,15 +59,14 @@ namespace Fujify.Tests
                 () => Task.FromResult<IOpenImage>(new FakeOpenImage()));
             var proxyDecode = new FakeSeam(
                 RenderEngineKind.Fujify,
-                () => Task.Run<IOpenImage>(() => new FujifyOpenImage(
+                () => Task.Run<IOpenImage>(() => new MemoryOpenImage(
                     TinyDecodedRaw(), TinyDecodedRaw(), false, TinyMetadata(), sourcePath: null)));
 
             var vm = new PhotoEditorViewModel(
                 new NoopDialogService(),
                 new ThumbnailService(),
                 new FakeMetadataService(),
-                primary,
-                proxyDecode);
+primary);
 
             var uiThread = new Thread(() =>
             {

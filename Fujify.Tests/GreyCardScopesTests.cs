@@ -1,4 +1,4 @@
-/*
+﻿/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -94,17 +94,6 @@ namespace Fujify.Tests
             Assert.NotNull(linear);
             Assert.Equal(frame.Width * frame.Height * 3, linear!.Rgb.Length);
 
-            await using var fujify = new FujifyRenderEngineAdapter(new RawPhotoRenderEngine());
-            var fallback = new FallbackRenderEngine(engine, fujify);
-            Assert.True(fallback.Capabilities.SupportsScopes);
-            ScopeData? viaFallback = await fallback.ComputeScopesAsync(
-                frame.BgraBytes, frame.Width, frame.Height,
-                ScopeKind.Waveform, 240, 120);
-            Assert.NotNull(viaFallback);
-            Assert.True(ScopeRenderer.Render(
-                frame.BgraBytes, frame.Width, frame.Height,
-                ScopeKind.Waveform, 240, 120)!.AsSpan()
-                .SequenceEqual(viaFallback!.BgraBytes));
         }
 
         private static string? FindRepoRoot()

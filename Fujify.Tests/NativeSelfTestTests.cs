@@ -1,4 +1,4 @@
-/*
+﻿/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -143,16 +143,5 @@ namespace Fujify.Tests
             Assert.Null(NativeSelfTest.WriteResult("line", " "));
         }
 
-        [Fact]
-        public void UnavailableReasonCarriesTheLoaderDetail()
-        {
-            string reason = FallbackRenderEngine.ComposeUnavailableReason(
-                RenderEngineKind.GreyCard, "linux-x64",
-                "Unable to load shared library 'greycard_ffi' or one of its dependencies.");
-
-            Assert.Contains("linux-x64", reason);
-            Assert.Contains("Unable to load shared library 'greycard_ffi'", reason);
-            Assert.Contains("Fujify fallback", reason);
-        }
     }
 }

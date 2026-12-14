@@ -49,11 +49,11 @@ namespace Fujify.Services.PhotoEditor
                 lum[i] = 0.2126f * displaySrgb[i3] + 0.7152f * displaySrgb[i3 + 1] + 0.0722f * displaySrgb[i3 + 2];
             }
 
-            float[] around = RetouchAndLensBlurEngine.BoxBlurPlane(
+            float[] around = BoxBlurPlane(
                 lum, w, h, Math.Clamp((int)MathF.Round(0.032f * longEdge), 5, 28));
             float[] detail = new float[lum.Length];
             for (int i = 0; i < lum.Length; i++) detail[i] = MathF.Abs(lum[i] - around[i]);
-            float[] texture = RetouchAndLensBlurEngine.BoxBlurPlane(
+            float[] texture = BoxBlurPlane(
                 detail, w, h, Math.Clamp((int)MathF.Round(0.045f * longEdge), 7, 36));
 
             float sensitivityClamped = Math.Clamp(sensitivity / 100f, 0f, 1f);
@@ -150,13 +150,13 @@ namespace Fujify.Services.PhotoEditor
                 isSkin[i] = cr >= 133f && cr <= 180f && cb >= 77f && cb <= 130f;
             }
 
-            float[] aroundL = RetouchAndLensBlurEngine.BoxBlurPlane(
+            float[] aroundL = BoxBlurPlane(
                 lum, w, h, Math.Clamp((int)MathF.Round(0.025f * longEdge), 2, 22));
-            float[] aroundR = RetouchAndLensBlurEngine.BoxBlurPlane(
+            float[] aroundR = BoxBlurPlane(
                 redness, w, h, Math.Clamp((int)MathF.Round(0.025f * longEdge), 2, 22));
             float[] detail = new float[lum.Length];
             for (int i = 0; i < lum.Length; i++) detail[i] = MathF.Abs(lum[i] - aroundL[i]);
-            float[] texture = RetouchAndLensBlurEngine.BoxBlurPlane(
+            float[] texture = BoxBlurPlane(
                 detail, w, h, Math.Clamp((int)MathF.Round(0.04f * longEdge), 3, 28));
 
             float sensitivityClamped = Math.Clamp(sensitivity / 100f, 0f, 1f);
@@ -228,6 +228,40 @@ namespace Fujify.Services.PhotoEditor
                 result.Add(item.Spot);
             }
             return result;
+        }
+
+        private static float[] BoxBlurPlane(float[] src, int w, int h, int r)
+        {
+            if (r <= 0 || w <= 1 || h <= 1) return (float[])src.Clone();
+            int n = w * h;
+            float[] tmp = new float[n];
+            float[] dst = new float[n];
+            float inv = 1f / (2 * r + 1);
+
+            for (int y = 0; y < h; y++)
+            {
+                int row = y * w;
+                float sum = src[row] * (r + 1);
+                for (int i = 1; i <= r; i++) sum += src[row + Math.Min(i, w - 1)];
+                for (int x = 0; x < w; x++)
+                {
+                    tmp[row + x] = sum * inv;
+                    sum += src[row + Math.Min(x + r + 1, w - 1)] - src[row + Math.Max(x - r, 0)];
+                }
+            }
+
+            for (int x = 0; x < w; x++)
+            {
+                float sum = tmp[x] * (r + 1);
+                for (int i = 1; i <= r; i++) sum += tmp[Math.Min(i, h - 1) * w + x];
+                for (int y = 0; y < h; y++)
+                {
+                    dst[y * w + x] = sum * inv;
+                    sum += tmp[Math.Min(y + r + 1, h - 1) * w + x] - tmp[Math.Max(y - r, 0) * w + x];
+                }
+            }
+
+            return dst;
         }
     }
 }

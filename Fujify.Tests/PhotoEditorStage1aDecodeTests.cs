@@ -1,4 +1,4 @@
-/*
+﻿/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -36,7 +36,7 @@ namespace Fujify.Tests
 {
     /// <summary>
     /// Stage 1a: with GreyCard active the linear decode must go straight to
-    /// DngLabNative, not through the Fujify thumbnail adapter.
+    /// DngLabNative, not through any thumbnail rail.
     /// </summary>
     [Collection("RenderEngineContract")]
     [Trait("Category", "Native")]
@@ -63,13 +63,11 @@ namespace Fujify.Tests
             EnsureAvalonia();
 
             var grey = new GreyCardSeam();
-            var thumb = new CountingThumbSeam();
             var vm = new PhotoEditorViewModel(
                 new NoopDialogService(),
                 new ThumbnailService(),
                 new NoopMetadataService(),
-                grey,
-                thumb);
+grey);
             vm.IsFullResolutionPreview = false;
 
             var item = new EditorPhotoItem(raw);
@@ -89,11 +87,6 @@ namespace Fujify.Tests
             Assert.True(raw_decoded.Width > 0 && raw_decoded.Height > 0);
             Assert.Equal(1, grey.OpenCalls);
 
-            // The linear decode must not touch the Fujify thumbnail rail.
-            Assert.Equal(0, thumb.OpenCalls);
-            Assert.Equal(0, thumb.RenderCalls);
-            Assert.Null(GetField(vm, "_thumbRenderEngine"));
-            Assert.Same(thumb, GetField(vm, "_thumbRenderEngineSeam"));
         }
 
         [Fact]
@@ -113,13 +106,11 @@ namespace Fujify.Tests
             EnsureAvalonia();
 
             var grey = new GreyCardSeam();
-            var thumb = new CountingThumbSeam();
             var vm = new PhotoEditorViewModel(
                 new NoopDialogService(),
                 new ThumbnailService(),
                 new NoopMetadataService(),
-                grey,
-                thumb);
+grey);
             vm.IsFullResolutionPreview = true;
 
             var item = new EditorPhotoItem(raw);
@@ -136,10 +127,6 @@ namespace Fujify.Tests
             Assert.NotNull(full);
             Assert.True(((DecodedLinearRaw)full!).Width > 0);
 
-            // The full-resolution proxy must not touch the Fujify thumbnail rail.
-            Assert.Equal(0, thumb.OpenCalls);
-            Assert.Equal(0, thumb.RenderCalls);
-            Assert.Null(GetField(vm, "_thumbRenderEngine"));
         }
 
         private static object? GetField(object target, string name)
@@ -259,67 +246,6 @@ namespace Fujify.Tests
                 IOpenImage image, RawEditParameters edit, bool useFullResolution,
                 bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
                 Task.FromResult((image.Width, image.Height));
-
-            public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
-                IOpenImage image, RawEditParameters edit, float baseLiftEv, float asShotKelvin,
-                float asShotTint, RenderPreviewRequest request, CancellationToken ct = default) =>
-                Task.FromResult<LinearPreviewFrame?>(null);
-
-            public Task ExportAsync(
-                string rawPath, string outputPath, RawEditParameters edit, PhotoExportSettings settings,
-                int fujiDevelopmentDr = 100, float? overrideBaseLiftEv = null,
-                IProgress<RenderProgress>? progress = null, CancellationToken ct = default) =>
-                Task.CompletedTask;
-
-            public Task<ScopeData?> ComputeScopesAsync(
-                byte[] bgra, int width, int height, ScopeKind kind, int outWidth, int outHeight,
-                CancellationToken ct = default) => Task.FromResult<ScopeData?>(null);
-
-            public void Cancel() { }
-            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-        }
-
-        private sealed class CountingThumbSeam : IRenderEngine
-        {
-            private RawEditParameters _edit = new();
-            public int OpenCalls { get; private set; }
-            public int RenderCalls { get; private set; }
-
-            public RenderEngineKind Kind => RenderEngineKind.Fujify;
-
-            public RenderEngineCapabilities Capabilities { get; } = new(
-                RenderEngineKind.Fujify,
-                IsAvailable: true, SupportsRoi: true, SupportsDraft: true, SupportsCompare: true,
-                SupportsMaskOverlay: true, SupportsScopes: false, SupportsExport: false,
-                FallbackReason: null, SupportsPreview: true);
-
-            public Task<IOpenImage> OpenAsync(
-                string path, RenderOpenOptions? options = null, CancellationToken ct = default)
-            {
-                OpenCalls++;
-                throw new InvalidOperationException("thumb rail must not open");
-            }
-
-            public void SetEdit(RawEditParameters edit) => _edit = edit;
-            public RawEditParameters GetEdit() => _edit;
-
-            public Task<float> ComputeBaseLiftAsync(
-                string rawPath, IOpenImage image, int fujiDevelopmentDr, CancellationToken ct = default) =>
-                Task.FromResult(0f);
-
-            public Task<PreviewFrame> RenderPreviewAsync(
-                IOpenImage image, RawEditParameters edit, float baseLiftEv,
-                float asShotKelvin, float asShotTint, RenderPreviewRequest request,
-                CancellationToken ct = default)
-            {
-                RenderCalls++;
-                throw new InvalidOperationException("thumb rail must not render");
-            }
-
-            public Task<(int Width, int Height)> GetPreviewSizeAsync(
-                IOpenImage image, RawEditParameters edit, bool useFullResolution,
-                bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
-                Task.FromResult((1, 1));
 
             public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
                 IOpenImage image, RawEditParameters edit, float baseLiftEv, float asShotKelvin,

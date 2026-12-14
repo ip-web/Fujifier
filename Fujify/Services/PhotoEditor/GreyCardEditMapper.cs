@@ -1368,8 +1368,7 @@ namespace Fujify.Services.PhotoEditor
         }
 
         /// <summary>
-        /// The ACROS R/Ye/G colour filters' linear-sRGB gains, exactly as
-        /// <c>RawPhotoRenderEngine</c> Stage A.1 applies them (after white
+        /// The ACROS R/Ye/G colour filters' linear-sRGB gains (after white
         /// balance and exposure, before noise reduction and the LUT). The
         /// values are in linear sRGB; GreyCard's working space is linear
         /// Rec.2020, so the host applies

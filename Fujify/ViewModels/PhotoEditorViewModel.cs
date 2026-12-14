@@ -259,15 +259,11 @@ namespace Fujify.ViewModels
         private readonly IMetadataService _metadataService;
         private readonly ISettingsService? _settingsService;
         private readonly PhotoCatalogService _catalogService;
-        private readonly RawPhotoRenderEngine _renderEngine;
         private IRenderEngine _renderEngineSeam;
-        private readonly object _thumbSeamLock = new();
-        private RawPhotoRenderEngine? _thumbRenderEngine;
-        private IRenderEngine? _thumbRenderEngineSeam;
         private readonly OfficialLutService _lutService;
 
         public PhotoCatalogService CatalogService => _catalogService;
-        public bool IsRenderEngineFallbackActive => !string.IsNullOrEmpty(_renderEngineSeam.Capabilities.FallbackReason);
+        public bool IsRenderEngineFallbackActive => !_renderEngineSeam.Capabilities.IsAvailable;
         public string? RenderEngineFallbackReason => _renderEngineSeam.Capabilities.FallbackReason;
 
         private DecodedLinearRaw? _activeDecodedRaw;
@@ -309,8 +305,6 @@ namespace Fujify.ViewModels
 
         private CancellationTokenSource? _thumbCts;
         private long _thumbGeneration;
-        private DecodedLinearRaw? _thumbBaseRaw;
-        private string? _thumbBaseKey;
         private string? _lastRenderedThumbParamsKey;
 
         public Func<Avalonia.Controls.Window?>? OwnerWindowResolver { get; set; }
@@ -328,7 +322,7 @@ namespace Fujify.ViewModels
             IDialogService dialogService,
             IThumbnailService thumbnailService,
             IMetadataService metadataService,
-            RawPhotoRenderEngine? renderEngine = null,
+            OfficialLutService? lutService = null,
             ISettingsService? settingsService = null,
             PhotoCatalogService? catalogService = null)
         {
@@ -355,9 +349,8 @@ namespace Fujify.ViewModels
             }
             _isCompactView = _settingsService?.Settings.EditorCompactView ?? false;
             LoadExportDefaultsFromSettings();
-            _lutService = renderEngine?.LutService ?? new OfficialLutService();
-            _renderEngine = renderEngine ?? new RawPhotoRenderEngine(_lutService);
-            _renderEngineSeam = RenderEngineFactory.Create(_settingsService?.Settings, _renderEngine);
+            _lutService = lutService ?? new OfficialLutService();
+            _renderEngineSeam = RenderEngineFactory.Create(_settingsService?.Settings);
             InitializeControlSupport(_renderEngineSeam);
             if (IsRenderEngineFallbackActive)
             {
@@ -574,14 +567,12 @@ namespace Fujify.ViewModels
             IThumbnailService thumbnailService,
             IMetadataService metadataService,
             IRenderEngine renderEngineSeam,
-            IRenderEngine thumbRenderEngineSeam,
-            RawPhotoRenderEngine? renderEngine = null,
             ISettingsService? settingsService = null,
-            PhotoCatalogService? catalogService = null)
-            : this(dialogService, thumbnailService, metadataService, renderEngine, settingsService, catalogService)
+            PhotoCatalogService? catalogService = null,
+            OfficialLutService? lutService = null)
+            : this(dialogService, thumbnailService, metadataService, lutService, settingsService, catalogService)
         {
             _renderEngineSeam = renderEngineSeam;
-            _thumbRenderEngineSeam = thumbRenderEngineSeam;
             InitializeControlSupport(_renderEngineSeam);
         }
 
@@ -1134,7 +1125,7 @@ namespace Fujify.ViewModels
                         ? _activeFullRaw
                         : RenderSupport.DownsampleLinearRaw(_activeFullRaw, maxEdge: target);
                     ReplaceActiveImages(
-                        FujifyOpenImage.Wrap(_activeDisplayRaw, _activeDisplayRaw, hasFullResolution: false, sourcePath: null),
+                        MemoryOpenImage.Wrap(_activeDisplayRaw, _activeDisplayRaw, hasFullResolution: false, sourcePath: null),
                         _activeFullOpenImage);
                     RebuildSeamImages();
                     ClearLensRawCaches();
@@ -1159,37 +1150,12 @@ namespace Fujify.ViewModels
 
         private DecodedLinearRaw? GetEffectiveDisplayRaw() => _activeDisplayRaw ?? _activePreviewRaw ?? _activeDecodedRaw;
 
-        private IRenderEngine AuxiliaryPreviewEngine =>
-            _renderEngineSeam.Capabilities.IsAvailable ? _renderEngineSeam : ThumbRenderEngineSeam;
-
-        /// <summary>Stage 1b: the Fujify thumbnail rail is created only when
-        /// Fujify is the active engine. GreyCard thumbnails never touch it.</summary>
-        private IRenderEngine ThumbRenderEngineSeam
-        {
-            get
-            {
-                var existing = _thumbRenderEngineSeam;
-                if (existing != null) return existing;
-                lock (_thumbSeamLock)
-                {
-                    if (_thumbRenderEngineSeam == null)
-                    {
-                        _thumbRenderEngine = new RawPhotoRenderEngine(_lutService);
-                        _thumbRenderEngineSeam = new FujifyRenderEngineAdapter(_thumbRenderEngine);
-                    }
-                    return _thumbRenderEngineSeam;
-                }
-            }
-        }
-
-        /// <summary>The GreyCard engine serves the open image itself; the
-        /// Fujify fallback and the Fujify selected engine serve wrapped
-        /// linear pixels.</summary>
+        /// <summary>GreyCard is the only engine and serves the open image
+        /// itself.</summary>
         private bool IsGreyCardPreviewActive =>
             _renderEngineSeam.Capabilities.IsAvailable &&
             _renderEngineSeam.Capabilities.SupportsCompare &&
-            _renderEngineSeam.Kind == RenderEngineKind.GreyCard &&
-            !IsRenderEngineFallbackActive;
+            _renderEngineSeam.Kind == RenderEngineKind.GreyCard;
 
         private RenderPreviewRequest ApplyPreviewCapabilities(RenderPreviewRequest request)
         {
@@ -1239,15 +1205,15 @@ namespace Fujify.ViewModels
             return request;
         }
 
-        private static bool TryGetFujifyPixels(
+        private static bool TryGetMemoryPixels(
             IOpenImage? image,
             out DecodedLinearRaw full,
             out DecodedLinearRaw display)
         {
-            if (image is FujifyOpenImage fujify)
+            if (image is MemoryOpenImage memory)
             {
-                full = fujify.FullPixels;
-                display = fujify.DisplayPixels;
+                full = memory.FullPixels;
+                display = memory.DisplayPixels;
                 return true;
             }
 
@@ -1343,12 +1309,12 @@ namespace Fujify.ViewModels
 
             if (_activeSeamDisplayImage == null && _activeDisplayRaw != null)
             {
-                _activeSeamDisplayImage = FujifyOpenImage.Wrap(
+                _activeSeamDisplayImage = MemoryOpenImage.Wrap(
                     _activeDisplayRaw, _activeDisplayRaw, hasFullResolution: false, sourcePath: null);
             }
             if (_activeSeamFullImage == null && _activeFullRaw != null)
             {
-                _activeSeamFullImage = FujifyOpenImage.Wrap(
+                _activeSeamFullImage = MemoryOpenImage.Wrap(
                     _activeFullRaw,
                     _activeDisplayRaw ?? _activeFullRaw,
                     hasFullResolution: true,
@@ -1681,8 +1647,9 @@ namespace Fujify.ViewModels
 
         private string? _exportEngineNote;
         /// <summary>
-        /// S26: why this export will use the Fujify rail when the chosen
-        /// engine cannot serve the request, or null when it serves it.
+        /// S26: why this export will use a different rail than the chosen
+        /// engine, or null when it serves the request. GreyCard writes every
+        /// exposed format, so no fallback rail exists and this stays null.
         /// </summary>
         public string? ExportEngineNote
         {
@@ -1700,16 +1667,7 @@ namespace Fujify.ViewModels
 
         private void RefreshExportEngineNote()
         {
-            try
-            {
-                ExportEngineNote = _renderEngineSeam is FallbackRenderEngine fallback
-                    ? fallback.ExportFallbackReason(BuildExportSettings())
-                    : null;
-            }
-            catch
-            {
-                ExportEngineNote = null;
-            }
+            ExportEngineNote = null;
         }
 
         public bool IsExportFormatJpeg => _exportFormat == PhotoExportFormat.Jpeg;
@@ -4154,7 +4112,7 @@ namespace Fujify.ViewModels
                     return;
                 }
 
-                if (!TryGetFujifyPixels(openImage, out _, out var decoded))
+                if (!TryGetMemoryPixels(openImage, out _, out var decoded))
                 {
                     // A preview-only engine (GreyCard) has no linear pixels
                     // of its own. The edit, geometry, lens and display-linear
@@ -4429,7 +4387,7 @@ namespace Fujify.ViewModels
                 return;
             }
 
-            if (!TryGetFujifyPixels(openImage, out var fullRaw, out var displayRaw))
+            if (!TryGetMemoryPixels(openImage, out var fullRaw, out var displayRaw))
             {
                 // Same split as the preview open: GreyCard keeps the
                 // full-resolution develop; decode the linear pixels the
@@ -4556,10 +4514,10 @@ namespace Fujify.ViewModels
 
                 IOpenImage? compareImage = IsGreyCardPreviewActive
                     ? _activeSeamDisplayImage ?? _activeSeamFullImage
-                    : FujifyOpenImage.Wrap(fullRaw, fullRaw, hasFullResolution: false, sourcePath: null);
+                    : MemoryOpenImage.Wrap(fullRaw, fullRaw, hasFullResolution: false, sourcePath: null);
                 if (compareImage == null) return;
 
-                var frame = await AuxiliaryPreviewEngine.RenderPreviewAsync(
+                var frame = await _renderEngineSeam.RenderPreviewAsync(
                     compareImage,
                     editSnapshot, baseLift, asShotK, asShotTint,
                     ApplyPreviewCapabilities(new RenderPreviewRequest(
@@ -4693,8 +4651,8 @@ namespace Fujify.ViewModels
                 float asShotK = photo.AsShotKelvin;
                 float asShotTint = photo.AsShotTint;
 
-                var frame = await AuxiliaryPreviewEngine.RenderPreviewAsync(
-                    FujifyOpenImage.Wrap(activeRaw, activeRaw, hasFullResolution: false, sourcePath: null),
+                var frame = await _renderEngineSeam.RenderPreviewAsync(
+                    MemoryOpenImage.Wrap(activeRaw, activeRaw, hasFullResolution: false, sourcePath: null),
                     editSnapshot, baseLift, asShotK, asShotTint,
                     ApplyPreviewCapabilities(new RenderPreviewRequest(
                         ForceNeutralCompare: true,
@@ -4945,7 +4903,7 @@ namespace Fujify.ViewModels
                     if (useFullRoi && _activeFullRaw != null)
                     {
                         var roiImage = _activeFullOpenImage
-                            ?? FujifyOpenImage.Wrap(
+                            ?? MemoryOpenImage.Wrap(
                                 _activeFullRaw, _activeDisplayRaw ?? _activeFullRaw,
                                 hasFullResolution: true, sourcePath: null);
                         var (previewW, previewH) = _renderEngineSeam.GetPreviewSizeAsync(
@@ -5003,7 +4961,7 @@ namespace Fujify.ViewModels
                     else
                     {
                         var draftImage = _activeSeamDisplayImage
-                            ?? FujifyOpenImage.Wrap(srcRaw, srcRaw, hasFullResolution: false, sourcePath: null);
+                            ?? MemoryOpenImage.Wrap(srcRaw, srcRaw, hasFullResolution: false, sourcePath: null);
                         var (previewW, previewH) = _renderEngineSeam.GetPreviewSizeAsync(
                             draftImage, snapshot, useFullResolution: false, applyCrop, applyStraighten,
                             CancellationToken.None).GetAwaiter().GetResult();
@@ -5263,8 +5221,6 @@ namespace Fujify.ViewModels
             {
                 prev = _thumbCts;
                 _thumbCts = null;
-                _thumbBaseRaw = null;
-                _thumbBaseKey = null;
                 _lastRenderedThumbParamsKey = null;
             }
             try { prev?.Cancel(); } catch { }
@@ -5322,75 +5278,9 @@ namespace Fujify.ViewModels
                     }
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _thumbGeneration) != gen) return;
 
-                    if (IsGreyCardPreviewActive)
-                    {
-                        await RenderFilmThumbnailsOnGreyCardAsync(
-                            photo, filePath, baseLift, asShotK, asShotTint,
-                            options, paramsKey, gen, ct).ConfigureAwait(false);
-                        return;
-                    }
-
-                    string lensKey = BuildLensCacheKey(filePath, isFull: false, snapshot);
-                    DecodedLinearRaw? tinyRaw;
-                    lock (_ctsLock)
-                    {
-                        tinyRaw = string.Equals(_thumbBaseKey, lensKey, StringComparison.Ordinal) ? _thumbBaseRaw : null;
-                    }
-
-                    if (tinyRaw == null)
-                    {
-                        var correctedPreview = GetOrComputeLensCorrectedRaw(photo, sourceRaw, snapshot, isFull: false);
-                        if (ct.IsCancellationRequested) return;
-                        tinyRaw = RenderSupport.DownsampleLinearRaw(correctedPreview, maxEdge: 112);
-                        lock (_ctsLock)
-                        {
-                            _thumbBaseRaw = tinyRaw;
-                            _thumbBaseKey = lensKey;
-                        }
-                    }
-
-                    // Keep Clarity/Texture/NR/Grain disabled in 112px miniature previews for crisp, near-instant color grading
-                    snapshot.Clarity = 0f;
-                    snapshot.Texture = 0f;
-                    snapshot.Structure = 0f;
-                    snapshot.Defringe = 0f;
-                    snapshot.Sharpness = 0f;
-                    snapshot.NoiseReduction = 0f;
-                    snapshot.ColorNoiseReduction = 0f;
-                    snapshot.RemoveHotPixels = false;
-                    snapshot.Grain = EffectStrength.Off;
-                    snapshot.GrainAmount = 0f;
-
-                    var updates = new List<(EditorFilmOption opt, WriteableBitmap wb)>(options.Count);
-                    foreach (var opt in options)
-                    {
-                        if (ct.IsCancellationRequested || Interlocked.Read(ref _thumbGeneration) != gen) return;
-                        if (opt.IsSectionHeader || (opt.RequiresOfficialLut && !opt.IsInstalled)) continue;
-
-                        snapshot.FilmProfile = opt.Id;
-                        snapshot.CustomLutId = opt.CustomLutId;
-                        var frame = await ThumbRenderEngineSeam.RenderPreviewAsync(
-                            FujifyOpenImage.Wrap(tinyRaw, tinyRaw, hasFullResolution: false, sourcePath: null),
-                            snapshot, baseLift, asShotK, asShotTint,
-                            ApplyPreviewCapabilities(new RenderPreviewRequest(
-                                ImageAlreadyTransformed: true,
-                                ApplyLensCorrection: false,
-                                ApplyStraighten: false)),
-                            ct).ConfigureAwait(false);
-
-                        if (ct.IsCancellationRequested) return;
-                        updates.Add((opt, CreateWriteableBitmap(frame.ToRenderedPhotoResult())));
-                    }
-
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        if (ct.IsCancellationRequested || Interlocked.Read(ref _thumbGeneration) != gen) return;
-                        foreach (var (opt, wb) in updates)
-                        {
-                            opt.ThumbnailPreview = wb;
-                        }
-                        _lastRenderedThumbParamsKey = paramsKey;
-                    });
+                    await RenderFilmThumbnailsOnGreyCardAsync(
+                        photo, filePath, baseLift, asShotK, asShotTint,
+                        options, paramsKey, gen, ct).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) { }
                 catch { }
@@ -5552,7 +5442,7 @@ namespace Fujify.ViewModels
                     vpH = _viewportPhysH > 100 ? _viewportPhysH : 1000;
                 }
                 var seamImage = _activeSeamFullImage
-                    ?? FujifyOpenImage.Wrap(raw, raw, hasFullResolution: false, sourcePath: null);
+                    ?? MemoryOpenImage.Wrap(raw, raw, hasFullResolution: false, sourcePath: null);
                 var request = ApplyPreviewCapabilities(new RenderPreviewRequest(
                     RoiX: x0,
                     RoiY: y0,
@@ -5744,7 +5634,7 @@ namespace Fujify.ViewModels
                 var seamImage = ReferenceEquals(raw, _activeFullRaw)
                     ? _activeSeamFullImage
                     : _activeSeamDisplayImage;
-                seamImage ??= FujifyOpenImage.Wrap(raw, raw, hasFullResolution: false, sourcePath: null);
+                seamImage ??= MemoryOpenImage.Wrap(raw, raw, hasFullResolution: false, sourcePath: null);
                 bool fullFit = ReferenceEquals(raw, _activeFullRaw);
                 int fitVpW, fitVpH;
                 lock (_ctsLock)

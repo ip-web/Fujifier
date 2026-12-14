@@ -1,4 +1,4 @@
-/*
+﻿/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -104,24 +104,6 @@ namespace Fujify.Tests
             full.Stop();
             _output.WriteLine("greycard full display: {0} ms", full.ElapsedMilliseconds);
 
-            await using var fuji = new FujifyRenderEngineAdapter(new RawPhotoRenderEngine());
-            using IOpenImage fujiImage = await fuji.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));
-            var fujiEdit = new RawEditParameters
-            {
-                FilmProfile = FilmProfileId.Neutral,
-                WhiteBalance = WhiteBalancePreset.AsShot
-            };
-            await fuji.RenderPreviewAsync(
-                fujiImage, fujiEdit, 0f, fujiImage.Metadata.AsShotKelvin,
-                fujiImage.Metadata.AsShotTint, request, CancellationToken.None);
-            fujiEdit.ExposureEv = 0.3f;
-            var fujiSw = Stopwatch.StartNew();
-            await fuji.RenderPreviewAsync(
-                fujiImage, fujiEdit, 0f, fujiImage.Metadata.AsShotKelvin,
-                fujiImage.Metadata.AsShotTint, request, CancellationToken.None);
-            fujiSw.Stop();
-            _output.WriteLine("fujify tick (EV 0.3): {0} ms", fujiSw.ElapsedMilliseconds);
-
             using var fullEngine = new GreyCardRenderEngine();
             using IOpenImage fullImage = await fullEngine.OpenAsync(
                 raw, new RenderOpenOptions(DecodeFullResolution: true, DisplayEdge: 1600));
@@ -214,37 +196,6 @@ namespace Fujify.Tests
                         : $"{vm.PreviewBitmap.PixelSize.Width}x{vm.PreviewBitmap.PixelSize.Height}");
             }
 
-            await using var fuji = new CountingEngine(
-                new FujifyRenderEngineAdapter(new RawPhotoRenderEngine()));
-            Task<IOpenImage> fujiOpen = fuji.OpenAsync(
-                raw, new RenderOpenOptions(MaxEdge: 1600));
-            PumpUntil(() => fujiOpen.IsCompleted, TimeSpan.FromSeconds(60));
-            if (!fujiOpen.IsCompleted) return;
-            using IOpenImage fujiImage = await fujiOpen;
-            var fujiEdit = new RawEditParameters
-            {
-                FilmProfile = FilmProfileId.Neutral,
-                WhiteBalance = WhiteBalancePreset.AsShot
-            };
-            var fujiVm = CreateVm(fuji, raw, fujiImage, fujiImage, fujiEdit, 0f,
-                fujiImage.Metadata.AsShotKelvin, fujiImage.Metadata.AsShotTint);
-            Task fujiWarm = InvokeRender(fujiVm);
-            PumpUntil(() => fujiWarm.IsCompleted, TimeSpan.FromSeconds(30));
-            Log("fuji warm rendered: " + fujiWarm.Status);
-            if (!fujiWarm.IsCompleted) return;
-            PumpUntil(() => true, TimeSpan.FromMilliseconds(50));
-            fujiVm.BeginInteractiveEdit();
-            int fujiBefore = fuji.RenderCount;
-            var fujiSw = Stopwatch.StartNew();
-            fujiVm.ExposureEv = 0.3f;
-            PumpUntil(() => fuji.RenderCount > fujiBefore, TimeSpan.FromSeconds(20));
-            PumpUntil(() => true, TimeSpan.FromMilliseconds(30));
-            fujiSw.Stop();
-            _output.WriteLine(
-                "vm fujify tick (EV 0.3): {0} ms; renders {1}; preview {2}",
-                fujiSw.ElapsedMilliseconds, fuji.RenderCount - fujiBefore,
-                fujiVm.PreviewBitmap == null ? "null"
-                    : $"{fujiVm.PreviewBitmap.PixelSize.Width}x{fujiVm.PreviewBitmap.PixelSize.Height}");
         }
 
         private static PhotoEditorViewModel CreateVm(
@@ -259,7 +210,6 @@ namespace Fujify.Tests
                 new NoopDialogService(),
                 new ThumbnailService(),
                 new NoopMetadataService(),
-                seam,
                 seam);
             var item = new EditorPhotoItem(path);
             item.EditParameters = edit;

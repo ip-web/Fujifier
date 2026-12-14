@@ -1,4 +1,4 @@
-/*
+﻿/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -297,19 +297,6 @@ namespace Fujify.Tests
                 Assert.True(sum > 0);
             }
 
-            await using var fallback = new FallbackRenderEngine(
-                new GreyCardRenderEngine(),
-                new FujifyRenderEngineAdapter(new RawPhotoRenderEngine()));
-            if (!fallback.Capabilities.IsAvailable) return;
-            using var fallbackImage = await fallback.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));
-            var served = await fallback.RenderDisplayLinearAsync(
-                fallbackImage, NeutralEdit(), 0f,
-                fallbackImage.Metadata.AsShotKelvin, fallbackImage.Metadata.AsShotTint,
-                new RenderPreviewRequest(
-                    RoiW: fallbackImage.Width, RoiH: fallbackImage.Height,
-                    TargetWidth: 256, TargetHeight: 170));
-            Assert.NotNull(served);
-            Assert.Equal(256 * 170, served!.Width * served.Height);
         }
 
         private static RawEditParameters NeutralEdit() => new()

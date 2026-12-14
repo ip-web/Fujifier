@@ -901,9 +901,9 @@ namespace Fujify.Tests
         private static Task<float> ComputeLiftAsync(
             string rawPath, DecodedLinearRaw decoded, int dr)
         {
-            var renderer = new RawPhotoRenderEngine();
+            var renderer = RenderSupport.ComputeNormalizedBaseLiftEv;
             return Task.Run(
-                () => renderer.ComputeNormalizedBaseLiftEv(rawPath, decoded, dr));
+                () => renderer(rawPath, decoded, dr));
         }
     }
 }
