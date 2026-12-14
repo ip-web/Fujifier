@@ -1,0 +1,343 @@
+/*
+ * This file is part of Fujify.
+ *
+ * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+
+namespace Fujify.Services.Camera.Spektrafilm
+{
+    /// <summary>
+    /// Headless Spektrafilm generation: resolves a film (and optional print paper)
+    /// from the embedded spectral models and builds the 65^3 RGBA tables with the
+    /// default upstream tuning. The camera, renderer and UI are wired in a later
+    /// step; nothing here touches them.
+    ///
+    /// The engine profiles are CC BY-SA 4.0 and the colour-science constants
+    /// BSD-3; both are attributed in THIRD_PARTY_NOTICES.md and beside the code.
+    /// </summary>
+    internal sealed class SpektrafilmService
+    {
+        private const int CacheCapacity = 4;
+
+        public static SpektrafilmService Instance { get; } = new();
+
+        private readonly object _cacheLock = new();
+        private readonly Dictionary<string, SpektrafilmGenerated> _cache = new(StringComparer.Ordinal);
+        private readonly Queue<string> _cacheOrder = new();
+
+        private readonly object _modelLock = new();
+        private readonly Dictionary<string, byte[]> _models = new(StringComparer.Ordinal);
+        private SpektrafilmManifest? _manifest;
+        private string? _manifestError;
+        private bool _manifestAttempted;
+
+        private readonly object _generateLock = new();
+
+        public bool IsAvailable => SpektrafilmNative.IsAvailable;
+
+        public string? AvailabilityError => SpektrafilmNative.IsAvailable
+            ? null
+            : SpektrafilmNative.LoadError ?? "spektrafilm_ffi is unavailable.";
+
+        /// <summary>The vendored manifest, or null when the assets are missing.</summary>
+        public SpektrafilmManifest? Manifest
+        {
+            get
+            {
+                EnsureManifest(out SpektrafilmManifest? manifest, out _);
+                return manifest;
+            }
+        }
+
+        /// <summary>
+        /// Builds the film and print tables for a film and paper with the default
+        /// tuning. Pass a null paper for a direct scan (required for positive
+        /// films). Results are cached by film/paper/options.
+        /// </summary>
+        public bool TryGenerate(
+            string filmId,
+            string? paperId,
+            out SpektrafilmGenerated? result,
+            out string? error) =>
+            TryGenerate(filmId, paperId, SpektrafilmOptions.CreateDefault(), buildGraph: false, out result, out error);
+
+        public bool TryGenerate(
+            string filmId,
+            string? paperId,
+            SpektrafilmOptions options,
+            bool buildGraph,
+            out SpektrafilmGenerated? result,
+            out string? error)
+        {
+            result = null;
+            if (!IsAvailable)
+            {
+                error = AvailabilityError;
+                return false;
+            }
+            if (SpektrafilmNative.NativeAbi != SpektrafilmNative.AbiVersion)
+            {
+                error = $"spektrafilm_ffi is ABI v{SpektrafilmNative.NativeAbi}, expected v{SpektrafilmNative.AbiVersion}.";
+                return false;
+            }
+            if (!EnsureManifest(out SpektrafilmManifest? manifest, out error) || manifest == null)
+            {
+                return false;
+            }
+            if (!manifest.Films.TryGetValue(filmId, out SpektrafilmFilmEntry? film))
+            {
+                error = $"Unknown Spektrafilm film '{filmId}' ({manifest.Films.Count} vendored).";
+                return false;
+            }
+            SpektrafilmPrintEntry? paper = null;
+            if (paperId != null && !manifest.Prints.TryGetValue(paperId, out paper))
+            {
+                error = $"Unknown Spektrafilm paper '{paperId}' ({manifest.Prints.Count} vendored).";
+                return false;
+            }
+
+            bool positive = string.Equals(film.Type, "positive", StringComparison.OrdinalIgnoreCase);
+            bool directScan = paper == null;
+            if (positive && !directScan)
+            {
+                error = $"A positive film ({filmId}) is scanned directly; pick no print paper.";
+                return false;
+            }
+
+            string sharedKey = SpektrafilmModelKeys.Shared(manifest);
+            string modelFilmKey = SpektrafilmModelKeys.ModelFilm(sharedKey, film.Model, positive);
+            string filmKey = SpektrafilmModelKeys.FilmStage(modelFilmKey, directScan);
+            string? printKey = paper == null
+                ? null
+                : SpektrafilmModelKeys.PrintStage(modelFilmKey, paperId!, paper.Model);
+            string cacheKey = $"{filmKey}|{printKey}|{options.CacheKey()}|graph={buildGraph}";
+
+            lock (_cacheLock)
+            {
+                if (_cache.TryGetValue(cacheKey, out SpektrafilmGenerated? cached))
+                {
+                    result = cached;
+                    error = null;
+                    return true;
+                }
+            }
+
+            // One generation at a time; the native bridge serializes its model
+            // cache anyway, and a miss must not race two full builds.
+            lock (_generateLock)
+            {
+                lock (_cacheLock)
+                {
+                    if (_cache.TryGetValue(cacheKey, out SpektrafilmGenerated? cached))
+                    {
+                        result = cached;
+                        error = null;
+                        return true;
+                    }
+                }
+
+                if (!TryLoadModel(manifest.Shared, out byte[]? sharedData, out error) ||
+                    !TryLoadModel(film.Model, out byte[]? filmData, out error))
+                {
+                    return false;
+                }
+                byte[]? paperBytes = paper == null ? null : LoadModelBytes(paper.Model, out error);
+                if (paper != null && paperBytes == null) return false;
+
+                var request = new SpektrafilmGenerateRequest(
+                    sharedKey,
+                    filmKey,
+                    sharedData!,
+                    filmData!,
+                    paper != null ? paperId : null,
+                    paperBytes,
+                    Positive: positive,
+                    DirectScan: directScan,
+                    BuildFilm: true,
+                    BuildPrint: paper != null,
+                    options.FilmOptions,
+                    options.PrintOptions,
+                    options.FilmDyeOrder,
+                    options.PaperDyeOrder,
+                    options.ScanOptions,
+                    BuildGraph: buildGraph,
+                    NeedsGlare: false,
+                    NeedsGrain: false);
+
+                long started = Stopwatch.GetTimestamp();
+                if (!SpektrafilmNative.TryGenerate(request, out float[][] tables, out error))
+                {
+                    return false;
+                }
+
+                int expected = buildGraph ? 9 : 2;
+                if (tables.Length != expected)
+                {
+                    error = $"The Spektrafilm engine returned {tables.Length} tables, expected {expected}.";
+                    return false;
+                }
+                if (!ValidateLut(tables[0], "film", out error))
+                {
+                    return false;
+                }
+                if (paper != null && !ValidateLut(tables[1], "print", out error))
+                {
+                    return false;
+                }
+                if (buildGraph)
+                {
+                    for (int i = 2; i < tables.Length; i++)
+                    {
+                        if (tables[i].Any(value => !float.IsFinite(value)))
+                        {
+                            error = $"The Spektrafilm graph table {i} has non-finite values.";
+                            return false;
+                        }
+                    }
+                }
+
+                result = new SpektrafilmGenerated(
+                    filmKey,
+                    printKey,
+                    filmId,
+                    paperId,
+                    tables[0],
+                    paper != null ? tables[1] : null,
+                    buildGraph ? tables.Skip(2).ToArray() : null);
+
+                lock (_cacheLock)
+                {
+                    _cache[cacheKey] = result;
+                    _cacheOrder.Enqueue(cacheKey);
+                    while (_cacheOrder.Count > CacheCapacity)
+                    {
+                        _cache.Remove(_cacheOrder.Dequeue());
+                    }
+                }
+
+                double elapsedMs = (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
+                Debug.WriteLine($"[SpektrafilmService] generated film={filmId} paper={paperId ?? "-"} " +
+                                $"graph={buildGraph} in {elapsedMs:F0}ms");
+                error = null;
+                return true;
+            }
+        }
+
+        private bool TryLoadModel(SpektrafilmModelEntry entry, out byte[]? data, out string? error)
+        {
+            data = LoadModelBytes(entry, out error);
+            return data != null;
+        }
+
+        private byte[]? LoadModelBytes(SpektrafilmModelEntry entry, out string? error)
+        {
+            lock (_modelLock)
+            {
+                if (_models.TryGetValue(entry.Sha256, out byte[]? cached))
+                {
+                    error = null;
+                    return cached;
+                }
+            }
+            if (!SpektrafilmAssets.TryLoadModel(entry, out byte[]? data, out error) || data == null)
+            {
+                return null;
+            }
+            lock (_modelLock)
+            {
+                _models[entry.Sha256] = data;
+            }
+            return data;
+        }
+
+        private bool EnsureManifest(out SpektrafilmManifest? manifest, out string? error)
+        {
+            lock (_modelLock)
+            {
+                if (_manifestAttempted)
+                {
+                    manifest = _manifest;
+                    error = _manifestError;
+                    return manifest != null;
+                }
+                _manifestAttempted = true;
+                if (SpektrafilmAssets.TryLoadManifest(out _manifest, out string? failure))
+                {
+                    // Cross-check the native count so a stale embedded model set is
+                    // reported instead of silently generating from fewer films.
+                    int nativeCount = SpektrafilmNative.NativeFilmCount;
+                    if (nativeCount != 0 && _manifest != null &&
+                        nativeCount != _manifest.Films.Count + _manifest.Prints.Count)
+                    {
+                        Debug.WriteLine($"[SpektrafilmService] film count mismatch: native {nativeCount}, " +
+                                        $"assets {_manifest.Films.Count + _manifest.Prints.Count}");
+                    }
+                    _manifestError = null;
+                }
+                else
+                {
+                    _manifestError = failure;
+                }
+                manifest = _manifest;
+                error = _manifestError;
+                return manifest != null;
+            }
+        }
+
+        private static bool ValidateLut(float[] table, string which, out string? error)
+        {
+            if (table.Length != SpektrafilmNative.CubeFloats)
+            {
+                error = $"The Spektrafilm {which} table has {table.Length} floats, expected {SpektrafilmNative.CubeFloats}.";
+                return false;
+            }
+            for (int i = 0; i < table.Length; i += 4)
+            {
+                float r = table[i], g = table[i + 1], b = table[i + 2], a = table[i + 3];
+                if (!float.IsFinite(r) || !float.IsFinite(g) || !float.IsFinite(b) || !float.IsFinite(a))
+                {
+                    error = $"The Spektrafilm {which} table has a non-finite value.";
+                    return false;
+                }
+                if (a != 1f || r < 0f || r > 1f || g < 0f || g > 1f || b < 0f || b > 1f)
+                {
+                    error = $"The Spektrafilm {which} table has an out-of-domain value.";
+                    return false;
+                }
+            }
+            error = null;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// One generated stage pair: the film LUT, the optional print LUT, and the
+    /// seven spatial graph tables when requested. Linear ProPhoto RGB, 65^3 RGBA.
+    /// </summary>
+    internal sealed record SpektrafilmGenerated(
+        string FilmKey,
+        string? PrintKey,
+        string FilmId,
+        string? PaperId,
+        float[] FilmTable,
+        float[]? PrintTable,
+        float[][]? GraphTables);
+}

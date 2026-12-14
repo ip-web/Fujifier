@@ -43,6 +43,16 @@
     <EmbeddedResource Include="..\native\vendor\fotufilm\assets\rec2020-reflectance-prior.coeff"
                       LogicalName="Fujifier.Fotufilm.rec2020-reflectance-prior.coeff"
                       Condition="Exists('..\native\vendor\fotufilm\assets\rec2020-reflectance-prior.coeff')" />
+    <!-- Spektrafilm spectral models and their manifest travel as embedded
+         resources so every device head generates LUTs from the assembly. The
+         manifest SHA-256 and exact lengths are re-verified at load; the
+         CC BY-SA 4.0 profiles remain in the vendored tree. -->
+    <EmbeddedResource Include="..\native\vendor\spektrafilm\assets\manifest.json"
+                      LogicalName="Fujifier.Spektrafilm.manifest.json"
+                      Condition="Exists('..\native\vendor\spektrafilm\assets\manifest.json')" />
+    <EmbeddedResource Include="..\native\vendor\spektrafilm\assets\model\*.spkm"
+                      LogicalName="Fujifier.Spektrafilm.model.%(Filename)%(Extension)"
+                      Condition="Exists('..\native\vendor\spektrafilm\assets\model')" />
     <!-- S-L5: the notice files ship beside the application. -->
     <Content Include="..\THIRD_PARTY_NOTICES.md"
              Link="THIRD_PARTY_NOTICES.md"
