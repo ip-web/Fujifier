@@ -2403,3 +2403,46 @@ The touched Slow/Study classes also passed: `BaseLiftIdentityTests`,
 (Spektrafilm round-trip included) are 140 total (90 Fast, 20 Native, 8 Slow,
 22 Study). `RenderEngineContractTests` left the
 serial heavy list (peak ~106 MB); `PhotoEditorTests` stays.
+
+## Spektrafilm display-LUT composer gate record (smoke)
+
+Composer gate record, 2026-12-14, Spektrafilm pointwise preview LUT. The new
+`SpektrafilmPreviewComposer` bakes the realtime spectral tone path of
+`raw/SpektrafilmToneAlgorithm.kt` over the S2 `spektra_generate` tables into one
+65^3 display-sRGB LUT: display sRGB -> sRGB EOTF -> linear sRGB D65 -> linear
+ProPhoto D50 (documented sRGB/XYZ + Bradford D65->D50 + ProPhoto D50 product,
+exact inverse) -> /2.88 -> ProPhoto encode -> film cube (tetrahedral, RGBA
+`((b*65+g)*65+r)*4` layout) -> [/1.5 -> print cube] -> ProPhoto decode -> linear
+ProPhoto -> linear sRGB -> clamp [0,1] -> sRGB OETF. The scan/dye/development and
+output-gamut mapping are baked into the engine cubes (Scanner::scan with the
+default Cam16 gamut, knee {0,1,6}); the other gamut algorithms stay engine-side
+and are unverified here. Spatial stages (diffusion, halation, glare, scanner
+blur/unsharp, DIR, grain) are excluded, like the Fotufilm preview bake. Output
+is RGB `((b*65+g)*65+r)*3`, matching `LutCube3D`/`FotufilmPreviewLut`; nothing
+is wired to the camera, renderer or UI.
+
+`SpektrafilmService.TryComposePreviewLut(film, paper?, options?)` caches by
+film/paper/options. No version bump, no Fotufilm/Fujifier path touched.
+
+Smoke (`feat/spektrafilm-compose`, commit `102b9b7`, merged `--no-ff` as
+`e2378ef` on `be65a05`): 16/16 green, 0 failed, 0 skipped.
+`SpektrafilmComposeTests` 6 — sRGB EOTF/OETF vectors (0.04045/0.0031308,
+0.5/0.21404114), ProPhoto transfer (2^-9/2^-5 toe, 0.18 -> 0.385662, round
+trips), sRGB white -> linear ProPhoto `0.9999999/1.0000001/1.0000000` and the
+matrix round trip. `kodak_portra_400` + `kodak_portra_endura` compose to 65^3
+RGB, all finite in [0,1], range [0.0000, 0.8940]; neutral axis 0.5 ->
+`0.4981/0.5048/0.5042`, black `0.0497/0.0533/0.0659`, white
+`0.8173/0.8207/0.8197`, max neutral spread 0.0126, luminance rising 0.0043 ->
+0.6381. `fujifilm_velvia_100` direct scan: range [0.0000, 0.8729], neutral 0.5
+-> `0.5230/0.5107/0.5136`. Two direct composes are bit-identical
+(`2fc8ebab…`) and the service returns the cached instance.
+`SpektrafilmRoundTripTests` 4 and `GreyCardByteIdentityTests` 6/6 with the six
+asserted hashes unchanged (D60 `f8f006eb…`/`35abebdf…`, X-T4
+`3b50d575…`/`f229fdb2…`, Z6 `83960d97…`/`1fe739e2…`). Builds: core Debug
+win-x64, Android Release arm64 APK and iOS Release ios-arm64 unsigned, all
+0 warnings / 0 errors. `master` verified at `be65a05` before and after;
+merge-tree `wip/engine-switch` × `master` and `master` ×
+`feat/spektrafilm-compose` both clean.
+
+Runtime-verified on Windows (real tables through the DLL). Device-unverified:
+Android composition and iOS linking; camera/GL wiring is a later step.
