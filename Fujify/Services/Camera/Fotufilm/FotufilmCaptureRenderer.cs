@@ -25,13 +25,11 @@ using Fujify.Services.PhotoEditor;
 namespace Fujify.Services.Camera.Fotufilm
 {
     /// <summary>
-    /// Grades stills and burst frames with the same composed 65^3 display-sRGB
-    /// Fotufilm LUT the CPU preview samples. The colour step is the preview
-    /// renderer's tetrahedral sampler, so a graded pixel is pointwise-identical
-    /// to the viewfinder for the same input. Only the capture plumbing (JPEG
-    /// decode, mirror, aspect crop, encode) lives here. Spatial stages — scene
-    /// metering and grain tiles — are deliberately not applied yet; they belong
-    /// to a later full-engine capture step.
+    /// The Fotufilm capture identity: resolves the composed 65^3 display-sRGB
+    /// cube for a recipe (preview cache first, one compose otherwise) and keeps
+    /// the Fotufilm-typed entry points used by its tests. The grading itself is
+    /// <see cref="EngineCaptureRenderer"/>, shared with Spektrafilm, so a graded
+    /// pixel is pointwise-identical to the viewfinder for the same input.
     /// </summary>
     public sealed class FotufilmCaptureRenderer
     {
@@ -41,7 +39,7 @@ namespace Fujify.Services.Camera.Fotufilm
         /// </summary>
         public const bool DefaultExpandDisplayLinearToSceneLinear = false;
 
-        private readonly FotufilmPreviewRenderer _renderer = new();
+        private readonly EngineCaptureRenderer _capture = new();
 
         /// <summary>
         /// Picks the capture LUT for a recipe snapshot: the preview tracker's cached
@@ -116,29 +114,10 @@ namespace Fujify.Services.Camera.Fotufilm
             bool exportUltraHdr = false,
             bool mirrorHorizontal = false,
             string? aspectRatio = null,
-            CancellationToken ct = default)
-        {
-            await Task.Run(() =>
-            {
-                var (srcBytes, width, height) = RealTimeFilmPreviewRenderer.DecodeJpegToBgra(inputJpegPath);
-                if (mirrorHorizontal)
-                {
-                    byte[] flipped = new byte[srcBytes.Length];
-                    CameraCaptureMirror.FlipBgraHorizontal(srcBytes, width, height, flipped);
-                    srcBytes = flipped;
-                }
-
-                var crop = CameraAspectRatio.CropBgra(srcBytes, width, height, aspectRatio);
-                int cropWidth = crop.Width;
-                int cropHeight = crop.Height;
-                byte[] dstBytes = GradeCropped(crop.Bytes, cropWidth, cropHeight, lut);
-                ct.ThrowIfCancellationRequested();
-                RealTimeFilmPreviewRenderer.EncodeBgraJpegToFile(
-                    dstBytes, cropWidth, cropHeight, outputJpegPath, jpegQuality, exportUltraHdr);
-            }, ct).ConfigureAwait(false);
-
-            return outputJpegPath;
-        }
+            CancellationToken ct = default) =>
+            await _capture.ApplyRecipeToJpegFileAsync(
+                inputJpegPath, outputJpegPath, ToCaptureLut(lut), jpegQuality,
+                exportUltraHdr, mirrorHorizontal, aspectRatio, ct).ConfigureAwait(false);
 
         /// <summary>
         /// Grades an already-decoded burst frame with the group's single prepared
@@ -154,21 +133,10 @@ namespace Fujify.Services.Camera.Fotufilm
             int jpegQuality = 95,
             bool exportUltraHdr = false,
             string? aspectRatio = null,
-            CancellationToken ct = default)
-        {
-            await Task.Run(() =>
-            {
-                var crop = CameraAspectRatio.CropBgra(srcBgra, width, height, aspectRatio);
-                int cropWidth = crop.Width;
-                int cropHeight = crop.Height;
-                byte[] dstBytes = GradeCropped(crop.Bytes, cropWidth, cropHeight, lut);
-                ct.ThrowIfCancellationRequested();
-                RealTimeFilmPreviewRenderer.EncodeBgraJpegToFile(
-                    dstBytes, cropWidth, cropHeight, outputJpegPath, jpegQuality, exportUltraHdr);
-            }, ct).ConfigureAwait(false);
-
-            return outputJpegPath;
-        }
+            CancellationToken ct = default) =>
+            await _capture.ApplyLutToBgraJpegFileAsync(
+                srcBgra, width, height, outputJpegPath, ToCaptureLut(lut), jpegQuality,
+                exportUltraHdr, aspectRatio, ct).ConfigureAwait(false);
 
         /// <summary>
         /// The one colour step shared by still and burst capture: the preview
@@ -176,10 +144,9 @@ namespace Fujify.Services.Camera.Fotufilm
         /// lattice colour returns that lattice value exactly.
         /// </summary>
         internal byte[] GradeCropped(byte[] srcBgra, int width, int height, FotufilmPreviewLut lut)
-        {
-            byte[] dstBytes = new byte[width * height * 4];
-            _renderer.ApplyToPreviewBgra(srcBgra, width, height, dstBytes, lut);
-            return dstBytes;
-        }
+            => _capture.GradeCropped(srcBgra, width, height, ToCaptureLut(lut));
+
+        private static EngineCaptureLut ToCaptureLut(FotufilmPreviewLut lut) =>
+            new(lut.Rgb, lut.Dimension);
     }
-}
+}

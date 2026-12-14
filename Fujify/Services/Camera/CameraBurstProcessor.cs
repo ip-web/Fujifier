@@ -25,6 +25,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Fujify.Services.Camera.Fotufilm;
+using Fujify.Services.Camera.Spektrafilm;
 using Fujify.Services.PhotoEditor;
 
 namespace Fujify.Services.Camera
@@ -53,7 +54,7 @@ namespace Fujify.Services.Camera
     public sealed class CameraBurstProcessor
     {
         private readonly RealTimeFilmPreviewRenderer _renderer;
-        private readonly FotufilmCaptureRenderer _fotufilmCapture = new();
+        private readonly EngineCaptureRenderer _engineCapture = new();
         private int _inFlight;
         private int _peakInFlight;
 
@@ -76,6 +77,7 @@ namespace Fujify.Services.Camera
             string? aspectRatio = null,
             Action<CameraBurstGradedFrame>? frameGraded = null,
             FotufilmPreviewLut? cachedPreviewLut = null,
+            SpektrafilmPreviewLut? cachedSpektrafilmPreviewLut = null,
             CancellationToken ct = default)
         {
             ArgumentNullException.ThrowIfNull(recipe);
@@ -91,17 +93,15 @@ namespace Fujify.Services.Camera
             {
                 Directory.CreateDirectory(outputDirectory);
 
-                // The Fotufilm look is resolved once for the whole group: every frame is
+                // The engine cube is resolved once for the whole group: every frame is
                 // sampled from this one cube, and a mid-burst compose cannot change it.
-                // When the engine is Fotufilm but no cube can be produced (native absent,
-                // compose failure), the group falls back to the Fujifier capture path.
-                FotufilmPreviewLut? fotufilmLut = null;
-                bool useFotufilm = snapshot.RenderingEngine == RenderingEngine.Fotufilm &&
-                    FotufilmCaptureRenderer.TryResolveLut(
-                        snapshot.RenderingEngine, snapshot.FotufilmStock, snapshot.FotufilmDocument,
-                        FotufilmCaptureRenderer.DefaultExpandDisplayLinearToSceneLinear,
-                        cachedPreviewLut, FotufilmCaptureRenderer.ComposeViaService, out fotufilmLut);
-                if (!useFotufilm)
+                // When the engine is Fotufilm/Spektrafilm but no cube can be produced
+                // (native absent, compose failure), the group falls back to the
+                // Fujifier capture path.
+                bool hasEngineCapture = CameraCaptureEngineRouter.TryResolveLut(
+                    snapshot, cachedPreviewLut, cachedSpektrafilmPreviewLut,
+                    out EngineCaptureLut? captureLut);
+                if (!hasEngineCapture)
                 {
                     _renderer.RebuildCompositeLut(snapshot);
                 }
@@ -128,10 +128,10 @@ namespace Fujify.Services.Camera
                         {
                             CameraBurstYuvConverter.ConvertToBgra(frame, bgra);
                         }
-                        if (useFotufilm)
+                        if (hasEngineCapture)
                         {
-                            await _fotufilmCapture.ApplyLutToBgraJpegFileAsync(
-                                bgra, frame.Width, frame.Height, path, fotufilmLut!,
+                            await _engineCapture.ApplyLutToBgraJpegFileAsync(
+                                bgra, frame.Width, frame.Height, path, captureLut!.Value,
                                 jpegQuality, exportUltraHdr, aspectRatio, ct).ConfigureAwait(false);
                         }
                         else
