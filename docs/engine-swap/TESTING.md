@@ -2446,3 +2446,39 @@ merge-tree `wip/engine-switch` × `master` and `master` ×
 
 Runtime-verified on Windows (real tables through the DLL). Device-unverified:
 Android composition and iOS linking; camera/GL wiring is a later step.
+
+## Spektrafilm selector gate record (smoke)
+
+Selector gate record, 2026-12-14. The Spektrafilm engine is now selectable: the
+`PhotoCameraView` engine pill is enabled, the rail lists the 20 vendored films,
+and an 8-paper selector appears in the options sheet only when a negative film
+is selected. Selecting a film/paper persists `SpektrafilmFilm`,
+`SpektrafilmPaper` (null for direct-scan positives) and leaves `SpektrafilmOptions`
+null, then composes `SpektrafilmService.TryComposePreviewLut` into a
+`SpektrafilmPreviewLutTracker` cache. No preview/GL/capture path changed and no
+Fujifier/Fotufilm rail behavior changed; Fujifier and Fotufilm recipes keep their
+exact JSON (three fields are `WhenWritingNull`), and `SpektrafilmPaper` defaults
+to `kodak_portra_endura` for negatives (4 positives scan directly, needing none).
+
+Smoke (`feat/spektrafilm-selector`, commit `7ba0e49`, merged `--no-ff` as
+`a176876` on `1449fa0`): 44/44 green, 0 failed, 0 skipped.
+`SpektrafilmSelectorTests` 5 — catalogue 20 films (4 positive)/8 papers, positive
+direct-scan vs negative default-paper, negative selection persists the paper and
+shows the selector, positive clears it and hides the selector, and
+compose-on-selection yields a finite 65^3 display-sRGB cube for
+`kodak_portra_400` + `kodak_portra_endura`. `CameraEngineSelectionTests` (rail
+follows all three engines), `CameraRecipeRoundTripTests` (3 new fields),
+`RecipeSchemaNoOpTests` (new fields default/reset null, unchanged GreyCard JSON),
+`RenderEngineControlSupportTests` (CameraOnlyFields), `PreviewLutAtlasPackerTests`,
+and `SpektrafilmComposeTests` stay green. `GreyCardByteIdentityTests` 6/6 with the
+six asserted hashes unchanged (D60 `f8f006eb…`/`35abebdf…`, X-T4
+`3b50d575…`/`f229fdb2…`, Z6 `83960d97…`/`1fe739e2…`). Builds: core Debug win-x64,
+Android Release arm64 APK and iOS Release ios-arm64 unsigned, all 0 warnings /
+0 errors. `master` verified at `1449fa0`; merge-tree `wip/engine-switch` ×
+`master` and `master` × `feat/spektrafilm-selector` both clean. Found-not-fixed:
+`PreviewLutAtlasPacker` reads a red-major cube while the composer record docs
+claim blue-major; left as a TODO for the S5 atlas wiring (tests pin the current
+order).
+
+Runtime-verified on Windows (real `spektrafilm_ffi.dll` compose). Device-unverified:
+Android/iOS composition, the rail interaction, and the capture/GL wiring (S5/S6).
