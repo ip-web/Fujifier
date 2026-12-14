@@ -19,16 +19,19 @@
 
 using System;
 using System.Threading.Tasks;
+using Fujify.Services.Camera.Spektrafilm;
 using Fujify.Services.PhotoEditor;
 
 namespace Fujify.Services.Camera.Fotufilm
 {
     /// <summary>
-    /// Applies the composed Fotufilm 65^3 display-sRGB preview LUT to a BGRA camera
-    /// frame, pointwise (tetrahedral, clamped) — the composer already excludes the
-    /// spatial grain/halation stages, so this matches the upstream flat-field bake.
-    /// It is additive to <see cref="RealTimeFilmPreviewRenderer"/>: the Fujifier
-    /// composite path is untouched and the engine router picks one or the other.
+    /// Applies a composed 65^3 display-sRGB preview LUT to a BGRA camera frame,
+    /// pointwise (tetrahedral, clamped) — the composers already exclude the
+    /// spatial grain/halation stages, so this matches the upstream flat-field
+    /// bake. Shared by the Fotufilm and Spektrafilm previews, which both hand it
+    /// a blue-major display-sRGB cube. It is additive to
+    /// <see cref="RealTimeFilmPreviewRenderer"/>: the Fujifier composite path is
+    /// untouched and the engine router picks one or the other.
     /// </summary>
     public sealed class FotufilmPreviewRenderer
     {
@@ -36,16 +39,28 @@ namespace Fujify.Services.Camera.Fotufilm
             byte[] srcBgra, int width, int height, byte[] dstBgra,
             FotufilmPreviewLut lut, int[]? lumaHistogram256 = null)
         {
-            if (lut == null || width <= 0 || height <= 0 ||
+            ApplyToPreviewBgra(
+                srcBgra, width, height, dstBgra, lut?.Rgb, lut?.Dimension ?? 0, lumaHistogram256);
+        }
+
+        /// <summary>
+        /// Applies a blue-major display-sRGB cube directly. <paramref name="dimension"/>
+        /// must match the cube's side; a null or short cube leaves the frame untouched.
+        /// </summary>
+        public void ApplyToPreviewBgra(
+            byte[] srcBgra, int width, int height, byte[] dstBgra,
+            float[]? rgb, int dimension, int[]? lumaHistogram256 = null)
+        {
+            if (rgb == null || width <= 0 || height <= 0 ||
                 srcBgra == null || dstBgra == null ||
                 srcBgra.Length < width * height * 4 || dstBgra.Length < width * height * 4)
             {
                 return;
             }
-            int n = lut.Dimension;
-            if (n < 2 || lut.Rgb == null || lut.Rgb.Length != n * n * n * 3) return;
+            int n = dimension;
+            if (n < 2 || rgb.Length != n * n * n * 3) return;
 
-            var cube = new LutCube3D(n, lut.Rgb);
+            var cube = new LutCube3D(n, rgb);
             if (lumaHistogram256 != null)
             {
                 Array.Clear(lumaHistogram256, 0, Math.Min(256, lumaHistogram256.Length));
@@ -110,14 +125,23 @@ namespace Fujify.Services.Camera.Fotufilm
                 new LutCube3D(lut.Dimension, lut.Rgb), r, g, b, out outR, out outG, out outB);
         }
 
+        internal static void Sample(
+            float[] rgb, int dimension, float r, float g, float b,
+            out float outR, out float outG, out float outB)
+        {
+            FLog2ColorPipeline.SampleTetrahedral(
+                new LutCube3D(dimension, rgb), r, g, b, out outR, out outG, out outB);
+        }
+
         private static byte ToByte(float value) =>
             (byte)Math.Clamp((int)(value * 255f + 0.5f), 0, 255);
     }
 
     /// <summary>
-    /// Picks the CPU preview look for the active rendering engine. Fotufilm uses
-    /// the composed LUT when one is available; anything else — including a missing
-    /// LUT or a failed compose — keeps today's Fujifier composite path.
+    /// Picks the CPU preview look for the active rendering engine. Fotufilm and
+    /// Spektrafilm use their composed display-sRGB LUT through the same 65^3
+    /// tetrahedral sampler when one is available; anything else — including a
+    /// missing LUT or a failed compose — keeps today's Fujifier composite path.
     /// </summary>
     public static class CameraPreviewEngineRouter
     {
@@ -131,6 +155,40 @@ namespace Fujify.Services.Camera.Fotufilm
             if (n < 2 || lut.Rgb == null || lut.Rgb.Length != n * n * n * 3) return false;
             renderer.ApplyToPreviewBgra(srcBgra, width, height, dstBgra, lut, lumaHistogram256);
             return true;
+        }
+
+        public static bool TryApplySpektrafilm(
+            RenderingEngine engine, SpektrafilmPreviewLut? lut, FotufilmPreviewRenderer renderer,
+            byte[] srcBgra, int width, int height, byte[] dstBgra,
+            int[]? lumaHistogram256 = null)
+        {
+            if (engine != RenderingEngine.Spektrafilm || lut == null || renderer == null) return false;
+            int n = lut.Dimension;
+            if (n < 2 || lut.Rgb == null || lut.Rgb.Length != n * n * n * 3) return false;
+            renderer.ApplyToPreviewBgra(
+                srcBgra, width, height, dstBgra, lut.Rgb, n, lumaHistogram256);
+            return true;
+        }
+
+        /// <summary>
+        /// Applies the look for the active engine. Returns false when the engine
+        /// keeps the Fujifier composite: Fujifier itself, or an engine whose LUT is
+        /// still composing / unavailable / malformed.
+        /// </summary>
+        public static bool TryApply(
+            RenderingEngine engine, FotufilmPreviewLut? fotufilm, SpektrafilmPreviewLut? spektrafilm,
+            FotufilmPreviewRenderer renderer,
+            byte[] srcBgra, int width, int height, byte[] dstBgra,
+            int[]? lumaHistogram256 = null)
+        {
+            return engine switch
+            {
+                RenderingEngine.Fotufilm => TryApplyFotufilm(
+                    engine, fotufilm, renderer, srcBgra, width, height, dstBgra, lumaHistogram256),
+                RenderingEngine.Spektrafilm => TryApplySpektrafilm(
+                    engine, spektrafilm, renderer, srcBgra, width, height, dstBgra, lumaHistogram256),
+                _ => false
+            };
         }
     }
 }
