@@ -2482,3 +2482,48 @@ order).
 
 Runtime-verified on Windows (real `spektrafilm_ffi.dll` compose). Device-unverified:
 Android/iOS composition, the rail interaction, and the capture/GL wiring (S5/S6).
+
+## Spektrafilm live preview gate record (smoke)
+
+Preview-wiring gate, 2026-12-14, Spektrafilm CPU + Android GL. The camera frame
+loop now routes `RenderingEngine.Spektrafilm` through
+`CameraPreviewEngineRouter.TryApply` into the shared `FotufilmPreviewRenderer`
+sampler (65^3 tetrahedral over the S3 display-sRGB cube), and
+`SyncGpuPreviewShader` pushes the same cube to the GL viewfinder through the
+generalized engine-LUT path (payload `EngineLutSize`/`EngineLutDataRgb`, shader
+`uEngineLut`, formerly `FotufilmLutSize`/`uFotufilm`) instead of a second
+near-identical branch. Under either engine the shader samples only the atlas:
+no flash, sharpness, HDF, halation, grain, Local Laplacian tone or soft-light.
+Compose completion now resyncs the shader; a null/failed cube keeps the
+Fujifier preview and reports "using the Fujifier preview". Fujifier and
+Fotufilm CPU branches are unchanged; the frame loop reads only the cached cube.
+
+Atlas packer order resolved: the Fujifier composite bake writes red-major
+`((r*n+g)*n+b)*3` (its CPU sampler uses `strideR = n*n*3`), while the official
+`.cube` path and the Fotufilm/Spektrafilm composers are blue-major
+`((b*n+g)*n+r)*3`. `Pack` now takes the blue-major native order the composers
+emit and `PackCompositeRedMajor` keeps the Fujifier composite push
+byte-identical; both write the tile slice=blue / x=red / y=green atlas the
+`uLutDim` sampler reads. `PreviewLutAtlasPackerTests` round-trips the atlas
+through that shader mapping and the shared CPU sampler, and asserts the
+red-major composite packs identically to the blue-major reorder, so the
+S4-found red-major/blue-major mismatch is closed.
+
+Smoke (`feat/spektrafilm-preview`, commit `7d58822`, merged `--no-ff` as
+`256377e` on `601da3b`): 71/71 green, 0 failed, 0 skipped, including
+`CameraPreviewEngineRouterTests` (Spektrafilm uses its cube, Fujifier/Fotufilm
+unchanged, null/malformed falls back, each engine uses only its own cube and
+lattice points map exactly), `PreviewLutAtlasPackerTests`,
+`FotufilmPreviewRendererTests`, `SpektrafilmSelectorTests`/`ComposeTests`/
+`RoundTripTests`, `CameraEngineSelectionTests`, `CameraRecipeRoundTripTests`,
+`RecipeSchemaNoOpTests`, and the camera VM dependents. `GreyCardByteIdentityTests`
+6/6 with the six asserted hashes unchanged (D60 `f8f006eb…`/`35abebdf…`, X-T4
+`3b50d575…`/`f229fdb2…`, Z6 `83960d97…`/`1fe739e2…`). Builds: core Debug
+win-x64, Android Release arm64 APK and iOS Release ios-arm64 unsigned, all
+0 warnings / 0 errors. `master` verified at `601da3b` before and after;
+merge-tree `master` × `feat/spektrafilm-preview` and `feat/engine-switch` ×
+`master` both clean.
+
+Runtime-verified on Windows (CPU sampler, real `spektrafilm_ffi.dll` compose).
+Device-unverified: Android GL Spektrafilm look, fps/thermal, and the iOS
+viewfinder (CPU path is shared); capture is S6.
