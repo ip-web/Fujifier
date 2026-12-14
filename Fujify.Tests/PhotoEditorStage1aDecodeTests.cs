@@ -1,4 +1,4 @@
-/*
+﻿/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -68,8 +68,7 @@ namespace Fujify.Tests
                 new NoopDialogService(),
                 new ThumbnailService(),
                 new NoopMetadataService(),
-                grey,
-                thumb);
+grey);
             vm.IsFullResolutionPreview = false;
 
             var item = new EditorPhotoItem(raw);
@@ -118,8 +117,7 @@ namespace Fujify.Tests
                 new NoopDialogService(),
                 new ThumbnailService(),
                 new NoopMetadataService(),
-                grey,
-                thumb);
+grey);
             vm.IsFullResolutionPreview = true;
 
             var item = new EditorPhotoItem(raw);

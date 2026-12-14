@@ -1,4 +1,4 @@
-/*
+﻿/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -477,27 +477,6 @@ namespace Fujify.Tests
                 ViewportHostOptions fromEnvironment = ViewportHostOptions.Resolve(new AppSettings());
                 Assert.True(fromEnvironment.Enabled);
                 Assert.True(fromEnvironment.TwoPass);
-            }
-            finally
-            {
-                Environment.SetEnvironmentVariable(
-                    ViewportHostOptions.EnvironmentVariable, saved);
-            }
-        }
-
-        [Fact]
-        public async Task TheSettingOffNeverCreatesAHost()
-        {
-            string? saved = Environment.GetEnvironmentVariable(
-                ViewportHostOptions.EnvironmentVariable);
-            try
-            {
-                Environment.SetEnvironmentVariable(ViewportHostOptions.EnvironmentVariable, null);
-                IRenderEngine fujify = RenderEngineFactory.Create(RenderEngineKind.Fujify);
-                Assert.Null(GreyCardViewportHost.TryCreate(fujify, new AppSettings()));
-                Assert.Null(GreyCardViewportHost.TryCreate(
-                    fujify, new AppSettings { EditorViewportHost = true }));
-                await fujify.DisposeAsync();
             }
             finally
             {

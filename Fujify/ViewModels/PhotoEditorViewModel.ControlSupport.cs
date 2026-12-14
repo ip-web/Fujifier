@@ -174,11 +174,11 @@ namespace Fujify.ViewModels
         public EditorControlAvailability Controls { get; private set; } =
             new(RenderEngineControls.AllSupported);
 
-        public string ActiveRenderEngineName { get; private set; } = "Fujify";
+        public string ActiveRenderEngineName { get; private set; } = "GreyCard";
 
         /// <summary>S-L4: which rail is active, for the lens calls that
         /// must never cross over (the GreyCard database vs Fujify's).</summary>
-        public RenderEngineKind ActiveEngineKind { get; private set; } = RenderEngineKind.Fujify;
+        public RenderEngineKind ActiveEngineKind { get; private set; } = RenderEngineKind.GreyCard;
 
         public bool IsRenderEngineLimited => Controls.HasDisabledControls;
 
@@ -206,13 +206,10 @@ namespace Fujify.ViewModels
             RenderEngineCapabilities caps = seam.Capabilities;
             _controlSet = caps.Controls;
             Controls = new EditorControlAvailability(_controlSet);
-            bool usingFallback = seam is FallbackRenderEngine { IsFallbackActive: true };
-            ActiveRenderEngineName = usingFallback
-                ? $"Fujify (fallback from {seam.Kind})"
-                : caps.IsAvailable
-                    ? seam.Kind.ToString()
-                    : $"Fujify (fallback from {seam.Kind})";
-            ActiveEngineKind = usingFallback || !caps.IsAvailable ? RenderEngineKind.Fujify : seam.Kind;
+            ActiveRenderEngineName = caps.IsAvailable
+                ? seam.Kind.ToString()
+                : $"{seam.Kind} (unavailable)";
+            ActiveEngineKind = seam.Kind;
             EngineLimitationsSummary = Controls.HasDisabledControls
                 ? $"{LocalizationManager.Tr("EditorControlNotApplied")}: {Controls.DisabledSummary}"
                 : string.Empty;

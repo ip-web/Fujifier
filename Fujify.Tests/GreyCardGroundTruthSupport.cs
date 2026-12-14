@@ -55,45 +55,6 @@ namespace Fujify.Tests
             public double Chroma => Math.Sqrt(A * A + BStar * BStar);
         }
 
-        internal static async Task<Rendered> RenderFujifyAsync(
-            string rawPath, RawEditParameters edit, int targetWidth, int targetHeight)
-        {
-            await using var engine = new FujifyRenderEngineAdapter(new RawPhotoRenderEngine());
-            using var image = await engine.OpenAsync(
-                rawPath, new RenderOpenOptions(DecodeFullResolution: true));
-            int dr = RawMetadataReader.TryGetFujiDevelopmentDynamicRange(rawPath);
-            var watch = Stopwatch.StartNew();
-            float lift = await engine.ComputeBaseLiftAsync(rawPath, image, dr);
-            var request = new RenderPreviewRequest(
-                RoiX: 0, RoiY: 0,
-                RoiW: image.Metadata.Width, RoiH: image.Metadata.Height,
-                TargetWidth: targetWidth, TargetHeight: targetHeight,
-                ApplyLensCorrection: false, ApplyStraighten: false);
-            var frame = await engine.RenderPreviewAsync(
-                image, edit, lift, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint, request);
-            watch.Stop();
-            return new Rendered(frame, lift, watch.Elapsed.TotalMilliseconds);
-        }
-
-        internal static async Task<Rendered> RenderFujifyReducedAsync(
-            string rawPath, RawEditParameters edit, int maxEdge, int targetWidth, int targetHeight)
-        {
-            await using var engine = new FujifyRenderEngineAdapter(new RawPhotoRenderEngine());
-            using var image = await engine.OpenAsync(rawPath, new RenderOpenOptions(MaxEdge: maxEdge));
-            int dr = RawMetadataReader.TryGetFujiDevelopmentDynamicRange(rawPath);
-            var watch = Stopwatch.StartNew();
-            float lift = await engine.ComputeBaseLiftAsync(rawPath, image, dr);
-            var request = new RenderPreviewRequest(
-                RoiX: 0, RoiY: 0,
-                RoiW: image.Width, RoiH: image.Height,
-                TargetWidth: targetWidth, TargetHeight: targetHeight,
-                ApplyLensCorrection: false, ApplyStraighten: false);
-            var frame = await engine.RenderPreviewAsync(
-                image, edit, lift, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint, request);
-            watch.Stop();
-            return new Rendered(frame, lift, watch.Elapsed.TotalMilliseconds);
-        }
-
         internal static async Task<Rendered> RenderGreyCardAsync(
             string rawPath, RawEditParameters edit, int targetWidth, int targetHeight,
             bool fullResolution)

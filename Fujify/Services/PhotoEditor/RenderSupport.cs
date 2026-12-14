@@ -28,9 +28,9 @@ using SkiaSharp;
 namespace Fujify.Services.PhotoEditor
 {
     /// <summary>
-    /// Render-math helpers shared by the CPU engine, GPU pipeline, curve
-    /// controls and tests. Behavior is identical to the members formerly
-    /// hosted by RawPhotoRenderEngine.
+    /// Render-math helpers shared by the GreyCard mapping, curve controls
+    /// and tests: decoded-linear geometry, optical correction, base lift and
+    /// the small signal helpers the editor keeps in C#.
     /// </summary>
     internal static class RenderSupport
     {

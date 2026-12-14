@@ -342,12 +342,7 @@ namespace Fujify.Services.PhotoEditor
             ViewportHostOptions options = ViewportHostOptions.Resolve(settings);
             if (!options.Enabled) return null;
 
-            GreyCardRenderEngine? engine = seam switch
-            {
-                GreyCardRenderEngine direct => direct,
-                FallbackRenderEngine fallback => fallback.PrimaryEngine as GreyCardRenderEngine,
-                _ => null
-            };
+            GreyCardRenderEngine? engine = seam as GreyCardRenderEngine;
             if (engine == null || !engine.Capabilities.IsAvailable) return null;
 
             return new GreyCardViewportHost(

@@ -20,30 +20,26 @@
 namespace Fujify.Services.PhotoEditor
 {
     /// <summary>
-    /// The seam the editor holds is a FallbackRenderEngine wrapper when the
-    /// render engine is chosen by the factory. The wrapper is transparent:
-    /// this unwraps it so callers reach the GreyCard engine behind it.
+    /// The editor holds the engine behind the seam. GreyCard is the only
+    /// engine, so unwrapping is an identity; the lens rails still ask for
+    /// the concrete engine and an image it opened.
     /// </summary>
     public static class RenderEngineSeam
     {
-        public static IRenderEngine? Unwrap(IRenderEngine? seam) => seam switch
-        {
-            FallbackRenderEngine fallback => Unwrap(fallback.PrimaryEngine),
-            _ => seam
-        };
+        public static IRenderEngine? Unwrap(IRenderEngine? seam) => seam;
 
         public static GreyCardRenderEngine? GreyCardEngine(IRenderEngine? seam) =>
-            Unwrap(seam) as GreyCardRenderEngine;
+            seam as GreyCardRenderEngine;
 
         /// <summary>The lens rails need both the GreyCard engine and an
-        /// image it opened; the wrapper hides the engine, not the image.</summary>
+        /// image it opened.</summary>
         internal static bool TryGetGreyCardLensSource(
             IRenderEngine? seam,
             IOpenImage image,
             out GreyCardRenderEngine engine,
             out GreyCardOpenImage greyImage)
         {
-            if (Unwrap(seam) is GreyCardRenderEngine grey &&
+            if (seam is GreyCardRenderEngine grey &&
                 image is GreyCardOpenImage open)
             {
                 engine = grey;

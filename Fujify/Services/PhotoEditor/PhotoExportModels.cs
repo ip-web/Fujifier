@@ -63,4 +63,42 @@ namespace Fujify.Services.PhotoEditor
             HistLuma = histLuma;
         }
     }
+
+    internal static class PreviewFrameExtensions
+    {
+        internal static PreviewFrame ToPreviewFrame(this RenderedPhotoResult rendered, RenderPreviewRequest request)
+        {
+            int roiX = request.HasRoi ? request.RoiX : 0;
+            int roiY = request.HasRoi ? request.RoiY : 0;
+            int roiW = request.HasRoi ? request.RoiW : rendered.Width;
+            int roiH = request.HasRoi ? request.RoiH : rendered.Height;
+            double scale = request.HasRoi && roiW > 0
+                ? rendered.Width / (double)roiW
+                : 1.0;
+
+            return new PreviewFrame(
+                rendered.BgraBytes,
+                rendered.Width,
+                rendered.Height,
+                rendered.Width * 4,
+                roiX,
+                roiY,
+                roiW,
+                roiH,
+                scale,
+                new HistogramData(rendered.HistLuma, rendered.HistR, rendered.HistG, rendered.HistB),
+                Timings: null,
+                Generation: request.Generation);
+        }
+
+        internal static RenderedPhotoResult ToRenderedPhotoResult(this PreviewFrame frame) =>
+            new(
+                frame.Width,
+                frame.Height,
+                frame.BgraBytes,
+                frame.Histogram.R,
+                frame.Histogram.G,
+                frame.Histogram.B,
+                frame.Histogram.Luma);
+    }
 }

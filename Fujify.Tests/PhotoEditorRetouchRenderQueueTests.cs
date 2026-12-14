@@ -1,4 +1,4 @@
-/*
+﻿/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -115,8 +115,7 @@ namespace Fujify.Tests
                 new NoopDialogService(),
                 new ThumbnailService(),
                 new NoopMetadataService(),
-                seam,
-                seam);
+seam);
             string path = Path.Combine(Path.GetTempPath(), $"fujify_queue_{Guid.NewGuid():N}.RAF");
             var item = new EditorPhotoItem(path);
             item.EditParameters.Spots.Add(new SpotAdjustment

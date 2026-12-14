@@ -1,4 +1,4 @@
-/*
+﻿/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -36,7 +36,7 @@ namespace Fujify.Tests
     /// GreyCardOpenImage. A significant viewport growth used to replace the
     /// preview with a Fujify wrapper, which the GreyCard preview rejects
     /// ("Expected a GreyCard image"). This is that regression: before the
-    /// guard the assertion below finds a FujifyOpenImage.
+    /// guard the assertion below finds a MemoryOpenImage.
     /// </summary>
     [Trait("Category", "Fast")]
     public class PhotoEditorViewportGreyCardTests
@@ -60,8 +60,7 @@ namespace Fujify.Tests
                 new NoopDialogService(),
                 new ThumbnailService(),
                 new MetadataService(),
-                seam,
-                seam);
+seam);
 
             var item = new EditorPhotoItem(path);
             SetField(vm, "_selectedPhoto", item);

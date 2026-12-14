@@ -678,8 +678,8 @@ namespace Fujify.ViewModels
             var snapshot = photo.EditParameters.Clone();
             bool applyCrop = !IsCropMode;
             bool applyStraighten = !IsCropMode;
-            var frame = await AuxiliaryPreviewEngine.RenderPreviewAsync(
-                FujifyOpenImage.Wrap(raw, raw, hasFullResolution: false, sourcePath: null),
+            var frame = await _renderEngineSeam.RenderPreviewAsync(
+                MemoryOpenImage.Wrap(raw, raw, hasFullResolution: false, sourcePath: null),
                 snapshot, photo.BaseLiftEv, photo.AsShotKelvin, photo.AsShotTint,
                 ApplyPreviewCapabilities(new RenderPreviewRequest(
                     ForceNeutralCompare: true,
@@ -782,13 +782,13 @@ namespace Fujify.ViewModels
             {
                 using var openImage = await _renderEngineSeam.OpenAsync(
                     target.FilePath, new RenderOpenOptions(MaxEdge: 1400), CancellationToken.None).ConfigureAwait(false);
-                if (!TryGetFujifyPixels(openImage, out _, out var decoded)) return;
+                if (!TryGetMemoryPixels(openImage, out _, out var decoded)) return;
 
                 var p = target.EditParameters.Clone();
                 float lift = await _renderEngineSeam.ComputeBaseLiftAsync(
                     target.FilePath, openImage, target.FujiDevelopmentDr, CancellationToken.None).ConfigureAwait(false);
                 var (k, t) = WhiteBalanceMath.EstimateAsShotTemperatureAndTint(decoded.WbCoeffs, decoded.CamToSrgb);
-                var frame = await AuxiliaryPreviewEngine.RenderPreviewAsync(
+                var frame = await _renderEngineSeam.RenderPreviewAsync(
                     openImage,
                     p, lift, k, t,
                     ApplyPreviewCapabilities(new RenderPreviewRequest(

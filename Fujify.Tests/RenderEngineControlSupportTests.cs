@@ -1,4 +1,4 @@
-/*
+﻿/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -152,18 +152,6 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void FujifyReportsEveryGroup()
-        {
-            var controls = new FujifyRenderEngineAdapter(new RawPhotoRenderEngine())
-                .Capabilities.Controls;
-            Assert.False(controls.UsesNativeDetailControls);
-            foreach (EditControlGroup group in Enum.GetValues<EditControlGroup>())
-            {
-                Assert.True(controls.IsEnabled(group), $"{group} should be supported on Fujify.");
-            }
-        }
-
-        [Fact]
         public void UnsupportedGroupsDoNotChangeTheGreyCardEdit()
         {
             string baseline = GreyCardEditMapper.ToJson(NeutralEdit());
@@ -242,11 +230,6 @@ namespace Fujify.Tests
             Assert.Equal(70f, edit.SharpenDetail);
             Assert.Equal(4, edit.WbShiftRed);
 
-            // Fujify enables the same groups again.
-            var fujify = new FujifyRenderEngineAdapter(new RawPhotoRenderEngine())
-                .Capabilities.Controls;
-            Assert.True(fujify.IsEnabled(EditControlGroup.Detail));
-            Assert.True(fujify.IsEnabled(EditControlGroup.DynamicRange));
         }
 
         [Fact]
@@ -364,10 +347,11 @@ namespace Fujify.Tests
                     new MetadataService(),
                     settingsService: fujiSettings);
 
-                Assert.Equal("Fujify", fujiVm.ActiveRenderEngineName);
-                Assert.False(fujiVm.IsRenderEngineLimited);
-                Assert.False(fujiVm.Controls.UsesNativeDetailControls);
+                Assert.Equal("GreyCard", fujiVm.ActiveRenderEngineName);
+                Assert.True(fujiVm.IsRenderEngineLimited);
+                Assert.True(fujiVm.Controls.UsesNativeDetailControls);
                 Assert.True(fujiVm.Controls.DetailEnabled);
+                Assert.False(fujiVm.Controls.SharpenDetailEnabled);
                 Assert.True(fujiVm.Controls.DynamicRangeEnabled);
             }
             finally

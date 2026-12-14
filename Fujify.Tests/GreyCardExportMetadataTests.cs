@@ -1,4 +1,4 @@
-/*
+﻿/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -136,51 +136,6 @@ namespace Fujify.Tests
                         tags.Get("GPSLatitude") == null ? "none" : "present");
                 }
 
-                string oldJpeg = Path.Combine(dir, "old.jpg");
-                await using var oldEngine = new FujifyRenderEngineAdapter(new RawPhotoRenderEngine());
-                await oldEngine.ExportAsync(
-                    raw, oldJpeg,
-                    new RawEditParameters
-                    {
-                        FilmProfile = FilmProfileId.Neutral,
-                        WhiteBalance = WhiteBalancePreset.AsShot,
-                        ExposureEv = 0f
-                    },
-                    new PhotoExportSettings
-                    {
-                        Format = PhotoExportFormat.Jpeg,
-                        Quality = 90,
-                        LongEdge = 512,
-                        OutputSharpening = OutputSharpeningLevel.Off,
-                        Author = Author
-                    },
-                    100);
-                byte[] oldBytes = File.ReadAllBytes(oldJpeg);
-                var oldTags = ReadJpegExif(oldBytes);
-                Assert.NotNull(oldTags);
-                _output.WriteLine(
-                    "{0} old JPEG: make '{1}', model '{2}', orientation '{3}', author '{4}', date '{5}'",
-                    fileName, oldTags!.Get("Make") ?? "missing", oldTags.Get("Model") ?? "missing",
-                    oldTags.Get("Orientation") ?? "missing", oldTags.Get("Artist") ?? "missing",
-                    oldTags.Get("DateTimeOriginal") ?? "missing");
-                if (oldTags.Get("Make") != null)
-                {
-                    // With ExifTool the old rail copies the camera's
-                    // fields too; without it, only the author and ICC.
-                    Assert.Equal("1", oldTags.Get("Orientation"));
-                    Assert.Contains(
-                        expectedCamera,
-                        Normalize(oldTags.Get("Make") + oldTags.Get("Model")),
-                        StringComparison.Ordinal);
-                }
-                else
-                {
-                    _output.WriteLine(
-                        "{0}: old JPEG has no ExifTool camera metadata; source fields are GreyCard-only.",
-                        fileName);
-                }
-                Assert.Equal(Author, oldTags.Get("Artist"));
-                Assert.NotNull(IccFromJpeg(oldBytes));
             }
             finally
             {

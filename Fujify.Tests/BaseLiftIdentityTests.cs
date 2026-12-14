@@ -28,11 +28,9 @@ using Xunit;
 namespace Fujify.Tests
 {
     /// <summary>
-    /// S48 Stage 0: GreyCard now asks RenderSupport for the normalized
-    /// base lift instead of instantiating RawPhotoRenderEngine. The
-    /// golden float bits below were recorded from the old engine call
-    /// before the move; both entry points must still match them and each
-    /// other bit-for-bit.
+    /// S48 Stage 0: GreyCard asks RenderSupport for the normalized base
+    /// lift. The golden float bits below were recorded from the old engine
+    /// call before the move; the shared entry point must still match them.
     /// </summary>
     [Collection("RenderEngineContract")]
     [Trait("Category", "Native")]
@@ -55,11 +53,8 @@ namespace Fujify.Tests
                 throw new InvalidOperationException(error ?? "the RAW could not be decoded");
             }
 
-            float fromEngine = new RawPhotoRenderEngine()
-                .ComputeNormalizedBaseLiftEv(raw, decoded, 100);
             float fromSupport = RenderSupport.ComputeNormalizedBaseLiftEv(raw, decoded, 100);
 
-            Assert.Equal(goldenBits, BitConverter.SingleToInt32Bits(fromEngine));
             Assert.Equal(goldenBits, BitConverter.SingleToInt32Bits(fromSupport));
         }
 

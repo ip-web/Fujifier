@@ -1058,8 +1058,8 @@ namespace Fujify.ViewModels
                         : GetOrComputeTransformedRaw(photo, raw, snapshot, isFull: false, applyCrop: applyCrop);
                     var fastMaskRaw = GetOrBuildMaskInteractiveRaw(effectivePreview);
 
-                    var maskFrame = AuxiliaryPreviewEngine.RenderPreviewAsync(
-                        FujifyOpenImage.Wrap(fastMaskRaw, fastMaskRaw, hasFullResolution: false, sourcePath: null),
+                    var maskFrame = _renderEngineSeam.RenderPreviewAsync(
+                        MemoryOpenImage.Wrap(fastMaskRaw, fastMaskRaw, hasFullResolution: false, sourcePath: null),
                         snapshot, baseLift, asShotK, asShotTint,
                         ApplyPreviewCapabilities(new RenderPreviewRequest(
                             ForceNeutralCompare: compare,
@@ -1337,8 +1337,7 @@ namespace Fujify.ViewModels
 
             Masks.Clear();
             MaskItemViewModel? nextSelected = null;
-            bool greyCardMasks = _renderEngineSeam.Kind == RenderEngineKind.GreyCard &&
-                !(_renderEngineSeam is FallbackRenderEngine { IsFallbackActive: true });
+            bool greyCardMasks = _renderEngineSeam.Kind == RenderEngineKind.GreyCard;
             List<UnsupportedMask> unsupported = greyCardMasks
                 ? GreyCardMaskConverter.Convert(
                     CurrentEdit.Masks, GreyCardEditMapper.DefaultFrameAspect).Unsupported

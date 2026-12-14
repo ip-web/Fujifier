@@ -1,4 +1,4 @@
-/*
+﻿/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -62,14 +62,6 @@ namespace Fujify.Tests
             Assert.Contains(PhotoExportFormat.Tiff, formats!);
             Assert.Contains(PhotoExportFormat.Heic, formats!);
             Assert.Contains(PhotoExportFormat.Dng, formats!);
-
-            await using var fujify = new FujifyRenderEngineAdapter(new RawPhotoRenderEngine());
-            var fallback = new FallbackRenderEngine(engine, fujify);
-            Assert.True(fallback.CanPrimaryExport(new PhotoExportSettings()));
-            Assert.Null(fallback.ExportFallbackReason(new PhotoExportSettings()));
-            var dng = new PhotoExportSettings { Format = PhotoExportFormat.Dng };
-            Assert.True(fallback.CanPrimaryExport(dng));
-            Assert.Null(fallback.ExportFallbackReason(dng));
         }
 
         [Theory]
@@ -201,49 +193,6 @@ namespace Fujify.Tests
             {
                 try { Directory.Delete(tempDir, true); } catch { }
             }
-        }
-
-        [Fact]
-        public void Rail_PostFinishStagesAgreeWithFujify()
-        {
-            if (!GreyCardNative.IsAvailable) return;
-            const int w = 240, h = 180, edge = 120;
-            float[] linear = NeutralScene(w, h);
-
-            // GreyCard: linear sRGB in, resize/sharpen/matrix/dither out.
-            byte[] rgb16 = DebugExportToPixels(linear, w, h, edge,
-                ExportColorSpace.Srgb, GreyCardNative.SharpenStandard, out int outW, out int outH);
-            Assert.Equal(edge, Math.Max(outW, outH));
-
-            // Fujify's rail from the same linear picture.
-            var (tw, th) = ExportResampler.TargetSize(w, h, edge);
-            Assert.Equal(outW, tw);
-            Assert.Equal(outH, th);
-            float[] fuji = ExportResampler.ResizeLanczos(linear, w, h, tw, th);
-            OutputSharpener.Apply(fuji, tw, th, 0.55);
-            ExportColorProfiles.LinearWorkingToOutput(fuji, tw, th, ExportColorSpace.Srgb);
-
-            var (mean, p95, max, ssim) = CompareRgb16(rgb16, fuji, tw, th);
-            _output.WriteLine(
-                "post-finish rail: mean {0:F3} p95 {1:F3} max {2:F1} 8-bit codes, SSIM {3:F4}",
-                mean, p95, max, ssim);
-            // Both are GreyCard's RL output sharpen and a Lanczos-3; the
-            // resize and the matrix agree closely, the sharpen's blend
-            // differs in implementation.
-            Assert.True(mean < 4.0, $"mean {mean}");
-            Assert.True(ssim > 0.95, $"ssim {ssim}");
-
-            // Resize and matrix alone: sharpen off.
-            byte[] smooth = DebugExportToPixels(linear, w, h, edge,
-                ExportColorSpace.Srgb, GreyCardNative.SharpenOff, out int sw, out int sh);
-            float[] fujiSmooth = ExportResampler.ResizeLanczos(linear, w, h, sw, sh);
-            ExportColorProfiles.LinearWorkingToOutput(fujiSmooth, sw, sh, ExportColorSpace.Srgb);
-            var (m2, p952, max2, ssim2) = CompareRgb16(smooth, fujiSmooth, sw, sh);
-            _output.WriteLine(
-                "resize+matrix only: mean {0:F3} p95 {1:F3} max {2:F1} codes, SSIM {3:F4}",
-                m2, p952, max2, ssim2);
-            Assert.True(m2 < 2.0, $"mean {m2}");
-            Assert.True(ssim2 > 0.99, $"ssim {ssim2}");
         }
 
         [Theory]

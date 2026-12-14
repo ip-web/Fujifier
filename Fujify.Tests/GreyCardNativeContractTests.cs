@@ -1,4 +1,4 @@
-/*
+﻿/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -185,33 +185,19 @@ namespace Fujify.Tests
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
             if (!File.Exists(raw)) return;
 
-            string? old = Environment.GetEnvironmentVariable(RenderEngineFactory.EnvironmentVariable);
-            try
-            {
-                Environment.SetEnvironmentVariable(RenderEngineFactory.EnvironmentVariable, "GreyCard");
-                await using var engine = RenderEngineFactory.Create();
-                Assert.True(engine.Capabilities.IsAvailable);
-                if (GreyCardNative.IsAvailable)
-                {
-                    Assert.True(engine.Capabilities.SupportsPreview);
-                    Assert.Null(engine.Capabilities.FallbackReason);
-                }
-                else
-                {
-                    Assert.NotNull(engine.Capabilities.FallbackReason);
-                }
+            if (!GreyCardNative.IsAvailable) return;
 
-                using var image = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 256));
-                var frame = await engine.RenderPreviewAsync(
-                    image, new RawEditParameters { FilmProfile = FilmProfileId.FLog2Flat },
-                    0f, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint,
-                    new RenderPreviewRequest());
-                Assert.True(frame.BgraBytes.Length > 0);
-            }
-            finally
-            {
-                Environment.SetEnvironmentVariable(RenderEngineFactory.EnvironmentVariable, old);
-            }
+            await using var engine = RenderEngineFactory.Create();
+            Assert.True(engine.Capabilities.IsAvailable);
+            Assert.True(engine.Capabilities.SupportsPreview);
+            Assert.Null(engine.Capabilities.FallbackReason);
+
+            using var image = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 256));
+            var frame = await engine.RenderPreviewAsync(
+                image, new RawEditParameters { FilmProfile = FilmProfileId.FLog2Flat },
+                0f, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint,
+                new RenderPreviewRequest());
+            Assert.True(frame.BgraBytes.Length > 0);
         }
 
         private static string Normalize(string text)

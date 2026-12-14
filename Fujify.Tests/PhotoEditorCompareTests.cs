@@ -1,4 +1,4 @@
-/*
+﻿/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -122,8 +122,7 @@ namespace Fujify.Tests
                 new NoopDialogService(),
                 new ThumbnailService(),
                 new MetadataService(),
-                seam,
-                seam);
+seam);
 
             var item = new EditorPhotoItem(path);
             vm.Photos.Add(item);

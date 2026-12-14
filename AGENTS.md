@@ -8,12 +8,12 @@ Fujifier converts any camera RAW into DNG (Lightroom/ACR) or RAF (Capture One) w
   - `ViewModels/` MVVM state · `Views/`+`Controls/` AXAML/Skia UI · `Services/` conversion/metadata/native/dialogs/settings · `Services/PhotoEditor/` render+color+export (read its AGENTS.md) · `Services/Camera/` camera abstraction · `Common/` CLI/helpers · `Localization/` 12 languages · `RawMetadataReader.cs` EXIF reader · `libs/{RID}/` prebuilt natives.
 - `Fujify.Android/`, `Fujify.iOS/` — platform heads (read their AGENTS.md).
 - `Fujify.Tests/` — xUnit suite (read its AGENTS.md).
-- `native/dnglab_ffi/`, `native/greycard_ffi/` — Rust FFI (read `native/AGENTS.md`); `native/render_gpu_ffi/` is no longer built or packaged.
+- `native/dnglab_ffi/`, `native/greycard_ffi/` — Rust FFI (read `native/AGENTS.md`).
 - `tools/Raw2Raf/` — VENDORED separate git repo producing `raw2raf_ffi`. Read-only; do not modify or commit into this repo.
 - `presets/lightroom/` — 20 simulation `.xmp` presets (tracked assets).
 - `docs/`, `scripts/`, `build_assets/`, `.github/workflows/multiplatform.yml` — docs, packaging, CI.
 
-Data flow: import (`DialogService`/SAF/picker → `MainViewModel` queue) → convert (`ConversionPipelineHelper` → `RawConverterService`→`dnglab_ffi`/CLI → `MetadataService`/`DngMetadataEditor` inject UniqueCameraModel + XMP; or `RafConverterService`→`raw2raf_ffi`) → editor decode (`DngLabNative.DecodeLinearRgbAsync` → linear sRGB D65) → render (GreyCard native engine; the Fujify adapter is a CPU-only fallback) → export (`ImageExportEncoders`/`UltraHdrJpegEncoder`) → persist (`SettingsService` settings.json, `PhotoCatalogService` editor-catalog.json).
+Data flow: import (`DialogService`/SAF/picker → `MainViewModel` queue) → convert (`ConversionPipelineHelper` → `RawConverterService`→`dnglab_ffi`/CLI → `MetadataService`/`DngMetadataEditor` inject UniqueCameraModel + XMP; or `RafConverterService`→`raw2raf_ffi`) → editor decode (`DngLabNative.DecodeLinearRgbAsync` → linear sRGB D65) → render (GreyCard native engine only) → export (`GreyCardRenderEngine` → `ImageExportEncoders`/`UltraHdrJpegEncoder`) → persist (`SettingsService` settings.json, `PhotoCatalogService` editor-catalog.json).
 
 ## Commands (from repo root unless noted; verified in CI/scripts/config)
 | Purpose | Command |

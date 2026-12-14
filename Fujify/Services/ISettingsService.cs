@@ -92,7 +92,7 @@ namespace Fujify.Services
         public bool AutoOpenInCaptureOne { get; set; } = false;
 
         // Photo Editor Preferences
-        public string EditorRenderEngine { get; set; } = "GreyCard"; // developer override only; GreyCard is the editor default
+        public string EditorRenderEngine { get; set; } = "GreyCard"; // legacy key; "Fujify" from older files resolves to GreyCard
         // Developer setting, no UI: the GreyCard GPU viewport host in
         // the editor preview. Off keeps master's behavior exactly.
         public bool EditorViewportHost { get; set; } = false;
