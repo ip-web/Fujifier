@@ -45,6 +45,9 @@ namespace Fujify.Tests
             Assert.Equal(0f, edit.LutOverdrive);
             Assert.Equal(new HslBandAdjustment(0f, 0f, 0f), edit.SkinAdjustment);
             Assert.True(edit.SkinAdjustment.IsNeutral);
+            Assert.Null(edit.SpektrafilmFilm);
+            Assert.Null(edit.SpektrafilmPaper);
+            Assert.Null(edit.SpektrafilmOptions);
         }
 
         [Fact]
@@ -61,7 +64,10 @@ namespace Fujify.Tests
                 LowRes = 35f,
                 SrgbSharpness = -90f,
                 LutOverdrive = 30f,
-                SkinAdjustment = new HslBandAdjustment(25f, -25f, 15f)
+                SkinAdjustment = new HslBandAdjustment(25f, -25f, 15f),
+                SpektrafilmFilm = "kodak_portra_400",
+                SpektrafilmPaper = "kodak_portra_endura",
+                SpektrafilmOptions = "{\"filmGamma\":2.2}"
             };
 
             edit.ResetAdjustments();
@@ -76,6 +82,9 @@ namespace Fujify.Tests
             Assert.Equal(0f, edit.SrgbSharpness);
             Assert.Equal(0f, edit.LutOverdrive);
             Assert.Equal(default, edit.SkinAdjustment);
+            Assert.Null(edit.SpektrafilmFilm);
+            Assert.Null(edit.SpektrafilmPaper);
+            Assert.Null(edit.SpektrafilmOptions);
         }
 
         [Fact]
@@ -93,7 +102,10 @@ namespace Fujify.Tests
                 LowRes = 100f,
                 SrgbSharpness = -100f,
                 LutOverdrive = 100f,
-                SkinAdjustment = new HslBandAdjustment(50f, -50f, 25f)
+                SkinAdjustment = new HslBandAdjustment(50f, -50f, 25f),
+                SpektrafilmFilm = "kodak_portra_400",
+                SpektrafilmPaper = "kodak_portra_endura",
+                SpektrafilmOptions = "{\"filmGamma\":2.2}"
             };
 
             byte[] baselineBytes = Encoding.UTF8.GetBytes(GreyCardEditMapper.ToJson(baseline));

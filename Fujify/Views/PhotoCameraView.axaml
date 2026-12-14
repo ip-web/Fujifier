@@ -941,8 +941,9 @@
                         <!-- MaxHeight is re-capped from code-behind so the sheet always fits a short landscape viewport. -->
                         <ScrollViewer x:Name="CameraOptionsScrollViewer" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" MaxHeight="360">
                             <StackPanel Spacing="8">
-                                <!-- Rendering engine. Spektrafilm is visible but disabled until its
-                                     renderer is ported, so it cannot become a dead selection. -->
+                                <!-- Rendering engine. Spektrafilm now lists its films and
+                                     composes a preview cube on selection; its capture/GL
+                                     preview wiring lands in a later step. -->
                                 <Border Classes="opt-tile">
                                     <StackPanel Spacing="6">
                                         <TextBlock Text="{loc:Loc CamOptionsEngine}" FontSize="11" Foreground="#FFE8E8F0"
@@ -954,11 +955,34 @@
                                             <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding IsFotufilmEngine}"
                                                     Command="{Binding SelectEngineCommand}" CommandParameter="Fotufilm"
                                                     Content="Fotufilm" Height="28" HorizontalAlignment="Stretch" FontSize="9.5"/>
-                                            <Button Grid.Column="2" Classes="cam-pill" IsEnabled="False" Opacity="0.45"
-                                                    Content="{loc:Loc CamEngineSpektrafilmSoon}"
-                                                    ToolTip.Tip="{loc:Loc CamEngineSpektrafilmSoon}"
-                                                    Height="28" HorizontalAlignment="Stretch" FontSize="9.5"/>
+                                            <Button Grid.Column="2" Classes="cam-pill" Classes.active="{Binding IsSpektrafilmEngine}"
+                                                    Command="{Binding SelectEngineCommand}" CommandParameter="Spektrafilm"
+                                                    Content="Spektrafilm" Height="28" HorizontalAlignment="Stretch" FontSize="9.5"/>
                                         </Grid>
+                                    </StackPanel>
+                                </Border>
+                                <!-- Spektrafilm print paper: shown only for a negative film, which needs
+                                     one. Positive films scan directly and keep this row hidden. -->
+                                <Border Classes="opt-tile" IsVisible="{Binding ShowSpektrafilmPaperSelector}">
+                                    <StackPanel Spacing="6">
+                                        <TextBlock Text="{loc:Loc CamOptionsPaper}" FontSize="11" Foreground="#FFE8E8F0"
+                                                   TextWrapping="Wrap"/>
+                                        <ItemsControl ItemsSource="{Binding SpektrafilmPaperOptions}">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <WrapPanel/>
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="vm:CameraPaperOption">
+                                                    <Button Classes="cam-pill" Classes.active="{Binding IsSelected}"
+                                                            Command="{Binding $parent[UserControl].((vm:PhotoCameraViewModel)DataContext).SelectSpektrafilmPaperCommand}"
+                                                            CommandParameter="{Binding Id}"
+                                                            Content="{Binding DisplayName}"
+                                                            Margin="0,0,6,6" Height="26" FontSize="9.5"/>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
                                     </StackPanel>
                                 </Border>
                                 <UniformGrid Classes="cam-options-grid">

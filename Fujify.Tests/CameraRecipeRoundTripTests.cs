@@ -101,6 +101,9 @@ namespace Fujify.Tests
             {
                 FilmProfile = FilmProfileId.ClassicChrome,
                 CustomLutId = "camera-lut-01",
+                SpektrafilmFilm = "kodak_portra_400",
+                SpektrafilmPaper = "kodak_portra_endura",
+                SpektrafilmOptions = "{\"filmGamma\":2.2}",
                 LutStrength = 80f,
                 LutOverdrive = 40f,
                 WhiteBalance = WhiteBalancePreset.Custom,
@@ -200,6 +203,9 @@ namespace Fujify.Tests
             // Film / LUT
             Assert.Equal(expected.FilmProfile, actual.FilmProfile);
             Assert.Equal(expected.CustomLutId, actual.CustomLutId);
+            Assert.Equal(expected.SpektrafilmFilm, actual.SpektrafilmFilm);
+            Assert.Equal(expected.SpektrafilmPaper, actual.SpektrafilmPaper);
+            Assert.Equal(expected.SpektrafilmOptions, actual.SpektrafilmOptions);
             Assert.Equal(expected.LutStrength, actual.LutStrength);
             Assert.Equal(expected.LutOverdrive, actual.LutOverdrive);
 

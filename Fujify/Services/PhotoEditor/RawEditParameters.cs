@@ -351,6 +351,15 @@ namespace Fujify.Services.PhotoEditor
         public string? FotufilmStock { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? FotufilmDocument { get; set; }
+        // Spektrafilm film, optional print paper (positive films scan directly,
+        // so their paper is null) and the sparse tuning document. Omitted while
+        // null so a Fujifier recipe keeps its exact serialization.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? SpektrafilmFilm { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? SpektrafilmPaper { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? SpektrafilmOptions { get; set; }
         public string? CustomLutId { get; set; }
         public float LutStrength { get; set; } = 100f; // 0..100
         public float LutOverdrive { get; set; } = 0f; // 0..100; camera-only LUT extrapolation past 100% strength
@@ -570,6 +579,9 @@ namespace Fujify.Services.PhotoEditor
             RenderingEngine = RenderingEngine.Fujifier;
             FotufilmStock = null;
             FotufilmDocument = null;
+            SpektrafilmFilm = null;
+            SpektrafilmPaper = null;
+            SpektrafilmOptions = null;
             MonoFilter = MonoColorFilter.None;
             WhiteBalance = WhiteBalancePreset.AsShot;
             TemperatureKelvin = asShotKelvin;

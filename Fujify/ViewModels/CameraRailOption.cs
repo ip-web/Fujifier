@@ -37,7 +37,8 @@ namespace Fujify.ViewModels
             bool isSelected,
             bool isSectionHeader = false,
             string? customLutId = null,
-            string? fotufilmStockId = null)
+            string? fotufilmStockId = null,
+            string? spektrafilmFilmId = null)
         {
             Id = id;
             DisplayName = displayName;
@@ -46,13 +47,16 @@ namespace Fujify.ViewModels
             IsSectionHeader = isSectionHeader;
             CustomLutId = customLutId;
             FotufilmStockId = fotufilmStockId;
+            SpektrafilmFilmId = spektrafilmFilmId;
             _isSelected = isSelected;
         }
 
         public FilmProfileId Id { get; }
         public string? CustomLutId { get; }
         public string? FotufilmStockId { get; }
+        public string? SpektrafilmFilmId { get; }
         public bool IsFotufilmStock => !string.IsNullOrEmpty(FotufilmStockId);
+        public bool IsSpektrafilmFilm => !string.IsNullOrEmpty(SpektrafilmFilmId);
         public bool IsCustomLut =>
             Id == FilmProfileId.CustomLut && !string.IsNullOrWhiteSpace(CustomLutId);
         public bool IsSectionHeader { get; }

@@ -732,6 +732,7 @@ namespace Fujify.Localization
                 ["CamOptionsHeader"] = "CAMERA OPTIONS",
                 ["CamOptionsEngine"] = "Rendering engine",
                 ["CamEngineSpektrafilmSoon"] = "Spektrafilm (soon)",
+                ["CamOptionsPaper"] = "Print paper",
                 ["CamOptionsClose"] = "Close",
                 ["CamOptionsVideo"] = "Video mode",
                 ["CamModePhoto"] = "Photo",
@@ -1213,6 +1214,7 @@ namespace Fujify.Localization
             fr["CamOptionsHeader"] = "CAMERA OPTIONS";
             fr["CamOptionsEngine"] = "Moteur de rendu";
             fr["CamEngineSpektrafilmSoon"] = "Spektrafilm (bientôt)";
+            fr["CamOptionsPaper"] = "Papier photo";
             fr["CamOptionsClose"] = "Close";
             fr["CamOptionsVideo"] = "Video mode";
             fr["CamModePhoto"] = "Photo";
@@ -1681,6 +1683,7 @@ namespace Fujify.Localization
             es["CamOptionsHeader"] = "CAMERA OPTIONS";
             es["CamOptionsEngine"] = "Motor de revelado";
             es["CamEngineSpektrafilmSoon"] = "Spektrafilm (pronto)";
+            es["CamOptionsPaper"] = "Papel de impresión";
             es["CamOptionsClose"] = "Close";
             es["CamOptionsVideo"] = "Video mode";
             es["CamModePhoto"] = "Foto";
@@ -2149,6 +2152,7 @@ namespace Fujify.Localization
             de["CamOptionsHeader"] = "CAMERA OPTIONS";
             de["CamOptionsEngine"] = "Render-Engine";
             de["CamEngineSpektrafilmSoon"] = "Spektrafilm (bald)";
+            de["CamOptionsPaper"] = "Fotopapier";
             de["CamOptionsClose"] = "Close";
             de["CamOptionsVideo"] = "Video mode";
             de["CamModePhoto"] = "Foto";
