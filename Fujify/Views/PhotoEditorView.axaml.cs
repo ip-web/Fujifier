@@ -29,6 +29,7 @@ using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.VisualTree;
+using Fujify.Services.PhotoEditor;
 using Fujify.ViewModels;
 
 namespace Fujify.Views
@@ -70,6 +71,8 @@ namespace Fujify.Views
         private Point _panStartPoint;
         private double _panStartX;
         private double _panStartY;
+        private BrushSizeDrag? _brushResize;
+        private bool _brushResizeIsMask;
 
         private double _panX;
         private double _panY;
@@ -608,7 +611,8 @@ namespace Fujify.Views
                 UpdateSpotOverlay();
                 UpdateHealCursorVisual();
             }
-            else if (e.PropertyName is nameof(PhotoEditorViewModel.SpotSize)
+            else if (e.PropertyName is nameof(PhotoEditorViewModel.SpotSizeSlider)
+                or nameof(PhotoEditorViewModel.SpotSize)
                 or nameof(PhotoEditorViewModel.SpotFeather)
                 or nameof(PhotoEditorViewModel.SpotOpacity))
             {
@@ -1375,9 +1379,70 @@ namespace Fujify.Views
             e.Handled = true;
         }
 
+        /// <summary>
+        /// S54: right-button horizontal drag resizes the active brush, as
+        /// in Lightroom. Only a mouse with a brush tool active starts the
+        /// gesture, so pen and touch keep their behavior and a right-click
+        /// with no brush keeps the previous (unhandled) path.
+        /// </summary>
+        private bool TryBeginBrushResize(PointerPressedEventArgs e)
+        {
+            if (_viewportHost == null || _boundVm == null) return false;
+            if (e.Pointer.Type != PointerType.Mouse) return false;
+            if (!e.GetCurrentPoint(_viewportHost).Properties.IsRightButtonPressed) return false;
+
+            bool maskBrush = _boundVm.IsMaskMode &&
+                _boundVm.ActiveMaskTool == MaskComponentType.Brush;
+            bool healBrush = _boundVm.IsSpotMode;
+            if (!maskBrush && !healBrush) return false;
+            if (_appliedScale <= 0 ||
+                _boundVm.ReferencePixelWidth <= 0 || _boundVm.ReferencePixelHeight <= 0)
+            {
+                return false;
+            }
+
+            Point vpPos = e.GetPosition(_viewportHost);
+            float startValue = maskBrush ? _boundVm.BrushSize : _boundVm.SpotSizeSlider;
+            _brushResize = new BrushSizeDrag(vpPos.X, startValue);
+            _brushResizeIsMask = maskBrush;
+
+            // The ring stays where the press began while the pointer travels.
+            _isPointerInsideViewport = true;
+            _lastHoverImgPt = new Point(
+                (vpPos.X - _panX) / _appliedScale,
+                (vpPos.Y - _panY) / _appliedScale);
+
+            e.Pointer.Capture(_viewportHost);
+            e.Handled = true;
+            UpdateBrushCursorVisual();
+            UpdateHealCursorVisual();
+            return true;
+        }
+
+        private bool TryApplyBrushResize(PointerEventArgs e)
+        {
+            if (_brushResize == null || _boundVm == null || _viewportHost == null) return false;
+            double screenX = e.GetPosition(_viewportHost).X;
+            if (_brushResizeIsMask)
+            {
+                _boundVm.BrushSize = _brushResize.DragTo(screenX, _appliedScale, 4f, 100f);
+            }
+            else
+            {
+                _boundVm.SpotSizeSlider = _brushResize.DragTo(
+                    screenX, _appliedScale,
+                    BrushSizeMapping.MinSlider, BrushSizeMapping.MaxSlider);
+            }
+            UpdateBrushCursorVisual();
+            UpdateHealCursorVisual();
+            e.Handled = true;
+            return true;
+        }
+
         private void Viewport_PointerPressed(object? sender, PointerPressedEventArgs e)
         {
             if (_viewportHost == null || _boundVm == null || !_boundVm.HasSelectedPhoto) return;
+            if (TryBeginBrushResize(e)) return;
             var props = e.GetCurrentPoint(_viewportHost).Properties;
             if (!props.IsLeftButtonPressed) return;
 
@@ -1474,6 +1539,8 @@ namespace Fujify.Views
         private void Viewport_PointerMoved(object? sender, PointerEventArgs e)
         {
             if (_viewportHost == null || _boundVm == null) return;
+
+            if (TryApplyBrushResize(e)) return;
 
             if (_isDraggingSplitWipe && _viewportHost.Bounds.Width > 10.0)
             {
@@ -1723,6 +1790,15 @@ namespace Fujify.Views
 
         private void EndPan(IPointer? pointer)
         {
+            if (_brushResize != null)
+            {
+                _brushResize = null;
+                pointer?.Capture(null);
+                if (_viewportHost != null) _viewportHost.Cursor = Cursor.Default;
+                UpdateBrushCursorVisual();
+                UpdateHealCursorVisual();
+                return;
+            }
             if (_isDraggingSplitWipe)
             {
                 _isDraggingSplitWipe = false;

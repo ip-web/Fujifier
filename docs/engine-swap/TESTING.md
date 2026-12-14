@@ -2527,3 +2527,30 @@ merge-tree `master` × `feat/spektrafilm-preview` and `feat/engine-switch` ×
 Runtime-verified on Windows (CPU sampler, real `spektrafilm_ffi.dll` compose).
 Device-unverified: Android GL Spektrafilm look, fps/thermal, and the iOS
 viewfinder (CPU path is shared); capture is S6.
+
+## S54 mask fix, heal size range and right-drag gate record (smoke)
+
+Gate record, 2026-12-14, branch `fix/mask-and-brush` from master `601da3b`.
+The new `PhotoEditorMaskVmTests` (`Native`) drives the real Mask commands
+through `PhotoEditorViewModel` on the real GreyCard seam and
+`test_files/Nikon-Z6.NEF`: brush/linear/radial/luma/colour add, select,
+exposure+feather+amount, overlay on/off and delete; overlay token, engine
+edit, frame-hash changes and the live proxy render are asserted. Bisect at
+`ae8edac^`, `ae8edac`, `c36718a^`, `c36718a`, `be65a05^`, `be65a05`
+(same test, local ABI-9 dll): every mask assertion passes except the live
+proxy, which fails with the native `Expected a GreyCard image.` — the
+proxy passed `MemoryOpenImage` to the GreyCard engine; production broke at
+`ae8edac` (GreyCard became the default engine) and became unconditional at
+`be65a05` (old engine deleted). The fix renders the proxy on the seam image
+with a proxy-sized target and serializes native edit/preview/export passes
+behind one engine gate (`Dispose` included). The heal brush is now a
+2..150 px radius (quadratic 0..100 slider, default 35 px), and right-drag
+on the canvas resizes the heal and mask brushes through the shared
+`BrushSizeDrag` session. Details: `S54_MASK_FIX.md`.
+
+Local SMOKE gate (`run-tests-batched.ps1 -Category Fast,Native`): 115
+class runs, all exit 0, `PhotoEditorMaskVmTests` native in 15.0 s. Touched
+classes 207/207, 0 skipped, `GreyCardByteIdentityTests` 6/6 with the six
+hashes unchanged, `MultilingualLocalizationTests` green. `Fujify` Debug
+win-x64 0 warnings. Visual verification of masks, heal sizes and right-drag
+at fit/100%/zoomed is still owed on Nikon-Z6.NEF.
