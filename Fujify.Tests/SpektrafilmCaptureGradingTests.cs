@@ -20,11 +20,14 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
+using Fujify.Services;
 using Fujify.Services.Camera;
 using Fujify.Services.Camera.Fotufilm;
 using Fujify.Services.Camera.Spektrafilm;
 using Fujify.Services.PhotoEditor;
+using Fujify.ViewModels;
 using SkiaSharp;
 using Xunit;
 
@@ -52,13 +55,13 @@ namespace Fujify.Tests
 
             bool used = CameraCaptureEngineRouter.TryResolveLut(
                 RenderingEngine.Fujifier, "swap", "{}", NegativeFilm, null,
-                null, cached,
+                null, null, cached,
                 (_, _, _) =>
                 {
                     composed = true;
                     return IdentityFotufilmLut();
                 },
-                (_, _) =>
+                (_, _, _) =>
                 {
                     composed = true;
                     return cached;
@@ -80,9 +83,9 @@ namespace Fujify.Tests
 
             bool used = CameraCaptureEngineRouter.TryResolveLut(
                 RenderingEngine.Fotufilm, "swap", "{}", NegativeFilm, null,
-                null, cachedSpektrafilm,
+                null, null, cachedSpektrafilm,
                 (_, _, _) => new FotufilmPreviewLut("swap", "{}", false, fotufilmCube),
-                (_, _) => throw new InvalidOperationException("the Spektrafilm compose must not run"),
+                (_, _, _) => throw new InvalidOperationException("the Spektrafilm compose must not run"),
                 _ => false,
                 out EngineCaptureLut? lut);
 
@@ -95,17 +98,17 @@ namespace Fujify.Tests
         public void SpektrafilmWithoutAFilmKeepsTheFujifierPath()
         {
             Assert.False(CameraCaptureEngineRouter.TryResolveLut(
-                RenderingEngine.Spektrafilm, null, null, null, null, null, null,
+                RenderingEngine.Spektrafilm, null, null, null, null, null, null, null,
                 null,
-                (_, _) => throw new InvalidOperationException("compose must not run"),
+                (_, _, _) => throw new InvalidOperationException("compose must not run"),
                 _ => false,
                 out EngineCaptureLut? lut));
             Assert.Null(lut);
 
             Assert.False(CameraCaptureEngineRouter.TryResolveLut(
-                RenderingEngine.Spektrafilm, null, null, "   ", null, null, null,
+                RenderingEngine.Spektrafilm, null, null, "   ", null, null, null, null,
                 null,
-                (_, _) => throw new InvalidOperationException("compose must not run"),
+                (_, _, _) => throw new InvalidOperationException("compose must not run"),
                 _ => false,
                 out _));
         }
@@ -118,8 +121,8 @@ namespace Fujify.Tests
 
             bool used = CameraCaptureEngineRouter.TryResolveLut(
                 RenderingEngine.Spektrafilm, null, null, NegativeFilm, null,
-                null, cached, null,
-                (_, _) => throw new InvalidOperationException("compose must not run"),
+                null, null, cached, null,
+                (_, _, _) => throw new InvalidOperationException("compose must not run"),
                 _ => false,
                 out EngineCaptureLut? lut);
 
@@ -129,14 +132,147 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void ATunedDocumentIsNotServedByADefaultOptionsCacheEntry()
+        {
+            float[] cachedRgb = IdentityCube();
+            var cached = SpektrafilmLut(NegativeFilm, SpektrafilmService.DefaultPaperId, cachedRgb);
+            bool composed = false;
+
+            bool used = CameraCaptureEngineRouter.TryResolveLut(
+                RenderingEngine.Spektrafilm, null, null, NegativeFilm, null, TunedDocument,
+                null, cached, null,
+                (film, paper, options) =>
+                {
+                    composed = true;
+                    return SpektrafilmLut(film, paper, ChannelSwapCube(), options.CacheKey());
+                },
+                _ => false,
+                out EngineCaptureLut? lut);
+
+            Assert.True(used);
+            Assert.True(composed, "a default-options cube must not be reused for a tuned document");
+            Assert.NotSame(cachedRgb, lut!.Value.Rgb);
+        }
+
+        [Fact]
+        public void ATunedCacheEntryIsReusedWithoutRecompose()
+        {
+            SpektrafilmOptions tuned = SpektrafilmTuning
+                .Decode(TunedDocument)
+                .ToOptions(directScanAvailable: true);
+            float[] rgb = ChannelSwapCube();
+            var cached = SpektrafilmLut(
+                NegativeFilm, SpektrafilmService.DefaultPaperId, rgb, tuned.CacheKey());
+
+            Assert.True(CameraCaptureEngineRouter.TryResolveLut(
+                RenderingEngine.Spektrafilm, null, null, NegativeFilm, null, TunedDocument,
+                null, cached, null,
+                (_, _, _) => throw new InvalidOperationException("compose must not run"),
+                _ => false,
+                out EngineCaptureLut? lut));
+            Assert.Same(rgb, lut!.Value.Rgb);
+        }
+
+        [Fact]
+        public void CaptureRoutingAndPreviewDeriveTheSameKeyForATunedDocument()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"spektra_parity_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                using var vm = new PhotoCameraViewModel(
+                    catalogService: new PhotoCatalogService(
+                        Path.Combine(tempDir, "catalog.json"), persistToDisk: false),
+                    lutService: new OfficialLutService(tempDir));
+
+                vm.SelectRenderingEngine(RenderingEngine.Spektrafilm);
+                vm.SelectSpektrafilmFilm(NegativeFilm);
+                SpektrafilmControlItem gamma = vm.SpektrafilmControlGroups
+                    .SelectMany(group => group.Items)
+                    .First(item => item.Field == "filmGamma");
+                gamma.SliderValue = 1.75;
+
+                string? document = vm.SpektrafilmOptionsJson;
+                Assert.False(string.IsNullOrWhiteSpace(document));
+
+                string previewKey = vm.CurrentSpektrafilmOptions(
+                    NegativeFilm, SpektrafilmService.DefaultPaperId).CacheKey();
+                string? routedKey = null;
+
+                Assert.True(CameraCaptureEngineRouter.TryResolveLut(
+                    RenderingEngine.Spektrafilm, null, null, NegativeFilm, null, document,
+                    null, null, null,
+                    (film, paper, options) =>
+                    {
+                        routedKey = options.CacheKey();
+                        return SpektrafilmLut(film, paper, ChannelSwapCube(), routedKey);
+                    },
+                    _ => false,
+                    out EngineCaptureLut? lut));
+
+                Assert.NotNull(lut);
+                Assert.Equal(previewKey, routedKey);
+                Assert.NotEqual(SpektrafilmOptions.CreateDefault().CacheKey(), routedKey);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        /// <summary>
+        /// Real engine: a tuned document composes a cube different from the default
+        /// one, the router derives the preview's key, and it grades through the same
+        /// cube. Silently returns when the gitignored native is absent.
+        /// </summary>
+        [Fact]
+        public void NonDefaultTuningChangesTheComposedCubeAndRoutingMatches()
+        {
+            if (!SpektrafilmNative.IsAvailable) return;
+
+            SpektrafilmOptions defaults = SpektrafilmOptions.CreateDefault();
+            Assert.True(SpektrafilmService.Instance.TryComposePreviewLut(
+                NegativeFilm, SpektrafilmService.DefaultPaperId, defaults,
+                out SpektrafilmPreviewLut? defaultLut, out string? error), error);
+            SpektrafilmOptions tuned = SpektrafilmTuning.Decode(TunedDocument).ToOptions(true);
+            Assert.True(SpektrafilmService.Instance.TryComposePreviewLut(
+                NegativeFilm, SpektrafilmService.DefaultPaperId, tuned,
+                out SpektrafilmPreviewLut? tunedLut, out error), error);
+
+            Assert.NotNull(defaultLut);
+            Assert.NotNull(tunedLut);
+            Assert.NotEqual(defaults.CacheKey(), tuned.CacheKey());
+            Assert.False(defaultLut!.Rgb.AsSpan().SequenceEqual(tunedLut!.Rgb),
+                "a non-default tuning must change the composed cube");
+
+            string? seenKey = null;
+            Assert.True(CameraCaptureEngineRouter.TryResolveLut(
+                RenderingEngine.Spektrafilm, null, null, NegativeFilm, null, TunedDocument,
+                null, null, null,
+                (film, paper, options) =>
+                {
+                    seenKey = options.CacheKey();
+                    return SpektrafilmService.Instance.TryComposePreviewLut(
+                        film, paper, options, out SpektrafilmPreviewLut? composed, out _)
+                        ? composed
+                        : null;
+                },
+                _ => false,
+                out EngineCaptureLut? routed));
+
+            Assert.Equal(tuned.CacheKey(), seenKey);
+            Assert.Same(tunedLut.Rgb, routed!.Value.Rgb);
+        }
+
+        [Fact]
         public void PaperResolutionMatchesThePreview()
         {
             // A negative with no paper falls back to the default print paper.
             string? seenPaper = "unset";
             Assert.True(CameraCaptureEngineRouter.TryResolveLut(
                 RenderingEngine.Spektrafilm, null, null, NegativeFilm, null,
-                null, null, null,
-                (film, paper) =>
+                null, null, null, null,
+                (film, paper, _) =>
                 {
                     seenPaper = paper;
                     return SpektrafilmLut(film, paper, ChannelSwapCube());
@@ -151,8 +287,8 @@ namespace Fujify.Tests
             Assert.True(CameraCaptureEngineRouter.TryResolveLut(
                 RenderingEngine.Spektrafilm, null, null, PositiveFilm,
                 SpektrafilmService.DefaultPaperId,
-                null, null, null,
-                (film, paper) =>
+                null, null, null, null,
+                (film, paper, _) =>
                 {
                     seenPaper = paper;
                     return SpektrafilmLut(film, null, ChannelSwapCube());
@@ -172,12 +308,12 @@ namespace Fujify.Tests
 
             bool used = CameraCaptureEngineRouter.TryResolveLut(
                 RenderingEngine.Spektrafilm, null, null, NegativeFilm, null,
-                null, other, null,
-                (film, paper) =>
+                null, null, other, null,
+                (film, paper, options) =>
                 {
                     seenFilm = film;
                     seenPaper = paper;
-                    return SpektrafilmLut(film, paper, composedCube);
+                    return SpektrafilmLut(film, paper, composedCube, options.CacheKey());
                 },
                 _ => false,
                 out EngineCaptureLut? lut);
@@ -190,8 +326,9 @@ namespace Fujify.Tests
             // The composed cube is now a cache hit; no second compose.
             Assert.True(CameraCaptureEngineRouter.TryResolveLut(
                 RenderingEngine.Spektrafilm, null, null, NegativeFilm, null,
-                null, SpektrafilmLut(NegativeFilm, SpektrafilmService.DefaultPaperId, composedCube), null,
-                (_, _) => throw new InvalidOperationException("compose must not run"),
+                null, null, SpektrafilmLut(
+                    NegativeFilm, SpektrafilmService.DefaultPaperId, composedCube), null,
+                (_, _, _) => throw new InvalidOperationException("compose must not run"),
                 _ => false,
                 out EngineCaptureLut? again));
             Assert.Same(composedCube, again!.Value.Rgb);
@@ -201,19 +338,19 @@ namespace Fujify.Tests
         public void ComposeFailureAndMalformedCubesFallBackToFujifier()
         {
             Assert.False(CameraCaptureEngineRouter.TryResolveLut(
-                RenderingEngine.Spektrafilm, null, null, NegativeFilm, null, null, null, null,
-                (_, _) => null, _ => false, out EngineCaptureLut? lut));
+                RenderingEngine.Spektrafilm, null, null, NegativeFilm, null, null, null, null, null,
+                (_, _, _) => null, _ => false, out EngineCaptureLut? lut));
             Assert.Null(lut);
 
             var malformed = SpektrafilmLut(NegativeFilm, SpektrafilmService.DefaultPaperId, new float[7]);
             Assert.False(CameraCaptureEngineRouter.TryResolveLut(
-                RenderingEngine.Spektrafilm, null, null, NegativeFilm, null, null, malformed, null,
-                (_, _) => null, _ => false, out _));
+                RenderingEngine.Spektrafilm, null, null, NegativeFilm, null, null, null, malformed, null,
+                (_, _, _) => null, _ => false, out _));
 
             // A malformed cache entry never short-circuits a valid compose.
             Assert.True(CameraCaptureEngineRouter.TryResolveLut(
-                RenderingEngine.Spektrafilm, null, null, NegativeFilm, null, null, malformed, null,
-                (film, paper) => SpektrafilmLut(film, paper, ChannelSwapCube()), _ => false,
+                RenderingEngine.Spektrafilm, null, null, NegativeFilm, null, null, null, malformed, null,
+                (film, paper, _) => SpektrafilmLut(film, paper, ChannelSwapCube()), _ => false,
                 out EngineCaptureLut? composed));
             Assert.NotNull(composed);
         }
@@ -477,8 +614,12 @@ namespace Fujify.Tests
             LutStrength = 100f
         };
 
-        private static SpektrafilmPreviewLut SpektrafilmLut(string film, string? paper, float[] rgb) =>
-            new(film, paper, SpektrafilmOptions.CreateDefault().CacheKey(), rgb);
+        private const string TunedDocument =
+            "{\"cameraExposureEv\":0.5,\"filmGamma\":1.8,\"printChemistryEnabled\":true,\"printGamma\":1.4}";
+
+        private static SpektrafilmPreviewLut SpektrafilmLut(
+            string film, string? paper, float[] rgb, string? optionsKey = null) =>
+            new(film, paper, optionsKey ?? SpektrafilmOptions.CreateDefault().CacheKey(), rgb);
 
         private static FotufilmPreviewLut IdentityFotufilmLut() => new("identity", "{}", false, IdentityCube());
 

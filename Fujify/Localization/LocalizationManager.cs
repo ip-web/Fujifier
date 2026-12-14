@@ -2287,6 +2287,7 @@ namespace Fujify.Localization
             RegisterDutch();
             RegisterRussian();
             RegisterPolish();
+            RegisterSpektrafilmTranslations();
         }
     }
 }

@@ -3009,6 +3009,7 @@ namespace Fujify.ViewModels
             RefreshFotufilmControls(resetDocument: false);
             RequestFotufilmPreviewLut();
             RebuildSpektrafilmPaperOptions();
+            RefreshSpektrafilmControls();
             RequestSpektrafilmPreviewLut();
         }
 
@@ -3134,6 +3135,7 @@ namespace Fujify.ViewModels
             RefreshFotufilmControls(resetDocument: false);
             RequestFotufilmPreviewLut();
             RebuildSpektrafilmPaperOptions();
+            RefreshSpektrafilmControls();
             RequestSpektrafilmPreviewLut();
             BakeRecipe();
             StatusMessage = $"Applied recipe: {item.Name}";
@@ -3166,6 +3168,7 @@ namespace Fujify.ViewModels
             RaiseAllRecipeBindings();
             RefreshFotufilmControls(resetDocument: false);
             RebuildSpektrafilmPaperOptions();
+            RefreshSpektrafilmControls();
             RequestSpektrafilmPreviewLut();
             BakeRecipe();
         }
@@ -3267,7 +3270,7 @@ namespace Fujify.ViewModels
                     RenderingEngine = RenderingEngine.Spektrafilm,
                     EngineLutSize = spektrafilm.Dimension,
                     EngineLutDataRgb = spektrafilm.Rgb,
-                    LutCacheKey = $"spektrafilm:{spektrafilm.FilmId}:{spektrafilm.PaperId}",
+                    LutCacheKey = $"spektrafilm:{spektrafilm.FilmId}:{spektrafilm.PaperId}:{spektrafilm.OptionsKey}",
                     UseDirectLinearInput = _previewRenderer.UseDirectLinearSensorInput,
                     Optical = default,
                     Highlights = 0f,
@@ -3920,6 +3923,7 @@ namespace Fujify.ViewModels
         public void Dispose()
         {
             DisposeFotufilmControls();
+            DisposeSpektrafilmControls();
             CancelSelfTimer();
             _selfTimerCts?.Dispose();
             _recordingTimerCts?.Cancel();

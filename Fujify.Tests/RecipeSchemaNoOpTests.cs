@@ -20,6 +20,8 @@
 using System;
 using System.IO;
 using System.Text;
+using System.Text.Json;
+using Fujify.Services.Camera.Spektrafilm;
 using Fujify.Services.PhotoEditor;
 using Xunit;
 
@@ -115,8 +117,39 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void PreFreezeCatalogJson_ShouldLoadWithNoOpAdditiveDefaults()
+        public void DefaultSpectrafilmDocument_ShouldBeOmittedFromTheSavedRecipe()
         {
+            string baseline = JsonSerializer.Serialize(new RawEditParameters());
+            Assert.DoesNotContain("SpektrafilmOptions", baseline);
+            Assert.DoesNotContain("SpektrafilmFilm", baseline);
+
+            // A document that rests at the engine defaults encodes to null and is omitted.
+            var resting = new RawEditParameters
+            {
+                SpektrafilmOptions = SpektrafilmTuning.CreateDefault().Encode()
+            };
+            Assert.Null(resting.SpektrafilmOptions);
+            Assert.DoesNotContain("SpektrafilmOptions", JsonSerializer.Serialize(resting));
+
+            // A tuned document persists and re-decodes equal.
+            string tuned = SpektrafilmTuning.Decode("{\"filmGamma\":1.8}").Encode()!;
+            var recipe = new RawEditParameters
+            {
+                RenderingEngine = RenderingEngine.Spektrafilm,
+                SpektrafilmFilm = "kodak_portra_400",
+                SpektrafilmPaper = "kodak_portra_endura",
+                SpektrafilmOptions = tuned
+            };
+            string json = JsonSerializer.Serialize(recipe);
+            Assert.Contains("SpektrafilmOptions", json);
+            var restored = JsonSerializer.Deserialize<RawEditParameters>(json)!;
+            Assert.Equal(tuned, restored.SpektrafilmOptions);
+            Assert.Equal(tuned, SpektrafilmTuning.Decode(restored.SpektrafilmOptions).Encode());
+        }
+
+        [Fact]
+        public void PreFreezeCatalogJson_ShouldLoadWithNoOpAdditiveDefaults()
+      {
             string tempDir = Path.Combine(Path.GetTempPath(), $"recipe_schema_{Guid.NewGuid():N}");
             Directory.CreateDirectory(tempDir);
             try
