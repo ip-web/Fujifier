@@ -37,10 +37,10 @@ native/) — read the relevant one before editing.
   stale ABI-version asserts, stale greycard manifest, broken Android head, atlas transposition).
 
 ## 3. Live state (verify; snapshot 2026-12-14)
-- Mirror of master here used tip `34e7a71` (S7 merge, feat `5dcab98` on `98d7f15`); S6 capture is
-  `8060027`/`98d7f15`, S5 `256377e`/`9cb9413`. Only S7 tuning smoke has run since the S5 milestone, so the
-  next action is the Spektrafilm `-All` milestone gate. Cleanup done: **5 worktrees** (main, engine-switch,
-  delete-old-engine, mask-fix, viewport-native), **7 branches**.
+- Mirror of master here used tip `af4ceb2` (Spektrafilm milestone gate record, on `0627019` + S7 merge
+  `34e7a71`); S6 capture is `8060027`/`98d7f15`, S5 `256377e`/`9cb9413`. The full `-All` gate is green
+  (§7 item 3), so the next action is owner device verification, not more engine code. Cleanup done:
+  **5 worktrees** (main, engine-switch, delete-old-engine, mask-fix, viewport-native), **7 branches**.
 - Canonical byte-identity test: `Fujify.Tests/GreyCardByteIdentityTests.cs` (baseline `f8f006eb…`). Keep 6/6.
 - Untracked-but-protected in main tree: `PROJECT_HANDOFF.md`, `cpde_review.txt`, `fuji_samples/`; user tooling
   `scripts/build-android-signed.cmd` (Debug-key signed Release APK quick action → `dist/Fujifier-android-arm64-
@@ -57,7 +57,10 @@ overhaul A–H** (shell modal + settings link, Photo/Video sliding mode, level s
 resume → re-open Camera2], in-app gallery [viewer/pinch/share/open-RAW], settings hub [camera section, LUT/recipe
 manager, video settings, shooting settings], pinch-zoom perf, landscape HUD). Phase-1 device fixes (gallery
 insets/viewer/back-to-camera, front-lens switch serialization, landscape/level/viewfinder). A rotate-layout
-landscape was **reverted** (c1c31f7); current landscape is the functional reverted state — see §7 landscape spec.
+landscape was reverted (`c1c31f7`) and then re-landed with fixes (`e91784c`/`c15b4c4` rotate HUD + upright
+labels, `df270a0`/`161746a` aspect-fit viewfinder + screen-space vertical LUT rail + vertical top icons +
+panel fit, `0058f63`/`d2f1fb3` frame normalised + rail band reserved, gate `03f01bd`): the §7 landscape spec is
+implemented in code and only device verification is owed.
 Fotufilm (complete, milestone gate GREEN `7d23a40`: 1244 passed/0 failed/11 skipped, native 58/0, Fotufilm native
 ran, six hashes unchanged): vendor+licences `015d86a`; C-ABI v2 round-trip `fbebde6`; R3a composer `a181ad0`;
 R3b selector+rail+embedded assets `71a9b12`; R3c preview CPU+GL `3b89b97`; R3d capture+burst `25fbea3`; R3e
@@ -110,13 +113,18 @@ Hasselblad Phocus `research/phocus_glsl`, Snapseed, Oplus, Apple Depth Pro, bran
    options parity; 50 localization keys × 12 languages. Orchestrator re-run on merged master: `~Camera`
    275/275, narrow tier 125/125 + byte identity 6/6, three builds 0/0 (see note below on the record's
    "436 camera-group" figure, which is a broader union filter).
-3. **Spektrafilm milestone full `-All` gate** + TESTING.md record.
-4. **Camera UX landscape refinements (STALE prompt — re-issue against current master):** scene upright; HUD
-   placement = portrait layout rotated 90° CCW; labels counter-rotated upright **except** Photo/Video switch +
-   shutter; **LUT rail stays vertical and must scroll VERTICALLY following the finger** (screen-space scroller,
-   NOT under the rotation); top icons vertical; viewfinder **aspect-fit (no crop)**, not fullscreen; Pro/film
-   panels fit. (Screenshots shown earlier: current is mirrored/upright labels; mockup = portrait rotated CCW.)
-5. **P2d pro controls:** AE/AF lock, EV compensation, manual ISO/shutter (only if Camera2 manual available).
+3. ~~**Spektrafilm milestone full `-All` gate**~~ **DONE** (`af4ceb2`): `pwsh scripts/run-tests-batched.ps1 -All`
+   → 148 class runs, 1312 cases, 1301 passed, 0 failed, 11 known visual-inspection skips; Native 60/60 with the
+   real FFIs; `GreyCardByteIdentityTests` 6/6 unchanged; three builds 0/0.
+4. ~~**Camera UX landscape refinements**~~ **IMPLEMENTED IN CODE — DEVICE VERIFICATION OWED.** Keep this spec as
+   the device checklist: scene upright; portrait layout rotated 90° CCW; labels counter-rotated upright
+   **except** Photo/Video switch + shutter; LUT rail vertical, screen-space scroller following the finger and
+   outside the rotation; top icons vertical; viewfinder **aspect-fit (no crop)**; Pro/film panels fit. Code:
+   `e91784c`/`c15b4c4`, `df270a0`/`161746a`, `0058f63`/`d2f1fb3`, gate `03f01bd`. Do not re-issue the old prompt.
+5. **P2d pro controls — audit before building.** EV compensation and manual ISO/shutter already exist
+   (`SupportsExposureCompensation`, `ExposureCompensationEv`, `SupportsManualIso/Shutter`, the exposure ruler
+   deck at `PhotoCameraView.axaml:623-692`), and Camera2 sets AE lock (`AndroidCameraService.cs:2348`, `:2420`).
+   Verify AF lock and any AE/AF-lock UI against the spec and implement only the gaps.
 6. **Deferred (tracked):** Fotufilm per-frame metering + grain tiles; GL trilinear↔tetrahedral parity; Spektrafilm
    graph/spatial tables usage; iOS native archives/linking (only Android `.so` built; iOS managed builds 0/0);
    Fotufilm `Reset` returns engine to Fujifier.
@@ -137,6 +145,9 @@ Hasselblad Phocus `research/phocus_glsl`, Snapseed, Oplus, Apple Depth Pro, bran
   in `Fujify/libs/win-x64/`.
 - Destructive git may be sandbox-classifier-blocked in auto mode → hand the user a PowerShell block.
 - Verify reports after merge; concurrent editor agents change master + may rename tests/baselines.
+- Roadmap rows go stale: before issuing a prompt for a "remaining" item, run `git log --grep` and read the
+  current code. The landscape spec and most of P2d were already implemented on master when §7 still listed
+  them as pending (2026-12-14).
 
 ## 9. Commands
 - Full gate (milestones only): `pwsh scripts/run-tests-batched.ps1 -All`
