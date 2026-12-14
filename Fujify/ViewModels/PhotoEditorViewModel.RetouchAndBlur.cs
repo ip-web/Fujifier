@@ -101,11 +101,35 @@ namespace Fujify.ViewModels
         public bool IsSpotClone => ActiveSpotMode == SpotMode.Clone;
         public bool IsSpotFill => ActiveSpotMode == SpotMode.Fill;
 
-        private float _spotSize = 22f; // mapped 2..150 -> 0.002..0.15 of long edge
-        public float SpotSize
+        private float _spotSizeSlider = BrushSizeMapping.DefaultSlider;
+        /// <summary>The heal brush size slider: 0..100 with a quadratic
+        /// mapping onto 2..150 image pixels (BrushSizeMapping).</summary>
+        public float SpotSizeSlider
         {
-            get => _spotSize;
-            set => SetProperty(ref _spotSize, Math.Clamp(value, 2f, 150f));
+            get => _spotSizeSlider;
+            set
+            {
+                float clamped = Math.Clamp(value, BrushSizeMapping.MinSlider, BrushSizeMapping.MaxSlider);
+                if (SetProperty(ref _spotSizeSlider, clamped))
+                {
+                    OnPropertyChanged(nameof(SpotSize));
+                    OnPropertyChanged(nameof(SpotRadiusNorm));
+                }
+            }
+        }
+
+        /// <summary>The heal brush radius in image pixels.</summary>
+        public float SpotSize => BrushSizeMapping.SliderToPixels(_spotSizeSlider);
+
+        /// <summary>The same radius as the plane fraction SpotCoordinateMapper
+        /// stores: the brush is always this many source pixels across.</summary>
+        public float SpotRadiusNorm
+        {
+            get
+            {
+                float longEdge = Math.Max(SpotSourcePixelWidth, SpotSourcePixelHeight);
+                return longEdge > 0f ? SpotSize / longEdge : SpotSize * 0.001f;
+            }
         }
 
         private float _spotFeather = 35f;
@@ -221,7 +245,7 @@ namespace Fujify.ViewModels
             var spot = new SpotAdjustment
             {
                 Mode = ActiveSpotMode,
-                Size = SpotSize * 0.001f,
+                Size = SpotRadiusNorm,
                 Feather = SpotFeather,
                 Opacity = SpotOpacity,
                 Points = [new MaskStrokePoint(Math.Clamp(ux, 0f, 1f), Math.Clamp(uy, 0f, 1f))],

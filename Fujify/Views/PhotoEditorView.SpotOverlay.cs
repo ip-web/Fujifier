@@ -296,8 +296,8 @@ namespace Fujify.Views
             }
 
             float aspect = srcW / (float)Math.Max(1, srcH);
-            double rPx = Math.Max(3.0, SpotCoordinateMapper.NativeRadiusPixels(
-                vm.SpotSize * 0.001f, aspect, srcW));
+            double rPx = Math.Max(1.0, SpotCoordinateMapper.NativeRadiusPixels(
+                vm.SpotRadiusNorm, aspect, srcW));
             double scaleInv = 1.0 / Math.Max(0.05, _appliedScale);
             double strokeW = Math.Max(0.8, 1.3 * scaleInv);
 

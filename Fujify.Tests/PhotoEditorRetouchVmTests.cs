@@ -42,7 +42,7 @@ namespace Fujify.Tests
             vm.IsSpotMode = true;
             SpotAdjustment spot = vm.StartSpotAtNormalized(0.25f, 0.75f);
             Assert.Single(vm.SelectedPhoto!.EditParameters.Spots);
-            Assert.Equal(vm.SpotSize * 0.001f, spot.Size, 4);
+            Assert.Equal(vm.SpotRadiusNorm, spot.Size, 4);
             Assert.Equal(vm.SpotFeather, spot.Feather);
             Assert.Equal(vm.SpotOpacity, spot.Opacity);
             Assert.Equal(0.25f, spot.Points[0].X, 4);
@@ -244,6 +244,104 @@ namespace Fujify.Tests
             Assert.True(vm.ActivateEditorToolCommand.CanExecute("Heal"));
             Assert.True(vm.ActivateEditorToolCommand.CanExecute("Mask"));
             Assert.True(vm.ActivateEditorToolCommand.CanExecute("Edit"));
+        }
+
+        // S54: the heal brush slider is a 0..100 position with a quadratic
+        // mapping onto 2..150 image pixels, so dust-spot radii are easy to
+        // hit at the small end.
+        [Fact]
+        public void SpotSizeSlider_MapsQuadraticallyOntoTwoToHundredFiftyPixels()
+        {
+            var vm = CreateVm(out _, PathWithExtension());
+
+            Assert.Equal(BrushSizeMapping.MinPixels, BrushSizeMapping.SliderToPixels(0f), 3);
+            Assert.Equal(BrushSizeMapping.MaxPixels, BrushSizeMapping.SliderToPixels(100f), 3);
+            Assert.Equal(BrushSizeMapping.DefaultPixels, vm.SpotSize, 3);
+            Assert.Equal(BrushSizeMapping.DefaultPixels, BrushSizeMapping.SliderToPixels(vm.SpotSizeSlider), 3);
+
+            float quarter = BrushSizeMapping.SliderToPixels(25f);
+            Assert.True(quarter < BrushSizeMapping.MinPixels +
+                (BrushSizeMapping.MaxPixels - BrushSizeMapping.MinPixels) * 0.25f,
+                "the mapping must be finer than linear at the small end");
+            Assert.True(BrushSizeMapping.SliderToPixels(75f) >
+                        BrushSizeMapping.SliderToPixels(25f));
+
+            vm.SpotSizeSlider = -50f;
+            Assert.Equal(BrushSizeMapping.MinPixels, vm.SpotSize, 3);
+            vm.SpotSizeSlider = 500f;
+            Assert.Equal(BrushSizeMapping.MaxPixels, vm.SpotSize, 3);
+        }
+
+        [Fact]
+        public void SpotPlacement_StoresThePixelRadiusAsAPlaneFraction()
+        {
+            var vm = CreateVm(out _, PathWithExtension());
+            vm.IsSpotMode = true;
+            vm.SpotSizeSlider = 100f; // 150 px on the source frame
+
+            SpotAdjustment spot = vm.StartSpotAtNormalized(0.5f, 0.5f);
+
+            // The fake source is 64 px wide, so the fraction is the radius
+            // over the long edge and the mapper still reads it as a radius.
+            Assert.Equal(150f / 64f, spot.Size, 4);
+            Assert.Equal(vm.SpotRadiusNorm, spot.Size, 4);
+            Assert.Equal(
+                vm.SpotSize,
+                SpotCoordinateMapper.NativeRadiusPixels(spot.Size, 1f, 64),
+                3);
+        }
+
+        // S54: the shared right-drag session both brushes use. Press records
+        // the start, each move grows/shrinks the slider with the horizontal
+        // travel divided by the zoom, release keeps the last value.
+        [Fact]
+        public void RightDragSession_ResizesTheHealBrushLive()
+        {
+            var vm = CreateVm(out _, PathWithExtension());
+            float startSlider = vm.SpotSizeSlider;
+            float startPixels = vm.SpotSize;
+
+            var session = new BrushSizeDrag(startScreenX: 500, startSlider);
+            vm.SpotSizeSlider = session.DragTo(
+                540, zoom: 1.0,
+                BrushSizeMapping.MinSlider, BrushSizeMapping.MaxSlider);
+            Assert.Equal(startSlider + 20f, vm.SpotSizeSlider, 3);
+            Assert.True(vm.SpotSize > startPixels, "dragging right must grow the brush");
+
+            vm.SpotSizeSlider = session.DragTo(
+                480, zoom: 1.0,
+                BrushSizeMapping.MinSlider, BrushSizeMapping.MaxSlider);
+            Assert.Equal(startSlider - 10f, vm.SpotSizeSlider, 3);
+            Assert.True(vm.SpotSize < startPixels, "dragging left must shrink the brush");
+
+            // Far beyond the travel clamps to the new bounds.
+            vm.SpotSizeSlider = session.DragTo(
+                -5000, zoom: 1.0,
+                BrushSizeMapping.MinSlider, BrushSizeMapping.MaxSlider);
+            Assert.Equal(BrushSizeMapping.MinPixels, vm.SpotSize, 3);
+            vm.SpotSizeSlider = session.DragTo(
+                5000, zoom: 1.0,
+                BrushSizeMapping.MinSlider, BrushSizeMapping.MaxSlider);
+            Assert.Equal(BrushSizeMapping.MaxPixels, vm.SpotSize, 3);
+        }
+
+        [Fact]
+        public void RightDragSession_ResizesTheMaskBrush()
+        {
+            var vm = CreateVm(out _, PathWithExtension());
+            vm.IsMaskMode = true;
+            vm.ActiveMaskTool = MaskComponentType.Brush;
+            float start = vm.BrushSize;
+
+            var session = new BrushSizeDrag(startScreenX: 200, start);
+            vm.BrushSize = session.DragTo(260, zoom: 1.0, 4f, 100f);
+            Assert.Equal(start + 30f, vm.BrushSize, 3);
+
+            vm.BrushSize = session.DragTo(60, zoom: 1.0, 4f, 100f);
+            Assert.Equal(4f, vm.BrushSize);
+
+            vm.BrushSize = session.DragTo(5000, zoom: 1.0, 4f, 100f);
+            Assert.Equal(100f, vm.BrushSize);
         }
 
         private static string PathWithExtension() => Path.Combine(Path.GetTempPath(), $"fujify_retouch_{Guid.NewGuid():N}.RAF");
