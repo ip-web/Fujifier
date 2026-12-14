@@ -2305,8 +2305,8 @@ fallback wrapper, `RetouchAndLensBlurEngine`/`LocalContrastProcessor`/
 unloadable `greycard_ffi` surfaces the native loader text instead of falling
 back.
 
-Local SMOKE gate (`Fast` + `Native`, one class per process): 109 class runs in
-228.0 s, 0 failed, 0 skipped. `GreyCardByteIdentityTests` 6/6 ran natively on
+Local SMOKE gate (`Fast` + `Native`, one class per process, repo `test_files/`
+and `fuji_samples/` present): 109 class runs in 248.6 s, 0 failed, 0 skipped. `GreyCardByteIdentityTests` 6/6 ran natively on
 win-x64 and the six asserted hashes are unchanged (D60 neutral `f8f006eb…`,
 D60 flog2 `35abebdf…`, X-T4 neutral `3b50d575…`, X-T4 flog2 `f229fdb2…`, Z6
 neutral `83960d97…`, Z6 flog2 `1fe739e2…`). `NativeLibraryResolverTests` 8/8.
