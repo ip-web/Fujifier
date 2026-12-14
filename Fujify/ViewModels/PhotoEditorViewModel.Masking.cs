@@ -1059,10 +1059,19 @@ namespace Fujify.ViewModels
                         : GetOrComputeTransformedRaw(photo, raw, snapshot, isFull: false, applyCrop: applyCrop);
                     var fastMaskRaw = GetOrBuildMaskInteractiveRaw(effectivePreview);
 
+                    // The GreyCard engine only renders the image it opened, so
+                    // the proxy keeps that image and asks for a proxy-sized
+                    // target; handing it pixels threw and killed the live frame.
+                    IOpenImage proxyImage = _activeSeamDisplayImage
+                        ?? MemoryOpenImage.Wrap(fastMaskRaw, fastMaskRaw, hasFullResolution: false, sourcePath: null);
+                    bool proxyTargetSize = proxyImage is GreyCardOpenImage;
+
                     var maskFrame = _renderEngineSeam.RenderPreviewAsync(
-                        MemoryOpenImage.Wrap(fastMaskRaw, fastMaskRaw, hasFullResolution: false, sourcePath: null),
+                        proxyImage,
                         snapshot, baseLift, asShotK, asShotTint,
                         ApplyPreviewCapabilities(new RenderPreviewRequest(
+                            TargetWidth: proxyTargetSize ? fastMaskRaw.Width : 0,
+                            TargetHeight: proxyTargetSize ? fastMaskRaw.Height : 0,
                             ForceNeutralCompare: compare,
                             IsCroppedCanvas: applyCrop,
                             OverlayMaskId: overlayMaskId,

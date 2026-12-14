@@ -109,6 +109,11 @@ namespace Fujify.Services.PhotoEditor
     public sealed class GreyCardRenderEngine : IRenderEngine, IDisposable
     {
         private readonly object _editLock = new();
+        // One native pass at a time: the edit upload, the mask set and the
+        // preview/export calls share engine state (and the LUT set is not
+        // thread-safe), so overlapping render tasks corrupted it when the
+        // live mask proxy started reaching the engine again.
+        private readonly object _nativeGate = new();
         private readonly HashSet<FilmProfileId> _loadedLuts = new();
         private readonly OfficialLutService _lutService;
         private readonly GreyCardCustomLutBinder _customLuts;
@@ -444,7 +449,7 @@ namespace Fujify.Services.PhotoEditor
         /// preview does (capability mapping and LUT upload included).</summary>
         internal void PrepareViewportEdit(
             RawEditParameters edit, float baseLiftEv, float frameAspect) =>
-            SyncEdit(edit, baseLiftEv, frameAspect);
+            WithNative(() => SyncEdit(edit, baseLiftEv, frameAspect));
 
         /// <summary>V3: the developed linear working picture the viewport
         /// source is (the same picture `gc_preview` finishes), at the
@@ -677,7 +682,7 @@ namespace Fujify.Services.PhotoEditor
                 // The base lift is not known here; a preview re-sends the
                 // edit with it. This keeps the native state current for any
                 // caller that previews without calling SetEdit again.
-                SyncEdit(edit, 0f);
+                WithNative(() => SyncEdit(edit, 0f));
             }
             catch (Exception ex)
             {
@@ -807,6 +812,8 @@ namespace Fujify.Services.PhotoEditor
             return Task.Run(() =>
             {
                 ct.ThrowIfCancellationRequested();
+                return WithNative(() =>
+                {
                 RawEditParameters previewEdit = request.ForceNeutralCompare
                     ? NeutralOf(edit)
                     : edit;
@@ -902,6 +909,7 @@ namespace Fujify.Services.PhotoEditor
                     roiW, roiH,
                     width / (double)roiW,
                     histogram, null, request.Generation);
+                });
             }, ct);
         }
 
@@ -929,6 +937,8 @@ namespace Fujify.Services.PhotoEditor
             return Task.Run(() =>
             {
                 ct.ThrowIfCancellationRequested();
+                return WithNative<byte[]?>(() =>
+                {
                 if (HasMasks)
                 {
                     return null;
@@ -979,6 +989,7 @@ namespace Fujify.Services.PhotoEditor
                 {
                     handle.Free();
                 }
+                });
             }, ct);
         }
 
@@ -1097,9 +1108,6 @@ namespace Fujify.Services.PhotoEditor
             });
 
             using GreyCardOpenImage full = await OpenFullAsync(rawPath, ct).ConfigureAwait(false);
-            SyncEdit(mapped, baseLift, (float)full.Width / Math.Max(1, full.Height),
-                asShotKelvin: full.Metadata.AsShotKelvin, asShotTint: full.Metadata.AsShotTint);
-            SetMasksFromEdit(edit, full.Width, full.Height);
             var context = new ExportProgressContext { Progress = progress };
             GCHandle contextHandle = GCHandle.Alloc(context);
             try
@@ -1133,23 +1141,36 @@ namespace Fujify.Services.PhotoEditor
 
                 bool pixelFormat = settings.Format is PhotoExportFormat.Heic ||
                     ultraHdr;
+                WithNative(() =>
+                {
+                    SyncEdit(mapped, baseLift, (float)full.Width / Math.Max(1, full.Height),
+                        asShotKelvin: full.Metadata.AsShotKelvin, asShotTint: full.Metadata.AsShotTint);
+                    SetMasksFromEdit(edit, full.Width, full.Height);
+                    if (!pixelFormat)
+                    {
+                        int code = GreyCardNative.gc_export(
+                            _engine, full.Handle, ref desc, ref info, error, (UIntPtr)error.Length);
+                        ThrowOnExport(code, error);
+                    }
+                });
                 if (!pixelFormat)
                 {
-                    int code = GreyCardNative.gc_export(
-                        _engine, full.Handle, ref desc, ref info, error, (UIntPtr)error.Length);
-                    ThrowOnExport(code, error);
                     return;
                 }
 
-                byte[] pixels = RenderPixels(
-                    desc, ref info, full.Handle, full.Metadata, mapped,
-                    ultraHdr ? 0 : settings.LongEdge, error);
-                byte[] rgba = Rgb16ToRgba8(pixels, (int)info.Width, (int)info.Height);
-                byte[] exif = GetMetadataPacket(
-                    full.Handle, (int)info.Width, (int)info.Height, settings.Author);
+                (byte[] Rgba, int Width, int Height, byte[] Exif) encoded = WithNative(() =>
+                {
+                    byte[] pixels = RenderPixels(
+                        desc, ref info, full.Handle, full.Metadata, mapped,
+                        ultraHdr ? 0 : settings.LongEdge, error);
+                    byte[] rgba = Rgb16ToRgba8(pixels, (int)info.Width, (int)info.Height);
+                    byte[] exif = GetMetadataPacket(
+                        full.Handle, (int)info.Width, (int)info.Height, settings.Author);
+                    return (rgba, (int)info.Width, (int)info.Height, exif);
+                });
                 await EncodePixelsAsync(
-                    rgba, (int)info.Width, (int)info.Height, outputPath,
-                    settings, ultraHdr, exif, ct).ConfigureAwait(false);
+                    encoded.Rgba, encoded.Width, encoded.Height, outputPath,
+                    settings, ultraHdr, encoded.Exif, ct).ConfigureAwait(false);
             }
             finally
             {
@@ -1428,10 +1449,13 @@ namespace Fujify.Services.PhotoEditor
 
         public void Dispose()
         {
-            if (_engine != IntPtr.Zero)
+            lock (_nativeGate)
             {
-                GreyCardNative.gc_engine_destroy(_engine);
-                _engine = IntPtr.Zero;
+                if (_engine != IntPtr.Zero)
+                {
+                    GreyCardNative.gc_engine_destroy(_engine);
+                    _engine = IntPtr.Zero;
+                }
             }
         }
 
@@ -1728,6 +1752,26 @@ namespace Fujify.Services.PhotoEditor
             {
                 throw new RenderEngineUnavailableException(
                     _initError ?? "GreyCard native engine is not available.");
+            }
+        }
+
+        /// <summary>Runs one native pass with the engine to itself, so the
+        /// edit upload, the masks and the preview/export never interleave.</summary>
+        private void WithNative(Action action)
+        {
+            lock (_nativeGate)
+            {
+                ThrowIfUnavailable();
+                action();
+            }
+        }
+
+        private T WithNative<T>(Func<T> action)
+        {
+            lock (_nativeGate)
+            {
+                ThrowIfUnavailable();
+                return action();
             }
         }
     }
