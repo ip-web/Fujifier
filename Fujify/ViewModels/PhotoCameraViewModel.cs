@@ -244,6 +244,8 @@ namespace Fujify.ViewModels
 
             ToggleExpertModeCommand = new RelayCommand(() => IsExpertMode = !IsExpertMode);
             ToggleRecipePanelCommand = new RelayCommand(() => IsRecipePanelOpen = !IsRecipePanelOpen);
+            ToggleRecipeExpandedCommand = new RelayCommand(
+                () => IsRecipePanelExpanded = !IsRecipePanelExpanded);
             OpenCameraOptionsCommand = new RelayCommand(() => IsCameraOptionsOpen = true);
             CloseCameraOptionsCommand = new RelayCommand(() => IsCameraOptionsOpen = false);
             OpenAppSettingsCommand = new RelayCommand(OpenAppSettings);
@@ -340,6 +342,7 @@ namespace Fujify.ViewModels
         public ICommand OpenLastPhotoCommand { get; }
         public ICommand ToggleExpertModeCommand { get; }
         public ICommand ToggleRecipePanelCommand { get; }
+        public ICommand ToggleRecipeExpandedCommand { get; }
         public ICommand OpenCameraOptionsCommand { get; }
         public ICommand CloseCameraOptionsCommand { get; }
         public ICommand OpenAppSettingsCommand { get; }
@@ -567,7 +570,21 @@ namespace Fujify.ViewModels
         public bool IsRecipePanelOpen
         {
             get => _isRecipePanelOpen;
-            set => SetProperty(ref _isRecipePanelOpen, value);
+            set
+            {
+                // Opening the drawer always shows its body again; the fold is a per-visit gesture,
+                // not a sticky preference.
+                if (SetProperty(ref _isRecipePanelOpen, value) && value) IsRecipePanelExpanded = true;
+            }
+        }
+
+        private bool _isRecipePanelExpanded = true;
+
+        /// <summary>Whether the recipe body below the single header is unfolded.</summary>
+        public bool IsRecipePanelExpanded
+        {
+            get => _isRecipePanelExpanded;
+            set => SetProperty(ref _isRecipePanelExpanded, value);
         }
 
         private bool _isCameraOptionsOpen;
@@ -1483,6 +1500,16 @@ namespace Fujify.ViewModels
         public bool IsFujifierEngine => _recipe.RenderingEngine == RenderingEngine.Fujifier;
         public bool IsFotufilmEngine => _recipe.RenderingEngine == RenderingEngine.Fotufilm;
         public bool IsSpektrafilmEngine => _recipe.RenderingEngine == RenderingEngine.Spektrafilm;
+
+        /// <summary>
+        /// The Fujifier look block in the recipe drawer. Every control in it (film simulation /
+        /// LUT strength, dynamic range, WB shifts, tint, tone, effects, grain, monochrome) only
+        /// feeds <see cref="RealTimeFilmPreviewRenderer"/>: the engine capture grading uses the
+        /// engine's own cube and the DNG/RAW path writes ungraded sensor frames. It is hidden for
+        /// both engine modes so a recipe reset can never reapply an invisible Fujifier look.
+        /// </summary>
+        public bool ShowsFujifierLookControls => IsFujifierEngine;
+
         public string? FotufilmStock => _recipe.FotufilmStock;
         public FilmProfileId FilmProfile => _recipe.FilmProfile;
         public string ActiveFilmName => FindActiveFilmOption()?.DisplayName ?? "PROVIA / Standard";
@@ -3004,6 +3031,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(IsFujifierEngine));
             OnPropertyChanged(nameof(IsFotufilmEngine));
             OnPropertyChanged(nameof(IsSpektrafilmEngine));
+            OnPropertyChanged(nameof(ShowsFujifierLookControls));
             OnPropertyChanged(nameof(ShowSpektrafilmPaperSelector));
             RebuildRailOptions();
             RefreshFotufilmControls(resetDocument: false);
@@ -3161,14 +3189,39 @@ namespace Fujify.ViewModels
 
         private void ResetRecipe()
         {
-            var keepFilm = _recipe.FilmProfile;
-            _recipe.ResetAdjustments();
+            RenderingEngine engine = _recipe.RenderingEngine;
+            FilmProfileId keepFilm = _recipe.FilmProfile;
+            string? keepFotufilmStock = _recipe.FotufilmStock;
+            string? keepSpektrafilmFilm = _recipe.SpektrafilmFilm;
+            string? keepSpektrafilmPaper = _recipe.SpektrafilmPaper;
+
+            // ResetAdjustments() forces the Fujifier engine and drops every engine pick. The recipe
+            // reset resets the look only: the chosen engine and its stock/film must survive, so a
+            // tap on Reset can never silently move the camera off the selected engine.
+            _recipe.ResetAdjustments(preserveRenderingEngine: true);
+            _recipe.RenderingEngine = engine;
             _recipe.FilmProfile = keepFilm;
+            switch (engine)
+            {
+                case RenderingEngine.Fotufilm:
+                    _recipe.FotufilmStock = keepFotufilmStock;
+                    _recipe.FotufilmDocument = null;
+                    break;
+                case RenderingEngine.Spektrafilm:
+                    _recipe.SpektrafilmFilm = keepSpektrafilmFilm;
+                    _recipe.SpektrafilmPaper = keepSpektrafilmPaper;
+                    _recipe.SpektrafilmOptions = null;
+                    break;
+            }
+
             RebuildRailOptions();
             RaiseAllRecipeBindings();
-            RefreshFotufilmControls(resetDocument: false);
+            // Reload the active engine's controls from the cleared document and recompose its
+            // preview; the other engine's panel is cleared as before.
+            RefreshFotufilmControls(resetDocument: engine == RenderingEngine.Fotufilm);
+            RequestFotufilmPreviewLut();
             RebuildSpektrafilmPaperOptions();
-            RefreshSpektrafilmControls();
+            RefreshSpektrafilmControls(resetTuning: engine == RenderingEngine.Spektrafilm);
             RequestSpektrafilmPreviewLut();
             BakeRecipe();
         }
@@ -3221,6 +3274,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(IsFujifierEngine));
             OnPropertyChanged(nameof(IsFotufilmEngine));
             OnPropertyChanged(nameof(IsSpektrafilmEngine));
+            OnPropertyChanged(nameof(ShowsFujifierLookControls));
             OnPropertyChanged(nameof(FotufilmStock));
             OnPropertyChanged(nameof(SelectedSpektrafilmFilm));
             OnPropertyChanged(nameof(SelectedSpektrafilmFilmName));

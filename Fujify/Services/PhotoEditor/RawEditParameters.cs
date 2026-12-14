@@ -568,7 +568,13 @@ namespace Fujify.Services.PhotoEditor
             return copy;
         }
 
-        public void ResetAdjustments(float asShotKelvin = 5500f, float asShotTint = 0f)
+        /// <summary>
+        /// Resets the edit to its defaults. <paramref name="preserveRenderingEngine"/> keeps the
+        /// selected engine (the camera recipe reset owns that choice); the engine's own selection
+        /// fields are still cleared, so callers that preserve the engine restore their selection.
+        /// </summary>
+        public void ResetAdjustments(
+            float asShotKelvin = 5500f, float asShotTint = 0f, bool preserveRenderingEngine = false)
         {
             if (FilmProfile == FilmProfileId.CustomLut)
             {
@@ -576,7 +582,7 @@ namespace Fujify.Services.PhotoEditor
             }
             LutStrength = 100f;
             LutOverdrive = 0f;
-            RenderingEngine = RenderingEngine.Fujifier;
+            if (!preserveRenderingEngine) RenderingEngine = RenderingEngine.Fujifier;
             FotufilmStock = null;
             FotufilmDocument = null;
             SpektrafilmFilm = null;
