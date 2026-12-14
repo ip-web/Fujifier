@@ -2632,13 +2632,22 @@ router now decodes the same document through the same helper, passes the option
 arrays into the compose delegate, and only reuses a cached preview cube when its
 `OptionsKey` matches. All panel copy is localized in the twelve languages.
 
-Smoke on `feat/spektrafilm-tuning`: 436/436 camera-group tests green (0 failed,
-0 skipped), including the new `SpektrafilmTuningTests` 10/10 and
+Smoke on `feat/spektrafilm-tuning`: 436/436 green (0 failed, 0 skipped) across a
+union filter spanning the camera, Spektrafilm/Fotufilm, localization and
+engine-control families. That figure is the union, not a `~Camera` count: the
+bare `FullyQualifiedName~Camera` filter is 275 tests. The run included the new
+`SpektrafilmTuningTests` 10/10 and
 `SpektrafilmCatalogueTests` 13/13, `SpektrafilmCaptureGradingTests` 19/19
 (a default-options cache entry is not reused for a tuned document, a tuned entry
 still is, preview and capture derive the same key through the panel, and the
 native-gated tuned compose differs from the default cube), and the narrower
-Spektrafilm/recipe/localization tier 131/131. `GreyCardByteIdentityTests` 6/6
+Spektrafilm/recipe/localization tier 131/131.
+
+Orchestrator re-run on merged `34e7a71`: the same narrow tier 125/125 plus the
+six byte-identity cases run separately (125 + 6 accounts for the 131 figure
+above), `~Camera` 275/275, the capture class 19/19 in 2 s (so the native-gated
+compose ran rather than returning early), and the three builds 0/0.
+`GreyCardByteIdentityTests` 6/6
 with the six asserted hashes unchanged (D60 `f8f006eb…`/`35abebdf…`, X-T4
 `3b50d575…`/`f229fdb2…`, Z6 `83960d97…`/`1fe739e2…`). Runtime-verified with the
 real `spektrafilm_ffi.dll` from `libs/win-x64`: the tuned compose and the
