@@ -246,6 +246,53 @@ In particular:
 
 These notices accompany every binary that links the vendored engine.
 
+## Spektrafilm
+
+The vendored Spektrafilm spectral film engine, its spectral profiles and its
+supporting colour data.
+Source: https://github.com/andreavolpato/spektrafilm.
+Snapshot: Photon Camera source tree pin `v1.29.2.3`, commit
+`666fb29acbcd306d5f3fea4eb82c5b3020b41eb` (`git describe 1.29.2.3-18-g666fb29ac`);
+the bundled engine is Spektrafilm `0.3.4` at upstream commit
+`3bb2c2d2801ff68b92019cf1dbcbb133d60832bc`; upstream paths
+`app/src/main/cpp/spektrafilm/` and `app/src/main/assets/spektrafilm/`.
+
+Vendored at `native/vendor/spektrafilm/`:
+- the engine code (`spectral_*.cpp`, `spectral_*.h`) is licensed under the
+  GNU General Public License, Version 3 (`native/vendor/spektrafilm/LICENSE.spektrafilm`;
+  upstream asset copy `native/vendor/spektrafilm/assets/license/SPEKTRAFILM_CODE_LICENSE.txt`).
+  It is compatible with this application, which is GPL-3.0-or-later; the
+  combined work is distributed under the application's GPL-3.0-or-later
+  terms (`LICENSE`), and the GPL-3.0 text is retained beside the vendored code.
+- the colour-science derived constants are licensed under the BSD 3-Clause
+  licence, Copyright 2013 Colour Developers
+  (`native/vendor/spektrafilm/LICENSE.colour-science`; upstream asset copy
+  `native/vendor/spektrafilm/assets/license/COLOUR_SCIENCE_LICENSE.txt`).
+  The BSD 3-Clause notice travels with every binary that links this code.
+- the spectral film and print profiles in `assets/model/*.spkm` and the
+  `assets/manifest.json` model index are licensed under Creative Commons
+  Attribution-ShareAlike 4.0 International (CC BY-SA 4.0):
+  https://creativecommons.org/licenses/by-sa/4.0/
+  Attribution: Andrea Volpato and attributed contributors,
+  https://github.com/andreavolpato/spektrafilm.
+  Full licence text: `LICENSES/CC-BY-SA-4.0.txt` (also
+  `native/vendor/spektrafilm/assets/license/SPEKTRAFILM_LICENSE.txt`).
+
+Changes: none to the vendored engine source, headers or asset contents. The
+only additions are the Fujify CMake build glue
+(`native/vendor/spektrafilm/CMakeLists.txt`), the C-ABI stub
+(`spektrafilm_capi.cpp`/`.h`) and file paths. The engine is compiled into the
+Android FFI library and a headless Windows DLL but is not referenced by the
+application yet.
+Adaptations made to the profiles must be licensed under CC BY-SA 4.0 or an
+officially compatible licence, with attribution to Spektrafilm and its
+contributors, a licence link and an indication of changes; retain the
+copyright and licence notices. Rendering photographs or videos with these
+profiles does not make the rendered work a ShareAlike adaptation; film and
+manufacturer names remain their owners' trademarks without implying
+endorsement. The model files are bundled alongside the GPL application but
+are not relicensed under the GPL.
+
 ## Other components
 
 The application also uses DNGLab/rawler, Avalonia UI, SkiaSharp and their
