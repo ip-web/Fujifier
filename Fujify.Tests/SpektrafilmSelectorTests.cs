@@ -190,5 +190,37 @@ namespace Fujify.Tests
                 try { Directory.Delete(tempDir, true); } catch { }
             }
         }
+
+        [Fact]
+        public void ChoicePillRepaintsItsOwnRowOnTheClick()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"spektra_pill_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                using var vm = new PhotoCameraViewModel(
+                    catalogService: new PhotoCatalogService(Path.Combine(tempDir, "catalog.json"), persistToDisk: false),
+                    lutService: new OfficialLutService(tempDir));
+
+                vm.SelectRenderingEngine(RenderingEngine.Spektrafilm);
+                vm.SelectSpektrafilmFilm("kodak_portra_400");
+
+                SpektrafilmControlItem item = vm.SpektrafilmControlGroups
+                    .SelectMany(group => group.Items)
+                    .First(control => control.IsDiscrete && control.Options.Count > 1);
+                SpektrafilmControlOption option = item.Options.First(candidate => !candidate.IsSelected);
+                option.SelectCommand.Execute(null);
+
+                // The click paints its own row synchronously; the owner's refresh stays authoritative.
+                Assert.True(option.IsSelected);
+                Assert.All(item.Options.Where(candidate => !ReferenceEquals(candidate, option)),
+                    candidate => Assert.False(candidate.IsSelected));
+                Assert.NotNull(vm.SpektrafilmOptionsJson);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
     }
 }

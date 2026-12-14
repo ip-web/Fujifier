@@ -42,6 +42,13 @@ namespace Fujify.Services.Camera.Fotufilm
         public const string StockField = "stock";
         public const string CameraPreflashField = "cameraPreflash";
 
+        /// <summary>
+        /// The catalogue's film-gauge picker. The camera already owns the capture format (top-bar
+        /// badge and the app-level format setting), so this duplicate is never shown in the camera
+        /// panel; the engine document default is untouched.
+        /// </summary>
+        public const string FormatField = "gauge";
+
         /// <summary>Sections shown in the panel, in order; filmGrain and lightExposure are excluded.</summary>
         private static readonly string[] SectionOrder =
         {
@@ -183,12 +190,14 @@ namespace Fujify.Services.Camera.Fotufilm
 
         /// <summary>
         /// Whether a control belongs in the panel: it must be available, of a rendered kind, in a
-        /// shown section (or the film preflash), and its parent (if any) must have moved.
+        /// shown section (or the film preflash), not the camera-owned format picker, and its parent
+        /// (if any) must have moved.
         /// </summary>
         public bool IsControlVisible(FotufilmControl control)
         {
             if (!control.Available || control.Kind == FotufilmControlKind.Other) return false;
             if (string.Equals(control.Field, StockField, StringComparison.Ordinal)) return false;
+            if (string.Equals(control.Field, FormatField, StringComparison.Ordinal)) return false;
             bool shownSection = control.Field == CameraPreflashField ||
                                 Array.IndexOf(SectionOrder, control.Section) >= 0;
             if (!shownSection) return false;

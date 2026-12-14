@@ -215,6 +215,7 @@ namespace Fujify.Tests
             Assert.DoesNotContain("grain", fields);       // grain is a spatial stage, not applied here
             Assert.DoesNotContain("exposure", fields);    // light/exposure stays the camera pipeline's
             Assert.DoesNotContain("stock", fields);       // the rail selects the stock
+            Assert.DoesNotContain("gauge", fields);       // the camera owns the capture format
             Assert.DoesNotContain("chromaticFringeRadius", fields); // folds under a moved parent
 
             Assert.True(controller.ApplyNumber("chromaticFringeAmount", 0.5));
@@ -222,6 +223,28 @@ namespace Fujify.Tests
 
             Assert.DoesNotContain(groups, group => group.Section == "filmGrain");
             Assert.DoesNotContain(groups, group => group.Section == "printLamp" && group.Controls.Count == 0);
+        }
+
+        [Fact]
+        public void CameraGroupsHideTheDuplicateFormatPickerButKeepItsSection()
+        {
+            var controller = new FotufilmRecipeController(
+                "portra400", null, _ => SampleCatalogue("portra400"));
+            Assert.True(controller.TryLoad(out string? error), error);
+
+            FotufilmControl gauge = controller.Catalogue!.Control(FotufilmRecipeController.FormatField)!;
+            Assert.False(controller.IsControlVisible(gauge));
+
+            IReadOnlyList<FotufilmControlGroupData> groups = controller.VisibleGroups();
+            Assert.DoesNotContain(groups.SelectMany(group => group.Controls),
+                control => control.Field == FotufilmRecipeController.FormatField);
+
+            // The section itself stays: the film preflash is still offered under Film Stock.
+            FotufilmControlGroupData filmStock = groups.First(group => group.Section == "filmStock");
+            Assert.DoesNotContain(filmStock.Controls,
+                control => control.Field == FotufilmRecipeController.FormatField);
+            Assert.Contains(filmStock.Controls,
+                control => control.Field == FotufilmRecipeController.CameraPreflashField);
         }
 
         [Fact]
@@ -278,10 +301,13 @@ namespace Fujify.Tests
                 .Select(control => control.Field)
                 .ToList();
             _output.WriteLine($"visible: {string.Join(", ", fields)}");
-            Assert.Contains("gauge", fields);
             Assert.Contains("push", fields);
             Assert.Contains("paper", fields);
             Assert.Contains("enlarger", fields);
+            // The camera's own format selection is the only one; the catalogue gauge picker is hidden.
+            Assert.DoesNotContain("gauge", fields);
+            Assert.Contains(controller.VisibleGroups().First(group => group.Section == "filmStock").Controls,
+                control => control.Field == "cameraPreflash");
             Assert.DoesNotContain("grain", fields);
             Assert.DoesNotContain("exposure", fields);
         }
@@ -381,6 +407,69 @@ namespace Fujify.Tests
             Assert.True(differing > baseline.Rgb.Length / 100,
                 $"editing push only moved {differing} preview LUT channels");
             Assert.True(largest > 0.02f, $"editing push moved the preview by only {largest:F4}");
+        }
+
+        [Fact]
+        public void DiscreteChoicePaintsTheClickedPillBeforeTheRebuild()
+        {
+            if (!FotufilmNative.IsAvailable)
+            {
+                _output.WriteLine("SKIPPED: fotufilm_ffi is unavailable (" +
+                                  (FotufilmNative.LoadError ?? "no load path") + ").");
+                return;
+            }
+
+            string tempDir = Path.Combine(Path.GetTempPath(), $"ff_pill_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                using var vm = new PhotoCameraViewModel(
+                    catalogService: new PhotoCatalogService(Path.Combine(tempDir, "catalog.json"), persistToDisk: false),
+                    lutService: new OfficialLutService(tempDir));
+                vm.SelectRenderingEngine(RenderingEngine.Fotufilm);
+                vm.SelectFotufilmStock("portra400");
+                Assert.True(
+                    SpinWait.SpinUntil(() => vm.HasFotufilmControls, TimeSpan.FromSeconds(20)),
+                    "the Fotufilm control panel did not load");
+
+                // Menu pill: the clicked item repaints itself in the click, before the owner rebuild.
+                FotufilmControlItem paper = vm.FotufilmControlGroups
+                    .SelectMany(group => group.Items)
+                    .First(item => item.Field == "paper");
+                FotufilmControlOption paperChoice = paper.Options.First(option => !option.IsSelected);
+                Assert.NotNull(paperChoice.ChoiceId);
+                paperChoice.SelectCommand.Execute(null);
+
+                Assert.True(paperChoice.IsSelected);
+                Assert.All(paper.Options.Where(option => !ReferenceEquals(option, paperChoice)),
+                    option => Assert.False(option.IsSelected));
+                // The authoritative rebuild agrees with the document, with no second edit needed.
+                Assert.Contains($"\"paper\":\"{paperChoice.ChoiceId}\"", vm.FotufilmDocument);
+                FotufilmControlItem rebuiltPaper = vm.FotufilmControlGroups
+                    .SelectMany(group => group.Items)
+                    .First(item => item.Field == "paper");
+                Assert.Equal(paperChoice.Label, Assert.Single(rebuiltPaper.Options, option => option.IsSelected).Label);
+
+                // Chip pill: same immediate rule for a numeric chip control.
+                FotufilmControlItem bleach = vm.FotufilmControlGroups
+                    .SelectMany(group => group.Items)
+                    .First(item => item.Field == "bleach");
+                FotufilmControlOption chip = bleach.Options.First(option => !option.IsSelected);
+                chip.SelectCommand.Execute(null);
+
+                Assert.True(chip.IsSelected);
+                Assert.All(bleach.Options.Where(option => !ReferenceEquals(option, chip)),
+                    option => Assert.False(option.IsSelected));
+                Assert.NotNull(vm.FotufilmDocument);
+                FotufilmControlItem rebuiltBleach = vm.FotufilmControlGroups
+                    .SelectMany(group => group.Items)
+                    .First(item => item.Field == "bleach");
+                Assert.Equal(chip.Label, Assert.Single(rebuiltBleach.Options, option => option.IsSelected).Label);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
         }
 
         /// <summary>A compact catalogue covering every rendered kind plus the filtered sections.</summary>

@@ -21,6 +21,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using Fujify.Services;
 using Fujify.Services.Camera.Fotufilm;
 using Fujify.Services.PhotoEditor;
@@ -218,6 +219,104 @@ namespace Fujify.Tests
             var stocks = service.Stocks();
             Assert.NotNull(stocks);
             Assert.Equal(47, stocks!.Count);
+        }
+
+        [Fact]
+        public void RecipeResetKeepsTheEngineAndItsStockOrFilm()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"engine_reset_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = new PhotoCameraViewModel(
+                    catalogService: new PhotoCatalogService(Path.Combine(tempDir, "catalog.json"), persistToDisk: false),
+                    lutService: new OfficialLutService(tempDir));
+                try
+                {
+                    // Fujifier: the look resets but the selected film profile survives.
+                    vm.SelectFilmProfile(FilmProfileId.Acros);
+                    vm.LutStrength = 35f;
+                    vm.ResetRecipeCommand.Execute(null);
+                    Assert.True(vm.IsFujifierEngine);
+                    Assert.Equal(FilmProfileId.Acros, vm.FilmProfile);
+                    Assert.Equal(100f, vm.LutStrength);
+
+                    // Fotufilm: the stock survives, the edit document clears.
+                    vm.SelectRenderingEngine(RenderingEngine.Fotufilm);
+                    vm.SelectFotufilmStock("portra400");
+                    if (FotufilmNative.IsAvailable &&
+                        SpinWait.SpinUntil(() => vm.HasFotufilmControls, TimeSpan.FromSeconds(20)))
+                    {
+                        FotufilmControlItem push = vm.FotufilmControlGroups
+                            .SelectMany(group => group.Items)
+                            .First(item => item.Field == "push");
+                        push.Options[1].SelectCommand.Execute(null);
+                        Assert.NotNull(vm.FotufilmDocument);
+                    }
+                    vm.ResetRecipeCommand.Execute(null);
+                    Assert.True(vm.IsFotufilmEngine);
+                    Assert.Equal("portra400", vm.FotufilmStock);
+                    Assert.Null(vm.FotufilmDocument);
+
+                    // Spektrafilm: the film and paper survive, the tuning document clears.
+                    vm.SelectRenderingEngine(RenderingEngine.Spektrafilm);
+                    vm.SelectSpektrafilmFilm("kodak_portra_400");
+                    vm.SelectSpektrafilmPaper("kodak_2383");
+                    SpektrafilmControlItem choice = vm.SpektrafilmControlGroups
+                        .SelectMany(group => group.Items)
+                        .First(control => control.IsDiscrete && control.Options.Count > 1);
+                    choice.Options.First(option => !option.IsSelected).SelectCommand.Execute(null);
+                    Assert.NotNull(vm.SpektrafilmOptionsJson);
+
+                    vm.ResetRecipeCommand.Execute(null);
+                    Assert.True(vm.IsSpektrafilmEngine);
+                    Assert.Equal("kodak_portra_400", vm.SelectedSpektrafilmFilm);
+                    Assert.Equal("kodak_2383", vm.SelectedSpektrafilmPaper);
+                    Assert.Null(vm.SpektrafilmOptionsJson);
+                    Assert.NotEmpty(vm.SpektrafilmControlGroups);
+                }
+                finally
+                {
+                    vm.Dispose();
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void RecipePanelFoldsFromTheHeaderAndReopensExpanded()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"engine_fold_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                using var vm = new PhotoCameraViewModel(
+                    catalogService: new PhotoCatalogService(Path.Combine(tempDir, "catalog.json"), persistToDisk: false),
+                    lutService: new OfficialLutService(tempDir));
+
+                Assert.True(vm.IsRecipePanelExpanded);
+
+                vm.ToggleRecipePanelCommand.Execute(null);
+                Assert.True(vm.IsRecipePanelOpen);
+                Assert.True(vm.IsRecipePanelExpanded);
+
+                vm.ToggleRecipeExpandedCommand.Execute(null);
+                Assert.False(vm.IsRecipePanelExpanded);
+
+                // Closing keeps the fold, but the next open always shows the body again.
+                vm.ToggleRecipePanelCommand.Execute(null);
+                Assert.False(vm.IsRecipePanelOpen);
+                vm.ToggleRecipePanelCommand.Execute(null);
+                Assert.True(vm.IsRecipePanelOpen);
+                Assert.True(vm.IsRecipePanelExpanded);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
         }
     }
 }

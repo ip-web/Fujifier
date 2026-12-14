@@ -48,15 +48,24 @@ namespace Fujify.ViewModels
         private bool _isSelected;
         private readonly Action _select;
 
-        public FotufilmControlOption(string label, bool isSelected, Action select)
+        public FotufilmControlOption(
+            string label, bool isSelected, Action select, double? number = null, string? choiceId = null)
         {
             Label = label;
             _isSelected = isSelected;
             _select = select;
+            Number = number;
+            ChoiceId = choiceId;
             SelectCommand = new RelayCommand(_select);
         }
 
         public string Label { get; }
+
+        /// <summary>The catalogue value this pill selects, for number/chip controls.</summary>
+        internal double? Number { get; }
+
+        /// <summary>The catalogue choice id this pill selects, for menu controls.</summary>
+        internal string? ChoiceId { get; }
 
         public bool IsSelected
         {
@@ -201,7 +210,8 @@ namespace Fujify.ViewModels
                 options.Add(new FotufilmControlOption(
                     FotufilmControlFormatting.FormatValue(scale, value),
                     selected,
-                    () => SelectNumber(value)));
+                    () => SelectNumber(value),
+                    value));
             }
             Options = options;
         }
@@ -222,7 +232,8 @@ namespace Fujify.ViewModels
                 options.Add(new FotufilmControlOption(
                     chip.Label,
                     selectedValue.HasValue && value == selectedValue.Value,
-                    () => SelectNumber(value)));
+                    () => SelectNumber(value),
+                    value));
             }
             Options = options;
         }
@@ -238,16 +249,59 @@ namespace Fujify.ViewModels
                 options.Add(new FotufilmControlOption(
                     choice.Label,
                     string.Equals(id, selected, StringComparison.Ordinal),
-                    () => SelectChoice(id)));
+                    () => SelectChoice(id),
+                    choiceId: id));
             }
             Options = options;
         }
 
-        // The panel owner rebuilds the group after a discrete edit, so the new selection state
-        // comes from the refreshed catalogue/document rather than local flag juggling.
-        private void SelectNumber(double value) => _onNumber(Field, value);
+        // The click must paint its own row before the owner rebuilds the groups: otherwise the
+        // button keeps drawing the previous selection until an unrelated rebuild. The owner's
+        // AfterFotufilmEdit(structural: true) rebuild stays the authoritative refresh, so these
+        // flags only cover the frame between the click and that rebuild.
+        private void SelectNumber(double value)
+        {
+            ApplyNumberSelection(value);
+            _onNumber(Field, value);
+        }
 
-        private void SelectChoice(string id) => _onChoice(Field, id);
+        private void SelectChoice(string id)
+        {
+            foreach (FotufilmControlOption option in Options)
+            {
+                option.IsSelected = string.Equals(option.ChoiceId, id, StringComparison.Ordinal);
+            }
+            _onChoice(Field, id);
+        }
+
+        private void ApplyNumberSelection(double value)
+        {
+            FotufilmScale? scale = _scale;
+            if (scale == null) return;
+
+            // Push/pull picks one published stop; chips select the nearest chip exactly as the
+            // catalogue builder does, so the immediate state and the rebuild agree.
+            bool exactStop = _control.Kind == FotufilmControlKind.Slider;
+            double selected = exactStop
+                ? value
+                : _control.Chips
+                    .OrderBy(chip => Math.Abs(chip.Value - value))
+                    .Select(chip => chip.Value)
+                    .FirstOrDefault(value);
+
+            foreach (FotufilmControlOption option in Options)
+            {
+                if (option.Number is not double number)
+                {
+                    option.IsSelected = false;
+                    continue;
+                }
+                option.IsSelected = exactStop
+                    ? FotufilmControlFormatting.MatchesDevelopmentStop(number, selected)
+                    : number == selected;
+            }
+            ValueText = FotufilmControlFormatting.FormatValue(scale, selected);
+        }
 
         private static IEnumerable<double> DistinctStops(FotufilmScale scale)
         {

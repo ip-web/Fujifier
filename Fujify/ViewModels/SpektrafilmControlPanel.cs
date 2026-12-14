@@ -265,7 +265,18 @@ namespace Fujify.ViewModels
             Options = options;
         }
 
-        private void SelectChoice(string id) => _onChoice(_control, id);
+        private void SelectChoice(string id)
+        {
+            _onChoice(_control, id);
+            // Paint the click from the tuning the callback just wrote: the owner's refresh runs
+            // synchronously inside the callback and stays authoritative, this only guarantees the
+            // pill row can never draw the previous choice for a frame.
+            int code = _tuning.Choice(_control.Id);
+            foreach (SpektrafilmControlOption option in Options)
+            {
+                option.IsSelected = option.Code == code;
+            }
+        }
 
         private static double ClampNumber(SpektrafilmControl control, SpektrafilmTuning tuning)
         {
