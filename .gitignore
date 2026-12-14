@@ -405,3 +405,10 @@ native/vendor/fotufilm/build/
 
 # Fotufilm Windows FFI is built locally by scripts/build-fotufilm-ffi-windows.ps1.
 Fujify/libs/*/fotufilm_ffi.dll
+
+# Spektrafilm FFI is built locally by scripts/build-spektrafilm-ffi-android.ps1.
+Fujify.Android/libs/*/libspektrafilm_ffi.so
+native/vendor/spektrafilm/build/
+
+# Spektrafilm Windows FFI is built locally by scripts/build-spektrafilm-ffi-windows.ps1.
+Fujify/libs/*/spektrafilm_ffi.dll
