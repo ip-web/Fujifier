@@ -22,11 +22,15 @@ using System;
 namespace Fujify.Services.Camera
 {
     /// <summary>
-    /// Packs a native-order 3D LUT cube ((b * n + g) * n + r) * 3 into the tiled
-    /// atlas the camera viewfinder samples: one n x n tile per blue slice, laid
-    /// out in a ceil(sqrt(n))-column grid. Serves both the Fujifier 33^3 composite
-    /// push and the Fotufilm 65^3 display-sRGB look. Half-float and 8-bit copies
-    /// are produced together; the view uploads whichever the device supports.
+    /// Packs a 3D LUT cube into the tiled atlas the camera viewfinder samples:
+    /// one n x n tile per blue slice, laid out in a ceil(sqrt(n))-column grid.
+    /// <see cref="Pack"/> takes the native .cube order ((b*n+g)*n+r)*3 used by
+    /// the official LUT files and the Fotufilm/Spektrafilm composers;
+    /// <see cref="PackCompositeRedMajor"/> takes the Fujifier composite bake's
+    /// legacy red-major order ((r*n+g)*n+b)*3. Both write the atlas the same way
+    /// because the GL sampler reads tile slice = blue, tile x = red, tile y =
+    /// green. Half-float and 8-bit copies are produced together; the view uploads
+    /// whichever the device supports.
     /// </summary>
     public static class PreviewLutAtlasPacker
     {
@@ -40,10 +44,22 @@ namespace Fujify.Services.Camera
             byte[] ByteRgba);
 
         /// <summary>
-        /// Packs the first <paramref name="dimension"/>^3 * 3 floats. Values are
-        /// clamped to [0,1]; the 8-bit copy rounds half up like the shader bake.
+        /// Packs the first <paramref name="dimension"/>^3 * 3 floats of a
+        /// blue-major cube. Values are clamped to [0,1]; the 8-bit copy rounds
+        /// half up like the shader bake.
         /// </summary>
-        public static Atlas Pack(float[] rgbCube, int dimension)
+        public static Atlas Pack(float[] rgbCube, int dimension) =>
+            PackCore(rgbCube, dimension, redMajor: false);
+
+        /// <summary>
+        /// Packs the Fujifier composite cube, whose bake writes red-major
+        /// ((r*n+g)*n+b)*3. The atlas content is identical to
+        /// <see cref="Pack"/> on the blue-major reorder of the same cube.
+        /// </summary>
+        public static Atlas PackCompositeRedMajor(float[] rgbCube, int dimension) =>
+            PackCore(rgbCube, dimension, redMajor: true);
+
+        private static Atlas PackCore(float[] rgbCube, int dimension, bool redMajor)
         {
             if (dimension < 2) throw new ArgumentOutOfRangeException(nameof(dimension));
             int needed = dimension * dimension * dimension * 3;
@@ -66,12 +82,13 @@ namespace Fujify.Services.Camera
                 {
                     for (int r = 0; r < dimension; r++)
                     {
-                        // TODO(S5): this reads a red-major source cube while the
-                        // Spektrafilm/Fotufilm record docs claim blue-major
-                        // (((blue*n+green)*n+red)*3). PreviewLutAtlasPackerTests pins
-                        // this red-major order, so do not flip it before verifying the
-                        // composer output and the GL atlas sampler agree.
-                        int srcIdx = ((r * dimension + g) * dimension + b) * 3;
+                        // The atlas tile (slice=b, x=r, y=g) is what the uLutDim
+                        // shader reads, so fetch the entry for input (r,g,b) from
+                        // whichever layout the producer uses. A blue-major source
+                        // fetched red-major (or vice versa) transposes red and blue.
+                        int srcIdx = redMajor
+                            ? ((r * dimension + g) * dimension + b) * 3
+                            : ((b * dimension + g) * dimension + r) * 3;
                         int dstX = col * dimension + r;
                         int dstY = row * dimension + g;
                         int dstIdx = (dstY * width + dstX) * 4;

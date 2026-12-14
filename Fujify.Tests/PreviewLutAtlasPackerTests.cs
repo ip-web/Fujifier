@@ -24,10 +24,10 @@ using Xunit;
 namespace Fujify.Tests
 {
     /// <summary>
-    /// The viewfinder atlas packer: a native-order n^3 cube becomes an
-    /// n-tile-per-blue-slice atlas the uLutDim shader samples. Pins the 65^3
-    /// layout used by the Fotufilm preview and the 33^3 layout the Fujifier
-    /// composite already used, plus clamping and round-trip.
+    /// The viewfinder atlas packer: an n^3 cube becomes an n-tile-per-blue-slice
+    /// atlas the uLutDim shader samples. Pins the 65^3 blue-major layout used by
+    /// the Fotufilm/Spektrafilm previews, the red-major Fujifier composite layout,
+    /// and that the shared CPU sampler agrees with the atlas at lattice points.
     /// </summary>
     [Trait("Category", "Fast")]
     public sealed class PreviewLutAtlasPackerTests
@@ -70,7 +70,7 @@ namespace Fujify.Tests
                 {
                     for (int r = 0; r < n; r++)
                     {
-                        int srcIdx = ((r * n + g) * n + b) * 3;
+                        int srcIdx = ((b * n + g) * n + r) * 3;
                         int dstX = col * n + r;
                         int dstY = row * n + g;
                         int dstIdx = (dstY * atlas.Width + dstX) * 4;
@@ -92,6 +92,56 @@ namespace Fujify.Tests
             }
         }
 
+        /// <summary>
+        /// The Fujifier composite bake writes red-major; packing it through
+        /// <see cref="PreviewLutAtlasPacker.PackCompositeRedMajor"/> must produce
+        /// exactly the atlas <see cref="PreviewLutAtlasPacker.Pack"/> produces for
+        /// the blue-major reorder of the same values, so the GPU sees one mapping.
+        /// </summary>
+        [Fact]
+        public void RedMajorCompositePacksIdenticallyToTheBlueMajorReorder()
+        {
+            const int n = 33;
+            var blueMajor = new float[n * n * n * 3];
+            var redMajor = new float[n * n * n * 3];
+            for (int b = 0; b < n; b++)
+            for (int g = 0; g < n; g++)
+            for (int r = 0; r < n; r++)
+            {
+                float fr = r / (float)(n - 1);
+                float fg = g / (float)(n - 1);
+                float fb = b / (float)(n - 1);
+                int blueIdx = ((b * n + g) * n + r) * 3;
+                int redIdx = ((r * n + g) * n + b) * 3;
+                blueMajor[blueIdx] = fr * fr;
+                blueMajor[blueIdx + 1] = fg * MathF.Sqrt(fg);
+                blueMajor[blueIdx + 2] = 1f - fb;
+                redMajor[redIdx] = blueMajor[blueIdx];
+                redMajor[redIdx + 1] = blueMajor[blueIdx + 1];
+                redMajor[redIdx + 2] = blueMajor[blueIdx + 2];
+            }
+
+            var fromBlue = PreviewLutAtlasPacker.Pack(blueMajor, n);
+            var fromRed = PreviewLutAtlasPacker.PackCompositeRedMajor(redMajor, n);
+            Assert.Equal(fromBlue.ByteRgba, fromRed.ByteRgba);
+            Assert.Equal(fromBlue.HalfRgba, fromRed.HalfRgba);
+
+            // Tile (slice=b, x=r, y=g) holds the entry for input (r, g, b).
+            foreach ((int r, int g, int b) in new[] { (0, 0, 0), (32, 32, 32), (30, 1, 2), (2, 1, 30) })
+            {
+                int row = b / fromRed.Columns;
+                int col = b - row * fromRed.Columns;
+                int at = (row * n + g) * fromRed.Width + (col * n + r);
+                int expected = ((b * n + g) * n + r) * 3;
+                Assert.Equal(ToByte(blueMajor[expected]), fromRed.ByteRgba[at * 4]);
+                Assert.Equal(ToByte(blueMajor[expected + 1]), fromRed.ByteRgba[at * 4 + 1]);
+                Assert.Equal(ToByte(blueMajor[expected + 2]), fromRed.ByteRgba[at * 4 + 2]);
+            }
+        }
+
+        private static byte ToByte(float value) =>
+            (byte)Math.Clamp((int)(value * 255f + 0.5f), 0, 255);
+
         [Fact]
         public void IdentityRampReachesBlackAndWhite()
         {
@@ -108,6 +158,64 @@ namespace Fujify.Tests
             Assert.Equal(255, atlas.ByteRgba[white]);
             Assert.Equal(255, atlas.ByteRgba[white + 1]);
             Assert.Equal(255, atlas.ByteRgba[white + 2]);
+        }
+
+        /// <summary>
+        /// Round trip through the exact atlas lookup the uLutDim shader performs
+        /// (tile slice = blue, tile x = red, tile y = green) and the shared CPU
+        /// 65^3 tetrahedral sampler: at a lattice point both must return the same
+        /// value. An asymmetric cube makes a red/blue transposition or a swapped
+        /// tile axis fail loudly.
+        /// </summary>
+        [Fact]
+        public void AtlasTexelsRoundTripThroughTheShaderMappingAndCpuSampler()
+        {
+            const int n = 65;
+            var rgb = new float[n * n * n * 3];
+            for (int b = 0; b < n; b++)
+            for (int g = 0; g < n; g++)
+            for (int r = 0; r < n; r++)
+            {
+                float fr = r / (float)(n - 1);
+                float fg = g / (float)(n - 1);
+                float fb = b / (float)(n - 1);
+                int at = ((b * n + g) * n + r) * 3;
+                rgb[at] = fr * fr;
+                rgb[at + 1] = fg * MathF.Sqrt(fg);
+                rgb[at + 2] = 1f - fb;
+            }
+
+            var atlas = PreviewLutAtlasPacker.Pack(rgb, n);
+            var probes = new (int R, int G, int B)[]
+            {
+                (0, 0, 0), (64, 64, 64), (60, 2, 3), (3, 2, 60),
+                (17, 41, 63), (63, 41, 17), (5, 30, 8)
+            };
+
+            foreach ((int r, int g, int b) in probes)
+            {
+                int row = b / atlas.Columns;
+                int col = b - row * atlas.Columns;
+                int dstIdx = ((row * n + g) * atlas.Width + (col * n + r)) * 4;
+
+                Fujify.Services.Camera.Fotufilm.FotufilmPreviewRenderer.Sample(
+                    rgb, n, r / (float)(n - 1), g / (float)(n - 1), b / (float)(n - 1),
+                    out float oR, out float oG, out float oB);
+
+                Assert.Equal(ToByte(oR), atlas.ByteRgba[dstIdx]);
+                Assert.Equal(ToByte(oG), atlas.ByteRgba[dstIdx + 1]);
+                Assert.Equal(ToByte(oB), atlas.ByteRgba[dstIdx + 2]);
+            }
+
+            // Guard the transposition explicitly: the tile for blue=3,red=60 must
+            // hold the blue-major entry (b=3,g=2,r=60), not its (r,g,b) transpose.
+            int blueMajor = ((3 * n + 2) * n + 60) * 3;
+            int transposed = ((60 * n + 2) * n + 3) * 3;
+            int tileRow = 3 / atlas.Columns;
+            int tileCol = 3 - tileRow * atlas.Columns;
+            int texel = ((tileRow * n + 2) * atlas.Width + (tileCol * n + 60)) * 4;
+            Assert.Equal(ToByte(Math.Clamp(rgb[blueMajor], 0f, 1f)), atlas.ByteRgba[texel]);
+            Assert.NotEqual(ToByte(Math.Clamp(rgb[transposed], 0f, 1f)), atlas.ByteRgba[texel]);
         }
     }
 }

@@ -29,9 +29,9 @@ namespace Fujify.ViewModels
     /// <summary>
     /// The Spektrafilm engine's film rail and print-paper selector: lists the
     /// vendored films and papers, persists the selection into the recipe and
-    /// composes the 65^3 preview LUT on selection. The capture and GL preview
-    /// wiring lands in a later step; this partial only keeps the composed cube
-    /// in <see cref="CurrentSpektrafilmPreviewLut"/> for that consumer.
+    /// composes the 65^3 preview LUT on selection. The composed cube drives the
+    /// CPU and Android GL previews through
+    /// <see cref="CurrentSpektrafilmPreviewLut"/>; capture lands in a later step.
     /// </summary>
     public sealed partial class PhotoCameraViewModel
     {
@@ -62,7 +62,7 @@ namespace Fujify.ViewModels
             !string.IsNullOrWhiteSpace(_recipe.SpektrafilmFilm) &&
             !SpektrafilmService.Instance.IsPositiveFilm(_recipe.SpektrafilmFilm);
 
-        /// <summary>The current composed preview cube (display sRGB, 65^3), consumed in a later step.</summary>
+        /// <summary>The current composed preview cube (display sRGB, 65^3) read by the CPU and GL previews.</summary>
         public SpektrafilmPreviewLut? CurrentSpektrafilmPreviewLut => _spektrafilmPreviewLut.Current;
 
         private void InitializeSpektrafilmControls()
@@ -133,8 +133,11 @@ namespace Fujify.ViewModels
         }
 
         /// <summary>
-        /// Composes (or reuses) the selected film/paper cube off the UI thread. Runs
-        /// on selection; capture and preview steps added later read the cached cube.
+        /// Composes (or reuses) the selected film/paper cube off the UI thread and
+        /// hands it to the CPU and GL preview paths. Runs on film/paper/engine
+        /// selection only; the frame loop reads the cached cube. A missing native
+        /// library or a failed compose keeps the Fujifier preview and reports why
+        /// instead of breaking the viewfinder.
         /// </summary>
         private void RequestSpektrafilmPreviewLut()
         {
@@ -143,11 +146,19 @@ namespace Fujify.ViewModels
             if (string.IsNullOrWhiteSpace(film))
             {
                 _spektrafilmPreviewLut.Reset();
+                ApplyBurstStatus(() => StatusMessage = "Select a Spektrafilm film.");
+                _ = Task.Run(SyncGpuPreviewShader);
                 return;
             }
             string? paper = ResolveSpektrafilmPaper(film!);
             string optionsKey = SpektrafilmOptions.CreateDefault().CacheKey();
-            if (!_spektrafilmPreviewLut.TryBeginRequest(film!, paper, optionsKey, out int generation)) return;
+            if (!_spektrafilmPreviewLut.TryBeginRequest(film!, paper, optionsKey, out int generation))
+            {
+                // Cached for this film/paper: reuse it without recomposing.
+                return;
+            }
+
+            ApplyBurstStatus(() => StatusMessage = "Composing Spektrafilm preview...");
             _ = Task.Run(() => ComposeSpektrafilmPreview(film!, paper, generation));
         }
 
@@ -190,7 +201,8 @@ namespace Fujify.ViewModels
             if (!_spektrafilmPreviewLut.TryComplete(generation, ok ? lut : null)) return ok;
             ApplyBurstStatus(() => StatusMessage = ok && lut != null
                 ? $"Spektrafilm ready: {SpektrafilmService.FilmDisplayName(film)}"
-                : $"Spektrafilm preview unavailable ({(error ?? "compose failed")}).");
+                : $"Spektrafilm preview unavailable ({(error ?? "compose failed")}); using the Fujifier preview.");
+            SyncGpuPreviewShader();
             return ok && lut != null;
         }
     }

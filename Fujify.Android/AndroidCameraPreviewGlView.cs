@@ -57,10 +57,11 @@ namespace Fujify.Android
             public OpticalShaderParams Optical;
             public float Highlights;
             public float Shadows;
-            // Fotufilm: the atlas above is the 65^3 display-sRGB look, so the
-            // shader skips the flash/sharpness/HDF/halation/grain stages and the
-            // renderer skips the Local Laplacian tone and soft-light passes.
-            public bool FotufilmMode;
+            // Engine LUT (Fotufilm or Spektrafilm): the atlas above is the 65^3
+            // display-sRGB look, so the shader samples only that atlas and skips the
+            // flash/sharpness/HDF/halation/grain stages, and the renderer skips the
+            // Local Laplacian tone and soft-light passes.
+            public bool EngineLutMode;
         }
 
         private sealed class GlRenderTarget
@@ -149,10 +150,10 @@ namespace Fujify.Android
         private bool _lutDirty = true;
         private bool _useHalfFloatLut = true;
         private bool _opticalDirty = true;
-        // The composer LUT array is immutable and reused across frames, so the same
-        // instance/size means the 65^3 atlas already holds this look.
-        private float[]? _pushedFotufilmCube;
-        private int _pushedFotufilmSize;
+        // The engine composer LUT array is immutable and reused across frames, so the
+        // same instance/size means the 65^3 atlas already holds this look.
+        private float[]? _pushedEngineLutCube;
+        private int _pushedEngineLutSize;
         private GpuShaderParams _shaderParams = CreateDefaultShaderParams();
 
         private int _streamW = 1440;
@@ -192,7 +193,7 @@ namespace Fujify.Android
         private int _uTimeLoc;
         private int _uFlashLoc;
         private int _uSharpnessLoc;
-        private int _uFotufilmLoc;
+        private int _uEngineLutLoc;
         private int _aPosLoc;
         private int _aTexLoc;
 
@@ -312,7 +313,8 @@ namespace Fujify.Android
         {
             if (rgbCube != null && rgbCube.Length >= LegacyLutSize * LegacyLutSize * LegacyLutSize * 3)
             {
-                var atlas = PreviewLutAtlasPacker.Pack(rgbCube, LegacyLutSize);
+                // The Fujifier composite bake writes its cube red-major.
+                var atlas = PreviewLutAtlasPacker.PackCompositeRedMajor(rgbCube, LegacyLutSize);
                 lock (_stateLock)
                 {
                     _pendingLutRgba16f = atlas.HalfRgba;
@@ -325,10 +327,10 @@ namespace Fujify.Android
                     _shaderParams.AtlasW = atlas.Width;
                     _shaderParams.AtlasH = atlas.Height;
                     _shaderParams.Optical = optical;
-                    _shaderParams.FotufilmMode = false;
+                    _shaderParams.EngineLutMode = false;
                     _opticalDirty = true;
-                    _pushedFotufilmCube = null;
-                    _pushedFotufilmSize = 0;
+                    _pushedEngineLutCube = null;
+                    _pushedEngineLutSize = 0;
                 }
             }
             else
@@ -346,15 +348,16 @@ namespace Fujify.Android
         {
             if (payload == null) return;
 
-            if (payload.RenderingEngine == RenderingEngine.Fotufilm &&
-                payload.FotufilmLutSize >= 2 &&
-                payload.FotufilmLutDataRgb is { Length: > 0 } fotufilmCube)
+            if ((payload.RenderingEngine == RenderingEngine.Fotufilm ||
+                 payload.RenderingEngine == RenderingEngine.Spektrafilm) &&
+                payload.EngineLutSize >= 2 &&
+                payload.EngineLutDataRgb is { Length: > 0 } engineLutCube)
             {
                 lock (_stateLock)
                 {
-                    if (_shaderParams.FotufilmMode &&
-                        ReferenceEquals(_pushedFotufilmCube, fotufilmCube) &&
-                        _pushedFotufilmSize == payload.FotufilmLutSize)
+                    if (_shaderParams.EngineLutMode &&
+                        ReferenceEquals(_pushedEngineLutCube, engineLutCube) &&
+                        _pushedEngineLutSize == payload.EngineLutSize)
                     {
                         // Same composed look already uploaded; recipe bakes for the
                         // Fujifier capture path do not need to re-pack it.
@@ -364,7 +367,7 @@ namespace Fujify.Android
 
                 // The composed look is the whole preview: push it as the atlas with
                 // the engine flag that drops the Fuji tone and display-effect stages.
-                var atlas = PreviewLutAtlasPacker.Pack(fotufilmCube, payload.FotufilmLutSize);
+                var atlas = PreviewLutAtlasPacker.Pack(engineLutCube, payload.EngineLutSize);
                 lock (_stateLock)
                 {
                     _pendingLutRgba16f = atlas.HalfRgba;
@@ -376,13 +379,13 @@ namespace Fujify.Android
                     _shaderParams.LutCols = atlas.Columns;
                     _shaderParams.AtlasW = atlas.Width;
                     _shaderParams.AtlasH = atlas.Height;
-                    _shaderParams.FotufilmMode = true;
+                    _shaderParams.EngineLutMode = true;
                     _shaderParams.Optical = default;
                     _shaderParams.Highlights = 0f;
                     _shaderParams.Shadows = 0f;
                     _opticalDirty = true;
-                    _pushedFotufilmCube = fotufilmCube;
-                    _pushedFotufilmSize = payload.FotufilmLutSize;
+                    _pushedEngineLutCube = engineLutCube;
+                    _pushedEngineLutSize = payload.EngineLutSize;
                 }
                 TriggerInvalidate();
                 return;
@@ -394,7 +397,7 @@ namespace Fujify.Android
                 // The payload's pointwise tone fields are already fused into the cube; the
                 // spatial Local Laplacian Highlights/Shadows are the exception and run as a
                 // post-cube multi-pass with the values carried here.
-                _shaderParams.FotufilmMode = false;
+                _shaderParams.EngineLutMode = false;
                 _shaderParams.Optical = payload.Optical;
                 _shaderParams.Highlights = payload.Highlights;
                 _shaderParams.Shadows = payload.Shadows;
@@ -1257,7 +1260,7 @@ namespace Fujify.Android
             GLES20.GlUniform1f(_uTimeLoc, (float)((DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() % 10000L) * 0.001));
             GLES20.GlUniform1f(_uFlashLoc, p.Optical.Flash);
             GLES20.GlUniform1f(_uSharpnessLoc, p.Optical.SrgbSharpness);
-            GLES20.GlUniform1f(_uFotufilmLoc, p.FotufilmMode ? 1f : 0f);
+            GLES20.GlUniform1f(_uEngineLutLoc, p.EngineLutMode ? 1f : 0f);
 
             GLES20.GlBindBuffer(GLES20.GlArrayBuffer, _vboId);
             if (_aPosLoc >= 0)
@@ -1282,7 +1285,7 @@ namespace Fujify.Android
         private void RenderPreviewScene(int width, int height, GpuShaderParams p)
         {
             // Fotufilm's composed LUT is the whole look: no soft-light diffusion.
-            float strength = p.FotufilmMode ? 0f : Math.Clamp(p.Optical.SoftLight, 0f, 1f);
+            float strength = p.EngineLutMode ? 0f : Math.Clamp(p.Optical.SoftLight, 0f, 1f);
             if (strength >= CameraDisplayOperators.SoftLightMinStrength &&
                 TryRenderSoftLightPreview(width, height, p, strength))
             {
@@ -1698,7 +1701,7 @@ namespace Fujify.Android
                 "uniform float uTime;\n" +
                 "uniform float uFlash;\n" +
                 "uniform float uSharpness;\n" +
-                "uniform float uFotufilm;\n" +
+                "uniform float uEngineLut;\n" +
                 "float hash12(vec2 p) {\n" +
                 "    vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n" +
                 "    p3 += dot(p3, p3.yzx + 33.33);\n" +
@@ -1748,9 +1751,10 @@ namespace Fujify.Android
                 "    float tri = (hash12(gl_FragCoord.xy) - hash12(gl_FragCoord.xy + vec2(17.3, 31.7))) / 255.0;\n" +
                 "    float preTri = tri * 0.75;\n" +
                 "    vec3 src = texture2D(uCameraTexture, vTexCoord).rgb;\n" +
-                "    if (uFotufilm > 0.5) {\n" +
-                "        // Fotufilm: the 65^3 display-sRGB look is the whole preview. No\n" +
-                "        // flash, sharpness, HDF, halation or grain; keep the dither only.\n" +
+                "    if (uEngineLut > 0.5) {\n" +
+                "        // Engine LUT (Fotufilm/Spektrafilm): the 65^3 display-sRGB look\n" +
+                "        // is the whole preview. No flash, sharpness, HDF, halation or\n" +
+                "        // grain; keep the dither only.\n" +
                 "        vec3 look = sampleLut3D(clamp(src, 0.0, 1.0));\n" +
                 "        gl_FragColor = vec4(clamp(look + vec3(tri), 0.0, 1.0), 1.0);\n" +
                 "        return;\n" +
@@ -1835,7 +1839,7 @@ namespace Fujify.Android
             _uTimeLoc = GLES20.GlGetUniformLocation(_programId, "uTime");
             _uFlashLoc = GLES20.GlGetUniformLocation(_programId, "uFlash");
             _uSharpnessLoc = GLES20.GlGetUniformLocation(_programId, "uSharpness");
-            _uFotufilmLoc = GLES20.GlGetUniformLocation(_programId, "uFotufilm");
+            _uEngineLutLoc = GLES20.GlGetUniformLocation(_programId, "uEngineLut");
         }
 
         private void CompileSoftLightPrograms()

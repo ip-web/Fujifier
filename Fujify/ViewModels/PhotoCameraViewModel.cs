@@ -2995,8 +2995,8 @@ namespace Fujify.ViewModels
         /// Selects the camera rendering engine. Fotufilm lazily installs the engine,
         /// lists its stocks and composes the selected stock's preview LUT
         /// asynchronously; Spektrafilm lists its films, shows the paper selector for
-        /// negative films and composes the preview cube on selection (the capture and
-        /// GL preview paths land in a later step). Fujifier keeps today's composite.
+        /// negative films and composes the preview cube on selection (capture lands
+        /// in a later step). Fujifier keeps today's composite.
         /// </summary>
         public void SelectRenderingEngine(RenderingEngine engine)
         {
@@ -3247,9 +3247,28 @@ namespace Fujify.ViewModels
                 _cameraService?.UpdatePreviewShaderPipeline(new CameraGpuPipelinePayload
                 {
                     RenderingEngine = RenderingEngine.Fotufilm,
-                    FotufilmLutSize = fotufilm.Dimension,
-                    FotufilmLutDataRgb = fotufilm.Rgb,
+                    EngineLutSize = fotufilm.Dimension,
+                    EngineLutDataRgb = fotufilm.Rgb,
                     LutCacheKey = $"fotufilm:{fotufilm.StockId}",
+                    UseDirectLinearInput = _previewRenderer.UseDirectLinearSensorInput,
+                    Optical = default,
+                    Highlights = 0f,
+                    Shadows = 0f
+                });
+                return;
+            }
+
+            SpektrafilmPreviewLut? spektrafilm = IsSpektrafilmEngine ? _spektrafilmPreviewLut.Current : null;
+            if (spektrafilm != null)
+            {
+                // Same engine-LUT path as Fotufilm: the composed 65^3 display-sRGB
+                // cube is the whole look, so the GL view skips the Fuji stages.
+                _cameraService?.UpdatePreviewShaderPipeline(new CameraGpuPipelinePayload
+                {
+                    RenderingEngine = RenderingEngine.Spektrafilm,
+                    EngineLutSize = spektrafilm.Dimension,
+                    EngineLutDataRgb = spektrafilm.Rgb,
+                    LutCacheKey = $"spektrafilm:{spektrafilm.FilmId}:{spektrafilm.PaperId}",
                     UseDirectLinearInput = _previewRenderer.UseDirectLinearSensorInput,
                     Optical = default,
                     Highlights = 0f,
@@ -3664,8 +3683,9 @@ namespace Fujify.ViewModels
 
                     bool showHistogram = _showHistogram;
                     int[]? histogram = showHistogram ? _histBins : null;
-                    if (!CameraPreviewEngineRouter.TryApplyFotufilm(
+                    if (!CameraPreviewEngineRouter.TryApply(
                             _recipe.RenderingEngine, _fotufilmPreviewLut.Current,
+                            _spektrafilmPreviewLut.Current,
                             _fotufilmPreviewRenderer, gradedSource, workWidth, workHeight,
                             _gradedFrameBuf, histogram))
                     {
