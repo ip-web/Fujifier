@@ -2656,3 +2656,104 @@ Android Release arm64 APK and iOS Release ios-arm64 unsigned, all 0 warnings /
 0 errors. Device-unverified: the panel's look and layout on a phone, and the
 Android GL viewfinder picking up a replaced tuned cube. No full `-All` gate was
 run; this is the milestone smoke.
+
+## Spektrafilm rendering-engine MILESTONE gate record (full `-All`)
+
+Milestone gate record, 2026-12-14, Spektrafilm rendering engine (S1–S7), Windows
+CPU. The tip at gate start was `34e7a71` (`merge(camera): Spektrafilm tuning
+controls (S7)`). While the gate was in its first minute a docs-only commit
+`0627019` (track the workstream handoff and clarify the S7 gate filter) landed on
+`master`; `git diff 34e7a71..0627019 -- . ':(exclude)docs'` is empty, so the tested
+code tree and the current tip are identical outside `docs/`. The gate ran with
+`Fujify/libs/win-x64/{greycard_ffi,fotufilm_ffi,spektrafilm_ffi}.dll`,
+`greycard_ffi.dll` fingerprint `b99ad6dc…` verified against its sources, plus
+`test_files/` and `fuji_samples/` provisioned locally; all of them stay
+gitignored or uncommitted, and none was committed.
+
+Gate command (exact, from the repo root):
+
+```powershell
+pwsh scripts/run-tests-batched.ps1 -All
+```
+
+Per class the batcher runs `dotnet test Fujify.Tests/Fujify.Tests.csproj -c
+Release --no-build --filter FullyQualifiedName~Fujify.Tests.<Class>. --blame-hang
+--blame-hang-timeout 120s --blame-hang-dump-type none --
+xunit.parallelizeTestCollections=false`, three light classes at a time and the 34
+heavy ones (every Slow/Study class plus `FeatureEnhancementsTests`,
+`MetadataAndConversionTests`, `ObsidianGlassMobileUiTests` and
+`PhotoEditorTests`) one at a time. No union filter is involved in this gate: every
+filter is the single-class form above, so no figure below is a "camera group"
+union of the S7 kind (the bare `FullyQualifiedName~Camera` filter is 275 tests;
+the S7 record's 436 was a wider union).
+
+Result, exit 0: 148 class runs (97 Fast, 21 Native, 8 Slow, 22 Study; 114 light at
+3-way parallel, 34 serial), 1312 discovered cases, 1301 passed, 0 failed, 11
+skipped. The whole invocation — integrity checks, build, all 148 runs — took
+839 s (22:25:15 → 22:39:14 local); summed class wall time is 1441.2 s, the
+longest single class being `GreyCardColorDiagnosticsTests` at 107.2 s. Per
+category:
+
+- Fast — 97 classes, 1162 cases: 1151 passed, 11 skipped, 0 failed.
+- Native — 21 classes, 60 cases: 60 passed, 0 skipped, 0 failed. The real FFIs
+  ran rather than returning early: `SpektrafilmComposeTests` 6/6,
+  `SpektrafilmRoundTripTests` 4/4, `FotufilmRoundTripTests` 1/1,
+  `GreyCardNativeContractTests` 8/8, all in seconds.
+- Slow — 8 classes, 54 cases: 54 passed, 0 failed.
+- Study — 22 classes, 36 cases: 36 passed, 0 failed. Every Study class executed,
+  including `GreyCardSliderLatencyTests` (11.7 s) and
+  `GreyCardRetouchLatencyTests` (34.0 s).
+
+Failures: none, so no failure needed the `98d7f15` pre-existing check and nothing
+was fixed, skipped or merged. The only skips are the 11 static
+`[Fact(Skip = …)]` visual-inspection cases that were already skipped: 7
+`ScreenshotVerificationTests`, 3 `WindowDecorationsTests`, 1
+`RightSidebarScrollTests`. No class added a Skip in the sprint.
+
+Where the per-class numbers come from: the batcher deletes a green class's log, so
+for 28 classes — the 15 it ran first, plus 13 whose log lost the final summary
+line to the log watcher — the counts above were re-read by re-running that class
+alone with exactly the per-class invocation shown above (`AuditImprovementsTests`,
+`BackNavigationTests`, `BackupAndTrashOptionTests`, `BaseLiftIdentityTests`,
+`BrushSizeMathTests`, `CameraAspectRatioTests`, `CameraBurstBgraTests`,
+`CameraBurstContractTests`, `CameraBurstGradingConverterTests`,
+`CameraBurstGradingProcessorTests`, `CameraBurstUiTests`,
+`CameraCaptureGalleryServiceTests`, `CameraCaptureStorageTests`,
+`CameraDngLibraryInsertTests`, `CameraEngineSelectionTests`,
+`CameraZoomPumpTests`, `LutImportPngTests`, `PhotoEditorZoomRegionTests`,
+`SpektrafilmCaptureGradingTests`, `GreyCardCropDevelopTests`,
+`GreyCardDetailCacheTests`, `GreyCardExportTests`, `GreyCardDetailSampleTests`,
+`GreyCardLensFramingTests`, `GreyCardPostLutTimingTests`,
+`GreyCardRetouchLatencyTests`, `GreyCardSceneSampleTests`,
+`GreyCardSliderLatencyTests`; all 28 exited 0). The gate itself ran all 148
+classes — the batch CSV has 148 data rows, every one `ExitCode=0` — so the re-runs
+supply counts only, not the pass/fail verdict. The other 120 classes' counts are
+the gate's own per-class logs.
+
+Byte identity: `GreyCardByteIdentityTests` 6/6 (0 skipped) with the six asserted
+hashes unchanged (D60 `f8f006eb…`/`35abebdf…`, X-T4 `3b50d575…`/`f229fdb2…`, Z6
+`83960d97…`/`1fe739e2…`), confirmed independently by re-running the class with
+`--filter FullyQualifiedName~Fujify.Tests.GreyCardByteIdentityTests. --logger
+"console;verbosity=detailed"`, which lists all six `PreviewHashIsStable` cases
+passing against the same expected constants. The class is not in the sprint diff,
+so its hashes were never touched.
+
+No test was weakened: `git diff 98d7f15..34e7a71 -- Fujify.Tests` touches only
+`CameraRecipeRoundTripTests.cs`, `RecipeSchemaNoOpTests.cs`,
+`SpektrafilmCaptureGradingTests.cs` and the new `SpektrafilmCatalogueTests.cs` /
+`SpektrafilmTuningTests.cs` (798 insertions, 31 deletions). Every deletion is a
+lambda argument list, a brace, a helper line or the `PreFreezeCatalogJson_…`
+signature that was split into two tests (its `[Fact]` and body remain, with a new
+`DefaultSpectrafilmDocument_…` case added beside it). No `[Fact]` or `[Theory]` is
+deleted, no `Skip` is added, and no hash constant changes.
+
+Builds on the merged tree, all 0 warnings / 0 errors: core Debug win-x64
+`--no-self-contained` (15.4 s), Android Release `android-arm64` with
+`AndroidPackageFormat=apk` (86.9 s, APK repacked), iOS Release `ios-arm64` with
+`EnableCodeSigning=false` (2.3 s). No product code changed for this record; the
+docs commit is the only change it makes.
+
+Device-unverified: Android and iOS still and burst capture output on hardware,
+capture latency on a phone, the tuning panel's look and layout on a device, the
+Android GL viewfinder picking up a replaced tuned cube and a live preview update
+on hardware. Device behaviour remains user-verified only.
