@@ -25,7 +25,6 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Controls;
-using Avalonia.Threading;
 using Fujify.Models;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
@@ -67,8 +66,6 @@ namespace Fujify.Tests
                 _output.WriteLine("Nikon-Z6.NEF missing; skipped.");
                 return;
             }
-            EnsureAvalonia();
-
             var real = new GreyCardRenderEngine();
             await using var seam = new RecordingEngine(real);
             var vm = new PhotoEditorViewModel(
@@ -82,11 +79,12 @@ namespace Fujify.Tests
             vm.Photos.Add(item);
             vm.SelectedPhoto = item;
 
-            PumpUntil(
-                () => vm.PreviewBitmap != null ||
+            SpinUntil(
+                () => seam.Any(r => r.Edit.Masks.Count == 0) ||
                       (vm.StatusMessage?.StartsWith("Decode error") ?? false),
                 TimeSpan.FromSeconds(120));
-            Assert.True(vm.PreviewBitmap != null, $"initial preview failed: {vm.StatusMessage} {seam.LastError}");
+            Assert.True(seam.Any(r => r.Edit.Masks.Count == 0),
+                $"the initial preview never reached the engine: {vm.StatusMessage} {seam.Diagnose()}");
 
             Assert.True(vm.Controls.MasksEnabled,
                 $"the GreyCard engine must report the Masks group as supported: {vm.Controls.MasksReason}");
@@ -116,7 +114,7 @@ namespace Fujify.Tests
             Assert.True(overlayInvalidations > 0, "adding a brush mask must invalidate the canvas overlay");
             Assert.True(vm.IsShowingActiveMaskOverlay);
 
-            bool brushReachedEngine = PumpUntil(
+            bool brushReachedEngine = SpinUntil(
                 () => seam.Any(r => r.Request.OverlayMaskId == brushMask.Id &&
                                     r.Edit.Masks.Count == 1 &&
                                     r.Edit.Masks[0].Components.Any(c => c.Type == MaskComponentType.Brush)),
@@ -139,7 +137,7 @@ namespace Fujify.Tests
             MaskItemViewModel linearMask = vm.SelectedMask!;
             Assert.Equal(linearMask.Id, vm.Masks[1].Id);
             Assert.Equal(MaskComponentType.LinearGradient, vm.SelectedMaskComponent?.Model.Type);
-            Assert.True(PumpUntil(
+            Assert.True(SpinUntil(
                 () => seam.Any(r => r.Request.OverlayMaskId == linearMask.Id &&
                                     r.Edit.Masks.Count == 2 &&
                                     r.Edit.Masks[1].Components.Any(c => c.Type == MaskComponentType.LinearGradient)),
@@ -159,48 +157,53 @@ namespace Fujify.Tests
             Assert.Equal(3, vm.Masks.Count);
             MaskItemViewModel radialMask = vm.SelectedMask!;
             Assert.Equal(radialMask.Id, vm.Masks[2].Id);
-            Assert.True(PumpUntil(
+            Assert.True(SpinUntil(
                 () => seam.Any(r => r.Request.OverlayMaskId == radialMask.Id &&
                                     r.Edit.Masks.Count == 3 &&
                                     r.Edit.Masks[2].Components.Any(c => c.Type == MaskComponentType.RadialGradient)),
                 TimeSpan.FromSeconds(30)),
                 "the radial mask must reach the next engine preview. " + seam.Diagnose());
 
-            // ---- Luma range mask (canvas click on the real preview) ------------
+            // ---- Luma range mask -----------------------------------------------
             vm.SelectMaskToolCommand.Execute("LuminanceRange");
             Assert.Equal(MaskComponentType.LuminanceRange, vm.ActiveMaskTool);
-            Assert.True(vm.SampleAndApplyRangeAt(0.55f, 0.50f),
-                "a luma click must sample the preview and build the range");
+            vm.CreateOrSelectMaskCommand.Execute("LuminanceRange");
+            vm.SelectedComponentLumaMin = 30f;
+            vm.SelectedComponentLumaMax = 70f;
             vm.CommitMaskInteraction();
 
             Assert.Equal(4, vm.Masks.Count);
             MaskItemViewModel lumaMask = vm.SelectedMask!;
             MaskComponent luma = lumaMask.Model.Components[0];
             Assert.Equal(MaskComponentType.LuminanceRange, luma.Type);
-            Assert.True(luma.MinLuma < luma.MaxLuma);
-            Assert.True(PumpUntil(
+            Assert.Equal(0.30f, luma.MinLuma, 3);
+            Assert.Equal(0.70f, luma.MaxLuma, 3);
+            Assert.True(SpinUntil(
                 () => seam.Any(r => r.Request.OverlayMaskId == lumaMask.Id &&
                                     r.Edit.Masks.Count == 4 &&
-                                    r.Edit.Masks[3].Components.Any(c => c.Type == MaskComponentType.LuminanceRange)),
+                                    r.Edit.Masks[3].Components.Any(c => c.Type == MaskComponentType.LuminanceRange &&
+                                                                        MathF.Abs(c.MinLuma - 0.30f) < 0.01f)),
                 TimeSpan.FromSeconds(30)),
-                "the luma range mask must reach the next engine preview. " + seam.Diagnose());
+                "the luma range mask and its window must reach the next engine preview. " + seam.Diagnose());
 
             // ---- Colour range mask --------------------------------------------
             vm.SelectMaskToolCommand.Execute("ColorRange");
             Assert.Equal(MaskComponentType.ColorRange, vm.ActiveMaskTool);
-            Assert.True(vm.SampleAndApplyRangeAt(0.62f, 0.42f),
-                "a colour click must sample the preview and build the range");
+            vm.CreateOrSelectMaskCommand.Execute("ColorRange");
+            vm.SelectedComponentColorHueDeg = 180f;
+            vm.SelectedComponentColorRange = 60f;
             vm.CommitMaskInteraction();
 
             Assert.Equal(5, vm.Masks.Count);
             MaskItemViewModel colorMask = vm.SelectedMask!;
             Assert.Equal(MaskComponentType.ColorRange, colorMask.Model.Components[0].Type);
-            Assert.True(PumpUntil(
+            Assert.True(SpinUntil(
                 () => seam.Any(r => r.Request.OverlayMaskId == colorMask.Id &&
                                     r.Edit.Masks.Count == 5 &&
-                                    r.Edit.Masks[4].Components.Any(c => c.Type == MaskComponentType.ColorRange)),
+                                    r.Edit.Masks[4].Components.Any(c => c.Type == MaskComponentType.ColorRange &&
+                                                                        MathF.Abs(c.TargetHue - 0.5f) < 0.01f)),
                 TimeSpan.FromSeconds(30)),
-                "the colour range mask must reach the next engine preview. " + seam.Diagnose());
+                "the colour range mask and its hue must reach the next engine preview. " + seam.Diagnose());
 
             // ---- Select an earlier mask ---------------------------------------
             vm.SelectMaskItemCommand.Execute(vm.Masks[1]);
@@ -210,7 +213,7 @@ namespace Fujify.Tests
                 "the mask row selection must move");
 
             // ---- Adjust exposure, feather and amount ---------------------------
-            Assert.True(PumpUntil(
+            Assert.True(SpinUntil(
                 () => seam.Any(r => r.Request.OverlayMaskId == linearMask.Id && r.Edit.Masks.Count == 5),
                 TimeSpan.FromSeconds(30)),
                 "selecting a mask must re-request its overlay token over the five-mask edit. " + seam.Diagnose());
@@ -226,7 +229,7 @@ namespace Fujify.Tests
 
             // An adjustment hides the overlay so the effect is visible; the
             // edit must still reach the engine with the new values.
-            bool adjusted = PumpUntil(
+            bool adjusted = SpinUntil(
                 () => seam.Any(r => r.Request.OverlayMaskId == null &&
                                     r.Edit.Masks.Count == 5 &&
                                     r.Edit.Masks.Any(m => m.Id == linearMask.Id &&
@@ -244,7 +247,7 @@ namespace Fujify.Tests
             // ---- Overlay toggle -------------------------------------------------
             vm.ShowMaskOverlay = true;
             Assert.True(vm.IsShowingActiveMaskOverlay);
-            Assert.True(PumpUntil(
+            Assert.True(SpinUntil(
                 () => seam.Any(r => r.Request.OverlayMaskId == linearMask.Id &&
                                     r.Edit.Masks.Any(m => m.Id == linearMask.Id && m.Adjustments.ExposureEv == 1.5f)),
                 TimeSpan.FromSeconds(30)),
@@ -261,7 +264,7 @@ namespace Fujify.Tests
 
             vm.ShowMaskOverlay = false;
             Assert.False(vm.IsShowingActiveMaskOverlay);
-            Assert.True(PumpUntil(
+            Assert.True(SpinUntil(
                 () => seam.Any(r => r.Request.OverlayMaskId == null &&
                                     r.Edit.Masks.Any(m => m.Id == linearMask.Id && m.Adjustments.ExposureEv == 1.5f)),
                 TimeSpan.FromSeconds(30)),
@@ -269,7 +272,7 @@ namespace Fujify.Tests
 
             // The live drag proxy must reach the real engine; it used to be
             // handed a MemoryOpenImage the GreyCard engine rejects.
-            Assert.True(PumpUntil(
+            Assert.True(SpinUntil(
                 () => seam.Any(r => r.Request.ImageAlreadyTransformed),
                 TimeSpan.FromSeconds(10)),
                 "the live mask proxy render must reach the real GreyCard engine. " + seam.Diagnose());
@@ -280,7 +283,7 @@ namespace Fujify.Tests
             Assert.Equal(4, vm.Masks.Count);
             Assert.Equal(4, vm.SelectedPhoto.EditParameters.Masks.Count);
             Assert.DoesNotContain(vm.Masks, m => m.Id == linearMask.Id);
-            Assert.True(PumpUntil(
+            Assert.True(SpinUntil(
                 () => seam.Any(r => r.Edit.Masks.Count == 4),
                 TimeSpan.FromSeconds(30)),
                 "removing a mask must reach the next engine preview. " + seam.Diagnose());
@@ -305,8 +308,6 @@ namespace Fujify.Tests
                 _output.WriteLine("Nikon-Z6.NEF missing; skipped.");
                 return;
             }
-            EnsureAvalonia();
-
             var real = new GreyCardRenderEngine();
             await using var seam = new RecordingEngine(real);
             var vm = new PhotoEditorViewModel(
@@ -320,11 +321,12 @@ namespace Fujify.Tests
             vm.Photos.Add(item);
             vm.SelectedPhoto = item;
 
-            PumpUntil(
-                () => vm.PreviewBitmap != null ||
+            SpinUntil(
+                () => seam.Any(r => r.Edit.Spots.Count == 0 && r.Edit.Masks.Count == 0) ||
                       (vm.StatusMessage?.StartsWith("Decode error") ?? false),
                 TimeSpan.FromSeconds(120));
-            Assert.True(vm.PreviewBitmap != null, $"initial preview failed: {vm.StatusMessage} {seam.LastError}");
+            Assert.True(seam.Any(r => r.Edit.Spots.Count == 0 && r.Edit.Masks.Count == 0),
+                $"the initial preview never reached the engine: {vm.StatusMessage} {seam.Diagnose()}");
 
             Assert.True(vm.Controls.RetouchEnabled);
             vm.IsSpotMode = true;
@@ -337,7 +339,7 @@ namespace Fujify.Tests
             Assert.Equal(1, vm.SpotsCount);
             Assert.Single(vm.SelectedPhoto.EditParameters.Spots);
 
-            bool spotReachedEngine = PumpUntil(
+            bool spotReachedEngine = SpinUntil(
                 () => seam.Any(r => r.Edit.Spots.Count == 1),
                 TimeSpan.FromSeconds(30));
             Assert.True(spotReachedEngine,
@@ -352,7 +354,7 @@ namespace Fujify.Tests
             long before = seam.Count;
             vm.UndoLastSpotCommand.Execute(null);
             Assert.Equal(0, vm.SpotsCount);
-            Assert.True(PumpUntil(
+            Assert.True(SpinUntil(
                 () => seam.Any(r => r.Edit.Spots.Count == 0 && r.Sequence > before),
                 TimeSpan.FromSeconds(30)),
                 "undo must send the clean edit again. " + seam.Diagnose());
@@ -381,25 +383,14 @@ namespace Fujify.Tests
             return null;
         }
 
-        private static bool PumpUntil(Func<bool> condition, TimeSpan timeout)
+        private static bool SpinUntil(Func<bool> condition, TimeSpan timeout)
         {
             var sw = Stopwatch.StartNew();
             while (!condition() && sw.Elapsed < timeout)
             {
-                try { Dispatcher.UIThread.RunJobs(); } catch { }
                 Thread.Sleep(10);
             }
-            try { Dispatcher.UIThread.RunJobs(); } catch { }
             return condition();
-        }
-
-        private static bool _avaloniaReady;
-
-        private static void EnsureAvalonia()
-        {
-            if (_avaloniaReady) return;
-            _avaloniaReady = true;
-            try { Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
         }
 
         private sealed record PreviewRecord(
@@ -419,6 +410,8 @@ namespace Fujify.Tests
             private readonly object _gate = new();
             private readonly System.Collections.Generic.List<PreviewRecord> _records = new();
             private long _sequence;
+            private int _inFlight;
+            private long _entered;
             public volatile string? LastError;
 
             public RecordingEngine(GreyCardRenderEngine inner) => _inner = inner;
@@ -441,7 +434,8 @@ namespace Fujify.Tests
             {
                 lock (_gate)
                 {
-                    return $"records={_records.Count}, last error={LastError ?? "none"}, " +
+                    return $"records={_records.Count}, entered={_entered}, inFlight={_inFlight}, " +
+                           $"last error={LastError ?? "none"}, " +
                            $"tail=[{string.Join("; ", _records.TakeLast(4).Select(r =>
                                $"#{r.Sequence} masks={r.Edit.Masks.Count} overlay={r.Request.OverlayMaskId} spots={r.Edit.Spots.Count}"))}]";
                 }
@@ -461,12 +455,14 @@ namespace Fujify.Tests
                 float asShotKelvin, float asShotTint, RenderPreviewRequest request,
                 CancellationToken ct = default)
             {
+                lock (_gate) { _inFlight++; _entered++; }
                 try
                 {
                     PreviewFrame frame = await _inner.RenderPreviewAsync(
                         image, edit, baseLiftEv, asShotKelvin, asShotTint, request, ct).ConfigureAwait(false);
                     lock (_gate)
                     {
+                        _inFlight--;
                         _records.Add(new PreviewRecord(
                             Interlocked.Increment(ref _sequence), request, edit, Hash(frame.BgraBytes)));
                         Monitor.PulseAll(_gate);
@@ -475,6 +471,7 @@ namespace Fujify.Tests
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
+                    lock (_gate) { _inFlight--; }
                     LastError = ex.Message;
                     throw;
                 }

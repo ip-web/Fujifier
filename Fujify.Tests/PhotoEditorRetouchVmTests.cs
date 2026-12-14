@@ -250,7 +250,7 @@ namespace Fujify.Tests
         // mapping onto 2..150 image pixels, so dust-spot radii are easy to
         // hit at the small end.
         [Fact]
-        public void SpotSizeSlider_MapsQuadraticallyOntoTwoToHundredFiftyPixels()
+        public void SpotSizeSlider_MapsQuadraticallyOntoTwoToFiveHundredPixels()
         {
             var vm = CreateVm(out _, PathWithExtension());
 
@@ -258,6 +258,8 @@ namespace Fujify.Tests
             Assert.Equal(BrushSizeMapping.MaxPixels, BrushSizeMapping.SliderToPixels(100f), 3);
             Assert.Equal(BrushSizeMapping.DefaultPixels, vm.SpotSize, 3);
             Assert.Equal(BrushSizeMapping.DefaultPixels, BrushSizeMapping.SliderToPixels(vm.SpotSizeSlider), 3);
+            Assert.Equal(BrushSizeMapping.MaxPixels * 2f, BrushSizeMapping.SliderToPixels(100f) * 2f, 3);
+            Assert.Equal(vm.SpotSize * 2f, vm.SpotBrushWidthPx, 3);
 
             float quarter = BrushSizeMapping.SliderToPixels(25f);
             Assert.True(quarter < BrushSizeMapping.MinPixels +
@@ -277,13 +279,13 @@ namespace Fujify.Tests
         {
             var vm = CreateVm(out _, PathWithExtension());
             vm.IsSpotMode = true;
-            vm.SpotSizeSlider = 100f; // 150 px on the source frame
+            vm.SpotSizeSlider = 100f; // 500 px radius = a 1000 px wide brush
 
             SpotAdjustment spot = vm.StartSpotAtNormalized(0.5f, 0.5f);
 
             // The fake source is 64 px wide, so the fraction is the radius
             // over the long edge and the mapper still reads it as a radius.
-            Assert.Equal(150f / 64f, spot.Size, 4);
+            Assert.Equal(500f / 64f, spot.Size, 4);
             Assert.Equal(vm.SpotRadiusNorm, spot.Size, 4);
             Assert.Equal(
                 vm.SpotSize,

@@ -103,7 +103,8 @@ namespace Fujify.ViewModels
 
         private float _spotSizeSlider = BrushSizeMapping.DefaultSlider;
         /// <summary>The heal brush size slider: 0..100 with a quadratic
-        /// mapping onto 2..150 image pixels (BrushSizeMapping).</summary>
+        /// mapping onto a 2..500 image-pixel radius, i.e. up to a 1000 px
+        /// wide brush (BrushSizeMapping).</summary>
         public float SpotSizeSlider
         {
             get => _spotSizeSlider;
@@ -113,6 +114,7 @@ namespace Fujify.ViewModels
                 if (SetProperty(ref _spotSizeSlider, clamped))
                 {
                     OnPropertyChanged(nameof(SpotSize));
+                    OnPropertyChanged(nameof(SpotBrushWidthPx));
                     OnPropertyChanged(nameof(SpotRadiusNorm));
                 }
             }
@@ -120,6 +122,10 @@ namespace Fujify.ViewModels
 
         /// <summary>The heal brush radius in image pixels.</summary>
         public float SpotSize => BrushSizeMapping.SliderToPixels(_spotSizeSlider);
+
+        /// <summary>The brush width the panel shows: the diameter in
+        /// image pixels, up to 1000.</summary>
+        public float SpotBrushWidthPx => SpotSize * 2f;
 
         /// <summary>The same radius as the plane fraction SpotCoordinateMapper
         /// stores: the brush is always this many source pixels across.</summary>

@@ -2554,3 +2554,14 @@ classes 207/207, 0 skipped, `GreyCardByteIdentityTests` 6/6 with the six
 hashes unchanged, `MultilingualLocalizationTests` green. `Fujify` Debug
 win-x64 0 warnings. Visual verification of masks, heal sizes and right-drag
 at fit/100%/zoomed is still owed on Nikon-Z6.NEF.
+
+S54 follow-up, 2026-12-14: the heal brush maximum rose to a 500 px radius
+(a 1000 px wide brush; the panel shows the width) and the resize ring stays
+visible while a right-drag travels past the viewport edge. The
+`PhotoEditorMaskVmTests` now assert on the recording seam instead of the
+dispatched `PreviewBitmap`: `Dispatcher.UIThread.RunJobs` belongs to whichever
+thread initialized Avalonia first, so a whole-assembly run could pump on the
+wrong thread, drop the frame post and wait out its timeout (2-in-8 flake);
+eight consecutive 81-test filter runs were green after the change. Touched
+battery 207/207, 0 skipped; SMOKE (`Fast,Native`) 115 class runs exit 0,
+`PhotoEditorMaskVmTests` native in 9.8 s; Debug win-x64 0 warnings.

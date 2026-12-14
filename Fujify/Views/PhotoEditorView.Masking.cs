@@ -96,6 +96,9 @@ namespace Fujify.Views
             {
                 _viewportHost.PointerExited += (_, _) =>
                 {
+                    // A right-button resize keeps its ring while the captured
+                    // pointer travels past the viewport edge.
+                    if (_brushResize != null) return;
                     _isPointerInsideViewport = false;
                     UpdateBrushCursorVisual();
                     UpdateHealCursorVisual();

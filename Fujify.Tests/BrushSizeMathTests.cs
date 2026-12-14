@@ -63,10 +63,10 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void SliderToPixels_IsQuadraticBetweenTwoAndHundredFifty()
+        public void SliderToPixels_IsQuadraticBetweenTwoAndFiveHundred()
         {
             Assert.Equal(2f, BrushSizeMapping.SliderToPixels(0f), 3);
-            Assert.Equal(150f, BrushSizeMapping.SliderToPixels(100f), 3);
+            Assert.Equal(500f, BrushSizeMapping.SliderToPixels(100f), 3);
 
             // Quadratic: the half-way position is well below the linear
             // mid-point so small radii get most of the travel.
@@ -86,9 +86,9 @@ namespace Fujify.Tests
             Assert.Equal(BrushSizeMapping.DefaultSlider,
                 BrushSizeMapping.PixelsToSlider(BrushSizeMapping.DefaultPixels), 3);
             Assert.Equal(0f, BrushSizeMapping.PixelsToSlider(1f), 3);
-            Assert.Equal(100f, BrushSizeMapping.PixelsToSlider(400f), 3);
+            Assert.Equal(100f, BrushSizeMapping.PixelsToSlider(900f), 3);
 
-            for (float px = 2f; px <= 150f; px += 7f)
+            for (float px = 2f; px <= 500f; px += 7f)
             {
                 Assert.Equal(px,
                     BrushSizeMapping.SliderToPixels(BrushSizeMapping.PixelsToSlider(px)), 2);

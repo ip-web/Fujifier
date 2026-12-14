@@ -1422,6 +1422,9 @@ namespace Fujify.Views
         private bool TryApplyBrushResize(PointerEventArgs e)
         {
             if (_brushResize == null || _boundVm == null || _viewportHost == null) return false;
+            // The captured pointer may leave the viewport while the user
+            // chases a large size; the ring still has to show the change.
+            _isPointerInsideViewport = true;
             double screenX = e.GetPosition(_viewportHost).X;
             if (_brushResizeIsMask)
             {

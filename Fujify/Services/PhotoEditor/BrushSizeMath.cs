@@ -25,13 +25,14 @@ namespace Fujify.Services.PhotoEditor
     /// S54: the heal brush radius the slider stands for, in image pixels.
     /// The UI slider is 0..100 and the mapping is quadratic so a quarter
     /// of the travel covers the few-pixel radii a dust spot needs; the
-    /// spot itself still stores its radius as a fraction of the plane's
-    /// long edge (SpotCoordinateMapper), which is unchanged.
+    /// maximum of a 500 px radius is a 1000 px wide brush. The spot itself
+    /// still stores its radius as a fraction of the plane's long edge
+    /// (SpotCoordinateMapper), which is unchanged.
     /// </summary>
     public static class BrushSizeMapping
     {
         public const float MinPixels = 2f;
-        public const float MaxPixels = 150f;
+        public const float MaxPixels = 500f;
         public const float DefaultPixels = 35f;
         public const float MinSlider = 0f;
         public const float MaxSlider = 100f;

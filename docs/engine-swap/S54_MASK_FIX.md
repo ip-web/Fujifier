@@ -77,13 +77,12 @@ commands through the VM against the real engine.
 
 `SpotSize` is now the heal brush **radius in image pixels**:
 
-- range 2..150 px (was effectively 2..150 × 0.1% of the long edge, i.e.
-  up to ~900 px on a 24 MP frame);
-- default 35 px (was ~133 px at full resolution on the test Z6);
+- range 2..500 px radius, i.e. a brush up to **1000 px wide**;
+- default 35 px radius (was ~133 px at full resolution on the test Z6);
 - the UI slider is a 0..100 position with a quadratic mapping
-  (`BrushSizeMapping`, `px = 2 + 148·t²`), so a quarter of the travel
-  covers 2..11 px and small dust radii are easy to hit. The value label
-  shows `px`.
+  (`BrushSizeMapping`, `px = 2 + 498·t²`), so a quarter of the travel
+  covers 2..33 px and small dust radii are easy to hit. The value label
+  shows the brush width in `px` (the radius doubled).
 
 The stored spot data is unchanged: `StartSpotAtNormalized` still writes
 `SpotAdjustment.Size` as a fraction of the plane's long edge
@@ -100,10 +99,12 @@ pointer; moving horizontally grows (right) or shrinks (left) the brush
 live. The travel is divided by the viewport zoom and scaled by
 `BrushSizeDrag.SensitivityPerImagePixel = 0.5` slider units per image
 pixel, so ~200 screen px crosses the whole slider at 1:1. Heal drives
-`SpotSizeSlider` (2..150 px), Mask drives `BrushSize` (4..100,
+`SpotSizeSlider` (2..500 px radius), Mask drives `BrushSize` (4..100,
 unchanged); both clamp to their range. The cursor ring stays centred on
 the press point, drawn from the same radius the slider now carries, and
-the slider, the number label and the ring update live. Release (or losing
+the slider, the number label and the ring update live; the ring survives
+the pointer leaving the viewport mid-drag (the captured pointer often
+travels past the edge while growing a large brush). Release (or losing
 capture) ends the gesture. Only `PointerType.Mouse` starts it, so pen and
 touch keep their behavior.
 

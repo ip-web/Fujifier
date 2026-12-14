@@ -1793,7 +1793,7 @@
 
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="Brush Size" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
-                                    <TextBlock Grid.Column="1" Text="{Binding SpotSize, StringFormat='{}{0:F0} px'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                                    <TextBlock Grid.Column="1" Text="{Binding SpotBrushWidthPx, StringFormat='{}{0:F0} px'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
                                 <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding SpotSizeSlider}" Tag="47"/>
 
