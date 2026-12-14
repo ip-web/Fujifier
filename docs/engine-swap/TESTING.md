@@ -2565,3 +2565,47 @@ wrong thread, drop the frame post and wait out its timeout (2-in-8 flake);
 eight consecutive 81-test filter runs were green after the change. Touched
 battery 207/207, 0 skipped; SMOKE (`Fast,Native`) 115 class runs exit 0,
 `PhotoEditorMaskVmTests` native in 9.8 s; Debug win-x64 0 warnings.
+
+## Spektrafilm capture gate record (S6, smoke)
+
+Capture-wiring gate, 2026-12-14, Spektrafilm stills and bursts, Windows CPU.
+The capture path is now engine-branched like the preview:
+`CameraCaptureEngineRouter.TryResolveLut` picks the cube from the recipe
+snapshot — Fotufilm keeps its own resolver, Spektrafilm reuses the preview
+tracker's cube when film/paper/options match and composes at most once
+otherwise — and the new `EngineCaptureRenderer` grades both stills and burst
+frames through that one cube. The colour step is the preview renderer's
+tetrahedral sampler over the same 65^3 display-sRGB cube, so a graded pixel is
+pointwise-identical to the viewfinder frame. `FotufilmCaptureRenderer` keeps
+its Fotufilm-typed surface as a facade over the shared renderer (this commit
+also normalises that file's stored line endings to LF; the content change is
+19+/52-). The Fujifier path keeps `RealTimeFilmPreviewRenderer` untouched, the
+DNG/RAW stack output stays ungraded and full-frame, and a null, failed or
+malformed cube falls back to the Fujifier capture path. A burst resolves its
+cube once per group, so a mid-burst recipe change cannot retarget queued
+frames.
+
+Paper resolution mirrors the preview: a positive film drops the paper and
+scans directly, a negative without a selection uses `kodak_portra_endura`.
+
+Smoke (`feat/spektrafilm-capture`, commit `9be70ed`, merged `--no-ff` as
+`8060027` on `2f9770d`): 274 camera tests green (0 failed, 0 skipped) before
+the merge, including the new `SpektrafilmCaptureGradingTests` 15/15 — per-engine
+isolation (a Fotufilm engine never reads a Spektrafilm cube or vice versa),
+preview-cube reuse without recompose, compose-once on a key mismatch,
+positive/negative paper resolution, null/malformed fallback, preview ⇄ capture
+byte equality and lattice determinism, still mirror + aspect crop, burst
+determinism, frozen group cube and Fujifier fallback, the Fotufilm facade
+parity, and a native-gated real compose. On the merged tree: capture/burst
+group 49/49 and the engine/recipe/atlas group 91/91, both with
+`GreyCardByteIdentityTests` 6/6 and the six asserted hashes unchanged (D60
+`f8f006eb…`/`35abebdf…`, X-T4 `3b50d575…`/`f229fdb2…`, Z6 `83960d97…`/
+`1fe739e2…`).
+
+Runtime-verified on Windows with the real `spektrafilm_ffi.dll`: Kodak Portra
+400 on Portra Endura composes in 897 ms, routing then reuses that cube in 0 ms,
+and a graded frame equals the preview sampler byte for byte (the composed look
+changes the probe pixel 150,90,40 → 151,65,15). Device-unverified: Android/iOS
+still and burst output on hardware, and capture latency. Builds: core Debug
+win-x64, Android Release arm64 APK and iOS Release ios-arm64 unsigned, all
+0 warnings / 0 errors.
