@@ -37,10 +37,12 @@ native/) — read the relevant one before editing.
   stale ABI-version asserts, stale greycard manifest, broken Android head, atlas transposition).
 
 ## 3. Live state (verify; snapshot 2026-12-14)
-- Mirror of master here used tip `af4ceb2` (Spektrafilm milestone gate record, on `0627019` + S7 merge
-  `34e7a71`); S6 capture is `8060027`/`98d7f15`, S5 `256377e`/`9cb9413`. The full `-All` gate is green
-  (§7 item 3), so the next action is owner device verification, not more engine code. Cleanup done:
-  **5 worktrees** (main, engine-switch, delete-old-engine, mask-fix, viewport-native), **7 branches**.
+- Mirror of master here used tip `5bc5cea` (camera recipe-drawer unification, feat `59e681a` on `ef42f95`);
+  before it `af4ceb2` is the Spektrafilm milestone gate record (`0627019` + S7 merge `34e7a71`), S6
+  `8060027`/`98d7f15`, S5 `256377e`/`9cb9413`. The full `-All` gate is green (§7 item 3); the camera UI
+  fixes and the landscape work are code-complete, so every remaining camera item needs the owner's phone
+  check. Cleanup done: **5 worktrees** (main, engine-switch, delete-old-engine, mask-fix,
+  viewport-native), **7 branches**.
 - Canonical byte-identity test: `Fujify.Tests/GreyCardByteIdentityTests.cs` (baseline `f8f006eb…`). Keep 6/6.
 - Untracked-but-protected in main tree: `PROJECT_HANDOFF.md`, `cpde_review.txt`, `fuji_samples/`; user tooling
   `scripts/build-android-signed.cmd` (Debug-key signed Release APK quick action → `dist/Fujifier-android-arm64-
@@ -56,7 +58,11 @@ Camera: C6 burst+LUT (capture contract, grading processor, hold-to-burst UI + ga
 overhaul A–H** (shell modal + settings link, Photo/Video sliding mode, level sign, lifecycle recovery [lock/steal/
 resume → re-open Camera2], in-app gallery [viewer/pinch/share/open-RAW], settings hub [camera section, LUT/recipe
 manager, video settings, shooting settings], pinch-zoom perf, landscape HUD). Phase-1 device fixes (gallery
-insets/viewer/back-to-camera, front-lens switch serialization, landscape/level/viewfinder). A rotate-layout
+insets/viewer/back-to-camera, front-lens switch serialization, landscape/level/viewfinder). Camera recipe
+drawer unified (`59e681a`/`5bc5cea`): one foldable CAMERA FILM RECIPE header, engine controls (Fotufilm
+catalogue, Spektrafilm paper + tuning) live in the drawer, the Fujifier look block hides for engine modes,
+recipe Reset preserves the engine, discrete pills repaint on click, the duplicate Fotufilm gauge picker is
+filtered out, and the portrait chip rail no longer draws a scrollbar. A rotate-layout
 landscape was reverted (`c1c31f7`) and then re-landed with fixes (`e91784c`/`c15b4c4` rotate HUD + upright
 labels, `df270a0`/`161746a` aspect-fit viewfinder + screen-space vertical LUT rail + vertical top icons +
 panel fit, `0058f63`/`d2f1fb3` frame normalised + rail band reserved, gate `03f01bd`): the §7 landscape spec is
@@ -148,6 +154,10 @@ Hasselblad Phocus `research/phocus_glsl`, Snapseed, Oplus, Apple Depth Pro, bran
 - Roadmap rows go stale: before issuing a prompt for a "remaining" item, run `git log --grep` and read the
   current code. The landscape spec and most of P2d were already implemented on master when §7 still listed
   them as pending (2026-12-14).
+- A worktree build produces a **crippled APK**: `Fujify.Android/libs/{arm64-v8a,x86_64}/*.so` for greycard,
+  fotufilm and spektrafilm are gitignored, so an APK built in a fresh worktree is ~47.6 MB and has no engine
+  native, while the main tree builds ~61.5 MB with all four. Always build the APK in the main tree, or copy
+  the `.so` files into the worktree first; check the size before handing a device build over.
 
 ## 9. Commands
 - Full gate (milestones only): `pwsh scripts/run-tests-batched.ps1 -All`
