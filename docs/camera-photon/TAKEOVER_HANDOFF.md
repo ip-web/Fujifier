@@ -37,13 +37,13 @@ native/) — read the relevant one before editing.
   stale ABI-version asserts, stale greycard manifest, broken Android head, atlas transposition).
 
 ## 3. Live state (verify; snapshot 2026-12-14)
-- Mirror of master here used tip `956e344` (concurrent viewport merge, no camera files) after the camera
-  preview-dither merge `9bb4af4` (feat `d82ea9d` on `e197fa4`, record `289bdbe`); before that `e643ed4`
-  (portrait preview + look persistence, feat `0b0c3e7`), `5bc5cea` (recipe-drawer unification), `af4ceb2`
-  (Spektrafilm milestone gate record), S7 `34e7a71`, S6 `8060027`/`98d7f15`, S5 `256377e`/`9cb9413`. The
-  full `-All` gate is green (§7 item 3); the camera UI, banding fix and landscape work are code-complete, so
-  every remaining camera item needs the owner's phone check. Worktrees at tip: 6 (main plus 4 older +
-  a concurrent `viewport-policy` one, not mine — leave it); 8 branches.
+- Mirror of master here used tip `3e87653` (gallery UX pass, feat `2fea508` on `a47b8f9`); before it
+  `5a59ea3` (three-way flash + portrait preview below the top bar, feats `cd4770e`/`31ba65c` on `ebbf9b5`),
+  `9bb4af4` (preview dither), `e643ed4` (portrait preview + look persistence), `5bc5cea` (recipe drawer),
+  `af4ceb2` (Spektrafilm milestone gate), S7 `34e7a71`, S6 `8060027`/`98d7f15`, S5 `256377e`/`9cb9413`.
+  The full `-All` gate is green (§7 item 3); the camera UI, banding fix, flash modes and gallery UX are
+  code-complete, so every remaining camera item needs the owner's phone check. Concurrent viewport/review
+  worktrees are not mine — leave them.
 - Canonical byte-identity test: `Fujify.Tests/GreyCardByteIdentityTests.cs` (baseline `f8f006eb…`). Keep 6/6.
 - Untracked-but-protected in main tree: `PROJECT_HANDOFF.md`, `cpde_review.txt`, `fuji_samples/`; user tooling
   `scripts/build-android-signed.cmd` (Debug-key signed Release APK quick action → `dist/Fujifier-android-arm64-
@@ -172,9 +172,24 @@ Hasselblad Phocus `research/phocus_glsl`, Snapseed, Oplus, Apple Depth Pro, bran
   and the Android GLSL helpers emitted from the same C# source (main/engine, tone cube/apply/display,
   soft-light). Capture stays undithered (seam SHA `f5f7ad40…`/`7da2734e…`); GL bottom-up `gl_FragCoord.y`
   pairs with CPU top-down `height-1-y`. Do NOT raise cube size to fix banding.
+- **Flash bug root cause**: `ConfigureBuilder` set `CaptureRequest.FlashMode = FlashMode.Single` on the
+  repeating preview request too → one flash when enabling, then none. Fixed by the three-way
+  `CameraFlashMode { Off, Auto, On }`: `CameraFlashPolicy` + `CONTROL_AE_MODE` (`ON_AUTO_FLASH` /
+  `ON_ALWAYS_FLASH`) + an AE precapture trigger (1500 ms timeout), NEVER FLASH_MODE.SINGLE. The preview
+  repeating request sets AE flash mode but never a one-shot flash. RAW/JPEG bursts resolve Off. Legacy
+  `CameraSettings.Flash` bool migrates to `FlashMode = "On"` when true.
+- Portrait preview top is now the measured bottom of `CameraHudTopBar` (top band, optional
+  `ComputePreviewRect` param default 0) + 8 DIP; the top bar's SizeChanged re-runs the geometry.
+- Gallery: arrows removed (swipe only), 200 ms slide via separate outer transform (zoom stays inner),
+  one glass bottom action panel (Open in Editor / Share / Delete / Info sheet), glass top bar, full-bleed
+  viewer, grid tile MinHeight (no fixed 112 height), 480 ms long-press selection bar with select-all,
+  multi-share (`PlatformShareFilesCallback`, Android ActionSendMultiple) and multi-delete
+  (`FileTrashHelper`). iOS has no share hook.
 
 ## 9. Commands
+- Default loop (Fast+Native, per class): `pwsh scripts/run-tests-batched.ps1`; `-Class Name1,Name2` for a
+  targeted class run, `-NoBuild` after a build. Do NOT run the whole suite in one `dotnet test` process.
 - Full gate (milestones only): `pwsh scripts/run-tests-batched.ps1 -All`
-- Focused smoke: `dotnet test Fujify.Tests/Fujify.Tests.csproj -c Release --filter "FullyQualifiedName~<Class>|…" --blame-hang --blame-hang-timeout 2m`
+- Focused single class: `dotnet test Fujify.Tests/Fujify.Tests.csproj -c Release --filter "FullyQualifiedName~<Class>" --blame-hang --blame-hang-timeout 2m`
 - Builds: core `dotnet build Fujify/Fujify.csproj -c Debug -f net10.0 -r win-x64 --no-self-contained`; Android APK
   via the quick action `scripts/build-android-signed.cmd`; iOS `dotnet build Fujify.iOS -f net10.0-ios -c Release -r ios-arm64 -p:EnableCodeSigning=false`.
