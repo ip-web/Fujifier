@@ -517,10 +517,12 @@ namespace Fujify.Localization
             dict["EditorToolHeal"] = "修復";
             dict["EditorToolRedEye"] = "赤目";
             dict["EditorViewportRendering"] = "ビューポートの描画";
-            dict["EditorViewportRenderingDesc"] = "エディターがフィット表示とズーム表示のプレビューを描画する方法を選択します。CPU が最も安全で、自動は対応時に GPU を使用し、GPU は強制的に使用します。";
+            dict["EditorViewportRenderingDesc"] = "エディターがフィット表示とズーム表示のプレビューを描画する方法を選択します。CPU が最も安全で、自動は対応時に GPU を使用し、Windows x64 では既定です。GPU は強制的に使用します。CPU プレビューを強制するには、ここで CPU を選ぶか FUJIFY_VIEWPORT_HOST=cpu を設定します。";
             dict["EditorViewportRenderingAuto"] = "自動";
+            dict["EditorViewportRenderingAutoDefault"] = "自動 (既定)";
             dict["EditorViewportRenderingGpu"] = "GPU";
             dict["EditorViewportRenderingCpu"] = "CPU";
+            dict["EditorViewportRenderingCpuDefault"] = "CPU (既定)";
             _translations["ja"] = dict;
         }
     }

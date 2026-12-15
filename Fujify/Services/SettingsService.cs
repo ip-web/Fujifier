@@ -34,7 +34,8 @@ namespace Fujify.Services
             PropertyNameCaseInsensitive = true,
             AllowTrailingCommas = true,
             ReadCommentHandling = JsonCommentHandling.Skip,
-            NumberHandling = JsonNumberHandling.AllowReadingFromString
+            NumberHandling = JsonNumberHandling.AllowReadingFromString,
+            Converters = { new JsonStringEnumConverter<ViewportRenderingPreference>() }
         };
 
         private readonly object _ioLock = new();
@@ -288,6 +289,10 @@ namespace Fujify.Services
                     settings.ViewportRendering = ViewportRenderingPreference.Auto;
                     settings.LegacyViewportTwoPass = legacyTwoPass;
                 }
+                // A legacy "EditorViewportHost": false (or an absent key)
+                // stays null: the old false meant the user never enabled the
+                // host, so it is "never chosen" and follows the platform
+                // default rather than pinning CPU.
             }
             catch (JsonException)
             {

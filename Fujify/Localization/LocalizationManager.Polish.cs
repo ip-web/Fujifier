@@ -517,10 +517,12 @@ namespace Fujify.Localization
             dict["EditorToolHeal"] = "Retusz";
             dict["EditorToolRedEye"] = "Czerwone oczy";
             dict["EditorViewportRendering"] = "Renderowanie podglądu";
-            dict["EditorViewportRenderingDesc"] = "Wybierz sposób rysowania podglądu dopasowanego i powiększonego: CPU jest najbezpieczniejsze, Auto używa GPU, gdy jest obsługiwane, a GPU wymusza jego użycie.";
+            dict["EditorViewportRenderingDesc"] = "Wybierz sposób rysowania podglądu dopasowanego i powiększonego: CPU jest najbezpieczniejsze, Auto używa GPU, gdy jest obsługiwane, i jest domyślne w systemie Windows x64, a GPU wymusza jego użycie. Wybierz tutaj CPU lub ustaw FUJIFY_VIEWPORT_HOST=cpu, aby wymusić podgląd CPU.";
             dict["EditorViewportRenderingAuto"] = "Automatycznie";
+            dict["EditorViewportRenderingAutoDefault"] = "Automatycznie (domyślnie)";
             dict["EditorViewportRenderingGpu"] = "GPU";
             dict["EditorViewportRenderingCpu"] = "CPU";
+            dict["EditorViewportRenderingCpuDefault"] = "CPU (domyślnie)";
             _translations["pl"] = dict;
         }
     }

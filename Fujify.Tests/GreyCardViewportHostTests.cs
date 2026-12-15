@@ -19,6 +19,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Fujify.Services;
@@ -714,22 +715,93 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void TheViewportPreferenceDefaultsToCpuAndReadsTheLegacyFlags()
+        public void TheViewportPreferenceResolvesThePlatformDefaultAndReadsTheLegacyFlags()
         {
+            Assert.Null(new AppSettings().ViewportRendering);
+            Assert.Equal(
+                ViewportRenderingPreference.Auto,
+                ViewportPlatformDefaults.DefaultPreference(
+                    ViewportPlatformOs.Windows, Architecture.X64));
             Assert.Equal(
                 ViewportRenderingPreference.Cpu,
-                new AppSettings().ViewportRendering);
+                ViewportPlatformDefaults.DefaultPreference(
+                    ViewportPlatformOs.Windows, Architecture.Arm64));
+            Assert.Equal(
+                ViewportRenderingPreference.Cpu,
+                ViewportPlatformDefaults.DefaultPreference(
+                    ViewportPlatformOs.Windows, Architecture.X86));
+            Assert.Equal(
+                ViewportRenderingPreference.Cpu,
+                ViewportPlatformDefaults.DefaultPreference(
+                    ViewportPlatformOs.MacOS, Architecture.Arm64));
+            Assert.Equal(
+                ViewportRenderingPreference.Cpu,
+                ViewportPlatformDefaults.DefaultPreference(
+                    ViewportPlatformOs.Linux, Architecture.X64));
+            Assert.Equal(
+                ViewportRenderingPreference.Cpu,
+                ViewportPlatformDefaults.DefaultPreference(
+                    ViewportPlatformOs.Android, Architecture.Arm64));
+            Assert.Equal(
+                ViewportRenderingPreference.Cpu,
+                ViewportPlatformDefaults.DefaultPreference(
+                    ViewportPlatformOs.IOS, Architecture.Arm64));
+            Assert.Equal(
+                ViewportRenderingPreference.Cpu,
+                ViewportPlatformDefaults.DefaultPreference(
+                    ViewportPlatformOs.Other, Architecture.X64));
+
+            Assert.Equal(
+                ViewportRenderingPreference.Cpu,
+                ViewportPlatformDefaults.Resolve(
+                    ViewportRenderingPreference.Cpu,
+                    ViewportPlatformOs.Windows, Architecture.X64));
+            Assert.Equal(
+                ViewportRenderingPreference.Auto,
+                ViewportPlatformDefaults.Resolve(
+                    ViewportRenderingPreference.Auto,
+                    ViewportPlatformOs.Linux, Architecture.X64));
+            Assert.Equal(
+                ViewportRenderingPreference.Gpu,
+                ViewportPlatformDefaults.Resolve(
+                    ViewportRenderingPreference.Gpu,
+                    ViewportPlatformOs.Windows, Architecture.Arm64));
+
             string? saved = Environment.GetEnvironmentVariable(
                 ViewportHostOptions.EnvironmentVariable);
             try
             {
                 Environment.SetEnvironmentVariable(ViewportHostOptions.EnvironmentVariable, null);
+                ViewportHostOptions windowsDefault = ViewportHostOptions.Resolve(
+                    new AppSettings(), ViewportPlatformOs.Windows, Architecture.X64);
+                Assert.True(windowsDefault.Enabled);
+                Assert.Equal(ViewportRenderingPreference.Auto, windowsDefault.Preference);
+                Assert.False(windowsDefault.FromEnvironment);
+
+                ViewportHostOptions otherDefault = ViewportHostOptions.Resolve(
+                    new AppSettings(), ViewportPlatformOs.Linux, Architecture.X64);
+                Assert.False(otherDefault.Enabled);
+                Assert.Equal(ViewportRenderingPreference.Cpu, otherDefault.Preference);
+
+                ViewportHostOptions explicitCpu = ViewportHostOptions.Resolve(
+                    new AppSettings { ViewportRendering = ViewportRenderingPreference.Cpu },
+                    ViewportPlatformOs.Windows, Architecture.X64);
+                Assert.False(explicitCpu.Enabled);
+                Assert.Equal(ViewportRenderingPreference.Cpu, explicitCpu.Preference);
+
+                ViewportHostOptions explicitAuto = ViewportHostOptions.Resolve(
+                    new AppSettings { ViewportRendering = ViewportRenderingPreference.Auto },
+                    ViewportPlatformOs.Linux, Architecture.X64);
+                Assert.True(explicitAuto.Enabled);
+                Assert.Equal(ViewportRenderingPreference.Auto, explicitAuto.Preference);
+
                 var legacy = new AppSettings
                 {
                     ViewportRendering = ViewportRenderingPreference.Auto,
                     LegacyViewportTwoPass = true
                 };
-                ViewportHostOptions legacyOptions = ViewportHostOptions.Resolve(legacy);
+                ViewportHostOptions legacyOptions = ViewportHostOptions.Resolve(
+                    legacy, ViewportPlatformOs.Linux, Architecture.X64);
                 Assert.True(legacyOptions.Enabled);
                 Assert.Equal(ViewportRenderingPreference.Auto, legacyOptions.Preference);
                 Assert.True(legacyOptions.ForceTwoPass);
@@ -749,7 +821,9 @@ namespace Fujify.Tests
             try
             {
                 Environment.SetEnvironmentVariable(ViewportHostOptions.EnvironmentVariable, null);
-                ViewportHostOptions off = ViewportHostOptions.Resolve(new AppSettings());
+                ViewportHostOptions off = ViewportHostOptions.Resolve(
+                    new AppSettings { ViewportRendering = ViewportRenderingPreference.Cpu },
+                    ViewportPlatformOs.Windows, Architecture.X64);
                 Assert.False(off.Enabled);
                 Assert.Equal(ViewportRenderingPreference.Cpu, off.Preference);
                 Assert.False(off.ForceTwoPass);
@@ -760,6 +834,8 @@ namespace Fujify.Tests
                     ("auto", new AppSettings { ViewportRendering = ViewportRenderingPreference.Cpu }, ViewportRenderingPreference.Auto, false),
                     ("gpu", new AppSettings { ViewportRendering = ViewportRenderingPreference.Cpu }, ViewportRenderingPreference.Gpu, false),
                     ("cpu", new AppSettings { ViewportRendering = ViewportRenderingPreference.Auto }, ViewportRenderingPreference.Cpu, false),
+                    ("cpu", new AppSettings(), ViewportRenderingPreference.Cpu, false),
+                    ("cpu", new AppSettings { ViewportRendering = ViewportRenderingPreference.Cpu }, ViewportRenderingPreference.Cpu, false),
                     ("two-pass", new AppSettings { ViewportRendering = ViewportRenderingPreference.Cpu }, ViewportRenderingPreference.Gpu, true),
                     ("off", new AppSettings { ViewportRendering = ViewportRenderingPreference.Gpu }, ViewportRenderingPreference.Cpu, false),
                     ("0", new AppSettings { ViewportRendering = ViewportRenderingPreference.Auto }, ViewportRenderingPreference.Cpu, false),
@@ -768,7 +844,8 @@ namespace Fujify.Tests
                 foreach (var c in cases)
                 {
                     Environment.SetEnvironmentVariable(ViewportHostOptions.EnvironmentVariable, c.Env);
-                    ViewportHostOptions resolved = ViewportHostOptions.Resolve(c.Setting);
+                    ViewportHostOptions resolved = ViewportHostOptions.Resolve(
+                        c.Setting, ViewportPlatformOs.Windows, Architecture.X64);
                     Assert.Equal(c.Preference, resolved.Preference);
                     Assert.Equal(c.ForceTwoPass, resolved.ForceTwoPass);
                     Assert.True(resolved.FromEnvironment);
@@ -778,15 +855,82 @@ namespace Fujify.Tests
                 {
                     Environment.SetEnvironmentVariable(ViewportHostOptions.EnvironmentVariable, invalid);
                     settings.ViewportRendering = ViewportRenderingPreference.Gpu;
-                    ViewportHostOptions resolved = ViewportHostOptions.Resolve(settings);
+                    ViewportHostOptions resolved = ViewportHostOptions.Resolve(
+                        settings, ViewportPlatformOs.Windows, Architecture.X64);
                     Assert.Equal(ViewportRenderingPreference.Gpu, resolved.Preference);
                     Assert.False(resolved.FromEnvironment);
                 }
+
+                Environment.SetEnvironmentVariable(ViewportHostOptions.EnvironmentVariable, "true");
+                ViewportHostOptions invalidUsesPlatformDefault = ViewportHostOptions.Resolve(
+                    new AppSettings(), ViewportPlatformOs.Windows, Architecture.X64);
+                Assert.Equal(ViewportRenderingPreference.Auto, invalidUsesPlatformDefault.Preference);
+                Assert.False(invalidUsesPlatformDefault.FromEnvironment);
             }
             finally
             {
                 Environment.SetEnvironmentVariable(
                     ViewportHostOptions.EnvironmentVariable, saved);
+            }
+        }
+
+        [Fact]
+        public async Task ThreeDifferentFailedImagesTripTheSessionSafetyNetToCpu()
+        {
+            var session = new ViewportSessionSafety();
+
+            async Task FailImageAsync(string identity, Action<FakeApi> configure)
+            {
+                var api = new FakeApi();
+                configure(api);
+                using var host = new GreyCardViewportHost(
+                    api, new FakeEngine(), preferTwoPass: false,
+                    ViewportRenderingPreference.Gpu, session: session);
+                ViewportHostResult result = await WarmRenderAsync(
+                    host, Request(identity: identity), CancellationToken.None);
+                Assert.Null(result.Frame);
+                Assert.False(string.IsNullOrWhiteSpace(result.FallbackReason));
+            }
+
+            // The same image failing twice counts once: the threshold is
+            // three different images in the session.
+            await FailImageAsync("image-a", api => api.RenderCode = GreyCardNative.ErrViewportDeviceLost);
+            await FailImageAsync("image-a", api => api.RenderCode = GreyCardNative.ErrViewportTimeout);
+            await FailImageAsync("image-b", api => api.CreateCode = GreyCardNative.ErrNotImplemented);
+            Assert.False(session.IsTripped);
+
+            await FailImageAsync("image-c", api => api.RenderCode = GreyCardNative.ErrViewportDeviceLost);
+            Assert.True(session.IsTripped);
+
+            var nextApi = new FakeApi();
+            using var nextHost = new GreyCardViewportHost(
+                nextApi, new FakeEngine(), preferTwoPass: false,
+                ViewportRenderingPreference.Gpu, session: session);
+            ViewportHostResult blocked = await WarmRenderAsync(
+                nextHost, Request(identity: "image-d"), CancellationToken.None);
+            Assert.Null(blocked.Frame);
+            Assert.Equal(ViewportSessionSafety.CpuReason, blocked.FallbackReason);
+            Assert.Equal(GreyCardViewportHost.CpuStatus(ViewportSessionSafety.CpuReason), blocked.Status);
+            Assert.Contains("CPU:", blocked.Status);
+            Assert.Equal(0, nextApi.PlanCalls);
+            Assert.Equal(0, nextApi.CreateCalls);
+            Assert.Equal(0, nextApi.RenderCalls);
+        }
+
+        [Fact]
+        public async Task NonQualifyingRenderFailuresDoNotTripTheSessionSafetyNet()
+        {
+            var session = new ViewportSessionSafety();
+            for (int i = 0; i < 4; i++)
+            {
+                var api = new FakeApi { RenderCode = GreyCardNative.ErrPanic };
+                using var host = new GreyCardViewportHost(
+                    api, new FakeEngine(), preferTwoPass: false,
+                    ViewportRenderingPreference.Gpu, session: session);
+                ViewportHostResult result = await WarmRenderAsync(
+                    host, Request(identity: $"panic-{i}"), CancellationToken.None);
+                Assert.Null(result.Frame);
+                Assert.False(session.IsTripped);
             }
         }
 

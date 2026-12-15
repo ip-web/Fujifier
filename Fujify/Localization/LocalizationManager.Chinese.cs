@@ -517,10 +517,12 @@ namespace Fujify.Localization
             dict["EditorToolHeal"] = "修复";
             dict["EditorToolRedEye"] = "红眼";
             dict["EditorViewportRendering"] = "取景预览渲染";
-            dict["EditorViewportRenderingDesc"] = "选择编辑器如何绘制适配和缩放预览：CPU 最安全，自动会在支持时使用 GPU，GPU 会强制使用。";
+            dict["EditorViewportRenderingDesc"] = "选择编辑器如何绘制适配和缩放预览：CPU 最安全，自动会在支持时使用 GPU，并且是 Windows x64 上的默认值，GPU 会强制使用。要强制使用 CPU 预览，请在此选择 CPU 或设置 FUJIFY_VIEWPORT_HOST=cpu。";
             dict["EditorViewportRenderingAuto"] = "自动";
+            dict["EditorViewportRenderingAutoDefault"] = "自动（默认）";
             dict["EditorViewportRenderingGpu"] = "GPU";
             dict["EditorViewportRenderingCpu"] = "CPU";
+            dict["EditorViewportRenderingCpuDefault"] = "CPU（默认）";
             _translations["zh"] = dict;
         }
     }

@@ -2833,3 +2833,66 @@ Device-unverified: the Android GL path was CPU-mirrored, not run on a phone.
 The phone look (banding gone on walls/skies, the ordered pattern, tone and
 soft-light on hardware) is DEVICE-UNVERIFIED; capture output was only checked
 through its unchanged CPU seam, not on device.
+
+## Viewport default gate record (Auto on Windows x64)
+
+Gate record, 2026-12-15, branch `feat/viewport-default-auto` from master
+`ebbf9b5`; no Rust, C ABI, native binary, snapshot or fingerprint change.
+`ViewportRendering` is now nullable: null means the user never chose a mode
+and the platform default applies. It is omitted from settings.json while
+null, so opening and saving unrelated preferences does not create a choice.
+An explicit stored CPU, Auto or GPU always wins.
+
+| Platform | Never chosen resolves to |
+|---|---|
+| Windows x64 | Auto |
+| Windows ARM64, Windows x86 | CPU |
+| macOS (x64 or ARM64) | CPU |
+| Linux (x64 or ARM64) | CPU |
+| Android, iOS | CPU |
+| any other OS/architecture | CPU |
+
+`EditorViewportHost: true` migrates to explicit Auto (and keeps
+`EditorViewportHostTwoPass` as the internal two-pass carry-over);
+`EditorViewportHost: false` or no legacy key is never chosen. A current
+`ViewportRendering` key in the same file wins over the legacy booleans.
+`FUJIFY_VIEWPORT_HOST` keeps strict precedence and parsing: `auto`, `gpu`,
+`two-pass`, `cpu`, `off`, `0`, `false`; invalid values are ignored. `cpu`
+is still an unconditional kill switch over any saved setting or platform
+default.
+
+The settings row shows `Auto (default)` on Windows x64 (and `CPU (default)`
+where that is the platform default) until a choice is made. The new labels
+and the updated description are in all 12 locale files. README documents
+the default, forcing CPU through the setting or `FUJIFY_VIEWPORT_HOST=cpu`,
+and the rollback: choose Auto or CPU in the row, unset the environment
+variable, or restart to clear the session safety fallback. No settings
+reset or migration step is needed.
+
+The session safety net uses the fake ABI in
+`GreyCardViewportHostTests.ThreeDifferentFailedImagesTripTheSessionSafetyNetToCpu`:
+a create failure, device lost or readback timeout counts once per image;
+the third different image trips CPU for the rest of the session (process
+shared), logs once at the transition and the status strip carries the
+reason (`CPU: GPU viewport disabled for this session after device lost,
+readback timeout or create failure on 3 images`). Repeated failures on
+one image do not advance it; the per-image `_failedReason` latch remains,
+and non-qualifying render failures do not trip it. The tripped session is
+also turned away at `EnsureViewportHost`/`TryCreate` and by warm/render
+admission.
+
+Tests: `Fujify` Debug win-x64 build 0 warnings / 0 errors; Release test
+build 0 warnings / 0 errors. The six targeted classes ran together:
+125/125 passed, 0 failed, 0 skipped. `GreyCardViewportHostNativeTests`
+3/3 ran (not skipped): the software adapter reported CPU and the hardware
+adapter printed `viewport: 256x192, mode TwoPass, readback 196608 B, plan
+mode TwoPass`. `GreyCardByteIdentityTests` 6/6 with the six asserted
+hashes unchanged (D60 `f8f006eb…` / `35abebdf…`, X-T4 `3b50d575…` /
+`f229fdb2…`, Z6 `83960d97…` / `1fe739e2…`). `SettingsPersistenceTests`
+cover never-chosen omission, explicit CPU round-trip, UI default label
+and legacy migration; `GreyCardViewportHostTests` cover platform table,
+env precedence and the session fallback. SMOKE
+(`run-tests-batched.ps1 -Category Fast,Native`): 120 class runs, all exit
+0, 474.1 s. No `-All` gate was run. `test_files/` and the git-ignored
+native DLLs were copied into the worktree for the runs and are not
+committed.

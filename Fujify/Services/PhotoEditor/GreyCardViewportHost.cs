@@ -29,8 +29,50 @@ using static Fujify.Services.PhotoEditor.GreyCardNative;
 
 namespace Fujify.Services.PhotoEditor
 {
-    /// <summary>The viewport-rendering preference after the settings and
-    /// environment override have been resolved. CPU is the default.</summary>
+    /// <summary>The OS families the viewport default distinguishes. macOS,
+    /// Linux, Android and iOS all keep CPU; Windows only enables the GPU
+    /// adapter on x64.</summary>
+    internal enum ViewportPlatformOs
+    {
+        Windows,
+        MacOS,
+        Linux,
+        Android,
+        IOS,
+        Other
+    }
+
+    internal static class ViewportPlatformDefaults
+    {
+        public static ViewportPlatformOs CurrentOs()
+        {
+            if (OperatingSystem.IsWindows()) return ViewportPlatformOs.Windows;
+            if (OperatingSystem.IsMacOS()) return ViewportPlatformOs.MacOS;
+            if (OperatingSystem.IsAndroid()) return ViewportPlatformOs.Android;
+            if (OperatingSystem.IsIOS()) return ViewportPlatformOs.IOS;
+            if (OperatingSystem.IsLinux()) return ViewportPlatformOs.Linux;
+            return ViewportPlatformOs.Other;
+        }
+
+        /// <summary>Windows x64 is the only platform whose never-chosen
+        /// preference resolves to Auto. Windows ARM64 and every other OS
+        /// and architecture stay on the CPU preview.</summary>
+        public static ViewportRenderingPreference DefaultPreference(
+            ViewportPlatformOs os, Architecture architecture) =>
+            os == ViewportPlatformOs.Windows && architecture == Architecture.X64
+                ? ViewportRenderingPreference.Auto
+                : ViewportRenderingPreference.Cpu;
+
+        public static ViewportRenderingPreference Resolve(
+            ViewportRenderingPreference? stored, ViewportPlatformOs os, Architecture architecture) =>
+            stored ?? DefaultPreference(os, architecture);
+
+        public static ViewportRenderingPreference CurrentDefault =>
+            DefaultPreference(CurrentOs(), RuntimeInformation.ProcessArchitecture);
+    }
+
+    /// <summary>The viewport-rendering preference after the settings,
+    /// platform default and environment override have been resolved.</summary>
     internal sealed record ViewportHostOptions(
         ViewportRenderingPreference Preference,
         bool ForceTwoPass,
@@ -48,7 +90,12 @@ namespace Fujify.Services.PhotoEditor
         /// <summary>The environment variable wins over the saved setting.
         /// Only the documented values are accepted; an unknown value is
         /// ignored rather than enabling the host.</summary>
-        public static ViewportHostOptions Resolve(AppSettings? settings)
+        public static ViewportHostOptions Resolve(AppSettings? settings) =>
+            Resolve(settings, ViewportPlatformDefaults.CurrentOs(),
+                RuntimeInformation.ProcessArchitecture);
+
+        internal static ViewportHostOptions Resolve(
+            AppSettings? settings, ViewportPlatformOs os, Architecture architecture)
         {
             string? requested = Environment.GetEnvironmentVariable(EnvironmentVariable);
             if (!string.IsNullOrWhiteSpace(requested))
@@ -82,8 +129,66 @@ namespace Fujify.Services.PhotoEditor
             }
 
             return new ViewportHostOptions(
-                settings?.ViewportRendering ?? ViewportRenderingPreference.Cpu,
+                ViewportPlatformDefaults.Resolve(
+                    settings?.ViewportRendering, os, architecture),
                 settings?.LegacyViewportTwoPass ?? false);
+        }
+    }
+
+    /// <summary>Session-scoped viewport safety net. A device lost, a
+    /// readback timeout or a create failure on three different images
+    /// disables the host for the rest of the session. The per-image latch
+    /// inside GreyCardViewportHost still applies before that threshold.</summary>
+    internal sealed class ViewportSessionSafety
+    {
+        internal const int FailureImageLimit = 3;
+        internal const string CpuReason =
+            "GPU viewport disabled for this session after device lost, readback timeout or create failure on 3 images";
+
+        internal static ViewportSessionSafety Shared { get; } = new();
+
+        private readonly object _gate = new();
+        private readonly HashSet<string> _failedImages = new(StringComparer.Ordinal);
+        private bool _tripped;
+        private bool _logged;
+
+        public bool IsTripped
+        {
+            get
+            {
+                lock (_gate) return _tripped;
+            }
+        }
+
+        /// <summary>Count one image for a qualifying failure. Repeated
+        /// failures on the same image do not advance the threshold; the
+        /// third distinct image trips the session and logs once.</summary>
+        public bool RecordFailure(string imageKey)
+        {
+            string key = string.IsNullOrEmpty(imageKey) ? "<unknown image>" : imageKey;
+            lock (_gate)
+            {
+                if (_tripped) return true;
+                _failedImages.Add(key);
+                if (_failedImages.Count < FailureImageLimit) return false;
+                _tripped = true;
+                if (!_logged)
+                {
+                    _logged = true;
+                    Debug.WriteLine($"[GreyCardViewportHost] {CpuReason}");
+                }
+                return true;
+            }
+        }
+
+        internal void ResetForTests()
+        {
+            lock (_gate)
+            {
+                _failedImages.Clear();
+                _tripped = false;
+                _logged = false;
+            }
         }
     }
 
@@ -382,6 +487,14 @@ namespace Fujify.Services.PhotoEditor
     /// </summary>
     internal sealed class GreyCardViewportHost : IDisposable
     {
+        private enum ViewportFailureKind
+        {
+            None,
+            DeviceLost,
+            ReadbackTimeout,
+            CreateFailed
+        }
+
         private sealed class ViewportSlot
         {
             public ViewportHostRole Role;
@@ -422,6 +535,7 @@ namespace Fujify.Services.PhotoEditor
         private readonly IGreyCardViewportApi _api;
         private readonly IViewportHostEngine _engine;
         private readonly ViewportRenderingPreference _preference;
+        private readonly ViewportSessionSafety _session;
         private readonly bool _forceTwoPass;
         private readonly long _memoryBudgetOverride;
         private readonly object _queueLock = new();
@@ -490,20 +604,23 @@ namespace Fujify.Services.PhotoEditor
         public GreyCardViewportHost(
             IGreyCardViewportApi api, IViewportHostEngine engine, bool preferTwoPass,
             ViewportRenderingPreference preference = ViewportRenderingPreference.Gpu,
-            long memoryBudgetBytes = 0)
+            long memoryBudgetBytes = 0, ViewportSessionSafety? session = null)
         {
             _api = api ?? throw new ArgumentNullException(nameof(api));
             _engine = engine ?? throw new ArgumentNullException(nameof(engine));
             _forceTwoPass = preferTwoPass;
             _preference = preference;
+            _session = session ?? ViewportSessionSafety.Shared;
             _memoryBudgetOverride = Math.Max(0, memoryBudgetBytes);
         }
 
-        /// <summary>Null when the developer setting is off, when the
-        /// seam is not the GreyCard engine, or when its native library
-        /// is unavailable. The view model then keeps master's path.</summary>
+        /// <summary>Null when the effective preference is CPU, when the
+        /// session safety net has tripped, when the seam is not the
+        /// GreyCard engine, or when its native library is unavailable.
+        /// The view model then keeps the CPU preview.</summary>
         public static GreyCardViewportHost? TryCreate(IRenderEngine seam, AppSettings? settings)
         {
+            if (ViewportSessionSafety.Shared.IsTripped) return null;
             ViewportHostOptions options = ViewportHostOptions.Resolve(settings);
             if (!options.Enabled) return null;
 
@@ -660,6 +777,11 @@ namespace Fujify.Services.PhotoEditor
                 {
                     return Task.FromResult(ViewportHostResult.Skipped("the viewport host is disposed"));
                 }
+                if (_session.IsTripped)
+                {
+                    return Task.FromResult(
+                        ViewportHostResult.Fallback(ViewportSessionSafety.CpuReason));
+                }
                 if (_suspended)
                 {
                     return Task.FromResult(ViewportHostResult.Skipped("the viewport host is suspended"));
@@ -726,7 +848,8 @@ namespace Fujify.Services.PhotoEditor
             ArgumentNullException.ThrowIfNull(request);
             lock (_warmStateLock)
             {
-                if (_disposed || _failedReason != null || _suspended || _engine.HasMasks) return;
+                if (_disposed || _failedReason != null || _suspended || _engine.HasMasks ||
+                    _session.IsTripped) return;
                 int role = (int)NormalizeRole(request.Role);
                 _warmQueue[role] = new WarmWork(request);
                 if (!_warmRunning)
@@ -744,7 +867,7 @@ namespace Fujify.Services.PhotoEditor
                 WarmWork? work = null;
                 lock (_warmStateLock)
                 {
-                    if (_disposed || _failedReason != null || _suspended)
+                    if (_disposed || _failedReason != null || _suspended || _session.IsTripped)
                     {
                         _warmQueue.Clear();
                         _warmRunning = false;
@@ -782,7 +905,7 @@ namespace Fujify.Services.PhotoEditor
 
         private void WarmLocked(ViewportHostRequest request)
         {
-            if (_disposed || _failedReason != null || _suspended) return;
+            if (_disposed || _failedReason != null || _suspended || _session.IsTripped) return;
             if (_engine.HasMasks) return;
             if (_engine.Handle == IntPtr.Zero)
             {
@@ -897,7 +1020,7 @@ namespace Fujify.Services.PhotoEditor
                         role, wantedMode, planned.Choice, out GreyCardViewportMode actualMode,
                         out string createError))
                 {
-                    Fail(createError);
+                    Fail(createError, request, ViewportFailureKind.CreateFailed);
                     return;
                 }
                 slot = _slots[(int)role]!;
@@ -1020,6 +1143,10 @@ namespace Fujify.Services.PhotoEditor
 
         private ViewportHostResult RenderCore(ViewportHostRequest request)
         {
+            if (_session.IsTripped)
+            {
+                return Fail(ViewportSessionSafety.CpuReason);
+            }
             if (request.TargetWidth <= 0 || request.TargetHeight <= 0 ||
                 request.SourceWidth <= 0 || request.SourceHeight <= 0)
             {
@@ -1061,6 +1188,10 @@ namespace Fujify.Services.PhotoEditor
             {
                 return ViewportHostResult.Skipped(
                     _disposed ? "the viewport host is disposed" : _failedReason!);
+            }
+            if (_session.IsTripped)
+            {
+                return Fail(ViewportSessionSafety.CpuReason);
             }
             if (_engine.HasMasks)
             {
@@ -1155,9 +1286,17 @@ namespace Fujify.Services.PhotoEditor
             {
                 DropSlotLocked(role);
                 string status = GreyCardNative.ViewportFailureText(code);
-                return Fail(status.Length > 0
-                    ? $"the viewport stopped: {status}; {renderError}"
-                    : $"the viewport render failed: {renderError}");
+                ViewportFailureKind kind = code switch
+                {
+                    GreyCardNative.ErrViewportDeviceLost => ViewportFailureKind.DeviceLost,
+                    GreyCardNative.ErrViewportTimeout => ViewportFailureKind.ReadbackTimeout,
+                    _ => ViewportFailureKind.None
+                };
+                return Fail(
+                    status.Length > 0
+                        ? $"the viewport stopped: {status}; {renderError}"
+                        : $"the viewport render failed: {renderError}",
+                    request, kind);
             }
             if (width <= 0 || height <= 0 || width != request.TargetWidth ||
                 height != request.TargetHeight)
@@ -1376,8 +1515,19 @@ namespace Fujify.Services.PhotoEditor
             Interlocked.Exchange(ref _residentBytes, total);
         }
 
-        private ViewportHostResult Fail(string reason)
+        private ViewportHostResult Fail(
+            string reason, ViewportHostRequest? request = null,
+            ViewportFailureKind kind = ViewportFailureKind.None)
         {
+            if (_session.IsTripped)
+            {
+                reason = ViewportSessionSafety.CpuReason;
+            }
+            else if (kind != ViewportFailureKind.None && request != null &&
+                     _session.RecordFailure(ImageKeyOf(request)))
+            {
+                reason = ViewportSessionSafety.CpuReason;
+            }
             _failedReason = reason;
             DropAllSlotsLocked();
             lock (_warmStateLock)

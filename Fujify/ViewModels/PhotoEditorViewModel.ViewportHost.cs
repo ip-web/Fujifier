@@ -28,9 +28,10 @@ using static Fujify.Services.PhotoEditor.GreyCardNative;
 namespace Fujify.ViewModels
 {
     /// <summary>
-    /// V3: the developer-only GPU viewport host in the editor preview.
-    /// With the setting off nothing here runs and the editor is master's.
-    /// With it on the whole view and the zoomed ROI ask the host first;
+    /// V3: the GPU viewport host in the editor preview. Auto is the
+    /// platform default on Windows x64; every other platform defaults to
+    /// CPU. When CPU is effective nothing here runs. When enabled the whole
+    /// view and the zoomed ROI ask the host first;
     /// a plan that says CPU, a refused create, a lost device or any
     /// render error returns no frame, the CPU preview draws the same
     /// generation and the status strip says why.
@@ -73,6 +74,11 @@ namespace Fujify.ViewModels
                 _viewportHostCpuReason = options.FromEnvironment
                     ? "disabled by FUJIFY_VIEWPORT_HOST"
                     : "selected in settings";
+                return false;
+            }
+            if (ViewportSessionSafety.Shared.IsTripped)
+            {
+                _viewportHostCpuReason = ViewportSessionSafety.CpuReason;
                 return false;
             }
 

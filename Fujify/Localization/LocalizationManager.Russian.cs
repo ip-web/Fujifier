@@ -517,10 +517,12 @@ namespace Fujify.Localization
             dict["EditorToolHeal"] = "Ретушь";
             dict["EditorToolRedEye"] = "Красные глаза";
             dict["EditorViewportRendering"] = "Отрисовка области просмотра";
-            dict["EditorViewportRenderingDesc"] = "Выберите способ отрисовки вписанного и увеличенного просмотра: ЦП — самый безопасный вариант, «Авто» использует ГП при поддержке, «ГП» принудительно.";
+            dict["EditorViewportRenderingDesc"] = "Выберите способ отрисовки вписанного и увеличенного просмотра: ЦП — самый безопасный вариант, «Авто» использует ГП при поддержке и является значением по умолчанию в Windows x64, «ГП» принудительно. Выберите здесь ЦП или задайте FUJIFY_VIEWPORT_HOST=cpu, чтобы принудительно использовать просмотр на ЦП.";
             dict["EditorViewportRenderingAuto"] = "Авто";
+            dict["EditorViewportRenderingAutoDefault"] = "Авто (по умолчанию)";
             dict["EditorViewportRenderingGpu"] = "ГП";
             dict["EditorViewportRenderingCpu"] = "ЦП";
+            dict["EditorViewportRenderingCpuDefault"] = "ЦП (по умолчанию)";
             _translations["ru"] = dict;
         }
     }
