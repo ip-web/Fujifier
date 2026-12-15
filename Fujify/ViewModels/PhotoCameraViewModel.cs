@@ -465,7 +465,24 @@ namespace Fujify.ViewModels
         public Points HistLumaPoints
         {
             get => _histLumaPoints;
-            private set => SetProperty(ref _histLumaPoints, value);
+            private set
+            {
+                if (SetProperty(ref _histLumaPoints, value))
+                {
+                    HasHistogramData = value != null && value.Count > 0;
+                }
+            }
+        }
+
+        private bool _hasHistogramData;
+        /// <summary>True once a non-empty histogram point set has arrived from the CPU frame loop.
+        /// The Android GL viewfinder never fills HistLumaPoints, so the overlay binds its
+        /// visibility to this together with ShowHistogram and stays hidden instead of showing an
+        /// empty box. Filling a real GL histogram is tracked as a follow-up.</summary>
+        public bool HasHistogramData
+        {
+            get => _hasHistogramData;
+            private set => SetProperty(ref _hasHistogramData, value);
         }
 
         private bool _isStarting;
@@ -1154,6 +1171,31 @@ namespace Fujify.ViewModels
             }
         }
 
+        /// <summary>
+        /// Writes the complete camera look (engine and look fields) through
+        /// <see cref="PersistCameraSettings"/> whenever a look control changes, and once after a
+        /// validated restore so rejected catalogue ids are written back as null.
+        /// </summary>
+        private void PersistCameraLook()
+        {
+            PersistCameraSettings(camera =>
+            {
+                camera.RenderingEngine = RenderingEngine.ToString();
+                camera.FotufilmStock = _recipe.FotufilmStock;
+                camera.FotufilmDocument = _recipe.FotufilmDocument;
+                camera.SpektrafilmFilm = _recipe.SpektrafilmFilm;
+                camera.SpektrafilmPaper = _recipe.SpektrafilmPaper;
+                camera.SpektrafilmOptions = _recipe.SpektrafilmOptions;
+                camera.FilmProfile = _recipe.FilmProfile.ToString();
+                camera.CustomLutId = _recipe.CustomLutId;
+                camera.LutStrength = _recipe.LutStrength;
+                camera.DynamicRange = _recipe.DynamicRange;
+                camera.WbShiftR = _recipe.WbShiftRed;
+                camera.WbShiftB = _recipe.WbShiftBlue;
+                camera.Tint = _recipe.Tint;
+            });
+        }
+
         /// <summary>Set by the camera view from its own bounds (width &gt; height * 1.15) so the HUD can
         /// switch to its rotate-layout landscape arrangement. Purely a presentation flag; no camera
         /// behaviour depends on it.</summary>
@@ -1540,6 +1582,7 @@ namespace Fujify.ViewModels
                     _recipe.LutStrength = c;
                     OnPropertyChanged();
                     BakeRecipe();
+                    PersistCameraLook();
                 }
             }
         }
@@ -1558,6 +1601,7 @@ namespace Fujify.ViewModels
                     OnPropertyChanged(nameof(IsDr200));
                     OnPropertyChanged(nameof(IsDr400));
                     BakeRecipe();
+                    PersistCameraLook();
                 }
             }
         }
@@ -1594,6 +1638,7 @@ namespace Fujify.ViewModels
                     _recipe.Tint = c;
                     OnPropertyChanged();
                     BakeRecipe();
+                    PersistCameraLook();
                 }
             }
         }
@@ -1654,6 +1699,7 @@ namespace Fujify.ViewModels
                     _recipe.WbShiftRed = c;
                     OnPropertyChanged();
                     BakeRecipe();
+                    PersistCameraLook();
                 }
             }
         }
@@ -1669,6 +1715,7 @@ namespace Fujify.ViewModels
                     _recipe.WbShiftBlue = c;
                     OnPropertyChanged();
                     BakeRecipe();
+                    PersistCameraLook();
                 }
             }
         }
@@ -1868,6 +1915,7 @@ namespace Fujify.ViewModels
                 Interlocked.Exchange(ref _zoomFlushPending, 0);
                 IsStarting = true;
                 ViewfinderBitmap = null;
+                HistLumaPoints = new Points();
                 StatusMessage = "Starting film camera...";
 
                 LoadSavedRecipes();
@@ -3039,6 +3087,7 @@ namespace Fujify.ViewModels
             RebuildSpektrafilmPaperOptions();
             RefreshSpektrafilmControls();
             RequestSpektrafilmPreviewLut();
+            PersistCameraLook();
         }
 
         public void SelectFotufilmStock(string stockId)
@@ -3055,6 +3104,7 @@ namespace Fujify.ViewModels
                 RefreshFotufilmControls(resetDocument: true);
                 RequestFotufilmPreviewLut();
             }
+            PersistCameraLook();
         }
 
         private void RebuildRailOptions()
@@ -3149,6 +3199,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(ActiveFilmShortTag));
             OnPropertyChanged(nameof(IsAcrosSelected));
             BakeRecipe();
+            PersistCameraLook();
         }
 
         public void ApplySavedRecipe(SavedFilmRecipeItem item)
@@ -3167,6 +3218,7 @@ namespace Fujify.ViewModels
             RequestSpektrafilmPreviewLut();
             BakeRecipe();
             StatusMessage = $"Applied recipe: {item.Name}";
+            PersistCameraLook();
         }
 
         public void LoadSavedRecipes()
@@ -3224,6 +3276,7 @@ namespace Fujify.ViewModels
             RefreshSpektrafilmControls(resetTuning: engine == RenderingEngine.Spektrafilm);
             RequestSpektrafilmPreviewLut();
             BakeRecipe();
+            PersistCameraLook();
         }
 
         private void RaiseAllRecipeBindings()
@@ -3461,7 +3514,113 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(IsoDisplayText));
             _hwSettings.ShutterSeconds = camera.ShutterSeconds;
 
+            ApplyPersistedCameraLook(camera);
+            // Persist the validated/clamped look so a rejected stock/film id does not linger.
+            PersistCameraLook();
+
             PushHardwareSettings();
+        }
+
+        /// <summary>
+        /// Restores the persisted rendering engine and look, validates catalogue ids (unknown or
+        /// missing engine/film ids fall back to Fujifier/null), and re-runs the same refreshes the
+        /// UI uses so the first preview already shows the restored look.
+        /// </summary>
+        private void ApplyPersistedCameraLook(CameraSettings camera)
+        {
+            string? fotufilmStock = ValidateFotufilmStock(camera.FotufilmStock);
+            string? spektrafilmFilm = ValidateSpektrafilmFilm(camera.SpektrafilmFilm);
+            string? spektrafilmPaper = spektrafilmFilm == null
+                ? null
+                : ValidateSpektrafilmPaper(spektrafilmFilm, camera.SpektrafilmPaper);
+            FilmProfileId filmProfile = ParsePersistedFilmProfile(camera.FilmProfile);
+            string? customLutId = CameraSettings.NormalizeOptionalId(camera.CustomLutId);
+            if (filmProfile == FilmProfileId.CustomLut && !IsKnownCustomLut(customLutId))
+            {
+                // A CustomLut profile without its installed LUT id is not a usable look.
+                filmProfile = FilmProfileId.Provia;
+                customLutId = null;
+            }
+            if (filmProfile != FilmProfileId.CustomLut) customLutId = null;
+
+            _recipe.RenderingEngine = ParsePersistedRenderingEngine(camera.RenderingEngine);
+            _recipe.FilmProfile = filmProfile;
+            _recipe.CustomLutId = customLutId;
+            _recipe.FotufilmStock = fotufilmStock;
+            _recipe.FotufilmDocument = fotufilmStock == null ? null : camera.FotufilmDocument;
+            _recipe.SpektrafilmFilm = spektrafilmFilm;
+            _recipe.SpektrafilmPaper = spektrafilmPaper;
+            _recipe.SpektrafilmOptions = spektrafilmFilm == null ? null : camera.SpektrafilmOptions;
+            _recipe.LutStrength = CameraSettings.NormalizeLutStrength(camera.LutStrength);
+            _recipe.DynamicRange = CameraSettings.NormalizeDynamicRange(camera.DynamicRange);
+            _recipe.WbShiftRed = CameraSettings.NormalizeWbShift(camera.WbShiftR);
+            _recipe.WbShiftBlue = CameraSettings.NormalizeWbShift(camera.WbShiftB);
+            _recipe.Tint = CameraSettings.NormalizeTint(camera.Tint);
+
+            // The same refreshes the engine/stock/film handlers run, in their UI order, so the
+            // rail, recipe panels and engine preview cubes all describe the restored look.
+            RebuildRailOptions();
+            RaiseAllRecipeBindings();
+            RefreshFotufilmControls(resetDocument: false);
+            RequestFotufilmPreviewLut();
+            RebuildSpektrafilmPaperOptions();
+            RefreshSpektrafilmControls();
+            RequestSpektrafilmPreviewLut();
+            BakeRecipe();
+            SyncGpuPreviewShader();
+        }
+
+        private static RenderingEngine ParsePersistedRenderingEngine(string? value) =>
+            Enum.TryParse<RenderingEngine>(CameraSettings.NormalizeRenderingEngine(value), ignoreCase: true, out var engine)
+                ? engine
+                : RenderingEngine.Fujifier;
+
+        private static FilmProfileId ParsePersistedFilmProfile(string? value) =>
+            Enum.TryParse<FilmProfileId>(CameraSettings.NormalizeFilmProfile(value), ignoreCase: true, out var profile)
+                ? profile
+                : FilmProfileId.Provia;
+
+        private bool IsKnownCustomLut(string? customLutId)
+        {
+            if (string.IsNullOrWhiteSpace(customLutId)) return false;
+            foreach (var lut in _lutService.GetCustomLuts())
+            {
+                if (string.Equals(lut.Id, customLutId, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+
+        private static string? ValidateFotufilmStock(string? stockId)
+        {
+            if (string.IsNullOrWhiteSpace(stockId)) return null;
+            var stocks = FotufilmService.Instance.Stocks();
+            if (stocks == null) return null;
+            foreach (var stock in stocks)
+            {
+                if (string.Equals(stock.Id, stockId, StringComparison.Ordinal)) return stock.Id;
+            }
+            return null;
+        }
+
+        private static string? ValidateSpektrafilmFilm(string? filmId)
+        {
+            if (string.IsNullOrWhiteSpace(filmId)) return null;
+            foreach (var film in SpektrafilmService.Instance.Films())
+            {
+                if (string.Equals(film.Id, filmId, StringComparison.Ordinal)) return film.Id;
+            }
+            return null;
+        }
+
+        private static string? ValidateSpektrafilmPaper(string filmId, string? paperId)
+        {
+            if (SpektrafilmService.Instance.IsPositiveFilm(filmId)) return null;
+            if (string.IsNullOrWhiteSpace(paperId)) return null;
+            foreach (var paper in SpektrafilmService.Instance.Papers())
+            {
+                if (string.Equals(paper.Id, paperId, StringComparison.Ordinal)) return paper.Id;
+            }
+            return null;
         }
 
         /// <summary>

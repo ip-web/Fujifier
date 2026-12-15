@@ -47,6 +47,21 @@ namespace Fujify.Services.Camera
         /// inside the rotated overlay.</summary>
         public const double UprightCounterRotationAngle = 90.0;
 
+        /// <summary>Gap between the safe-area top and the top-aligned portrait preview box.</summary>
+        public const double PortraitPreviewTopGap = 8.0;
+
+        /// <summary>Gap between the bottom of the portrait preview box and the measured camera
+        /// chrome band (film strip, shutter deck and the Photo/Video switch).</summary>
+        public const double PortraitPreviewBottomGap = 8.0;
+
+        /// <summary>Visible preview image rectangle in window coordinates (Avalonia DIPs, origin
+        /// at the viewfinder root's top-left).</summary>
+        public readonly record struct CameraPreviewRect(double X, double Y, double Width, double Height)
+        {
+            public double Right => X + Width;
+            public double Bottom => Y + Height;
+        }
+
         public static bool IsLandscape(double width, double height) =>
             width > 0 && height > 0 && width > height * LandscapeAspectThreshold;
 
@@ -56,10 +71,33 @@ namespace Fujify.Services.Camera
             isLandscape ? LandscapeLutItemWidth : double.NaN;
 
         /// <summary>
+        /// Crops the sensor frame to the capture aspect and orientates it to the window (the camera
+        /// reports its frame in sensor orientation, so a landscape window must swap a portrait-reported
+        /// frame and vice versa). Geometry only: no colour math.
+        /// </summary>
+        private static (int Width, int Height) CropAndOrientFrame(
+            int frameWidth, int frameHeight, string? aspect, bool windowIsLandscape)
+        {
+            int fitWidth = frameWidth;
+            int fitHeight = frameHeight;
+            if (!CameraAspectRatio.IsDefault(aspect))
+            {
+                (fitWidth, fitHeight) = CameraAspectRatio.ComputeCropSize(frameWidth, frameHeight, aspect);
+            }
+
+            if (windowIsLandscape != (fitWidth >= fitHeight))
+            {
+                (fitWidth, fitHeight) = (fitHeight, fitWidth);
+            }
+
+            return (fitWidth, fitHeight);
+        }
+
+        /// <summary>
         /// Size of the live viewfinder box inside the window: the full frame, or its capture crop
         /// when the aspect setting is not the default, aspect-fitted (letterbox/pillarbox) and never
-        /// stretched or centre-cropped. Landscape uses it as the visible preview rectangle; portrait
-        /// keeps the full-bleed host and applies the same math to its framing overlay.
+        /// stretched or centre-cropped. This is the size-only form of <see cref="ComputePreviewRect"/>
+        /// for callers that only need the fit dimensions.
         /// </summary>
         public static (double Width, double Height) ComputeViewfinderFitSize(
             double windowWidth,
@@ -78,22 +116,61 @@ namespace Fujify.Services.Camera
                 return (windowWidth, windowHeight);
             }
 
-            int fitWidth = frameWidth;
-            int fitHeight = frameHeight;
-            if (!CameraAspectRatio.IsDefault(aspect))
-            {
-                (fitWidth, fitHeight) = CameraAspectRatio.ComputeCropSize(frameWidth, frameHeight, aspect);
-            }
-
-            // The camera reports its frame in the sensor (native) orientation, so a landscape window
-            // must swap a portrait-reported frame (and vice versa) before fitting; otherwise the
-            // landscape preview box comes out portrait. The crop math is long/short already.
-            if ((windowWidth >= windowHeight) != (fitWidth >= fitHeight))
-            {
-                (fitWidth, fitHeight) = (fitHeight, fitWidth);
-            }
-
+            var (fitWidth, fitHeight) = CropAndOrientFrame(
+                frameWidth, frameHeight, aspect, windowWidth >= windowHeight);
             return CameraZoomHelper.ComputeAspectFitSize(windowWidth, windowHeight, fitWidth, fitHeight);
+        }
+
+        /// <summary>
+        /// The visible preview image rectangle for the current window, frame and capture aspect.
+        /// Landscape keeps the centred aspect-fit rectangle the viewfinder has always used. Portrait
+        /// anchors the same aspect-fit rectangle under the safe-area top (<see cref="PortraitPreviewTopGap"/>
+        /// below it) and caps its height so it ends above the measured camera chrome band
+        /// (<see cref="PortraitPreviewBottomGap"/> above it); its width stays aspect-fitted and
+        /// horizontally centred. One rectangle feeds the frame slot, the GPU surface, the framing
+        /// overlay box and the grid container, so all of them share exactly the same geometry.
+        /// </summary>
+        public static CameraPreviewRect ComputePreviewRect(
+            double windowWidth,
+            double windowHeight,
+            int frameWidth,
+            int frameHeight,
+            string? aspect,
+            double safeAreaTop = 0,
+            double chromeBandHeight = 0)
+        {
+            if (windowWidth <= 0 || windowHeight <= 0)
+            {
+                return new CameraPreviewRect(0, 0, Math.Max(0, windowWidth), Math.Max(0, windowHeight));
+            }
+
+            if (frameWidth <= 0 || frameHeight <= 0)
+            {
+                return new CameraPreviewRect(0, 0, windowWidth, windowHeight);
+            }
+
+            bool isLandscape = IsLandscape(windowWidth, windowHeight);
+            var (fitWidth, fitHeight) = CropAndOrientFrame(
+                frameWidth, frameHeight, aspect, windowWidth >= windowHeight);
+
+            if (isLandscape)
+            {
+                var (w, h) = CameraZoomHelper.ComputeAspectFitSize(windowWidth, windowHeight, fitWidth, fitHeight);
+                return new CameraPreviewRect((windowWidth - w) / 2.0, (windowHeight - h) / 2.0, w, h);
+            }
+
+            double top = Math.Clamp(safeAreaTop, 0, windowHeight) + PortraitPreviewTopGap;
+            if (top > windowHeight) top = windowHeight;
+            double chrome = Math.Max(0, chromeBandHeight) + PortraitPreviewBottomGap;
+            double availableHeight = windowHeight - top - chrome;
+            if (availableHeight <= 0)
+            {
+                return new CameraPreviewRect(0, top, 0, 0);
+            }
+
+            var (portraitW, portraitH) = CameraZoomHelper.ComputeAspectFitSize(
+                windowWidth, availableHeight, fitWidth, fitHeight);
+            return new CameraPreviewRect((windowWidth - portraitW) / 2.0, top, portraitW, portraitH);
         }
 
         /// <summary>

@@ -157,6 +157,12 @@ namespace Fujify.Services
             "Auto", "High", "Balanced", "Performance"
         };
 
+        /// <summary>Canonical camera rendering engine names, matching RenderingEngine.</summary>
+        public static readonly System.Collections.Generic.IReadOnlyList<string> RenderingEngines = new[]
+        {
+            "Fujifier", "Fotufilm", "Spektrafilm"
+        };
+
         // Capture defaults
         public bool CaptureRaw { get; set; } = false;
         public bool UltraHdr { get; set; } = false;
@@ -191,6 +197,26 @@ namespace Fujify.Services
         public string VideoBitrateQuality { get; set; } = "High"; // see BitrateQualities
         public bool VideoStabilization { get; set; } = true;
         public string VideoOrientation { get; set; } = "Auto"; // see Orientations
+
+        // Rendering engine + look defaults. Persisted whenever the camera look changes so the
+        // next session opens on the last selected engine and look. The look fields mirror
+        // RawEditParameters; invalid strings and out-of-range numbers are normalised below and
+        // catalogue ids are validated when the camera restores them.
+        public string RenderingEngine { get; set; } = "Fujifier"; // see RenderingEngines
+        public string? FotufilmStock { get; set; }
+        public string? FotufilmDocument { get; set; }
+        public string? SpektrafilmFilm { get; set; }
+        public string? SpektrafilmPaper { get; set; }
+        public string? SpektrafilmOptions { get; set; }
+        public string FilmProfile { get; set; } = "Provia";
+        // Supporting id for the CustomLut film profile; required for that profile to restore
+        // the user's LUT rather than a generic/custom-header fallback.
+        public string? CustomLutId { get; set; }
+        public float LutStrength { get; set; } = 100f;
+        public int DynamicRange { get; set; } = 100;
+        public int WbShiftR { get; set; } = 0;
+        public int WbShiftB { get; set; } = 0;
+        public float Tint { get; set; } = 0f;
 
         // Exposure defaults
         public bool AutoExposure { get; set; } = true;
@@ -227,6 +253,44 @@ namespace Fujify.Services
             return "Auto";
         }
 
+        public static string NormalizeRenderingEngine(string? value)
+        {
+            foreach (var engine in RenderingEngines)
+            {
+                if (string.Equals(engine, value?.Trim(), System.StringComparison.OrdinalIgnoreCase))
+                {
+                    return engine;
+                }
+            }
+            return "Fujifier";
+        }
+
+        public static string NormalizeFilmProfile(string? value)
+        {
+            foreach (var profile in System.Enum.GetNames<PhotoEditor.FilmProfileId>())
+            {
+                if (string.Equals(profile, value?.Trim(), System.StringComparison.OrdinalIgnoreCase))
+                {
+                    return profile;
+                }
+            }
+            return "Provia";
+        }
+
+        public static string? NormalizeOptionalId(string? value) =>
+            string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+        public static float NormalizeLutStrength(float value) =>
+            float.IsFinite(value) ? System.Math.Clamp(value, 0f, 100f) : 100f;
+
+        public static int NormalizeDynamicRange(int value) =>
+            value is 200 or 400 ? value : 100;
+
+        public static int NormalizeWbShift(int value) => System.Math.Clamp(value, -9, 9);
+
+        public static float NormalizeTint(float value) =>
+            float.IsFinite(value) ? System.Math.Clamp(value, -100f, 100f) : 0f;
+
         /// <summary>
         /// Clamps persisted numeric defaults into sane bounds. Hardware-specific
         /// limits (ISO range, exposure bias range) are applied by the camera VM.
@@ -244,6 +308,19 @@ namespace Fujify.Services
             VideoFrameRate = VideoFrameRate >= 60 ? 60 : 30;
             VideoBitrateQuality = Camera.CameraVideoSettingsPlanner.NormalizeBitrateQuality(VideoBitrateQuality);
             VideoOrientation = Camera.CameraVideoSettingsPlanner.NormalizeOrientation(VideoOrientation);
+            RenderingEngine = NormalizeRenderingEngine(RenderingEngine);
+            FilmProfile = NormalizeFilmProfile(FilmProfile);
+            CustomLutId = NormalizeOptionalId(CustomLutId);
+            FotufilmStock = NormalizeOptionalId(FotufilmStock);
+            FotufilmDocument = string.IsNullOrWhiteSpace(FotufilmDocument) ? null : FotufilmDocument;
+            SpektrafilmFilm = NormalizeOptionalId(SpektrafilmFilm);
+            SpektrafilmPaper = NormalizeOptionalId(SpektrafilmPaper);
+            SpektrafilmOptions = string.IsNullOrWhiteSpace(SpektrafilmOptions) ? null : SpektrafilmOptions;
+            LutStrength = NormalizeLutStrength(LutStrength);
+            DynamicRange = NormalizeDynamicRange(DynamicRange);
+            WbShiftR = NormalizeWbShift(WbShiftR);
+            WbShiftB = NormalizeWbShift(WbShiftB);
+            Tint = NormalizeTint(Tint);
             Iso = System.Math.Clamp(Iso, 25, 409600);
             ExposureCompensationEv = System.Math.Clamp(ExposureCompensationEv, -5f, 5f);
             WhiteBalanceKelvin = System.Math.Clamp(WhiteBalanceKelvin, 2500f, 9500f);

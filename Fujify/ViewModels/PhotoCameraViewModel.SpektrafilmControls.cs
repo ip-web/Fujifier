@@ -133,6 +133,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(SelectedSpektrafilmPaper));
             OnPropertyChanged(nameof(ShowSpektrafilmPaperSelector));
             if (IsSpektrafilmEngine) RequestSpektrafilmPreviewLut();
+            PersistCameraLook();
         }
 
         public void SelectSpektrafilmPaper(string paperId)
@@ -149,6 +150,7 @@ namespace Fujify.ViewModels
             RefreshSpektrafilmControls();
             OnPropertyChanged(nameof(SelectedSpektrafilmPaper));
             if (IsSpektrafilmEngine) RequestSpektrafilmPreviewLut();
+            PersistCameraLook();
         }
 
         /// <summary>
@@ -275,6 +277,7 @@ namespace Fujify.ViewModels
             if (!IsSpektrafilmEngine) return;
             RefreshSpektrafilmControls(resetTuning: true);
             ScheduleSpektrafilmPreviewLut();
+            PersistCameraLook();
         }
 
         private void PersistSpektrafilmTuning()
@@ -282,6 +285,7 @@ namespace Fujify.ViewModels
             // The recipe carries the edit immediately (capture reads it), while the
             // preview cube is recomposed after the user stops moving the control.
             _recipe.SpektrafilmOptions = _spektrafilmTuning.Encode();
+            PersistCameraLook();
         }
 
         /// <summary>

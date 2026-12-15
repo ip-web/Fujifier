@@ -174,6 +174,7 @@ namespace Fujify.ViewModels
             if (structural) RebuildFotufilmControlGroups();
             else RefreshFotufilmVisibility();
             ScheduleFotufilmPreviewLut();
+            PersistCameraLook();
         }
 
         private void RefreshFotufilmVisibility()
@@ -195,6 +196,7 @@ namespace Fujify.ViewModels
             _recipe.FotufilmDocument = null;
             RebuildFotufilmControlGroups();
             ScheduleFotufilmPreviewLut();
+            PersistCameraLook();
         }
 
         /// <summary>

@@ -212,35 +212,39 @@
                     <Image Source="{Binding ViewfinderBitmap}" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="MediumQuality"/>
                 </Grid>
 
-                <!-- Composition Framing Grids Constrained Strictly to Active Camera Preview Rect -->
+                <!-- Composition framing grids. The box and its grid container are sized from the
+                     same CameraHudLayout.ComputePreviewRect result as the frame slot and GPU
+                     surface, inside the unrotated viewfinder so the grid reads upright in portrait. -->
                 <Grid x:Name="PreviewOverlayBox"
                       IsHitTestVisible="False"
                       HorizontalAlignment="Center"
                       VerticalAlignment="Center"
                       ClipToBounds="True">
-                    <Grid IsVisible="{Binding ShowGridThirds}" IsHitTestVisible="False" ColumnDefinitions="*,*,*" RowDefinitions="*,*,*">
-                        <Border Grid.Column="0" Grid.RowSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,1,0"/>
-                        <Border Grid.Column="1" Grid.RowSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,1,0"/>
-                        <Border Grid.Row="0" Grid.ColumnSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,0,1"/>
-                        <Border Grid.Row="1" Grid.ColumnSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,0,1"/>
+                    <Grid x:Name="FramingGridContainer" IsHitTestVisible="False" ClipToBounds="True">
+                        <Grid IsVisible="{Binding ShowGridThirds}" IsHitTestVisible="False" ColumnDefinitions="*,*,*" RowDefinitions="*,*,*">
+                            <Border Grid.Column="0" Grid.RowSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,1,0"/>
+                            <Border Grid.Column="1" Grid.RowSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,1,0"/>
+                            <Border Grid.Row="0" Grid.ColumnSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,0,1"/>
+                            <Border Grid.Row="1" Grid.ColumnSpan="3" BorderBrush="#28FFFFFF" BorderThickness="0,0,0,1"/>
+                        </Grid>
+                        <Grid IsVisible="{Binding ShowGridGolden}" IsHitTestVisible="False" ColumnDefinitions="0.382*,0.236*,0.382*" RowDefinitions="0.382*,0.236*,0.382*">
+                            <Border Grid.Column="0" Grid.RowSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,1,0"/>
+                            <Border Grid.Column="1" Grid.RowSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,1,0"/>
+                            <Border Grid.Row="0" Grid.ColumnSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,0,1"/>
+                            <Border Grid.Row="1" Grid.ColumnSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,0,1"/>
+                        </Grid>
+                        <Grid IsVisible="{Binding ShowGridCrosshair}" IsHitTestVisible="False">
+                            <Border Width="28" Height="1.5" Background="#88FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Border Width="1.5" Height="28" Background="#88FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Ellipse Width="64" Height="64" Stroke="#33FFFFFF" StrokeThickness="1" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Grid>
+                        <Viewbox IsVisible="{Binding ShowGridDiagonal}" IsHitTestVisible="False" Stretch="Fill">
+                            <Canvas Width="100" Height="100">
+                                <Line StartPoint="0,0" EndPoint="100,100" Stroke="#33FFFFFF" StrokeThickness="0.35"/>
+                                <Line StartPoint="100,0" EndPoint="0,100" Stroke="#33FFFFFF" StrokeThickness="0.35"/>
+                            </Canvas>
+                        </Viewbox>
                     </Grid>
-                    <Grid IsVisible="{Binding ShowGridGolden}" IsHitTestVisible="False" ColumnDefinitions="0.382*,0.236*,0.382*" RowDefinitions="0.382*,0.236*,0.382*">
-                        <Border Grid.Column="0" Grid.RowSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,1,0"/>
-                        <Border Grid.Column="1" Grid.RowSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,1,0"/>
-                        <Border Grid.Row="0" Grid.ColumnSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,0,1"/>
-                        <Border Grid.Row="1" Grid.ColumnSpan="3" BorderBrush="#33FFD166" BorderThickness="0,0,0,1"/>
-                    </Grid>
-                    <Grid IsVisible="{Binding ShowGridCrosshair}" IsHitTestVisible="False">
-                        <Border Width="28" Height="1.5" Background="#88FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        <Border Width="1.5" Height="28" Background="#88FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        <Ellipse Width="64" Height="64" Stroke="#33FFFFFF" StrokeThickness="1" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                    </Grid>
-                    <Viewbox IsVisible="{Binding ShowGridDiagonal}" IsHitTestVisible="False" Stretch="Fill">
-                        <Canvas Width="100" Height="100">
-                            <Line StartPoint="0,0" EndPoint="100,100" Stroke="#33FFFFFF" StrokeThickness="0.35"/>
-                            <Line StartPoint="100,0" EndPoint="0,100" Stroke="#33FFFFFF" StrokeThickness="0.35"/>
-                        </Canvas>
-                    </Viewbox>
                 </Grid>
 
                 <!-- Digital Level / Horizon Indicator -->
@@ -261,14 +265,6 @@
                     </Border>
                 </Grid>
 
-                <!-- Live luma histogram (preview-only overlay; CPU-graded viewfinder) -->
-                <Border IsVisible="{Binding ShowHistogram}" IsHitTestVisible="False"
-                        HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10,8,0,0"
-                        Background="#990B0C12" BorderBrush="#33FFFFFF" BorderThickness="1"
-                        CornerRadius="6" Padding="4,3">
-                    <Polygon Points="{Binding HistLumaPoints}" Width="88" Height="28"
-                             Fill="#40C4B5FD" Stroke="#D0C4B5FD" StrokeThickness="1"/>
-                </Border>
             </Grid>
 
             <!-- Touch Surface for Pinch-to-Zoom on the Live Viewfinder -->
@@ -306,7 +302,8 @@
 
                 <!-- A. TOP BAR: Back, format / REC / queue badges, compact PRO / Recipe / Options buttons.
                      After the landscape rotation this bar runs along the screen's left edge. -->
-                <Grid x:Name="CameraHudTopBar" Classes="hud-top" Grid.Row="0" ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Top">
+                <Grid x:Name="CameraHudTopBar" Classes="hud-top" Grid.Row="0"
+                      ColumnDefinitions="Auto,*,Auto" RowDefinitions="Auto,Auto" VerticalAlignment="Top">
                     <LayoutTransformControl Classes="upright upright-flush" Grid.Column="0">
                         <Button Command="{Binding CloseCameraCommand}"
                                 Background="#B812121A" BorderBrush="#2AFFFFFF" BorderThickness="1"
@@ -350,6 +347,27 @@
                                           Width="16" Height="16" Foreground="#FFF4F4F8"/>
                             </Button>
                         </StackPanel>
+                    </LayoutTransformControl>
+
+                    <!-- Live luma histogram. Its own top-bar row sits inside the HUD padding (which
+                         already carries the safe-area top inset) and below the back / format / action
+                         row, so it never overlaps those controls. It is hidden until the active
+                         viewfinder path has actually produced points; the Android GL viewfinder does
+                         not feed HistLumaPoints. -->
+                    <LayoutTransformControl Classes="upright" Grid.Row="1" Grid.ColumnSpan="3"
+                                            HorizontalAlignment="Left">
+                        <Border IsHitTestVisible="False" Margin="0,8,0,0"
+                                Background="#990B0C12" BorderBrush="#33FFFFFF" BorderThickness="1"
+                                CornerRadius="6" Padding="4,3">
+                            <Border.IsVisible>
+                                <MultiBinding Converter="{x:Static BoolConverters.And}">
+                                    <Binding Path="ShowHistogram"/>
+                                    <Binding Path="HasHistogramData"/>
+                                </MultiBinding>
+                            </Border.IsVisible>
+                            <Polygon Points="{Binding HistLumaPoints}" Width="88" Height="28"
+                                     Fill="#40C4B5FD" Stroke="#D0C4B5FD" StrokeThickness="1"/>
+                        </Border>
                     </LayoutTransformControl>
                 </Grid>
 
@@ -870,7 +888,9 @@
                 <!-- C. FILM SIMULATION DIAL STRIP (portrait): horizontal rail above the shutter deck inside the
                      HUD. In landscape the rail moves to the screen-space vertical scroller
                      (CameraLutRailHost, a sibling of the rotated HUD) so its input stays unrotated. -->
-                <ScrollViewer Classes="hud-lut" Grid.Row="2" IsVisible="{Binding IsPortraitLayout}"
+                <!-- 8 DIP clearance under the lens row so the lens chips never touch the film chips. -->
+                <ScrollViewer x:Name="PortraitLutRail" Classes="hud-lut" Grid.Row="2"
+                              IsVisible="{Binding IsPortraitLayout}" Margin="0,8,0,0"
                               HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
                     <ItemsControl ItemsSource="{Binding RailOptions}" ItemTemplate="{StaticResource CameraLutChipTemplate}">
                         <ItemsControl.ItemsPanel>
