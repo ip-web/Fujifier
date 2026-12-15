@@ -64,6 +64,7 @@ namespace Fujify.Tests
             Assert.False(camera.UltraHdr);
             Assert.Equal(6, camera.BurstFrameCount);
             Assert.False(camera.Flash);
+            Assert.Equal("Off", camera.FlashMode);
             Assert.True(camera.RecordAudio);
             Assert.Equal("RuleOfThirds", camera.GridMode);
             Assert.True(camera.ShowLevel);
@@ -100,6 +101,11 @@ namespace Fujify.Tests
             Assert.Equal("GoldenRatio", CameraSettings.NormalizeGridMode("goldenratio"));
             Assert.Equal("Auto", CameraSettings.NormalizePreviewQuality(null));
             Assert.Equal("Performance", CameraSettings.NormalizePreviewQuality(" performance "));
+            Assert.Equal("Off", CameraSettings.NormalizeFlashMode(null));
+            Assert.Equal("Off", CameraSettings.NormalizeFlashMode("bogus"));
+            Assert.Equal("Auto", CameraSettings.NormalizeFlashMode(" auto "));
+            Assert.Equal("On", CameraSettings.NormalizeFlashMode("ON"));
+            Assert.Equal("Off", CameraSettings.NormalizeFlashMode("off"));
         }
 
         [Fact]
@@ -112,7 +118,7 @@ namespace Fujify.Tests
             camera.CaptureRaw = true;
             camera.UltraHdr = true;
             camera.BurstFrameCount = 4;
-            camera.Flash = true;
+            camera.FlashMode = "Auto";
             camera.RecordAudio = false;
             camera.GridMode = "Crosshair";
             camera.ShowLevel = false;
@@ -130,7 +136,7 @@ namespace Fujify.Tests
             Assert.True(reloaded.CaptureRaw);
             Assert.True(reloaded.UltraHdr);
             Assert.Equal(4, reloaded.BurstFrameCount);
-            Assert.True(reloaded.Flash);
+            Assert.Equal("Auto", reloaded.FlashMode);
             Assert.False(reloaded.RecordAudio);
             Assert.Equal("Crosshair", reloaded.GridMode);
             Assert.False(reloaded.ShowLevel);

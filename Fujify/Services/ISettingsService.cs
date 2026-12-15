@@ -166,6 +166,12 @@ namespace Fujify.Services
             "Auto", "High", "Balanced", "Performance"
         };
 
+        /// <summary>Canonical flash mode names, matching CameraFlashMode.</summary>
+        public static readonly System.Collections.Generic.IReadOnlyList<string> FlashModes = new[]
+        {
+            "Off", "Auto", "On"
+        };
+
         /// <summary>Canonical camera rendering engine names, matching RenderingEngine.</summary>
         public static readonly System.Collections.Generic.IReadOnlyList<string> RenderingEngines = new[]
         {
@@ -176,7 +182,10 @@ namespace Fujify.Services
         public bool CaptureRaw { get; set; } = false;
         public bool UltraHdr { get; set; } = false;
         public int BurstFrameCount { get; set; } = 6;
+        // Legacy pre-FlashMode flag, kept so an older settings.json still reads. New writes live in
+        // FlashMode; SettingsService maps Flash=true without a FlashMode property to "On".
         public bool Flash { get; set; } = false;
+        public string FlashMode { get; set; } = "Off"; // see FlashModes
         public bool RecordAudio { get; set; } = true;
 
         // Opt-in hardware video stabilization on the JPEG burst frames. Default off: it crops and
@@ -262,6 +271,18 @@ namespace Fujify.Services
             return "Auto";
         }
 
+        public static string NormalizeFlashMode(string? value)
+        {
+            foreach (var mode in FlashModes)
+            {
+                if (string.Equals(mode, value?.Trim(), System.StringComparison.OrdinalIgnoreCase))
+                {
+                    return mode;
+                }
+            }
+            return "Off";
+        }
+
         public static string NormalizeRenderingEngine(string? value)
         {
             foreach (var engine in RenderingEngines)
@@ -309,6 +330,7 @@ namespace Fujify.Services
             BurstFrameCount = ClampBurstFrameCount(BurstFrameCount);
             GridMode = NormalizeGridMode(GridMode);
             PreviewQuality = NormalizePreviewQuality(PreviewQuality);
+            FlashMode = NormalizeFlashMode(FlashMode);
             SelfTimerSeconds = Camera.CameraSelfTimer.NormalizeSeconds(SelfTimerSeconds);
             JpegQuality = Camera.CameraJpegQuality.Normalize(JpegQuality);
             AspectRatio = Camera.CameraAspectRatio.Normalize(AspectRatio);

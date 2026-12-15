@@ -168,6 +168,14 @@ namespace Fujify.Services.Camera
         public int PreviewHeight { get; init; }
     }
 
+    /// <summary>Three-way still-capture flash mode shared by the camera heads.</summary>
+    public enum CameraFlashMode
+    {
+        Off,
+        Auto,
+        On
+    }
+
     public sealed class MobileCameraSettings
     {
         public bool AutoExposure { get; set; } = true;
@@ -179,7 +187,7 @@ namespace Fujify.Services.Camera
         public float WhiteBalanceKelvin { get; set; } = 5500f;
         public bool AutoFocus { get; set; } = true;
         public float FocusDistanceDiopters { get; set; } = 0f;
-        public bool FlashEnabled { get; set; }
+        public CameraFlashMode FlashMode { get; set; } = CameraFlashMode.Off;
         public bool CaptureRawDng { get; set; }
         public string? LensId { get; set; }
 

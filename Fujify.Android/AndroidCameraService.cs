@@ -51,6 +51,7 @@ namespace Fujify.Android
         private CameraDevice? _device;
         private CameraCaptureSession? _session;
         private CaptureRequest.Builder? _previewBuilder;
+        private readonly RepeatingCaptureCallback _repeatingCaptureCallback;
         private ImageReader? _previewReader;
         private ImageReader? _jpegReader;
         private ImageReader? _rawReader;
@@ -109,6 +110,8 @@ namespace Fujify.Android
         private JpegBurstListener? _jpegBurstListener;
 
         private TaskCompletionSource<CameraCaptureResult>? _captureTcs;
+        private FlashPrecaptureWait? _flashPrecaptureWait;
+        private const int FlashPrecaptureTimeoutMs = 1500;
         private TotalCaptureResult? _pendingCaptureResult;
         private byte[]? _pendingJpegBytes;
         private MediaActionSound? _shutterClick;
@@ -169,6 +172,7 @@ namespace Fujify.Android
             _sensorManager = activity.GetSystemService(Context.SensorService) as SensorManager;
             _gravitySensor = _sensorManager?.GetDefaultSensor(SensorType.Gravity)
                 ?? _sensorManager?.GetDefaultSensor(SensorType.Accelerometer);
+            _repeatingCaptureCallback = new RepeatingCaptureCallback(this);
         }
 
         public void SetViewfinderHost(ICameraViewfinderHost? host)
@@ -607,7 +611,7 @@ namespace Fujify.Android
                 try
                 {
                     ConfigureBuilder(_previewBuilder, settings);
-                    _session.SetRepeatingRequest(_previewBuilder.Build(), null, _bgHandler);
+                    _session.SetRepeatingRequest(_previewBuilder.Build(), _repeatingCaptureCallback, _bgHandler);
                     Volatile.Write(ref _lastAppliedTotalZoom, _activeTotalZoomRatio);
                 }
                 catch (Exception ex)
@@ -634,6 +638,7 @@ namespace Fujify.Android
         public async Task<CameraCaptureResult> CapturePhotoAsync(bool captureRaw, CancellationToken ct = default)
         {
             TaskCompletionSource<CameraCaptureResult> tcs;
+            FlashPrecaptureWait? precapture = null;
             lock (_sync)
             {
                 if (_device == null || _session == null || _jpegReader == null || _bgHandler == null)
@@ -653,28 +658,187 @@ namespace Fujify.Android
 
                 try
                 {
-                    var captureBuilder = _device.CreateCaptureRequest(CameraTemplate.StillCapture);
-                    captureBuilder.AddTarget(_jpegReader.Surface!);
-                    if (_expectingRaw && _rawReader?.Surface != null)
+                    bool autoExposureActive = _lastSettings.AutoExposure ||
+                        !_capabilities.SupportsManualIso || !_capabilities.SupportsManualShutter;
+                    CameraFlashMode flashMode = CameraFlashPolicy.ResolveRequestMode(
+                        CameraFlashRequestKind.StillCapture,
+                        _lastSettings.FlashMode,
+                        autoExposureActive,
+                        _capabilities.SupportsFlash);
+
+                    if (CameraFlashPolicy.RequiresPrecapture(CameraFlashRequestKind.StillCapture, flashMode))
                     {
-                        captureBuilder.AddTarget(_rawReader.Surface);
+                        precapture = new FlashPrecaptureWait();
+                        _flashPrecaptureWait = precapture;
+                        if (!TrySubmitFlashPrecaptureLocked(precapture))
+                        {
+                            // No usable preview target to meter on: skip precapture and take the still
+                            // directly (the still request still carries the flash AE mode).
+                            _flashPrecaptureWait = null;
+                            precapture = null;
+                        }
                     }
 
-                    ConfigureBuilder(captureBuilder, _lastSettings);
-                    captureBuilder.Set(CaptureRequest.JpegOrientation!, ComputeStillCaptureOrientation());
-
-                    _session.Capture(captureBuilder.Build(), new CaptureDoneCallback(this), _bgHandler);
+                    if (precapture == null)
+                    {
+                        SubmitStillCaptureLocked();
+                    }
                     PlayShutterSound();
                 }
                 catch (Exception ex)
                 {
+                    _flashPrecaptureWait = null;
                     _captureTcs = null;
                     return new CameraCaptureResult(false, ErrorMessage: ex.Message);
                 }
             }
 
             using var reg = ct.Register(() => tcs.TrySetCanceled(ct));
+            if (precapture != null)
+            {
+                try
+                {
+                    await precapture.Completion.Task
+                        .WaitAsync(TimeSpan.FromMilliseconds(FlashPrecaptureTimeoutMs), ct)
+                        .ConfigureAwait(false);
+                }
+                catch (System.TimeoutException)
+                {
+                    Log.Warn("FujifierCamera",
+                        $"Flash precapture timed out after {FlashPrecaptureTimeoutMs} ms; capturing anyway.");
+                }
+                catch (System.OperationCanceledException)
+                {
+                    lock (_sync)
+                    {
+                        if (ReferenceEquals(_flashPrecaptureWait, precapture)) _flashPrecaptureWait = null;
+                    }
+                    return await tcs.Task.ConfigureAwait(false);
+                }
+
+                lock (_sync)
+                {
+                    if (ReferenceEquals(_flashPrecaptureWait, precapture))
+                    {
+                        _flashPrecaptureWait = null;
+                    }
+
+                    if (_captureTcs == tcs)
+                    {
+                        try
+                        {
+                            SubmitStillCaptureLocked();
+                        }
+                        catch (Exception ex)
+                        {
+                            OnCaptureFailed(ex.Message);
+                        }
+                    }
+                }
+            }
+
             return await tcs.Task.ConfigureAwait(false);
+        }
+
+        /// <summary>Builds and submits the one-shot still request for the capture already armed in
+        /// <see cref="_captureTcs"/>. The flash mode lives in the AE mode, never as a repeating
+        /// FLASH_MODE_SINGLE request.</summary>
+        private void SubmitStillCaptureLocked()
+        {
+            if (_device == null || _session == null || _jpegReader == null || _bgHandler == null)
+            {
+                throw new InvalidOperationException("Camera is not active.");
+            }
+
+            var captureBuilder = _device.CreateCaptureRequest(CameraTemplate.StillCapture);
+            captureBuilder.AddTarget(_jpegReader.Surface!);
+            if (_expectingRaw && _rawReader?.Surface != null)
+            {
+                captureBuilder.AddTarget(_rawReader.Surface);
+            }
+
+            ConfigureBuilder(captureBuilder, _lastSettings, requestKind: CameraFlashRequestKind.StillCapture);
+            captureBuilder.Set(CaptureRequest.JpegOrientation!, ComputeStillCaptureOrientation());
+            _session.Capture(captureBuilder.Build(), new CaptureDoneCallback(this), _bgHandler);
+        }
+
+        /// <summary>
+        /// Starts the Camera2 AE precapture sequence for a still that can fire the flash. The
+        /// repeating preview carries the same flash AE mode (never FLASH_MODE_SINGLE); this
+        /// one-shot request adds the precapture trigger. The repeating-result callback completes
+        /// <paramref name="wait"/> once AE reports convergence (or flash-required).
+        /// </summary>
+        private bool TrySubmitFlashPrecaptureLocked(FlashPrecaptureWait wait)
+        {
+            if (_device == null || _session == null || _bgHandler == null) return false;
+            Surface? previewTarget = _activePreviewTargetSurface;
+            if (previewTarget == null || !previewTarget.IsValid) return false;
+
+            CaptureRequest.Builder builder = _device.CreateCaptureRequest(CameraTemplate.Preview);
+            builder.AddTarget(previewTarget);
+            ConfigureBuilder(builder, _lastSettings, requestKind: CameraFlashRequestKind.StillCapture);
+            builder.Set(CaptureRequest.ControlAePrecaptureTrigger!, (int)ControlAEPrecaptureTrigger.Start);
+            _session.Capture(builder.Build(), new FlashPrecaptureTriggerCallback(this, wait), _bgHandler);
+            return true;
+        }
+
+        /// <summary>
+        /// Repeating-preview result listener. Once the precapture trigger has been processed, AE
+        /// reaching CONVERGED / FLASH_REQUIRED / LOCKED (or no reported AE state) releases the
+        /// still capture; this mirrors Android's precapture guidance without blocking the camera
+        /// thread, and <see cref="FlashPrecaptureTimeoutMs"/> bounds the wait.
+        /// </summary>
+        private void OnRepeatingCaptureCompleted(TotalCaptureResult result)
+        {
+            lock (_sync)
+            {
+                FlashPrecaptureWait? wait = _flashPrecaptureWait;
+                if (wait == null || !wait.TriggerProcessed) return;
+
+                int? aeState = ReadAeState(result);
+                if (aeState == null ||
+                    aeState == (int)ControlAEState.Converged ||
+                    aeState == (int)ControlAEState.FlashRequired ||
+                    aeState == (int)ControlAEState.Locked)
+                {
+                    _flashPrecaptureWait = null;
+                    wait.Completion.TrySetResult(true);
+                }
+            }
+        }
+
+        private static int? ReadAeState(TotalCaptureResult result)
+        {
+            try
+            {
+                if (CaptureResult.ControlAeState != null &&
+                    result.Get(CaptureResult.ControlAeState) is Java.Lang.Integer state)
+                {
+                    return state.IntValue();
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private void OnFlashPrecaptureTriggerCompleted(FlashPrecaptureWait wait)
+        {
+            lock (_sync)
+            {
+                if (!ReferenceEquals(_flashPrecaptureWait, wait)) return;
+                wait.TriggerProcessed = true;
+            }
+        }
+
+        private void OnFlashPrecaptureTriggerFailed(FlashPrecaptureWait wait, string reason)
+        {
+            lock (_sync)
+            {
+                if (!ReferenceEquals(_flashPrecaptureWait, wait)) return;
+                _flashPrecaptureWait = null;
+                wait.Completion.TrySetResult(false);
+            }
+            Log.Warn("FujifierCamera", $"Flash precapture trigger failed: {reason}");
         }
 
         private static float[]? GetCharFloatArray(CameraCharacteristics chars, CameraCharacteristics.Key? key)
@@ -1400,7 +1564,7 @@ namespace Fujify.Android
                 _previewBuilder = _device.CreateCaptureRequest(CameraTemplate.Preview);
                 _previewBuilder.AddTarget(previewTargetSurface);
                 ConfigureBuilder(_previewBuilder, _lastSettings);
-                _session.SetRepeatingRequest(_previewBuilder.Build(), null, _bgHandler);
+                _session.SetRepeatingRequest(_previewBuilder.Build(), _repeatingCaptureCallback, _bgHandler);
                 Interlocked.Increment(ref _zoomApplyGeneration);
                 Volatile.Write(ref _lastAppliedTotalZoom, _activeTotalZoomRatio);
                 _capabilities = CloneWithActiveLens(
@@ -1579,6 +1743,7 @@ namespace Fujify.Android
         {
             lock (_sync)
             {
+                CancelFlashPrecaptureLocked();
                 // Bump the open generation first: an open still awaiting its device callback carries
                 // the pre-close value and must drop its own device instead of leaking it into the
                 // pipeline the next session is about to build.
@@ -1898,8 +2063,17 @@ namespace Fujify.Android
         /// <summary>
         /// Writes the shared preview/still request keys. <paramref name="allowStabilization"/> is
         /// false for the RAW sensor burst, which must stay untouched by video stabilization.
+        /// <paramref name="requestKind"/> selects the flash policy: the preview and still requests
+        /// encode Auto/On in CONTROL_AE_MODE (ON_AUTO_FLASH / ON_ALWAYS_FLASH) so the flash fires
+        /// per still, while both bursts resolve Off. FLASH_MODE_OFF is always written for a
+        /// flash-capable camera and FLASH_MODE_SINGLE is never put on the repeating preview.
+        /// Manual exposure writes no flash key at all.
         /// </summary>
-        private void ConfigureBuilder(CaptureRequest.Builder builder, MobileCameraSettings s, bool allowStabilization = true)
+        private void ConfigureBuilder(
+            CaptureRequest.Builder builder,
+            MobileCameraSettings s,
+            bool allowStabilization = true,
+            CameraFlashRequestKind requestKind = CameraFlashRequestKind.Preview)
         {
             if (allowStabilization && s.StabilizeBurst && _capabilities.SupportsStabilization &&
                 CaptureRequest.ControlVideoStabilizationMode != null)
@@ -1908,7 +2082,8 @@ namespace Fujify.Android
                     (int)global::Android.Hardware.Camera2.ControlVideoStabilizationMode.On);
             }
 
-            if (s.AutoExposure || !_capabilities.SupportsManualIso || !_capabilities.SupportsManualShutter)
+            bool autoExposureActive = s.AutoExposure || !_capabilities.SupportsManualIso || !_capabilities.SupportsManualShutter;
+            if (autoExposureActive)
             {
                 builder.Set(CaptureRequest.ControlAeMode!, (int)ControlAEMode.On);
                 if (_capabilities.SupportsExposureCompensation && _capabilities.EvBiasStep > 0)
@@ -1918,7 +2093,21 @@ namespace Fujify.Android
                 }
                 if (_capabilities.SupportsFlash)
                 {
-                    builder.Set(CaptureRequest.FlashMode!, s.FlashEnabled ? (int)FlashMode.Single : (int)FlashMode.Off);
+                    CameraFlashMode flashMode = CameraFlashPolicy.ResolveRequestMode(
+                        requestKind, s.FlashMode, autoExposureActive: true, supportsFlash: true);
+                    if (flashMode == CameraFlashMode.On)
+                    {
+                        builder.Set(CaptureRequest.ControlAeMode!, (int)ControlAEMode.OnAlwaysFlash);
+                    }
+                    else if (flashMode == CameraFlashMode.Auto)
+                    {
+                        builder.Set(CaptureRequest.ControlAeMode!, (int)ControlAEMode.OnAutoFlash);
+                    }
+
+                    // This builder is reused for the repeating preview. Never SINGLE here: for
+                    // Auto/On the AE mode above overrides the flash mode; for Off and bursts the
+                    // flash is explicitly off. (Writing OFF also clears a stale value on reuse.)
+                    builder.Set(CaptureRequest.FlashMode!, (int)FlashMode.Off);
                 }
             }
             else
@@ -2344,7 +2533,8 @@ namespace Fujify.Android
                     {
                         var rb = _device.CreateCaptureRequest(CameraTemplate.StillCapture);
                         rb.AddTarget(_rawReader.Surface);
-                        ConfigureBuilder(rb, _lastSettings, allowStabilization: false);
+                        ConfigureBuilder(rb, _lastSettings, allowStabilization: false,
+                            requestKind: CameraFlashRequestKind.RawBurst);
                         if (CaptureRequest.ControlAeLock != null) rb.Set(CaptureRequest.ControlAeLock, true);
                         if (CaptureRequest.ControlAwbLock != null) rb.Set(CaptureRequest.ControlAwbLock, true);
                         requests.Add(rb.Build());
@@ -2416,7 +2606,7 @@ namespace Fujify.Android
                     {
                         var rb = _device.CreateCaptureRequest(CameraTemplate.StillCapture);
                         rb.AddTarget(_jpegBurstReader.Surface);
-                        ConfigureBuilder(rb, _lastSettings);
+                        ConfigureBuilder(rb, _lastSettings, requestKind: CameraFlashRequestKind.JpegBurst);
                         if (autoExposure && aeLockAvailable && CaptureRequest.ControlAeLock != null) rb.Set(CaptureRequest.ControlAeLock, true);
                         if (autoWhiteBalance && awbLockAvailable && CaptureRequest.ControlAwbLock != null) rb.Set(CaptureRequest.ControlAwbLock, true);
                         requests.Add(rb.Build());
@@ -2753,6 +2943,7 @@ namespace Fujify.Android
         {
             lock (_sync)
             {
+                CancelFlashPrecaptureLocked();
                 if (_captureTcs != null)
                 {
                     var tcs = _captureTcs;
@@ -2764,6 +2955,15 @@ namespace Fujify.Android
                     tcs.TrySetResult(new CameraCaptureResult(false, ErrorMessage: reason));
                 }
             }
+        }
+
+        /// <summary>Releases a pending precapture wait so the shutter cannot stay blocked when the
+        /// session fails or closes.</summary>
+        private void CancelFlashPrecaptureLocked()
+        {
+            FlashPrecaptureWait? wait = _flashPrecaptureWait;
+            _flashPrecaptureWait = null;
+            wait?.Completion.TrySetResult(false);
         }
 
         private void OnGravitySample(float gx, float gy, float gz)
@@ -3025,6 +3225,36 @@ namespace Fujify.Android
                 => _owner.OnCaptureCompleted(result);
             public override void OnCaptureFailed(CameraCaptureSession session, CaptureRequest request, CaptureFailure failure)
                 => _owner.OnCaptureFailed($"Capture failed: {failure.Reason}");
+        }
+
+        private sealed class RepeatingCaptureCallback : CameraCaptureSession.CaptureCallback
+        {
+            private readonly AndroidCameraService _owner;
+            public RepeatingCaptureCallback(AndroidCameraService owner) => _owner = owner;
+            public override void OnCaptureCompleted(CameraCaptureSession session, CaptureRequest request, TotalCaptureResult result)
+                => _owner.OnRepeatingCaptureCompleted(result);
+        }
+
+        private sealed class FlashPrecaptureTriggerCallback : CameraCaptureSession.CaptureCallback
+        {
+            private readonly AndroidCameraService _owner;
+            private readonly FlashPrecaptureWait _wait;
+            public FlashPrecaptureTriggerCallback(AndroidCameraService owner, FlashPrecaptureWait wait)
+            {
+                _owner = owner;
+                _wait = wait;
+            }
+            public override void OnCaptureCompleted(CameraCaptureSession session, CaptureRequest request, TotalCaptureResult result)
+                => _owner.OnFlashPrecaptureTriggerCompleted(_wait);
+            public override void OnCaptureFailed(CameraCaptureSession session, CaptureRequest request, CaptureFailure failure)
+                => _owner.OnFlashPrecaptureTriggerFailed(_wait, failure.Reason.ToString());
+        }
+
+        private sealed class FlashPrecaptureWait
+        {
+            public readonly TaskCompletionSource<bool> Completion =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public volatile bool TriggerProcessed;
         }
 
         private sealed class LevelSensorListener : Java.Lang.Object, ISensorEventListener

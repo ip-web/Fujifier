@@ -204,6 +204,7 @@ namespace Fujify.Services
                     if (parsed != null)
                     {
                         MigrateLegacyViewportRendering(json, parsed);
+                        MigrateLegacyCameraFlash(json, parsed);
                         loadedSettings = parsed;
                         loadedSourcePath = candidatePath;
                         break;
@@ -293,6 +294,67 @@ namespace Fujify.Services
             {
                 // The outer loader already treats malformed JSON as a bad
                 // candidate; this helper only adds the old-boolean migration.
+            }
+        }
+
+        /// <summary>
+        /// Maps the pre-FlashMode camera defaults to the three-way string. A settings file with
+        /// <c>Camera.Flash = true</c> and no <c>FlashMode</c> property loads as "On"; files that
+        /// already carry a FlashMode (including "Off") are left untouched.
+        /// </summary>
+        private static void MigrateLegacyCameraFlash(string json, AppSettings settings)
+        {
+            try
+            {
+                using JsonDocument document = JsonDocument.Parse(json, new JsonDocumentOptions
+                {
+                    AllowTrailingCommas = true,
+                    CommentHandling = JsonCommentHandling.Skip
+                });
+                if (document.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    return;
+                }
+
+                bool hasCamera = false;
+                JsonElement camera = default;
+                foreach (JsonProperty property in document.RootElement.EnumerateObject())
+                {
+                    if (property.Name.Equals("Camera", StringComparison.OrdinalIgnoreCase) &&
+                        property.Value.ValueKind == JsonValueKind.Object)
+                    {
+                        camera = property.Value;
+                        hasCamera = true;
+                        break;
+                    }
+                }
+                if (!hasCamera)
+                {
+                    return;
+                }
+
+                bool hasFlashMode = false;
+                bool legacyFlash = false;
+                foreach (JsonProperty property in camera.EnumerateObject())
+                {
+                    if (property.Name.Equals("FlashMode", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasFlashMode = true;
+                    }
+                    else if (property.Name.Equals("Flash", StringComparison.OrdinalIgnoreCase))
+                    {
+                        legacyFlash = property.Value.ValueKind == JsonValueKind.True;
+                    }
+                }
+
+                if (!hasFlashMode && legacyFlash && settings.Camera != null)
+                {
+                    settings.Camera.FlashMode = "On";
+                }
+            }
+            catch (JsonException)
+            {
+                // Same contract as the viewport migration: malformed JSON is handled by LoadInternal.
             }
         }
 

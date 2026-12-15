@@ -2360,11 +2360,16 @@
                                                 IsSnapToTickEnabled="True" TickFrequency="1"/>
                                     </StackPanel>
 
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Grid.Column="0" Text="{loc:Loc CamSettingsFlash}" FontWeight="SemiBold" FontSize="12"
-                                                   VerticalAlignment="Center" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
-                                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding CameraFlash}" OnContent="" OffContent=""/>
-                                    </Grid>
+                                    <StackPanel Spacing="8">
+                                        <TextBlock Text="{loc:Loc CamSettingsFlash}" FontWeight="SemiBold" FontSize="12"
+                                                   Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                        <ComboBox ItemsSource="{Binding CameraFlashModeLabels}"
+                                                  SelectedIndex="{Binding CameraFlashModeIndex, Mode=TwoWay}"
+                                                  HorizontalAlignment="Stretch" Height="36" CornerRadius="8"
+                                                  BorderThickness="1" BorderBrush="{DynamicResource AppEdgeBrush}"
+                                                  Background="{DynamicResource AppSurfaceSecondaryBrush}"
+                                                  Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                    </StackPanel>
 
                                     <Grid ColumnDefinitions="*,Auto">
                                         <TextBlock Grid.Column="0" Text="{loc:Loc CamSettingsRecordAudio}" FontWeight="SemiBold" FontSize="12"

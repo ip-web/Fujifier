@@ -1064,6 +1064,27 @@
                                         </Grid>
                                     </StackPanel>
                                 </Border>
+                                <!-- Flash: three-way still-capture selector (Auto / Always on / Off). -->
+                                <Border Classes="opt-tile" IsVisible="{Binding SupportsFlash}">
+                                    <StackPanel Spacing="6">
+                                        <TextBlock Text="{loc:Loc CamOptionsFlash}" FontSize="11" Foreground="#FFE8E8F0"
+                                                   TextWrapping="Wrap"/>
+                                        <Grid ColumnDefinitions="*,*,*" ColumnSpacing="6">
+                                            <Button Grid.Column="0" Classes="cam-pill" Classes.active="{Binding IsFlashAuto}"
+                                                    Command="{Binding SetFlashModeCommand}" CommandParameter="Auto"
+                                                    Content="{loc:Loc CamOptionsFlashAuto}" Height="28"
+                                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" FontSize="9.5"/>
+                                            <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding IsFlashOn}"
+                                                    Command="{Binding SetFlashModeCommand}" CommandParameter="On"
+                                                    Content="{loc:Loc CamOptionsFlashOn}" Height="28"
+                                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" FontSize="9.5"/>
+                                            <Button Grid.Column="2" Classes="cam-pill" Classes.active="{Binding IsFlashOff}"
+                                                    Command="{Binding SetFlashModeCommand}" CommandParameter="Off"
+                                                    Content="{loc:Loc CamOptionsFlashOff}" Height="28"
+                                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" FontSize="9.5"/>
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
                                 <UniformGrid Classes="cam-options-grid">
                                 <!-- RAW (DNG) -->
                                 <Border Classes="opt-tile" IsVisible="{Binding SupportsRawCapture}">
@@ -1101,21 +1122,6 @@
                                             <Panel>
                                                 <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding CaptureUltraHdr}" FontSize="9.5" FontWeight="Bold"/>
                                                 <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !CaptureUltraHdr}" FontSize="9.5" FontWeight="Bold"/>
-                                            </Panel>
-                                        </Button>
-                                    </Grid>
-                                </Border>
-
-                                <!-- Flash -->
-                                <Border Classes="opt-tile" IsVisible="{Binding SupportsFlash}">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Text="{loc:Loc CamOptionsFlash}" FontSize="11" Foreground="#FFE8E8F0"
-                                                   VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,6,0"/>
-                                        <Button Grid.Column="1" Classes="cam-pill" Classes.active="{Binding FlashEnabled}"
-                                                Command="{Binding ToggleFlashCommand}" MinWidth="64" Height="28">
-                                            <Panel>
-                                                <TextBlock Text="{loc:Loc CamOptionsOn}" IsVisible="{Binding FlashEnabled}" FontSize="9.5" FontWeight="Bold"/>
-                                                <TextBlock Text="{loc:Loc CamOptionsOff}" IsVisible="{Binding !FlashEnabled}" FontSize="9.5" FontWeight="Bold"/>
                                             </Panel>
                                         </Button>
                                     </Grid>
