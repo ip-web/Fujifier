@@ -124,11 +124,14 @@ namespace Fujify.Services.Camera
         /// <summary>
         /// The visible preview image rectangle for the current window, frame and capture aspect.
         /// Landscape keeps the centred aspect-fit rectangle the viewfinder has always used. Portrait
-        /// anchors the same aspect-fit rectangle under the safe-area top (<see cref="PortraitPreviewTopGap"/>
-        /// below it) and caps its height so it ends above the measured camera chrome band
-        /// (<see cref="PortraitPreviewBottomGap"/> above it); its width stays aspect-fitted and
-        /// horizontally centred. One rectangle feeds the frame slot, the GPU surface, the framing
-        /// overlay box and the grid container, so all of them share exactly the same geometry.
+        /// anchors the same aspect-fit rectangle below both the safe-area top and the measured top
+        /// bar (<see cref="PortraitPreviewTopGap"/> below the lower of the two) and caps its height so
+        /// it ends above the measured camera chrome band (<see cref="PortraitPreviewBottomGap"/> above
+        /// it); its width stays aspect-fitted and horizontally centred. <paramref name="topBandBottom"/>
+        /// is the rendered bottom of the portrait HUD top bar in window coordinates; 0 (the default)
+        /// keeps the safe-area-only top used before the bar was measured. One rectangle feeds the frame
+        /// slot, the GPU surface, the framing overlay box and the grid container, so all of them share
+        /// exactly the same geometry.
         /// </summary>
         public static CameraPreviewRect ComputePreviewRect(
             double windowWidth,
@@ -137,7 +140,8 @@ namespace Fujify.Services.Camera
             int frameHeight,
             string? aspect,
             double safeAreaTop = 0,
-            double chromeBandHeight = 0)
+            double chromeBandHeight = 0,
+            double topBandBottom = 0)
         {
             if (windowWidth <= 0 || windowHeight <= 0)
             {
@@ -159,7 +163,11 @@ namespace Fujify.Services.Camera
                 return new CameraPreviewRect((windowWidth - w) / 2.0, (windowHeight - h) / 2.0, w, h);
             }
 
-            double top = Math.Clamp(safeAreaTop, 0, windowHeight) + PortraitPreviewTopGap;
+            // The top bar is an overlay, so the preview must start below its rendered bottom, not
+            // merely below the safe-area inset. Before the bar has been measured (0) the safe-area
+            // top is the fallback, which keeps the previous geometry and existing callers intact.
+            double topAnchor = double.IsFinite(topBandBottom) ? Math.Max(safeAreaTop, topBandBottom) : safeAreaTop;
+            double top = Math.Clamp(topAnchor, 0, windowHeight) + PortraitPreviewTopGap;
             if (top > windowHeight) top = windowHeight;
             double chrome = Math.Max(0, chromeBandHeight) + PortraitPreviewBottomGap;
             double availableHeight = windowHeight - top - chrome;

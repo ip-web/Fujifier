@@ -642,6 +642,54 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void PreviewRect_PortraitTopBand_PushesBelowTheBarAndAspectFitFollowsTheShrunkHeight()
+        {
+            const double windowW = 1080, windowH = 2400, safeAreaTop = 96, chromeBand = 320;
+            const double topBarBottom = 180;
+
+            // The measured top bar sits below the safe area: the preview starts at its bottom + gap.
+            var preview = CameraHudLayout.ComputePreviewRect(
+                windowW, windowH, 1080, 1440, CameraAspectRatio.Standard43, safeAreaTop, chromeBand,
+                topBarBottom);
+            Assert.Equal(topBarBottom + CameraHudLayout.PortraitPreviewTopGap, preview.Y, 3);
+            Assert.True(preview.Y >= topBarBottom + CameraHudLayout.PortraitPreviewTopGap - 0.001,
+                "the preview must start below the measured top bar");
+            Assert.Equal(1080, preview.Width, 3);
+            Assert.Equal(1440, preview.Height, 3);
+            Assert.True(preview.Bottom <= windowH - chromeBand - CameraHudLayout.PortraitPreviewBottomGap + 0.001);
+
+            // A top band that leaves less height than the full-width 4:3 fit shrinks both dimensions
+            // while keeping the aspect ratio and the same bottom anchor.
+            const double tallBarBottom = 900;
+            var shrunk = CameraHudLayout.ComputePreviewRect(
+                windowW, windowH, 1080, 1440, CameraAspectRatio.Standard43, safeAreaTop, chromeBand,
+                tallBarBottom);
+            Assert.Equal(tallBarBottom + CameraHudLayout.PortraitPreviewTopGap, shrunk.Y, 3);
+            Assert.Equal(windowH - chromeBand - CameraHudLayout.PortraitPreviewBottomGap, shrunk.Bottom, 3);
+            Assert.Equal(1080d / 1440d, shrunk.Width / shrunk.Height, 6);
+            Assert.True(shrunk.Width < windowW, "the aspect-fit width must follow the capped height");
+            Assert.Equal((windowW - shrunk.Width) / 2.0, shrunk.X, 3);
+
+            // The parameter is optional: 0 keeps the safe-area fallback and old callers compile.
+            var fallback = CameraHudLayout.ComputePreviewRect(
+                windowW, windowH, 1080, 1440, CameraAspectRatio.Standard43, safeAreaTop, chromeBand);
+            Assert.Equal(safeAreaTop + CameraHudLayout.PortraitPreviewTopGap, fallback.Y, 3);
+            Assert.Equal(fallback, CameraHudLayout.ComputePreviewRect(
+                windowW, windowH, 1080, 1440, CameraAspectRatio.Standard43, safeAreaTop, chromeBand, 0));
+
+            // A band that ends above the safe area never pulls the preview upward.
+            Assert.Equal(fallback.Y, CameraHudLayout.ComputePreviewRect(
+                windowW, windowH, 1080, 1440, CameraAspectRatio.Standard43, safeAreaTop, chromeBand,
+                safeAreaTop - 40).Y, 3);
+
+            // Landscape ignores the portrait top band entirely.
+            var landscape = CameraHudLayout.ComputePreviewRect(
+                2400, 1080, 1440, 1080, CameraAspectRatio.Standard43, safeAreaTop, chromeBand);
+            Assert.Equal(landscape, CameraHudLayout.ComputePreviewRect(
+                2400, 1080, 1440, 1080, CameraAspectRatio.Standard43, safeAreaTop, chromeBand, 500));
+        }
+
+        [Fact]
         public void PreviewRect_Landscape2400x1080_StaysTheCentredAspectFitBox_AndThirdsUseSwappedOrientation()
         {
             var preview = CameraHudLayout.ComputePreviewRect(
@@ -694,8 +742,11 @@ namespace Fujify.Tests
         public void PreviewRect_DrivesFrameSlotGpuOverlayAndGridContainerToTheSameRect()
         {
             const double windowW = 1080, windowH = 2400, safeAreaTop = 96, chromeBand = 320;
+            const double topBarBottom = 180;
             var preview = CameraHudLayout.ComputePreviewRect(
-                windowW, windowH, 1080, 1440, CameraAspectRatio.Standard43, safeAreaTop, chromeBand);
+                windowW, windowH, 1080, 1440, CameraAspectRatio.Standard43, safeAreaTop, chromeBand,
+                topBarBottom);
+            Assert.Equal(topBarBottom + CameraHudLayout.PortraitPreviewTopGap, preview.Y, 3);
 
             // Mirror the view's hierarchy: frame slot at the preview rect, GPU surface and overlay
             // box filling it, grid container inside the overlay box. All read the same rect.
