@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -27,42 +28,61 @@ using static Fujify.Services.PhotoEditor.GreyCardNative;
 
 namespace Fujify.Services.PhotoEditor
 {
-    /// <summary>V3: the developer switch and the mode it selects. Off is
-    /// master's behavior; the host is single-pass unless two-pass is
-    /// asked for and the plan allows it.</summary>
-    internal sealed record ViewportHostOptions(bool Enabled, bool TwoPass)
+    /// <summary>The viewport-rendering preference after the settings and
+    /// environment override have been resolved. CPU is the default.</summary>
+    internal sealed record ViewportHostOptions(
+        ViewportRenderingPreference Preference,
+        bool ForceTwoPass,
+        bool FromEnvironment = false)
     {
         public const string EnvironmentVariable = "FUJIFY_VIEWPORT_HOST";
 
-        public static readonly ViewportHostOptions Off = new(false, false);
+        private static int _invalidEnvironmentLogged;
 
-        /// <summary>The environment variable wins over the saved
-        /// setting, as the render-engine switch does. "two" (or
-        /// "two-pass") also turns the host on.</summary>
+        public static readonly ViewportHostOptions Off =
+            new(ViewportRenderingPreference.Cpu, false);
+
+        public bool Enabled => Preference != ViewportRenderingPreference.Cpu;
+
+        /// <summary>The environment variable wins over the saved setting.
+        /// Only the documented values are accepted; an unknown value is
+        /// ignored rather than enabling the host.</summary>
         public static ViewportHostOptions Resolve(AppSettings? settings)
         {
             string? requested = Environment.GetEnvironmentVariable(EnvironmentVariable);
-            if (string.IsNullOrWhiteSpace(requested))
+            if (!string.IsNullOrWhiteSpace(requested))
             {
-                return new ViewportHostOptions(
-                    settings?.EditorViewportHost ?? false,
-                    settings?.EditorViewportHostTwoPass ?? false);
+                string value = requested.Trim();
+                if (value.Equals("auto", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new ViewportHostOptions(ViewportRenderingPreference.Auto, false, true);
+                }
+                if (value.Equals("gpu", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new ViewportHostOptions(ViewportRenderingPreference.Gpu, false, true);
+                }
+                if (value.Equals("two-pass", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new ViewportHostOptions(ViewportRenderingPreference.Gpu, true, true);
+                }
+                if (value.Equals("cpu", StringComparison.OrdinalIgnoreCase) ||
+                    value.Equals("off", StringComparison.OrdinalIgnoreCase) ||
+                    value.Equals("0", StringComparison.OrdinalIgnoreCase) ||
+                    value.Equals("false", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new ViewportHostOptions(ViewportRenderingPreference.Cpu, false, true);
+                }
+
+                if (Interlocked.Exchange(ref _invalidEnvironmentLogged, 1) == 0)
+                {
+                    Debug.WriteLine(
+                        $"[GreyCardViewportHost] Ignoring invalid {EnvironmentVariable}='{requested}'.");
+                }
             }
 
-            string value = requested.Trim();
-            if (value.Equals("two", StringComparison.OrdinalIgnoreCase) ||
-                value.Equals("two-pass", StringComparison.OrdinalIgnoreCase) ||
-                value.Equals("2", StringComparison.OrdinalIgnoreCase))
-            {
-                return new ViewportHostOptions(true, true);
-            }
-            if (value.Equals("off", StringComparison.OrdinalIgnoreCase) ||
-                value.Equals("0", StringComparison.OrdinalIgnoreCase) ||
-                value.Equals("false", StringComparison.OrdinalIgnoreCase))
-            {
-                return Off;
-            }
-            return new ViewportHostOptions(true, false);
+            return new ViewportHostOptions(
+                settings?.ViewportRendering ?? ViewportRenderingPreference.Cpu,
+                settings?.LegacyViewportTwoPass ?? false);
         }
     }
 
@@ -346,7 +366,7 @@ namespace Fujify.Services.PhotoEditor
             if (engine == null || !engine.Capabilities.IsAvailable) return null;
 
             return new GreyCardViewportHost(
-                new GreyCardViewportApi(), new GreyCardViewportEngine(engine), options.TwoPass);
+                new GreyCardViewportApi(), new GreyCardViewportEngine(engine), options.ForceTwoPass);
         }
 
         public long Submitted => Interlocked.Read(ref _submitted);

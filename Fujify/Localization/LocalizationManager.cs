@@ -660,6 +660,11 @@ namespace Fujify.Localization
                 ["EditorAppearanceHeader"] = "Inspector Layout & Density",
                 ["EditorCompactView"] = "Compact inspector view",
                 ["EditorCompactViewDesc"] = "Reduce spacing, slider heights, and padding in the photo editor sidebar (Lightroom style) to fit more tools on screen with less scrolling.",
+                ["EditorViewportRendering"] = "Viewport rendering",
+                ["EditorViewportRenderingDesc"] = "Choose how the editor draws fitted and zoomed previews: CPU is safest, Auto uses the GPU when supported, GPU forces it.",
+                ["EditorViewportRenderingAuto"] = "Auto",
+                ["EditorViewportRenderingGpu"] = "GPU",
+                ["EditorViewportRenderingCpu"] = "CPU",
                 ["EditorFilmBrowserTooltip"] = "Show / hide miniature film simulation previews on the active photo",
                 ["EditorSavedRecipes"] = "SAVED RECIPES",
                 ["EditorSaveRecipe"] = "+ Save Recipe",
@@ -1331,6 +1336,11 @@ namespace Fujify.Localization
             fr["EditorToolHeal"] = "Retouche";
             fr["EditorToolRedEye"] = "Yeux rouges";
             fr["CamQualityPerformance"] = "Performance";
+            fr["EditorViewportRendering"] = "Rendu de la visionneuse";
+            fr["EditorViewportRenderingDesc"] = "Choisissez comment l’éditeur dessine les aperçus ajustés et zoomés : CPU est le plus sûr, Auto utilise le GPU si possible, GPU le force.";
+            fr["EditorViewportRenderingAuto"] = "Auto";
+            fr["EditorViewportRenderingGpu"] = "GPU";
+            fr["EditorViewportRenderingCpu"] = "CPU";
             _translations["fr"] = fr;
 
             // Spanish (Español)
@@ -1804,6 +1814,11 @@ namespace Fujify.Localization
             es["EditorToolEdit"] = "Editar";
             es["EditorToolHeal"] = "Retocar";
             es["EditorToolRedEye"] = "Ojos rojos";
+            es["EditorViewportRendering"] = "Renderizado del visor";
+            es["EditorViewportRenderingDesc"] = "Elige cómo dibuja el editor las vistas ajustadas y ampliadas: CPU es lo más seguro, Auto usa la GPU si es compatible y GPU la fuerza.";
+            es["EditorViewportRenderingAuto"] = "Auto";
+            es["EditorViewportRenderingGpu"] = "GPU";
+            es["EditorViewportRenderingCpu"] = "CPU";
             _translations["es"] = es;
 
             // German (Deutsch)
@@ -2277,6 +2292,11 @@ namespace Fujify.Localization
             de["EditorToolHeal"] = "Retusche";
             de["EditorToolRedEye"] = "Rote Augen";
             de["CamQualityPerformance"] = "Leistung";
+            de["EditorViewportRendering"] = "Viewport-Darstellung";
+            de["EditorViewportRenderingDesc"] = "Legt fest, wie der Editor die angepasste und gezoomte Vorschau zeichnet: CPU ist am sichersten, Auto nutzt die GPU, wenn unterstützt, GPU erzwingt sie.";
+            de["EditorViewportRenderingAuto"] = "Automatisch";
+            de["EditorViewportRenderingGpu"] = "GPU";
+            de["EditorViewportRenderingCpu"] = "CPU";
             _translations["de"] = de;
 
             RegisterItalian();

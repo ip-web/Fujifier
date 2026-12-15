@@ -516,6 +516,11 @@ namespace Fujify.Localization
             dict["EditorToolEdit"] = "편집";
             dict["EditorToolHeal"] = "리터치";
             dict["EditorToolRedEye"] = "적목";
+            dict["EditorViewportRendering"] = "뷰포트 렌더링";
+            dict["EditorViewportRenderingDesc"] = "편집기에서 맞춤 및 확대 미리 보기를 그리는 방법을 선택합니다. CPU가 가장 안전하며, 자동은 지원되는 경우 GPU를 사용하고, GPU는 강제로 사용합니다.";
+            dict["EditorViewportRenderingAuto"] = "자동";
+            dict["EditorViewportRenderingGpu"] = "GPU";
+            dict["EditorViewportRenderingCpu"] = "CPU";
             _translations["ko"] = dict;
         }
     }

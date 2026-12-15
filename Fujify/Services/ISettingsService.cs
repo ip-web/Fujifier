@@ -19,6 +19,13 @@
 
 namespace Fujify.Services
 {
+    public enum ViewportRenderingPreference
+    {
+        Cpu = 0,
+        Auto = 1,
+        Gpu = 2
+    }
+
     public class AppSettings
     {
         public string ThemeMode { get; set; } = "Automatic"; // "Automatic", "Dark", "Amoled", "Light"
@@ -93,12 +100,14 @@ namespace Fujify.Services
 
         // Photo Editor Preferences
         public string EditorRenderEngine { get; set; } = "GreyCard"; // legacy key; "Fujify" from older files resolves to GreyCard
-        // Developer setting, no UI: the GreyCard GPU viewport host in
-        // the editor preview. Off keeps master's behavior exactly.
-        public bool EditorViewportHost { get; set; } = false;
-        // Developer setting: run the host's viewport two-pass. Off is
-        // the single pass, the measured default.
-        public bool EditorViewportHostTwoPass { get; set; } = false;
+        [System.Text.Json.Serialization.JsonConverter(
+            typeof(System.Text.Json.Serialization.JsonStringEnumConverter<ViewportRenderingPreference>))]
+        public ViewportRenderingPreference ViewportRendering { get; set; } =
+            ViewportRenderingPreference.Cpu;
+        // Internal migration-only carry-over for the removed
+        // EditorViewportHostTwoPass developer switch. It is never saved.
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal bool LegacyViewportTwoPass { get; set; }
         public bool EditorCompactView { get; set; } = false;
         public string LastWorkspaceMode { get; set; } = "Batch"; // "Batch" or "Editor"
         public System.Collections.Generic.List<PhotoEditor.SavedFilmRecipe> SavedRecipes { get; set; } = new();

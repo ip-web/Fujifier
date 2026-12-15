@@ -80,9 +80,9 @@ namespace Fujify.ViewModels
             }
 
             _viewportHost = host;
-            SetViewportHostStatus(options.TwoPass
+            SetViewportHostStatus(options.ForceTwoPass
                 ? "GPU viewport (two-pass)"
-                : "GPU viewport (single-pass)");
+                : "GPU viewport");
             return true;
         }
 

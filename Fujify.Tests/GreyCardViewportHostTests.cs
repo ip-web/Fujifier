@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -451,7 +451,35 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void TheDeveloperSettingIsOffByDefaultAndOptionallyTwoPass()
+        public void TheViewportPreferenceDefaultsToCpuAndReadsTheLegacyFlags()
+        {
+            Assert.Equal(
+                ViewportRenderingPreference.Cpu,
+                new AppSettings().ViewportRendering);
+            string? saved = Environment.GetEnvironmentVariable(
+                ViewportHostOptions.EnvironmentVariable);
+            try
+            {
+                Environment.SetEnvironmentVariable(ViewportHostOptions.EnvironmentVariable, null);
+                var legacy = new AppSettings
+                {
+                    ViewportRendering = ViewportRenderingPreference.Auto,
+                    LegacyViewportTwoPass = true
+                };
+                ViewportHostOptions legacyOptions = ViewportHostOptions.Resolve(legacy);
+                Assert.True(legacyOptions.Enabled);
+                Assert.Equal(ViewportRenderingPreference.Auto, legacyOptions.Preference);
+                Assert.True(legacyOptions.ForceTwoPass);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(
+                    ViewportHostOptions.EnvironmentVariable, saved);
+            }
+        }
+
+        [Fact]
+        public void TheEnvironmentVariableStrictlyOverridesOrDefersToTheSetting()
         {
             string? saved = Environment.GetEnvironmentVariable(
                 ViewportHostOptions.EnvironmentVariable);
@@ -460,23 +488,37 @@ namespace Fujify.Tests
                 Environment.SetEnvironmentVariable(ViewportHostOptions.EnvironmentVariable, null);
                 ViewportHostOptions off = ViewportHostOptions.Resolve(new AppSettings());
                 Assert.False(off.Enabled);
-                Assert.False(off.TwoPass);
+                Assert.Equal(ViewportRenderingPreference.Cpu, off.Preference);
+                Assert.False(off.ForceTwoPass);
 
-                var settings = new AppSettings { EditorViewportHost = true };
-                ViewportHostOptions single = ViewportHostOptions.Resolve(settings);
-                Assert.True(single.Enabled);
-                Assert.False(single.TwoPass);
+                var settings = new AppSettings();
+                var cases = new (string Env, AppSettings Setting, ViewportRenderingPreference Preference, bool ForceTwoPass)[]
+                {
+                    ("auto", new AppSettings { ViewportRendering = ViewportRenderingPreference.Cpu }, ViewportRenderingPreference.Auto, false),
+                    ("gpu", new AppSettings { ViewportRendering = ViewportRenderingPreference.Cpu }, ViewportRenderingPreference.Gpu, false),
+                    ("cpu", new AppSettings { ViewportRendering = ViewportRenderingPreference.Auto }, ViewportRenderingPreference.Cpu, false),
+                    ("two-pass", new AppSettings { ViewportRendering = ViewportRenderingPreference.Cpu }, ViewportRenderingPreference.Gpu, true),
+                    ("off", new AppSettings { ViewportRendering = ViewportRenderingPreference.Gpu }, ViewportRenderingPreference.Cpu, false),
+                    ("0", new AppSettings { ViewportRendering = ViewportRenderingPreference.Auto }, ViewportRenderingPreference.Cpu, false),
+                    ("false", new AppSettings { ViewportRendering = ViewportRenderingPreference.Gpu }, ViewportRenderingPreference.Cpu, false)
+                };
+                foreach (var c in cases)
+                {
+                    Environment.SetEnvironmentVariable(ViewportHostOptions.EnvironmentVariable, c.Env);
+                    ViewportHostOptions resolved = ViewportHostOptions.Resolve(c.Setting);
+                    Assert.Equal(c.Preference, resolved.Preference);
+                    Assert.Equal(c.ForceTwoPass, resolved.ForceTwoPass);
+                    Assert.True(resolved.FromEnvironment);
+                }
 
-                settings.EditorViewportHostTwoPass = true;
-                ViewportHostOptions two = ViewportHostOptions.Resolve(settings);
-                Assert.True(two.Enabled);
-                Assert.True(two.TwoPass);
-
-                Environment.SetEnvironmentVariable(
-                    ViewportHostOptions.EnvironmentVariable, "two-pass");
-                ViewportHostOptions fromEnvironment = ViewportHostOptions.Resolve(new AppSettings());
-                Assert.True(fromEnvironment.Enabled);
-                Assert.True(fromEnvironment.TwoPass);
+                foreach (string invalid in new[] { "two", "true", "1", "something-else" })
+                {
+                    Environment.SetEnvironmentVariable(ViewportHostOptions.EnvironmentVariable, invalid);
+                    settings.ViewportRendering = ViewportRenderingPreference.Gpu;
+                    ViewportHostOptions resolved = ViewportHostOptions.Resolve(settings);
+                    Assert.Equal(ViewportRenderingPreference.Gpu, resolved.Preference);
+                    Assert.False(resolved.FromEnvironment);
+                }
             }
             finally
             {
