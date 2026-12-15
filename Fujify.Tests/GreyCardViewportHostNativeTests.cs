@@ -21,6 +21,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Fujify.Services;
 using Fujify.Services.PhotoEditor;
 using Xunit;
 using Xunit.Abstractions;
@@ -29,10 +30,9 @@ namespace Fujify.Tests
 {
     /// <summary>
     /// V3: the host against ABI 7 on the real adapter. The software
-    /// adapter's plan is the CPU fallback; the hardware adapter's plan
-    /// offers two-pass and the host still creates the single pass by
-    /// default, draws a synthetic source and releases the device on
-    /// dispose. Without a usable adapter the tests skip with a message.
+    /// adapter's plan is the CPU fallback; the hardware path follows the
+    /// plan's recommended mode, draws a synthetic source and releases
+    /// the device on dispose.
     /// </summary>
     [Trait("Category", "Native")]
     public class GreyCardViewportHostNativeTests : IClassFixture<GcAfterClassFixture>
@@ -52,6 +52,9 @@ namespace Fujify.Tests
 
             public int CreateCalls;
             public int DestroyCalls;
+
+            public GreyCardNative.GreyCardViewportAdapter? QueryViewportAdapter() =>
+                GreyCardNative.QueryViewportAdapter(_flags);
 
             public GreyCardNative.GreyCardViewportPlan? PlanViewport(
                 uint sourceWidth, uint sourceHeight, uint maxEdge, uint flags) =>
@@ -110,6 +113,7 @@ namespace Fujify.Tests
             public IntPtr Handle { get; set; }
 
             public bool HasMasks { get; set; }
+            public int ReadCalls;
 
             public void PrepareEdit(RawEditParameters edit, float baseLiftEv, float frameAspect)
             {
@@ -119,6 +123,7 @@ namespace Fujify.Tests
                 IntPtr imageHandle, int displayWidth, int displayHeight,
                 out int width, out int height, out string? error)
             {
+                ReadCalls++;
                 width = _width;
                 height = _height;
                 error = null;
@@ -160,7 +165,36 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public async Task TheHardwareAdapterCreatesTheSinglePassByDefault()
+        public async Task TheRealAdapterQueryRejectsAnOversizedSourceBeforeAnyDevelop()
+        {
+            Assert.True(GreyCardNative.IsAvailable, "the GreyCard native library must load");
+            var adapter = GreyCardNative.QueryViewportAdapter();
+            var engine = new SyntheticEngine(64, 48) { Handle = (IntPtr)1 };
+            using var host = new GreyCardViewportHost(
+                new GreyCardViewportApi(), engine, preferTwoPass: false,
+                ViewportRenderingPreference.Gpu);
+            var request = new ViewportHostRequest(
+                (IntPtr)1, "oversized", 12000, 7500, new RawEditParameters(), 0f,
+                1600, 1000, 1600f / 12000, 6000f, 3750f, 1);
+
+            ViewportHostResult result = await host.RenderAsync(
+                request, CancellationToken.None);
+
+            Assert.Null(result.Frame);
+            Assert.False(string.IsNullOrWhiteSpace(result.FallbackReason));
+            Assert.Equal(0, engine.ReadCalls);
+            if (adapter != null && adapter.Present)
+            {
+                Assert.Contains("MP", result.FallbackReason);
+            }
+            else
+            {
+                Assert.Contains("adapter", result.FallbackReason);
+            }
+        }
+
+        [Fact]
+        public async Task TheHardwareAdapterUsesThePlanRecommendedMode()
         {
             if (!GreyCardNative.IsAvailable) return;
             var adapter = GreyCardNative.QueryViewportAdapter();
@@ -196,7 +230,7 @@ namespace Fujify.Tests
                 "viewport: {0}x{1}, mode {2}, readback {3} B, plan mode {4}",
                 result.Frame.Width, result.Frame.Height, result.Mode,
                 result.ReadbackBytes, plan.Mode);
-            Assert.Equal(GreyCardNative.GreyCardViewportMode.SinglePass, result.Mode);
+            Assert.Equal(plan.Mode, result.Mode);
             Assert.Equal(1, host.CreatedViewports);
             Assert.Equal(GBytes(256, 192), result.ReadbackBytes);
 

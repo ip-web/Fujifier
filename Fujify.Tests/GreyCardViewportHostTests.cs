@@ -37,14 +37,16 @@ namespace Fujify.Tests
     public class GreyCardViewportHostTests
     {
         private static GreyCardNative.GreyCardViewportPlan Plan(
-            GreyCardNative.GreyCardViewportMode mode, string reason = "test reason")
+            GreyCardNative.GreyCardViewportMode mode, string reason = "test reason",
+            GreyCardNative.GreyCardViewportIntermediate? intermediate = null)
         {
-            return new GreyCardNative.GreyCardViewportPlan(
-                mode, 100, 80, 1600, 1280,
+            GreyCardNative.GreyCardViewportIntermediate format = intermediate ?? (
                 mode == GreyCardNative.GreyCardViewportMode.TwoPass
                     ? GreyCardNative.GreyCardViewportIntermediate.Rgba16Float
-                    : GreyCardNative.GreyCardViewportIntermediate.None,
-                mode == GreyCardNative.GreyCardViewportMode.TwoPass ? 1_024_000UL : 0UL,
+                    : GreyCardNative.GreyCardViewportIntermediate.None);
+            return new GreyCardNative.GreyCardViewportPlan(
+                mode, 100, 80, 1600, 1280,
+                format, format == GreyCardNative.GreyCardViewportIntermediate.None ? 0UL : 1_024_000UL,
                 reason);
         }
 
@@ -52,14 +54,22 @@ namespace Fujify.Tests
         {
             public Func<uint, uint, uint, GreyCardNative.GreyCardViewportPlan?> Plan =
                 (_, _, _) => GreyCardViewportHostTests.Plan(
-                    GreyCardNative.GreyCardViewportMode.TwoPass);
+                    GreyCardNative.GreyCardViewportMode.SinglePass);
+
+            public GreyCardNative.GreyCardViewportAdapter? Adapter =
+                new(true, "Fake GPU", GreyCardNative.GreyCardViewportBackend.Vulkan,
+                    GreyCardNative.GreyCardViewportAdapterType.Discrete,
+                    16384, 2048, 1UL << 30, 8, 8, 65536,
+                    true, true, true, true, true, true);
 
             public int CreateCode = GreyCardNative.Ok;
             public string CreateErrorText = string.Empty;
             public int RenderCode = GreyCardNative.Ok;
             public bool SourceOk = true;
             public bool ViewOk = true;
+            public int FailCreateSingleOnce;
 
+            public int AdapterCalls;
             public int PlanCalls;
             public int CreateCalls;
             public int DestroyCalls;
@@ -81,6 +91,12 @@ namespace Fujify.Tests
 
             private int _nextHandle = 100;
 
+            public GreyCardNative.GreyCardViewportAdapter? QueryViewportAdapter()
+            {
+                AdapterCalls++;
+                return Adapter;
+            }
+
             public GreyCardNative.GreyCardViewportPlan? PlanViewport(
                 uint sourceWidth, uint sourceHeight, uint maxEdge, uint flags)
             {
@@ -92,6 +108,13 @@ namespace Fujify.Tests
             {
                 CreateCalls++;
                 LastCreateMode = mode;
+                if (FailCreateSingleOnce > 0 && mode == (uint)GreyCardNative.GreyCardViewportMode.SinglePass)
+                {
+                    FailCreateSingleOnce--;
+                    viewport = IntPtr.Zero;
+                    error = "the single pass was refused";
+                    return GreyCardNative.ErrNotImplemented;
+                }
                 error = CreateErrorText;
                 if (CreateCode != GreyCardNative.Ok)
                 {
@@ -187,43 +210,47 @@ namespace Fujify.Tests
             float zoom = 0.5f,
             float centerX = 50f,
             float centerY = 40f,
-            ulong generation = 1)
+            ulong generation = 1,
+            int sourceWidth = 100,
+            int sourceHeight = 80)
         {
             return new ViewportHostRequest(
-                (IntPtr)1, identity, 100, 80, edit ?? new RawEditParameters(),
+                (IntPtr)1, identity, sourceWidth, sourceHeight, edit ?? new RawEditParameters(),
                 0f, targetWidth, targetHeight, zoom, centerX, centerY, generation);
         }
 
         private static (GreyCardViewportHost Host, FakeApi Api, FakeEngine Engine) Create(
-            bool twoPass = false)
+            bool twoPass = false,
+            ViewportRenderingPreference preference = ViewportRenderingPreference.Gpu)
         {
             var api = new FakeApi();
             var engine = new FakeEngine();
-            return (new GreyCardViewportHost(api, engine, twoPass), api, engine);
+            return (new GreyCardViewportHost(api, engine, twoPass, preference), api, engine);
         }
 
         [Fact]
-        public async Task TheDefaultIsASinglePassAndTheSettingSelectsTwoPass()
+        public async Task ThePlanRecommendedModeIsUsedAndTwoPassForceIsStrict()
         {
-            var (single, api, _) = Create(twoPass: false);
+            var (recommended, api, _) = Create(twoPass: false);
+            api.Plan = (_, _, _) => Plan(GreyCardNative.GreyCardViewportMode.TwoPass);
             try
             {
-                ViewportHostResult result = await single.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult result = await recommended.RenderAsync(Request(), CancellationToken.None);
                 Assert.NotNull(result.Frame);
-                Assert.Equal((uint)1, api.LastCreateMode);
-                Assert.Equal(GreyCardNative.GreyCardViewportMode.SinglePass, single.LastMode);
+                Assert.Equal((uint)2, api.LastCreateMode);
+                Assert.Equal(GreyCardNative.GreyCardViewportMode.TwoPass, recommended.LastMode);
             }
-            finally { single.Dispose(); }
+            finally { recommended.Dispose(); }
 
-            var (two, api2, _) = Create(twoPass: true);
+            var (forced, api2, _) = Create(twoPass: true);
             try
             {
-                ViewportHostResult result = await two.RenderAsync(Request(), CancellationToken.None);
-                Assert.NotNull(result.Frame);
-                Assert.Equal((uint)2, api2.LastCreateMode);
-                Assert.Equal(GreyCardNative.GreyCardViewportMode.TwoPass, two.LastMode);
+                ViewportHostResult result = await forced.RenderAsync(Request(), CancellationToken.None);
+                Assert.Null(result.Frame);
+                Assert.Contains("two-pass was requested", result.FallbackReason);
+                Assert.Equal(0, api2.CreateCalls);
             }
-            finally { two.Dispose(); }
+            finally { forced.Dispose(); }
         }
 
         [Fact]
@@ -264,6 +291,145 @@ namespace Fujify.Tests
             Assert.Null(result.Frame);
             Assert.Contains("software adapter", result.FallbackReason);
             host.Dispose();
+        }
+
+        [Theory]
+        [InlineData(4, "software adapter")]
+        [InlineData(3, "virtual adapter")]
+        [InlineData(0, "unknown adapter")]
+        public async Task AutoRejectsSoftwareVirtualAndUnknownAdapters(
+            int typeCode, string reason)
+        {
+            var type = (GreyCardNative.GreyCardViewportAdapterType)typeCode;
+            var (host, api, engine) = Create(
+                preference: ViewportRenderingPreference.Auto);
+            api.Adapter = api.Adapter! with { Type = type };
+            try
+            {
+                ViewportHostResult result = await host.RenderAsync(Request(), CancellationToken.None);
+                Assert.Null(result.Frame);
+                Assert.Contains(reason, result.FallbackReason);
+                Assert.Equal(0, api.PlanCalls);
+                Assert.Equal(0, api.CreateCalls);
+                Assert.Equal(0, engine.ReadCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Theory]
+        [InlineData(4)]
+        [InlineData(3)]
+        [InlineData(0)]
+        public async Task GpuAcceptsThoseAdaptersWhenThePlanSaysYes(
+            int typeCode)
+        {
+            var type = (GreyCardNative.GreyCardViewportAdapterType)typeCode;
+            var (host, api, _) = Create(preference: ViewportRenderingPreference.Gpu);
+            api.Adapter = api.Adapter! with { Type = type };
+            try
+            {
+                ViewportHostResult result = await host.RenderAsync(Request(), CancellationToken.None);
+                Assert.NotNull(result.Frame);
+                Assert.Equal(1, api.CreateCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task AnIntegratedSourcePast26MegapixelsIsRejectedBeforeDevelop()
+        {
+            var (host, api, engine) = Create(preference: ViewportRenderingPreference.Gpu);
+            api.Adapter = api.Adapter! with
+            {
+                Type = GreyCardNative.GreyCardViewportAdapterType.Integrated
+            };
+            try
+            {
+                ViewportHostResult result = await host.RenderAsync(
+                    Request(sourceWidth: 6000, sourceHeight: 5000), CancellationToken.None);
+                Assert.Null(result.Frame);
+                Assert.Contains("26 MP", result.FallbackReason);
+                Assert.Equal(0, api.PlanCalls);
+                Assert.Equal(0, engine.ReadCalls);
+                Assert.Equal(0, api.CreateCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task EveryOtherAdapterIsCappedAt80MegapixelsBeforeDevelop()
+        {
+            var (host, api, engine) = Create(preference: ViewportRenderingPreference.Gpu);
+            try
+            {
+                ViewportHostResult result = await host.RenderAsync(
+                    Request(sourceWidth: 9000, sourceHeight: 9000), CancellationToken.None);
+                Assert.Null(result.Frame);
+                Assert.Contains("80 MP", result.FallbackReason);
+                Assert.Equal(0, engine.ReadCalls);
+                Assert.Equal(0, api.CreateCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task AFullSourceLongerThanTheAdapterTextureSideIsRejectedBeforeDevelop()
+        {
+            var (host, api, engine) = Create(preference: ViewportRenderingPreference.Gpu);
+            api.Adapter = api.Adapter! with { MaxTexture2d = 8192 };
+            try
+            {
+                ViewportHostResult result = await host.RenderAsync(
+                    Request(sourceWidth: 9000, sourceHeight: 1000), CancellationToken.None);
+                Assert.Null(result.Frame);
+                Assert.Contains("8192", result.FallbackReason);
+                Assert.Equal(0, engine.ReadCalls);
+                Assert.Equal(0, api.CreateCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task ARefusedSinglePassIsRetriedOnceWithTwoPass()
+        {
+            var (host, api, _) = Create(preference: ViewportRenderingPreference.Gpu);
+            api.Plan = (_, _, _) => Plan(
+                GreyCardNative.GreyCardViewportMode.SinglePass,
+                intermediate: GreyCardNative.GreyCardViewportIntermediate.Rgba16Float);
+            api.FailCreateSingleOnce = 1;
+            try
+            {
+                ViewportHostResult result = await host.RenderAsync(Request(), CancellationToken.None);
+                Assert.NotNull(result.Frame);
+                Assert.Equal(2, api.CreateCalls);
+                Assert.Equal((uint)GreyCardNative.GreyCardViewportMode.TwoPass, api.LastCreateMode);
+                Assert.Equal(GreyCardNative.GreyCardViewportMode.TwoPass, host.LastMode);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task AFailedImageStaysCpuButANewHostForAnotherImageRetries()
+        {
+            var (first, api, _) = Create();
+            api.Plan = (_, _, _) => Plan(
+                GreyCardNative.GreyCardViewportMode.Cpu, "the first image cannot use the GPU");
+            try
+            {
+                ViewportHostResult failed = await first.RenderAsync(
+                    Request(identity: "first"), CancellationToken.None);
+                Assert.Null(failed.Frame);
+                Assert.NotNull(first.FailedReason);
+            }
+            finally { first.Dispose(); }
+
+            api.Plan = (_, _, _) => Plan(GreyCardNative.GreyCardViewportMode.SinglePass);
+            using var second = new GreyCardViewportHost(
+                api, new FakeEngine(), preferTwoPass: false,
+                ViewportRenderingPreference.Gpu);
+            ViewportHostResult retried = await second.RenderAsync(
+                Request(identity: "second"), CancellationToken.None);
+            Assert.NotNull(retried.Frame);
         }
 
         [Fact]
@@ -415,7 +581,7 @@ namespace Fujify.Tests
             var engine = new FakeEngine();
             for (int i = 0; i < 20; i++)
             {
-                var host = new GreyCardViewportHost(api, engine, preferTwoPass: i % 2 == 1);
+                var host = new GreyCardViewportHost(api, engine, preferTwoPass: false);
                 ViewportHostResult result = await host.RenderAsync(
                     Request(identity: $"cycle-{i}"), CancellationToken.None);
                 Assert.NotNull(result.Frame);
