@@ -40,6 +40,7 @@ namespace Fujify.ViewModels
         private GreyCardViewportHost? _viewportHost;
         private bool _viewportHostResolved;
         private string _viewportHostStatus = string.Empty;
+        private string? _viewportHostCpuReason;
 
         /// <summary>The host's path and its fallback, shown in the
         /// timing strip. Empty when the developer setting is off.</summary>
@@ -67,6 +68,9 @@ namespace Fujify.ViewModels
             ViewportHostOptions options = ViewportHostOptions.Resolve(_settingsService?.Settings);
             if (!options.Enabled)
             {
+                _viewportHostCpuReason = options.FromEnvironment
+                    ? "disabled by FUJIFY_VIEWPORT_HOST"
+                    : "selected in settings";
                 return false;
             }
 
@@ -74,15 +78,12 @@ namespace Fujify.ViewModels
                 _renderEngineSeam, _settingsService?.Settings);
             if (host == null)
             {
-                SetViewportHostStatus(
-                    "GPU viewport needs the available GreyCard engine; using the CPU preview");
+                _viewportHostCpuReason = "GreyCard engine unavailable";
                 return false;
             }
 
             _viewportHost = host;
-            SetViewportHostStatus(options.ForceTwoPass
-                ? "GPU viewport (two-pass)"
-                : "GPU viewport");
+            _viewportHostCpuReason = null;
             return true;
         }
 
@@ -105,6 +106,7 @@ namespace Fujify.ViewModels
             GreyCardViewportHost? host = _viewportHost;
             _viewportHost = null;
             _viewportHostResolved = false;
+            _viewportHostCpuReason = null;
             host?.Dispose();
         }
 
@@ -160,7 +162,43 @@ namespace Fujify.ViewModels
             zoom = dstWidth / (float)Math.Max(1, roiWidth);
         }
 
-        private bool CanUseViewportHost(
+        internal static string? CpuGateReason(
+            bool isGreyCardImage,
+            bool compareOriginal,
+            bool isCropMode,
+            bool beforeAfter,
+            EditorViewportMode viewportMode,
+            bool hasOverlayMask,
+            bool visualizePointColor,
+            bool visualizeSpots,
+            bool geometryIsIdentity,
+            bool hasMaskModifications,
+            bool hasRetouchOrLensBlur)
+        {
+            if (!isGreyCardImage) return "GreyCard image required";
+            if (isCropMode) return "crop active";
+            if (compareOriginal) return "compare original";
+            if (beforeAfter) return "before/after view";
+            if (viewportMode != EditorViewportMode.Loupe)
+            {
+                return viewportMode switch
+                {
+                    EditorViewportMode.Compare => "compare view",
+                    EditorViewportMode.Reference => "reference view",
+                    EditorViewportMode.Survey => "survey view",
+                    _ => "alternate viewport mode"
+                };
+            }
+            if (hasOverlayMask) return "mask overlay";
+            if (visualizePointColor) return "point colour preview";
+            if (visualizeSpots) return "spot overlay";
+            if (!geometryIsIdentity) return "geometry active";
+            if (hasMaskModifications) return "masks";
+            if (hasRetouchOrLensBlur) return "retouch or lens blur";
+            return null;
+        }
+
+        private string? ViewportHostCpuReason(
             IOpenImage? image,
             RawEditParameters edit,
             bool compare,
@@ -168,14 +206,19 @@ namespace Fujify.ViewModels
             PointColorTarget? visualizePointColor,
             bool visualizeSpots)
         {
-            if (_viewportHost == null) return false;
-            if (image is not GreyCardOpenImage) return false;
-            if (compare || IsCropMode) return false;
-            if (overlayMaskId != null || visualizePointColor != null || visualizeSpots) return false;
-            if (!GreyCardViewportHost.GeometryIsIdentity(edit)) return false;
-            if (edit.HasAnyMaskModifications) return false;
-            if (edit.HasRetouchOrLensBlurModifications) return false;
-            return true;
+            if (_viewportHost == null) return _viewportHostCpuReason ?? "GPU viewport unavailable";
+            return CpuGateReason(
+                image is GreyCardOpenImage,
+                compare,
+                IsCropMode,
+                IsBeforeAfterActive,
+                ViewportMode,
+                overlayMaskId != null,
+                visualizePointColor != null,
+                visualizeSpots,
+                GreyCardViewportHost.GeometryIsIdentity(edit),
+                edit.HasAnyMaskModifications,
+                edit.HasRetouchOrLensBlurModifications);
         }
 
         private async Task<ViewportHostAttempt> RenderViewportHostAsync(
@@ -206,12 +249,11 @@ namespace Fujify.ViewModels
             }
             if (result.Frame != null)
             {
-                string mode = result.Mode == GreyCardViewportMode.TwoPass ? "two-pass" : "single-pass";
-                SetViewportHostStatus($"GPU viewport ({mode})");
+                SetViewportHostStatus(result.Status);
                 return new ViewportHostAttempt(result.Frame, false, null);
             }
             string reason = result.FallbackReason ?? "the viewport is unavailable";
-            SetViewportHostStatus($"GPU viewport: {reason}; using the CPU preview");
+            SetViewportHostStatus(result.Status);
             return new ViewportHostAttempt(null, false, reason);
         }
     }

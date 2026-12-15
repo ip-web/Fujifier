@@ -110,8 +110,16 @@ namespace Fujify.Services.PhotoEditor
         GreyCardViewportMode Mode,
         long ReadbackBytes,
         bool Superseded,
-        string? FallbackReason)
+        string? FallbackReason,
+        GreyCardViewportBackend Backend = GreyCardViewportBackend.Unknown,
+        string? AdapterName = null)
     {
+        public string Status => Frame != null
+            ? GreyCardViewportHost.GpuStatus(AdapterName, Backend, Mode)
+            : string.IsNullOrWhiteSpace(FallbackReason)
+                ? string.Empty
+                : GreyCardViewportHost.CpuStatus(FallbackReason);
+
         public static ViewportHostResult Fallback(string reason) =>
             new(null, GreyCardViewportMode.Cpu, 0, false, reason);
 
@@ -359,6 +367,25 @@ namespace Fujify.Services.PhotoEditor
 
         internal const ulong IntegratedSourceCapPixels = 26_000_000;
         internal const ulong GeneralSourceCapPixels = 80_000_000;
+
+        internal static string CpuStatus(string reason) => $"CPU: {reason}";
+
+        internal static string GpuStatus(
+            string? adapterName, GreyCardViewportBackend backend, GreyCardViewportMode mode)
+        {
+            string adapter = string.IsNullOrWhiteSpace(adapterName) ? "unknown adapter" : adapterName;
+            string backendName = backend switch
+            {
+                GreyCardViewportBackend.Vulkan => "Vulkan",
+                GreyCardViewportBackend.Metal => "Metal",
+                GreyCardViewportBackend.Dx12 => "DX12",
+                GreyCardViewportBackend.Gl => "GLES",
+                GreyCardViewportBackend.BrowserWebGpu => "WebGPU",
+                _ => "unknown backend"
+            };
+            string modeName = mode == GreyCardViewportMode.TwoPass ? "two-pass" : "single-pass";
+            return $"GPU: {adapter} · {backendName} · {modeName}";
+        }
 
         public GreyCardViewportHost(
             IGreyCardViewportApi api, IViewportHostEngine engine, bool preferTwoPass,
@@ -786,7 +813,8 @@ namespace Fujify.Services.PhotoEditor
                     new PreviewFrame(
                         bgra, width, height, width * 4, 0, 0, width, height, 1.0,
                         GreyCardRenderEngine.BuildHistogram(bgra), null, request.Generation),
-                    _mode, bytes, false, null);
+                    _mode, bytes, false, null,
+                    adapter?.Backend ?? GreyCardViewportBackend.Unknown, adapter?.Name);
             }
         }
 

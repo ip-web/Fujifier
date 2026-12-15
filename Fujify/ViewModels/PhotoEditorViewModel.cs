@@ -5473,12 +5473,17 @@ namespace Fujify.ViewModels
                 EnsureViewportHost();
                 PreviewFrame frame;
                 bool hosted = false;
-                if (seamImage is GreyCardOpenImage greyImage &&
-                    greyImage.Width == raw.Width && greyImage.Height == raw.Height &&
-                    CanUseViewportHost(
-                        seamImage, snapshot, compare, overlayMaskId,
-                        visualizePointColor, false))
+                string? hostCpuReason = ViewportHostCpuReason(
+                    seamImage, snapshot, compare, overlayMaskId, visualizePointColor, false);
+                GreyCardOpenImage? greyImage = seamImage as GreyCardOpenImage;
+                if (hostCpuReason == null &&
+                    (greyImage == null || greyImage.Width != raw.Width || greyImage.Height != raw.Height))
                 {
+                    hostCpuReason = "full-resolution GreyCard image unavailable";
+                }
+                if (hostCpuReason == null)
+                {
+                    greyImage = (GreyCardOpenImage)seamImage;
                     RoiHostView(
                         wOut, hOut, out int hostWidth, out int hostHeight, out float hostZoom);
                     ViewportHostAttempt attempt = await RenderViewportHostAsync(
@@ -5493,6 +5498,7 @@ namespace Fujify.ViewModels
                 }
                 else
                 {
+                    SetViewportHostStatus(GreyCardViewportHost.CpuStatus(hostCpuReason!));
                     frame = await _renderEngineSeam.RenderPreviewAsync(
                         seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct)
                         .ConfigureAwait(false);
@@ -5670,12 +5676,16 @@ namespace Fujify.ViewModels
                 EnsureViewportHost();
                 PreviewFrame frame;
                 bool hosted = false;
-                if (!ReferenceEquals(raw, _activeFullRaw) &&
-                    CanUseViewportHost(
-                        seamImage, snapshot, compare, overlayMaskId,
-                        visualizePointColor, false) &&
-                    seamImage is GreyCardOpenImage greyImage)
+                string? hostCpuReason = ViewportHostCpuReason(
+                    seamImage, snapshot, compare, overlayMaskId, visualizePointColor, false);
+                GreyCardOpenImage? greyImage = seamImage as GreyCardOpenImage;
+                if (hostCpuReason == null && ReferenceEquals(raw, _activeFullRaw))
                 {
+                    hostCpuReason = "full-resolution fit uses CPU";
+                }
+                if (hostCpuReason == null)
+                {
+                    greyImage = (GreyCardOpenImage)seamImage;
                     WholeHostView(
                         greyImage.Metadata.DisplayWidth, greyImage.Metadata.DisplayHeight,
                         out int hostWidth, out int hostHeight, out float hostZoom);
@@ -5692,6 +5702,7 @@ namespace Fujify.ViewModels
                 }
                 else
                 {
+                    SetViewportHostStatus(GreyCardViewportHost.CpuStatus(hostCpuReason!));
                     frame = await _renderEngineSeam.RenderPreviewAsync(
                         seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct)
                         .ConfigureAwait(false);

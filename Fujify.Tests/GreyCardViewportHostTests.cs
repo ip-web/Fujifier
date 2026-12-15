@@ -254,6 +254,31 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task TheStatusNamesTheAdapterBackendModeAndCpuReason()
+        {
+            var (host, api, _) = Create();
+            api.Plan = (_, _, _) => Plan(GreyCardNative.GreyCardViewportMode.TwoPass);
+            try
+            {
+                ViewportHostResult gpu = await host.RenderAsync(Request(), CancellationToken.None);
+                Assert.NotNull(gpu.Frame);
+                Assert.Equal("GPU: Fake GPU · Vulkan · two-pass", gpu.Status);
+            }
+            finally { host.Dispose(); }
+
+            var (cpuHost, cpuApi, _) = Create();
+            cpuApi.Plan = (_, _, _) => Plan(
+                GreyCardNative.GreyCardViewportMode.Cpu, "masks");
+            try
+            {
+                ViewportHostResult cpu = await cpuHost.RenderAsync(Request(), CancellationToken.None);
+                Assert.Null(cpu.Frame);
+                Assert.Equal("CPU: masks", cpu.Status);
+            }
+            finally { cpuHost.Dispose(); }
+        }
+
+        [Fact]
         public async Task ACpuPlanFallsBackAndNeverCreatesAViewport()
         {
             var (host, api, engine) = Create();

@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -51,6 +51,35 @@ namespace Fujify.Tests
             Assert.IsType<GreyCardOpenImage>(GetField(vm, "_activePreviewOpenImage"));
             Assert.IsType<GreyCardOpenImage>(GetField(vm, "_activeFullOpenImage"));
             Assert.IsType<GreyCardOpenImage>(GetField(vm, "_activeSeamDisplayImage"));
+        }
+
+        [Fact]
+        public void CpuGateReasonsCoverEveryFallbackAndItsStatusText()
+        {
+            static string? Gate(
+                bool greyCard = true, bool compare = false, bool crop = false,
+                bool beforeAfter = false, EditorViewportMode mode = EditorViewportMode.Loupe,
+                bool maskOverlay = false, bool pointColor = false, bool spots = false,
+                bool geometry = true, bool masks = false, bool retouch = false) =>
+                PhotoEditorViewModel.CpuGateReason(
+                    greyCard, compare, crop, beforeAfter, mode, maskOverlay,
+                    pointColor, spots, geometry, masks, retouch);
+
+            Assert.Null(Gate());
+            Assert.Equal("GreyCard image required", Gate(greyCard: false));
+            Assert.Equal("crop active", Gate(crop: true));
+            Assert.Equal("compare original", Gate(compare: true));
+            Assert.Equal("before/after view", Gate(beforeAfter: true));
+            Assert.Equal("compare view", Gate(mode: EditorViewportMode.Compare));
+            Assert.Equal("reference view", Gate(mode: EditorViewportMode.Reference));
+            Assert.Equal("survey view", Gate(mode: EditorViewportMode.Survey));
+            Assert.Equal("mask overlay", Gate(maskOverlay: true));
+            Assert.Equal("point colour preview", Gate(pointColor: true));
+            Assert.Equal("spot overlay", Gate(spots: true));
+            Assert.Equal("geometry active", Gate(geometry: false));
+            Assert.Equal("masks", Gate(masks: true));
+            Assert.Equal("retouch or lens blur", Gate(retouch: true));
+            Assert.Equal("CPU: crop active", GreyCardViewportHost.CpuStatus(Gate(crop: true)!));
         }
 
         private static PhotoEditorViewModel CreateVm(out GreyCardFakeSeam seam, string path)
