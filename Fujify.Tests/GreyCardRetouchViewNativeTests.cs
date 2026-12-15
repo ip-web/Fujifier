@@ -35,7 +35,7 @@ namespace Fujify.Tests
     /// Skips without the GreyCard DLL or the repo test RAW.
     /// </summary>
     [Collection("RenderEngineContract")]
-    [Trait("Category", "Native")]
+    [Trait("Category", "Slow")]
     public class GreyCardRetouchViewNativeTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

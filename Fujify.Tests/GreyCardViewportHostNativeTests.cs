@@ -34,7 +34,7 @@ namespace Fujify.Tests
     /// plan's recommended mode, draws a synthetic source and releases
     /// the device on dispose.
     /// </summary>
-    [Trait("Category", "Native")]
+    [Trait("Category", "Slow")]
     public class GreyCardViewportHostNativeTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

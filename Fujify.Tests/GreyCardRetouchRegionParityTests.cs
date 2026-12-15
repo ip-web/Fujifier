@@ -33,7 +33,7 @@ namespace Fujify.Tests
     /// tolerance: two 8-bit codes per channel.
     /// </summary>
     [Collection("RenderEngineContract")]
-    [Trait("Category", "Native")]
+    [Trait("Category", "Slow")]
     public class GreyCardRetouchRegionParityTests : IClassFixture<GcAfterClassFixture>
     {
         private const float Tolerance = 2f;

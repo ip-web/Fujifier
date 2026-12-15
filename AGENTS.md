@@ -20,7 +20,7 @@ Data flow: import (`DialogService`/SAF/picker → `MainViewModel` queue) → con
 |---|---|
 | Restore | `dotnet restore Fujify/Fujify.csproj` · `dotnet restore Fujify.Tests/Fujify.Tests.csproj` |
 | Dev build | `dotnet build Fujify/Fujify.csproj -c Debug -f net10.0 -r win-x64 --no-self-contained` |
-| Test | `dotnet test Fujify.Tests/Fujify.Tests.csproj -c Release --blame-hang --blame-hang-timeout 2m` |
+| Test | `pwsh scripts/run-tests-batched.ps1` (Fast+Native, one class per test-host process) · `-All` for the full gate; see `Fujify.Tests/AGENTS.md` |
 | Publish desktop | `dotnet publish Fujify/Fujify.csproj -f net10.0 -c Release -r <RID> --self-contained true -o ./publish/<RID>` (RID: win-x64/win-arm64/linux-x64/osx-arm64/osx-x64) |
 | Native (Linux) | `cargo build --release` in `native/dnglab_ffi`; `cargo build --lib --release` in `tools/Raw2Raf` |
 | Native (macOS) | `cargo build --release --target aarch64-apple-darwin` (and `x86_64-apple-darwin`) in crate dir |
@@ -73,7 +73,7 @@ Run desktop via the built `Fujifier` executable (`.vscode/launch.json`). CLI: `F
 - Version: released 2.2.1 (csproj is source of truth); v3 in development. Do not bump versions unless asked.
 
 ## Before completing a task
-- [ ] Build affected project(s); run `Fujify.Tests` with `--blame-hang` (see `Fujify.Tests/AGENTS.md`).
+- [ ] Build affected project(s); run the default `Fujify.Tests` loop (`pwsh scripts/run-tests-batched.ps1`, see `Fujify.Tests/AGENTS.md`).
 - [ ] New `.cs` has GPLv3 header; follows MVVM/FFI/error conventions and `.editorconfig`.
 - [ ] Core stays platform-neutral; rebuild natives for changed Rust; keep CPU/GPU/GLSL color parity.
 - [ ] No secrets/generated/vendored/binary files staged; no speculative commands.

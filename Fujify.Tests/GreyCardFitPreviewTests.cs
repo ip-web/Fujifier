@@ -47,7 +47,6 @@ namespace Fujify.Tests
             if (!DngLabNative.IsAvailable) return;
             EnsureAvalonia();
             var seam = new GreyCardSeam();
-            var thumb = new FujifySeam();
             var vm = new PhotoEditorViewModel(
                 new NoopDialogService(),
                 new ThumbnailService(),
@@ -201,66 +200,6 @@ seam);
 
             public void Cancel() { }
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-        }
-
-        private sealed class FujifySeam : IRenderEngine
-        {
-            private RawEditParameters _edit = new();
-
-            public RenderEngineKind Kind => RenderEngineKind.Fujify;
-
-            public RenderEngineCapabilities Capabilities { get; } = new(
-                RenderEngineKind.Fujify,
-                IsAvailable: true, SupportsRoi: true, SupportsDraft: true, SupportsCompare: true,
-                SupportsMaskOverlay: true, SupportsScopes: false, SupportsExport: false,
-                FallbackReason: null, SupportsPreview: true);
-
-            public Task<IOpenImage> OpenAsync(
-                string path, RenderOpenOptions? options = null, CancellationToken ct = default) =>
-                Task.FromResult<IOpenImage>(new MemoryOpenImage(
-                    Raw(400, 300), Raw(200, 150), true, Metadata(400, 300, full: true),
-                    sourcePath: null));
-
-            public void SetEdit(RawEditParameters edit) => _edit = edit;
-            public RawEditParameters GetEdit() => _edit;
-
-            public Task<float> ComputeBaseLiftAsync(
-                string rawPath, IOpenImage image, int fujiDevelopmentDr, CancellationToken ct = default) =>
-                Task.FromResult(0f);
-
-            public Task<PreviewFrame> RenderPreviewAsync(
-                IOpenImage image, RawEditParameters edit, float baseLiftEv,
-                float asShotKelvin, float asShotTint, RenderPreviewRequest request,
-                CancellationToken ct = default) => throw new NotSupportedException();
-
-            public Task<(int Width, int Height)> GetPreviewSizeAsync(
-                IOpenImage image, RawEditParameters edit, bool useFullResolution,
-                bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
-                Task.FromResult((200, 150));
-
-            public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
-                IOpenImage image, RawEditParameters edit, float baseLiftEv, float asShotKelvin,
-                float asShotTint, RenderPreviewRequest request, CancellationToken ct = default) =>
-                Task.FromResult<LinearPreviewFrame?>(null);
-
-            public Task ExportAsync(
-                string rawPath, string outputPath, RawEditParameters edit, PhotoExportSettings settings,
-                int fujiDevelopmentDr = 100, float? overrideBaseLiftEv = null,
-                IProgress<RenderProgress>? progress = null, CancellationToken ct = default) =>
-                Task.CompletedTask;
-
-            public Task<ScopeData?> ComputeScopesAsync(
-                byte[] bgra, int width, int height, ScopeKind kind, int outWidth, int outHeight,
-                CancellationToken ct = default) => Task.FromResult<ScopeData?>(null);
-
-            public void Cancel() { }
-            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-
-            private static DecodedLinearRaw Raw(int w, int h) =>
-                new(new float[w * h * 3], w, h,
-                    [1f, 1f, 1f, 1f],
-                    [1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f],
-                    0f, 1, false);
         }
 
         private sealed class NoopMetadataService : IMetadataService

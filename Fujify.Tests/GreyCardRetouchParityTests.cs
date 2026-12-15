@@ -29,7 +29,7 @@ using Xunit.Abstractions;
 namespace Fujify.Tests
 {
     [Collection("RenderEngineContract")]
-    [Trait("Category", "Native")]
+    [Trait("Category", "Slow")]
     public class GreyCardRetouchParityTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

@@ -53,8 +53,6 @@ namespace Fujify.Tests
         [InlineData(RenderEngineKind.GreyCard, false, 0, 0, 1600, 1000)]
         [InlineData(RenderEngineKind.GreyCard, false, 1600, 1000, 1200, 800)]
         [InlineData(RenderEngineKind.GreyCard, true, 1600, 1000, 0, 0)]
-        [InlineData(RenderEngineKind.Fujify, false, 1600, 1000, 0, 0)]
-        [InlineData(RenderEngineKind.Fujify, true, 0, 0, 1600, 1000)]
         public void Load_ProducesAPreviewWithoutToolActivation(
             RenderEngineKind kind, bool withSpot,
             int beforeWidth, int beforeHeight, int afterWidth, int afterHeight)
@@ -190,10 +188,6 @@ namespace Fujify.Tests
             // path has no RAW behind it, so the primary fake must carry the
             // pixels itself or the load stops before the first render.
             var seam = new FakeSeam(kind) { OpenFujifyPixels = true };
-            var thumb = new FakeSeam(RenderEngineKind.Fujify)
-            {
-                OpenFujifyPixels = true
-            };
             var vm = new PhotoEditorViewModel(
                 new NoopDialogService(),
                 new ThumbnailService(),

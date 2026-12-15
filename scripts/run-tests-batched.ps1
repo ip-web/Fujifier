@@ -211,7 +211,12 @@ function Start-ClassRun {
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $proc = Start-Process -FilePath 'dotnet' -ArgumentList $testArgs -WorkingDirectory $root `
         -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err" `
-        -Environment @{ FUJIFY_TEST_MEMORY_LOG = $memFile }
+        -Environment @{
+            FUJIFY_TEST_MEMORY_LOG = $memFile
+            # The process exits after this class, so a blocking compacting GC
+            # in GcAfterClassFixture buys nothing and can cost tens of seconds.
+            FUJIFY_TEST_CLASS_PER_PROCESS = '1'
+        }
     return [pscustomobject]@{
         Name = $Name
         Proc = $proc

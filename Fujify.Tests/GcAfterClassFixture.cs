@@ -31,6 +31,14 @@ namespace Fujify.Tests
     {
         public void Dispose()
         {
+            // The per-class runner exits the host right after the class, which
+            // already releases its large arrays. A forced compacting collection
+            // there just burns seconds; keep it only for a shared multi-class host.
+            if (Environment.GetEnvironmentVariable("FUJIFY_TEST_CLASS_PER_PROCESS") == "1")
+            {
+                return;
+            }
+
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
             GC.WaitForPendingFinalizers();
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);

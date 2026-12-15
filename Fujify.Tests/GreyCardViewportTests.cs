@@ -36,7 +36,7 @@ namespace Fujify.Tests
     /// viewport reports so and the tests skip; nothing fails for want of
     /// a GPU.
     /// </summary>
-    [Trait("Category", "Native")]
+    [Trait("Category", "Slow")]
     public class GreyCardViewportTests : IClassFixture<GcAfterClassFixture>
     {
         private readonly ITestOutputHelper _output;

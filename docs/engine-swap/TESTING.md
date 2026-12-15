@@ -5,6 +5,18 @@ The suite runs one test class per test-host process
 from accumulating into the next and makes abort attribution obvious (see
 `TEST_FLAKE.md`).
 
+Since 2026-12-15 the default loop is the batched runner's Fast+Native set.
+Study is opt-in only (`-Category Study`); CI adds `--filter "Category!=Study"`.
+Heavy real-RAW parity classes moved from Native to Slow, and the diagnostics-
+only `GreyCardColorDiagnosticsTests` moved from Slow to Study. The tier lists
+and timings below are historical measurements and may predate that split.
+The no-assertion latency benchmarks (`GreyCardRetouchLatencyTests`,
+`GreyCardSliderLatencyTests`) and the diagnostics-only classes
+(`GreyCardColorDiagnosticsTests`, `GreyCardColorFitTests`,
+`GreyCardDatasetAuditTests`, `GreyCardShoulderStudyTests`) were removed the
+same day; their results stay in the S20/S23/S24/S25/S40/S42 docs and the code
+remains in git history.
+
 Measured on 2026-12-03/04: Windows x64, .NET SDK 10.0.402, Release, rustc
 1.99.1, with the local `test_files/` and `fuji_samples/` present.
 
