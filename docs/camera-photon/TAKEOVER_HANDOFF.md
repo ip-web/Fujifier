@@ -37,12 +37,12 @@ native/) — read the relevant one before editing.
   stale ABI-version asserts, stale greycard manifest, broken Android head, atlas transposition).
 
 ## 3. Live state (verify; snapshot 2026-12-14)
-- Mirror of master here used tip `5bc5cea` (camera recipe-drawer unification, feat `59e681a` on `ef42f95`);
-  before it `af4ceb2` is the Spektrafilm milestone gate record (`0627019` + S7 merge `34e7a71`), S6
-  `8060027`/`98d7f15`, S5 `256377e`/`9cb9413`. The full `-All` gate is green (§7 item 3); the camera UI
-  fixes and the landscape work are code-complete, so every remaining camera item needs the owner's phone
-  check. Cleanup done: **5 worktrees** (main, engine-switch, delete-old-engine, mask-fix,
-  viewport-native), **7 branches**.
+- Mirror of master here used tip `e643ed4` (camera portrait-preview/persist-look merge, feat `0b0c3e7` on
+  `dcc32f8`); before it `5bc5cea` (recipe-drawer unification, feat `59e681a`), `af4ceb2` (Spektrafilm
+  milestone gate record), S7 `34e7a71`, S6 `8060027`/`98d7f15`, S5 `256377e`/`9cb9413`. The full `-All`
+  gate is green (§7 item 3); the camera UI fixes and the landscape work are code-complete, so every
+  remaining camera item needs the owner's phone check. Cleanup done: **5 worktrees** (main, engine-switch,
+  delete-old-engine, mask-fix, viewport-native), **7 branches**.
 - Canonical byte-identity test: `Fujify.Tests/GreyCardByteIdentityTests.cs` (baseline `f8f006eb…`). Keep 6/6.
 - Untracked-but-protected in main tree: `PROJECT_HANDOFF.md`, `cpde_review.txt`, `fuji_samples/`; user tooling
   `scripts/build-android-signed.cmd` (Debug-key signed Release APK quick action → `dist/Fujifier-android-arm64-
@@ -158,6 +158,13 @@ Hasselblad Phocus `research/phocus_glsl`, Snapseed, Oplus, Apple Depth Pro, bran
   fotufilm and spektrafilm are gitignored, so an APK built in a fresh worktree is ~47.6 MB and has no engine
   native, while the main tree builds ~61.5 MB with all four. Always build the APK in the main tree, or copy
   the `.so` files into the worktree first; check the size before handing a device build over.
+- The Android GL viewfinder has **no histogram feed**: `HistLumaPoints` comes only from the CPU frame loop,
+  so the histogram overlay is gated by `HasHistogramData` and stays hidden on device until a GL histogram
+  exists. (Deferred item — do not "fix" the empty box by showing fake data.)
+- Portrait preview is top-aligned and capped above the chrome band (`CameraHudLayout.ComputePreviewRect`), and
+  every overlay (frame slot, GPU surface, framing grid) reads that one rect. The grid must stay tied to it.
+- Camera engine + look now persist in `CameraSettings` (`RenderingEngine`, stock/film/paper/options, look
+  sliders) through `PersistCameraLook`, restored by `ApplyPersistedCameraLook` at camera start.
 
 ## 9. Commands
 - Full gate (milestones only): `pwsh scripts/run-tests-batched.ps1 -All`
