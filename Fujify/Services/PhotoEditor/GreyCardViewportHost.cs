@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -27,42 +28,61 @@ using static Fujify.Services.PhotoEditor.GreyCardNative;
 
 namespace Fujify.Services.PhotoEditor
 {
-    /// <summary>V3: the developer switch and the mode it selects. Off is
-    /// master's behavior; the host is single-pass unless two-pass is
-    /// asked for and the plan allows it.</summary>
-    internal sealed record ViewportHostOptions(bool Enabled, bool TwoPass)
+    /// <summary>The viewport-rendering preference after the settings and
+    /// environment override have been resolved. CPU is the default.</summary>
+    internal sealed record ViewportHostOptions(
+        ViewportRenderingPreference Preference,
+        bool ForceTwoPass,
+        bool FromEnvironment = false)
     {
         public const string EnvironmentVariable = "FUJIFY_VIEWPORT_HOST";
 
-        public static readonly ViewportHostOptions Off = new(false, false);
+        private static int _invalidEnvironmentLogged;
 
-        /// <summary>The environment variable wins over the saved
-        /// setting, as the render-engine switch does. "two" (or
-        /// "two-pass") also turns the host on.</summary>
+        public static readonly ViewportHostOptions Off =
+            new(ViewportRenderingPreference.Cpu, false);
+
+        public bool Enabled => Preference != ViewportRenderingPreference.Cpu;
+
+        /// <summary>The environment variable wins over the saved setting.
+        /// Only the documented values are accepted; an unknown value is
+        /// ignored rather than enabling the host.</summary>
         public static ViewportHostOptions Resolve(AppSettings? settings)
         {
             string? requested = Environment.GetEnvironmentVariable(EnvironmentVariable);
-            if (string.IsNullOrWhiteSpace(requested))
+            if (!string.IsNullOrWhiteSpace(requested))
             {
-                return new ViewportHostOptions(
-                    settings?.EditorViewportHost ?? false,
-                    settings?.EditorViewportHostTwoPass ?? false);
+                string value = requested.Trim();
+                if (value.Equals("auto", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new ViewportHostOptions(ViewportRenderingPreference.Auto, false, true);
+                }
+                if (value.Equals("gpu", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new ViewportHostOptions(ViewportRenderingPreference.Gpu, false, true);
+                }
+                if (value.Equals("two-pass", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new ViewportHostOptions(ViewportRenderingPreference.Gpu, true, true);
+                }
+                if (value.Equals("cpu", StringComparison.OrdinalIgnoreCase) ||
+                    value.Equals("off", StringComparison.OrdinalIgnoreCase) ||
+                    value.Equals("0", StringComparison.OrdinalIgnoreCase) ||
+                    value.Equals("false", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new ViewportHostOptions(ViewportRenderingPreference.Cpu, false, true);
+                }
+
+                if (Interlocked.Exchange(ref _invalidEnvironmentLogged, 1) == 0)
+                {
+                    Debug.WriteLine(
+                        $"[GreyCardViewportHost] Ignoring invalid {EnvironmentVariable}='{requested}'.");
+                }
             }
 
-            string value = requested.Trim();
-            if (value.Equals("two", StringComparison.OrdinalIgnoreCase) ||
-                value.Equals("two-pass", StringComparison.OrdinalIgnoreCase) ||
-                value.Equals("2", StringComparison.OrdinalIgnoreCase))
-            {
-                return new ViewportHostOptions(true, true);
-            }
-            if (value.Equals("off", StringComparison.OrdinalIgnoreCase) ||
-                value.Equals("0", StringComparison.OrdinalIgnoreCase) ||
-                value.Equals("false", StringComparison.OrdinalIgnoreCase))
-            {
-                return Off;
-            }
-            return new ViewportHostOptions(true, false);
+            return new ViewportHostOptions(
+                settings?.ViewportRendering ?? ViewportRenderingPreference.Cpu,
+                settings?.LegacyViewportTwoPass ?? false);
         }
     }
 
@@ -90,8 +110,16 @@ namespace Fujify.Services.PhotoEditor
         GreyCardViewportMode Mode,
         long ReadbackBytes,
         bool Superseded,
-        string? FallbackReason)
+        string? FallbackReason,
+        GreyCardViewportBackend Backend = GreyCardViewportBackend.Unknown,
+        string? AdapterName = null)
     {
+        public string Status => Frame != null
+            ? GreyCardViewportHost.GpuStatus(AdapterName, Backend, Mode)
+            : string.IsNullOrWhiteSpace(FallbackReason)
+                ? string.Empty
+                : GreyCardViewportHost.CpuStatus(FallbackReason);
+
         public static ViewportHostResult Fallback(string reason) =>
             new(null, GreyCardViewportMode.Cpu, 0, false, reason);
 
@@ -111,7 +139,8 @@ namespace Fujify.Services.PhotoEditor
         uint SourceWidth,
         uint SourceHeight,
         uint DisplayWidth,
-        uint DisplayHeight)
+        uint DisplayHeight,
+        bool TwoPassAvailable = false)
     {
         public static ViewportHostChoice UseCpu(string reason) =>
             new(false, GreyCardViewportMode.Cpu, reason, 0, 0, 0, 0);
@@ -122,6 +151,8 @@ namespace Fujify.Services.PhotoEditor
     /// GPU.</summary>
     internal interface IGreyCardViewportApi
     {
+        GreyCardViewportAdapter? QueryViewportAdapter();
+
         GreyCardViewportPlan? PlanViewport(uint sourceWidth, uint sourceHeight, uint maxEdge, uint flags);
 
         int Create(IntPtr engine, uint mode, out IntPtr viewport, out string error);
@@ -139,6 +170,9 @@ namespace Fujify.Services.PhotoEditor
 
     internal sealed class GreyCardViewportApi : IGreyCardViewportApi
     {
+        public GreyCardViewportAdapter? QueryViewportAdapter() =>
+            GreyCardNative.QueryViewportAdapter();
+
         public GreyCardViewportPlan? PlanViewport(uint sourceWidth, uint sourceHeight, uint maxEdge, uint flags) =>
             GreyCardNative.PlanViewport(sourceWidth, sourceHeight, maxEdge, flags);
 
@@ -294,7 +328,8 @@ namespace Fujify.Services.PhotoEditor
     {
         private readonly IGreyCardViewportApi _api;
         private readonly IViewportHostEngine _engine;
-        private readonly bool _preferTwoPass;
+        private readonly ViewportRenderingPreference _preference;
+        private readonly bool _forceTwoPass;
         private readonly object _queueLock = new();
         private readonly object _renderLock = new();
         private readonly System.Collections.Generic.List<string> _notes = new();
@@ -303,6 +338,7 @@ namespace Fujify.Services.PhotoEditor
         private TaskCompletionSource<ViewportHostResult>? _pendingTcs;
         private bool _workerRunning;
         private bool _disposed;
+        private bool _suspended;
         private string? _failedReason;
 
         private IntPtr _viewport;
@@ -316,6 +352,10 @@ namespace Fujify.Services.PhotoEditor
         private uint _planSourceWidth;
         private uint _planSourceHeight;
         private uint _planMaxEdge;
+        private GreyCardViewportAdapter? _adapter;
+        private bool _adapterQueried;
+        private string? _adapterQueryFailure;
+        private bool _retryTwoPassForSinglePlan;
 
         private byte[]? _rgbaScratch;
 
@@ -326,12 +366,36 @@ namespace Fujify.Services.PhotoEditor
         private long _created;
         private long _destroyed;
 
+        internal const ulong IntegratedSourceCapPixels = 26_000_000;
+        internal const ulong GeneralSourceCapPixels = 80_000_000;
+
+        internal static string CpuStatus(string reason) => $"CPU: {reason}";
+
+        internal static string GpuStatus(
+            string? adapterName, GreyCardViewportBackend backend, GreyCardViewportMode mode)
+        {
+            string adapter = string.IsNullOrWhiteSpace(adapterName) ? "unknown adapter" : adapterName;
+            string backendName = backend switch
+            {
+                GreyCardViewportBackend.Vulkan => "Vulkan",
+                GreyCardViewportBackend.Metal => "Metal",
+                GreyCardViewportBackend.Dx12 => "DX12",
+                GreyCardViewportBackend.Gl => "GLES",
+                GreyCardViewportBackend.BrowserWebGpu => "WebGPU",
+                _ => "unknown backend"
+            };
+            string modeName = mode == GreyCardViewportMode.TwoPass ? "two-pass" : "single-pass";
+            return $"GPU: {adapter} · {backendName} · {modeName}";
+        }
+
         public GreyCardViewportHost(
-            IGreyCardViewportApi api, IViewportHostEngine engine, bool preferTwoPass)
+            IGreyCardViewportApi api, IViewportHostEngine engine, bool preferTwoPass,
+            ViewportRenderingPreference preference = ViewportRenderingPreference.Gpu)
         {
             _api = api ?? throw new ArgumentNullException(nameof(api));
             _engine = engine ?? throw new ArgumentNullException(nameof(engine));
-            _preferTwoPass = preferTwoPass;
+            _forceTwoPass = preferTwoPass;
+            _preference = preference;
         }
 
         /// <summary>Null when the developer setting is off, when the
@@ -346,7 +410,71 @@ namespace Fujify.Services.PhotoEditor
             if (engine == null || !engine.Capabilities.IsAvailable) return null;
 
             return new GreyCardViewportHost(
-                new GreyCardViewportApi(), new GreyCardViewportEngine(engine), options.TwoPass);
+                new GreyCardViewportApi(), new GreyCardViewportEngine(engine),
+                options.ForceTwoPass, options.Preference);
+        }
+
+        internal static string? AdapterRejection(
+            ViewportRenderingPreference preference, GreyCardViewportAdapter? adapter)
+        {
+            if (adapter == null || !adapter.Present)
+            {
+                return "no GPU adapter";
+            }
+            if (preference != ViewportRenderingPreference.Auto)
+            {
+                return null;
+            }
+            return adapter.Type switch
+            {
+                GreyCardViewportAdapterType.Cpu => "software adapter",
+                GreyCardViewportAdapterType.Virtual => "virtual adapter",
+                GreyCardViewportAdapterType.Other => "unknown adapter",
+                _ => null
+            };
+        }
+
+        internal static string? SourceLimitRejection(
+            int sourceWidth, int sourceHeight, GreyCardViewportAdapter adapter)
+        {
+            ulong pixels = (ulong)Math.Max(0, sourceWidth) * (ulong)Math.Max(0, sourceHeight);
+            ulong cap = adapter.Type == GreyCardViewportAdapterType.Integrated
+                ? IntegratedSourceCapPixels
+                : GeneralSourceCapPixels;
+            if (pixels > cap)
+            {
+                return $"source {sourceWidth}x{sourceHeight} is past the {cap / 1_000_000} MP adapter source cap";
+            }
+            uint longEdge = (uint)Math.Max(sourceWidth, sourceHeight);
+            if (adapter.MaxTexture2d > 0 && longEdge > adapter.MaxTexture2d)
+            {
+                return $"source long edge {longEdge} is past the adapter's {adapter.MaxTexture2d} texture side";
+            }
+            return null;
+        }
+
+        private bool TryGetAdapter(out GreyCardViewportAdapter? adapter, out string? reason)
+        {
+            if (!_adapterQueried)
+            {
+                _adapterQueried = true;
+                try
+                {
+                    _adapter = _api.QueryViewportAdapter();
+                }
+                catch (Exception ex)
+                {
+                    _adapterQueryFailure = ex.Message;
+                }
+            }
+            adapter = _adapter;
+            if (_adapterQueryFailure != null)
+            {
+                reason = $"the GPU adapter query failed: {_adapterQueryFailure}";
+                return false;
+            }
+            reason = AdapterRejection(_preference, adapter);
+            return reason == null;
         }
 
         public long Submitted => Interlocked.Read(ref _submitted);
@@ -358,9 +486,9 @@ namespace Fujify.Services.PhotoEditor
         public GreyCardViewportMode LastMode => _mode;
         public string? FailedReason => _failedReason;
 
-        /// <summary>The two-pass setting is honored only when the plan
-        /// offers it; otherwise the single pass runs. A software or
-        /// unusable adapter is the CPU path with the plan's reason.</summary>
+        /// <summary>The plan's recommended mode is the default. The
+        /// internal two-pass request only runs when the plan offers that
+        /// mode. A CPU plan is returned with its reason.</summary>
         public ViewportHostChoice ChoosePath(GreyCardViewportPlan? plan)
         {
             if (plan == null)
@@ -374,18 +502,21 @@ namespace Fujify.Services.PhotoEditor
                         ? "the viewport plan chose the CPU finish"
                         : plan.Reason);
             }
-            GreyCardViewportMode mode =
-                _preferTwoPass && plan.Mode == GreyCardViewportMode.TwoPass
-                    ? GreyCardViewportMode.TwoPass
-                    : GreyCardViewportMode.SinglePass;
+            bool twoPassAvailable = plan.Mode == GreyCardViewportMode.TwoPass ||
+                plan.Intermediate != GreyCardViewportIntermediate.None;
+            if (_forceTwoPass && plan.Mode != GreyCardViewportMode.TwoPass)
+            {
+                return ViewportHostChoice.UseCpu(
+                    "two-pass was requested but the plan does not offer it");
+            }
+
+            GreyCardViewportMode mode = plan.Mode;
             string reason = mode == GreyCardViewportMode.TwoPass
-                ? "two-pass viewport (developer setting)"
-                : plan.Mode == GreyCardViewportMode.TwoPass
-                    ? "single-pass viewport (two-pass available)"
-                    : "single-pass viewport";
+                ? "two-pass viewport (plan recommended)"
+                : "single-pass viewport (plan recommended)";
             return new ViewportHostChoice(
                 true, mode, reason, plan.SourceWidth, plan.SourceHeight,
-                plan.DisplayWidth, plan.DisplayHeight);
+                plan.DisplayWidth, plan.DisplayHeight, twoPassAvailable);
         }
 
         /// <summary>Submit a render. Only the newest request renders; a
@@ -402,6 +533,10 @@ namespace Fujify.Services.PhotoEditor
                 if (_disposed)
                 {
                     return Task.FromResult(ViewportHostResult.Skipped("the viewport host is disposed"));
+                }
+                if (_suspended)
+                {
+                    return Task.FromResult(ViewportHostResult.Skipped("the viewport host is suspended"));
                 }
                 if (_failedReason != null)
                 {
@@ -456,6 +591,31 @@ namespace Fujify.Services.PhotoEditor
             return tcs.Task;
         }
 
+        /// <summary>Stop starting host work and complete queued requests
+        /// without a frame. An in-flight frame is discarded. The native
+        /// viewport and its device stay alive for the resume.</summary>
+        public void Suspend()
+        {
+            lock (_queueLock)
+            {
+                _suspended = true;
+                if (_pendingTcs != null)
+                {
+                    _pending = null;
+                    _pendingTcs.TrySetResult(ViewportHostResult.SupersededResult);
+                    _pendingTcs = null;
+                }
+            }
+        }
+
+        public void Resume()
+        {
+            lock (_queueLock)
+            {
+                _suspended = false;
+            }
+        }
+
         private async Task WorkerLoop()
         {
             while (true)
@@ -487,6 +647,13 @@ namespace Fujify.Services.PhotoEditor
                     result = Fail($"the viewport host failed: {ex.Message}");
                 }
 
+                lock (_queueLock)
+                {
+                    if (_suspended || _disposed)
+                    {
+                        result = ViewportHostResult.SupersededResult;
+                    }
+                }
                 if (!result.Superseded)
                 {
                     Interlocked.Increment(ref _rendered);
@@ -530,6 +697,25 @@ namespace Fujify.Services.PhotoEditor
                         "masks are active; the CPU preview renders them");
                 }
 
+                if (!TryGetAdapter(out GreyCardViewportAdapter? adapter, out string? adapterReason))
+                {
+                    return Fail(adapterReason ?? "no GPU adapter");
+                }
+                string? sourceLimit = SourceLimitRejection(
+                    request.SourceWidth, request.SourceHeight, adapter!);
+                if (sourceLimit != null)
+                {
+                    return Fail(sourceLimit);
+                }
+
+                uint maxEdge = (uint)Math.Max(request.TargetWidth, request.TargetHeight);
+                ViewportHostPlanResult planned = EnsurePlan(
+                    (uint)request.SourceWidth, (uint)request.SourceHeight, maxEdge);
+                if (planned.Choice == null || !planned.Choice.CanRun)
+                {
+                    return Fail(planned.Choice?.Reason ?? planned.Failure ?? "the viewport plan refused");
+                }
+
                 try
                 {
                     _engine.PrepareEdit(
@@ -552,15 +738,15 @@ namespace Fujify.Services.PhotoEditor
                 bool developChanged = sourceChanged ||
                     !string.Equals(_developKey, developKey, StringComparison.Ordinal);
 
-                uint maxEdge = (uint)Math.Max(request.TargetWidth, request.TargetHeight);
-                ViewportHostPlanResult planned = EnsurePlan(
-                    (uint)request.SourceWidth, (uint)request.SourceHeight, maxEdge);
-                if (planned.Choice == null || !planned.Choice.CanRun)
+                GreyCardViewportMode wantedMode = planned.Choice.Mode;
+                if (_retryTwoPassForSinglePlan &&
+                    wantedMode == GreyCardViewportMode.SinglePass &&
+                    planned.Choice.TwoPassAvailable)
                 {
-                    return Fail(planned.Choice?.Reason ?? planned.Failure ?? "the viewport plan refused");
+                    wantedMode = GreyCardViewportMode.TwoPass;
                 }
 
-                if (developChanged || _viewport == IntPtr.Zero || _mode != planned.Choice.Mode)
+                if (developChanged || _viewport == IntPtr.Zero || _mode != wantedMode)
                 {
                     string? error;
                     float[]? linear = _engine.ReadDevelopedWorkingPicture(
@@ -571,15 +757,37 @@ namespace Fujify.Services.PhotoEditor
                         return ViewportHostResult.Fallback(
                             $"the viewport source could not be developed: {error ?? "empty picture"}");
                     }
+                    string? actualSourceLimit = SourceLimitRejection(sourceW, sourceH, adapter!);
+                    if (actualSourceLimit != null)
+                    {
+                        return Fail(actualSourceLimit);
+                    }
 
                     bool needCreate = _viewport == IntPtr.Zero ||
-                        _mode != planned.Choice.Mode ||
+                        _mode != wantedMode ||
                         (_sourceWidth != 0 &&
                             (_sourceWidth != (uint)sourceW || _sourceHeight != (uint)sourceH));
                     if (needCreate)
                     {
                         DestroyViewport();
-                        if (!CreateViewport(planned.Choice.Mode, out string createError))
+                        bool created = CreateViewport(wantedMode, out string createError);
+                        if (!created &&
+                            wantedMode == GreyCardViewportMode.SinglePass &&
+                            planned.Choice.TwoPassAvailable)
+                        {
+                            string firstError = createError;
+                            created = CreateViewport(GreyCardViewportMode.TwoPass, out createError);
+                            if (created)
+                            {
+                                wantedMode = GreyCardViewportMode.TwoPass;
+                                _retryTwoPassForSinglePlan = true;
+                            }
+                            else
+                            {
+                                createError = $"{firstError}; {createError}";
+                            }
+                        }
+                        if (!created)
                         {
                             return Fail(createError);
                         }
@@ -642,7 +850,8 @@ namespace Fujify.Services.PhotoEditor
                     new PreviewFrame(
                         bgra, width, height, width * 4, 0, 0, width, height, 1.0,
                         GreyCardRenderEngine.BuildHistogram(bgra), null, request.Generation),
-                    _mode, bytes, false, null);
+                    _mode, bytes, false, null,
+                    adapter?.Backend ?? GreyCardViewportBackend.Unknown, adapter?.Name);
             }
         }
 

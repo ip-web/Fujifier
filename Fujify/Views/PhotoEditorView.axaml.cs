@@ -203,6 +203,10 @@ namespace Fujify.Views
                     SyncViewportTransform(anchorToCenterOnZoomChange: false);
                 }
             }
+            if (e.Property == IsVisibleProperty || e.Property == Visual.BoundsProperty)
+            {
+                UpdateViewportHostSuspension();
+            }
         }
 
         internal static double ResolveSliderDefaultValue(object? tag, double asShotKelvin, double asShotTint)
@@ -406,16 +410,21 @@ namespace Fujify.Views
                     if (_hookedTopLevel is Window oldWin)
                     {
                         oldWin.Deactivated -= TopLevel_Deactivated;
+                        oldWin.PropertyChanged -= TopLevel_WindowPropertyChanged;
                     }
+                    _hookedTopLevel.ScalingChanged -= TopLevel_ScalingChanged;
                 }
                 _hookedTopLevel = top;
                 _hookedTopLevel.AddHandler(KeyDownEvent, TopLevel_KeyDown, RoutingStrategies.Tunnel);
                 _hookedTopLevel.AddHandler(KeyUpEvent, TopLevel_KeyUp, RoutingStrategies.Tunnel);
+                _hookedTopLevel.ScalingChanged += TopLevel_ScalingChanged;
                 if (top is Window win)
                 {
                     win.Deactivated += TopLevel_Deactivated;
+                    win.PropertyChanged += TopLevel_WindowPropertyChanged;
                 }
             }
+            UpdateViewportHostSuspension();
         }
 
         private void OnDetachedFromVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
@@ -427,13 +436,46 @@ namespace Fujify.Views
                 if (_hookedTopLevel is Window win)
                 {
                     win.Deactivated -= TopLevel_Deactivated;
+                    win.PropertyChanged -= TopLevel_WindowPropertyChanged;
                 }
+                _hookedTopLevel.ScalingChanged -= TopLevel_ScalingChanged;
                 _hookedTopLevel = null;
             }
             _isAltEraseHeld = false;
+            _boundVm?.SuspendViewportHost("view hidden");
             // V3: the editor is leaving the tree; destroy the viewport
             // device now rather than with the process.
             _boundVm?.DisposeViewportHost();
+        }
+
+        private void TopLevel_ScalingChanged(object? sender, EventArgs e)
+        {
+            SyncViewportTransform(anchorToCenterOnZoomChange: false);
+        }
+
+        private void TopLevel_WindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+        {
+            if (e.Property == Window.WindowStateProperty)
+            {
+                UpdateViewportHostSuspension();
+            }
+        }
+
+        private void UpdateViewportHostSuspension()
+        {
+            if (_boundVm == null) return;
+            if (_hookedTopLevel is Window { WindowState: WindowState.Minimized })
+            {
+                _boundVm.SuspendViewportHost("window minimized");
+            }
+            else if (!IsEffectivelyVisible)
+            {
+                _boundVm.SuspendViewportHost("view hidden");
+            }
+            else
+            {
+                _boundVm.ResumeViewportHost();
+            }
         }
 
         private void TopLevel_Deactivated(object? sender, EventArgs e)
@@ -532,6 +574,7 @@ namespace Fujify.Views
             ApplyResponsiveLayout(Bounds.Width);
             SyncViewportTransform(anchorToCenterOnZoomChange: false);
             UpdateMaskOverlay();
+            UpdateViewportHostSuspension();
         }
 
         private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)

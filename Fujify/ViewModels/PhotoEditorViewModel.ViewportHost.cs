@@ -40,6 +40,9 @@ namespace Fujify.ViewModels
         private GreyCardViewportHost? _viewportHost;
         private bool _viewportHostResolved;
         private string _viewportHostStatus = string.Empty;
+        private string? _viewportHostCpuReason;
+        private bool _viewportHostSuspended;
+        private string _viewportHostSuspendedReason = "viewport suspended";
 
         /// <summary>The host's path and its fallback, shown in the
         /// timing strip. Empty when the developer setting is off.</summary>
@@ -67,6 +70,9 @@ namespace Fujify.ViewModels
             ViewportHostOptions options = ViewportHostOptions.Resolve(_settingsService?.Settings);
             if (!options.Enabled)
             {
+                _viewportHostCpuReason = options.FromEnvironment
+                    ? "disabled by FUJIFY_VIEWPORT_HOST"
+                    : "selected in settings";
                 return false;
             }
 
@@ -74,15 +80,12 @@ namespace Fujify.ViewModels
                 _renderEngineSeam, _settingsService?.Settings);
             if (host == null)
             {
-                SetViewportHostStatus(
-                    "GPU viewport needs the available GreyCard engine; using the CPU preview");
+                _viewportHostCpuReason = "GreyCard engine unavailable";
                 return false;
             }
 
             _viewportHost = host;
-            SetViewportHostStatus(options.TwoPass
-                ? "GPU viewport (two-pass)"
-                : "GPU viewport (single-pass)");
+            _viewportHostCpuReason = null;
             return true;
         }
 
@@ -105,20 +108,49 @@ namespace Fujify.ViewModels
             GreyCardViewportHost? host = _viewportHost;
             _viewportHost = null;
             _viewportHostResolved = false;
+            _viewportHostCpuReason = null;
             host?.Dispose();
+        }
+
+        public void SuspendViewportHost(string reason = "viewport suspended")
+        {
+            string nextReason = string.IsNullOrWhiteSpace(reason)
+                ? "viewport suspended"
+                : reason;
+            if (_viewportHostSuspended && _viewportHostSuspendedReason == nextReason)
+            {
+                return;
+            }
+            _viewportHostSuspended = true;
+            _viewportHostSuspendedReason = nextReason;
+            _viewportHost?.Suspend();
+        }
+
+        public void ResumeViewportHost()
+        {
+            if (!_viewportHostSuspended) return;
+            _viewportHostSuspended = false;
+            _viewportHostSuspendedReason = "viewport suspended";
+            _viewportHost?.Resume();
+            if (SelectedPhoto != null && !_suppressRender && !IsDecoding)
+            {
+                ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
+            }
         }
 
         private readonly record struct ViewportHostAttempt(
             PreviewFrame? Frame, bool Superseded, string? Fallback);
 
         /// <summary>The whole view is the editing picture scaled to the
-        /// preview's own target edge (1600, as the CPU whole-image
-        /// target is), drawn 1:1 at the centre.</summary>
-        private static void WholeHostView(
-            int sourceWidth, int sourceHeight,
+        /// physical viewport long edge, as the CPU whole-image target is,
+        /// drawn 1:1 at the centre.</summary>
+        internal static void WholeHostView(
+            int sourceWidth, int sourceHeight, int viewportWidth, int viewportHeight,
             out int targetWidth, out int targetHeight, out float zoom)
         {
-            int longEdge = Math.Min(1600, Math.Max(sourceWidth, sourceHeight));
+            int viewportLong = Math.Max(viewportWidth, viewportHeight);
+            if (viewportLong <= 100) viewportLong = 1600;
+            int longEdge = Math.Min(viewportLong, Math.Max(1, Math.Max(sourceWidth, sourceHeight)));
             double scale = longEdge / (double)Math.Max(1, Math.Max(sourceWidth, sourceHeight));
             targetWidth = Math.Max(1, (int)Math.Round(sourceWidth * scale));
             targetHeight = Math.Max(1, (int)Math.Round(sourceHeight * scale));
@@ -160,7 +192,43 @@ namespace Fujify.ViewModels
             zoom = dstWidth / (float)Math.Max(1, roiWidth);
         }
 
-        private bool CanUseViewportHost(
+        internal static string? CpuGateReason(
+            bool isGreyCardImage,
+            bool compareOriginal,
+            bool isCropMode,
+            bool beforeAfter,
+            EditorViewportMode viewportMode,
+            bool hasOverlayMask,
+            bool visualizePointColor,
+            bool visualizeSpots,
+            bool geometryIsIdentity,
+            bool hasMaskModifications,
+            bool hasRetouchOrLensBlur)
+        {
+            if (!isGreyCardImage) return "GreyCard image required";
+            if (isCropMode) return "crop active";
+            if (compareOriginal) return "compare original";
+            if (beforeAfter) return "before/after view";
+            if (viewportMode != EditorViewportMode.Loupe)
+            {
+                return viewportMode switch
+                {
+                    EditorViewportMode.Compare => "compare view",
+                    EditorViewportMode.Reference => "reference view",
+                    EditorViewportMode.Survey => "survey view",
+                    _ => "alternate viewport mode"
+                };
+            }
+            if (hasOverlayMask) return "mask overlay";
+            if (visualizePointColor) return "point colour preview";
+            if (visualizeSpots) return "spot overlay";
+            if (!geometryIsIdentity) return "geometry active";
+            if (hasMaskModifications) return "masks";
+            if (hasRetouchOrLensBlur) return "retouch or lens blur";
+            return null;
+        }
+
+        private string? ViewportHostCpuReason(
             IOpenImage? image,
             RawEditParameters edit,
             bool compare,
@@ -168,14 +236,20 @@ namespace Fujify.ViewModels
             PointColorTarget? visualizePointColor,
             bool visualizeSpots)
         {
-            if (_viewportHost == null) return false;
-            if (image is not GreyCardOpenImage) return false;
-            if (compare || IsCropMode) return false;
-            if (overlayMaskId != null || visualizePointColor != null || visualizeSpots) return false;
-            if (!GreyCardViewportHost.GeometryIsIdentity(edit)) return false;
-            if (edit.HasAnyMaskModifications) return false;
-            if (edit.HasRetouchOrLensBlurModifications) return false;
-            return true;
+            if (_viewportHostSuspended) return _viewportHostSuspendedReason;
+            if (_viewportHost == null) return _viewportHostCpuReason ?? "GPU viewport unavailable";
+            return CpuGateReason(
+                image is GreyCardOpenImage,
+                compare,
+                IsCropMode,
+                IsBeforeAfterActive,
+                ViewportMode,
+                overlayMaskId != null,
+                visualizePointColor != null,
+                visualizeSpots,
+                GreyCardViewportHost.GeometryIsIdentity(edit),
+                edit.HasAnyMaskModifications,
+                edit.HasRetouchOrLensBlurModifications);
         }
 
         private async Task<ViewportHostAttempt> RenderViewportHostAsync(
@@ -206,12 +280,11 @@ namespace Fujify.ViewModels
             }
             if (result.Frame != null)
             {
-                string mode = result.Mode == GreyCardViewportMode.TwoPass ? "two-pass" : "single-pass";
-                SetViewportHostStatus($"GPU viewport ({mode})");
+                SetViewportHostStatus(result.Status);
                 return new ViewportHostAttempt(result.Frame, false, null);
             }
             string reason = result.FallbackReason ?? "the viewport is unavailable";
-            SetViewportHostStatus($"GPU viewport: {reason}; using the CPU preview");
+            SetViewportHostStatus(result.Status);
             return new ViewportHostAttempt(null, false, reason);
         }
     }

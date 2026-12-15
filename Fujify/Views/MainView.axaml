@@ -2602,6 +2602,22 @@
                                         <ToggleSwitch Grid.Column="1" IsChecked="{Binding EditorCompactView}" OnContent="" OffContent=""/>
                                     </Grid>
 
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2" Margin="0,0,12,0">
+                                            <TextBlock Text="{loc:Loc EditorViewportRendering}" FontWeight="SemiBold" FontSize="12"
+                                                       Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                            <TextBlock Text="{loc:Loc EditorViewportRenderingDesc}" FontSize="11"
+                                                       Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                        <ComboBox Grid.Column="1" MinWidth="104"
+                                                  ItemsSource="{Binding ViewportRenderingOptions}"
+                                                  SelectedIndex="{Binding ViewportRenderingIndex, Mode=TwoWay}"
+                                                  Height="32" CornerRadius="8"
+                                                  BorderThickness="1" BorderBrush="{DynamicResource AppEdgeBrush}"
+                                                  Background="{DynamicResource AppSurfaceSecondaryBrush}"
+                                                  Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                    </Grid>
+
                                     <Separator Height="1" Background="{DynamicResource AppEdgeBrush}"/>
 
                                     <Separator Height="1" Background="{DynamicResource AppEdgeBrush}"/>

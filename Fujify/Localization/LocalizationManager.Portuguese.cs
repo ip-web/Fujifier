@@ -516,6 +516,11 @@ namespace Fujify.Localization
             dict["EditorToolEdit"] = "Editar";
             dict["EditorToolHeal"] = "Retocar";
             dict["EditorToolRedEye"] = "Olhos vermelhos";
+            dict["EditorViewportRendering"] = "Renderização da visualização";
+            dict["EditorViewportRenderingDesc"] = "Escolha como o editor desenha a prévia ajustada e ampliada: CPU é a opção mais segura, Auto usa a GPU quando suportada e GPU a força.";
+            dict["EditorViewportRenderingAuto"] = "Automático";
+            dict["EditorViewportRenderingGpu"] = "GPU";
+            dict["EditorViewportRenderingCpu"] = "CPU";
             _translations["pt"] = dict;
         }
     }

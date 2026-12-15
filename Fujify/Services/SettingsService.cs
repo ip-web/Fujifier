@@ -203,6 +203,7 @@ namespace Fujify.Services
                     var parsed = JsonSerializer.Deserialize<AppSettings>(json, SerializerOptions);
                     if (parsed != null)
                     {
+                        MigrateLegacyViewportRendering(json, parsed);
                         loadedSettings = parsed;
                         loadedSourcePath = candidatePath;
                         break;
@@ -246,6 +247,52 @@ namespace Fujify.Services
                 }
 
                 _settings = new AppSettings();
+            }
+        }
+
+        private static void MigrateLegacyViewportRendering(string json, AppSettings settings)
+        {
+            try
+            {
+                using JsonDocument document = JsonDocument.Parse(json, new JsonDocumentOptions
+                {
+                    AllowTrailingCommas = true,
+                    CommentHandling = JsonCommentHandling.Skip
+                });
+                if (document.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    return;
+                }
+
+                bool hasCurrentSetting = false;
+                bool legacyHost = false;
+                bool legacyTwoPass = false;
+                foreach (JsonProperty property in document.RootElement.EnumerateObject())
+                {
+                    if (property.Name.Equals("ViewportRendering", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasCurrentSetting = true;
+                    }
+                    else if (property.Name.Equals("EditorViewportHost", StringComparison.OrdinalIgnoreCase))
+                    {
+                        legacyHost = property.Value.ValueKind == JsonValueKind.True;
+                    }
+                    else if (property.Name.Equals("EditorViewportHostTwoPass", StringComparison.OrdinalIgnoreCase))
+                    {
+                        legacyTwoPass = property.Value.ValueKind == JsonValueKind.True;
+                    }
+                }
+
+                if (!hasCurrentSetting && legacyHost)
+                {
+                    settings.ViewportRendering = ViewportRenderingPreference.Auto;
+                    settings.LegacyViewportTwoPass = legacyTwoPass;
+                }
+            }
+            catch (JsonException)
+            {
+                // The outer loader already treats malformed JSON as a bad
+                // candidate; this helper only adds the old-boolean migration.
             }
         }
 

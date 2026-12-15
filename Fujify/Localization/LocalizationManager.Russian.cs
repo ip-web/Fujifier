@@ -516,6 +516,11 @@ namespace Fujify.Localization
             dict["EditorToolEdit"] = "Правка";
             dict["EditorToolHeal"] = "Ретушь";
             dict["EditorToolRedEye"] = "Красные глаза";
+            dict["EditorViewportRendering"] = "Отрисовка области просмотра";
+            dict["EditorViewportRenderingDesc"] = "Выберите способ отрисовки вписанного и увеличенного просмотра: ЦП — самый безопасный вариант, «Авто» использует ГП при поддержке, «ГП» принудительно.";
+            dict["EditorViewportRenderingAuto"] = "Авто";
+            dict["EditorViewportRenderingGpu"] = "ГП";
+            dict["EditorViewportRenderingCpu"] = "ЦП";
             _translations["ru"] = dict;
         }
     }

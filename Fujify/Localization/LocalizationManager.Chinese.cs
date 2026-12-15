@@ -516,6 +516,11 @@ namespace Fujify.Localization
             dict["EditorToolEdit"] = "编辑";
             dict["EditorToolHeal"] = "修复";
             dict["EditorToolRedEye"] = "红眼";
+            dict["EditorViewportRendering"] = "取景预览渲染";
+            dict["EditorViewportRenderingDesc"] = "选择编辑器如何绘制适配和缩放预览：CPU 最安全，自动会在支持时使用 GPU，GPU 会强制使用。";
+            dict["EditorViewportRenderingAuto"] = "自动";
+            dict["EditorViewportRenderingGpu"] = "GPU";
+            dict["EditorViewportRenderingCpu"] = "CPU";
             _translations["zh"] = dict;
         }
     }

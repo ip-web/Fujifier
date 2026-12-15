@@ -266,6 +266,66 @@ namespace Fujify.Tests
                 if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
             }
         }
+
+        [Fact]
+        public void ViewportRendering_RoundTripsAndThePreferencesViewModelMapsItsThreeValues()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"viewport_settings_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+            try
+            {
+                var service = new SettingsService(settingsFile);
+                Assert.Equal(ViewportRenderingPreference.Cpu, service.Settings.ViewportRendering);
+                service.Settings.ViewportRendering = ViewportRenderingPreference.Auto;
+                service.Save();
+                Assert.Contains("\"ViewportRendering\": \"Auto\"", File.ReadAllText(settingsFile));
+
+                var reloaded = new SettingsService(settingsFile);
+                Assert.Equal(ViewportRenderingPreference.Auto, reloaded.Settings.ViewportRendering);
+                var vm = new PreferencesViewModel(reloaded);
+                Assert.Equal(3, vm.ViewportRenderingOptions.Length);
+                Assert.Equal(0, vm.ViewportRenderingIndex);
+                vm.ViewportRenderingIndex = -1;
+                Assert.Equal(0, vm.ViewportRenderingIndex);
+                vm.ViewportRenderingIndex = 1;
+                vm.SaveCommand.Execute(null);
+                var savedByVm = new SettingsService(settingsFile);
+                Assert.Equal(ViewportRenderingPreference.Gpu, savedByVm.Settings.ViewportRendering);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
+        public void SettingsService_Load_MigratesTheLegacyViewportBooleans()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"viewport_migration_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+            try
+            {
+                File.WriteAllText(settingsFile,
+                    "{ // legacy file\n\"EditorViewportHost\":true,\"EditorViewportHostTwoPass\":true,}");
+                var migrated = new SettingsService(settingsFile);
+                Assert.Equal(ViewportRenderingPreference.Auto, migrated.Settings.ViewportRendering);
+                Assert.True(migrated.Settings.LegacyViewportTwoPass);
+
+                File.WriteAllText(settingsFile, "{\"EditorViewportHost\":false}");
+                var off = new SettingsService(settingsFile);
+                Assert.Equal(ViewportRenderingPreference.Cpu, off.Settings.ViewportRendering);
+
+                File.WriteAllText(settingsFile,
+                    "{\"EditorViewportHost\":true,\"ViewportRendering\":\"Cpu\"}");
+                var explicitCurrent = new SettingsService(settingsFile);
+                Assert.Equal(ViewportRenderingPreference.Cpu, explicitCurrent.Settings.ViewportRendering);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
     }
 }
-

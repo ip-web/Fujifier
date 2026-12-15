@@ -83,6 +83,7 @@ namespace Fujify.ViewModels
         private string? _rafContainerPath;
         private bool _exportFailedConversionsLog;
         private bool _editorCompactView;
+        private int _viewportRenderingIndex = 2;
         private string _editorExportFormat = "Jpeg";
         private int _editorExportQuality = 95;
         private string _editorExportAuthor = string.Empty;
@@ -868,6 +869,23 @@ namespace Fujify.ViewModels
             set => SetProperty(ref _editorCompactView, value);
         }
 
+        public string[] ViewportRenderingOptions { get; } =
+        {
+            LocalizationManager.Tr("EditorViewportRenderingAuto"),
+            LocalizationManager.Tr("EditorViewportRenderingGpu"),
+            LocalizationManager.Tr("EditorViewportRenderingCpu")
+        };
+
+        public int ViewportRenderingIndex
+        {
+            get => _viewportRenderingIndex;
+            set
+            {
+                if (value < 0 || value > 2) return;
+                SetProperty(ref _viewportRenderingIndex, value);
+            }
+        }
+
         public string[] EditorExportFormatOptions { get; } = { "JPG", "HEIC", "TIFF", "DNG" };
 
         public string EditorExportFormat
@@ -995,6 +1013,22 @@ namespace Fujify.ViewModels
                 "TIFF" or "TIF" => "Tiff",
                 "DNG" => "Dng",
                 _ => "Jpeg"
+            };
+
+        private static int ViewportRenderingIndexFromSettings(ViewportRenderingPreference preference) =>
+            preference switch
+            {
+                ViewportRenderingPreference.Auto => 0,
+                ViewportRenderingPreference.Gpu => 1,
+                _ => 2
+            };
+
+        private static ViewportRenderingPreference ViewportRenderingFromIndex(int index) =>
+            index switch
+            {
+                0 => ViewportRenderingPreference.Auto,
+                1 => ViewportRenderingPreference.Gpu,
+                _ => ViewportRenderingPreference.Cpu
             };
 
         private static string NormalizePostExportActionKey(string? value) =>
@@ -1691,6 +1725,7 @@ namespace Fujify.ViewModels
             LoadContainersFromSetting(settings.RafContainerPath);
             _exportFailedConversionsLog = settings.ExportFailedConversionsLog;
             _editorCompactView = settings.EditorCompactView;
+            _viewportRenderingIndex = ViewportRenderingIndexFromSettings(settings.ViewportRendering);
             _editorExportFormat = NormalizeExportFormatKey(settings.EditorExportFormat);
             _editorExportQuality = Math.Clamp(settings.EditorExportQuality, 50, 100);
             _editorExportAuthor = settings.EditorExportAuthor ?? string.Empty;
@@ -2126,6 +2161,7 @@ namespace Fujify.ViewModels
             s.ExportFailedConversionsLog = _exportFailedConversionsLog;
             s.CheckForUpdatesOnStartup = _checkForUpdatesOnStartup;
             s.EditorCompactView = _editorCompactView;
+            s.ViewportRendering = ViewportRenderingFromIndex(_viewportRenderingIndex);
             s.EditorExportFormat = _editorExportFormat;
             s.EditorExportQuality = Math.Clamp(_editorExportQuality, 50, 100);
             s.EditorExportAuthor = _editorExportAuthor?.Trim() ?? string.Empty;
@@ -2222,6 +2258,7 @@ namespace Fujify.ViewModels
             LoadContainersFromSetting(settings.RafContainerPath);
             _exportFailedConversionsLog = settings.ExportFailedConversionsLog;
             _editorCompactView = settings.EditorCompactView;
+            _viewportRenderingIndex = ViewportRenderingIndexFromSettings(settings.ViewportRendering);
             _editorExportFormat = NormalizeExportFormatKey(settings.EditorExportFormat);
             _editorExportQuality = Math.Clamp(settings.EditorExportQuality, 50, 100);
             _editorExportAuthor = settings.EditorExportAuthor ?? string.Empty;
