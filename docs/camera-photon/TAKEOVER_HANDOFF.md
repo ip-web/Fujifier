@@ -37,12 +37,13 @@ native/) — read the relevant one before editing.
   stale ABI-version asserts, stale greycard manifest, broken Android head, atlas transposition).
 
 ## 3. Live state (verify; snapshot 2026-12-14)
-- Mirror of master here used tip `e643ed4` (camera portrait-preview/persist-look merge, feat `0b0c3e7` on
-  `dcc32f8`); before it `5bc5cea` (recipe-drawer unification, feat `59e681a`), `af4ceb2` (Spektrafilm
-  milestone gate record), S7 `34e7a71`, S6 `8060027`/`98d7f15`, S5 `256377e`/`9cb9413`. The full `-All`
-  gate is green (§7 item 3); the camera UI fixes and the landscape work are code-complete, so every
-  remaining camera item needs the owner's phone check. Cleanup done: **5 worktrees** (main, engine-switch,
-  delete-old-engine, mask-fix, viewport-native), **7 branches**.
+- Mirror of master here used tip `956e344` (concurrent viewport merge, no camera files) after the camera
+  preview-dither merge `9bb4af4` (feat `d82ea9d` on `e197fa4`, record `289bdbe`); before that `e643ed4`
+  (portrait preview + look persistence, feat `0b0c3e7`), `5bc5cea` (recipe-drawer unification), `af4ceb2`
+  (Spektrafilm milestone gate record), S7 `34e7a71`, S6 `8060027`/`98d7f15`, S5 `256377e`/`9cb9413`. The
+  full `-All` gate is green (§7 item 3); the camera UI, banding fix and landscape work are code-complete, so
+  every remaining camera item needs the owner's phone check. Worktrees at tip: 6 (main plus 4 older +
+  a concurrent `viewport-policy` one, not mine — leave it); 8 branches.
 - Canonical byte-identity test: `Fujify.Tests/GreyCardByteIdentityTests.cs` (baseline `f8f006eb…`). Keep 6/6.
 - Untracked-but-protected in main tree: `PROJECT_HANDOFF.md`, `cpde_review.txt`, `fuji_samples/`; user tooling
   `scripts/build-android-signed.cmd` (Debug-key signed Release APK quick action → `dist/Fujifier-android-arm64-
@@ -165,6 +166,12 @@ Hasselblad Phocus `research/phocus_glsl`, Snapseed, Oplus, Apple Depth Pro, bran
   every overlay (frame slot, GPU surface, framing grid) reads that one rect. The grid must stay tied to it.
 - Camera engine + look now persist in `CameraSettings` (`RenderingEngine`, stock/film/paper/options, look
   sliders) through `PersistCameraLook`, restored by `ApplyPersistedCameraLook` at camera start.
+- Camera preview banding **was** the final 8-bit round-to-nearest (241 levels / 33-run on a 4096-step grey
+  gradient), not cube size: 33³ and 65³ both gave 241/33. `CameraPreviewDither` (8×8 Bayer, `floor(v*255 +
+  threshold)`, fixed per pixel) is applied at preview 8-bit writes only — CPU via the router's `dither:true`
+  and the Android GLSL helpers emitted from the same C# source (main/engine, tone cube/apply/display,
+  soft-light). Capture stays undithered (seam SHA `f5f7ad40…`/`7da2734e…`); GL bottom-up `gl_FragCoord.y`
+  pairs with CPU top-down `height-1-y`. Do NOT raise cube size to fix banding.
 
 ## 9. Commands
 - Full gate (milestones only): `pwsh scripts/run-tests-batched.ps1 -All`
