@@ -37,10 +37,10 @@ namespace Fujify.Services.Camera.Fotufilm
     {
         public void ApplyToPreviewBgra(
             byte[] srcBgra, int width, int height, byte[] dstBgra,
-            FotufilmPreviewLut lut, int[]? lumaHistogram256 = null)
+            FotufilmPreviewLut lut, int[]? lumaHistogram256 = null, bool dither = false)
         {
             ApplyToPreviewBgra(
-                srcBgra, width, height, dstBgra, lut?.Rgb, lut?.Dimension ?? 0, lumaHistogram256);
+                srcBgra, width, height, dstBgra, lut?.Rgb, lut?.Dimension ?? 0, lumaHistogram256, dither);
         }
 
         /// <summary>
@@ -49,7 +49,7 @@ namespace Fujify.Services.Camera.Fotufilm
         /// </summary>
         public void ApplyToPreviewBgra(
             byte[] srcBgra, int width, int height, byte[] dstBgra,
-            float[]? rgb, int dimension, int[]? lumaHistogram256 = null)
+            float[]? rgb, int dimension, int[]? lumaHistogram256 = null, bool dither = false)
         {
             if (rgb == null || width <= 0 || height <= 0 ||
                 srcBgra == null || dstBgra == null ||
@@ -91,9 +91,20 @@ namespace Fujify.Services.Camera.Fotufilm
                             srcBgra[p] * (1f / 255f),
                             out float oR, out float oG, out float oB);
 
-                        byte bR = ToByte(oR);
-                        byte bG = ToByte(oG);
-                        byte bB = ToByte(oB);
+                        byte bR, bG, bB;
+                        if (dither)
+                        {
+                            float threshold = CameraPreviewDither.Threshold(x, height - 1 - y);
+                            bR = CameraPreviewDither.Quantize(oR, threshold);
+                            bG = CameraPreviewDither.Quantize(oG, threshold);
+                            bB = CameraPreviewDither.Quantize(oB, threshold);
+                        }
+                        else
+                        {
+                            bR = ToByte(oR);
+                            bG = ToByte(oG);
+                            bB = ToByte(oB);
+                        }
                         dstBgra[p] = bB;
                         dstBgra[p + 1] = bG;
                         dstBgra[p + 2] = bR;
@@ -148,25 +159,25 @@ namespace Fujify.Services.Camera.Fotufilm
         public static bool TryApplyFotufilm(
             RenderingEngine engine, FotufilmPreviewLut? lut, FotufilmPreviewRenderer renderer,
             byte[] srcBgra, int width, int height, byte[] dstBgra,
-            int[]? lumaHistogram256 = null)
+            int[]? lumaHistogram256 = null, bool dither = false)
         {
             if (engine != RenderingEngine.Fotufilm || lut == null || renderer == null) return false;
             int n = lut.Dimension;
             if (n < 2 || lut.Rgb == null || lut.Rgb.Length != n * n * n * 3) return false;
-            renderer.ApplyToPreviewBgra(srcBgra, width, height, dstBgra, lut, lumaHistogram256);
+            renderer.ApplyToPreviewBgra(srcBgra, width, height, dstBgra, lut, lumaHistogram256, dither);
             return true;
         }
 
         public static bool TryApplySpektrafilm(
             RenderingEngine engine, SpektrafilmPreviewLut? lut, FotufilmPreviewRenderer renderer,
             byte[] srcBgra, int width, int height, byte[] dstBgra,
-            int[]? lumaHistogram256 = null)
+            int[]? lumaHistogram256 = null, bool dither = false)
         {
             if (engine != RenderingEngine.Spektrafilm || lut == null || renderer == null) return false;
             int n = lut.Dimension;
             if (n < 2 || lut.Rgb == null || lut.Rgb.Length != n * n * n * 3) return false;
             renderer.ApplyToPreviewBgra(
-                srcBgra, width, height, dstBgra, lut.Rgb, n, lumaHistogram256);
+                srcBgra, width, height, dstBgra, lut.Rgb, n, lumaHistogram256, dither);
             return true;
         }
 
@@ -179,14 +190,14 @@ namespace Fujify.Services.Camera.Fotufilm
             RenderingEngine engine, FotufilmPreviewLut? fotufilm, SpektrafilmPreviewLut? spektrafilm,
             FotufilmPreviewRenderer renderer,
             byte[] srcBgra, int width, int height, byte[] dstBgra,
-            int[]? lumaHistogram256 = null)
+            int[]? lumaHistogram256 = null, bool dither = false)
         {
             return engine switch
             {
                 RenderingEngine.Fotufilm => TryApplyFotufilm(
-                    engine, fotufilm, renderer, srcBgra, width, height, dstBgra, lumaHistogram256),
+                    engine, fotufilm, renderer, srcBgra, width, height, dstBgra, lumaHistogram256, dither),
                 RenderingEngine.Spektrafilm => TryApplySpektrafilm(
-                    engine, spektrafilm, renderer, srcBgra, width, height, dstBgra, lumaHistogram256),
+                    engine, spektrafilm, renderer, srcBgra, width, height, dstBgra, lumaHistogram256, dither),
                 _ => false
             };
         }
