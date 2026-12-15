@@ -109,7 +109,16 @@ namespace Fujify.Views
 
             // The screen-space rail sits inboard of the shutter deck and the landscape sheet cap is
             // derived from the measured bar/deck strips; refresh both whenever those re-measure.
-            if (_hudTopBar != null) _hudTopBar.SizeChanged += (_, _) => UpdateScreenSpaceChrome();
+            if (_hudTopBar != null)
+            {
+                _hudTopBar.SizeChanged += (_, _) =>
+                {
+                    UpdateScreenSpaceChrome();
+                    // The portrait preview starts below this bar; the histogram row can change its
+                    // height, so re-fit once the new bottom is measured.
+                    UpdatePreviewOverlayBounds();
+                };
+            }
             if (_shutterDeck != null)
             {
                 _shutterDeck.SizeChanged += (_, _) =>
@@ -335,12 +344,14 @@ namespace Fujify.Views
             string aspect = _attachedVm?.AspectRatio ?? CameraAspectRatio.Standard43;
 
             // One rectangle for every preview layer. Landscape keeps the centred aspect-fit box;
-            // portrait anchors it under the safe area and caps it above the measured film-strip /
-            // shutter chrome band. The frame slot, GPU surface, overlay box and grid container all
-            // read this same result, so the image, grid and framing overlays share one rect.
+            // portrait anchors it below the measured top-bar band and caps it above the measured
+            // film-strip / shutter chrome band. The frame slot, GPU surface, overlay box and grid
+            // container all read this same result, so the image, grid and framing overlays share
+            // one rect.
             double chromeBand = _isLandscapeLayout ? 0 : MeasurePortraitChromeBand(ch);
+            double topBandBottom = _isLandscapeLayout ? 0 : MeasurePortraitTopBarBand();
             CameraHudLayout.CameraPreviewRect preview = CameraHudLayout.ComputePreviewRect(
-                cw, ch, fw, fh, aspect, _safeAreaTop, chromeBand);
+                cw, ch, fw, fh, aspect, _safeAreaTop, chromeBand, topBandBottom);
 
             ApplyPreviewRect(_viewfinderFrameSlot, preview);
             if (_gpuViewfinderSlot != null)
@@ -398,6 +409,29 @@ namespace Fujify.Views
             if (transform == null) return double.MaxValue;
             Point top = transform.Value.Transform(new Point(0, 0));
             return double.IsFinite(top.Y) ? top.Y : double.MaxValue;
+        }
+
+        /// <summary>
+        /// Rendered bottom of the portrait HUD top bar (back, JPG badge, PRO, recipe, options and the
+        /// optional histogram row) in viewfinder coordinates. Returns 0 until the bar has been
+        /// measured; the preview then falls back to the safe-area top, and the bar's SizeChanged
+        /// handler re-runs the geometry once its bounds exist.
+        /// </summary>
+        private double MeasurePortraitTopBarBand()
+        {
+            if (_hudTopBar == null || !_hudTopBar.IsVisible || _hudTopBar.Bounds.Height <= 0) return 0;
+            double bottom = GetBottomInViewfinder(_hudTopBar);
+            return double.IsFinite(bottom) && bottom > 0 ? bottom : 0;
+        }
+
+        private double GetBottomInViewfinder(Control control)
+        {
+            if (_viewfinderRootGrid == null) return double.MaxValue;
+            var transform = control.TransformToVisual(_viewfinderRootGrid);
+            if (transform == null) return double.MaxValue;
+            Point top = transform.Value.Transform(new Point(0, 0));
+            double bottom = top.Y + control.Bounds.Height;
+            return double.IsFinite(bottom) ? bottom : double.MaxValue;
         }
 
         private void OnViewfinderPointerPressed(object? sender, PointerPressedEventArgs e)

@@ -420,6 +420,9 @@ namespace Fujify.Localization
             dict["CamOptionsRawBurst"] = "RAW burst";
             dict["CamOptionsUltraHdr"] = "Ultra HDR";
             dict["CamOptionsFlash"] = "Flash";
+            dict["CamOptionsFlashAuto"] = "Auto";
+            dict["CamOptionsFlashOn"] = "Sempre ligado";
+            dict["CamOptionsFlashOff"] = "Desligado";
             dict["CamOptionsGrid"] = "Grid";
             dict["CamOptionsAspect"] = "Proporção da imagem";
             dict["CamOptionsLevel"] = "Level";

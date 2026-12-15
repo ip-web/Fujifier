@@ -97,7 +97,7 @@ namespace Fujify.ViewModels
         private bool _cameraCaptureRaw;
         private bool _cameraUltraHdr;
         private int _cameraBurstFrameCount = 6;
-        private bool _cameraFlash;
+        private string _cameraFlashMode = "Off";
         private bool _cameraRecordAudio = true;
         private string _cameraGridMode = "RuleOfThirds";
         private bool _cameraShowLevel = true;
@@ -1238,10 +1238,46 @@ namespace Fujify.ViewModels
             set => SetProperty(ref _cameraBurstFrameCount, CameraSettings.ClampBurstFrameCount(value));
         }
 
-        public bool CameraFlash
+        public string[] CameraFlashModeLabels => new[]
         {
-            get => _cameraFlash;
-            set => SetProperty(ref _cameraFlash, value);
+            LocalizationManager.Tr("CamOptionsFlashOff"),
+            LocalizationManager.Tr("CamOptionsFlashAuto"),
+            LocalizationManager.Tr("CamOptionsFlashOn")
+        };
+
+        public string CameraFlashMode
+        {
+            get => _cameraFlashMode;
+            set
+            {
+                string norm = CameraSettings.NormalizeFlashMode(value);
+                if (SetProperty(ref _cameraFlashMode, norm))
+                {
+                    OnPropertyChanged(nameof(CameraFlashModeIndex));
+                }
+            }
+        }
+
+        public int CameraFlashModeIndex
+        {
+            get
+            {
+                int idx = 0;
+                for (int i = 0; i < CameraSettings.FlashModes.Count; i++)
+                {
+                    if (string.Equals(CameraSettings.FlashModes[i], _cameraFlashMode, StringComparison.OrdinalIgnoreCase))
+                    {
+                        idx = i;
+                        break;
+                    }
+                }
+                return idx;
+            }
+            set
+            {
+                int idx = Math.Clamp(value, 0, CameraSettings.FlashModes.Count - 1);
+                CameraFlashMode = CameraSettings.FlashModes[idx];
+            }
         }
 
         public bool CameraRecordAudio
@@ -1814,6 +1850,7 @@ namespace Fujify.ViewModels
                 OnPropertyChanged(nameof(ContextMenuDesc));
                 OnPropertyChanged(nameof(CameraGridModeLabels));
                 OnPropertyChanged(nameof(CameraPreviewQualityLabels));
+                OnPropertyChanged(nameof(CameraFlashModeLabels));
                 OnPropertyChanged(nameof(CameraVideoBitrateLabels));
                 OnPropertyChanged(nameof(CameraVideoOrientationLabels));
             };
@@ -2287,7 +2324,7 @@ namespace Fujify.ViewModels
             _cameraCaptureRaw = camera.CaptureRaw;
             _cameraUltraHdr = camera.UltraHdr;
             _cameraBurstFrameCount = CameraSettings.ClampBurstFrameCount(camera.BurstFrameCount);
-            _cameraFlash = camera.Flash;
+            _cameraFlashMode = CameraSettings.NormalizeFlashMode(camera.FlashMode);
             _cameraRecordAudio = camera.RecordAudio;
             _cameraGridMode = CameraSettings.NormalizeGridMode(camera.GridMode);
             _cameraShowLevel = camera.ShowLevel;
@@ -2312,7 +2349,8 @@ namespace Fujify.ViewModels
             camera.CaptureRaw = _cameraCaptureRaw;
             camera.UltraHdr = _cameraUltraHdr;
             camera.BurstFrameCount = CameraSettings.ClampBurstFrameCount(_cameraBurstFrameCount);
-            camera.Flash = _cameraFlash;
+            camera.FlashMode = CameraSettings.NormalizeFlashMode(_cameraFlashMode);
+            camera.Flash = string.Equals(camera.FlashMode, "On", StringComparison.Ordinal);
             camera.RecordAudio = _cameraRecordAudio;
             camera.GridMode = CameraSettings.NormalizeGridMode(_cameraGridMode);
             camera.ShowLevel = _cameraShowLevel;

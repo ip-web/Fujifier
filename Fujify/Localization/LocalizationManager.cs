@@ -750,6 +750,9 @@ namespace Fujify.Localization
                 ["CamOptionsRawBurst"] = "RAW burst",
                 ["CamOptionsUltraHdr"] = "Ultra HDR",
                 ["CamOptionsFlash"] = "Flash",
+                ["CamOptionsFlashAuto"] = "Auto",
+                ["CamOptionsFlashOn"] = "Always on",
+                ["CamOptionsFlashOff"] = "Off",
                 ["CamOptionsGrid"] = "Grid",
                 ["CamOptionsAspect"] = "Aspect ratio",
                 ["CamOptionsLevel"] = "Level",
@@ -1232,6 +1235,9 @@ namespace Fujify.Localization
             fr["CamOptionsRawBurst"] = "RAW burst";
             fr["CamOptionsUltraHdr"] = "Ultra HDR";
             fr["CamOptionsFlash"] = "Flash";
+            fr["CamOptionsFlashAuto"] = "Auto";
+            fr["CamOptionsFlashOn"] = "Toujours allumé";
+            fr["CamOptionsFlashOff"] = "Désactivé";
             fr["CamOptionsGrid"] = "Grid";
             fr["CamOptionsAspect"] = "Format d'image";
             fr["CamOptionsLevel"] = "Level";
@@ -1710,6 +1716,9 @@ namespace Fujify.Localization
             es["CamOptionsRawBurst"] = "RAW burst";
             es["CamOptionsUltraHdr"] = "Ultra HDR";
             es["CamOptionsFlash"] = "Flash";
+            es["CamOptionsFlashAuto"] = "Auto";
+            es["CamOptionsFlashOn"] = "Siempre encendido";
+            es["CamOptionsFlashOff"] = "Desactivado";
             es["CamOptionsGrid"] = "Grid";
             es["CamOptionsAspect"] = "Relación de aspecto";
             es["CamOptionsLevel"] = "Level";
@@ -2188,6 +2197,9 @@ namespace Fujify.Localization
             de["CamOptionsRawBurst"] = "RAW burst";
             de["CamOptionsUltraHdr"] = "Ultra HDR";
             de["CamOptionsFlash"] = "Flash";
+            de["CamOptionsFlashAuto"] = "Auto";
+            de["CamOptionsFlashOn"] = "Immer an";
+            de["CamOptionsFlashOff"] = "Aus";
             de["CamOptionsGrid"] = "Grid";
             de["CamOptionsAspect"] = "Seitenverhältnis";
             de["CamOptionsLevel"] = "Level";

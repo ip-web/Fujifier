@@ -379,9 +379,16 @@ namespace Fujify.iOS
                         photoSettings = AVCapturePhotoSettings.Create();
                     }
 
-                    if (_device != null && _device.HasFlash && _photoOutput.SupportedFlashModes.Contains(AVCaptureFlashMode.On))
+                    AVCaptureFlashMode desiredFlashMode = _lastSettings.FlashMode switch
                     {
-                        photoSettings.FlashMode = _lastSettings.FlashEnabled ? AVCaptureFlashMode.On : AVCaptureFlashMode.Off;
+                        CameraFlashMode.On => AVCaptureFlashMode.On,
+                        CameraFlashMode.Auto => AVCaptureFlashMode.Auto,
+                        _ => AVCaptureFlashMode.Off
+                    };
+                    if (_device != null && _device.HasFlash &&
+                        _photoOutput.SupportedFlashModes.Contains(desiredFlashMode))
+                    {
+                        photoSettings.FlashMode = desiredFlashMode;
                     }
 
                     var conn = _photoOutput.ConnectionFromMediaType(AVMediaTypes.Video.GetConstant()!);

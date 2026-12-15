@@ -249,7 +249,15 @@ namespace Fujify.ViewModels
             OpenCameraOptionsCommand = new RelayCommand(() => IsCameraOptionsOpen = true);
             CloseCameraOptionsCommand = new RelayCommand(() => IsCameraOptionsOpen = false);
             OpenAppSettingsCommand = new RelayCommand(OpenAppSettings);
-            ToggleFlashCommand = new RelayCommand(() => FlashEnabled = !FlashEnabled);
+            SetFlashModeCommand = new RelayCommand<string>(mode =>
+            {
+                if (!string.IsNullOrWhiteSpace(mode) &&
+                    Enum.TryParse<CameraFlashMode>(mode, ignoreCase: true, out var parsed) &&
+                    Enum.IsDefined(parsed))
+                {
+                    FlashMode = parsed;
+                }
+            });
             ToggleRawCaptureCommand = new RelayCommand(() =>
             {
                 if (SupportsRawCapture) CaptureRawDng = !CaptureRawDng;
@@ -346,7 +354,7 @@ namespace Fujify.ViewModels
         public ICommand OpenCameraOptionsCommand { get; }
         public ICommand CloseCameraOptionsCommand { get; }
         public ICommand OpenAppSettingsCommand { get; }
-        public ICommand ToggleFlashCommand { get; }
+        public ICommand SetFlashModeCommand { get; }
         public ICommand ToggleRawCaptureCommand { get; }
         public ICommand ToggleGridCommand { get; }
         public ICommand ToggleAutoExposureCommand { get; }
@@ -1501,19 +1509,32 @@ namespace Fujify.ViewModels
             }
         }
 
-        public bool FlashEnabled
+        /// <summary>Three-way still-capture flash mode (Auto / On / Off).</summary>
+        public CameraFlashMode FlashMode
         {
-            get => _hwSettings.FlashEnabled;
+            get => _hwSettings.FlashMode;
             set
             {
-                if (_hwSettings.FlashEnabled != value)
+                if (_hwSettings.FlashMode != value)
                 {
-                    _hwSettings.FlashEnabled = value;
+                    _hwSettings.FlashMode = value;
                     OnPropertyChanged();
+                    OnPropertyChanged(nameof(IsFlashOff));
+                    OnPropertyChanged(nameof(IsFlashAuto));
+                    OnPropertyChanged(nameof(IsFlashOn));
+                    PersistCameraSettings(camera =>
+                    {
+                        camera.FlashMode = value.ToString();
+                        camera.Flash = value == CameraFlashMode.On;
+                    });
                     PushHardwareSettings();
                 }
             }
         }
+
+        public bool IsFlashOff => _hwSettings.FlashMode == CameraFlashMode.Off;
+        public bool IsFlashAuto => _hwSettings.FlashMode == CameraFlashMode.Auto;
+        public bool IsFlashOn => _hwSettings.FlashMode == CameraFlashMode.On;
 
         public bool CaptureRawDng
         {
@@ -3473,8 +3494,11 @@ namespace Fujify.ViewModels
             CaptureUltraHdr = camera.UltraHdr;
             _burstFrameCount = CameraSettings.ClampBurstFrameCount(camera.BurstFrameCount);
             OnPropertyChanged(nameof(BurstFrameCount));
-            _hwSettings.FlashEnabled = camera.Flash;
-            OnPropertyChanged(nameof(FlashEnabled));
+            _hwSettings.FlashMode = ParsePersistedFlashMode(camera.FlashMode);
+            OnPropertyChanged(nameof(FlashMode));
+            OnPropertyChanged(nameof(IsFlashOff));
+            OnPropertyChanged(nameof(IsFlashAuto));
+            OnPropertyChanged(nameof(IsFlashOn));
             RecordAudioEnabled = camera.RecordAudio;
 
             // Preview defaults
@@ -3655,6 +3679,11 @@ namespace Fujify.ViewModels
             Enum.TryParse<FrameGridMode>(CameraSettings.NormalizeGridMode(value), ignoreCase: true, out var mode)
                 ? mode
                 : FrameGridMode.RuleOfThirds;
+
+        private static CameraFlashMode ParsePersistedFlashMode(string? value) =>
+            Enum.TryParse<CameraFlashMode>(CameraSettings.NormalizeFlashMode(value), ignoreCase: true, out var mode)
+                ? mode
+                : CameraFlashMode.Off;
 
         private void ApplyCapabilities(MobileCameraCapabilities caps)
         {
