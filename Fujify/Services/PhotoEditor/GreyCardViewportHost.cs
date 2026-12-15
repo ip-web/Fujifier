@@ -338,6 +338,7 @@ namespace Fujify.Services.PhotoEditor
         private TaskCompletionSource<ViewportHostResult>? _pendingTcs;
         private bool _workerRunning;
         private bool _disposed;
+        private bool _suspended;
         private string? _failedReason;
 
         private IntPtr _viewport;
@@ -533,6 +534,10 @@ namespace Fujify.Services.PhotoEditor
                 {
                     return Task.FromResult(ViewportHostResult.Skipped("the viewport host is disposed"));
                 }
+                if (_suspended)
+                {
+                    return Task.FromResult(ViewportHostResult.Skipped("the viewport host is suspended"));
+                }
                 if (_failedReason != null)
                 {
                     return Task.FromResult(ViewportHostResult.Fallback(_failedReason));
@@ -586,6 +591,31 @@ namespace Fujify.Services.PhotoEditor
             return tcs.Task;
         }
 
+        /// <summary>Stop starting host work and complete queued requests
+        /// without a frame. An in-flight frame is discarded. The native
+        /// viewport and its device stay alive for the resume.</summary>
+        public void Suspend()
+        {
+            lock (_queueLock)
+            {
+                _suspended = true;
+                if (_pendingTcs != null)
+                {
+                    _pending = null;
+                    _pendingTcs.TrySetResult(ViewportHostResult.SupersededResult);
+                    _pendingTcs = null;
+                }
+            }
+        }
+
+        public void Resume()
+        {
+            lock (_queueLock)
+            {
+                _suspended = false;
+            }
+        }
+
         private async Task WorkerLoop()
         {
             while (true)
@@ -617,6 +647,13 @@ namespace Fujify.Services.PhotoEditor
                     result = Fail($"the viewport host failed: {ex.Message}");
                 }
 
+                lock (_queueLock)
+                {
+                    if (_suspended || _disposed)
+                    {
+                        result = ViewportHostResult.SupersededResult;
+                    }
+                }
                 if (!result.Superseded)
                 {
                     Interlocked.Increment(ref _rendered);

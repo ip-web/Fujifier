@@ -82,6 +82,24 @@ namespace Fujify.Tests
             Assert.Equal("CPU: crop active", GreyCardViewportHost.CpuStatus(Gate(crop: true)!));
         }
 
+        [Fact]
+        public void WholeHostViewMatchesTheCpuPhysicalViewportTarget()
+        {
+            PhotoEditorViewModel.WholeHostView(
+                6000, 4000, 3200, 2000,
+                out int width, out int height, out float zoom);
+            Assert.Equal(3200, width);
+            Assert.Equal(2133, height);
+            Assert.Equal(3200f / 6000f, zoom, 5);
+
+            PhotoEditorViewModel.WholeHostView(
+                6000, 4000, 0, 0,
+                out int fallbackWidth, out int fallbackHeight, out float fallbackZoom);
+            Assert.Equal(1600, fallbackWidth);
+            Assert.Equal(1067, fallbackHeight);
+            Assert.Equal(1600f / 6000f, fallbackZoom, 5);
+        }
+
         private static PhotoEditorViewModel CreateVm(out GreyCardFakeSeam seam, string path)
         {
             seam = new GreyCardFakeSeam();

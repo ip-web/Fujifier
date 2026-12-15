@@ -5688,6 +5688,7 @@ namespace Fujify.ViewModels
                     greyImage = (GreyCardOpenImage)seamImage;
                     WholeHostView(
                         greyImage.Metadata.DisplayWidth, greyImage.Metadata.DisplayHeight,
+                        fitVpW, fitVpH,
                         out int hostWidth, out int hostHeight, out float hostZoom);
                     ViewportHostAttempt attempt = await RenderViewportHostAsync(
                         greyImage, snapshot, baseLift, hostWidth, hostHeight, hostZoom,

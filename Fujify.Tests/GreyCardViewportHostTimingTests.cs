@@ -239,8 +239,10 @@ namespace Fujify.Tests
                 "CPU preview, full frame: median {0:F1} ms",
                 Median(cpuFullTimes));
 
-            Assert.Equal(
-                GreyCardNative.GreyCardViewportMode.SinglePass, firstFrame.Mode);
+            GreyCardNative.GreyCardViewportPlan? planned =
+                GreyCardNative.PlanViewport((uint)width, (uint)height, 1600);
+            Assert.NotNull(planned);
+            Assert.Equal(planned!.Mode, firstFrame.Mode);
             Assert.Equal((long)1600 * 1067 * 4, firstFrame.ReadbackBytes);
             Assert.Equal((long)width * height * 4, fullFirst.ReadbackBytes);
         }

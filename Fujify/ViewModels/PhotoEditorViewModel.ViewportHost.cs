@@ -41,6 +41,8 @@ namespace Fujify.ViewModels
         private bool _viewportHostResolved;
         private string _viewportHostStatus = string.Empty;
         private string? _viewportHostCpuReason;
+        private bool _viewportHostSuspended;
+        private string _viewportHostSuspendedReason = "viewport suspended";
 
         /// <summary>The host's path and its fallback, shown in the
         /// timing strip. Empty when the developer setting is off.</summary>
@@ -110,17 +112,40 @@ namespace Fujify.ViewModels
             host?.Dispose();
         }
 
+        public void SuspendViewportHost(string reason = "viewport suspended")
+        {
+            _viewportHostSuspended = true;
+            _viewportHostSuspendedReason = string.IsNullOrWhiteSpace(reason)
+                ? "viewport suspended"
+                : reason;
+            _viewportHost?.Suspend();
+        }
+
+        public void ResumeViewportHost()
+        {
+            if (!_viewportHostSuspended) return;
+            _viewportHostSuspended = false;
+            _viewportHostSuspendedReason = "viewport suspended";
+            _viewportHost?.Resume();
+            if (SelectedPhoto != null && !_suppressRender && !IsDecoding)
+            {
+                ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
+            }
+        }
+
         private readonly record struct ViewportHostAttempt(
             PreviewFrame? Frame, bool Superseded, string? Fallback);
 
         /// <summary>The whole view is the editing picture scaled to the
-        /// preview's own target edge (1600, as the CPU whole-image
-        /// target is), drawn 1:1 at the centre.</summary>
-        private static void WholeHostView(
-            int sourceWidth, int sourceHeight,
+        /// physical viewport long edge, as the CPU whole-image target is,
+        /// drawn 1:1 at the centre.</summary>
+        internal static void WholeHostView(
+            int sourceWidth, int sourceHeight, int viewportWidth, int viewportHeight,
             out int targetWidth, out int targetHeight, out float zoom)
         {
-            int longEdge = Math.Min(1600, Math.Max(sourceWidth, sourceHeight));
+            int viewportLong = Math.Max(viewportWidth, viewportHeight);
+            if (viewportLong <= 100) viewportLong = 1600;
+            int longEdge = Math.Min(viewportLong, Math.Max(1, Math.Max(sourceWidth, sourceHeight)));
             double scale = longEdge / (double)Math.Max(1, Math.Max(sourceWidth, sourceHeight));
             targetWidth = Math.Max(1, (int)Math.Round(sourceWidth * scale));
             targetHeight = Math.Max(1, (int)Math.Round(sourceHeight * scale));
@@ -206,6 +231,7 @@ namespace Fujify.ViewModels
             PointColorTarget? visualizePointColor,
             bool visualizeSpots)
         {
+            if (_viewportHostSuspended) return _viewportHostSuspendedReason;
             if (_viewportHost == null) return _viewportHostCpuReason ?? "GPU viewport unavailable";
             return CpuGateReason(
                 image is GreyCardOpenImage,

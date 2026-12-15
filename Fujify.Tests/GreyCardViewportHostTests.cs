@@ -642,6 +642,47 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task SuspendDropsWorkButKeepsTheDeviceForResume()
+        {
+            var (host, api, _) = Create();
+            try
+            {
+                ViewportHostResult warm = await host.RenderAsync(Request(), CancellationToken.None);
+                Assert.NotNull(warm.Frame);
+                Assert.Equal(1, api.CreateCalls);
+
+                api.RenderEntered = new ManualResetEventSlim(false);
+                api.RenderGate = new ManualResetEventSlim(false);
+                Task<ViewportHostResult> running = host.RenderAsync(
+                    Request(generation: 2), CancellationToken.None);
+                Assert.True(api.RenderEntered.Wait(5000));
+                Task<ViewportHostResult> pending = host.RenderAsync(
+                    Request(generation: 3), CancellationToken.None);
+
+                host.Suspend();
+                ViewportHostResult queued = await pending;
+                Assert.True(queued.Superseded);
+                api.RenderGate.Set();
+                ViewportHostResult inFlight = await running;
+                Assert.True(inFlight.Superseded);
+                Assert.Null(inFlight.Frame);
+                Assert.Equal(1, api.CreateCalls);
+                Assert.Equal(0, api.DestroyCalls);
+
+                ViewportHostResult skipped = await host.RenderAsync(
+                    Request(generation: 4), CancellationToken.None);
+                Assert.True(skipped.Superseded);
+                host.Resume();
+                ViewportHostResult resumed = await host.RenderAsync(
+                    Request(generation: 5), CancellationToken.None);
+                Assert.NotNull(resumed.Frame);
+                Assert.Equal(1, api.CreateCalls);
+                Assert.Equal(0, api.DestroyCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
         public void TheViewportPreferenceDefaultsToCpuAndReadsTheLegacyFlags()
         {
             Assert.Equal(
