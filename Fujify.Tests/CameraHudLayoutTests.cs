@@ -608,5 +608,220 @@ namespace Fujify.Tests
                 try { Directory.Delete(tempDir, true); } catch { }
             }
         }
+
+        // ---- Preview rect: one geometry for frame slot, GPU surface, overlay and grids ----
+
+        [Fact]
+        public void PreviewRect_Portrait1080x2400_FitsA4x3FrameTopAlignedAboveTheChromeBand()
+        {
+            const double windowW = 1080, windowH = 2400, safeAreaTop = 96, chromeBand = 320;
+            var preview = CameraHudLayout.ComputePreviewRect(
+                windowW, windowH, 1080, 1440, CameraAspectRatio.Standard43, safeAreaTop, chromeBand);
+
+            Assert.Equal(0, preview.X, 3);
+            Assert.Equal(safeAreaTop + CameraHudLayout.PortraitPreviewTopGap, preview.Y, 3);
+            Assert.Equal(1080, preview.Width, 3);
+            Assert.Equal(1440, preview.Height, 3);
+            Assert.True(
+                preview.Bottom <= windowH - chromeBand - CameraHudLayout.PortraitPreviewBottomGap + 0.001,
+                $"portrait preview bottom {preview.Bottom} runs into the bottom chrome band");
+
+            // A landscape-reported sensor frame is normalised to the portrait window.
+            Assert.Equal(preview, CameraHudLayout.ComputePreviewRect(
+                windowW, windowH, 1440, 1080, CameraAspectRatio.Standard43, safeAreaTop, chromeBand));
+
+            // Rule-of-thirds columns split WIDTH and rows split HEIGHT (not the swapped pair).
+            double columnWidth = preview.Width / 3.0;
+            double rowHeight = preview.Height / 3.0;
+            Assert.Equal(360, columnWidth, 3);
+            Assert.Equal(480, rowHeight, 3);
+            Assert.Equal(preview.X + columnWidth, preview.X + preview.Width / 3.0, 6);
+            Assert.Equal(preview.Y + rowHeight, preview.Y + preview.Height / 3.0, 6);
+            Assert.NotEqual(preview.Height / 3.0, columnWidth);
+            Assert.NotEqual(preview.Width / 3.0, rowHeight);
+        }
+
+        [Fact]
+        public void PreviewRect_Landscape2400x1080_StaysTheCentredAspectFitBox_AndThirdsUseSwappedOrientation()
+        {
+            var preview = CameraHudLayout.ComputePreviewRect(
+                2400, 1080, 1440, 1080, CameraAspectRatio.Standard43, 96, 320);
+            Assert.Equal(480, preview.X, 3);
+            Assert.Equal(0, preview.Y, 3);
+            Assert.Equal(1440, preview.Width, 3);
+            Assert.Equal(1080, preview.Height, 3);
+
+            // Portrait insets/chrome are ignored in landscape; the box is the same fit as before.
+            var fit = CameraHudLayout.ComputeViewfinderFitSize(
+                2400, 1080, 1440, 1080, CameraAspectRatio.Standard43);
+            Assert.Equal(fit.Width, preview.Width, 6);
+            Assert.Equal(fit.Height, preview.Height, 6);
+
+            Assert.Equal(480, preview.Width / 3.0, 3);
+            Assert.Equal(360, preview.Height / 3.0, 3);
+            Assert.Equal(preview.X + 480, preview.X + preview.Width / 3.0, 6);
+            Assert.Equal(preview.Y + 360, preview.Y + preview.Height / 3.0, 6);
+
+            // A portrait-reported sensor frame is swapped to the landscape window.
+            Assert.Equal(preview, CameraHudLayout.ComputePreviewRect(
+                2400, 1080, 1080, 1440, CameraAspectRatio.Standard43));
+        }
+
+        [Fact]
+        public void PreviewRect_CroppedAspect_KeepsTheCropRatioInsideTheCappedPortraitHeight()
+        {
+            // 16:9 on a 3:4 portrait sensor frame centre-crops to 9:16 (810x1440). With a tall
+            // enough bottom chrome band the capped height shortens the width proportionally.
+            var preview = CameraHudLayout.ComputePreviewRect(
+                1080, 2400, 1080, 1440, CameraAspectRatio.Widescreen169, 96, 500);
+            Assert.Equal(96 + CameraHudLayout.PortraitPreviewTopGap, preview.Y, 3);
+            Assert.Equal(1788, preview.Height, 3);
+            Assert.Equal(1788d * 810d / 1440d, preview.Width, 3);
+            Assert.Equal((1080 - preview.Width) / 2.0, preview.X, 3);
+            Assert.Equal(810d / 1440d, preview.Width / preview.Height, 6);
+            Assert.Equal(2400 - 500 - CameraHudLayout.PortraitPreviewBottomGap, preview.Bottom, 3);
+
+            // Landscape cropped aspect stays centred: 16:9 fills 2400x1080 as 1920x1080.
+            var landscape = CameraHudLayout.ComputePreviewRect(
+                2400, 1080, 1440, 1080, CameraAspectRatio.Widescreen169);
+            Assert.Equal(240, landscape.X, 3);
+            Assert.Equal(0, landscape.Y, 3);
+            Assert.Equal(1920, landscape.Width, 3);
+            Assert.Equal(1080, landscape.Height, 3);
+        }
+
+        [Fact]
+        public void PreviewRect_DrivesFrameSlotGpuOverlayAndGridContainerToTheSameRect()
+        {
+            const double windowW = 1080, windowH = 2400, safeAreaTop = 96, chromeBand = 320;
+            var preview = CameraHudLayout.ComputePreviewRect(
+                windowW, windowH, 1080, 1440, CameraAspectRatio.Standard43, safeAreaTop, chromeBand);
+
+            // Mirror the view's hierarchy: frame slot at the preview rect, GPU surface and overlay
+            // box filling it, grid container inside the overlay box. All read the same rect.
+            var root = new Grid { Width = windowW, Height = windowH, ClipToBounds = true };
+            var frameSlot = new Grid
+            {
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(preview.X, preview.Y, 0, 0),
+                Width = preview.Width,
+                Height = preview.Height,
+                ClipToBounds = true
+            };
+            var gpuSurface = new Panel { Width = preview.Width, Height = preview.Height };
+            frameSlot.Children.Add(gpuSurface);
+            var overlayBox = new Grid
+            {
+                Width = preview.Width,
+                Height = preview.Height,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var gridContainer = new Grid { Width = preview.Width, Height = preview.Height };
+            overlayBox.Children.Add(gridContainer);
+            frameSlot.Children.Add(overlayBox);
+            root.Children.Add(frameSlot);
+
+            root.Measure(new Size(windowW, windowH));
+            root.Arrange(new Rect(0, 0, windowW, windowH));
+
+            Rect BoundsInRoot(Control control)
+            {
+                var transform = control.TransformToVisual(root);
+                Assert.NotNull(transform);
+                return new Rect(control.Bounds.Size).TransformToAABB(transform!.Value);
+            }
+
+            var layers = new[]
+            {
+                BoundsInRoot(frameSlot), BoundsInRoot(gpuSurface),
+                BoundsInRoot(overlayBox), BoundsInRoot(gridContainer)
+            };
+            foreach (var layer in layers)
+            {
+                Assert.Equal(preview.X, layer.X, 3);
+                Assert.Equal(preview.Y, layer.Y, 3);
+                Assert.Equal(preview.Width, layer.Width, 3);
+                Assert.Equal(preview.Height, layer.Height, 3);
+            }
+        }
+
+        // ---- Owner-directed layout invariants: lens gap, safe histogram, upright portrait grids ----
+
+        [Fact]
+        public void PortraitFilmRail_HasAnEightDipTopGap_AndLandscapeRailIsUntouched()
+        {
+            var doc = LoadCameraViewAxaml();
+            var rail = FindByName(doc, "PortraitLutRail");
+            Assert.Equal("ScrollViewer", rail.Name.LocalName);
+            Assert.Contains("hud-lut", ClassesOf(rail).Split(' ', StringSplitOptions.RemoveEmptyEntries));
+            Assert.Equal("2", (string?)rail.Attribute("Grid.Row"));
+            string[] parts = ((string?)rail.Attribute("Margin") ?? "").Split(',');
+            Assert.Equal(4, parts.Length);
+            Assert.Equal(8, double.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture), 3);
+            Assert.Equal(0, double.Parse(parts[3], System.Globalization.CultureInfo.InvariantCulture), 3);
+
+            var landscapeRail = FindByName(doc, "CameraLutRailHost");
+            Assert.Null(landscapeRail.Attribute("Margin"));
+            Assert.Equal("Right", (string?)landscapeRail.Attribute("HorizontalAlignment"));
+            Assert.Equal("0", (string?)landscapeRail.Attribute("Grid.Row"));
+        }
+
+        [Fact]
+        public void Histogram_SitsInTheHudTopBarBelowTheControls_AndRequiresBothVisibilityInputs()
+        {
+            var doc = LoadCameraViewAxaml();
+            var polygon = doc.Descendants().Single(e =>
+                e.Name.LocalName == "Polygon" &&
+                ((string?)e.Attribute("Points") ?? "").Contains("HistLumaPoints", StringComparison.Ordinal));
+            var border = polygon.Ancestors().First(e => e.Name.LocalName == "Border");
+
+            Assert.Contains(border.Ancestors(), e => (string?)e.Attribute(Xaml + "Name") == "CameraHudTopBar");
+            Assert.Contains(border.Ancestors(), e => (string?)e.Attribute(Xaml + "Name") == "CameraHudOverlayGrid");
+            Assert.DoesNotContain(border.Ancestors(), e => (string?)e.Attribute(Xaml + "Name") == "PreviewOverlayBox");
+
+            var rowHost = border.Parent;
+            Assert.NotNull(rowHost);
+            Assert.Equal("1", (string?)rowHost!.Attribute("Grid.Row"));
+            Assert.Equal("3", (string?)rowHost.Attribute("Grid.ColumnSpan"));
+            var topBar = FindByName(doc, "CameraHudTopBar");
+            Assert.Equal("Auto,Auto", (string?)topBar.Attribute("RowDefinitions"));
+
+            var visibility = border.Elements().Single(e => e.Name.LocalName == "Border.IsVisible");
+            var multi = visibility.Elements().Single(e => e.Name.LocalName == "MultiBinding");
+            Assert.Contains("BoolConverters.And", (string?)multi.Attribute("Converter") ?? "",
+                StringComparison.Ordinal);
+            string[] paths = multi.Elements()
+                .Where(e => e.Name.LocalName == "Binding")
+                .Select(e => (string?)e.Attribute("Path") ?? "")
+                .ToArray();
+            Assert.Contains("ShowHistogram", paths);
+            Assert.Contains("HasHistogramData", paths);
+        }
+
+        [Fact]
+        public void FramingGridContainer_IsInTheUnrotatedViewfinder_AndSplitsThirds()
+        {
+            var doc = LoadCameraViewAxaml();
+            var gridContainer = FindByName(doc, "FramingGridContainer");
+            var viewfinder = FindByName(doc, "ViewfinderRootGrid");
+            var previewBox = FindByName(doc, "PreviewOverlayBox");
+
+            Assert.Contains(gridContainer.Ancestors(), e => ReferenceEquals(e, viewfinder));
+            Assert.Contains(gridContainer.Ancestors(), e => ReferenceEquals(e, previewBox));
+            Assert.DoesNotContain(gridContainer.Ancestors(), e =>
+                (string?)e.Attribute(Xaml + "Name") == "CameraHudRotationHost");
+            Assert.Null(gridContainer.Attribute("RenderTransform"));
+            Assert.Null(gridContainer.Attribute("RenderTransformOrigin"));
+            Assert.Null(gridContainer.Attribute("LayoutTransform"));
+            Assert.DoesNotContain(gridContainer.Descendants(), e =>
+                e.Name.LocalName is "RotateTransform" or "LayoutTransformControl");
+
+            var thirds = gridContainer.Elements().Single(e =>
+                ((string?)e.Attribute("IsVisible") ?? "").Contains("ShowGridThirds", StringComparison.Ordinal));
+            Assert.Equal("*,*,*", (string?)thirds.Attribute("ColumnDefinitions"));
+            Assert.Equal("*,*,*", (string?)thirds.Attribute("RowDefinitions"));
+        }
     }
 }

@@ -42,11 +42,13 @@ namespace Fujify.Views
         private Grid? _viewfinderRootGrid;
         private Grid? _viewfinderFrameSlot;
         private Grid? _previewOverlayBox;
+        private Grid? _framingGridContainer;
         private Panel? _viewfinderTouchLayer;
         private Grid? _hudTopBar;
         private LayoutTransformControl? _centerPanelsHost;
         private StackPanel? _shutterDeck;
         private ScrollViewer? _lutRailHost;
+        private ScrollViewer? _portraitLutRail;
         private Grid? _optionsHost;
         private Border? _optionsSheetPanel;
         private ScrollViewer? _optionsScrollViewer;
@@ -82,11 +84,13 @@ namespace Fujify.Views
             _viewfinderRootGrid = this.FindControl<Grid>("ViewfinderRootGrid");
             _viewfinderFrameSlot = this.FindControl<Grid>("ViewfinderFrameSlot");
             _previewOverlayBox = this.FindControl<Grid>("PreviewOverlayBox");
+            _framingGridContainer = this.FindControl<Grid>("FramingGridContainer");
             _viewfinderTouchLayer = this.FindControl<Panel>("ViewfinderTouchLayer");
             _hudTopBar = this.FindControl<Grid>("CameraHudTopBar");
             _centerPanelsHost = this.FindControl<LayoutTransformControl>("CameraCenterPanelsHost");
             _shutterDeck = this.FindControl<StackPanel>("CameraShutterDeck");
             _lutRailHost = this.FindControl<ScrollViewer>("CameraLutRailHost");
+            _portraitLutRail = this.FindControl<ScrollViewer>("PortraitLutRail");
             _shutterButton = this.FindControl<Button>("ShutterButton");
             _optionsHost = this.FindControl<Grid>("CameraOptionsHost");
             _optionsSheetPanel = this.FindControl<Border>("CameraOptionsSheetPanel");
@@ -106,8 +110,25 @@ namespace Fujify.Views
             // The screen-space rail sits inboard of the shutter deck and the landscape sheet cap is
             // derived from the measured bar/deck strips; refresh both whenever those re-measure.
             if (_hudTopBar != null) _hudTopBar.SizeChanged += (_, _) => UpdateScreenSpaceChrome();
-            if (_shutterDeck != null) _shutterDeck.SizeChanged += (_, _) => UpdateScreenSpaceChrome();
+            if (_shutterDeck != null)
+            {
+                _shutterDeck.SizeChanged += (_, _) =>
+                {
+                    UpdateScreenSpaceChrome();
+                    // The portrait preview stops above this deck; re-fit once its bounds exist.
+                    UpdatePreviewOverlayBounds();
+                };
+            }
             if (_lutRailHost != null) _lutRailHost.SizeChanged += (_, _) => UpdateScreenSpaceChrome();
+            if (_portraitLutRail != null)
+            {
+                _portraitLutRail.SizeChanged += (_, _) =>
+                {
+                    UpdateScreenSpaceChrome();
+                    // The portrait film strip is the top of the bottom chrome band.
+                    UpdatePreviewOverlayBounds();
+                };
+            }
 
             SizeChanged += OnViewSizeChanged;
             AttachPinchZoomHandlers();
@@ -156,6 +177,8 @@ namespace Fujify.Views
             ApplyLayoutInsets();
             ApplyOptionsSheetChrome();
             UpdatePreviewOverlayBounds();
+            // The HUD is re-laid out after the padding change; re-measure the chrome band then.
+            Dispatcher.UIThread.Post(UpdatePreviewOverlayBounds, DispatcherPriority.Loaded);
         }
 
         private void AttachPinchZoomHandlers()
@@ -302,7 +325,7 @@ namespace Fujify.Views
 
         private void UpdatePreviewOverlayBounds()
         {
-            if (_viewfinderRootGrid == null || _previewOverlayBox == null) return;
+            if (_viewfinderRootGrid == null || _previewOverlayBox == null || _viewfinderFrameSlot == null) return;
             double cw = _viewfinderRootGrid.Bounds.Width;
             double ch = _viewfinderRootGrid.Bounds.Height;
             if (cw <= 0 || ch <= 0) return;
@@ -311,45 +334,70 @@ namespace Fujify.Views
             int fh = _attachedVm?.PreviewFrameHeight ?? 1440;
             string aspect = _attachedVm?.AspectRatio ?? CameraAspectRatio.Standard43;
 
-            if (_isLandscapeLayout)
+            // One rectangle for every preview layer. Landscape keeps the centred aspect-fit box;
+            // portrait anchors it under the safe area and caps it above the measured film-strip /
+            // shutter chrome band. The frame slot, GPU surface, overlay box and grid container all
+            // read this same result, so the image, grid and framing overlays share one rect.
+            double chromeBand = _isLandscapeLayout ? 0 : MeasurePortraitChromeBand(ch);
+            CameraHudLayout.CameraPreviewRect preview = CameraHudLayout.ComputePreviewRect(
+                cw, ch, fw, fh, aspect, _safeAreaTop, chromeBand);
+
+            ApplyPreviewRect(_viewfinderFrameSlot, preview);
+            if (_gpuViewfinderSlot != null)
             {
-                // Landscape: the live preview box is the selected aspect fitted inside the window
-                // (letterbox/pillarbox), never full-bleed and never centre-cropped; the GL surface
-                // fills the box and the framing overlays ride on it.
-                var (w, h) = CameraHudLayout.ComputeViewfinderFitSize(cw, ch, fw, fh, aspect);
-                if (_viewfinderFrameSlot != null)
-                {
-                    _viewfinderFrameSlot.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center;
-                    _viewfinderFrameSlot.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center;
-                    _viewfinderFrameSlot.Width = w;
-                    _viewfinderFrameSlot.Height = h;
-                }
-                _previewOverlayBox.Width = w;
-                _previewOverlayBox.Height = h;
-                return;
+                _gpuViewfinderSlot.Width = preview.Width;
+                _gpuViewfinderSlot.Height = preview.Height;
+            }
+            _previewOverlayBox.Width = preview.Width;
+            _previewOverlayBox.Height = preview.Height;
+            if (_framingGridContainer != null)
+            {
+                _framingGridContainer.Width = preview.Width;
+                _framingGridContainer.Height = preview.Height;
+            }
+        }
+
+        private static void ApplyPreviewRect(Control control, CameraHudLayout.CameraPreviewRect rect)
+        {
+            control.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left;
+            control.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Top;
+            control.Margin = new Thickness(rect.X, rect.Y, 0, 0);
+            control.Width = rect.Width;
+            control.Height = rect.Height;
+        }
+
+        /// <summary>
+        /// Height of the portrait bottom chrome stack, measured from the rendered bounds of the film
+        /// strip rail and the shutter deck (the Photo/Video switch is inside the deck). The film strip
+        /// is the topmost element, so its window-space top is the band boundary. Returns 0 until those
+        /// controls have been measured; their SizeChanged handlers then re-run the preview geometry.
+        /// </summary>
+        private double MeasurePortraitChromeBand(double viewHeight)
+        {
+            if (_viewfinderRootGrid == null) return 0;
+
+            double chromeTop = double.MaxValue;
+            if (_portraitLutRail != null && _portraitLutRail.IsVisible && _portraitLutRail.Bounds.Height > 0)
+            {
+                chromeTop = Math.Min(chromeTop, GetTopInViewfinder(_portraitLutRail));
+            }
+            if (_shutterDeck != null && _shutterDeck.IsVisible && _shutterDeck.Bounds.Height > 0)
+            {
+                chromeTop = Math.Min(chromeTop, GetTopInViewfinder(_shutterDeck));
             }
 
-            // Portrait: unchanged full-bleed host; the framing overlay is the capture crop (when
-            // one is set) aspect-fitted inside the window.
-            if (_viewfinderFrameSlot != null)
-            {
-                _viewfinderFrameSlot.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch;
-                _viewfinderFrameSlot.VerticalAlignment = Avalonia.Layout.VerticalAlignment.Stretch;
-                _viewfinderFrameSlot.Width = double.NaN;
-                _viewfinderFrameSlot.Height = double.NaN;
-            }
+            if (chromeTop == double.MaxValue) return 0;
+            double band = viewHeight - chromeTop;
+            return double.IsFinite(band) && band > 0 ? band : 0;
+        }
 
-            bool cropped = _attachedVm?.IsAspectCropped ?? false;
-            if (cropped)
-            {
-                var (cropW, cropH) = CameraAspectRatio.ComputeCropSize(fw, fh, aspect);
-                fw = cropW;
-                fh = cropH;
-            }
-
-            var (portraitW, portraitH) = CameraZoomHelper.ComputeAspectFitSize(cw, ch, fw, fh);
-            _previewOverlayBox.Width = portraitW;
-            _previewOverlayBox.Height = portraitH;
+        private double GetTopInViewfinder(Control control)
+        {
+            if (_viewfinderRootGrid == null) return double.MaxValue;
+            var transform = control.TransformToVisual(_viewfinderRootGrid);
+            if (transform == null) return double.MaxValue;
+            Point top = transform.Value.Transform(new Point(0, 0));
+            return double.IsFinite(top.Y) ? top.Y : double.MaxValue;
         }
 
         private void OnViewfinderPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -429,6 +477,9 @@ namespace Fujify.Views
             _hasSafeAreaInsets = true;
             ApplyLayoutInsets();
             ApplyOptionsSheetChrome();
+            UpdatePreviewOverlayBounds();
+            // The HUD is re-laid out after the padding change; re-measure the chrome band then.
+            Dispatcher.UIThread.Post(UpdatePreviewOverlayBounds, DispatcherPriority.Loaded);
         }
 
         /// <summary>Applies the HUD, options sheet and toast margins for the current orientation. Safe-area
