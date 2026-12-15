@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using Fujify.Localization;
 using Fujify.Services;
 using Fujify.ViewModels;
 using Xunit;
@@ -276,7 +277,10 @@ namespace Fujify.Tests
             try
             {
                 var service = new SettingsService(settingsFile);
-                Assert.Equal(ViewportRenderingPreference.Cpu, service.Settings.ViewportRendering);
+                Assert.Null(service.Settings.ViewportRendering);
+                service.Save();
+                Assert.DoesNotContain("\"ViewportRendering\"", File.ReadAllText(settingsFile));
+
                 service.Settings.ViewportRendering = ViewportRenderingPreference.Auto;
                 service.Save();
                 Assert.Contains("\"ViewportRendering\": \"Auto\"", File.ReadAllText(settingsFile));
@@ -300,6 +304,63 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void ViewportRendering_NeverChosenShowsTheEffectiveDefaultAndStaysUnwrittenUntilChosen()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"viewport_default_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+            try
+            {
+                var service = new SettingsService(settingsFile);
+                Assert.Null(service.Settings.ViewportRendering);
+                var vm = new PreferencesViewModel(service);
+
+                ViewportRenderingPreference expected =
+                    Fujify.Services.PhotoEditor.ViewportPlatformDefaults.CurrentDefault;
+                int expectedIndex = expected switch
+                {
+                    ViewportRenderingPreference.Auto => 0,
+                    ViewportRenderingPreference.Gpu => 1,
+                    _ => 2
+                };
+                string defaultKey = expected == ViewportRenderingPreference.Cpu
+                    ? "EditorViewportRenderingCpuDefault"
+                    : "EditorViewportRenderingAutoDefault";
+                Assert.Equal(expectedIndex, vm.ViewportRenderingIndex);
+                Assert.Equal(
+                    LocalizationManager.Tr(defaultKey),
+                    vm.ViewportRenderingOptions[expectedIndex]);
+
+                // Saving unrelated preferences must not turn the effective
+                // platform default into a stored choice.
+                vm.EditorCompactView = !vm.EditorCompactView;
+                vm.SaveCommand.Execute(null);
+                Assert.DoesNotContain("\"ViewportRendering\"", File.ReadAllText(settingsFile));
+                Assert.Null(new SettingsService(settingsFile).Settings.ViewportRendering);
+
+                // An explicit CPU, including on Windows x64 where the default
+                // is Auto, is persisted and reloads as CPU.
+                var explicitCpu = new PreferencesViewModel(new SettingsService(settingsFile));
+                explicitCpu.ViewportRenderingIndex = 0;
+                explicitCpu.ViewportRenderingIndex = 2;
+                explicitCpu.SaveCommand.Execute(null);
+                Assert.Contains("\"ViewportRendering\": \"Cpu\"", File.ReadAllText(settingsFile));
+
+                var reloaded = new SettingsService(settingsFile);
+                Assert.Equal(ViewportRenderingPreference.Cpu, reloaded.Settings.ViewportRendering);
+                var reopened = new PreferencesViewModel(reloaded);
+                Assert.Equal(2, reopened.ViewportRenderingIndex);
+                Assert.Equal(
+                    LocalizationManager.Tr("EditorViewportRenderingCpu"),
+                    reopened.ViewportRenderingOptions[2]);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
         public void SettingsService_Load_MigratesTheLegacyViewportBooleans()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"viewport_migration_{Guid.NewGuid():N}");
@@ -315,12 +376,18 @@ namespace Fujify.Tests
 
                 File.WriteAllText(settingsFile, "{\"EditorViewportHost\":false}");
                 var off = new SettingsService(settingsFile);
-                Assert.Equal(ViewportRenderingPreference.Cpu, off.Settings.ViewportRendering);
+                Assert.Null(off.Settings.ViewportRendering);
 
                 File.WriteAllText(settingsFile,
                     "{\"EditorViewportHost\":true,\"ViewportRendering\":\"Cpu\"}");
                 var explicitCurrent = new SettingsService(settingsFile);
                 Assert.Equal(ViewportRenderingPreference.Cpu, explicitCurrent.Settings.ViewportRendering);
+
+                File.WriteAllText(settingsFile, "{\"ViewportRendering\":null}");
+                Assert.Null(new SettingsService(settingsFile).Settings.ViewportRendering);
+
+                File.WriteAllText(settingsFile, "{}");
+                Assert.Null(new SettingsService(settingsFile).Settings.ViewportRendering);
             }
             finally
             {

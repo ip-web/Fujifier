@@ -84,6 +84,7 @@ namespace Fujify.ViewModels
         private bool _exportFailedConversionsLog;
         private bool _editorCompactView;
         private int _viewportRenderingIndex = 2;
+        private bool _viewportRenderingDirty;
         private string _editorExportFormat = "Jpeg";
         private int _editorExportQuality = 95;
         private string _editorExportAuthor = string.Empty;
@@ -869,12 +870,24 @@ namespace Fujify.ViewModels
             set => SetProperty(ref _editorCompactView, value);
         }
 
-        public string[] ViewportRenderingOptions { get; } =
+        public string[] ViewportRenderingOptions
         {
-            LocalizationManager.Tr("EditorViewportRenderingAuto"),
-            LocalizationManager.Tr("EditorViewportRenderingGpu"),
-            LocalizationManager.Tr("EditorViewportRenderingCpu")
-        };
+            get
+            {
+                string auto = LocalizationManager.Tr("EditorViewportRenderingAuto");
+                string gpu = LocalizationManager.Tr("EditorViewportRenderingGpu");
+                string cpu = LocalizationManager.Tr("EditorViewportRenderingCpu");
+                if (ViewportPlatformDefaults.CurrentDefault == ViewportRenderingPreference.Cpu)
+                {
+                    cpu = LocalizationManager.Tr("EditorViewportRenderingCpuDefault");
+                }
+                else
+                {
+                    auto = LocalizationManager.Tr("EditorViewportRenderingAutoDefault");
+                }
+                return new[] { auto, gpu, cpu };
+            }
+        }
 
         public int ViewportRenderingIndex
         {
@@ -882,7 +895,10 @@ namespace Fujify.ViewModels
             set
             {
                 if (value < 0 || value > 2) return;
-                SetProperty(ref _viewportRenderingIndex, value);
+                if (SetProperty(ref _viewportRenderingIndex, value))
+                {
+                    _viewportRenderingDirty = true;
+                }
             }
         }
 
@@ -1015,13 +1031,19 @@ namespace Fujify.ViewModels
                 _ => "Jpeg"
             };
 
-        private static int ViewportRenderingIndexFromSettings(ViewportRenderingPreference preference) =>
-            preference switch
+        private static int ViewportRenderingIndexFromSettings(ViewportRenderingPreference? preference) =>
+            (preference ?? ViewportPlatformDefaults.CurrentDefault) switch
             {
                 ViewportRenderingPreference.Auto => 0,
                 ViewportRenderingPreference.Gpu => 1,
                 _ => 2
             };
+
+        private void LoadViewportRendering(AppSettings settings)
+        {
+            _viewportRenderingIndex = ViewportRenderingIndexFromSettings(settings.ViewportRendering);
+            _viewportRenderingDirty = false;
+        }
 
         private static ViewportRenderingPreference ViewportRenderingFromIndex(int index) =>
             index switch
@@ -1761,7 +1783,7 @@ namespace Fujify.ViewModels
             LoadContainersFromSetting(settings.RafContainerPath);
             _exportFailedConversionsLog = settings.ExportFailedConversionsLog;
             _editorCompactView = settings.EditorCompactView;
-            _viewportRenderingIndex = ViewportRenderingIndexFromSettings(settings.ViewportRendering);
+            LoadViewportRendering(settings);
             _editorExportFormat = NormalizeExportFormatKey(settings.EditorExportFormat);
             _editorExportQuality = Math.Clamp(settings.EditorExportQuality, 50, 100);
             _editorExportAuthor = settings.EditorExportAuthor ?? string.Empty;
@@ -2198,7 +2220,12 @@ namespace Fujify.ViewModels
             s.ExportFailedConversionsLog = _exportFailedConversionsLog;
             s.CheckForUpdatesOnStartup = _checkForUpdatesOnStartup;
             s.EditorCompactView = _editorCompactView;
-            s.ViewportRendering = ViewportRenderingFromIndex(_viewportRenderingIndex);
+            // A never-chosen preference stays null (absent from settings.json)
+            // until the user actually changes the row in this dialog.
+            if (_viewportRenderingDirty)
+            {
+                s.ViewportRendering = ViewportRenderingFromIndex(_viewportRenderingIndex);
+            }
             s.EditorExportFormat = _editorExportFormat;
             s.EditorExportQuality = Math.Clamp(_editorExportQuality, 50, 100);
             s.EditorExportAuthor = _editorExportAuthor?.Trim() ?? string.Empty;
@@ -2295,7 +2322,7 @@ namespace Fujify.ViewModels
             LoadContainersFromSetting(settings.RafContainerPath);
             _exportFailedConversionsLog = settings.ExportFailedConversionsLog;
             _editorCompactView = settings.EditorCompactView;
-            _viewportRenderingIndex = ViewportRenderingIndexFromSettings(settings.ViewportRendering);
+            LoadViewportRendering(settings);
             _editorExportFormat = NormalizeExportFormatKey(settings.EditorExportFormat);
             _editorExportQuality = Math.Clamp(settings.EditorExportQuality, 50, 100);
             _editorExportAuthor = settings.EditorExportAuthor ?? string.Empty;

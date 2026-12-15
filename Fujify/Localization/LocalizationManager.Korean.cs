@@ -520,10 +520,12 @@ namespace Fujify.Localization
             dict["EditorToolHeal"] = "리터치";
             dict["EditorToolRedEye"] = "적목";
             dict["EditorViewportRendering"] = "뷰포트 렌더링";
-            dict["EditorViewportRenderingDesc"] = "편집기에서 맞춤 및 확대 미리 보기를 그리는 방법을 선택합니다. CPU가 가장 안전하며, 자동은 지원되는 경우 GPU를 사용하고, GPU는 강제로 사용합니다.";
+            dict["EditorViewportRenderingDesc"] = "편집기에서 맞춤 및 확대 미리 보기를 그리는 방법을 선택합니다. CPU가 가장 안전하며, 자동은 지원되는 경우 GPU를 사용하고 Windows x64의 기본값입니다. GPU는 강제로 사용합니다. CPU 미리 보기를 강제하려면 여기에서 CPU를 선택하거나 FUJIFY_VIEWPORT_HOST=cpu를 설정하세요.";
             dict["EditorViewportRenderingAuto"] = "자동";
+            dict["EditorViewportRenderingAutoDefault"] = "자동 (기본값)";
             dict["EditorViewportRenderingGpu"] = "GPU";
             dict["EditorViewportRenderingCpu"] = "CPU";
+            dict["EditorViewportRenderingCpuDefault"] = "CPU (기본값)";
             _translations["ko"] = dict;
         }
     }

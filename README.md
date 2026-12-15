@@ -104,6 +104,17 @@ flowchart LR
    - Open your converted DNG files in Adobe Lightroom, Lightroom Classic, or Camera Raw.
    - In the **Basic / Profile** panel or **Develop Presets** menu, select your favorite Fujifilm film simulation!
 
+### 🖥️ Editor Viewport Rendering
+
+On **Windows x64** the editor's fitted and zoomed previews use the GPU viewport in **Auto** mode by default. The Viewport rendering row shows **Auto (default)** until you choose a mode yourself. Windows ARM64, macOS, Linux, Android and iOS stay on the CPU preview by default.
+
+To force the CPU preview:
+
+- Choose **Preferences → Editor → Viewport rendering → CPU**. The choice is saved and persists across restarts, including on Windows x64 where the default is Auto.
+- Or set the environment variable `FUJIFY_VIEWPORT_HOST=cpu` before launching Fujifier. It overrides the saved setting. Accepted values are `auto`, `gpu`, `two-pass`, and `cpu` (also `off`, `0` and `false`); unknown values are ignored.
+
+**Rollback:** choose **Auto** in the same row or remove `FUJIFY_VIEWPORT_HOST`. To go back to the conservative CPU-only preview, choose **CPU**; it is respected permanently until you change it again. No settings reset is needed. If the GPU viewport fails on three different images in one app session, Fujifier stays on CPU until the next launch; the viewport status strip shows that reason.
+
 ---
 
 ## 🖥️ Headless Command-Line Interface (CLI)

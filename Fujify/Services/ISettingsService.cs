@@ -100,10 +100,14 @@ namespace Fujify.Services
 
         // Photo Editor Preferences
         public string EditorRenderEngine { get; set; } = "GreyCard"; // legacy key; "Fujify" from older files resolves to GreyCard
-        [System.Text.Json.Serialization.JsonConverter(
-            typeof(System.Text.Json.Serialization.JsonStringEnumConverter<ViewportRenderingPreference>))]
-        public ViewportRenderingPreference ViewportRendering { get; set; } =
-            ViewportRenderingPreference.Cpu;
+        // Null means the user never chose a viewport-rendering mode: the
+        // platform default applies (Auto on Windows x64, CPU elsewhere).
+        // An explicit CPU (or Auto/GPU) is persisted and always wins. The
+        // property is omitted while null so merely opening the preferences
+        // never turns the effective default into a stored choice.
+        [System.Text.Json.Serialization.JsonIgnore(
+            Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public ViewportRenderingPreference? ViewportRendering { get; set; }
         // Internal migration-only carry-over for the removed
         // EditorViewportHostTwoPass developer switch. It is never saved.
         [System.Text.Json.Serialization.JsonIgnore]
