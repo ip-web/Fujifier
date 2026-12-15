@@ -76,6 +76,7 @@ namespace Fujify.Tests
             public int SetSourceCalls;
             public int SetViewCalls;
             public int RenderCalls;
+            public long MemoryPerViewport;
             public uint LastCreateMode;
             public uint LastSourceWidth;
             public uint LastSourceHeight;
@@ -172,6 +173,8 @@ namespace Fujify.Tests
                 error = string.Empty;
                 return RenderCode;
             }
+
+            public long QueryMemory(IntPtr viewport) => MemoryPerViewport;
         }
 
         private sealed class FakeEngine : IViewportHostEngine
@@ -181,6 +184,8 @@ namespace Fujify.Tests
             public int PrepareCalls;
             public int ReadCalls;
             public Exception? PrepareException;
+            public ManualResetEventSlim? ReadEntered;
+            public ManualResetEventSlim? ReadGate;
 
             public void PrepareEdit(RawEditParameters edit, float baseLiftEv, float frameAspect)
             {
@@ -193,6 +198,8 @@ namespace Fujify.Tests
                 out int width, out int height, out string? error)
             {
                 ReadCalls++;
+                ReadEntered?.Set();
+                ReadGate?.Wait(5000);
                 width = displayWidth;
                 height = displayHeight;
                 error = null;
@@ -228,6 +235,25 @@ namespace Fujify.Tests
             return (new GreyCardViewportHost(api, engine, twoPass, preference), api, engine);
         }
 
+        /// <summary>
+        /// V4: the first use of a viewport answers "warming" so the editor
+        /// can show the CPU frame; this helper warms it and renders again
+        /// for the tests that assert the steady GPU path.
+        /// </summary>
+        private static async Task<ViewportHostResult> WarmRenderAsync(
+            GreyCardViewportHost host, ViewportHostRequest request,
+            CancellationToken _ = default)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                ViewportHostResult result = await host.RenderAsync(request, CancellationToken.None);
+                if (!result.Warming) return result;
+                host.WarmInBackground(request);
+                await host.WaitForWarmAsync();
+            }
+            return await host.RenderAsync(request, CancellationToken.None);
+        }
+
         [Fact]
         public async Task ThePlanRecommendedModeIsUsedAndTwoPassForceIsStrict()
         {
@@ -235,7 +261,7 @@ namespace Fujify.Tests
             api.Plan = (_, _, _) => Plan(GreyCardNative.GreyCardViewportMode.TwoPass);
             try
             {
-                ViewportHostResult result = await recommended.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult result = await WarmRenderAsync(recommended, Request(), CancellationToken.None);
                 Assert.NotNull(result.Frame);
                 Assert.Equal((uint)2, api.LastCreateMode);
                 Assert.Equal(GreyCardNative.GreyCardViewportMode.TwoPass, recommended.LastMode);
@@ -245,7 +271,7 @@ namespace Fujify.Tests
             var (forced, api2, _) = Create(twoPass: true);
             try
             {
-                ViewportHostResult result = await forced.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult result = await WarmRenderAsync(forced, Request(), CancellationToken.None);
                 Assert.Null(result.Frame);
                 Assert.Contains("two-pass was requested", result.FallbackReason);
                 Assert.Equal(0, api2.CreateCalls);
@@ -260,7 +286,7 @@ namespace Fujify.Tests
             api.Plan = (_, _, _) => Plan(GreyCardNative.GreyCardViewportMode.TwoPass);
             try
             {
-                ViewportHostResult gpu = await host.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult gpu = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.NotNull(gpu.Frame);
                 Assert.Equal("GPU: Fake GPU · Vulkan · two-pass", gpu.Status);
             }
@@ -271,7 +297,7 @@ namespace Fujify.Tests
                 GreyCardNative.GreyCardViewportMode.Cpu, "masks");
             try
             {
-                ViewportHostResult cpu = await cpuHost.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult cpu = await WarmRenderAsync(cpuHost, Request(), CancellationToken.None);
                 Assert.Null(cpu.Frame);
                 Assert.Equal("CPU: masks", cpu.Status);
             }
@@ -286,14 +312,14 @@ namespace Fujify.Tests
                 GreyCardNative.GreyCardViewportMode.Cpu, "shader did not compile");
             try
             {
-                ViewportHostResult result = await host.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult result = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.Null(result.Frame);
                 Assert.False(result.Superseded);
                 Assert.Contains("shader did not compile", result.FallbackReason);
                 Assert.Equal(0, api.CreateCalls);
                 Assert.Equal(0, engine.ReadCalls);
 
-                ViewportHostResult again = await host.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult again = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.Null(again.Frame);
                 Assert.Equal(0, api.CreateCalls);
             }
@@ -312,7 +338,7 @@ namespace Fujify.Tests
             Assert.Equal(GreyCardNative.GreyCardViewportMode.Cpu, choice.Mode);
             Assert.Contains("software adapter", choice.Reason);
 
-            ViewportHostResult result = await host.RenderAsync(Request(), CancellationToken.None);
+            ViewportHostResult result = await WarmRenderAsync(host, Request(), CancellationToken.None);
             Assert.Null(result.Frame);
             Assert.Contains("software adapter", result.FallbackReason);
             host.Dispose();
@@ -331,7 +357,7 @@ namespace Fujify.Tests
             api.Adapter = api.Adapter! with { Type = type };
             try
             {
-                ViewportHostResult result = await host.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult result = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.Null(result.Frame);
                 Assert.Contains(reason, result.FallbackReason);
                 Assert.Equal(0, api.PlanCalls);
@@ -353,7 +379,7 @@ namespace Fujify.Tests
             api.Adapter = api.Adapter! with { Type = type };
             try
             {
-                ViewportHostResult result = await host.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult result = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.NotNull(result.Frame);
                 Assert.Equal(1, api.CreateCalls);
             }
@@ -370,7 +396,7 @@ namespace Fujify.Tests
             };
             try
             {
-                ViewportHostResult result = await host.RenderAsync(
+                ViewportHostResult result = await WarmRenderAsync(host,
                     Request(sourceWidth: 6000, sourceHeight: 5000), CancellationToken.None);
                 Assert.Null(result.Frame);
                 Assert.Contains("26 MP", result.FallbackReason);
@@ -387,7 +413,7 @@ namespace Fujify.Tests
             var (host, api, engine) = Create(preference: ViewportRenderingPreference.Gpu);
             try
             {
-                ViewportHostResult result = await host.RenderAsync(
+                ViewportHostResult result = await WarmRenderAsync(host,
                     Request(sourceWidth: 9000, sourceHeight: 9000), CancellationToken.None);
                 Assert.Null(result.Frame);
                 Assert.Contains("80 MP", result.FallbackReason);
@@ -404,7 +430,7 @@ namespace Fujify.Tests
             api.Adapter = api.Adapter! with { MaxTexture2d = 8192 };
             try
             {
-                ViewportHostResult result = await host.RenderAsync(
+                ViewportHostResult result = await WarmRenderAsync(host,
                     Request(sourceWidth: 9000, sourceHeight: 1000), CancellationToken.None);
                 Assert.Null(result.Frame);
                 Assert.Contains("8192", result.FallbackReason);
@@ -424,7 +450,7 @@ namespace Fujify.Tests
             api.FailCreateSingleOnce = 1;
             try
             {
-                ViewportHostResult result = await host.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult result = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.NotNull(result.Frame);
                 Assert.Equal(2, api.CreateCalls);
                 Assert.Equal((uint)GreyCardNative.GreyCardViewportMode.TwoPass, api.LastCreateMode);
@@ -441,7 +467,7 @@ namespace Fujify.Tests
                 GreyCardNative.GreyCardViewportMode.Cpu, "the first image cannot use the GPU");
             try
             {
-                ViewportHostResult failed = await first.RenderAsync(
+                ViewportHostResult failed = await WarmRenderAsync(first,
                     Request(identity: "first"), CancellationToken.None);
                 Assert.Null(failed.Frame);
                 Assert.NotNull(first.FailedReason);
@@ -452,7 +478,7 @@ namespace Fujify.Tests
             using var second = new GreyCardViewportHost(
                 api, new FakeEngine(), preferTwoPass: false,
                 ViewportRenderingPreference.Gpu);
-            ViewportHostResult retried = await second.RenderAsync(
+            ViewportHostResult retried = await WarmRenderAsync(second,
                 Request(identity: "second"), CancellationToken.None);
             Assert.NotNull(retried.Frame);
         }
@@ -465,13 +491,13 @@ namespace Fujify.Tests
             api.CreateErrorText = "the viewport is not implemented on this adapter";
             try
             {
-                ViewportHostResult result = await host.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult result = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.Null(result.Frame);
                 Assert.Contains("not implemented", result.FallbackReason);
                 Assert.Equal(1, api.CreateCalls);
                 Assert.Empty(api.Live);
 
-                ViewportHostResult again = await host.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult again = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.Null(again.Frame);
                 Assert.Equal(1, api.CreateCalls);
             }
@@ -485,7 +511,7 @@ namespace Fujify.Tests
             api.RenderCode = GreyCardNative.ErrPanic;
             try
             {
-                ViewportHostResult result = await host.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult result = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.Null(result.Frame);
                 Assert.Contains("render failed", result.FallbackReason);
                 Assert.Equal(1, api.CreateCalls);
@@ -502,14 +528,14 @@ namespace Fujify.Tests
             engine.PrepareException = new InvalidOperationException("LUT not installed");
             try
             {
-                ViewportHostResult failed = await host.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult failed = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.Null(failed.Frame);
                 Assert.Contains("LUT not installed", failed.FallbackReason);
                 Assert.Equal(0, api.CreateCalls);
                 Assert.Null(host.FailedReason);
 
                 engine.PrepareException = null;
-                ViewportHostResult recovered = await host.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult recovered = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.NotNull(recovered.Frame);
                 Assert.Equal(1, api.CreateCalls);
             }
@@ -522,9 +548,9 @@ namespace Fujify.Tests
             var (host, api, engine) = Create();
             try
             {
-                ViewportHostResult first = await host.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult first = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.NotNull(first.Frame);
-                ViewportHostResult second = await host.RenderAsync(
+                ViewportHostResult second = await WarmRenderAsync(host,
                     Request(zoom: 1.25f, centerX: 20f, centerY: 30f, generation: 2),
                     CancellationToken.None);
                 Assert.NotNull(second.Frame);
@@ -546,10 +572,10 @@ namespace Fujify.Tests
             var edit = new RawEditParameters { ExposureEv = 0f, Contrast = 0f };
             try
             {
-                await host.RenderAsync(Request(edit: edit), CancellationToken.None);
+                await WarmRenderAsync(host, Request(edit: edit), CancellationToken.None);
                 edit.ExposureEv = 0.75f;
                 edit.Contrast = 12f;
-                await host.RenderAsync(Request(edit: edit, generation: 2), CancellationToken.None);
+                await WarmRenderAsync(host, Request(edit: edit, generation: 2), CancellationToken.None);
                 Assert.Equal(1, engine.ReadCalls);
                 Assert.Equal(1, api.SetSourceCalls);
             }
@@ -559,9 +585,9 @@ namespace Fujify.Tests
             var detailEdit = new RawEditParameters { Clarity = 0f };
             try
             {
-                await host2.RenderAsync(Request(edit: detailEdit), CancellationToken.None);
+                await WarmRenderAsync(host2, Request(edit: detailEdit), CancellationToken.None);
                 detailEdit.Clarity = 30f;
-                await host2.RenderAsync(Request(edit: detailEdit, generation: 2), CancellationToken.None);
+                await WarmRenderAsync(host2, Request(edit: detailEdit, generation: 2), CancellationToken.None);
                 Assert.Equal(2, engine2.ReadCalls);
             }
             finally { host2.Dispose(); }
@@ -571,10 +597,13 @@ namespace Fujify.Tests
         public async Task OnlyTheNewestRequestRenders()
         {
             var (host, api, _) = Create();
-            api.RenderEntered = new ManualResetEventSlim(false);
-            api.RenderGate = new ManualResetEventSlim(false);
             try
             {
+                ViewportHostResult warm = await WarmRenderAsync(
+                    host, Request(generation: 0));
+                Assert.NotNull(warm.Frame);
+                api.RenderEntered = new ManualResetEventSlim(false);
+                api.RenderGate = new ManualResetEventSlim(false);
                 Task<ViewportHostResult> first = host.RenderAsync(
                     Request(generation: 1), CancellationToken.None);
                 Assert.True(api.RenderEntered.Wait(5000), "the first render did not start");
@@ -592,8 +621,8 @@ namespace Fujify.Tests
                 Assert.NotNull(firstResult.Frame);
                 Assert.True(secondResult.Superseded);
                 Assert.NotNull(thirdResult.Frame);
-                Assert.Equal(2, api.RenderCalls);
-                Assert.Equal(2, host.Rendered);
+                Assert.Equal(3, api.RenderCalls);
+                Assert.True(host.Rendered >= 3);
                 Assert.True(host.Coalesced >= 1);
             }
             finally { host.Dispose(); }
@@ -607,7 +636,7 @@ namespace Fujify.Tests
             for (int i = 0; i < 20; i++)
             {
                 var host = new GreyCardViewportHost(api, engine, preferTwoPass: false);
-                ViewportHostResult result = await host.RenderAsync(
+                ViewportHostResult result = await WarmRenderAsync(host,
                     Request(identity: $"cycle-{i}"), CancellationToken.None);
                 Assert.NotNull(result.Frame);
                 host.Dispose();
@@ -621,6 +650,8 @@ namespace Fujify.Tests
         public async Task ADisposedHostCompletesPendingRequestsWithoutAFrame()
         {
             var (host, api, _) = Create();
+            ViewportHostResult warm = await WarmRenderAsync(host, Request());
+            Assert.NotNull(warm.Frame);
             api.RenderEntered = new ManualResetEventSlim(false);
             api.RenderGate = new ManualResetEventSlim(false);
             Task<ViewportHostResult> running = host.RenderAsync(Request(), CancellationToken.None);
@@ -647,7 +678,7 @@ namespace Fujify.Tests
             var (host, api, _) = Create();
             try
             {
-                ViewportHostResult warm = await host.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult warm = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.NotNull(warm.Frame);
                 Assert.Equal(1, api.CreateCalls);
 
@@ -669,11 +700,11 @@ namespace Fujify.Tests
                 Assert.Equal(1, api.CreateCalls);
                 Assert.Equal(0, api.DestroyCalls);
 
-                ViewportHostResult skipped = await host.RenderAsync(
+                ViewportHostResult skipped = await WarmRenderAsync(host,
                     Request(generation: 4), CancellationToken.None);
                 Assert.True(skipped.Superseded);
                 host.Resume();
-                ViewportHostResult resumed = await host.RenderAsync(
+                ViewportHostResult resumed = await WarmRenderAsync(host,
                     Request(generation: 5), CancellationToken.None);
                 Assert.NotNull(resumed.Frame);
                 Assert.Equal(1, api.CreateCalls);
@@ -797,10 +828,10 @@ namespace Fujify.Tests
             {
                 // Whole view (1:1-ish target) and a zoomed region (2:1,
                 // its own centre): both must refuse before any allocation.
-                ViewportHostResult whole = await host.RenderAsync(
+                ViewportHostResult whole = await WarmRenderAsync(host,
                     Request(targetWidth: 100, targetHeight: 80, zoom: 1f),
                     CancellationToken.None);
-                ViewportHostResult region = await host.RenderAsync(
+                ViewportHostResult region = await WarmRenderAsync(host,
                     Request(targetWidth: 50, targetHeight: 40, zoom: 2f),
                     CancellationToken.None);
 
@@ -829,13 +860,13 @@ namespace Fujify.Tests
             try
             {
                 engine.HasMasks = true;
-                ViewportHostResult masked = await host.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult masked = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.Null(masked.Frame);
                 Assert.Contains("masks", masked.FallbackReason ?? string.Empty);
                 Assert.Equal(0, api.RenderCalls);
 
                 engine.HasMasks = false;
-                ViewportHostResult cleared = await host.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult cleared = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.NotNull(cleared.Frame);
                 Assert.Null(cleared.FallbackReason);
                 Assert.Equal(1, api.RenderCalls);
@@ -851,13 +882,290 @@ namespace Fujify.Tests
             try
             {
                 Assert.False(engine.HasMasks);
-                ViewportHostResult result = await host.RenderAsync(Request(), CancellationToken.None);
+                ViewportHostResult result = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.NotNull(result.Frame);
                 Assert.Null(result.FallbackReason);
                 Assert.Equal(1, api.RenderCalls);
                 Assert.Equal(1, api.CreateCalls);
             }
             finally { host.Dispose(); }
+        }
+
+        private static ViewportHostRequest RoleRequest(
+            ViewportHostRole role, string identity, int sourceWidth, int sourceHeight,
+            RawEditParameters? edit = null, ulong generation = 1, string imageKey = "image-a")
+        {
+            return new ViewportHostRequest(
+                (IntPtr)1, identity, sourceWidth, sourceHeight,
+                edit ?? new RawEditParameters(), 0f, 50, 40, 0.5f,
+                sourceWidth / 2f, sourceHeight / 2f, generation, role, imageKey);
+        }
+
+        [Fact]
+        public async Task TwoRoleViewportsAreRetainedAndReusedAcrossFiveCycles()
+        {
+            var (host, api, engine) = Create();
+            var fit = RoleRequest(ViewportHostRole.Fit, "fit", 100, 80);
+            var roi = RoleRequest(ViewportHostRole.Roi, "roi", 200, 160);
+            try
+            {
+                Assert.NotNull((await WarmRenderAsync(host, fit)).Frame);
+                Assert.NotNull((await WarmRenderAsync(host, roi)).Frame);
+                Assert.True(host.IsViewportWarm(ViewportHostRole.Fit));
+                Assert.True(host.IsViewportWarm(ViewportHostRole.Roi));
+                Assert.Equal(2, api.CreateCalls);
+                Assert.Equal(0, api.DestroyCalls);
+                Assert.Equal(2, engine.ReadCalls);
+                Assert.Equal(2, api.SetSourceCalls);
+
+                for (int i = 0; i < 5; i++)
+                {
+                    ViewportHostResult f = await host.RenderAsync(
+                        fit with { Generation = (ulong)(10 + i * 2) }, CancellationToken.None);
+                    Assert.NotNull(f.Frame);
+                    Assert.False(f.Warming);
+                    ViewportHostResult z = await host.RenderAsync(
+                        roi with { Generation = (ulong)(11 + i * 2) }, CancellationToken.None);
+                    Assert.NotNull(z.Frame);
+                    Assert.False(z.Warming);
+                }
+
+                Assert.Equal(2, api.CreateCalls);
+                Assert.Equal(0, api.DestroyCalls);
+                Assert.Equal(2, engine.ReadCalls);
+                Assert.Equal(2, api.SetSourceCalls);
+                Assert.Equal(12, api.RenderCalls);
+            }
+            finally { host.Dispose(); }
+            Assert.Equal(2, api.DestroyCalls);
+            Assert.Empty(api.Live);
+        }
+
+        [Fact]
+        public async Task FirstUseWarmsInTheBackgroundAndTheNextSettleUsesTheGpu()
+        {
+            var (host, api, engine) = Create();
+            var fit = RoleRequest(ViewportHostRole.Fit, "fit", 100, 80);
+            engine.ReadEntered = new ManualResetEventSlim(false);
+            engine.ReadGate = new ManualResetEventSlim(false);
+            try
+            {
+                ViewportHostResult first = await host.RenderAsync(fit, CancellationToken.None);
+                Assert.True(first.Warming);
+                Assert.Null(first.Frame);
+                Assert.Equal("CPU: warming GPU viewport", first.Status);
+                Assert.Equal(0, api.CreateCalls);
+                Assert.Equal(0, engine.ReadCalls);
+
+                host.WarmInBackground(fit);
+                Assert.True(engine.ReadEntered.Wait(5000), "the warm develop did not start");
+                ViewportHostResult during = await host.RenderAsync(
+                    fit with { Generation = 2 }, CancellationToken.None);
+                Assert.True(during.Warming);
+                Assert.Null(during.Frame);
+                Assert.Equal("CPU: warming GPU viewport", during.Status);
+
+                engine.ReadGate.Set();
+                await host.WaitForWarmAsync();
+                ViewportHostResult after = await host.RenderAsync(
+                    fit with { Generation = 3 }, CancellationToken.None);
+                Assert.NotNull(after.Frame);
+                Assert.False(after.Warming);
+                Assert.StartsWith("GPU:", after.Status);
+                Assert.Equal(1, api.CreateCalls);
+                Assert.Equal(1, engine.ReadCalls);
+                Assert.Equal(1, api.SetSourceCalls);
+            }
+            finally
+            {
+                engine.ReadGate.Set();
+                host.Dispose();
+            }
+        }
+
+        [Theory]
+        [InlineData("white-balance")]
+        [InlineData("tint")]
+        [InlineData("clarity")]
+        [InlineData("texture")]
+        [InlineData("dehaze")]
+        [InlineData("noise")]
+        [InlineData("capture-sharpen")]
+        [InlineData("lens")]
+        [InlineData("lens-blur")]
+        [InlineData("hot-pixels")]
+        [InlineData("mono")]
+        [InlineData("geometry")]
+        [InlineData("spots")]
+        public async Task ADevelopmentEditInvalidatesBothViewportsAndReusesTheDevice(string kind)
+        {
+            var (host, api, engine) = Create();
+            var edit = new RawEditParameters();
+            var fit = RoleRequest(ViewportHostRole.Fit, "fit", 100, 80, edit);
+            var roi = RoleRequest(ViewportHostRole.Roi, "roi", 200, 160, edit);
+            try
+            {
+                Assert.NotNull((await WarmRenderAsync(host, fit)).Frame);
+                Assert.NotNull((await WarmRenderAsync(host, roi)).Frame);
+                Assert.Equal(2, api.CreateCalls);
+                Assert.Equal(2, api.SetSourceCalls);
+                Assert.Equal(2, engine.ReadCalls);
+
+                MutateEdit(edit, kind);
+                ViewportHostResult warming = await host.RenderAsync(
+                    fit with { Generation = 10 }, CancellationToken.None);
+                Assert.True(warming.Warming);
+                Assert.False(host.IsViewportWarm(ViewportHostRole.Fit));
+                Assert.False(host.IsViewportWarm(ViewportHostRole.Roi));
+
+                host.WarmInBackground(fit with { Generation = 10 });
+                await host.WaitForWarmAsync();
+                ViewportHostResult gpu = await host.RenderAsync(
+                    fit with { Generation = 11 }, CancellationToken.None);
+                Assert.NotNull(gpu.Frame);
+                Assert.True(host.IsViewportWarm(ViewportHostRole.Fit));
+                Assert.False(host.IsViewportWarm(ViewportHostRole.Roi));
+                Assert.Equal(2, api.CreateCalls);
+                Assert.Equal(0, api.DestroyCalls);
+                Assert.Equal(3, api.SetSourceCalls);
+                Assert.Equal(3, engine.ReadCalls);
+
+                ViewportHostResult roiWarming = await host.RenderAsync(
+                    roi with { Generation = 12 }, CancellationToken.None);
+                Assert.True(roiWarming.Warming);
+                host.WarmInBackground(roi with { Generation = 12 });
+                await host.WaitForWarmAsync();
+                Assert.NotNull((await host.RenderAsync(
+                    roi with { Generation = 13 }, CancellationToken.None)).Frame);
+                Assert.Equal(4, engine.ReadCalls);
+                Assert.Equal(4, api.SetSourceCalls);
+                Assert.Equal(2, api.CreateCalls);
+                Assert.Equal(0, api.DestroyCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        private static void MutateEdit(RawEditParameters edit, string kind)
+        {
+            switch (kind)
+            {
+                case "white-balance":
+                    edit.TemperatureKelvin = 4800f;
+                    break;
+                case "tint":
+                    edit.Tint = 12f;
+                    break;
+                case "clarity":
+                    edit.Clarity = 25f;
+                    break;
+                case "texture":
+                    edit.Texture = 20f;
+                    break;
+                case "dehaze":
+                    edit.Dehaze = 15f;
+                    break;
+                case "noise":
+                    edit.GreyCardNoiseEnabled = true;
+                    edit.GreyCardNoiseStrength = 1.5f;
+                    break;
+                case "capture-sharpen":
+                    edit.GreyCardCaptureSharpenAutoRadius = false;
+                    edit.GreyCardCaptureSharpenRadius = 1.1f;
+                    break;
+                case "lens":
+                    edit.LensManualDistortion = 20f;
+                    break;
+                case "lens-blur":
+                    edit.LensBlur.Enabled = true;
+                    edit.LensBlur.Amount = 60f;
+                    break;
+                case "hot-pixels":
+                    edit.RemoveHotPixels = false;
+                    break;
+                case "mono":
+                    edit.MonoFilter = MonoColorFilter.Red;
+                    break;
+                case "geometry":
+                    edit.StraightenAngleDeg = 1.5f;
+                    break;
+                case "spots":
+                    edit.Spots.Add(new SpotAdjustment
+                    {
+                        Mode = SpotMode.Heal,
+                        Size = 0.02f,
+                        Feather = 35f,
+                        Opacity = 100f,
+                        Points = [new MaskStrokePoint(0.2f, 0.3f)]
+                    });
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(kind));
+            }
+        }
+
+        [Fact]
+        public async Task AnImageSwitchDestroysBothRoleViewports()
+        {
+            var (host, api, engine) = Create();
+            var fit = RoleRequest(ViewportHostRole.Fit, "a-fit", 100, 80);
+            var roi = RoleRequest(ViewportHostRole.Roi, "a-roi", 200, 160);
+            try
+            {
+                Assert.NotNull((await WarmRenderAsync(host, fit)).Frame);
+                Assert.NotNull((await WarmRenderAsync(host, roi)).Frame);
+                Assert.Equal(2, api.CreateCalls);
+
+                var next = fit with
+                {
+                    SourceIdentity = "b-fit", ImageKey = "image-b", Generation = 20
+                };
+                ViewportHostResult warming = await host.RenderAsync(next, CancellationToken.None);
+                Assert.True(warming.Warming);
+                Assert.False(host.IsViewportWarm(ViewportHostRole.Fit));
+                Assert.False(host.IsViewportWarm(ViewportHostRole.Roi));
+                Assert.Equal(2, api.DestroyCalls);
+                Assert.Empty(api.Live);
+
+                Assert.NotNull((await WarmRenderAsync(host, next)).Frame);
+                Assert.Equal(3, api.CreateCalls);
+                Assert.Equal(3, engine.ReadCalls);
+                host.Dispose();
+                Assert.Equal(3, api.DestroyCalls);
+                Assert.Empty(api.Live);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task TheMemoryBudgetEvictsTheLeastRecentlyUsedViewport()
+        {
+            var api = new FakeApi { MemoryPerViewport = 100L * 1024 };
+            var engine = new FakeEngine();
+            using var host = new GreyCardViewportHost(
+                api, engine, preferTwoPass: false, ViewportRenderingPreference.Gpu,
+                memoryBudgetBytes: 500L * 1024);
+            var fit = RoleRequest(ViewportHostRole.Fit, "fit", 100, 80);
+            var roi = RoleRequest(ViewportHostRole.Roi, "roi", 200, 160);
+
+            Assert.NotNull((await WarmRenderAsync(host, fit)).Frame);
+            Assert.True(host.IsViewportWarm(ViewportHostRole.Fit));
+            Assert.NotNull((await WarmRenderAsync(host, roi)).Frame);
+            Assert.Equal(1, host.Evictions);
+            Assert.False(host.IsViewportWarm(ViewportHostRole.Fit));
+            Assert.True(host.IsViewportWarm(ViewportHostRole.Roi));
+            Assert.Contains("LRU fit", host.LastEvictionNote);
+            Assert.Contains("budget", host.LastEvictionNote);
+            Assert.Null(host.FailedReason);
+            Assert.True(host.ResidentBytes <= host.MemoryBudgetBytes);
+
+            Assert.NotNull((await WarmRenderAsync(host, fit)).Frame);
+            Assert.Equal(2, host.Evictions);
+            Assert.True(host.IsViewportWarm(ViewportHostRole.Fit));
+            Assert.False(host.IsViewportWarm(ViewportHostRole.Roi));
+            Assert.Contains("LRU roi", host.LastEvictionNote);
+            Assert.True(host.ResidentBytes <= host.MemoryBudgetBytes);
+            Assert.Equal(3, api.CreateCalls);
+            Assert.Equal(2, api.DestroyCalls);
         }
     }
 }

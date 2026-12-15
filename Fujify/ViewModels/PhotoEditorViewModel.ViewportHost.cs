@@ -139,7 +139,41 @@ namespace Fujify.ViewModels
         }
 
         private readonly record struct ViewportHostAttempt(
-            PreviewFrame? Frame, bool Superseded, string? Fallback);
+            PreviewFrame? Frame, bool Superseded, string? Fallback,
+            bool Warming = false, ViewportHostRequest? WarmRequest = null);
+
+        private int _viewportWarmWaiterActive;
+
+        /// <summary>Warm the viewport the CPU fallback just covered. The
+        /// editor calls this only after the CPU frame is in hand, so the
+        /// first zoom never waits for the GPU develop; when the warm
+        /// completes a settle render draws the GPU frame.</summary>
+        private void WarmViewportInBackground(
+            GreyCardViewportHost host, ViewportHostRequest request)
+        {
+            host.WarmInBackground(request);
+            if (Interlocked.CompareExchange(ref _viewportWarmWaiterActive, 1, 0) != 0) return;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await host.WaitForWarmAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _viewportWarmWaiterActive, 0);
+                }
+                if (!ReferenceEquals(_viewportHost, host) || _viewportHostSuspended ||
+                    SelectedPhoto == null || IsDecoding || _suppressRender || _isExplicitSliderDrag)
+                {
+                    return;
+                }
+                ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
+            });
+        }
 
         /// <summary>The whole view is the editing picture scaled to the
         /// physical viewport long edge, as the CPU whole-image target is,
@@ -262,7 +296,8 @@ namespace Fujify.ViewModels
             float centerX,
             float centerY,
             ulong generation,
-            CancellationToken ct)
+            CancellationToken ct,
+            ViewportHostRole role = ViewportHostRole.Fit)
         {
             GreyCardViewportHost host = _viewportHost!;
             string identity = string.Create(
@@ -272,7 +307,7 @@ namespace Fujify.ViewModels
                 image.Handle, identity,
                 image.Metadata.DisplayWidth, image.Metadata.DisplayHeight,
                 edit, baseLiftEv, targetWidth, targetHeight, zoom, centerX, centerY,
-                generation);
+                generation, role, _activeDecodedPath);
             ViewportHostResult result = await host.RenderAsync(request, ct).ConfigureAwait(false);
             if (result.Superseded)
             {
@@ -285,7 +320,8 @@ namespace Fujify.ViewModels
             }
             string reason = result.FallbackReason ?? "the viewport is unavailable";
             SetViewportHostStatus(result.Status);
-            return new ViewportHostAttempt(null, false, reason);
+            return new ViewportHostAttempt(
+                null, false, reason, result.Warming, result.Warming ? request : null);
         }
     }
 }

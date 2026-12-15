@@ -91,6 +91,8 @@ namespace Fujify.Tests
                 error = "not reached";
                 return GreyCardNative.ErrNotImplemented;
             }
+
+            public long QueryMemory(IntPtr viewport) => 0;
         }
 
         private sealed class SyntheticEngine : IViewportHostEngine
@@ -219,6 +221,10 @@ namespace Fujify.Tests
                 (IntPtr)1, "synthetic", 256, 192, new RawEditParameters(), 0f,
                 256, 192, 1f, 128f, 96f, 1);
 
+            ViewportHostResult first = await host.RenderAsync(request, CancellationToken.None);
+            Assert.True(first.Warming);
+            host.WarmInBackground(request);
+            await host.WaitForWarmAsync();
             ViewportHostResult result = await host.RenderAsync(request, CancellationToken.None);
             if (result.Frame == null)
             {

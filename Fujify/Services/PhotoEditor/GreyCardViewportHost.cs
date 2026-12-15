@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
@@ -101,7 +102,18 @@ namespace Fujify.Services.PhotoEditor
         float Zoom,
         float CenterX,
         float CenterY,
-        ulong Generation);
+        ulong Generation,
+        ViewportHostRole Role = ViewportHostRole.Fit,
+        string? ImageKey = null);
+
+    /// <summary>V4: the two lazily created viewports an image keeps. The
+    /// reduced fit source and the full-resolution ROI source have
+    /// different sizes, so each owns its own device and uploaded source.</summary>
+    internal enum ViewportHostRole
+    {
+        Fit = 0,
+        Roi = 1
+    }
 
     /// <summary>V3: what one request produced. A superseded or cancelled
     /// request has no frame and must not be shown.</summary>
@@ -112,7 +124,8 @@ namespace Fujify.Services.PhotoEditor
         bool Superseded,
         string? FallbackReason,
         GreyCardViewportBackend Backend = GreyCardViewportBackend.Unknown,
-        string? AdapterName = null)
+        string? AdapterName = null,
+        bool Warming = false)
     {
         public string Status => Frame != null
             ? GreyCardViewportHost.GpuStatus(AdapterName, Backend, Mode)
@@ -125,6 +138,9 @@ namespace Fujify.Services.PhotoEditor
 
         public static readonly ViewportHostResult SupersededResult =
             new(null, GreyCardViewportMode.Cpu, 0, true, null);
+
+        public static readonly ViewportHostResult WarmingResult =
+            new(null, GreyCardViewportMode.Cpu, 0, false, "warming GPU viewport", Warming: true);
 
         public static ViewportHostResult Skipped(string reason) =>
             new(null, GreyCardViewportMode.Cpu, 0, true, reason);
@@ -166,6 +182,10 @@ namespace Fujify.Services.PhotoEditor
 
         int Render(IntPtr viewport, IntPtr engine, byte[] rgba, out int width, out int height,
             long readbackBytes, out string error);
+
+        /// <summary>Estimated resident GPU bytes the native viewport
+        /// reports; 0 when the adapter does not expose the query.</summary>
+        long QueryMemory(IntPtr viewport);
     }
 
     internal sealed class GreyCardViewportApi : IGreyCardViewportApi
@@ -273,6 +293,18 @@ namespace Fujify.Services.PhotoEditor
                 pin.Free();
             }
         }
+
+        public long QueryMemory(IntPtr viewport)
+        {
+            if (viewport == IntPtr.Zero) return 0;
+            var memory = new GreyCardNative.GcViewportMemory
+            {
+                StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportMemory>(),
+                AbiVersion = GreyCardNative.AbiVersion
+            };
+            int code = GreyCardNative.gc_viewport_memory(viewport, ref memory);
+            return code == GreyCardNative.Ok ? (long)memory.TotalBytes : 0;
+        }
     }
 
     /// <summary>V3: the engine the host develops through and renders
@@ -291,6 +323,20 @@ namespace Fujify.Services.PhotoEditor
         float[]? ReadDevelopedWorkingPicture(
             IntPtr imageHandle, int displayWidth, int displayHeight,
             out int width, out int height, out string? error);
+
+        /// <summary>V4: apply the edit's development state and read the
+        /// developed working picture as one engine transaction, so a
+        /// background warm and a CPU preview cannot see half of an edit.
+        /// The default composes the two calls for the fake engines.</summary>
+        float[]? DevelopWorkingPicture(
+            RawEditParameters edit, float baseLiftEv, float frameAspect,
+            IntPtr imageHandle, int displayWidth, int displayHeight,
+            out int width, out int height, out string? error)
+        {
+            PrepareEdit(edit, baseLiftEv, frameAspect);
+            return ReadDevelopedWorkingPicture(
+                imageHandle, displayWidth, displayHeight, out width, out height, out error);
+        }
     }
 
     internal sealed class GreyCardViewportEngine : IViewportHostEngine
@@ -311,51 +357,102 @@ namespace Fujify.Services.PhotoEditor
             out int width, out int height, out string? error) =>
             _engine.ReadDevelopedWorkingPicture(
                 imageHandle, displayWidth, displayHeight, out width, out height, out error);
+
+        public float[]? DevelopWorkingPicture(
+            RawEditParameters edit, float baseLiftEv, float frameAspect,
+            IntPtr imageHandle, int displayWidth, int displayHeight,
+            out int width, out int height, out string? error) =>
+            _engine.PrepareAndReadDevelopedWorkingPicture(
+                edit, baseLiftEv, frameAspect, imageHandle, displayWidth, displayHeight,
+                out width, out height, out error);
     }
 
     /// <summary>
-    /// V3: the C# host for ABI 7's viewport. It chooses the path from
-    /// `gc_viewport_plan` for the current source and view, creates the
-    /// viewport in single pass by default, feeds it the engine's
-    /// developed display picture once per develop change and draws into
-    /// the caller's target through the ABI's read back. One request
-    /// renders at a time; a request that arrives while a frame is in
-    /// flight replaces the pending one, so only the newest renders. Any
-    /// refusal or failure disables the host and the caller keeps the CPU
-    /// preview; nothing throws across the host boundary.
+    /// V4: the C# host for ABI 7's viewport. Each image keeps up to two
+    /// lazily created viewports (a reduced fit source and a full-resolution
+    /// ROI source); a warm viewport is drawn with a view-only change. A
+    /// source is developed once per DevelopKey; an edit that changes the
+    /// development invalidates the cached source and the host returns a
+    /// warming result so the caller shows the CPU frame immediately while
+    /// the source is re-developed, uploaded and drawn on the next settle
+    /// render. A total resident-bytes budget evicts the least recently
+    /// used viewport. Any refusal or failure disables the host and the
+    /// caller keeps the CPU preview; nothing throws across the host
+    /// boundary.
     /// </summary>
     internal sealed class GreyCardViewportHost : IDisposable
     {
+        private sealed class ViewportSlot
+        {
+            public ViewportHostRole Role;
+            public IntPtr Viewport;
+            public GreyCardViewportMode Mode;
+            public string ImageKey = string.Empty;
+            public string SourceIdentity = string.Empty;
+            public int RequestedWidth;
+            public int RequestedHeight;
+            public int DevelopedWidth;
+            public int DevelopedHeight;
+            public string DevelopKey = string.Empty;
+            public float BaseLiftEv;
+            public float[]? Source;
+            public long GpuBytes;
+            public long LastUsed;
+        }
+
+        private sealed record WarmWork(ViewportHostRequest Request);
+
+        private sealed record WarmFailure(
+            string ImageKey,
+            string SourceIdentity,
+            int SourceWidth,
+            int SourceHeight,
+            string DevelopKey,
+            float BaseLiftEv,
+            string Reason)
+        {
+            public bool Matches(ViewportHostRequest request, string imageKey, string developKey) =>
+                string.Equals(ImageKey, imageKey, StringComparison.Ordinal) &&
+                string.Equals(SourceIdentity, request.SourceIdentity, StringComparison.Ordinal) &&
+                SourceWidth == request.SourceWidth && SourceHeight == request.SourceHeight &&
+                string.Equals(DevelopKey, developKey, StringComparison.Ordinal) &&
+                BaseLiftEv == request.BaseLiftEv;
+        }
+
         private readonly IGreyCardViewportApi _api;
         private readonly IViewportHostEngine _engine;
         private readonly ViewportRenderingPreference _preference;
         private readonly bool _forceTwoPass;
+        private readonly long _memoryBudgetOverride;
         private readonly object _queueLock = new();
         private readonly object _renderLock = new();
-        private readonly System.Collections.Generic.List<string> _notes = new();
+        private readonly object _warmStateLock = new();
 
         private ViewportHostRequest? _pending;
         private TaskCompletionSource<ViewportHostResult>? _pendingTcs;
         private bool _workerRunning;
-        private bool _disposed;
+        private volatile bool _disposed;
         private bool _suspended;
-        private string? _failedReason;
+        private volatile string? _failedReason;
 
-        private IntPtr _viewport;
-        private GreyCardViewportMode _mode;
-        private uint _sourceWidth;
-        private uint _sourceHeight;
-        private string? _sourceIdentity;
-        private string? _developKey;
+        private readonly ViewportSlot?[] _slots = new ViewportSlot?[2];
+        private readonly Dictionary<(uint Width, uint Height, uint MaxEdge), ViewportHostPlanResult> _plans = new();
+        private readonly Dictionary<int, WarmWork> _warmQueue = new();
+        private readonly Dictionary<int, WarmFailure> _warmFailures = new();
+        private Task? _warmTask;
+        private bool _warmRunning;
+        private long _lastUsed;
+        private long _evictions;
+        private string? _lastEvictionNote;
+        private long _residentBytes;
+        private long _memoryBudgetBytes;
+        private bool _budgetResolved;
 
-        private GreyCardViewportPlan? _lastPlan;
-        private uint _planSourceWidth;
-        private uint _planSourceHeight;
-        private uint _planMaxEdge;
         private GreyCardViewportAdapter? _adapter;
         private bool _adapterQueried;
         private string? _adapterQueryFailure;
         private bool _retryTwoPassForSinglePlan;
+        private GreyCardViewportMode _lastMode;
 
         private byte[]? _rgbaScratch;
 
@@ -368,6 +465,8 @@ namespace Fujify.Services.PhotoEditor
 
         internal const ulong IntegratedSourceCapPixels = 26_000_000;
         internal const ulong GeneralSourceCapPixels = 80_000_000;
+        internal const long IntegratedMemoryBudgetBytes = 600L * 1024 * 1024;
+        internal const long DiscreteMemoryBudgetBytes = 1536L * 1024 * 1024;
 
         internal static string CpuStatus(string reason) => $"CPU: {reason}";
 
@@ -390,12 +489,14 @@ namespace Fujify.Services.PhotoEditor
 
         public GreyCardViewportHost(
             IGreyCardViewportApi api, IViewportHostEngine engine, bool preferTwoPass,
-            ViewportRenderingPreference preference = ViewportRenderingPreference.Gpu)
+            ViewportRenderingPreference preference = ViewportRenderingPreference.Gpu,
+            long memoryBudgetBytes = 0)
         {
             _api = api ?? throw new ArgumentNullException(nameof(api));
             _engine = engine ?? throw new ArgumentNullException(nameof(engine));
             _forceTwoPass = preferTwoPass;
             _preference = preference;
+            _memoryBudgetOverride = Math.Max(0, memoryBudgetBytes);
         }
 
         /// <summary>Null when the developer setting is off, when the
@@ -483,8 +584,33 @@ namespace Fujify.Services.PhotoEditor
         public long Frames => Interlocked.Read(ref _frames);
         public long CreatedViewports => Interlocked.Read(ref _created);
         public long DestroyedViewports => Interlocked.Read(ref _destroyed);
-        public GreyCardViewportMode LastMode => _mode;
+        public GreyCardViewportMode LastMode => _lastMode;
         public string? FailedReason => _failedReason;
+
+        internal long Evictions => Interlocked.Read(ref _evictions);
+        internal string? LastEvictionNote => _lastEvictionNote;
+        internal long ResidentBytes => Interlocked.Read(ref _residentBytes);
+        internal long MemoryBudgetBytes => _memoryBudgetBytes;
+
+        internal bool IsViewportWarm(ViewportHostRole role)
+        {
+            lock (_renderLock)
+            {
+                ViewportSlot? slot = _slots[(int)role];
+                return slot != null && slot.Viewport != IntPtr.Zero && slot.Source != null;
+            }
+        }
+
+        /// <summary>The background warm task; awaiting it is how tests
+        /// synchronize without sleeps. It completes when the queue is
+        /// empty.</summary>
+        internal Task WaitForWarmAsync()
+        {
+            lock (_warmStateLock)
+            {
+                return _warmTask ?? Task.CompletedTask;
+            }
+        }
 
         /// <summary>The plan's recommended mode is the default. The
         /// internal two-pass request only runs when the plan offers that
@@ -591,6 +717,231 @@ namespace Fujify.Services.PhotoEditor
             return tcs.Task;
         }
 
+        /// <summary>Start warming the viewport the last request needed.
+        /// The editor calls this after the CPU fallback frame has been
+        /// returned, so the CPU path never waits for the background
+        /// develop. The queue keeps at most the newest request per role.</summary>
+        public void WarmInBackground(ViewportHostRequest request)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            lock (_warmStateLock)
+            {
+                if (_disposed || _failedReason != null || _suspended || _engine.HasMasks) return;
+                int role = (int)NormalizeRole(request.Role);
+                _warmQueue[role] = new WarmWork(request);
+                if (!_warmRunning)
+                {
+                    _warmRunning = true;
+                    _warmTask = Task.Run(WarmLoop);
+                }
+            }
+        }
+
+        private void WarmLoop()
+        {
+            while (true)
+            {
+                WarmWork? work = null;
+                lock (_warmStateLock)
+                {
+                    if (_disposed || _failedReason != null || _suspended)
+                    {
+                        _warmQueue.Clear();
+                        _warmRunning = false;
+                        _warmTask = null;
+                        return;
+                    }
+                    foreach (int key in _warmQueue.Keys)
+                    {
+                        work = _warmQueue[key];
+                        _warmQueue.Remove(key);
+                        break;
+                    }
+                    if (work == null)
+                    {
+                        _warmRunning = false;
+                        _warmTask = null;
+                        return;
+                    }
+                }
+
+                lock (_renderLock)
+                {
+                    try
+                    {
+                        WarmLocked(work.Request);
+                    }
+                    catch (Exception ex)
+                    {
+                        RecordWarmFailure(
+                            work.Request, $"the viewport could not be warmed: {ex.Message}");
+                    }
+                }
+            }
+        }
+
+        private void WarmLocked(ViewportHostRequest request)
+        {
+            if (_disposed || _failedReason != null || _suspended) return;
+            if (_engine.HasMasks) return;
+            if (_engine.Handle == IntPtr.Zero)
+            {
+                RecordWarmFailure(request, "the GreyCard engine is not initialized");
+                return;
+            }
+            if (!FinishIsGpuCompatible(request.Edit))
+            {
+                RecordWarmFailure(
+                    request,
+                    "the dynamic-range shoulder, camera calibration or point color acts; the CPU finish renders it");
+                return;
+            }
+            if (!TryGetAdapter(out GreyCardViewportAdapter? adapter, out string? adapterReason))
+            {
+                RecordWarmFailure(request, adapterReason ?? "no GPU adapter");
+                return;
+            }
+            string? sourceLimit = SourceLimitRejection(
+                request.SourceWidth, request.SourceHeight, adapter!);
+            if (sourceLimit != null)
+            {
+                RecordWarmFailure(request, sourceLimit);
+                return;
+            }
+            uint maxEdge = (uint)Math.Max(request.TargetWidth, request.TargetHeight);
+            ViewportHostPlanResult planned = EnsurePlan(
+                (uint)request.SourceWidth, (uint)request.SourceHeight, maxEdge);
+            if (planned.Choice == null || !planned.Choice.CanRun)
+            {
+                RecordWarmFailure(
+                    request,
+                    planned.Choice?.Reason ?? planned.Failure ?? "the viewport plan refused");
+                return;
+            }
+            GreyCardViewportMode wantedMode = planned.Choice.Mode;
+            if (_retryTwoPassForSinglePlan &&
+                wantedMode == GreyCardViewportMode.SinglePass &&
+                planned.Choice.TwoPassAvailable)
+            {
+                wantedMode = GreyCardViewportMode.TwoPass;
+            }
+
+            string developKey = DevelopKey(request);
+            string imageKey = ImageKeyOf(request);
+            ViewportHostRole role = NormalizeRole(request.Role);
+            ViewportSlot? slot = _slots[(int)role];
+
+            if (slot != null && slot.Source != null &&
+                slot.BaseLiftEv == request.BaseLiftEv && slot.Mode == wantedMode &&
+                string.Equals(slot.ImageKey, imageKey, StringComparison.Ordinal) &&
+                string.Equals(slot.SourceIdentity, request.SourceIdentity, StringComparison.Ordinal) &&
+                slot.RequestedWidth == request.SourceWidth &&
+                slot.RequestedHeight == request.SourceHeight &&
+                string.Equals(slot.DevelopKey, developKey, StringComparison.Ordinal))
+            {
+                return;
+            }
+            if (slot != null &&
+                (!string.Equals(slot.ImageKey, imageKey, StringComparison.Ordinal) ||
+                 !string.Equals(slot.SourceIdentity, request.SourceIdentity, StringComparison.Ordinal) ||
+                 slot.RequestedWidth != request.SourceWidth ||
+                 slot.RequestedHeight != request.SourceHeight ||
+                 slot.Mode != wantedMode ||
+                 slot.BaseLiftEv != request.BaseLiftEv))
+            {
+                DropSlotLocked(role);
+                slot = null;
+            }
+
+            float aspect = (float)request.SourceWidth / Math.Max(1, request.SourceHeight);
+            int sourceW = 0, sourceH = 0;
+            string? developError = null;
+            float[]? linear;
+            try
+            {
+                linear = _engine.DevelopWorkingPicture(
+                    request.Edit, request.BaseLiftEv, aspect,
+                    request.ImageHandle, request.SourceWidth, request.SourceHeight,
+                    out sourceW, out sourceH, out developError);
+            }
+            catch (Exception ex)
+            {
+                RecordWarmFailure(
+                    request, $"the viewport edit could not be applied: {ex.Message}");
+                return;
+            }
+            if (linear == null || sourceW <= 0 || sourceH <= 0)
+            {
+                RecordWarmFailure(
+                    request,
+                    $"the viewport source could not be developed: {developError ?? "empty picture"}");
+                return;
+            }
+            string? actualSourceLimit = SourceLimitRejection(sourceW, sourceH, adapter!);
+            if (actualSourceLimit != null)
+            {
+                Fail(actualSourceLimit);
+                return;
+            }
+            lock (_warmStateLock)
+            {
+                // A newer warm request for this role is queued; do not
+                // upload this slower source, the loop will do the newer one.
+                if (_warmQueue.ContainsKey((int)role)) return;
+            }
+            if (_disposed) return;
+
+            if (slot == null || slot.Viewport == IntPtr.Zero)
+            {
+                if (!CreateSlotLocked(
+                        role, wantedMode, planned.Choice, out GreyCardViewportMode actualMode,
+                        out string createError))
+                {
+                    Fail(createError);
+                    return;
+                }
+                slot = _slots[(int)role]!;
+                wantedMode = actualMode;
+            }
+
+            if (!_api.SetSource(slot.Viewport, linear, sourceW, sourceH, out string sourceError))
+            {
+                DropSlotLocked(role);
+                RecordWarmFailure(
+                    request, $"the viewport source could not be uploaded: {sourceError}");
+                return;
+            }
+
+            slot.ImageKey = imageKey;
+            slot.SourceIdentity = request.SourceIdentity;
+            slot.RequestedWidth = request.SourceWidth;
+            slot.RequestedHeight = request.SourceHeight;
+            slot.DevelopedWidth = sourceW;
+            slot.DevelopedHeight = sourceH;
+            slot.DevelopKey = developKey;
+            slot.BaseLiftEv = request.BaseLiftEv;
+            slot.Source = linear;
+            slot.LastUsed = ++_lastUsed;
+            slot.GpuBytes = _api.QueryMemory(slot.Viewport);
+            _lastMode = slot.Mode;
+            lock (_warmStateLock)
+            {
+                _warmFailures.Remove((int)role);
+            }
+            EnforceBudgetLocked();
+        }
+
+        private void RecordWarmFailure(ViewportHostRequest request, string reason)
+        {
+            int role = (int)NormalizeRole(request.Role);
+            lock (_warmStateLock)
+            {
+                _warmFailures[role] = new WarmFailure(
+                    ImageKeyOf(request), request.SourceIdentity, request.SourceWidth,
+                    request.SourceHeight, DevelopKey(request), request.BaseLiftEv, reason);
+            }
+        }
+
         /// <summary>Stop starting host work and complete queued requests
         /// without a frame. An in-flight frame is discarded. The native
         /// viewport and its device stay alive for the resume.</summary>
@@ -605,6 +956,10 @@ namespace Fujify.Services.PhotoEditor
                     _pendingTcs.TrySetResult(ViewportHostResult.SupersededResult);
                     _pendingTcs = null;
                 }
+            }
+            lock (_warmStateLock)
+            {
+                _warmQueue.Clear();
             }
         }
 
@@ -684,174 +1039,188 @@ namespace Fujify.Services.PhotoEditor
                 return ViewportHostResult.Fallback(
                     "the dynamic-range shoulder, camera calibration or point color acts; the CPU finish renders it");
             }
-
-            lock (_renderLock)
+            // A background warm owns the engine; answer with the CPU frame
+            // now instead of waiting behind its develop.
+            if (!Monitor.TryEnter(_renderLock))
             {
-                if (_disposed || _failedReason != null)
-                {
-                    return ViewportHostResult.Skipped(_disposed ? "the viewport host is disposed" : _failedReason!);
-                }
-                if (_engine.HasMasks)
-                {
-                    return ViewportHostResult.Fallback(
-                        "masks are active; the CPU preview renders them");
-                }
+                return ViewportHostResult.WarmingResult;
+            }
+            try
+            {
+                return RenderCoreLocked(request);
+            }
+            finally
+            {
+                Monitor.Exit(_renderLock);
+            }
+        }
 
-                if (!TryGetAdapter(out GreyCardViewportAdapter? adapter, out string? adapterReason))
-                {
-                    return Fail(adapterReason ?? "no GPU adapter");
-                }
-                string? sourceLimit = SourceLimitRejection(
-                    request.SourceWidth, request.SourceHeight, adapter!);
-                if (sourceLimit != null)
-                {
-                    return Fail(sourceLimit);
-                }
+        private ViewportHostResult RenderCoreLocked(ViewportHostRequest request)
+        {
+            if (_disposed || _failedReason != null)
+            {
+                return ViewportHostResult.Skipped(
+                    _disposed ? "the viewport host is disposed" : _failedReason!);
+            }
+            if (_engine.HasMasks)
+            {
+                return ViewportHostResult.Fallback(
+                    "masks are active; the CPU preview renders them");
+            }
+            if (!TryGetAdapter(out GreyCardViewportAdapter? adapter, out string? adapterReason))
+            {
+                return Fail(adapterReason ?? "no GPU adapter");
+            }
+            string? sourceLimit = SourceLimitRejection(
+                request.SourceWidth, request.SourceHeight, adapter!);
+            if (sourceLimit != null)
+            {
+                return Fail(sourceLimit);
+            }
 
-                uint maxEdge = (uint)Math.Max(request.TargetWidth, request.TargetHeight);
-                ViewportHostPlanResult planned = EnsurePlan(
-                    (uint)request.SourceWidth, (uint)request.SourceHeight, maxEdge);
-                if (planned.Choice == null || !planned.Choice.CanRun)
-                {
-                    return Fail(planned.Choice?.Reason ?? planned.Failure ?? "the viewport plan refused");
-                }
+            uint maxEdge = (uint)Math.Max(request.TargetWidth, request.TargetHeight);
+            ViewportHostPlanResult planned = EnsurePlan(
+                (uint)request.SourceWidth, (uint)request.SourceHeight, maxEdge);
+            if (planned.Choice == null || !planned.Choice.CanRun)
+            {
+                return Fail(planned.Choice?.Reason ?? planned.Failure ?? "the viewport plan refused");
+            }
+            GreyCardViewportMode wantedMode = planned.Choice.Mode;
+            if (_retryTwoPassForSinglePlan &&
+                wantedMode == GreyCardViewportMode.SinglePass &&
+                planned.Choice.TwoPassAvailable)
+            {
+                wantedMode = GreyCardViewportMode.TwoPass;
+            }
 
-                try
-                {
-                    _engine.PrepareEdit(
-                        request.Edit, request.BaseLiftEv,
-                        (float)request.SourceWidth / Math.Max(1, request.SourceHeight));
-                }
-                catch (Exception ex)
-                {
-                    // A missing LUT or an edit the engine refuses is a
-                    // user state, not a broken device: keep the CPU path
-                    // for this frame without disabling the host forever.
-                    return ViewportHostResult.Fallback($"the viewport edit could not be applied: {ex.Message}");
-                }
+            string developKey = DevelopKey(request);
+            string imageKey = ImageKeyOf(request);
+            ViewportHostRole role = NormalizeRole(request.Role);
+            ReconcileSlotsLocked(request, imageKey, developKey, role, wantedMode);
 
-                string developKey = DevelopKey(request);
-                bool sourceChanged =
-                    !string.Equals(_sourceIdentity, request.SourceIdentity, StringComparison.Ordinal) ||
-                    _sourceWidth != (uint)request.SourceWidth ||
-                    _sourceHeight != (uint)request.SourceHeight;
-                bool developChanged = sourceChanged ||
-                    !string.Equals(_developKey, developKey, StringComparison.Ordinal);
-
-                GreyCardViewportMode wantedMode = planned.Choice.Mode;
-                if (_retryTwoPassForSinglePlan &&
-                    wantedMode == GreyCardViewportMode.SinglePass &&
-                    planned.Choice.TwoPassAvailable)
+            ViewportSlot? slot = _slots[(int)role];
+            bool warm = slot != null && slot.Viewport != IntPtr.Zero && slot.Source != null &&
+                slot.Mode == wantedMode &&
+                string.Equals(slot.ImageKey, imageKey, StringComparison.Ordinal) &&
+                string.Equals(slot.SourceIdentity, request.SourceIdentity, StringComparison.Ordinal) &&
+                slot.RequestedWidth == request.SourceWidth &&
+                slot.RequestedHeight == request.SourceHeight &&
+                string.Equals(slot.DevelopKey, developKey, StringComparison.Ordinal) &&
+                slot.BaseLiftEv == request.BaseLiftEv;
+            if (!warm)
+            {
+                lock (_warmStateLock)
                 {
-                    wantedMode = GreyCardViewportMode.TwoPass;
-                }
-
-                if (developChanged || _viewport == IntPtr.Zero || _mode != wantedMode)
-                {
-                    string? error;
-                    float[]? linear = _engine.ReadDevelopedWorkingPicture(
-                        request.ImageHandle, request.SourceWidth, request.SourceHeight,
-                        out int sourceW, out int sourceH, out error);
-                    if (linear == null || sourceW <= 0 || sourceH <= 0)
+                    if (_warmFailures.TryGetValue((int)role, out WarmFailure? failure) &&
+                        failure.Matches(request, imageKey, developKey))
                     {
-                        return ViewportHostResult.Fallback(
-                            $"the viewport source could not be developed: {error ?? "empty picture"}");
+                        _warmFailures.Remove((int)role);
+                        return ViewportHostResult.Fallback(failure.Reason);
                     }
-                    string? actualSourceLimit = SourceLimitRejection(sourceW, sourceH, adapter!);
-                    if (actualSourceLimit != null)
-                    {
-                        return Fail(actualSourceLimit);
-                    }
-
-                    bool needCreate = _viewport == IntPtr.Zero ||
-                        _mode != wantedMode ||
-                        (_sourceWidth != 0 &&
-                            (_sourceWidth != (uint)sourceW || _sourceHeight != (uint)sourceH));
-                    if (needCreate)
-                    {
-                        DestroyViewport();
-                        bool created = CreateViewport(wantedMode, out string createError);
-                        if (!created &&
-                            wantedMode == GreyCardViewportMode.SinglePass &&
-                            planned.Choice.TwoPassAvailable)
-                        {
-                            string firstError = createError;
-                            created = CreateViewport(GreyCardViewportMode.TwoPass, out createError);
-                            if (created)
-                            {
-                                wantedMode = GreyCardViewportMode.TwoPass;
-                                _retryTwoPassForSinglePlan = true;
-                            }
-                            else
-                            {
-                                createError = $"{firstError}; {createError}";
-                            }
-                        }
-                        if (!created)
-                        {
-                            return Fail(createError);
-                        }
-                    }
-
-                    if (!_api.SetSource(_viewport, linear, sourceW, sourceH, out string sourceError))
-                    {
-                        DestroyViewport();
-                        return Fail($"the viewport source could not be uploaded: {sourceError}");
-                    }
-                    _sourceIdentity = request.SourceIdentity;
-                    _sourceWidth = (uint)sourceW;
-                    _sourceHeight = (uint)sourceH;
-                    _developKey = developKey;
                 }
+                return ViewportHostResult.WarmingResult;
+            }
 
-                if (!_api.SetView(
-                        _viewport, request.TargetWidth, request.TargetHeight,
-                        request.Zoom, request.CenterX, request.CenterY, out string viewError))
+            try
+            {
+                _engine.PrepareEdit(
+                    request.Edit, request.BaseLiftEv,
+                    (float)request.SourceWidth / Math.Max(1, request.SourceHeight));
+            }
+            catch (Exception ex)
+            {
+                return ViewportHostResult.Fallback(
+                    $"the viewport edit could not be applied: {ex.Message}");
+            }
+
+            slot = _slots[(int)role]!;
+            if (!_api.SetView(
+                    slot.Viewport, request.TargetWidth, request.TargetHeight,
+                    request.Zoom, request.CenterX, request.CenterY, out string viewError))
+            {
+                DropSlotLocked(role);
+                return Fail($"the viewport view was refused: {viewError}");
+            }
+
+            int pixels = checked(request.TargetWidth * request.TargetHeight);
+            int bytes = checked(pixels * 4);
+            byte[] rgba = _rgbaScratch != null && _rgbaScratch.Length == bytes
+                ? _rgbaScratch
+                : new byte[bytes];
+            _rgbaScratch = rgba;
+            int code = _api.Render(
+                slot.Viewport, _engine.Handle, rgba,
+                out int width, out int height, bytes, out string renderError);
+            if (code != GreyCardNative.Ok)
+            {
+                DropSlotLocked(role);
+                string status = GreyCardNative.ViewportFailureText(code);
+                return Fail(status.Length > 0
+                    ? $"the viewport stopped: {status}; {renderError}"
+                    : $"the viewport render failed: {renderError}");
+            }
+            if (width <= 0 || height <= 0 || width != request.TargetWidth ||
+                height != request.TargetHeight)
+            {
+                DropSlotLocked(role);
+                return Fail("the viewport returned a frame of an unexpected size");
+            }
+
+            slot.LastUsed = ++_lastUsed;
+            slot.GpuBytes = _api.QueryMemory(slot.Viewport);
+            _lastMode = slot.Mode;
+            EnforceBudgetLocked();
+
+            byte[] bgra = new byte[bytes];
+            for (int i = 0; i < bytes; i += 4)
+            {
+                bgra[i] = rgba[i + 2];
+                bgra[i + 1] = rgba[i + 1];
+                bgra[i + 2] = rgba[i];
+                bgra[i + 3] = 255;
+            }
+
+            Interlocked.Increment(ref _frames);
+            return new ViewportHostResult(
+                new PreviewFrame(
+                    bgra, width, height, width * 4, 0, 0, width, height, 1.0,
+                    GreyCardRenderEngine.BuildHistogram(bgra), null, request.Generation),
+                slot.Mode, bytes, false, null,
+                adapter?.Backend ?? GreyCardViewportBackend.Unknown, adapter?.Name);
+        }
+
+        private void ReconcileSlotsLocked(
+            ViewportHostRequest request, string imageKey, string developKey,
+            ViewportHostRole role, GreyCardViewportMode wantedMode)
+        {
+            for (int i = 0; i < _slots.Length; i++)
+            {
+                ViewportSlot? slot = _slots[i];
+                if (slot == null) continue;
+                if (!string.Equals(slot.ImageKey, imageKey, StringComparison.Ordinal))
                 {
-                    DestroyViewport();
-                    return Fail($"the viewport view was refused: {viewError}");
+                    DropSlotLocked((ViewportHostRole)i);
+                    continue;
                 }
-
-                int pixels = checked(request.TargetWidth * request.TargetHeight);
-                int bytes = checked(pixels * 4);
-                byte[] rgba = _rgbaScratch != null && _rgbaScratch.Length == bytes
-                    ? _rgbaScratch
-                    : new byte[bytes];
-                _rgbaScratch = rgba;
-                int code = _api.Render(
-                    _viewport, _engine.Handle, rgba,
-                    out int width, out int height, bytes, out string renderError);
-                if (code != GreyCardNative.Ok)
+                if ((ViewportHostRole)i == role &&
+                    (!string.Equals(slot.SourceIdentity, request.SourceIdentity, StringComparison.Ordinal) ||
+                     slot.RequestedWidth != request.SourceWidth ||
+                     slot.RequestedHeight != request.SourceHeight ||
+                     slot.Mode != wantedMode))
                 {
-                    DestroyViewport();
-                    string status = GreyCardNative.ViewportFailureText(code);
-                    return Fail(status.Length > 0
-                        ? $"the viewport stopped: {status}; {renderError}"
-                        : $"the viewport render failed: {renderError}");
+                    DropSlotLocked(role);
+                    continue;
                 }
-                if (width <= 0 || height <= 0 || width != request.TargetWidth ||
-                    height != request.TargetHeight)
+                if (!string.Equals(slot.DevelopKey, developKey, StringComparison.Ordinal) ||
+                    slot.BaseLiftEv != request.BaseLiftEv)
                 {
-                    DestroyViewport();
-                    return Fail("the viewport returned a frame of an unexpected size");
+                    // A development edit invalidates the cached source.
+                    // Keep the viewport/device: a same-size warm only has
+                    // to upload the newly developed source again.
+                    slot.Source = null;
+                    slot.DevelopKey = string.Empty;
+                    slot.BaseLiftEv = request.BaseLiftEv;
                 }
-
-                byte[] bgra = new byte[bytes];
-                for (int i = 0; i < bytes; i += 4)
-                {
-                    bgra[i] = rgba[i + 2];
-                    bgra[i + 1] = rgba[i + 1];
-                    bgra[i + 2] = rgba[i];
-                    bgra[i + 3] = 255;
-                }
-
-                Interlocked.Increment(ref _frames);
-                return new ViewportHostResult(
-                    new PreviewFrame(
-                        bgra, width, height, width * 4, 0, 0, width, height, 1.0,
-                        GreyCardRenderEngine.BuildHistogram(bgra), null, request.Generation),
-                    _mode, bytes, false, null,
-                    adapter?.Backend ?? GreyCardViewportBackend.Unknown, adapter?.Name);
             }
         }
 
@@ -859,61 +1228,162 @@ namespace Fujify.Services.PhotoEditor
 
         private ViewportHostPlanResult EnsurePlan(uint sourceWidth, uint sourceHeight, uint maxEdge)
         {
-            if (_lastPlan != null && _planSourceWidth == sourceWidth &&
-                _planSourceHeight == sourceHeight && _planMaxEdge == maxEdge)
-            {
-                ViewportHostChoice cached = ChoosePath(_lastPlan);
-                return new ViewportHostPlanResult(cached, null);
-            }
-
+            var key = (sourceWidth, sourceHeight, maxEdge);
+            if (_plans.TryGetValue(key, out ViewportHostPlanResult? cached)) return cached;
             GreyCardViewportPlan? plan = _api.PlanViewport(sourceWidth, sourceHeight, maxEdge, 0);
             if (plan == null)
             {
                 return new ViewportHostPlanResult(null, "the viewport plan is unavailable");
             }
-            _lastPlan = plan;
-            _planSourceWidth = sourceWidth;
-            _planSourceHeight = sourceHeight;
-            _planMaxEdge = maxEdge;
-            ViewportHostChoice choice = ChoosePath(plan);
-            return new ViewportHostPlanResult(choice, null);
+            ViewportHostPlanResult result = new(ChoosePath(plan), null);
+            _plans[key] = result;
+            return result;
         }
 
-        private bool CreateViewport(GreyCardViewportMode mode, out string error)
+        private bool CreateSlotLocked(
+            ViewportHostRole role, GreyCardViewportMode wantedMode, ViewportHostChoice choice,
+            out GreyCardViewportMode actualMode, out string error)
         {
-            int code = _api.Create(_engine.Handle, (uint)mode, out IntPtr viewport, out error);
+            actualMode = wantedMode;
+            GreyCardViewportMode tryMode = wantedMode;
+            int code = _api.Create(_engine.Handle, (uint)tryMode, out IntPtr viewport, out error);
             if (code != GreyCardNative.Ok || viewport == IntPtr.Zero)
             {
-                error = string.IsNullOrWhiteSpace(error)
+                string firstError = string.IsNullOrWhiteSpace(error)
                     ? $"the viewport could not be created (code {code})"
                     : $"the viewport could not be created: {error}";
-                _viewport = IntPtr.Zero;
-                return false;
+                if (tryMode == GreyCardViewportMode.SinglePass && choice.TwoPassAvailable)
+                {
+                    int secondCode = _api.Create(
+                        _engine.Handle, (uint)GreyCardViewportMode.TwoPass, out viewport,
+                        out string secondError);
+                    if (secondCode == GreyCardNative.Ok && viewport != IntPtr.Zero)
+                    {
+                        tryMode = GreyCardViewportMode.TwoPass;
+                        _retryTwoPassForSinglePlan = true;
+                        error = string.Empty;
+                    }
+                    else
+                    {
+                        string second = string.IsNullOrWhiteSpace(secondError)
+                            ? $"the viewport could not be created (code {secondCode})"
+                            : $"the viewport could not be created: {secondError}";
+                        error = $"{firstError}; {second}";
+                        return false;
+                    }
+                }
+                else
+                {
+                    error = firstError;
+                    return false;
+                }
             }
-            _viewport = viewport;
-            _mode = mode;
-            _sourceIdentity = null;
-            _developKey = null;
-            _sourceWidth = 0;
-            _sourceHeight = 0;
+
+            _slots[(int)role] = new ViewportSlot
+            {
+                Role = role,
+                Viewport = viewport,
+                Mode = tryMode,
+                LastUsed = ++_lastUsed
+            };
             Interlocked.Increment(ref _created);
+            _lastMode = tryMode;
+            actualMode = tryMode;
             return true;
         }
 
-        private void DestroyViewport()
+        private void DropSlotLocked(ViewportHostRole role)
         {
-            if (_viewport == IntPtr.Zero) return;
-            _api.Destroy(_viewport);
-            _viewport = IntPtr.Zero;
-            _sourceIdentity = null;
-            _developKey = null;
-            Interlocked.Increment(ref _destroyed);
+            ViewportSlot? slot = _slots[(int)role];
+            if (slot == null) return;
+            _slots[(int)role] = null;
+            slot.Source = null;
+            if (slot.Viewport != IntPtr.Zero)
+            {
+                _api.Destroy(slot.Viewport);
+                Interlocked.Increment(ref _destroyed);
+            }
+        }
+
+        private void DropAllSlotsLocked()
+        {
+            for (int i = 0; i < _slots.Length; i++)
+            {
+                DropSlotLocked((ViewportHostRole)i);
+            }
+        }
+
+        private static long SlotResidentBytes(ViewportSlot slot) =>
+            (slot.Source?.LongLength ?? 0L) * sizeof(float) + slot.GpuBytes;
+
+        private long TotalResidentBytesLocked()
+        {
+            long total = 0;
+            for (int i = 0; i < _slots.Length; i++)
+            {
+                ViewportSlot? slot = _slots[i];
+                if (slot != null) total += SlotResidentBytes(slot);
+            }
+            return total;
+        }
+
+        private long ResolveBudgetLocked()
+        {
+            if (_memoryBudgetOverride > 0)
+            {
+                _memoryBudgetBytes = _memoryBudgetOverride;
+                _budgetResolved = true;
+                return _memoryBudgetBytes;
+            }
+            if (_budgetResolved) return _memoryBudgetBytes;
+            _memoryBudgetBytes = _adapter?.Type == GreyCardViewportAdapterType.Integrated
+                ? IntegratedMemoryBudgetBytes
+                : DiscreteMemoryBudgetBytes;
+            _budgetResolved = true;
+            return _memoryBudgetBytes;
+        }
+
+        private void EnforceBudgetLocked()
+        {
+            long budget = ResolveBudgetLocked();
+            long total = TotalResidentBytesLocked();
+            while (total > budget)
+            {
+                ViewportSlot? victim = null;
+                long least = long.MaxValue;
+                for (int i = 0; i < _slots.Length; i++)
+                {
+                    ViewportSlot? candidate = _slots[i];
+                    if (candidate == null) continue;
+                    if (candidate.LastUsed < least)
+                    {
+                        least = candidate.LastUsed;
+                        victim = candidate;
+                    }
+                }
+                if (victim == null) break;
+                long bytes = SlotResidentBytes(victim);
+                string roleName = victim.Role == ViewportHostRole.Fit ? "fit" : "roi";
+                DropSlotLocked(victim.Role);
+                Interlocked.Increment(ref _evictions);
+                _lastEvictionNote = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"memory budget {budget / (1024 * 1024)} MiB exceeded: dropped LRU {roleName} viewport " +
+                    $"({bytes / (1024 * 1024)} MiB, {total / (1024 * 1024)} MiB resident)");
+                Debug.WriteLine($"[GreyCardViewportHost] {_lastEvictionNote}");
+                total = TotalResidentBytesLocked();
+            }
+            Interlocked.Exchange(ref _residentBytes, total);
         }
 
         private ViewportHostResult Fail(string reason)
         {
             _failedReason = reason;
-            DestroyViewport();
+            DropAllSlotsLocked();
+            lock (_warmStateLock)
+            {
+                _warmQueue.Clear();
+            }
             lock (_queueLock)
             {
                 if (_pendingTcs != null)
@@ -926,8 +1396,15 @@ namespace Fujify.Services.PhotoEditor
             return ViewportHostResult.Fallback(reason);
         }
 
+        private static ViewportHostRole NormalizeRole(ViewportHostRole role) =>
+            role == ViewportHostRole.Roi ? ViewportHostRole.Roi : ViewportHostRole.Fit;
+
+        private static string ImageKeyOf(ViewportHostRequest request) =>
+            string.IsNullOrEmpty(request.ImageKey) ? request.SourceIdentity : request.ImageKey!;
+
         /// <summary>The develop the source holds: white balance, the detail
-        /// stages `develop_working` runs, lens correction and geometry.
+        /// stages `develop_working` runs, capture sharpening, noise,
+        /// lens correction, geometry and the retouch that acts on it.
         /// Finish-only changes keep the uploaded source.</summary>
         internal static string DevelopKey(ViewportHostRequest request)
         {
@@ -938,15 +1415,32 @@ namespace Fujify.Services.PhotoEditor
                 $"{e.Clarity:F2}|{e.Texture:F2}|{e.Structure:F2}|{e.Dehaze:F2}|{e.Defringe:F2}|" +
                 $"{e.NoiseReduction:F2}|{e.NoiseReductionDetail:F2}|{e.NoiseReductionContrast:F2}|" +
                 $"{e.ColorNoiseReduction:F2}|{e.ColorNoiseReductionDetail:F2}|{e.ColorNoiseReductionSmoothness:F2}|" +
+                $"{e.GreyCardNoiseEnabled}|{e.GreyCardNoiseStrength:F3}|" +
                 $"{e.RemoveHotPixels}|{e.Sharpness:F2}|" +
-                $"{e.LensCorrectionMode}|{e.LensProfileMaker}|{e.LensProfileModel}|{e.LensCropFactor:F3}|" +
+                $"{e.GreyCardSharpenAmount:F2}|{e.GreyCardSharpenRadius:F2}|{e.GreyCardSharpenThreshold:F2}|" +
+                $"{e.GreyCardCaptureSharpenEnabled}|{e.GreyCardCaptureSharpenAutoRadius}|" +
+                $"{e.GreyCardCaptureSharpenRadius:F2}|{e.GreyCardCaptureSharpenIterations}|" +
+                $"{e.GreyCardCaptureSharpenAutoThreshold}|{e.GreyCardCaptureSharpenThreshold:F2}|" +
+                $"{e.LensCorrectionMode}|{e.LensProfileMaker}|{e.LensProfileModel}|{e.LensLcpFile}|" +
+                $"{e.LensCropFactor:F3}|{e.LensFocalLengthMm:F2}|{e.LensAperture:F2}|" +
                 $"{e.LensFixDistortion}|{e.LensFixChromaticAberration}|{e.LensFixVignetting}|" +
+                $"{e.LensDistortionAmount:F2}|{e.LensVignetteAmount:F2}|" +
                 $"{e.LensManualDistortion:F2}|{e.LensManualCaRed:F2}|{e.LensManualCaBlue:F2}|{e.LensManualVignette:F2}|" +
+                $"{e.LensConstrainCrop}|" +
                 $"{e.Rotation90Steps}|{e.FlipHorizontal}|{e.FlipVertical}|{e.StraightenAngleDeg:F3}|" +
                 $"{e.PerspectiveVertical:F2}|{e.PerspectiveHorizontal:F2}|{e.PerspectiveRotate:F2}|" +
                 $"{e.PerspectiveAspect:F2}|{e.PerspectiveScale:F2}|{e.PerspectiveOffsetX:F2}|" +
-                $"{e.PerspectiveOffsetY:F2}|{e.CropLeft:F4}|{e.CropTop:F4}|{e.CropWidth:F4}|{e.CropHeight:F4}");
+                $"{e.PerspectiveOffsetY:F2}|{e.CropLeft:F4}|{e.CropTop:F4}|{e.CropWidth:F4}|{e.CropHeight:F4}|" +
+                $"{e.LensBlur.Enabled}|{e.LensBlur.Amount:F2}|{e.LensBlur.Boost:F2}|{e.LensBlur.Transition:F2}|" +
+                $"{e.LensBlur.Shape}|{e.LensBlur.FocusX:F3}|{e.LensBlur.FocusY:F3}|{e.LensBlur.FocusRadius:F3}|" +
+                $"{e.LensBlur.FocusMaskId}|{e.LensBlur.FocusStrokes.Count}|{e.LensBlur.BlurStrokes.Count}|" +
+                $"{ListKey(e.Spots)}|{ListKey(e.RedEyes)}");
         }
+
+        private static string ListKey<T>(System.Collections.Generic.IReadOnlyList<T>? list) =>
+            list == null || list.Count == 0
+                ? "0"
+                : System.Text.Json.JsonSerializer.Serialize(list);
 
         /// <summary>The host refuses a geometry-bearing edit: the source
         /// is baked by the FFI's develop, and the host's view reports the
@@ -954,15 +1448,15 @@ namespace Fujify.Services.PhotoEditor
         /// flips, straighten and perspective stay on the CPU path until
         /// that mapping is exercised.</summary>
         /// <summary>S45/S46: the WGSL view has no Dynamic range shoulder,
-/// Camera calibration or Point Color stage. While any acts the host
-/// keeps the CPU finish; all are pointwise, so this is a stage-coverage
-/// fallback, not a parity compromise.</summary>
-internal static bool FinishIsGpuCompatible(RawEditParameters e) =>
-    (e.GreyCardDynamicRange ?? (e.DynamicRange > 100 ? e.DynamicRange : 100f)) <= 100f &&
-    e.Calibration.IsNeutral &&
-    !e.PointColors.Any(p => !p.IsNeutral);
+        /// Camera calibration or Point Color stage. While any acts the host
+        /// keeps the CPU finish; all are pointwise, so this is a stage-coverage
+        /// fallback, not a parity compromise.</summary>
+        internal static bool FinishIsGpuCompatible(RawEditParameters e) =>
+            (e.GreyCardDynamicRange ?? (e.DynamicRange > 100 ? e.DynamicRange : 100f)) <= 100f &&
+            e.Calibration.IsNeutral &&
+            !e.PointColors.Any(p => !p.IsNeutral);
 
-internal static bool GeometryIsIdentity(RawEditParameters e) =>
+        internal static bool GeometryIsIdentity(RawEditParameters e) =>
             e.Rotation90Steps % 4 == 0 &&
             !e.FlipHorizontal && !e.FlipVertical &&
             Math.Abs(e.StraightenAngleDeg) < 1e-3f &&
@@ -986,9 +1480,13 @@ internal static bool GeometryIsIdentity(RawEditParameters e) =>
                 _pendingTcs = null;
             }
             pending?.TrySetResult(ViewportHostResult.Skipped("the viewport host is disposed"));
+            lock (_warmStateLock)
+            {
+                _warmQueue.Clear();
+            }
             lock (_renderLock)
             {
-                DestroyViewport();
+                DropAllSlotsLocked();
             }
         }
     }
