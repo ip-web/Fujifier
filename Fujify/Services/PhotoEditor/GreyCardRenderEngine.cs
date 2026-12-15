@@ -459,6 +459,47 @@ namespace Fujify.Services.PhotoEditor
             IntPtr imageHandle, int displayWidth, int displayHeight,
             out int width, out int height, out string? error)
         {
+            int w = 0, h = 0;
+            string? readError = null;
+            float[]? result = null;
+            WithNative(() =>
+            {
+                result = ReadDevelopedWorkingPictureCore(
+                    imageHandle, displayWidth, displayHeight, out w, out h, out readError);
+            });
+            width = w;
+            height = h;
+            error = readError;
+            return result;
+        }
+
+        /// <summary>V4: apply the edit and read the developed working
+        /// picture under one engine transaction so a background viewport
+        /// warm cannot interleave with the CPU preview's edit.</summary>
+        internal float[]? PrepareAndReadDevelopedWorkingPicture(
+            RawEditParameters edit, float baseLiftEv, float frameAspect,
+            IntPtr imageHandle, int displayWidth, int displayHeight,
+            out int width, out int height, out string? error)
+        {
+            int w = 0, h = 0;
+            string? readError = null;
+            float[]? result = null;
+            WithNative(() =>
+            {
+                SyncEdit(edit, baseLiftEv, frameAspect);
+                result = ReadDevelopedWorkingPictureCore(
+                    imageHandle, displayWidth, displayHeight, out w, out h, out readError);
+            });
+            width = w;
+            height = h;
+            error = readError;
+            return result;
+        }
+
+        private float[]? ReadDevelopedWorkingPictureCore(
+            IntPtr imageHandle, int displayWidth, int displayHeight,
+            out int width, out int height, out string? error)
+        {
             width = Math.Max(1, displayWidth);
             height = Math.Max(1, displayHeight);
             error = null;

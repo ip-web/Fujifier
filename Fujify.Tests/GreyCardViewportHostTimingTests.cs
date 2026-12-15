@@ -137,6 +137,13 @@ namespace Fujify.Tests
 
             var first = Stopwatch.StartNew();
             ViewportHostResult firstFrame = await host.RenderAsync(request, CancellationToken.None);
+            if (firstFrame.Warming)
+            {
+                host.WarmInBackground(request);
+                await host.WaitForWarmAsync();
+                firstFrame = await host.RenderAsync(
+                    request with { Generation = 2 }, CancellationToken.None);
+            }
             first.Stop();
             if (firstFrame.Frame == null)
             {

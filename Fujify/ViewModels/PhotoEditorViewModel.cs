@@ -5489,12 +5489,23 @@ namespace Fujify.ViewModels
                     ViewportHostAttempt attempt = await RenderViewportHostAsync(
                         greyImage, snapshot, baseLift, hostWidth, hostHeight, hostZoom,
                         x0 + wOut / 2f, y0 + hOut / 2f,
-                        (ulong)gen, ct).ConfigureAwait(false);
+                        (ulong)gen, ct, ViewportHostRole.Roi).ConfigureAwait(false);
                     if (attempt.Superseded) return;
                     hosted = attempt.Frame != null;
-                    frame = attempt.Frame ?? await _renderEngineSeam.RenderPreviewAsync(
-                        seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct)
-                        .ConfigureAwait(false);
+                    if (attempt.Frame != null)
+                    {
+                        frame = attempt.Frame;
+                    }
+                    else
+                    {
+                        frame = await _renderEngineSeam.RenderPreviewAsync(
+                            seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct)
+                            .ConfigureAwait(false);
+                        if (attempt.Warming && attempt.WarmRequest != null)
+                        {
+                            WarmViewportInBackground(_viewportHost!, attempt.WarmRequest);
+                        }
+                    }
                 }
                 else
                 {
@@ -5694,12 +5705,23 @@ namespace Fujify.ViewModels
                         greyImage, snapshot, baseLift, hostWidth, hostHeight, hostZoom,
                         greyImage.Metadata.DisplayWidth / 2f,
                         greyImage.Metadata.DisplayHeight / 2f,
-                        (ulong)gen, ct).ConfigureAwait(false);
+                        (ulong)gen, ct, ViewportHostRole.Fit).ConfigureAwait(false);
                     if (attempt.Superseded) return;
                     hosted = attempt.Frame != null;
-                    frame = attempt.Frame ?? await _renderEngineSeam.RenderPreviewAsync(
-                        seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct)
-                        .ConfigureAwait(false);
+                    if (attempt.Frame != null)
+                    {
+                        frame = attempt.Frame;
+                    }
+                    else
+                    {
+                        frame = await _renderEngineSeam.RenderPreviewAsync(
+                            seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct)
+                            .ConfigureAwait(false);
+                        if (attempt.Warming && attempt.WarmRequest != null)
+                        {
+                            WarmViewportInBackground(_viewportHost!, attempt.WarmRequest);
+                        }
+                    }
                 }
                 else
                 {
