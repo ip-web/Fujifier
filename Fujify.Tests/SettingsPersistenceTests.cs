@@ -286,6 +286,8 @@ namespace Fujify.Tests
                 var vm = new PreferencesViewModel(reloaded);
                 Assert.Equal(3, vm.ViewportRenderingOptions.Length);
                 Assert.Equal(0, vm.ViewportRenderingIndex);
+                vm.ViewportRenderingIndex = -1;
+                Assert.Equal(0, vm.ViewportRenderingIndex);
                 vm.ViewportRenderingIndex = 1;
                 vm.SaveCommand.Execute(null);
                 var savedByVm = new SettingsService(settingsFile);
@@ -306,7 +308,7 @@ namespace Fujify.Tests
             try
             {
                 File.WriteAllText(settingsFile,
-                    "{\"EditorViewportHost\":true,\"EditorViewportHostTwoPass\":true}");
+                    "{ // legacy file\n\"EditorViewportHost\":true,\"EditorViewportHostTwoPass\":true,}");
                 var migrated = new SettingsService(settingsFile);
                 Assert.Equal(ViewportRenderingPreference.Auto, migrated.Settings.ViewportRendering);
                 Assert.True(migrated.Settings.LegacyViewportTwoPass);

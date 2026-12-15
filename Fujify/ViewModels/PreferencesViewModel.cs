@@ -879,7 +879,11 @@ namespace Fujify.ViewModels
         public int ViewportRenderingIndex
         {
             get => _viewportRenderingIndex;
-            set => SetProperty(ref _viewportRenderingIndex, Math.Clamp(value, 0, 2));
+            set
+            {
+                if (value < 0 || value > 2) return;
+                SetProperty(ref _viewportRenderingIndex, value);
+            }
         }
 
         public string[] EditorExportFormatOptions { get; } = { "JPG", "HEIC", "TIFF", "DNG" };

@@ -114,10 +114,15 @@ namespace Fujify.ViewModels
 
         public void SuspendViewportHost(string reason = "viewport suspended")
         {
-            _viewportHostSuspended = true;
-            _viewportHostSuspendedReason = string.IsNullOrWhiteSpace(reason)
+            string nextReason = string.IsNullOrWhiteSpace(reason)
                 ? "viewport suspended"
                 : reason;
+            if (_viewportHostSuspended && _viewportHostSuspendedReason == nextReason)
+            {
+                return;
+            }
+            _viewportHostSuspended = true;
+            _viewportHostSuspendedReason = nextReason;
             _viewportHost?.Suspend();
         }
 

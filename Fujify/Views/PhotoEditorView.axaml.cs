@@ -203,7 +203,7 @@ namespace Fujify.Views
                     SyncViewportTransform(anchorToCenterOnZoomChange: false);
                 }
             }
-            if (e.Property == IsVisibleProperty)
+            if (e.Property == IsVisibleProperty || e.Property == Visual.BoundsProperty)
             {
                 UpdateViewportHostSuspension();
             }

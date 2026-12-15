@@ -254,7 +254,11 @@ namespace Fujify.Services
         {
             try
             {
-                using JsonDocument document = JsonDocument.Parse(json);
+                using JsonDocument document = JsonDocument.Parse(json, new JsonDocumentOptions
+                {
+                    AllowTrailingCommas = true,
+                    CommentHandling = JsonCommentHandling.Skip
+                });
                 if (document.RootElement.ValueKind != JsonValueKind.Object)
                 {
                     return;
