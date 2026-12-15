@@ -18,8 +18,15 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows.Input;
 using Avalonia.Media.Imaging;
+using CommunityToolkit.Mvvm.Input;
+using Fujify.Localization;
 using Fujify.Services;
 using Fujify.Services.Camera;
 using Fujify.ViewModels;
@@ -39,7 +46,12 @@ public sealed class CameraGalleryViewerTests : IClassFixture<GcAfterClassFixture
         public Bitmap? GetPlaceholderImage() => null;
     }
 
-    private static CameraGalleryItemViewModel CreateItem(int index, CameraCaptureKind kind = CameraCaptureKind.Dng)
+    private static CameraGalleryItemViewModel CreateItem(
+        int index,
+        CameraCaptureKind kind = CameraCaptureKind.Dng,
+        int? pixelWidth = null,
+        int? pixelHeight = null,
+        long sizeBytes = 4096)
     {
         string extension = kind switch
         {
@@ -53,19 +65,42 @@ public sealed class CameraGalleryViewerTests : IClassFixture<GcAfterClassFixture
             path,
             kind,
             new DateTime(2024, 1, 1, 12, index, 0, DateTimeKind.Utc),
-            4096,
-            $"FUJI_20240101_1200{index:00}_000_preview"));
+            sizeBytes,
+            $"FUJI_20240101_1200{index:00}_000_preview",
+            pixelWidth,
+            pixelHeight));
     }
 
-    private static CameraGalleryViewModel CreateGallery(int itemCount, Action? closeRequested = null)
+    private static CameraGalleryViewModel CreateGallery(
+        int itemCount,
+        Action? closeRequested = null,
+        Func<string, string, Task<bool>>? confirmDeleteAsync = null,
+        Func<string, string, Task>? showMessageAsync = null,
+        Func<string, bool>? deleteFile = null)
     {
-        var gallery = new CameraGalleryViewModel(thumbnailService: new NullThumbnailService(), closeRequested: closeRequested);
+        var gallery = new CameraGalleryViewModel(
+            thumbnailService: new NullThumbnailService(),
+            closeRequested: closeRequested,
+            confirmDeleteAsync: confirmDeleteAsync,
+            showMessageAsync: showMessageAsync,
+            deleteFile: deleteFile);
         for (int i = 0; i < itemCount; i++)
         {
             gallery.Items.Add(CreateItem(i));
         }
 
         return gallery;
+    }
+
+    private static async Task ExecuteAsync(ICommand command, object? parameter = null)
+    {
+        if (command is IAsyncRelayCommand asyncCommand)
+        {
+            await asyncCommand.ExecuteAsync(parameter);
+            return;
+        }
+
+        command.Execute(parameter);
     }
 
     [Fact]
@@ -225,5 +260,359 @@ public sealed class CameraGalleryViewerTests : IClassFixture<GcAfterClassFixture
         Assert.False(vm.IsCameraGalleryOpen);
         Assert.True(vm.IsCameraActive);
         Assert.False(vm.IsPhotoEditorActive);
+    }
+
+    [Fact]
+    public void ViewerPaging_EmitsSlideDirectionOnlyForPageChanges()
+    {
+        var gallery = CreateGallery(3);
+
+        Assert.Equal(CameraGalleryTransitionDirection.None, gallery.ViewerTransitionDirection);
+        Assert.Equal(0, gallery.ViewerTransitionVersion);
+
+        // First open is not a page change: no slide signal.
+        gallery.SelectCommand.Execute(gallery.Items[0]);
+        Assert.True(gallery.IsDetailOpen);
+        Assert.Equal(CameraGalleryTransitionDirection.None, gallery.ViewerTransitionDirection);
+        Assert.Equal(0, gallery.ViewerTransitionVersion);
+
+        gallery.NextCommand.Execute(null);
+        Assert.Equal(1, gallery.SelectedIndex);
+        Assert.Equal(CameraGalleryTransitionDirection.Next, gallery.ViewerTransitionDirection);
+        Assert.Equal(1, gallery.ViewerTransitionVersion);
+
+        gallery.PreviousCommand.Execute(null);
+        Assert.Equal(0, gallery.SelectedIndex);
+        Assert.Equal(CameraGalleryTransitionDirection.Previous, gallery.ViewerTransitionDirection);
+        Assert.Equal(2, gallery.ViewerTransitionVersion);
+
+        // At the edges the command is gated, so neither selection nor the slide signal moves.
+        gallery.PreviousCommand.Execute(null);
+        Assert.Equal(CameraGalleryTransitionDirection.Previous, gallery.ViewerTransitionDirection);
+        Assert.Equal(2, gallery.ViewerTransitionVersion);
+
+        gallery.CloseDetailCommand.Execute(null);
+        gallery.SelectCommand.Execute(gallery.Items[1]);
+        Assert.True(gallery.IsDetailOpen);
+        Assert.Equal(CameraGalleryTransitionDirection.None, gallery.ViewerTransitionDirection);
+        Assert.Equal(2, gallery.ViewerTransitionVersion);
+    }
+
+    [Fact]
+    public void SelectionMode_EnterToggleSelectAllClearAndExit()
+    {
+        var gallery = CreateGallery(3);
+        var items = gallery.Items;
+
+        gallery.EnterSelectionModeCommand.Execute(items[1]);
+        Assert.True(gallery.IsSelectionMode);
+        Assert.Equal(1, gallery.SelectionCount);
+        var first = Assert.Single(gallery.SelectedItems);
+        Assert.Same(items[1], first);
+        Assert.True(items[1].IsSelected);
+        Assert.Contains("1", gallery.SelectionCountLabel);
+        Assert.False(gallery.IsDetailOpen);
+
+        // In selection mode a tap toggles the tile instead of opening the viewer.
+        gallery.SelectCommand.Execute(items[0]);
+        Assert.False(gallery.IsDetailOpen);
+        Assert.Null(gallery.SelectedItem);
+        Assert.Equal(2, gallery.SelectionCount);
+        Assert.True(items[0].IsSelected);
+
+        gallery.SelectCommand.Execute(items[0]);
+        Assert.Equal(1, gallery.SelectionCount);
+        Assert.False(items[0].IsSelected);
+        Assert.True(gallery.IsSelectionMode);
+
+        gallery.SelectAllCommand.Execute(null);
+        Assert.Equal(3, gallery.SelectionCount);
+        Assert.All(gallery.Items, item => Assert.True(item.IsSelected));
+        Assert.False(gallery.CanSelectAll);
+
+        gallery.ExitSelectionModeCommand.Execute(null);
+        Assert.False(gallery.IsSelectionMode);
+        Assert.Empty(gallery.SelectedItems);
+        Assert.All(gallery.Items, item => Assert.False(item.IsSelected));
+
+        // Toggling the last selected tile off also leaves selection mode.
+        gallery.EnterSelectionModeCommand.Execute(items[2]);
+        Assert.Equal(1, gallery.SelectionCount);
+        gallery.ToggleSelectionCommand.Execute(items[2]);
+        Assert.False(gallery.IsSelectionMode);
+        Assert.Empty(gallery.SelectedItems);
+        Assert.False(items[2].IsSelected);
+
+        // Clear and Exit both reset the selection state.
+        gallery.EnterSelectionModeCommand.Execute(items[0]);
+        gallery.SelectAllCommand.Execute(null);
+        gallery.ClearSelectionCommand.Execute(null);
+        Assert.False(gallery.IsSelectionMode);
+        Assert.Empty(gallery.SelectedItems);
+        Assert.All(gallery.Items, item => Assert.False(item.IsSelected));
+
+        // A normal tap outside selection mode still opens the viewer.
+        gallery.SelectCommand.Execute(items[1]);
+        Assert.True(gallery.IsDetailOpen);
+        Assert.Same(items[1], gallery.SelectedItem);
+    }
+
+    [Fact]
+    public async Task DeleteSelected_RemovesCurrentItemAndMovesViewerToNeighbourOrClosesAtEmpty()
+    {
+        int confirmCount = 0;
+        var deletedPaths = new List<string>();
+        var gallery = CreateGallery(
+            3,
+            confirmDeleteAsync: (_, _) =>
+            {
+                confirmCount++;
+                return Task.FromResult(true);
+            },
+            deleteFile: path =>
+            {
+                deletedPaths.Add(path);
+                return true;
+            });
+
+        var firstDeleted = gallery.Items[1];
+        gallery.SelectCommand.Execute(firstDeleted);
+        var expectedNext = gallery.Items[2];
+
+        await ExecuteAsync(gallery.DeleteSelectedCommand);
+
+        Assert.Equal(1, confirmCount);
+        Assert.Equal(new[] { firstDeleted.FilePath }, deletedPaths);
+        Assert.Equal(2, gallery.Items.Count);
+        Assert.DoesNotContain(firstDeleted, gallery.Items);
+        Assert.True(gallery.IsDetailOpen);
+        Assert.Same(expectedNext, gallery.SelectedItem);
+        Assert.Equal(1, gallery.SelectedIndex);
+        Assert.Equal("2 / 2", gallery.PositionLabel);
+        Assert.True(gallery.CanGoPrevious);
+        Assert.False(gallery.CanGoNext);
+
+        // Deleting the current tail item falls back to the previous item.
+        await ExecuteAsync(gallery.DeleteSelectedCommand);
+
+        Assert.Single(gallery.Items);
+        Assert.True(gallery.IsDetailOpen);
+        Assert.Same(gallery.Items[0], gallery.SelectedItem);
+        Assert.Equal(0, gallery.SelectedIndex);
+        Assert.Equal("1 / 1", gallery.PositionLabel);
+
+        // Deleting the last capture closes the viewer and leaves an empty grid.
+        await ExecuteAsync(gallery.DeleteSelectedCommand);
+
+        Assert.Empty(gallery.Items);
+        Assert.False(gallery.IsDetailOpen);
+        Assert.Null(gallery.SelectedItem);
+        Assert.Equal(-1, gallery.SelectedIndex);
+        Assert.True(gallery.IsEmpty);
+        Assert.False(gallery.HasItems);
+        Assert.Equal(string.Empty, gallery.PositionLabel);
+        Assert.Equal(3, confirmCount);
+    }
+
+    [Fact]
+    public async Task DeleteSelected_CancelledOrFailed_KeepsItemAndReportsFailure()
+    {
+        bool confirmed = false;
+        int deleteCalls = 0;
+        var messages = new List<(string Title, string Message)>();
+        var gallery = CreateGallery(
+            1,
+            confirmDeleteAsync: (_, _) => Task.FromResult(confirmed),
+            showMessageAsync: (title, message) =>
+            {
+                messages.Add((title, message));
+                return Task.CompletedTask;
+            },
+            deleteFile: _ =>
+            {
+                deleteCalls++;
+                return false;
+            });
+
+        var item = gallery.Items[0];
+        gallery.SelectCommand.Execute(item);
+
+        await ExecuteAsync(gallery.DeleteSelectedCommand);
+        Assert.Empty(messages);
+        Assert.Equal(0, deleteCalls);
+        Assert.Single(gallery.Items);
+        Assert.True(gallery.IsDetailOpen);
+        Assert.Same(item, gallery.SelectedItem);
+
+        confirmed = true;
+        await ExecuteAsync(gallery.DeleteSelectedCommand);
+
+        Assert.Equal(1, deleteCalls);
+        Assert.Single(gallery.Items);
+        Assert.True(gallery.IsDetailOpen);
+        Assert.Same(item, gallery.SelectedItem);
+        var failure = Assert.Single(messages);
+        Assert.False(string.IsNullOrWhiteSpace(failure.Title));
+        Assert.Contains(item.FileName, failure.Message);
+    }
+
+    [Fact]
+    public async Task SelectionDelete_ConfirmsOnceDeletesEachReportsFailuresAndClearsSelection()
+    {
+        int confirmCount = 0;
+        int deleteCalls = 0;
+        var messages = new List<string>();
+        string failingPath = string.Empty;
+        var gallery = CreateGallery(
+            3,
+            confirmDeleteAsync: (_, _) =>
+            {
+                confirmCount++;
+                return Task.FromResult(true);
+            },
+            showMessageAsync: (_, message) =>
+            {
+                messages.Add(message);
+                return Task.CompletedTask;
+            },
+            deleteFile: path =>
+            {
+                deleteCalls++;
+                return path != failingPath;
+            });
+
+        failingPath = gallery.Items[1].FilePath;
+        var remaining = gallery.Items[1];
+        gallery.EnterSelectionModeCommand.Execute(gallery.Items[0]);
+        gallery.SelectAllCommand.Execute(null);
+
+        await ExecuteAsync(gallery.SelectionDeleteCommand);
+
+        Assert.Equal(1, confirmCount);
+        Assert.Equal(3, deleteCalls);
+        Assert.Single(gallery.Items);
+        Assert.Same(remaining, gallery.Items[0]);
+        Assert.False(gallery.IsSelectionMode);
+        Assert.Empty(gallery.SelectedItems);
+        Assert.False(remaining.IsSelected);
+        Assert.False(gallery.IsEmpty);
+        var failure = Assert.Single(messages);
+        Assert.Contains(remaining.FileName, failure);
+    }
+
+    [Fact]
+    public void SelectionShare_BuildsGalleryOrderedFileListAndRequiresMultiFileHook()
+    {
+        var previousSingle = MobileCameraServiceRegistry.PlatformShareFileCallback;
+        var previousFiles = MobileCameraServiceRegistry.PlatformShareFilesCallback;
+        try
+        {
+            MobileCameraServiceRegistry.PlatformShareFileCallback = null;
+            MobileCameraServiceRegistry.PlatformShareFilesCallback = null;
+
+            var gallery = CreateGallery(3);
+            gallery.EnterSelectionModeCommand.Execute(gallery.Items[2]);
+            gallery.SelectCommand.Execute(gallery.Items[0]);
+            Assert.Equal(2, gallery.SelectionCount);
+
+            Assert.False(gallery.CanShare);
+            Assert.False(gallery.CanShareSelection);
+            Assert.False(gallery.SelectionShareCommand.CanExecute(null));
+            gallery.SelectionShareCommand.Execute(null); // no hook: safely ignored
+
+            IReadOnlyList<CameraShareFile>? shared = null;
+            MobileCameraServiceRegistry.PlatformShareFilesCallback = files => shared = files;
+            Assert.True(gallery.CanShare);
+            Assert.True(gallery.CanShareSelection);
+            Assert.True(gallery.SelectionShareCommand.CanExecute(null));
+
+            gallery.SelectionShareCommand.Execute(null);
+
+            Assert.NotNull(shared);
+            // Selection order was 2 then 0, but the shared list follows gallery order.
+            Assert.Equal(
+                new[] { gallery.Items[0].FilePath, gallery.Items[2].FilePath },
+                shared!.Select(file => file.FilePath).ToArray());
+            Assert.Equal(
+                new[] { gallery.Items[0].FileName, gallery.Items[2].FileName },
+                shared.Select(file => file.DisplayName).ToArray());
+            Assert.Equal(
+                new[] { gallery.Items[0].MimeType, gallery.Items[2].MimeType },
+                shared.Select(file => file.MimeType).ToArray());
+
+            // Single-item share falls back to the multi-file hook when no single hook is registered.
+            shared = null;
+            gallery.ShareCommand.Execute(gallery.Items[1]);
+            Assert.NotNull(shared);
+            var singleFallback = Assert.Single(shared!);
+            Assert.Equal(gallery.Items[1].FilePath, singleFallback.FilePath);
+
+            // With both hooks registered the single-file hook wins for the viewer action.
+            CameraShareFile? single = null;
+            MobileCameraServiceRegistry.PlatformShareFileCallback = file => single = file;
+            shared = null;
+            gallery.ShareCommand.Execute(gallery.Items[1]);
+            Assert.NotNull(single);
+            Assert.Equal(gallery.Items[1].FilePath, single!.FilePath);
+            Assert.Null(shared);
+        }
+        finally
+        {
+            MobileCameraServiceRegistry.PlatformShareFileCallback = previousSingle;
+            MobileCameraServiceRegistry.PlatformShareFilesCallback = previousFiles;
+        }
+    }
+
+    [Fact]
+    public void InfoSheet_TogglesForSelectedItemAndExposesCaptureFields()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "FUJI_20240101_123456_000_info.dng");
+        var entry = new CameraCaptureEntry(
+            path,
+            CameraCaptureKind.Dng,
+            new DateTime(2024, 1, 1, 12, 34, 56, DateTimeKind.Utc),
+            5 * 1024 * 1024,
+            "FUJI_20240101_123456_000_info",
+            6000,
+            4000);
+        var item = new CameraGalleryItemViewModel(entry);
+        var other = CreateItem(3, CameraCaptureKind.Jpeg);
+        var gallery = new CameraGalleryViewModel(thumbnailService: new NullThumbnailService());
+        gallery.Items.Add(item);
+        gallery.Items.Add(other);
+        gallery.SelectCommand.Execute(item);
+
+        Assert.False(gallery.IsInfoOpen);
+        gallery.OpenInfoCommand.Execute(null);
+        Assert.True(gallery.IsInfoOpen);
+        Assert.Equal("FUJI_20240101_123456_000_info.dng", item.FileName);
+        Assert.Equal(LocalizationManager.Tr("CameraGalleryKindDng"), item.KindLabel);
+        Assert.Equal("5.0 MB", item.SizeLabel);
+        Assert.Equal(
+            entry.TimestampUtc.ToLocalTime().ToString("g", CultureInfo.CurrentCulture),
+            item.TimestampLabel);
+        Assert.Equal("6000 × 4000", item.PixelDimensionsLabel);
+        Assert.True(item.HasPixelDimensions);
+        Assert.Equal(path, item.FullPath);
+
+        gallery.CloseInfoCommand.Execute(null);
+        Assert.False(gallery.IsInfoOpen);
+
+        // Moving to another capture dismisses the sheet for the previous one.
+        gallery.OpenInfoCommand.Execute(null);
+        Assert.True(gallery.IsInfoOpen);
+        gallery.NextCommand.Execute(null);
+        Assert.Same(other, gallery.SelectedItem);
+        Assert.False(gallery.IsInfoOpen);
+
+        gallery.PreviousCommand.Execute(null);
+        gallery.OpenInfoCommand.Execute(null);
+        Assert.True(gallery.IsInfoOpen);
+        gallery.CloseDetailCommand.Execute(null);
+        Assert.False(gallery.IsInfoOpen);
+
+        Assert.False(other.HasPixelDimensions);
+        Assert.Equal(string.Empty, other.PixelDimensionsLabel);
+        Assert.Equal(LocalizationManager.Tr("CameraGalleryKindJpeg"), other.KindLabel);
     }
 }

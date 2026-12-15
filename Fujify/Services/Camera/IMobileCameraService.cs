@@ -300,6 +300,12 @@ namespace Fujify.Services.Camera
         /// </summary>
         public static Action<CameraShareFile>? PlatformShareFileCallback { get; set; }
 
+        /// <summary>
+        /// Optional platform hook to share several camera outputs at once (multi-select share).
+        /// When null, the gallery hides multi-select Share while single-item share may stay available.
+        /// </summary>
+        public static Action<IReadOnlyList<CameraShareFile>>? PlatformShareFilesCallback { get; set; }
+
         public static IMobileCameraService CreateService() =>
             PlatformFactory?.Invoke() ?? new UnsupportedMobileCameraService();
     }

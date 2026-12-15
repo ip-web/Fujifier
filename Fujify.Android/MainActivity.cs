@@ -329,6 +329,7 @@ public class MainActivity : AvaloniaMainActivity
             SaveConvertedPhotoToGallery(this, filePath);
         };
         Fujify.Services.Camera.MobileCameraServiceRegistry.PlatformShareFileCallback = ShareCameraFile;
+        Fujify.Services.Camera.MobileCameraServiceRegistry.PlatformShareFilesCallback = ShareCameraFiles;
 
         // Wire Open in Lightroom handler
         MainViewModel.PlatformOpenInLightroomCallback = OpenInLightroom;
@@ -1089,6 +1090,104 @@ public class MainActivity : AvaloniaMainActivity
         {
             global::Android.Util.Log.Error("Fujifier", $"Error sharing camera capture {request.FilePath}: {ex}");
         }
+    }
+
+    private void ShareCameraFiles(IReadOnlyList<Fujify.Services.Camera.CameraShareFile> requests)
+    {
+        if (requests == null || requests.Count == 0) return;
+        if (requests.Count == 1)
+        {
+            ShareCameraFile(requests[0]);
+            return;
+        }
+
+        try
+        {
+            var resolved = new List<(Fujify.Services.Camera.CameraShareFile Request, global::Android.Net.Uri Uri)>();
+            foreach (var request in requests)
+            {
+                if (request == null || string.IsNullOrWhiteSpace(request.FilePath)) continue;
+
+                var javaFile = new Java.IO.File(request.FilePath);
+                if (!javaFile.Exists()) continue;
+
+                var uri = AndroidX.Core.Content.FileProvider.GetUriForFile(
+                    this,
+                    "com.ipweb.fujifier.fileprovider",
+                    javaFile);
+                if (uri != null)
+                {
+                    resolved.Add((request, uri));
+                }
+            }
+
+            if (resolved.Count == 0) return;
+            if (resolved.Count == 1)
+            {
+                ShareCameraFile(resolved[0].Request);
+                return;
+            }
+
+            var uriList = new List<IParcelable>(resolved.Count);
+            ClipData? clipData = null;
+            foreach (var (request, uri) in resolved)
+            {
+                uriList.Add(uri);
+                if (clipData == null)
+                {
+                    clipData = ClipData.NewUri(ContentResolver, request.DisplayName ?? "Fujifier", uri);
+                }
+                else
+                {
+                    clipData.AddItem(new ClipData.Item(uri));
+                }
+            }
+
+            if (clipData == null || uriList.Count == 0) return;
+
+            var intent = new Intent(Intent.ActionSendMultiple);
+            intent.SetType(ResolveSharedMimeType(resolved));
+            intent.PutParcelableArrayListExtra(Intent.ExtraStream, uriList);
+            intent.ClipData = clipData;
+            intent.AddFlags(ActivityFlags.GrantReadUriPermission);
+
+            var chooser = Intent.CreateChooser(intent, resolved[0].Request.DisplayName ?? string.Empty);
+            if (chooser != null)
+            {
+                chooser.AddFlags(ActivityFlags.GrantReadUriPermission);
+                StartActivity(chooser);
+            }
+            else
+            {
+                StartActivity(intent);
+            }
+        }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Error("Fujifier", $"Error sharing {requests.Count} camera captures: {ex}");
+        }
+    }
+
+    private static string ResolveSharedMimeType(
+        List<(Fujify.Services.Camera.CameraShareFile Request, global::Android.Net.Uri Uri)> resolved)
+    {
+        string? mime = null;
+        foreach (var entry in resolved)
+        {
+            string current = string.IsNullOrWhiteSpace(entry.Request.MimeType)
+                ? "application/octet-stream"
+                : entry.Request.MimeType;
+            if (mime == null)
+            {
+                mime = current;
+            }
+            else if (!string.Equals(mime, current, StringComparison.OrdinalIgnoreCase))
+            {
+                return "*/*";
+            }
+        }
+
+        return mime ?? "*/*";
     }
 
     public static void SaveConvertedPhotoToGallery(Context context, string filePath)
