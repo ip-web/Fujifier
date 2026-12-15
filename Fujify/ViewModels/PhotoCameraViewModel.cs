@@ -3902,10 +3902,10 @@ namespace Fujify.ViewModels
                             _recipe.RenderingEngine, _fotufilmPreviewLut.Current,
                             _spektrafilmPreviewLut.Current,
                             _fotufilmPreviewRenderer, gradedSource, workWidth, workHeight,
-                            _gradedFrameBuf, histogram))
+                            _gradedFrameBuf, histogram, dither: true))
                     {
                         _previewRenderer.ApplyToPreviewBgra(
-                            gradedSource, workWidth, workHeight, _gradedFrameBuf, histogram);
+                            gradedSource, workWidth, workHeight, _gradedFrameBuf, histogram, dither: true);
                     }
                     Points? histPoints = showHistogram ? BuildMiniHistogram(_histBins) : null;
 

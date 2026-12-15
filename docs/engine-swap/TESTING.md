@@ -2757,3 +2757,79 @@ Device-unverified: Android and iOS still and burst capture output on hardware,
 capture latency on a phone, the tuning panel's look and layout on a device, the
 Android GL viewfinder picking up a replaced tuned cube and a live preview update
 on hardware. Device behaviour remains user-verified only.
+
+## Camera preview banding gate record (final-quantisation dither)
+
+Camera preview diagnostic + fix, 2026-12-15, Windows CPU and a CPU mirror of the
+Android fragment shaders. Numbers are the green centre line of a 4096-step
+display-sRGB BGRA grey gradient (8 rows / 8 columns) unless a different channel
+or the unclipped interior is named. The recipe is the camera default
+ClassicChrome with an isolated empty `OfficialLutService`, so the 33^3 fallback
+composite is active. "Longest run" is the longest identical output-byte run.
+
+Phase-1 numbers, before any change: the 8-bit source gradient is 256 distinct
+levels, longest run 17. CPU Fujifier 33^3 is 241 distinct, longest 33. The 33^3
+trilinear float output has 256 distinct float values for its 256 input levels,
+but rounding its output (no display stage) is already 241/33: the collapse is
+the final 8-bit round-to-nearest, not cube interpolation. The engine 65^3 with
+the same look resampled from that cube is also 241 distinct / longest 33; the
+65^3 identity is 256/1. Raising the cube resolution is not the fix (and was not
+done). Display stages stay single-rounding on the CPU: Highlights=Shadows=40 is
+214 distinct with the clipped-white 555-px plateau and an unclipped longest run
+33 (same 33 before the tone); SoftLight=50 is longest 48 green, worst channel
+64. The GL single pass is not worse than the CPU path: its existing fixed
+hash12 pre+final triangular dither measured 255 distinct / longest 10
+horizontal and 9 vertical, and the dither-free GL engine 65^3 is 241/33. The GL
+local-tone path was the loss: its tone-cube pass had only the pre-LUT `tri` and
+no final write, and the soft-light composite had no final write, so it measured
+unclipped interior longest 25 (vs CPU 33). After the shared ordered threshold in
+every 8-bit output pass the tone interior is 18 horizontal / 16 vertical (after
+only a final dither it was 17/16) and the soft-light path is 17/10.
+
+The fix is `CameraPreviewDither`: an 8x8 Bayer order (a permutation of 0..63,
+threshold (index+0.5)/64) applied as `floor(v*255 + threshold)` only at the
+preview's 8-bit output writes. It differs from plain round-to-nearest by at
+most 1 LSB; an exactly-integer float level stays exact (Neutral 128, the
+ClassicChrome pure white 255, and 78 of the 256 Neutral grey inputs are exact;
+only white is exact in ClassicChrome). The CPU preview passes the flag
+(`ApplyToPreviewBgra(..., dither: true)` from `PhotoCameraViewModel` and through
+`CameraPreviewEngineRouter.TryApply`); the default remains undithered, so the
+capture seam is unchanged and capture determinism holds. The plain seam SHA-256
+is still `f5f7ad40…` horizontal and `7da2734e…` vertical; dithered is
+`245a1a70…` / `26fd1827…`. The Android GLSL is emitted from the same C# helper
+(`CameraPreviewDither.GlslHelpers`) into the main/engine pass, tone cube, tone
+apply, tone display and soft-light composite; hash12 `tri`/`preTri` are gone
+from the colour path (grain keeps hash12). GL uses gl_FragCoord.y from the
+bottom and the CPU pairs it with top-down `height-1-y`, so the same threshold
+index lands on the same visual pixel.
+
+After numbers: CPU Fujifier 254 distinct / longest 18 horizontal and 255/18
+vertical (plain 241/33 either way); CPU engine 65^3 same look 254/18 and 255/18
+(plain 241/33); source stays 256/17. Tone after dither 254/18 and 255/17
+(clipped whites remain clipped); soft-light after 251/17 horizontal and 252/10
+vertical. No composite-cube math, engine compose, editor/GreyCard path or cube
+resolution was changed; the GreyCard six hashes are unchanged.
+
+Tests: new `CameraPreviewDitherTests` 12/12; dependent tier (new class plus
+`CameraPreviewEngineRouterTests`, `CameraRenderParityTests`,
+`FotufilmPreviewRendererTests`, `CameraModeFixTests`, `CameraAspectRatioTests`,
+`PreviewLutAtlasPackerTests`, `SpektrafilmCaptureGradingTests`,
+`PhotoEditorTests`) 169/169; bare `FullyQualifiedName~Camera` group 310/310;
+`GreyCardByteIdentityTests` 6/6. Both native sets (Fujify/libs/win-x64 and
+Fujify.Android/libs arm64-v8a + x86_64) and `test_files/` were copied into the
+worktree from the main tree and are not committed. Builds, both 0 warnings / 0
+errors: core Debug win-x64, Android Release android-arm64 APK (with the copied
+`.so` set). No full `-All` gate was run; this is the camera smoke.
+
+Files: `Fujify/Services/Camera/CameraPreviewDither.cs` (new),
+`Fujify/Services/Camera/RealTimeFilmPreviewRenderer.cs`,
+`Fujify/Services/Camera/Fotufilm/FotufilmPreviewRenderer.cs`,
+`Fujify/ViewModels/PhotoCameraViewModel.cs`,
+`Fujify.Android/AndroidCameraPreviewGlView.cs`,
+`Fujify.Android/AndroidCameraPreviewGlView.Tone.cs`,
+`Fujify.Tests/CameraPreviewDitherTests.cs` (new), this record.
+
+Device-unverified: the Android GL path was CPU-mirrored, not run on a phone.
+The phone look (banding gone on walls/skies, the ordered pattern, tone and
+soft-light on hardware) is DEVICE-UNVERIFIED; capture output was only checked
+through its unchanged CPU seam, not on device.

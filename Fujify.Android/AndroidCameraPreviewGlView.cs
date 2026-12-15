@@ -1707,6 +1707,7 @@ namespace Fujify.Android
                 "    p3 += dot(p3, p3.yzx + 33.33);\n" +
                 "    return fract((p3.x + p3.y) * p3.z);\n" +
                 "}\n" +
+                CameraPreviewDither.GlslHelpers +
                 "vec3 applyDirectFlash(vec3 c, vec2 uv) {\n" +
                 "    if (uFlash <= 0.0005) {\n" +
                 "        return c;\n" +
@@ -1744,22 +1745,21 @@ namespace Fujify.Android
                 "    vec3 c1 = texture2D(uLutTexture, uv1).rgb;\n" +
                 "    return mix(c0, c1, bf);\n" +
                 "}\n" +
-                "vec3 evaluateColor(vec3 rawSrc, float triPre) {\n" +
-                "    return sampleLut3D(clamp(rawSrc + vec3(triPre), 0.0, 1.0));\n" +
+                "vec3 evaluateColor(vec3 rawSrc) {\n" +
+                "    return sampleLut3D(clamp(rawSrc, 0.0, 1.0));\n" +
                 "}\n" +
                 "void main() {\n" +
-                "    float tri = (hash12(gl_FragCoord.xy) - hash12(gl_FragCoord.xy + vec2(17.3, 31.7))) / 255.0;\n" +
-                "    float preTri = tri * 0.75;\n" +
+                "    float ditherOffset = (previewDither(gl_FragCoord.xy) - 0.5) / 255.0;\n" +
                 "    vec3 src = texture2D(uCameraTexture, vTexCoord).rgb;\n" +
                 "    if (uEngineLut > 0.5) {\n" +
                 "        // Engine LUT (Fotufilm/Spektrafilm): the 65^3 display-sRGB look\n" +
                 "        // is the whole preview. No flash, sharpness, HDF, halation or\n" +
-                "        // grain; keep the dither only.\n" +
+                "        // grain; the shared ordered dither is the final write.\n" +
                 "        vec3 look = sampleLut3D(clamp(src, 0.0, 1.0));\n" +
-                "        gl_FragColor = vec4(clamp(look + vec3(tri), 0.0, 1.0), 1.0);\n" +
+                "        gl_FragColor = vec4(clamp(look + vec3(ditherOffset), 0.0, 1.0), 1.0);\n" +
                 "        return;\n" +
                 "    }\n" +
-                "    vec3 color = evaluateColor(src, preTri);\n" +
+                "    vec3 color = evaluateColor(src);\n" +
                 "    color = applyDirectFlash(color, vTexCoord);\n" +
                 "    if (abs(uSharpness) > 0.0005) {\n" +
                 "        vec2 sd = uTexelSize * __SHARP_TAP_SCALE__;\n" +
@@ -1767,20 +1767,20 @@ namespace Fujify.Android
                 "        vec2 uvW = clamp(vTexCoord - vec2(sd.x, 0.0), 0.0, 1.0);\n" +
                 "        vec2 uvS = clamp(vTexCoord + vec2(0.0, sd.y), 0.0, 1.0);\n" +
                 "        vec2 uvN = clamp(vTexCoord - vec2(0.0, sd.y), 0.0, 1.0);\n" +
-                "        vec3 cE = applyDirectFlash(evaluateColor(texture2D(uCameraTexture, uvE).rgb, 0.0), uvE);\n" +
-                "        vec3 cW = applyDirectFlash(evaluateColor(texture2D(uCameraTexture, uvW).rgb, 0.0), uvW);\n" +
-                "        vec3 cS = applyDirectFlash(evaluateColor(texture2D(uCameraTexture, uvS).rgb, 0.0), uvS);\n" +
-                "        vec3 cN = applyDirectFlash(evaluateColor(texture2D(uCameraTexture, uvN).rgb, 0.0), uvN);\n" +
+                "        vec3 cE = applyDirectFlash(evaluateColor(texture2D(uCameraTexture, uvE).rgb), uvE);\n" +
+                "        vec3 cW = applyDirectFlash(evaluateColor(texture2D(uCameraTexture, uvW).rgb), uvW);\n" +
+                "        vec3 cS = applyDirectFlash(evaluateColor(texture2D(uCameraTexture, uvS).rgb), uvS);\n" +
+                "        vec3 cN = applyDirectFlash(evaluateColor(texture2D(uCameraTexture, uvN).rgb), uvN);\n" +
                 "        vec3 blurred = (cE + cW + cS + cN) * 0.25;\n" +
                 "        color = clamp(color + uSharpness * __SHARP_GAIN__ * (color - blurred), 0.0, 1.0);\n" +
                 "    }\n" +
                 "    if (uHdf > 0.005 || uHalation > 0.005) {\n" +
                 "        vec2 d = uTexelSize * 8.0;\n" +
                 "        vec3 blur = vec3(0.0);\n" +
-                "        blur += evaluateColor(texture2D(uCameraTexture, clamp(vTexCoord + vec2(d.x, 0.0), 0.0, 1.0)).rgb, 0.0);\n" +
-                "        blur += evaluateColor(texture2D(uCameraTexture, clamp(vTexCoord - vec2(d.x, 0.0), 0.0, 1.0)).rgb, 0.0);\n" +
-                "        blur += evaluateColor(texture2D(uCameraTexture, clamp(vTexCoord + vec2(0.0, d.y), 0.0, 1.0)).rgb, 0.0);\n" +
-                "        blur += evaluateColor(texture2D(uCameraTexture, clamp(vTexCoord - vec2(0.0, d.y), 0.0, 1.0)).rgb, 0.0);\n" +
+                "        blur += evaluateColor(texture2D(uCameraTexture, clamp(vTexCoord + vec2(d.x, 0.0), 0.0, 1.0)).rgb);\n" +
+                "        blur += evaluateColor(texture2D(uCameraTexture, clamp(vTexCoord - vec2(d.x, 0.0), 0.0, 1.0)).rgb);\n" +
+                "        blur += evaluateColor(texture2D(uCameraTexture, clamp(vTexCoord + vec2(0.0, d.y), 0.0, 1.0)).rgb);\n" +
+                "        blur += evaluateColor(texture2D(uCameraTexture, clamp(vTexCoord - vec2(0.0, d.y), 0.0, 1.0)).rgb);\n" +
                 "        blur *= 0.25;\n" +
                 "        float blLum = dot(blur, vec3(0.2126, 0.7152, 0.0722));\n" +
                 "        float mask = clamp((blLum - 0.62) / 0.38, 0.0, 1.0);\n" +
@@ -1799,7 +1799,7 @@ namespace Fujify.Android
                 "        float n = (hash12(gl_FragCoord.xy + vec2(uTime * 137.0, uTime * 291.0)) - 0.5) * (uGrain * 0.075);\n" +
                 "        color = clamp(color + vec3(n), 0.0, 1.0);\n" +
                 "    }\n" +
-                "    color = clamp(color + vec3(tri), 0.0, 1.0);\n" +
+                "    color = clamp(color + vec3(ditherOffset), 0.0, 1.0);\n" +
                 "    gl_FragColor = vec4(color, 1.0);\n" +
                 "}\n";
 
@@ -1945,7 +1945,9 @@ namespace Fujify.Android
                 "uniform sampler2D uOriginalTexture;\n" +
                 "uniform sampler2D uSoftLightTexture;\n" +
                 "uniform float uSoftLight;\n" +
+                CameraPreviewDither.GlslHelpers +
                 "void main() {\n" +
+                "    float ditherOffset = (previewDither(gl_FragCoord.xy) - 0.5) / 255.0;\n" +
                 "    vec4 color = texture2D(uOriginalTexture, vTexCoord);\n" +
                 "    vec3 softBlur = texture2D(uSoftLightTexture, vTexCoord).rgb;\n" +
                 "    vec3 screen = vec3(1.0) - (vec3(1.0) - color.rgb) * (vec3(1.0) - softBlur);\n" +
@@ -1958,7 +1960,7 @@ namespace Fujify.Android
                 GlslFloatPrecise(CameraDisplayOperators.SoftLightLumaLift) + ");\n" +
                 "    color.rgb = (color.rgb - vec3(0.5)) * (vec3(1.0 - uSoftLight * " +
                 GlslFloatPrecise(CameraDisplayOperators.SoftLightContrastSoften) + ")) + vec3(0.5);\n" +
-                "    gl_FragColor = vec4(clamp(color.rgb, 0.0, 1.0), 1.0);\n" +
+                "    gl_FragColor = vec4(clamp(color.rgb + vec3(ditherOffset), 0.0, 1.0), 1.0);\n" +
                 "}\n";
         }
 

@@ -621,7 +621,7 @@ namespace Fujify.Services.Camera
             }
         }
 
-        public void ApplyToPreviewBgra(byte[] srcBgra, int width, int height, byte[] dstBgra, int[]? lumaHistogram256 = null)
+        public void ApplyToPreviewBgra(byte[] srcBgra, int width, int height, byte[] dstBgra, int[]? lumaHistogram256 = null, bool dither = false)
         {
             if (width <= 0 || height <= 0 || srcBgra.Length < width * height * 4 || dstBgra.Length < width * height * 4)
             {
@@ -732,9 +732,20 @@ namespace Fujify.Services.Camera
                                 ref oR, ref oG, ref oB, blurR, blurG, blurB, sharpAmount);
                         }
 
-                        byte bR = (byte)Math.Clamp((int)(oR * 255f + 0.5f), 0, 255);
-                        byte bG = (byte)Math.Clamp((int)(oG * 255f + 0.5f), 0, 255);
-                        byte bB = (byte)Math.Clamp((int)(oB * 255f + 0.5f), 0, 255);
+                        byte bR, bG, bB;
+                        if (dither)
+                        {
+                            float threshold = CameraPreviewDither.Threshold(x, height - 1 - y);
+                            bR = CameraPreviewDither.Quantize(oR, threshold);
+                            bG = CameraPreviewDither.Quantize(oG, threshold);
+                            bB = CameraPreviewDither.Quantize(oB, threshold);
+                        }
+                        else
+                        {
+                            bR = (byte)Math.Clamp((int)(oR * 255f + 0.5f), 0, 255);
+                            bG = (byte)Math.Clamp((int)(oG * 255f + 0.5f), 0, 255);
+                            bB = (byte)Math.Clamp((int)(oB * 255f + 0.5f), 0, 255);
+                        }
 
                         dstBgra[pIdx] = bB;
                         dstBgra[pIdx + 1] = bG;
@@ -768,7 +779,7 @@ namespace Fujify.Services.Camera
 
             if (softLightAmount >= CameraDisplayOperators.SoftLightMinStrength)
             {
-                ApplySoftLightDiffusionBgra(dstBgra, width, height, softLightAmount);
+                ApplySoftLightDiffusionBgra(dstBgra, width, height, softLightAmount, dither);
             }
         }
 
@@ -777,7 +788,7 @@ namespace Fujify.Services.Camera
         // after the cube bake, direct flash and sRGB sharpness; the HDF/halation and
         // grain stages of the capture export stay after it, matching the GL order.
         // amount is SoftLight/100 in [0..1]; below SoftLightMinStrength it is skipped.
-        private void ApplySoftLightDiffusionBgra(byte[] bgra, int width, int height, float amount)
+        private void ApplySoftLightDiffusionBgra(byte[] bgra, int width, int height, float amount, bool dither)
         {
             var (workingW, workingH) = CameraDisplayOperators.SoftLightWorkingSize(width, height);
             int stride = workingW * 3;
@@ -882,9 +893,19 @@ namespace Fujify.Services.Camera
                         oG = (oG + softLuma * lumaLift - 0.5f) * contrastSoften + 0.5f;
                         oB = (oB + softLuma * lumaLift - 0.5f) * contrastSoften + 0.5f;
 
-                        bgra[p + 2] = (byte)Math.Clamp((int)(Math.Clamp(oR, 0f, 1f) * 255f + 0.5f), 0, 255);
-                        bgra[p + 1] = (byte)Math.Clamp((int)(Math.Clamp(oG, 0f, 1f) * 255f + 0.5f), 0, 255);
-                        bgra[p] = (byte)Math.Clamp((int)(Math.Clamp(oB, 0f, 1f) * 255f + 0.5f), 0, 255);
+                        if (dither)
+                        {
+                            float threshold = CameraPreviewDither.Threshold(x, height - 1 - y);
+                            bgra[p + 2] = CameraPreviewDither.Quantize(oR, threshold);
+                            bgra[p + 1] = CameraPreviewDither.Quantize(oG, threshold);
+                            bgra[p] = CameraPreviewDither.Quantize(oB, threshold);
+                        }
+                        else
+                        {
+                            bgra[p + 2] = (byte)Math.Clamp((int)(Math.Clamp(oR, 0f, 1f) * 255f + 0.5f), 0, 255);
+                            bgra[p + 1] = (byte)Math.Clamp((int)(Math.Clamp(oG, 0f, 1f) * 255f + 0.5f), 0, 255);
+                            bgra[p] = (byte)Math.Clamp((int)(Math.Clamp(oB, 0f, 1f) * 255f + 0.5f), 0, 255);
+                        }
                     }
                 });
             }
