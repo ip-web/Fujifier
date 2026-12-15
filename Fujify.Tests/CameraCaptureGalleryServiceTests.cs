@@ -20,6 +20,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using Fujify.Services;
 using Fujify.Services.Camera;
 using Xunit;
@@ -176,6 +177,53 @@ public sealed class CameraCaptureGalleryServiceTests : IDisposable
     public void ClassifyKind_RejectsUnsupportedNames(string fileName)
     {
         Assert.Null(CameraCaptureGalleryService.ClassifyKind(fileName));
+    }
+
+    [Fact]
+    public void TryReadPixelDimensions_ReadsLargestTiffImageIncludingSubIfd()
+    {
+        string path = Path.Combine(_tempDirectory, "FUJI_20240101_120000_000_tiff.dng");
+        using (var stream = new MemoryStream())
+        using (var writer = new BinaryWriter(stream, new UTF8Encoding(false), leaveOpen: true))
+        {
+            // Little-endian TIFF header, IFD0 at byte 8.
+            writer.Write((byte)'I');
+            writer.Write((byte)'I');
+            writer.Write((ushort)42);
+            writer.Write((uint)8);
+
+            // IFD0: a 160x120 thumbnail plus one SubIFD at byte 50.
+            writer.Write((ushort)3);
+            WriteIfdEntry(writer, 256, 3, 1, 160);
+            WriteIfdEntry(writer, 257, 3, 1, 120);
+            WriteIfdEntry(writer, 330, 4, 1, 50);
+            writer.Write((uint)0);
+
+            // SubIFD: the full-resolution 640x480 image.
+            writer.Write((ushort)2);
+            WriteIfdEntry(writer, 256, 3, 1, 640);
+            WriteIfdEntry(writer, 257, 3, 1, 480);
+            writer.Write((uint)0);
+
+            File.WriteAllBytes(path, stream.ToArray());
+        }
+
+        Assert.True(CameraCaptureGalleryService.TryReadPixelDimensions(path, CameraCaptureKind.Dng,
+            out int width, out int height));
+        Assert.Equal(640, width);
+        Assert.Equal(480, height);
+
+        var entry = Assert.Single(CameraCaptureGalleryService.FilterAndSort(new[] { new FileInfo(path) }));
+        Assert.Equal(640, entry.PixelWidth);
+        Assert.Equal(480, entry.PixelHeight);
+    }
+
+    private static void WriteIfdEntry(BinaryWriter writer, ushort tag, ushort type, uint count, uint value)
+    {
+        writer.Write(tag);
+        writer.Write(type);
+        writer.Write(count);
+        writer.Write(value);
     }
 
     private string CreateCapture(string relativeName, DateTime writeTimeUtc, int sizeBytes = 64, string content = "capture")
