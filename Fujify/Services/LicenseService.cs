@@ -51,7 +51,9 @@ namespace Fujify.Services
             NumberHandling = JsonNumberHandling.AllowReadingFromString | JsonNumberHandling.WriteAsString
         };
 
-        private const string RsaPublicKeyXml = @"<RSAKeyValue><Modulus>xNCFZILhKeCCfY0Vk7/cFywefj5rUmDPXrYciIbQ3jC5GgVNpdUsag/noI1tncmttOiwiqXZFO6K1VbYCbXbWujHA8iOfdYLU3JITwZ+6fKw5jJAuE9pptqpx0s47SZzieki6XrcX7mQ5o6eo+RXIhlfdeTveXmX71ndzCA6EAQBjpvOVE/7IYEtzkEVxwg2+SBAHeLTmjCygwWdePFhr9CRuVCQ+6AEvyA0ZRiHjyorowt8WM2KVaNLEALZMh7hxXQBcuh8qffVTS89MG1+N8NOurFRtQAG3ZCHp5YrMh/cpTdIrgB0jhwqPv0ZiGhQ9ORZNECzjQ/TUhtveX9mBQ==</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
+        // Rotated 2026-12-16: the previous offline signing key was exposed and is retired.
+        // Existing offline keys signed by the retired key are no longer accepted.
+        private const string RsaPublicKeyXml = @"<RSAKeyValue><Modulus>xqHb4McjQhJpeb1oF7XhSsuVxCaPJoD3jGlrd+4vIGvpofO+BSxEoWnotRmfXRGupceU6K5eeFhWtkfUGHHpkfTdlRONPP2+h3meXQKdKOsHPzkeI/Jl9hTUex97+mwDKdpwPbf8LFb8Xpb2ueDRuOrdQ+ol2xBXl3kHbGkQ4P0Zn/DErt0Qg3BCjCSnBUtfKcLbIDaBKBYZdWVxUfxVDlsgUoj8n3d2u77W1/fFKSKQlFihNfkDrZN4kGO2BJmEAIaVxtkZhOPF10vlYmaR5KXukDSLdzblPDFnvOtjuDOH37p48KiVJ259Rwpnj/pWsGhTU/ir5MxcmMG28LPeIFpdelxxPrHvD7GTRiGKJEvuhqvWGVXScjupan/cKFDevi6Y4JG3K2Ob+vrQRomFn98xGHdq9UjgQuc1o0/cE9Czs1ewk4y9ww7iLoRNO81KV6ufxvWfT5rhsg2SOnnXGQ2FqB6F91tO78eI11o1mdPIIWklB5QlUiJ6ijjpD7JNQT0oTWU797YAP0NFOiFGAOMFflyc59iHK59lm1GyLBv+bTV6Ap5otd/SNWBW5KlzKTLWWaws/kvlY6I3Cmx9MZskxMrORTKqkK8qQdPGhIoVfFfsWo4Oogt39hRMN/T7yWt+xPYLXnN2XeUharyw8/uv5C6nKvo6+InDBhRMcTk=</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
 
         /// <summary>
         /// Test-only seam used by the license tests to verify keys signed by a throwaway keypair
