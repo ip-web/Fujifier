@@ -106,6 +106,10 @@ namespace Fujify.ViewModels
         private readonly PhotoCatalogService _catalogService;
         private readonly ISettingsService? _settingsService;
         private readonly RealTimeFilmPreviewRenderer _previewRenderer;
+        /// <summary>Private baker/grades for the capture queue. Live preview bakes (slider drags,
+        /// queued Task.Run bakes) replace the preview renderer's cube, so a queued capture must
+        /// grade with its own snapshot recipe instead of reading that shared mutable cube.</summary>
+        private readonly RealTimeFilmPreviewRenderer _capturePreviewRenderer;
         private readonly FotufilmPreviewRenderer _fotufilmPreviewRenderer = new();
         private readonly EngineCaptureRenderer _engineCaptureRenderer = new();
         private readonly FotufilmPreviewLutTracker _fotufilmPreviewLut = new();
@@ -196,6 +200,7 @@ namespace Fujify.ViewModels
             _catalogService = catalogService ?? new PhotoCatalogService();
             _settingsService = settingsService;
             _previewRenderer = new RealTimeFilmPreviewRenderer(_lutService);
+            _capturePreviewRenderer = new RealTimeFilmPreviewRenderer(_lutService);
             _burstProcessor = new CameraBurstProcessor(_lutService);
             _cameraService = cameraService;
             _openInEditorCallback = openInEditorCallback;
@@ -2880,7 +2885,7 @@ namespace Fujify.ViewModels
                             }
                             if (!engineGraded)
                             {
-                                await _previewRenderer.ApplyRecipeToJpegFileAsync(
+                                await _capturePreviewRenderer.ApplyRecipeToJpegFileAsync(
                                     capture.JpegPath, outJpg, recipeSnapshot, jpegQuality: jpegQuality, exportUltraHdr: wantUltraHdr, mirrorHorizontal: mirrorFront, aspectRatio: aspectCrop);
                             }
                             try { File.Delete(capture.JpegPath); } catch { }
