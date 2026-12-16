@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -18,8 +18,10 @@
  */
 
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
@@ -198,6 +200,52 @@ namespace Fujify.Tests
                 0f, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint,
                 new RenderPreviewRequest());
             Assert.True(frame.BgraBytes.Length > 0);
+        }
+
+        [Fact]
+        public async Task ImageDisposeWaitsForTheNativeGate()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            string? root = FindRepoRoot();
+            if (root == null) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!File.Exists(raw)) return;
+
+            await using var engine = new GreyCardRenderEngine();
+            var opened = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 256));
+            var image = Assert.IsType<GreyCardOpenImage>(opened);
+            object gate = engine.NativeGateForTests;
+
+            var finished = new ManualResetEventSlim();
+            var thread = new Thread(() =>
+            {
+                image.Dispose();
+                finished.Set();
+            })
+            {
+                IsBackground = true
+            };
+
+            lock (gate)
+            {
+                thread.Start();
+                // Wait until the dispose thread is actually blocked on the
+                // gate (a thread waiting on a Monitor reports WaitSleepJoin).
+                var watch = Stopwatch.StartNew();
+                while ((thread.ThreadState & System.Threading.ThreadState.WaitSleepJoin) == 0 &&
+                       watch.ElapsedMilliseconds < 10_000)
+                {
+                    Thread.Yield();
+                }
+                Assert.True(
+                    (thread.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0,
+                    $"Dispose thread is {thread.ThreadState}, not blocked on the gate.");
+                Assert.False(finished.IsSet,
+                    "Dispose released the image while a native pass held the gate.");
+            }
+
+            Assert.True(finished.Wait(TimeSpan.FromSeconds(30)));
+            thread.Join();
         }
 
         private static string Normalize(string text)

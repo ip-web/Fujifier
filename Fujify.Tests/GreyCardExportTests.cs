@@ -168,6 +168,139 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task FailedOpenLeavesNoActiveExportGeneration()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            using var engine = new GreyCardRenderEngine();
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => engine.ExportAsync(
+                "missing-greycard-export.raw", "out.jpg", new RawEditParameters(),
+                new PhotoExportSettings { Format = PhotoExportFormat.Jpeg },
+                overrideBaseLiftEv: 0f));
+
+            Assert.Equal(0, engine.ActiveExportGenerationForTests);
+        }
+
+        [Fact]
+        public void CancelTakesTheNativeGateAndIsSafeAfterDispose()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            var engine = new GreyCardRenderEngine();
+            object gate = engine.NativeGateForTests;
+            var finished = new ManualResetEventSlim();
+            var thread = new Thread(() =>
+            {
+                engine.Cancel();
+                finished.Set();
+            })
+            {
+                IsBackground = true
+            };
+
+            lock (gate)
+            {
+                thread.Start();
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                while ((thread.ThreadState & ThreadState.WaitSleepJoin) == 0 &&
+                       watch.ElapsedMilliseconds < 10_000)
+                {
+                    Thread.Yield();
+                }
+                Assert.True((thread.ThreadState & ThreadState.WaitSleepJoin) != 0,
+                    $"Cancel thread is {thread.ThreadState}, not blocked on the gate.");
+                Assert.False(finished.IsSet, "Cancel ran without the native gate.");
+            }
+
+            Assert.True(finished.Wait(TimeSpan.FromSeconds(30)));
+            thread.Join();
+
+            engine.Dispose();
+            // After dispose Cancel must degrade to a no-op, not touch the
+            // freed engine.
+            engine.Cancel();
+        }
+
+        [Fact]
+        public async Task ConcurrentPreviewCannotChangeAnExport()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            string? root = FindRepoRoot();
+            if (root == null) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!File.Exists(raw)) return;
+
+            string dir = Path.Combine(Path.GetTempPath(), $"gc_s26_race_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(dir);
+            using var engine = new GreyCardRenderEngine();
+            try
+            {
+                var neutral = new RawEditParameters
+                {
+                    FilmProfile = FilmProfileId.Neutral,
+                    WhiteBalance = WhiteBalancePreset.AsShot
+                };
+                var settings = new PhotoExportSettings
+                {
+                    Format = PhotoExportFormat.Jpeg,
+                    Quality = 90,
+                    LongEdge = 512,
+                    ColorSpace = ExportColorSpace.Srgb,
+                    OutputSharpening = OutputSharpeningLevel.Off
+                };
+                string reference = Path.Combine(dir, "reference.jpg");
+                await engine.ExportAsync(raw, reference, neutral, settings, 100);
+
+                using var previewImage = await engine.OpenAsync(
+                    raw, new RenderOpenOptions(MaxEdge: 256));
+                using var cts = new CancellationTokenSource();
+                var different = new RawEditParameters
+                {
+                    FilmProfile = FilmProfileId.Velvia,
+                    ExposureEv = 2f,
+                    Saturation = 50f,
+                    Halation = 80f
+                };
+                Task hammer = Task.Run(async () =>
+                {
+                    while (!cts.IsCancellationRequested)
+                    {
+                        try
+                        {
+                            await engine.RenderPreviewAsync(
+                                previewImage, different, 0f,
+                                previewImage.Metadata.AsShotKelvin,
+                                previewImage.Metadata.AsShotTint,
+                                new RenderPreviewRequest(
+                                    TargetWidth: 64, TargetHeight: 64), cts.Token);
+                        }
+                        catch (OperationCanceledException) { }
+                    }
+                });
+
+                string concurrent = Path.Combine(dir, "concurrent.jpg");
+                await engine.ExportAsync(raw, concurrent, neutral, settings, 100);
+
+                cts.Cancel();
+                try { await hammer; } catch (OperationCanceledException) { }
+
+                // The encoded files carry a capture/export timestamp, so
+                // compare the decoded pixels: the picture is what a
+                // preview interleaving would change.
+                using var expected = SKBitmap.Decode(File.ReadAllBytes(reference));
+                using var actual = SKBitmap.Decode(File.ReadAllBytes(concurrent));
+                Assert.NotNull(expected);
+                Assert.NotNull(actual);
+                Assert.Equal(expected.Width, actual.Width);
+                Assert.Equal(expected.Height, actual.Height);
+                Assert.Equal(expected.Bytes, actual.Bytes);
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        }
+
+        [Fact]
         public void Cancellation_ByGenerationLeavesNoFileBehind()
         {
             if (!GreyCardNative.IsAvailable) return;
@@ -592,6 +725,21 @@ namespace Fujify.Tests
                 }
                 Assert.True(found, $"missing {tag}");
             }
+        }
+
+        private static string? FindRepoRoot()
+        {
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir != null)
+            {
+                if (Directory.Exists(Path.Combine(dir.FullName, "test_files")) &&
+                    File.Exists(Path.Combine(dir.FullName, "FujifyNET.sln")))
+                {
+                    return dir.FullName;
+                }
+                dir = dir.Parent;
+            }
+            return null;
         }
     }
 }
