@@ -53,6 +53,12 @@ namespace Fujify.Services
 
         private const string RsaPublicKeyXml = @"<RSAKeyValue><Modulus>xNCFZILhKeCCfY0Vk7/cFywefj5rUmDPXrYciIbQ3jC5GgVNpdUsag/noI1tncmttOiwiqXZFO6K1VbYCbXbWujHA8iOfdYLU3JITwZ+6fKw5jJAuE9pptqpx0s47SZzieki6XrcX7mQ5o6eo+RXIhlfdeTveXmX71ndzCA6EAQBjpvOVE/7IYEtzkEVxwg2+SBAHeLTmjCygwWdePFhr9CRuVCQ+6AEvyA0ZRiHjyorowt8WM2KVaNLEALZMh7hxXQBcuh8qffVTS89MG1+N8NOurFRtQAG3ZCHp5YrMh/cpTdIrgB0jhwqPv0ZiGhQ9ORZNECzjQ/TUhtveX9mBQ==</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
 
+        /// <summary>
+        /// Test-only seam used by the license tests to verify keys signed by a throwaway keypair
+        /// generated at test time. Production always verifies against <see cref="RsaPublicKeyXml"/>.
+        /// </summary>
+        internal static Func<string>? TestPublicKeyXmlOverride { get; set; }
+
         private static readonly HttpClient _sharedHttpClient = new();
         private readonly ISettingsService _settingsService;
         private readonly DeviceIdentityService _deviceIdentity;
@@ -1271,7 +1277,7 @@ namespace Fujify.Services
                 byte[] signatureBytes = Convert.FromBase64String(signatureBase64);
 
                 using var rsa = RSA.Create();
-                rsa.FromXmlString(RsaPublicKeyXml);
+                rsa.FromXmlString(TestPublicKeyXmlOverride?.Invoke() ?? RsaPublicKeyXml);
 
                 if (!rsa.VerifyData(dataBytes, signatureBytes, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1))
                 {
@@ -1433,26 +1439,5 @@ namespace Fujify.Services
             return null;
         }
 
-        public static string GenerateTestKey(string email, string rsaPrivateKeyXml)
-        {
-            var payload = new LicensePayload
-            {
-                Product = "fujifier",
-                Tier = "pro",
-                Email = email,
-                Issued = DateTime.UtcNow.ToString("yyyy-MM-dd")
-            };
-
-            string json = JsonSerializer.Serialize(payload);
-            string payloadB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(json));
-            byte[] dataBytes = Encoding.UTF8.GetBytes(payloadB64);
-
-            using var rsa = RSA.Create();
-            rsa.FromXmlString(rsaPrivateKeyXml);
-            byte[] signature = rsa.SignData(dataBytes, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-            string sigB64 = Convert.ToBase64String(signature);
-
-            return $"FUJIFIER-PRO.{payloadB64}.{sigB64}";
         }
-    }
 }

@@ -17,8 +17,6 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class LicensingAndTierGatingTests
     {
-        private const string RsaPrivateKeyXml = @"<RSAKeyValue><Modulus>xNCFZILhKeCCfY0Vk7/cFywefj5rUmDPXrYciIbQ3jC5GgVNpdUsag/noI1tncmttOiwiqXZFO6K1VbYCbXbWujHA8iOfdYLU3JITwZ+6fKw5jJAuE9pptqpx0s47SZzieki6XrcX7mQ5o6eo+RXIhlfdeTveXmX71ndzCA6EAQBjpvOVE/7IYEtzkEVxwg2+SBAHeLTmjCygwWdePFhr9CRuVCQ+6AEvyA0ZRiHjyorowt8WM2KVaNLEALZMh7hxXQBcuh8qffVTS89MG1+N8NOurFRtQAG3ZCHp5YrMh/cpTdIrgB0jhwqPv0ZiGhQ9ORZNECzjQ/TUhtveX9mBQ==</Modulus><Exponent>AQAB</Exponent><P>3blMhv4bMYJ0jBqLOIVA71LFLW8PYo3ncYikI+yS3HiqjECBbwwNeTGq/O0ccwWvIb2P6XLKQP5Lb35a1lspeGsRcjbB9HaXi5J4Yf/iaxEiwtS4msRN4DGJgf9JFJA72zF6COAJqjGQHkF+ZpJT7WF0jOwRL3zOxc+tYJB6H68=</P><Q>4z1wb20vwjCBMV0YXDEKIIzPxRcdsiLdfxoPCArEXilMDZoWscAmGg3vtwGVvk0L642lz57iFmHRPPhnr/hFW4n4lbQW4tWFsX/gYw4HNOrNZpiWYjuf3iUQIvXVprgcuNngzS1WlxxPOijvk0c8/5tMXXwj6F32Gie+oWVdbos=</Q><DP>K2je+cMAUfYnmVKNFVjJeNGstxN6YKJFwO2urTXhHvck9OagMLycWrEFuBU4L7DaM/HoHh2SSZ0/6alEYZlhiij0NndQC+u4CeR4Wz989ddaBekd53cthApO0LvJdBQ1E9og+WHboo2nmLTb6XsWoXAmIH0LdE+sMABUAobm0hM=</DP><DQ>ggTTYk3894U9RntXxtggTUOEVebGDPi591F3rEhM1vuWEmpJ9eZVZq72q6VygnIfEeX4K3VjMx9A0zvmR98sABZPb4idV6iIWGksgEC0iuiWIc/Iq+glrrtSIk66sivB81pmr77zPn7qLgLiIUivdCjtZsfy2693cruu7TXMYcU=</DQ><InverseQ>iR/+jo6wOgkznEJ4e6SLr6Rb3fBKPpXexZ7xTtWGn5T/gf/ir0qSYyEQuGPXMrR9ZppBCFBfV+b8KI7907vnYTihE0pOb8XLbsi+PqgxbP3opMy6NHqtIkWiiCfY1gQLgitXHYelxkBXonthlPXYlkAUFxSxtRseXoWRtbql6yk=</InverseQ><D>a48p10xPkXtI1SSNbjmkJmXOJGAodtTBf5k27sX+z+8Aud+8F6zwoOYgR/YCugDGFeA02xDYGkBjT0QuvN/OCVi9qquoc8zOU8RZEBcUtPYVBzjfddqweqd1sZzCd5hT/EKU+dRTK11WeynmONtJYzFKojuDRHfXOM98D1ptYOJaOqVmicpdzWQW+L8LEgLNo4Al34tL0nU5d0aXEaUVQtSkSeuyI7i4LmDfW9WBu3Vet9Hy7qSOHPB9LHOi1mCQrB2+aUVjsm8MUttyvColAbza3fenI23ihR/XtIDhgHmQi8WWP4JNgAW9BtVRE1RTJgD3RDvz0vRzGlRVHWZU4Q==</D></RSAKeyValue>";
-
         private class MockSettingsService : ISettingsService
         {
             public AppSettings Settings { get; } = new();
@@ -91,20 +89,29 @@ namespace Fujify.Tests
             var settings = new MockSettingsService();
             var service = new LicenseService(settings);
 
-            // 1. Generate valid signed key using private key
+            // 1. Sign a key with a throwaway keypair generated at test time and install its
+            //    public half through the test-only seam; production keeps the shipped public key.
             string email = "photographer@example.com";
-            string validKey = LicenseService.GenerateTestKey(email, RsaPrivateKeyXml);
+            LicenseService.TestPublicKeyXmlOverride = () => TestLicenseAuthority.PublicKeyXml;
+            try
+            {
+                string validKey = TestLicenseAuthority.Sign(email);
 
-            // 2. Activate key
-            var result = await service.ActivateLicenseKeyAsync(validKey);
-            Assert.True(result.Success, result.ErrorMessage);
-            Assert.True(service.IsPro);
-            Assert.Equal(email, service.CurrentStatus.LicenseeEmail);
+                // 2. Activate key
+                var result = await service.ActivateLicenseKeyAsync(validKey);
+                Assert.True(result.Success, result.ErrorMessage);
+                Assert.True(service.IsPro);
+                Assert.Equal(email, service.CurrentStatus.LicenseeEmail);
 
-            // 3. Deactivate key
-            await service.DeactivateLicenseAsync();
-            Assert.False(service.IsPro);
-            Assert.Equal(LicenseTier.Free, service.CurrentStatus.Tier);
+                // 3. Deactivate key
+                await service.DeactivateLicenseAsync();
+                Assert.False(service.IsPro);
+                Assert.Equal(LicenseTier.Free, service.CurrentStatus.Tier);
+            }
+            finally
+            {
+                LicenseService.TestPublicKeyXmlOverride = null;
+            }
         }
 
         [Fact]
