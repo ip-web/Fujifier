@@ -34,6 +34,7 @@
 | 6 | N12-settings-license | **merged** 11:16 | DeepSeek 4.1 Flash medium impl; SubQ Savant max diff review | merge `9028b17` (--no-ff), tag `overnight/batch-6`; source 67cf14b | PASS after test-only hermeticity fix: build 0 warnings; 9 related classes exit 0; SMOKE 127/127 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | E1-017, E1-018, E1-021, E1-022, E1-023, E1-031 fixed; E1-020 skipped needs-owner. 7 files +526/-64. |
 | 5 | N9-observability | **merged** 12:56 | SubQ Savant max impl; SubQ Savant max diff review | merge `fb8af25` (--no-ff), tag `overnight/batch-5`; source 6ee83ba | PASS: build 0 warnings; 19 related classes exit 0; SMOKE 129/129 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | IE-001, IE-004, IE-005 partly, IE-008, IE-009, IE-014, IE-015, IE-016, IE-017, E1-028, E1-030 fixed; 8 skipped needs-owner. 23 files +1138/-78. |
 | 4 | N2-mask-geometry | **merged** 15:10 | SubQ Savant max impl; SubQ Savant max diff review | merge `0228074` (--no-ff), tag `overnight/batch-4`; source 34601a3 | PASS after one review-fix round: build 0 warnings; 15 related classes exit 0; SMOKE 132/132 exit 0; Native TRX 43 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | C4-002..C4-009 fixed; C4-001 already W1 + rotated-ellipse test; none skipped. 17 files +1421/-155. |
+| 19 | R1-dead-code (safe subset) | **merged** 16:07 (parallel with 11/14) | SubQ Savant max impl; SubQ Savant max diff review | merge `32326af` (--no-ff), tag `overnight/batch-19`; source 0d180c1 | PASS: build 0 warnings; 9 related classes exit 0; SMOKE 133/133 exit 0; Native TRX 43 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | IC-001/002/003/005/006/010/011/016, B2-012 fixed; 12 rows deferred. 13 files +104/-756. |
 
 ## Gate log: W1 (1154c28..63dac41)
 
@@ -159,6 +160,16 @@
 - Merge `02280742164b5f43f939b766cdeb03c507cd3387` (--no-ff), tag `overnight/batch-4` -> `1fced07a14df665012517fdcd81f60999e5e8fd0`. Dry-check exit 0, tree `a496f275be84a596808581dd2e8013da6b60eb12`.
 - Findings fixed: C4-002 (plane→source at native boundary, radial Jacobian), C4-003 (overlay full geometry), C4-004 (auto-spot placement & size), C4-005 (local tint sign), C4-006 (pooled refine planes; no move out of native gate), C4-007 (miter inner joins), C4-008 (mask JSON validation, caps; null pressures allowed), C4-009 (zero-opacity masks excluded). C4-001 was already fixed by W1; added rotated-ellipse test. No skipped rows.
 
+## Gate log: Batch 19 (R1-dead-code safe subset, f6d1063..0d180c1)
+
+- User authorised "as much parallelisation as possible as long as safe": pre-verification for 14/3/7/19 ran concurrently with Batch 11 implementation; Batch 19 safe subset implementation ran in its own worktree concurrently with Batch 11 and 14 (disjoint files), with all gates/reviews run to completion before merge. Batch 19 is the optional tail; merged early after review.
+- Debug win-x64 build 0 warnings / 0 errors; Release test build 0 warnings; 9 commits; 13 files +104/-756.
+- 9 related classes (AppInfoTests new, GreyCardPointColorVisualizerTests, PhotoEditorTests, GreyCardDecodeThreadTests, PhotoEditorInitialPreviewTests, MultilingualLocalizationTests, GreyCardByteIdentityTests, RenderEngineContractTests, PhotoEditorZoomRegionTests) exit 0, 35.5 s; byte identity 6/6 unchanged.
+- SMOKE `-Category Fast,Native -NoBuild`: **133 class runs**, 0 non-zero, 420.6 s (`overnight-b19-smoke.csv`) - previous 132 + AppInfoTests. Native TRX 43/43 passed, 0 skipped.
+- Independent diff review: SubQ Savant max, PASS WITH COMMENTS; explicit no-tests-weakened confirmation (only new AppInfoTests added; no existing test touched); deleted symbols verified unreferenced. Comments (non-blocking): TESTING.md disk arithmetic mismatch (48 + 65 vs "116 GB"), stale "two pixel formats" comment, trailing whitespace on two AXAML lines, OkLabColorMath summary stale, dead render_gpu binaries still committed (out of scope), AppInfo uses AssemblyVersion not Version.
+- Merge `32326afffd9d577d0fda9a781fe145849171f84e` (--no-ff), tag `overnight/batch-19` -> `d7c6079ec418204d09ee28f029495c48901eec58`. Dry-check exit 0, tree `52ad66c1826e95a8d189f752c7fc03eff352fc66`.
+- Findings fixed: IC-001 (OkLabColorMath dead types/helpers; kept CompiledPointTarget), IC-002 (RenderSupport dead tone/grain/ROI helpers), IC-003 (MemoryOpenImage dead transform/draft cache; _disposed kept), IC-005 (Win32 leftovers), IC-006 (WIC HEIF GUID/delegate), IC-010 (build script comments), IC-011 (TESTING.md dead render_gpu references), IC-016 (dead constants), B2-012 (AppInfo version binding). Deferred: IC-004, IC-007, IC-008, IC-009, IC-013, IC-014, IC-015, IC-017, IX-013, IX-014, IX-016, B2-011.
+
 
 
 
@@ -191,16 +202,16 @@
 - **Batch 5 skipped needs-owner**: IE-002 / IE-003 (UI warning channel for catalog/settings save failures), IE-006 (export metadata warning surface), IE-007 / IE-011 / IE-012 / IE-013 / IE-018 (Rust/native ABI changes; IE-018 needs warn-vs-fail choice).
 - Batch 5 review comments (non-blocking): AppLog redaction culture-invariant gap for Turkish casing; redaction gaps for cookies/session ids/URL userinfo; multi-instance append loss; prune/header failure handling; HttpClient timeout now OCE; shared error-field race; eager native version loads; failure details hidden in some post-export modes; Hijri regex test weakness; log file permissions; missing dedicated tests for several fixed rows; mobile builds not verified.
 - Batch 4 review comments (non-blocking): projective mask maps are first-order (Jacobian at center / one brush radius, exact for quarter turns); native-backed tests early-return when GreyCardNative/test RAW unavailable; LocalMaskEnhancements allocation assert can flake; MaxMasks now 16; overlay mapping clamps; miter comment corrected.
+- Batch 19 review comments (non-blocking): TESTING.md disk arithmetic mismatch; stale pixel-format comment; trailing whitespace; stale OkLabColorMath summary; dead render_gpu binaries still committed (out of scope); AppInfo uses AssemblyVersion; 12 rows deferred (see above).
 
 ## Budget notes
 
 - Start: 02:38 local. Stop starting new batches with <45 min left (after 10:53 local).
 
-## Checkpoint after batch 4 (15:10 local, user-extended run)
+## Checkpoint after batch 19 (16:07 local, parallel user-extended run)
 
-- Continued the user-extended run with SubQ Savant max implementation and review; merged batch 4 after one review-fix round (initial FAIL on C4-002 Jacobian, fixed and re-reviewed PASS).
-- Remaining queue not started: 11, 14, 3, 7, 19.
-- Integration tip after merge `0228074`; current tip is the docs commit created after this block (run `git rev-parse overnight/integration`).
+- User authorised "as much parallelisation as possible as long as safe". Preverification for batches 14/3/7/19 ran concurrently with batch 11 implementation; batch 19 safe subset implementation ran in parallel with 11 and 14 (separate worktrees, disjoint files). Gates/reviews were serialised.
+- Batches 11, 14, 3, 7 remain (11 and 14 implementations in flight). Batch 19's safe subset is merged; 12 Batch-19 rows deferred.
+- Integration tip after merge `32326af`; current tip is the docs commit after this block.
 - Final `git merge-tree --write-tree --name-only wip/engine-switch overnight/integration`: exit 0.
-- Cleanup: copied `test_files/` removed from batch worktrees after gates; batch-2 and batch-5 greycard targets and batch-6 target removed. Worktrees, branches, tags, bin/obj/TestResults kept for inspection. Main tree tracked status clean; main still master 1154c28.
-- Master was never merged or pushed to; all overnight merges are on overnight/integration only.
+- Cleanup note: test_files/native DLL copies in active batch worktrees remain until their gates finish.
