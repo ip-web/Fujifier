@@ -1976,6 +1976,71 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task LibraryCatalog_CancellingScanByRemovingFolder_ResetsIsScanning()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_libscan_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string f1 = Path.Combine(tempDir, "A_001.RAF");
+                File.WriteAllBytes(f1, [1, 2, 3]);
+
+                var settingsSvc = new TestSettingsService();
+                var catalogSvc = new PhotoCatalogService(Path.Combine(tempDir, "cat.json"), persistToDisk: false);
+                var lib = new LibraryViewModel(
+                    new TestDialogService(),
+                    new ThumbnailService(),
+                    settingsSvc,
+                    catalogSvc,
+                    new[] { ".raf" },
+                    ownerResolver: () => null,
+                    openInConvert: _ => { },
+                    openInEditor: _ => { });
+
+                var scanFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                lib.UiDispatch = action =>
+                {
+                    action();
+                    scanFinished.TrySetResult();
+                };
+
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var release = new System.Threading.ManualResetEventSlim(false);
+                var previousEnumerator = DialogService.PlatformDirectoryEnumerator;
+                DialogService.PlatformDirectoryEnumerator = _ =>
+                {
+                    entered.TrySetResult();
+                    release.Wait(TimeSpan.FromSeconds(30));
+                    return null; // keep the real filesystem walk after the gate opens
+                };
+                try
+                {
+                    Assert.True(lib.AddFolderPath(tempDir));
+                    await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                    Assert.True(lib.IsScanning);
+
+                    var rootNode = lib.FolderRoots.First(r => r.IsRoot);
+                    lib.RemoveFolder(rootNode);
+
+                    // The cancelled scan must not leave the scanning state behind.
+                    Assert.False(lib.IsScanning);
+                    release.Set();
+                    await scanFinished.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                    Assert.False(lib.IsScanning);
+                }
+                finally
+                {
+                    release.Set();
+                    DialogService.PlatformDirectoryEnumerator = previousEnumerator;
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
         public async Task LibraryFolderOpenCommand_EnumeratesOffTheCallingThread_AndDispatchesPaths()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_libopen_{Guid.NewGuid():N}");

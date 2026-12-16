@@ -585,6 +585,7 @@ namespace Fujify.ViewModels
         private void ClearPhotoList()
         {
             _loadPhotosCts?.Cancel();
+            _loadPhotosCts = null;
             foreach (var item in _allFolderPhotos)
             {
                 item.Dispose();
@@ -592,6 +593,7 @@ namespace Fujify.ViewModels
             _allFolderPhotos.Clear();
             FilteredPhotos.Clear();
             _selectionAnchor = null;
+            IsScanning = false;
             NotifyPhotoListChanged();
         }
 
@@ -619,67 +621,105 @@ namespace Fujify.ViewModels
 
             _ = Task.Run(async () =>
             {
-                var found = EnumerateRawFilesWithSizes(rootsToScan, recursive, ct);
-                if (ct.IsCancellationRequested) return;
-
-                var items = new List<LibraryPhotoItem>(found.Count);
-                foreach (var (path, safSize) in found)
+                try
                 {
+                    var found = EnumerateRawFilesWithSizes(rootsToScan, recursive, ct);
                     if (ct.IsCancellationRequested) return;
-                    long size = safSize;
-                    if (size <= 0)
-                    {
-                        try { size = new FileInfo(path).Length; } catch { }
-                    }
-                    bool edited = _catalogService.TryGetParameters(path, out _);
-                    items.Add(new LibraryPhotoItem(path, size, edited));
-                }
 
-                if (ct.IsCancellationRequested) return;
-                RunOnUi(() =>
-                {
-                    if (ct.IsCancellationRequested) return;
-                    _allFolderPhotos.AddRange(items);
-                    ApplyFilter();
-                    IsScanning = false;
-                    StatusText = items.Count == 0
-                        ? $"No supported RAW files in {folder.DisplayName}."
-                        : $"{items.Count} RAW file(s) in {folder.DisplayName}";
-                });
-
-                // Load thumbnails lazily in bounded concurrency
-                using var thumbGate = new SemaphoreSlim(3, 3);
-                var thumbTasks = items.Select(async item =>
-                {
-                    await thumbGate.WaitAsync(ct).ConfigureAwait(false);
-                    try
+                    var items = new List<LibraryPhotoItem>(found.Count);
+                    foreach (var (path, safSize) in found)
                     {
                         if (ct.IsCancellationRequested) return;
-                        string readablePath = DialogService.PlatformFileMaterializer?.Invoke(item.FilePath) ?? item.FilePath;
-                        var thumb = _thumbnailService.GenerateThumbnail(readablePath);
-                        if (thumb != null && !ct.IsCancellationRequested)
+                        long size = safSize;
+                        if (size <= 0)
                         {
+                            try { size = new FileInfo(path).Length; } catch { }
+                        }
+                        bool edited = _catalogService.TryGetParameters(path, out _);
+                        items.Add(new LibraryPhotoItem(path, size, edited));
+                    }
+
+                    if (ct.IsCancellationRequested) return;
+                    RunOnUi(() =>
+                    {
+                        if (ct.IsCancellationRequested || !ReferenceEquals(_loadPhotosCts, cts)) return;
+                        _allFolderPhotos.AddRange(items);
+                        ApplyFilter();
+                        IsScanning = false;
+                        StatusText = items.Count == 0
+                            ? $"No supported RAW files in {folder.DisplayName}."
+                            : $"{items.Count} RAW file(s) in {folder.DisplayName}";
+                    });
+
+                    // Load thumbnails lazily in bounded concurrency
+                    using var thumbGate = new SemaphoreSlim(3, 3);
+                    var thumbTasks = items.Select(async item =>
+                    {
+                        await thumbGate.WaitAsync(ct).ConfigureAwait(false);
+                        try
+                        {
+                            if (ct.IsCancellationRequested) return;
+                            string readablePath = DialogService.PlatformFileMaterializer?.Invoke(item.FilePath) ?? item.FilePath;
+                            var thumb = _thumbnailService.GenerateThumbnail(readablePath);
+                            if (thumb == null) return;
+                            if (ct.IsCancellationRequested)
+                            {
+                                DisposeThumbnailIfOwned(thumb);
+                                return;
+                            }
+
                             RunOnUi(() =>
                             {
-                                if (!ct.IsCancellationRequested)
+                                if (!ct.IsCancellationRequested && ReferenceEquals(_loadPhotosCts, cts))
                                 {
                                     item.Thumbnail = thumb;
                                 }
+                                else
+                                {
+                                    // The scan was cancelled/replaced before the UI applied it.
+                                    DisposeThumbnailIfOwned(thumb);
+                                }
                             });
                         }
+                        catch (OperationCanceledException) { }
+                        catch { }
+                        finally
+                        {
+                            thumbGate.Release();
+                        }
+                    });
+                    try
+                    {
+                        await Task.WhenAll(thumbTasks).ConfigureAwait(false);
                     }
                     catch { }
-                    finally
-                    {
-                        thumbGate.Release();
-                    }
-                });
-                try
-                {
-                    await Task.WhenAll(thumbTasks).ConfigureAwait(false);
                 }
-                catch { }
-            }, ct);
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"[Library] Photo scan failed: {ex}");
+                }
+                finally
+                {
+                    RunOnUi(() =>
+                    {
+                        if (ReferenceEquals(_loadPhotosCts, cts))
+                        {
+                            _loadPhotosCts = null;
+                            IsScanning = false;
+                        }
+                    });
+                    cts.Dispose();
+                }
+            });
+        }
+
+        private static void DisposeThumbnailIfOwned(Bitmap? thumbnail)
+        {
+            if (thumbnail != null && !ReferenceEquals(thumbnail, ThumbnailService.CachedPlaceholder))
+            {
+                thumbnail.Dispose();
+            }
         }
 
         private List<(string Path, long SizeBytes)> EnumerateRawFilesWithSizes(IEnumerable<string> directories, bool recursive, CancellationToken ct)
