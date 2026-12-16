@@ -461,6 +461,17 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task DialogService_Confirmation_WithoutUi_DeclinesInsteadOfConfirming()
+        {
+            var dialogs = new DialogService(new MockSettingsService(), null);
+
+            bool confirmed = await dialogs.ShowConfirmationAsync(
+                null, "Delete", "Delete originals?", "Delete", "Cancel");
+
+            Assert.False(confirmed);
+        }
+
+        [Fact]
         public async Task LicenseService_Verify_BareForbiddenOrNotFound_KeepsStoredLicense()
         {
             foreach (HttpStatusCode status in new[] { HttpStatusCode.Forbidden, HttpStatusCode.NotFound })
