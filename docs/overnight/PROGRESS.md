@@ -23,6 +23,7 @@
 | pre | N3 data-loss + H2-001 | already on master | prior agent | a0e88cb, 9e40aed | prior gate green (119 classes) | do not redo |
 | pre | signing-key rotation | already on master | lead | 1154c28 | build + license tests | old key retired; no migration needed |
 | W1 | finish E1-003 + small confirmed fixes + Part C | **merged** 03:09 | DeepSeek 4.1 Flash medium impl; SubQ Savant max diff review | merge `98841cf` (--no-ff), tag `overnight/batch-W1`; source 63dac41 | PASS: build 0 warnings; 20 targeted classes exit 0; SMOKE 119/119 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | E1-003 finish, C1-001, C3-001, C4-001, C2-001, C2-006, H1-002, H1-003; Part C FileTrashHelper ordering + VerifyLicenseKey rename. NEW-XT4-SEAM open. |
+| 2 | N4-untrusted-input | **merged** 04:08 | DeepSeek 4.1 Flash medium impl; SubQ Savant max diff review | merge `7fb417ab` (--no-ff), tag `overnight/batch-2`; source 8d49d46 | PASS: build 0 warnings; 19 targeted classes exit 0; SMOKE 120/120 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | 11 of 13 rows fixed; E1-019+IS-010 skipped (needs owner: installer trust anchor); IS-009/IS-013 completed after N3 partial. |
 
 ## Gate log: W1 (1154c28..63dac41)
 
@@ -34,6 +35,17 @@
 - Merge `98841cf36070724f88f3e914348dd0fc1670ba81` into overnight/integration (--no-ff), tag `overnight/batch-W1` -> `20b9871`. Dry-check `git merge-tree --write-tree --name-only wip/engine-switch overnight/integration`: exit 0, tree `5aa93e4c923f9f304c125ff7f37458e8b9af1303`.
 - H1-003 owner decisions applied: NoPatches asserts the documented binned-preview gap (max > 2, mean 4.0..6.5; measured 145.0000/5.2509) instead of the invalid max<=2 bound; X-T4 Seam assertion is the owner-approved exception (D60 assertion kept, X-T4 diagnostic only, NEW-XT4-SEAM).
 
+## Gate log: Batch 2 (3acdb8c..8d49d46)
+
+- Debug win-x64 `Fujify` build 0 warnings / 0 errors; Release test build 0 warnings. Implementer also compiled Android Debug and iOS simulator-x64 Debug (0/0).
+- 19 touched classes + MultilingualLocalizationTests + GreyCardByteIdentityTests: all exit 0, 103.6 s wall (`TestResults/overnight-b2-targeted.csv`); six byte-identity hashes unchanged.
+- SMOKE `-Category Fast,Native -NoBuild`: **120 class runs, 0 non-zero exits**, 274.5 s (`TestResults/overnight-b2-smoke.csv`) - 119 previous + new UntrustedInputSafetyTests.
+- Native-category direct TRX: 42 total, 42 passed, 0 failed, 0 skipped (`TestResults/trx-b2-native/b2-native.trx`).
+- Independent diff review: SubQ Savant max, PASS WITH COMMENTS. No tests weakened (argv assertions adapted equivalently). Comments (non-blocking): IS-012 FileProvider narrowing can break Lightroom share when finalDestFilePath is outside Documents; ProcessRunner pipe drain after direct child exit still unbounded if a grandchild holds the pipe; SerializeCube 64MB cap is chars (~2-3x bytes); staging chmod on foreign-owned /tmp dir is hit-or-miss and GetUniqueStagingPath->File.Create has TOCTOU; macOS/Android/iOS paths static-only; other same-class interpolations remain (CrossPlatformLauncher.ShowFileProperties AppleScript; OpenFolder; ImageExportEncoders magick args).
+- Merge `7fb417ab2cf9a0d1552e35a16e5aa1f1f616d61d` (--no-ff), tag `overnight/batch-2` -> `d21fbbadca98b25f768b2369de398c3cca59be8d`. Dry-check exit 0, tree `85e4dbcce83fb5464e079fc38325a77e9e17f3a5`.
+- Findings: E1-001, IS-002, IS-004, IS-005+E1-011, E1-012, IS-007, IS-009, IS-011, IS-012, IS-013 fixed; E1-019 and IS-010 (exact duplicate) skipped needs-owner. Re-verified all 13 as reproduced/partly on base.
+- Implementation defaults applied (provisional): XMP grid cap 65 + inflated-payload cap + 64MB SerializeCube guard; .lrtemplate depth 32; XMP depth 256 (embedded falls back to default XMP, sidecar ignored); ProcessRunner sync timeout default 5 min configurable + process-tree kill; Android backup whitelist editor-catalog.json and exclude settings.json; Unix staging dir 0700/file 0600.
+
 ## Decisions applied (provisional)
 
 - W1/H1-003: NoPatches parity bound is invalid; assert documented reduced-path gap. X-T4 seam is real (NEW-XT4-SEAM); the newly added X-T4 bound was removed, all other H1-003 assertions kept. (Owner decision, review docs 72.)
@@ -42,6 +54,8 @@
 
 - **NEW-XT4-SEAM** (new, unfixed): GreyCardCropDevelopTests.Seam_WithoutGlobalStages("Fujifilm-X-T4.RAF") - master 1154c28 and 63dac41: dE00 mean 2.4734, p95 8.1714, max 30.646 over 512x384; S27_CROP.md documented 0.0084. Reproduces on unmodified master; disabling capture sharpen still fails (2.3930/7.9615/29.252; D60 0.0000). Likely needs native crop-path investigation; out of the no-Rust rule. The test now records it without a bound (D60 bound kept).
 - W1 diff-review non-blocking comments above (mostly test quality; may fold into test-hygiene batch).
+- **E1-019 / IS-010** (Batch 2, skipped, duplicate pair): downloaded update installer is launched with `UseShellExecute=true` after optional SHA-256 (digest not mandatory), no Authenticode/publisher check. Needs an owner decision on the trust anchor (pinned publisher certificate + mandatory digest, macOS notarization policy). Not implemented.
+- Batch 2 diff-review residual risks (non-blocking, follow-up): IS-012 FileProvider share of a path outside Documents; ProcessRunner pipe drain after direct exit unbounded; SerializeCube char-vs-byte cap; staging permissions when /tmp dir is foreign-owned + TOCTOU; other same-class interpolations (CrossPlatformLauncher ShowFileProperties/OpenFolder, ImageExportEncoders magick args).
 
 ## Budget notes
 
