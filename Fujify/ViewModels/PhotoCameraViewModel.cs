@@ -2883,8 +2883,10 @@ namespace Fujify.ViewModels
                                 }
                                 catch (Exception ex)
                                 {
-                                    System.Diagnostics.Debug.WriteLine(
-                                        $"[PhotoCamera] {recipeSnapshot.RenderingEngine} capture grading failed; using the Fujifier look: {ex.Message}");
+                                    AppLog.Warn(
+                                        "Camera",
+                                        $"{recipeSnapshot.RenderingEngine} capture grading failed; using the Fujifier look",
+                                        ex);
                                 }
                             }
                             if (!engineGraded)
@@ -2951,6 +2953,7 @@ namespace Fujify.ViewModels
                     }
                     catch (Exception ex)
                     {
+                        AppLog.Error("Camera", "Capture processing failed", ex);
                         if (deferProcessing)
                         {
                             Dispatcher.UIThread.Post(() =>
@@ -2958,8 +2961,16 @@ namespace Fujify.ViewModels
                                 StatusMessage = $"Capture processing error: {ex.Message}";
                                 ShowToast(StatusMessage);
                             });
+
+                            // In deferred mode nobody awaits this task: faulting it would
+                            // surface later as an unobserved exception and a bogus FATAL
+                            // crash entry for an error the toast already reported.
+                            jobDoneTcs.TrySetResult(false);
                         }
-                        jobDoneTcs.TrySetException(ex);
+                        else
+                        {
+                            jobDoneTcs.TrySetException(ex);
+                        }
                     }
                 });
 
