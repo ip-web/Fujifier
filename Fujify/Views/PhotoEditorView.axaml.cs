@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
@@ -1153,15 +1154,34 @@ namespace Fujify.Views
             return absCos + aspect * absSin;
         }
 
+        private static readonly Dictionary<StandardCursorType, Cursor> _standardCursorCache = new();
+
+        private static Cursor GetStandardCursor(StandardCursorType type)
+        {
+            if (!_standardCursorCache.TryGetValue(type, out var cursor))
+            {
+                cursor = new Cursor(type);
+                _standardCursorCache[type] = cursor;
+            }
+            return cursor;
+        }
+
+        private void SetViewportCursor(Cursor cursor)
+        {
+            if (_viewportHost == null) return;
+            if (ReferenceEquals(_viewportHost.Cursor, cursor)) return;
+            _viewportHost.Cursor = cursor;
+        }
+
         private static Cursor GetCursorForCropHandle(CropDragHandle handle) => handle switch
         {
-            CropDragHandle.TopLeft => new Cursor(StandardCursorType.TopLeftCorner),
-            CropDragHandle.TopRight => new Cursor(StandardCursorType.TopRightCorner),
-            CropDragHandle.BottomLeft => new Cursor(StandardCursorType.BottomLeftCorner),
-            CropDragHandle.BottomRight => new Cursor(StandardCursorType.BottomRightCorner),
-            CropDragHandle.Top or CropDragHandle.Bottom => new Cursor(StandardCursorType.SizeNorthSouth),
-            CropDragHandle.Left or CropDragHandle.Right => new Cursor(StandardCursorType.SizeWestEast),
-            CropDragHandle.Move => new Cursor(StandardCursorType.SizeAll),
+            CropDragHandle.TopLeft => GetStandardCursor(StandardCursorType.TopLeftCorner),
+            CropDragHandle.TopRight => GetStandardCursor(StandardCursorType.TopRightCorner),
+            CropDragHandle.BottomLeft => GetStandardCursor(StandardCursorType.BottomLeftCorner),
+            CropDragHandle.BottomRight => GetStandardCursor(StandardCursorType.BottomRightCorner),
+            CropDragHandle.Top or CropDragHandle.Bottom => GetStandardCursor(StandardCursorType.SizeNorthSouth),
+            CropDragHandle.Left or CropDragHandle.Right => GetStandardCursor(StandardCursorType.SizeWestEast),
+            CropDragHandle.Move => GetStandardCursor(StandardCursorType.SizeAll),
             CropDragHandle.Rotate => GetRotateCursor(),
             _ => Cursor.Default
         };
@@ -1255,7 +1275,7 @@ namespace Fujify.Views
             }
             catch
             {
-                return new Cursor(StandardCursorType.Hand);
+                return GetStandardCursor(StandardCursorType.Hand);
             }
         }
 
@@ -1592,7 +1612,7 @@ namespace Fujify.Views
                 {
                     _isDraggingSplitWipe = true;
                     e.Pointer.Capture(_viewportHost);
-                    _viewportHost.Cursor = new Cursor(StandardCursorType.SizeWestEast);
+                    SetViewportCursor(GetStandardCursor(StandardCursorType.SizeWestEast));
                     e.Handled = true;
                     return;
                 }
@@ -1631,7 +1651,7 @@ namespace Fujify.Views
                         _cropStraightenLine.IsVisible = true;
                     }
                     e.Pointer.Capture(_viewportHost);
-                    _viewportHost.Cursor = new Cursor(StandardCursorType.Cross);
+                    SetViewportCursor(GetStandardCursor(StandardCursorType.Cross));
                     e.Handled = true;
                     return;
                 }
@@ -1660,7 +1680,7 @@ namespace Fujify.Views
                         _boundVm.BeginCropInteraction();
                     }
                     e.Pointer.Capture(_viewportHost);
-                    _viewportHost.Cursor = GetCursorForCropHandle(hit);
+                    SetViewportCursor(GetCursorForCropHandle(hit));
                     e.Handled = true;
                     return;
                 }
@@ -1877,11 +1897,11 @@ namespace Fujify.Views
                 double splitX = Math.Clamp(_boundVm.SplitWipePosition, 0.02, 0.98) * _viewportHost.Bounds.Width;
                 if (Math.Abs(vpPos.X - splitX) <= 14.0)
                 {
-                    _viewportHost.Cursor = new Cursor(StandardCursorType.SizeWestEast);
+                    SetViewportCursor(GetStandardCursor(StandardCursorType.SizeWestEast));
                 }
                 else if (!_boundVm.IsCropMode)
                 {
-                    _viewportHost.Cursor = Cursor.Default;
+                    SetViewportCursor(Cursor.Default);
                 }
             }
 
@@ -1890,13 +1910,13 @@ namespace Fujify.Views
                 Point vpPos = e.GetPosition(_viewportHost);
                 if (_boundVm.IsStraightenLineToolActive)
                 {
-                    _viewportHost.Cursor = new Cursor(StandardCursorType.Cross);
+                    SetViewportCursor(GetStandardCursor(StandardCursorType.Cross));
                 }
                 else
                 {
                     Point imgPt = new((vpPos.X - _panX) / _appliedScale, (vpPos.Y - _panY) / _appliedScale);
                     var hit = HitTestCropHandle(imgPt, _boundVm.ReferencePixelWidth, _boundVm.ReferencePixelHeight);
-                    _viewportHost.Cursor = GetCursorForCropHandle(hit);
+                    SetViewportCursor(GetCursorForCropHandle(hit));
                 }
             }
 
@@ -1907,7 +1927,7 @@ namespace Fujify.Views
             if (!_panGesture.TryUpdate(e.Pointer.Id, current, 3.0, out double panX, out double panY)) return;
             if (!wasPanning && _panGesture.IsPanning)
             {
-                _viewportHost.Cursor = new Cursor(StandardCursorType.SizeAll);
+                SetViewportCursor(GetStandardCursor(StandardCursorType.SizeAll));
             }
 
             int refWPan = _boundVm.ReferencePixelWidth;
@@ -1950,7 +1970,7 @@ namespace Fujify.Views
             {
                 _brushResize = null;
                 pointer?.Capture(null);
-                if (_viewportHost != null) _viewportHost.Cursor = Cursor.Default;
+                SetViewportCursor(Cursor.Default);
                 UpdateBrushCursorVisual();
                 UpdateHealCursorVisual();
                 return;
@@ -1959,7 +1979,7 @@ namespace Fujify.Views
             {
                 _isDraggingSplitWipe = false;
                 pointer?.Capture(null);
-                if (_viewportHost != null) _viewportHost.Cursor = Cursor.Default;
+                SetViewportCursor(Cursor.Default);
                 return;
             }
             if (_isDrawingStraightenLine)
@@ -1981,7 +2001,7 @@ namespace Fujify.Views
                     _cropStraightenLine.IsVisible = false;
                 }
                 pointer?.Capture(null);
-                if (_viewportHost != null) _viewportHost.Cursor = Cursor.Default;
+                SetViewportCursor(Cursor.Default);
                 return;
             }
 
@@ -1995,10 +2015,7 @@ namespace Fujify.Views
             bool wasActive = _panGesture.IsPointerDown || wasCropDrag;
             _panGesture.Reset();
             _activeCropHandle = CropDragHandle.None;
-            if (_viewportHost != null)
-            {
-                _viewportHost.Cursor = Cursor.Default;
-            }
+            SetViewportCursor(Cursor.Default);
             if (wasActive && pointer != null)
             {
                 pointer.Capture(null);
