@@ -270,6 +270,24 @@ namespace Fujify.Tests
             Assert.DoesNotContain("DeepLook", result);
         }
 
+        [Fact]
+        public void AndroidFileProviderPaths_OnlyExposeTheCameraCaptureRoots()
+        {
+            string repoRoot = FindRepoRoot();
+            XDocument paths = XDocument.Load(
+                Path.Combine(repoRoot, "Fujify.Android", "Resources", "xml", "file_paths.xml"));
+
+            Assert.DoesNotContain(paths.Descendants(), e => e.Name.LocalName == "root-path");
+            Assert.DoesNotContain(paths.Descendants(), e => e.Name.LocalName == "external-path");
+            Assert.DoesNotContain(paths.Descendants(),
+                e => (string?)e.Attribute("path") == ".");
+            foreach (string root in new[] { "external-files-path", "files-path", "cache-path" })
+            {
+                XElement element = Assert.Single(paths.Descendants(), e => e.Name.LocalName == root);
+                Assert.Equal("Documents", (string?)element.Attribute("path"));
+            }
+        }
+
         private static string BuildDeepXmp(int nestingDepth)
         {
             var sb = new StringBuilder();

@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <external-path name="external_files" path="." />
-    <external-files-path name="external_app_files" path="." />
-    <cache-path name="cache_files" path="." />
-    <files-path name="internal_files" path="." />
-    <root-path name="root" path="." />
+    <!-- ResolveCameraCaptureDirectory puts the flat FUJI_* camera outputs under
+         externalFilesDir/Documents, with filesDir/Documents and cacheDir/Documents
+         as fallbacks. Fujifier_Staging is a subdirectory of the same Documents
+         folder, so converted photos shared with Lightroom are covered too. -->
+    <external-files-path name="external_documents" path="Documents" />
+    <files-path name="internal_documents" path="Documents" />
+    <cache-path name="cache_documents" path="Documents" />
 </paths>
