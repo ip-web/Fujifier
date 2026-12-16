@@ -28,6 +28,7 @@
 | 17 | N8b-test-hygiene-app | **merged** 06:19 | DeepSeek 4.1 Flash high impl; SubQ Savant max diff review (first reviewer HTTP 502, retried) | merge `c50b1e9` (--no-ff), tag `overnight/batch-17`; source a6c6534 | PASS: build 0 warnings; 34 touched classes + byte identity exit 0; SMOKE 120/120 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | H2-003, H2-007..018 (018 partly), H2B-003..011 (004 partly) fixed; H2-002, H2B-002, H2-004, H2-005, H2B-001, H2-006 skipped needs owner. 38 files +932/-919. |
 | 8 | N6-export-scopes | **merged** 06:50 | DeepSeek 4.1 Flash medium impl; SubQ Savant max diff review | merge `a429c6e` (--no-ff), tag `overnight/batch-8`; source dc0f4c4 | PASS: build 0 warnings; 8 touched export/scope classes + Multilingual + ByteIdentity exit 0; SMOKE 121/121 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | C3-002..008 fixed; C3-001 already W1; D11B-002 skipped needs owner (Rust/vendored). 10 files +701/-33. |
 | 9 | N13-editor-vm-state | **merged** 07:43 | DeepSeek 4.1 Flash high impl; SubQ Savant max diff review | merge `a87edab` (--no-ff), tag `overnight/batch-9`; source 43af0c3 | PASS: build 0 warnings; 18 touched/editor classes + ByteIdentity exit 0; SMOKE 122/122 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | 15 rows fixed incl A1-005=A2-004: A2-004, A1-005,006,007, A2-005, A1-003,010, A2-001,010, A1-001,002,011,012, A2-003, A2-006(b,c). 8 skipped needs owner. 8 files +1442/-337. |
+| 10 | N14-camera-shell-vm | **merged** 08:53 | DeepSeek 4.1 Flash high impl; SubQ Savant max diff review | merge `5f050cb` (--no-ff), tag `overnight/batch-10`; source 3c81612 | PASS: build 0 warnings; 23 camera/shell classes exit 0; SMOKE 123/123 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | 15 rows fixed: V1-001,002,003 partly,004,008,009,010, IR-002, V1B-004,005,007 partly,008,009,001,003. 7 skipped needs owner. 18 files +1292/-159. |
 
 ## Gate log: W1 (1154c28..63dac41)
 
@@ -94,6 +95,16 @@
 - Merge `a87edabc1a820dee5e9fdce60f5735dc7f9b1d5b` (--no-ff), tag `overnight/batch-9` -> `25a36222c0f7a489a0eb47327cfdbe9c1673711f`. Dry-check exit 0, tree `59bfe2d089555f4e649f29018c47a5c07e355541`.
 - Findings fixed: A1-005/A2-004, A1-006, A1-007, A2-005, A1-003, A1-010, A2-001, A2-010, A1-001, A2-006(b,c), A1-002, A2-003, A1-011, A1-012. Skipped needs-owner: A1-004, A1-008, A1-009, A1-013, A1-014, A2-002, A2-007, A2-009, A2-006(a).
 
+## Gate log: Batch 10 (b164825..3c81612)
+
+- Debug win-x64 `Fujify` build 0 warnings / 0 errors; Debug test build 0 warnings.
+- 23 camera/shell test classes (9 changed + related regression classes incl. CameraLookPersistenceTests, CameraLifecycleRecoveryTests, CameraBurstUiTests, CameraCaptureRecipeSnapshotTests, PhotoEditorTests, SubfolderAndLightroomOptionsTests, FeatureEnhancementsTests, LicensingAndTierGatingTests, SingleInstanceIpcTests, MultilingualLocalizationTests, GreyCardByteIdentityTests, ...) exit 0, 60.2 s (`overnight-b10-targeted.csv`); byte identity 6/6 unchanged. 15 commits.
+- SMOKE `-Category Fast,Native -NoBuild`: **123 class runs**, 0 non-zero, 282.0 s (`overnight-b10-smoke.csv`) - previous 122 + new CameraCaptureRecipeSnapshotTests. Native-category TRX 42/42 passed, 0 skipped (`trx-b10-native/b10-native.trx`).
+- Independent diff review: SubQ Savant max, PASS WITH COMMENTS after a reminder. Explicit no-tests-weakened confirmation; only changed existing assertion is CameraLifecycleRecoveryTests StopCalls 3 -> SessionRecoveryMaxAttempts*2 = 6, legitimate consequence (expectedStarts 4 unchanged, exact assertion).
+- Comments (non-blocking): V1B-003 teardown still fire-and-forget Dispose() (no IAsyncDisposable interface), DrainAsync has no timeout, late enqueue can hang a capture, does not await recovery task before disposing gate; V1B-001 dedicated renderer is correct for composite path but engine paths still read live preview LUTs at job execution; IR-002 un-disposed if dialog.Show throws; V1-004 is not refcounted for multi-view and missed events are not re-synced; search debounce has CTS cancellation race; V1B-004 PersistCameraLook writes camera.WhiteBalanceKelvin from stale recipe when Auto WB (possible regression - review); V1B-008 flag stays true if OpenSessionAsync throws before try; V1-001 reservation is per-MainViewModel batch only; App.axaml.cs has unobserved Post async callbacks outside diff; new tests depend on per-class processes.
+- Merge `5f050cb18f4f00f30456fd0c6d56f07a0e24685a` (--no-ff), tag `overnight/batch-10` -> `f9c98eaeece6b6596c3bf0a20573b53b958f51c9`. Dry-check exit 0, tree `bbc24fdf6a8d8646adcd9fc69bcc9bf1a9a0a7ca`.
+- Findings: V1-001 exclusive destination reservation; V1-002 off-thread folder enumeration; V1-003 partly; V1-004 handlers detach/attach; V1-008 debounced search; V1-009 QuickProcess restart; V1-010 async-void observer; IR-002 PreferencesViewModel IDisposable; V1B-004 Kelvin push/persist; V1B-005 backup toggle; V1B-007 partly; V1B-008 startup command refresh; V1B-009 burst CTS ownership; V1B-001 dedicated capture renderer; V1B-003 ordered IAsyncDisposable teardown + DrainAsync. Skipped needs owner: V1-005, V1B-002, V1-006, V1-007, V1-011, V1B-006, V1B-010.
+
 ## Decisions applied (provisional)
 
 - W1/H1-003: NoPatches parity bound is invalid; assert documented reduced-path gap. X-T4 seam is real (NEW-XT4-SEAM); the newly added X-T4 bound was removed, all other H1-003 assertions kept. (Owner decision, review docs 72.)
@@ -112,15 +123,17 @@
 - Batch 8 review comments (non-blocking, follow-up): WriteImageQuality possible null propBag AV; HEIF external data_reference_index and multi-extent iloc limits; ScopeRenderer guard overflow at int.MaxValue dimensions; smaller nits.
 - **Batch 9 skipped needs-owner**: A1-004 (Ultra HDR format gating policy), A1-008 (IsInspectorExpanded toggle semantics), A1-009 (runtime full-res preview toggle), A1-013 (catalog flush/debounce tradeoff), A1-014 (VM lifetime/IDisposable), A2-002 (retouch copy-vs-swap), A2-007 (rename undo granularity), A2-009 (leading Subtract promotion), A2-006(a) MemoryOpenImage fallback.
 - Batch 9 review comments (non-blocking): A1-010 clamp no-op test would pass pre-fix; IsComparingOriginal stays true after compare failure; dropped busy state around neutral compare render; test class ctor reimplements AvaloniaTestHost; shared reference/compare generation; decode cancellation catch leaks openImage; draft CTS race.
+- **Batch 10 skipped needs-owner**: V1-005/V1B-002 (settings persistence debounce/timing policy), V1-006 (double-tap start/stop UX), V1-007/V1-011 (modal stacking/order), V1B-006 (self-timer cancel UX), V1B-010 (abort-after-close token policy).
+- Batch 10 review comments (non-blocking, possible follow-ups): teardown races above; V1B-004 stale recipe WB Kelvin possible regression; V1B-008 early exception; V1-001 scope is per-MainViewModel only.
 
 ## Budget notes
 
 - Start: 02:38 local. Stop starting new batches with <45 min left (after 10:53 local).
 
-## Session end (07:44 local)
+## Checkpoint after batch 10 (08:53 local)
 
-- Stopped after batch 9: this session's execution/context budget was exhausted, not the 9h wall-clock deadline. Remaining queue not started: 10, 12, 13, 6, 5, 4, 11, 14, 3, 7, 19.
-- Final integration tip before this block: `531380b30d8a4fa2067ccab9f39a36952806ee35` (docs only after batch 9 code `43af0c3`).
-- Final `git merge-tree --write-tree --name-only wip/engine-switch overnight/integration`: exit 0 (after report commit; rerun after this docs block also exit 0).
-- Cleanup: copied `test_files/` removed from fix/review-wave1 and batch 2/16/17/8/9 worktrees; batch-2 native/greycard_ffi/target (1.27 GB) removed. Worktrees, branches, tags, bin/obj/TestResults kept for inspection. Main tree tracked status clean; main still master 1154c28.
+- Continued in the automatic goal round after the 07:44 checkpoint and merged batch 10. Now stopped after batch 10 because the session execution budget was exhausted (not the 9h wall-clock deadline). Remaining queue not started: 12, 13, 6, 5, 4, 11, 14, 3, 7, 19.
+- Integration tip before these docs: `b164825` then batch 10 merge `5f050cb`; current tip is the docs commit created after this block (run `git rev-parse overnight/integration`).
+- Final `git merge-tree --write-tree --name-only wip/engine-switch overnight/integration`: exit 0.
+- Cleanup: copied `test_files/` removed from fix/review-wave1 and batch 2/16/17/8/9/10 worktrees; batch-2 native/greycard_ffi/target (1.27 GB) removed; batch-10 target check done. Worktrees, branches, tags, bin/obj/TestResults kept for inspection. Main tree tracked status clean; main still master 1154c28.
 - Master was never merged or pushed to; all overnight merges are on overnight/integration only.
