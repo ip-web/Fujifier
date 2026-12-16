@@ -219,33 +219,6 @@ engine);
             return null;
         }
 
-        private sealed class NoopMetadataService : IMetadataService
-        {
-            public string GetCameraMakeAndModel(string filePath) => "Test Camera";
-            public int GetOrientation(string filePath) => 1;
-            public ExifData? GetExifData(string filePath) => null;
-            public MetadataResult InjectFujifilmMetadata(
-                string dngFilePath, string? outputFolder, bool createBackup, bool isOriginallyDng,
-                string? customOutputFilePath = null, string targetUniqueCameraModel = "Fujifilm X-T5",
-                string? sourceRawFilePath = null) => throw new NotSupportedException();
-            public Task<MetadataResult> InjectFujifilmMetadataAsync(
-                string dngFilePath, string? outputFolder, bool createBackup, bool isOriginallyDng,
-                string? customOutputFilePath = null, string targetUniqueCameraModel = "Fujifilm X-T5",
-                string? sourceRawFilePath = null, CancellationToken cancellationToken = default) =>
-                throw new NotSupportedException();
-            public void CleanupTemporaryFiles(string dngFilePath, bool useOutputPath, bool createBackup, bool isOriginallyDng) { }
-        }
 
-        private sealed class NoopDialogService : IDialogService
-        {
-            public Task ShowMessageAsync(Avalonia.Controls.Window? owner, string title, string message, bool isSuccess = true) => Task.CompletedTask;
-            public Task<bool> ShowConfirmationAsync(Avalonia.Controls.Window? owner, string title, string message, string? confirmText = null, string? cancelText = null) => Task.FromResult(false);
-            public Task<FileConflictResolution> PromptFileConflictAsync(Avalonia.Controls.Window? owner, string destinationFilePath) => Task.FromResult(new FileConflictResolution(ConflictChoice.Skip));
-            public Task<System.Collections.Generic.IReadOnlyList<string>> ShowOpenFileDialogAsync(Avalonia.Controls.Window? owner, string title, bool allowMultiple = true) => Task.FromResult<System.Collections.Generic.IReadOnlyList<string>>(Array.Empty<string>());
-            public Task<System.Collections.Generic.IReadOnlyList<string>> ShowOpenFolderFilesDialogAsync(Avalonia.Controls.Window? owner, string title, System.Collections.Generic.IReadOnlyCollection<string>? supportedExtensions) => Task.FromResult<System.Collections.Generic.IReadOnlyList<string>>(Array.Empty<string>());
-            public Task<string?> ShowFolderBrowserDialogAsync(Avalonia.Controls.Window? owner, string title) => Task.FromResult<string?>(null);
-            public Task ShowPreferencesDialogAsync(Avalonia.Controls.Window? owner) => Task.CompletedTask;
-            public Task ShowAboutDialogAsync(Avalonia.Controls.Window? owner) => Task.CompletedTask;
-        }
     }
 }
