@@ -1405,7 +1405,8 @@ namespace Fujify.ViewModels
             bool greyCardMasks = _renderEngineSeam.Kind == RenderEngineKind.GreyCard;
             List<UnsupportedMask> unsupported = greyCardMasks
                 ? GreyCardMaskConverter.Convert(
-                    CurrentEdit.Masks, GreyCardEditMapper.DefaultFrameAspect).Unsupported
+                    CurrentEdit.Masks, CurrentEdit,
+                    SpotSourcePixelWidth, SpotSourcePixelHeight).Unsupported
                 : new List<UnsupportedMask>();
             foreach (var mask in CurrentEdit.Masks)
             {

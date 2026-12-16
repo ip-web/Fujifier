@@ -89,10 +89,50 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void RightAngleTurn_InnerJoinIsTheOffsetLinesIntersection()
+        {
+            var contour = HealStrokeGeometry.BuildContour(
+                new[]
+                {
+                    new HealStrokeGeometry.Point(0, 0),
+                    new HealStrokeGeometry.Point(100, 0),
+                    new HealStrokeGeometry.Point(100, 100),
+                }, 10);
+
+            // On the inner side of the turn the capsule union's edge is
+            // where the two offset edges meet, (90, 10), not the vertex
+            // disc's arc.
+            Assert.Contains(contour,
+                p => Math.Abs(p.X - 90.0) < 1e-9 && Math.Abs(p.Y - 10.0) < 1e-9);
+
+            // A point inside the union between the old arc and that corner
+            // must be inside the outline; a point outside the union is not.
+            Assert.True(IsInside(contour, 91, 9));
+            Assert.False(IsInside(contour, 89, 11));
+        }
+
+        [Fact]
         public void EmptyStroke_ReturnsNoContour()
         {
             Assert.Empty(HealStrokeGeometry.BuildContour(
                 Array.Empty<HealStrokeGeometry.Point>(), 8));
+        }
+
+        private static bool IsInside(
+            IReadOnlyList<HealStrokeGeometry.Point> polygon, double x, double y)
+        {
+            bool inside = false;
+            for (int i = 0, j = polygon.Count - 1; i < polygon.Count; j = i++)
+            {
+                HealStrokeGeometry.Point a = polygon[i];
+                HealStrokeGeometry.Point b = polygon[j];
+                if ((a.Y > y) != (b.Y > y) &&
+                    x < (b.X - a.X) * (y - a.Y) / (b.Y - a.Y) + a.X)
+                {
+                    inside = !inside;
+                }
+            }
+            return inside;
         }
 
         private static double DistanceToSegment(

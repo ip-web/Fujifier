@@ -46,15 +46,29 @@ namespace Fujify.Services.PhotoEditor
         private const float TintDuvScale = 0.05f;
 
         /// <summary>
-        /// Convert every enabled mask. <paramref name="frameAspect"/> is the
-        /// display frame's width over height, as the edit mapper is handed
-        /// it; the masks' vertical unit is the reciprocal.
+        /// Convert every enabled mask. The masks are stored in the turned
+        /// plane (<see cref="ImageMask"/> coordinates are x over plane width
+        /// and y over plane height) while the native mask samples the
+        /// developed source, so every shape's geometry is mapped once here
+        /// through <see cref="SpotCoordinateMapper.PlaneToSource"/>; the
+        /// native side adds the frame's own origin (crop and straighten).
+        /// <paramref name="sourceWidth"/>/<paramref name="sourceHeight"/>
+        /// are the opened picture's display size; the native mask's
+        /// vertical unit is the source's width. A non-positive size falls
+        /// back to the default frame aspect (the panel's unsupported list
+        /// does not depend on geometry).
         /// </summary>
         public static (GreyCardMaskSet Set, List<UnsupportedMask> Unsupported) Convert(
-            IReadOnlyList<ImageMask> masks, float frameAspect)
+            IReadOnlyList<ImageMask> masks, RawEditParameters edit,
+            int sourceWidth = 0, int sourceHeight = 0)
         {
             ArgumentNullException.ThrowIfNull(masks);
-            double aspect = frameAspect > 0f ? 1.0 / frameAspect : 1.0;
+            ArgumentNullException.ThrowIfNull(edit);
+            float sourceAspect = sourceWidth > 0 && sourceHeight > 0
+                ? Math.Clamp(sourceWidth / (float)sourceHeight, 0.01f, 100f)
+                : GreyCardEditMapper.DefaultFrameAspect;
+            // The native vertical unit is the source's width.
+            double vScale = 1.0 / sourceAspect;
 
             var set = new GreyCardMaskSet();
             var unsupported = new List<UnsupportedMask>();
@@ -72,12 +86,13 @@ namespace Fujify.Services.PhotoEditor
                 // opacity; below 100% that is the opacity itself, since
                 // both clamps sit at the same ends.
                 double amount = Math.Clamp(mask.Adjustments.Amount / 100.0, 0.0, 2.0);
+                double weight = Math.Clamp(opacity * Math.Min(amount, 1.0), 0.0, 1.0);
                 var entry = new GreyCardMaskEntry
                 {
                     Id = StableId(mask.Id),
                     Name = mask.Name,
                     Enabled = true,
-                    Opacity = Math.Clamp(opacity * Math.Min(amount, 1.0), 0.0, 1.0),
+                    Opacity = weight,
                     Mask = new GreyCardMask
                     {
                         Invert = mask.IsInverted,
@@ -99,7 +114,7 @@ namespace Fujify.Services.PhotoEditor
                         continue;
                     }
 
-                    if (!TryShape(comp, aspect, unsupported, mask.Id, out GreyCardMaskShape? shape))
+                    if (!TryShape(comp, edit, sourceAspect, vScale, unsupported, mask.Id, out GreyCardMaskShape? shape))
                     {
                         continue;
                     }
@@ -119,7 +134,12 @@ namespace Fujify.Services.PhotoEditor
                 }
 
                 entry.Look = ToLook(mask.Adjustments, unsupported, mask.Id);
-                if (entry.Mask.Components.Count > 0)
+                // A mask at zero effective weight changes nothing in the
+                // native finish (it filters strength() > 0), so it must
+                // not count as a live mask either: HasMasks turns the GPU
+                // viewport host and the retouch region rail off. The panel
+                // still lists it, from RawEditParameters.Masks.
+                if (entry.Mask.Components.Count > 0 && entry.Opacity > 0.0)
                 {
                     set.Masks.Add(entry);
                 }
@@ -130,7 +150,9 @@ namespace Fujify.Services.PhotoEditor
 
         private static bool TryShape(
             MaskComponent comp,
-            double aspect,
+            RawEditParameters edit,
+            float sourceAspect,
+            double vScale,
             List<UnsupportedMask> unsupported,
             string maskId,
             out GreyCardMaskShape? shape)
@@ -140,14 +162,12 @@ namespace Fujify.Services.PhotoEditor
             {
                 case MaskComponentType.LinearGradient:
                     shape = new GreyCardLinearMaskShape(
-                        comp.StartX,
-                        comp.StartY * aspect,
-                        comp.EndX,
-                        comp.EndY * aspect);
+                        MapPoint(edit, comp.StartX, comp.StartY, sourceAspect),
+                        MapPoint(edit, comp.EndX, comp.EndY, sourceAspect));
                     return true;
 
                 case MaskComponentType.RadialGradient:
-                    shape = ToRadial(comp, aspect);
+                    shape = ToRadial(comp, edit, sourceAspect, vScale);
                     return true;
 
                 case MaskComponentType.Brush:
@@ -159,13 +179,16 @@ namespace Fujify.Services.PhotoEditor
                         for (int p = 0; p < stroke.Points.Count; p++)
                         {
                             MaskStrokePoint pt = stroke.Points[p];
-                            points.Add(new GreyCardMaskPoint(pt.X, pt.Y * aspect));
+                            points.Add(MapPoint(edit, pt.X, pt.Y, sourceAspect));
                         }
 
                         var mapped = new GreyCardMaskStroke(
                             stroke.IsEraser ? GreyCardMaskStrokeOp.Erase : GreyCardMaskStrokeOp.Add,
                             points,
-                            Math.Max(1e-5, stroke.RadiusNorm * Math.Min(1.0, aspect)),
+                            // The plane radius is a fraction of the picture's
+                            // shorter side, which a turn leaves the same, so
+                            // this is the source width fraction either way.
+                            Math.Max(1e-5, stroke.RadiusNorm * Math.Min(1.0, vScale)),
                             Math.Clamp(stroke.Feather / 100.0, 0.0, 1.0),
                             Math.Clamp(stroke.Flow / 100.0, 0.0, 1.0));
                         // S49: the pressure list travels only when it
@@ -240,7 +263,17 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        private static GreyCardRadialMaskShape ToRadial(MaskComponent comp, double aspect)
+        /// <summary>A plane point as the native mask's: both coordinates in
+        /// units of the source's width.</summary>
+        private static GreyCardMaskPoint MapPoint(
+            RawEditParameters edit, float x, float y, float sourceAspect)
+        {
+            (float sx, float sy) = SpotCoordinateMapper.PlaneToSource(edit, x, y, sourceAspect);
+            return new GreyCardMaskPoint(sx, sy / sourceAspect);
+        }
+
+        private static GreyCardRadialMaskShape ToRadial(
+            MaskComponent comp, RawEditParameters edit, float sourceAspect, double vScale)
         {
             double rx = Math.Max(1e-6, comp.RadiusX);
             double ry = Math.Max(1e-6, comp.RadiusY);
@@ -248,13 +281,49 @@ namespace Fujify.Services.PhotoEditor
             double c = Math.Cos(rad);
             double s = Math.Sin(rad);
 
-            // The old radial evaluates in per-axis normalized coords; the
-            // native one in width units. The same ellipse is found by the
-            // eigen-decomposition of the vertical-scaled quadratic form.
-            double k = aspect;
+            // The ellipse in plane fractions, as MaskEvaluator reads it.
             double m11 = c * c / (rx * rx) + s * s / (ry * ry);
-            double m22 = (s * s / (rx * rx) + c * c / (ry * ry)) / (k * k);
-            double m12 = c * s * (1.0 / (rx * rx) - 1.0 / (ry * ry)) / k;
+            double m12 = c * s * (1.0 / (rx * rx) - 1.0 / (ry * ry));
+            double m22 = s * s / (rx * rx) + c * c / (ry * ry);
+
+            // A native point is read at its plane point, so the ellipse is
+            // pulled back by the inverse of plane -> native. That map is
+            // the plane -> source Jacobian with the vertical unit scaled to
+            // the source's width.
+            (double jxx, double jxy, double jyx, double jyy) =
+                SpotCoordinateMapper.PlaneToSourceJacobian(
+                    edit, comp.CenterX, comp.CenterY, sourceAspect);
+            double f00 = jxx;
+            double f01 = jxy;
+            double f10 = vScale * jyx;
+            double f11 = vScale * jyy;
+            double det = f00 * f11 - f01 * f10;
+            if (Math.Abs(det) < 1e-12)
+            {
+                det = det < 0 ? -1e-12 : 1e-12;
+            }
+            double i00 = f11 / det;
+            double i01 = -f01 / det;
+            double i10 = -f10 / det;
+            double i11 = f00 / det;
+
+            double q11 = m11 * i00 * i00 + 2.0 * m12 * i00 * i10 + m22 * i10 * i10;
+            double q12 = m11 * i00 * i01 + m12 * (i00 * i11 + i01 * i10) + m22 * i10 * i11;
+            double q22 = m11 * i01 * i01 + 2.0 * m12 * i01 * i11 + m22 * i11 * i11;
+
+            (double radiusX, double radiusY, double angle) = EigenRadial(q11, q12, q22);
+            return new GreyCardRadialMaskShape(
+                MapPoint(edit, comp.CenterX, comp.CenterY, sourceAspect),
+                new GreyCardMaskPoint(radiusX, radiusY),
+                angle,
+                Math.Clamp(comp.Feather / 100.0, 0.0, 1.0));
+        }
+
+        /// <summary>The ellipse's semi-axes and turn from its quadratic
+        /// form, in the native radial's own axes.</summary>
+        private static (double RadiusX, double RadiusY, double Angle) EigenRadial(
+            double m11, double m12, double m22)
+        {
             double tr = m11 + m22;
             double det = m11 * m22 - m12 * m12;
             double disc = Math.Sqrt(Math.Max(0.0, tr * tr - 4.0 * det));
@@ -264,13 +333,7 @@ namespace Fujify.Services.PhotoEditor
             double radiusX = 1.0 / Math.Sqrt(l1);
             double radiusY = 1.0 / Math.Sqrt(l2);
             double phi = 0.5 * Math.Atan2(2.0 * m12, m11 - m22);
-            double angle = phi * (180.0 / Math.PI);
-
-            return new GreyCardRadialMaskShape(
-                new GreyCardMaskPoint(comp.CenterX, comp.CenterY * aspect),
-                new GreyCardMaskPoint(radiusX, radiusY),
-                angle,
-                Math.Clamp(comp.Feather / 100.0, 0.0, 1.0));
+            return (radiusX, radiusY, phi * (180.0 / Math.PI));
         }
 
         private static GreyCardMaskLook ToLook(
@@ -302,7 +365,10 @@ namespace Fujify.Services.PhotoEditor
             if (Math.Abs(adj.TemperatureShift) > 0.05f || Math.Abs(adj.TintShift) > 0.05f)
             {
                 look.Temperature = Math.Clamp(5500.0 + adj.TemperatureShift * 10.0, 2000.0, 10000.0);
-                look.Tint = adj.TintShift / 100.0 * TintDuvScale;
+                // GreyCard's tint is Duv, positive toward green, and
+                // Fujify's slider is positive toward magenta: the sign
+                // flips exactly as the global mapper's does.
+                look.Tint = -adj.TintShift / 100.0 * TintDuvScale;
                 unsupported.Add(new UnsupportedMask(
                     maskId, "adjustments.temperature/tint",
                     "Fujify's shift is relative and GreyCard's temperature is absolute Kelvin; the offset is approximate."));

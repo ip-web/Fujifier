@@ -800,7 +800,7 @@ namespace Fujify.Services.PhotoEditor
         private void SetMasksFromEdit(RawEditParameters edit, int width, int height)
         {
             var (set, _) = GreyCardMaskConverter.Convert(
-                edit.Masks, width / (float)Math.Max(1, height));
+                edit.Masks, edit, width, height);
             if (set.Masks.Count == 0)
             {
                 if (HasMasks)
@@ -930,14 +930,18 @@ namespace Fujify.Services.PhotoEditor
 
                 if (!request.ForceNeutralCompare && request.OverlayMaskId != null)
                 {
+                    // The ROI is in canvas pixels; a request without one is
+                    // the whole canvas (the frame), not the pre-edit display
+                    // size the crop and the fit change.
+                    (int canvasW, int canvasH) = SpotCoordinateMapper.CanvasSize(
+                        edit, grey.Metadata.DisplayWidth, grey.Metadata.DisplayHeight);
                     GreyCardMaskOverlay.Composite(
                         bgra, width, height, edit.Masks, request.OverlayMaskId, request.OverlayStyle,
                         hasRoi ? request.RoiX : 0,
                         hasRoi ? request.RoiY : 0,
-                        hasRoi ? request.RoiW : grey.Metadata.DisplayWidth,
-                        hasRoi ? request.RoiH : grey.Metadata.DisplayHeight,
-                        grey.Metadata.DisplayWidth, grey.Metadata.DisplayHeight,
-                        edit.HasCrop, edit.CropLeft, edit.CropTop, edit.CropWidth, edit.CropHeight);
+                        hasRoi ? request.RoiW : canvasW,
+                        hasRoi ? request.RoiH : canvasH,
+                        edit, grey.Metadata.DisplayWidth, grey.Metadata.DisplayHeight);
                 }
 
                 var histogram = BuildHistogram(bgra);

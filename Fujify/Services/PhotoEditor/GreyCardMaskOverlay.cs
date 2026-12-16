@@ -41,14 +41,11 @@ namespace Fujify.Services.PhotoEditor
             int roiY,
             int roiW,
             int roiH,
-            int displayW,
-            int displayH,
-            bool hasCrop,
-            float cropL,
-            float cropT,
-            float cropW,
-            float cropH)
+            RawEditParameters edit,
+            int sourceWidth,
+            int sourceHeight)
         {
+            ArgumentNullException.ThrowIfNull(edit);
             if (bgra.Length < width * height * 4 || width <= 0 || height <= 0)
             {
                 return;
@@ -78,9 +75,15 @@ namespace Fujify.Services.PhotoEditor
                 return;
             }
 
-            MaskEvaluator.PrepareForRender(active, displayW, displayH);
-            float aspectScaleX = displayW >= displayH ? (float)displayW / Math.Max(1, displayH) : 1f;
-            float aspectScaleY = displayH > displayW ? (float)displayH / Math.Max(1, displayW) : 1f;
+            // The masks live in the turned plane, and the preview is the
+            // frame (crop plus the upright fit): the same map the pointer
+            // uses turns one into the other.
+            (int planeW, int planeH) = SpotCoordinateMapper.PlaneSize(edit, sourceWidth, sourceHeight);
+            MaskEvaluator.PrepareForRender(active, planeW, planeH);
+            float aspectScaleX = planeW >= planeH ? (float)planeW / Math.Max(1, planeH) : 1f;
+            float aspectScaleY = planeH > planeW ? (float)planeH / Math.Max(1, planeW) : 1f;
+            var mapping = new OverlayMapping(
+                edit, sourceWidth, sourceHeight, roiX, roiY, roiW, roiH, width, height);
             int rw = Math.Max(1, roiW);
             int rh = Math.Max(1, roiH);
 
@@ -97,20 +100,15 @@ namespace Fujify.Services.PhotoEditor
                 logLuma ??= BuildOverlayLogLuma(bgra, width, height);
                 refinePlanes[i] = ComputeOverlayAlphaPlane(
                     active[i], bgra, logLuma, width, height,
-                    roiX, roiY, rw, rh, displayW, displayH,
-                    hasCrop, cropL, cropT, cropW, cropH,
-                    aspectScaleX, aspectScaleY);
+                    mapping, aspectScaleX, aspectScaleY);
             }
 
             for (int y = 0; y < height; y++)
             {
-                float ny = (roiY + (y + 0.5f) * rh / height) / displayH;
-                float uy = hasCrop ? cropT + ny * cropH : ny;
                 int row = y * width;
                 for (int x = 0; x < width; x++)
                 {
-                    float nx = (roiX + (x + 0.5f) * rw / width) / displayW;
-                    float ux = hasCrop ? cropL + nx * cropW : nx;
+                    (float ux, float uy) = mapping.At(x, y);
 
                     int idx = (row + x) * 4;
                     float b = bgra[idx] / 255f;
@@ -180,30 +178,17 @@ namespace Fujify.Services.PhotoEditor
             float[] logLuma,
             int width,
             int height,
-            int roiX,
-            int roiY,
-            int rw,
-            int rh,
-            int displayW,
-            int displayH,
-            bool hasCrop,
-            float cropL,
-            float cropT,
-            float cropW,
-            float cropH,
+            OverlayMapping mapping,
             float aspectScaleX,
             float aspectScaleY)
         {
             var plane = new float[width * height];
             for (int y = 0; y < height; y++)
             {
-                float ny = (roiY + (y + 0.5f) * rh / height) / displayH;
-                float uy = hasCrop ? cropT + ny * cropH : ny;
                 int row = y * width;
                 for (int x = 0; x < width; x++)
                 {
-                    float nx = (roiX + (x + 0.5f) * rw / width) / displayW;
-                    float ux = hasCrop ? cropL + nx * cropW : nx;
+                    (float ux, float uy) = mapping.At(x, y);
                     int idx = (row + x) * 4;
                     float b = bgra[idx] / 255f;
                     float g = bgra[idx + 1] / 255f;
@@ -215,6 +200,46 @@ namespace Fujify.Services.PhotoEditor
             }
             LocalMaskEnhancements.RefineMaskAlphaGuided(plane, logLuma, width, height, mask.RefineEdges);
             return plane;
+        }
+
+        /// <summary>
+        /// The preview pixel to plane fraction map the pointer path uses
+        /// (<see cref="SpotCoordinateMapper.DisplayedToPlane"/>), hoisted to
+        /// one affine step: the preview is the frame, and the mask lives in
+        /// the turned plane before the crop.
+        /// </summary>
+        private readonly struct OverlayMapping
+        {
+            private readonly float _u0;
+            private readonly float _du;
+            private readonly float _v0;
+            private readonly float _dv;
+
+            public OverlayMapping(
+                RawEditParameters edit, int sourceWidth, int sourceHeight,
+                int roiX, int roiY, int roiW, int roiH, int width, int height)
+            {
+                (int canvasW, int canvasH) = SpotCoordinateMapper.CanvasSize(
+                    edit, sourceWidth, sourceHeight);
+                (int planeW, int planeH) = SpotCoordinateMapper.PlaneSize(
+                    edit, sourceWidth, sourceHeight);
+                SpotCoordinateMapper.FrameRect frame = SpotCoordinateMapper.FramePixels(
+                    edit, sourceWidth, sourceHeight);
+                double cw = Math.Max(1, canvasW);
+                double ch = Math.Max(1, canvasH);
+                double pw = Math.Max(1, planeW);
+                double ph = Math.Max(1, planeH);
+                double stepU = Math.Max(1, roiW) / (double)Math.Max(1, width);
+                double stepV = Math.Max(1, roiH) / (double)Math.Max(1, height);
+                _u0 = (float)((frame.X + (roiX + 0.5 * stepU) / cw * frame.Width) / pw);
+                _du = (float)(stepU / cw * frame.Width / pw);
+                _v0 = (float)((frame.Y + (roiY + 0.5 * stepV) / ch * frame.Height) / ph);
+                _dv = (float)(stepV / ch * frame.Height / ph);
+            }
+
+            public (float U, float V) At(int x, int y) =>
+                (Math.Clamp(_u0 + x * _du, 0f, 1f),
+                 Math.Clamp(_v0 + y * _dv, 0f, 1f));
         }
 
         private static byte ToByte(float value) =>
