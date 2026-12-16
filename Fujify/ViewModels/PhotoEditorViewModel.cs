@@ -790,6 +790,10 @@ namespace Fujify.ViewModels
                         _decodeCts = null;
                     }
                     try { previousDecode?.Cancel(); } catch { }
+                    // Renders for the previous photo's before/after and
+                    // secondary panes must not land after this selection.
+                    Interlocked.Increment(ref _beforeRenderGeneration);
+                    Interlocked.Increment(ref _secondaryRenderGeneration);
                     ClearActivePresetState();
                     if (prev != null)
                     {
@@ -855,6 +859,7 @@ namespace Fujify.ViewModels
 
                     if (value != null)
                     {
+                        BeforePreviewBitmap = null;
                         _decodeTask = LoadAndDecodePhotoAsync(value);
                         if (IsBeforeAfterActive) _ = EnsureBeforeBitmapAsync();
                         RefreshSecondaryViewportMode();

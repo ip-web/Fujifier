@@ -21,8 +21,10 @@ using System;
 using System.ComponentModel;
 using System.Reflection;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia.Media.Imaging;
 using CommunityToolkit.Mvvm.Input;
 using Fujify.Models;
 using Fujify.Services;
@@ -40,6 +42,18 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class PhotoEditorVmStateTests
     {
+        static PhotoEditorVmStateTests()
+        {
+            // WriteableBitmap needs Avalonia's platform render interface.
+            // Initialise it once, on the first thread that reaches this
+            // class, before any other test can initialise the dispatcher
+            // from a pool thread.
+            if (Avalonia.Application.Current == null)
+            {
+                Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting();
+            }
+        }
+
         private static PhotoEditorViewModel NewVm(
             string tempDir, IDialogService? dialog = null, IRenderEngine? seam = null)
         {
@@ -74,6 +88,40 @@ namespace Fujify.Tests
             typeof(PhotoEditorViewModel)
                 .GetField("_selectedPhoto", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .SetValue(vm, item);
+        }
+
+        private static void SetField(PhotoEditorViewModel vm, string name, object? value)
+        {
+            typeof(PhotoEditorViewModel)
+                .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(vm, value);
+        }
+
+        private static DecodedLinearRaw TinyRaw() =>
+            new(
+                new float[64 * 64 * 3],
+                64,
+                64,
+                new[] { 1f, 1f, 1f, 1f },
+                new[] { 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f },
+                0f,
+                1,
+                false);
+
+        private static int FirstPixel(WriteableBitmap bitmap)
+        {
+            using var fb = bitmap.Lock();
+            return Marshal.ReadByte(fb.Address, 0);
+        }
+
+        private static void EnsureAvalonia()
+        {
+            if (Avalonia.Application.Current == null)
+            {
+                Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting();
+            }
+            // The test awaits tasks without pumping the dispatcher.
+            SynchronizationContext.SetSynchronizationContext(null);
         }
 
         [Fact]
@@ -457,6 +505,140 @@ namespace Fujify.Tests
             {
                 try { Directory.Delete(tempDir, true); } catch { }
             }
+        }
+
+        [Fact]
+        public async Task StaleBeforeRender_DoesNotReplaceANewerPane()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_before_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                EnsureAvalonia();
+                using var inline = new InlineUiDispatch();
+                var engine = new GatedPreviewEngine();
+                var vm = NewVm(tempDir, seam: engine);
+                var item = new EditorPhotoItem(WriteEmptyFile(tempDir, "a.NEF"));
+                vm.Photos.Add(item);
+                SelectWithoutDecode(vm, item);
+                var raw = TinyRaw();
+                SetField(vm, "_activePreviewRaw", raw);
+                SetField(vm, "_activeDecodedRaw", raw);
+                SetField(vm, "_activeFullRaw", raw);
+                SetField(vm, "_activeDecodedPath", item.FilePath);
+
+                var ensure = typeof(PhotoEditorViewModel).GetMethod(
+                    "EnsureBeforeBitmapAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var first = (Task)ensure.Invoke(vm, null)!;
+                Assert.True(engine.FirstNeutralEntered.Wait(TimeSpan.FromSeconds(10)));
+
+                // The second request bumps the pane generation while the
+                // first render is still in flight.
+                var second = (Task)ensure.Invoke(vm, null)!;
+                await second.WaitAsync(TimeSpan.FromSeconds(10));
+                var newer = vm.BeforePreviewBitmap;
+                Assert.NotNull(newer);
+                int newerPixel = FirstPixel(newer!);
+
+                engine.ReleaseFirst.TrySetResult();
+                await first.WaitAsync(TimeSpan.FromSeconds(10));
+
+                Assert.Same(newer, vm.BeforePreviewBitmap);
+                Assert.Equal(newerPixel, FirstPixel(vm.BeforePreviewBitmap!));
+
+                // A photo switch clears the before pane immediately.
+                var other = new EditorPhotoItem(WriteEmptyFile(tempDir, "b.NEF"));
+                vm.Photos.Add(other);
+                vm.SelectedPhoto = other;
+                Assert.Null(vm.BeforePreviewBitmap);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        /// <summary>
+        /// RenderPreviewAsync (neutral compare requests only) can hold the
+        /// first call until the test releases it; later calls answer at once
+        /// with a different flat colour.
+        /// </summary>
+        private sealed class GatedPreviewEngine : IRenderEngine
+        {
+            private readonly RecordingFakeSeam _inner = new();
+            private readonly TaskCompletionSource _releaseFirst =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private int _neutralCalls;
+
+            public ManualResetEventSlim FirstNeutralEntered { get; } = new(false);
+            public TaskCompletionSource ReleaseFirst => _releaseFirst;
+
+            public RenderEngineKind Kind => _inner.Kind;
+            public RenderEngineCapabilities Capabilities => _inner.Capabilities;
+
+            public Task<IOpenImage> OpenAsync(
+                string path, RenderOpenOptions? options = null, CancellationToken ct = default) =>
+                _inner.OpenAsync(path, options, ct);
+            public void SetEdit(RawEditParameters edit) => _inner.SetEdit(edit);
+            public RawEditParameters GetEdit() => _inner.GetEdit();
+            public Task<float> ComputeBaseLiftAsync(string rawPath, IOpenImage image, int fujiDevelopmentDr, CancellationToken ct = default) =>
+                _inner.ComputeBaseLiftAsync(rawPath, image, fujiDevelopmentDr, ct);
+
+            public Task<PreviewFrame> RenderPreviewAsync(
+                IOpenImage image, RawEditParameters edit, float baseLiftEv,
+                float asShotKelvin, float asShotTint, RenderPreviewRequest request,
+                CancellationToken ct = default)
+            {
+                if (!request.ForceNeutralCompare)
+                {
+                    return _inner.RenderPreviewAsync(
+                        image, edit, baseLiftEv, asShotKelvin, asShotTint, request, ct);
+                }
+
+                int call = Interlocked.Increment(ref _neutralCalls);
+                if (call == 1)
+                {
+                    FirstNeutralEntered.Set();
+                    return WaitForReleaseAsync((byte)11, request);
+                }
+                return Task.FromResult(FlatFrame((byte)(20 + call), request));
+            }
+
+            private async Task<PreviewFrame> WaitForReleaseAsync(byte level, RenderPreviewRequest request)
+            {
+                await _releaseFirst.Task;
+                return FlatFrame(level, request);
+            }
+
+            private static PreviewFrame FlatFrame(byte level, RenderPreviewRequest request)
+            {
+                byte[] bgra = new byte[16 * 16 * 4];
+                Array.Fill(bgra, level);
+                var hist = new HistogramData(new int[256], new int[256], new int[256], new int[256]);
+                return new PreviewFrame(
+                    bgra, 16, 16, 64, 0, 0, 16, 16, 1.0, hist, null, request.Generation);
+            }
+
+            public Task<(int Width, int Height)> GetPreviewSizeAsync(
+                IOpenImage image, RawEditParameters edit, bool useFullResolution,
+                bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
+                _inner.GetPreviewSizeAsync(image, edit, useFullResolution, applyCrop, applyStraighten, ct);
+            public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
+                IOpenImage image, RawEditParameters edit, float baseLiftEv,
+                float asShotKelvin, float asShotTint, RenderPreviewRequest request,
+                CancellationToken ct = default) =>
+                _inner.RenderDisplayLinearAsync(image, edit, baseLiftEv, asShotKelvin, asShotTint, request, ct);
+            public Task ExportAsync(
+                string rawPath, string outputPath, RawEditParameters edit, PhotoExportSettings settings,
+                int fujiDevelopmentDr = 100, float? overrideBaseLiftEv = null,
+                IProgress<RenderProgress>? progress = null, CancellationToken ct = default) =>
+                _inner.ExportAsync(rawPath, outputPath, edit, settings, fujiDevelopmentDr, overrideBaseLiftEv, progress, ct);
+            public Task<ScopeData?> ComputeScopesAsync(
+                byte[] bgra, int width, int height, ScopeKind kind,
+                int outWidth, int outHeight, CancellationToken ct = default) =>
+                _inner.ComputeScopesAsync(bgra, width, height, kind, outWidth, outHeight, ct);
+            public void Cancel() => _inner.Cancel();
+            public ValueTask DisposeAsync() => _inner.DisposeAsync();
         }
 
         /// <summary>OpenAsync waits until its token is cancelled.</summary>

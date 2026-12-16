@@ -663,6 +663,9 @@ namespace Fujify.ViewModels
             set => SetProperty(ref _splitWipePosition, Math.Clamp(value, 0.02f, 0.98f));
         }
 
+        private long _beforeRenderGeneration;
+        private long _secondaryRenderGeneration;
+
         private WriteableBitmap? _beforePreviewBitmap;
         public WriteableBitmap? BeforePreviewBitmap
         {
@@ -676,6 +679,7 @@ namespace Fujify.ViewModels
             var raw = _activePreviewRaw ?? _activeDecodedRaw;
             if (photo == null || raw == null) return;
 
+            long generation = Interlocked.Increment(ref _beforeRenderGeneration);
             var snapshot = photo.EditParameters.Clone();
             bool applyCrop = !IsCropMode;
             bool applyStraighten = !IsCropMode;
@@ -689,7 +693,14 @@ namespace Fujify.ViewModels
                     ApplyLensCorrection: false))).ConfigureAwait(false);
             var rendered = frame.ToRenderedPhotoResult();
 
-            UiDispatch.Post(() => BeforePreviewBitmap = CreateWriteableBitmap(rendered));
+            UiDispatch.Post(() =>
+            {
+                if (generation != Volatile.Read(ref _beforeRenderGeneration) || !ReferenceEquals(SelectedPhoto, photo))
+                {
+                    return;
+                }
+                BeforePreviewBitmap = CreateWriteableBitmap(rendered);
+            });
         }
 
         private EditorViewportMode _viewportMode = EditorViewportMode.Loupe;
@@ -779,6 +790,7 @@ namespace Fujify.ViewModels
 
         private async Task RenderSecondaryPaneAsync(EditorPhotoItem target, bool isReferencePane)
         {
+            long generation = Interlocked.Increment(ref _secondaryRenderGeneration);
             try
             {
                 using var openImage = await _renderEngineSeam.OpenAsync(
@@ -799,6 +811,12 @@ namespace Fujify.ViewModels
 
                 UiDispatch.Post(() =>
                 {
+                    if (generation != Volatile.Read(ref _secondaryRenderGeneration)) return;
+                    if (isReferencePane ? !ReferenceEquals(ReferencePhoto, target)
+                                        : !ReferenceEquals(CompareCandidatePhoto, target))
+                    {
+                        return;
+                    }
                     var bmp = CreateWriteableBitmap(rendered);
                     if (isReferencePane) ReferenceBitmap = bmp;
                     else CompareCandidateBitmap = bmp;
