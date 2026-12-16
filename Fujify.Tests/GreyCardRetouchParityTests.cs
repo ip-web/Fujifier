@@ -188,6 +188,8 @@ namespace Fujify.Tests
             _output.WriteLine(
                 "zero-patch fit: max {0:F4} mean {1:F4} over {2}x{3}",
                 diff.Max, diff.Mean, fitW, fitH);
+            Assert.True(diff.Max <= 2.0f,
+                $"the zero-patch fit preview differs from the downscale: max {diff.Max:F4}");
         }
 
         private static RawEditParameters CreateRetouchEdit()
