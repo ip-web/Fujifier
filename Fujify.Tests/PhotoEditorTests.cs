@@ -2073,6 +2073,51 @@ namespace Fujify.Tests
             public Avalonia.Media.Imaging.Bitmap? GetPlaceholderImage() => null;
         }
 
+        /// <summary>
+        /// Thumbnail service that parks every decode until the test releases it and records how
+        /// many decodes ran at the same time.
+        /// </summary>
+        private sealed class ConcurrencyTrackingThumbnailService : IThumbnailService
+        {
+            private readonly int _expectedCalls;
+            private readonly ManualResetEventSlim _release = new(false);
+            private int _concurrent;
+            private int _maxConcurrent;
+            private int _completed;
+
+            public ConcurrencyTrackingThumbnailService(int expectedCalls)
+            {
+                _expectedCalls = expectedCalls;
+            }
+
+            public TaskCompletionSource EnteredThree { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource AllCompleted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public int MaxConcurrency => Volatile.Read(ref _maxConcurrent);
+
+            public void Release() => _release.Set();
+
+            public Avalonia.Media.Imaging.Bitmap? GenerateThumbnail(string filePath, int? orientation = null)
+            {
+                int now = Interlocked.Increment(ref _concurrent);
+                int max;
+                while (now > (max = Volatile.Read(ref _maxConcurrent)))
+                {
+                    Interlocked.CompareExchange(ref _maxConcurrent, now, max);
+                }
+                if (now >= 3) EnteredThree.TrySetResult();
+
+                _release.Wait(TimeSpan.FromSeconds(30));
+
+                Interlocked.Decrement(ref _concurrent);
+                if (Interlocked.Increment(ref _completed) == _expectedCalls) AllCompleted.TrySetResult();
+                return null;
+            }
+
+            public Avalonia.Media.Imaging.Bitmap? GeneratePreview(string filePath, int maxDimension = 2048) => null;
+
+            public Avalonia.Media.Imaging.Bitmap? GetPlaceholderImage() => null;
+        }
+
         private sealed class TestDialogService : IDialogService
         {
             public Task ShowMessageAsync(Avalonia.Controls.Window? owner, string title, string message, bool isSuccess = true) => Task.CompletedTask;
@@ -2475,6 +2520,48 @@ namespace Fujify.Tests
                 Assert.Equal(1, thumbs.GenerateCalls);
                 Assert.Single(lib.FilteredPhotos);
                 Assert.Contains(lib.FolderRoots, n => n.IsAllCatalog);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task PhotoEditorViewModel_OpenPaths_BoundsFilmstripThumbnailConcurrency()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_filmstrip_bound_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                const int photoCount = 200;
+                string[] paths = Enumerable.Range(0, photoCount)
+                    .Select(i =>
+                    {
+                        string p = Path.Combine(tempDir, $"IMG_{i:D4}.ARW");
+                        File.WriteAllBytes(p, [1, 2, 3]);
+                        return p;
+                    })
+                    .ToArray();
+
+                using var inline = new InlineUiDispatch();
+                var thumbs = new ConcurrencyTrackingThumbnailService(expectedCalls: photoCount);
+                var vm = new PhotoEditorViewModel(
+                    new TestDialogService(),
+                    thumbs,
+                    new MetadataService(),
+                    settingsService: new TestSettingsService(),
+                    catalogService: new PhotoCatalogService(Path.Combine(tempDir, "cat.json"), persistToDisk: false));
+
+                vm.OpenPaths(paths, selectFirst: false);
+
+                // Wait until the loader really runs several decodes at once, then let them finish.
+                await thumbs.EnteredThree.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                thumbs.Release();
+                await thumbs.AllCompleted.Task.WaitAsync(TimeSpan.FromSeconds(60));
+
+                // Exactly the gate width: opening a 200 photo folder must not start 200 decodes.
+                Assert.Equal(3, thumbs.MaxConcurrency);
             }
             finally
             {
