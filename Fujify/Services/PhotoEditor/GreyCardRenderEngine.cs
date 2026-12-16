@@ -1137,8 +1137,23 @@ namespace Fujify.Services.PhotoEditor
             ct.ThrowIfCancellationRequested();
             RawEditParameters mapped = EditControlCatalog.ClearUnsupported(
                 edit, GreyCardEditControls.Controls);
-            float baseLift = overrideBaseLiftEv ?? await ComputeBaseLiftForExportAsync(
-                rawPath, fujiDevelopmentDr, ct).ConfigureAwait(false);
+            float baseLift;
+            if (overrideBaseLiftEv is { } providedBaseLift)
+            {
+                baseLift = providedBaseLift;
+            }
+            else
+            {
+                float? computedBaseLift = await ComputeBaseLiftForExportAsync(
+                    rawPath, fujiDevelopmentDr, ct).ConfigureAwait(false);
+                if (computedBaseLift is not { } value)
+                {
+                    // Exporting with 0 would silently produce a darker image than the preview.
+                    throw new InvalidOperationException(
+                        "The RAW could not be decoded for the base lift.");
+                }
+                baseLift = value;
+            }
 
             ulong generation = (ulong)Interlocked.Increment(ref _exportGeneration);
             Interlocked.Exchange(ref _activeExportGeneration, (long)generation);
@@ -1443,14 +1458,17 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        private async Task<float> ComputeBaseLiftForExportAsync(
+        private async Task<float?> ComputeBaseLiftForExportAsync(
             string rawPath, int fujiDevelopmentDr, CancellationToken ct)
         {
-            var (ok, decoded, _) = await DngLabNative.DecodeLinearRgbAsync(rawPath, 1600, ct)
+            var (ok, decoded, error) = await DngLabNative.DecodeLinearRgbAsync(rawPath, 1600, ct)
                 .ConfigureAwait(false);
             if (!ok || decoded == null)
             {
-                return 0f;
+                AppLog.Warn(
+                    "GreyCard",
+                    $"Base lift decode failed for '{rawPath}': {(string.IsNullOrWhiteSpace(error) ? "unknown native error" : error)}");
+                return null;
             }
             return await Task.Run(
                 () => RenderSupport.ComputeNormalizedBaseLiftEv(rawPath, decoded, fujiDevelopmentDr), ct)
