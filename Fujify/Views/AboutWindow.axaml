@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:common="using:Fujify.Common"
         xmlns:loc="using:Fujify.Localization"
         x:Class="Fujify.Views.AboutWindow"
         Title="{loc:Loc AboutFujifier}"
@@ -22,7 +23,7 @@
                 <StackPanel HorizontalAlignment="Center" Spacing="6">
                     <Image Source="/Assets/images/logoXL.png" Width="52" Height="52" HorizontalAlignment="Center"/>
                     <TextBlock Text="Fujifier" FontSize="19" FontWeight="SemiBold" Foreground="{DynamicResource AppTextPrimaryBrush}" HorizontalAlignment="Center"/>
-                    <TextBlock Text="Version 2.2.1 (Cross-Platform)" FontSize="11" 
+                    <TextBlock Text="{x:Static common:AppInfo.VersionText}" FontSize="11" 
                                Foreground="{DynamicResource AppTextSecondaryBrush}" HorizontalAlignment="Center"/>
                 </StackPanel>
                 <Button HorizontalAlignment="Right" VerticalAlignment="Top" Click="Close_Click"
