@@ -253,18 +253,17 @@ namespace Fujify.Views
 
         private void OnControlPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
         {
-            if (e.Property == IsVisibleProperty || e.Property == Visual.BoundsProperty)
+            if (e.Property != IsVisibleProperty && e.Property != Visual.BoundsProperty) return;
+
+            // Size changes are handled by OnViewSizeChanged (responsive layout)
+            // and the viewport's own SizeChanged (transform sync). Only visibility
+            // changes can alter the viewport without a SizeChanged event.
+            if (e.Property == IsVisibleProperty && IsEffectivelyVisible && Bounds.Width > 1)
             {
-                if (IsEffectivelyVisible && Bounds.Width > 1)
-                {
-                    ApplyResponsiveLayout(Bounds.Width);
-                    SyncViewportTransform(anchorToCenterOnZoomChange: false);
-                }
+                ApplyResponsiveLayout(Bounds.Width);
+                SyncViewportTransform(anchorToCenterOnZoomChange: false);
             }
-            if (e.Property == IsVisibleProperty || e.Property == Visual.BoundsProperty)
-            {
-                UpdateViewportHostSuspension();
-            }
+            UpdateViewportHostSuspension();
         }
 
         internal static double ResolveSliderDefaultValue(object? tag, double asShotKelvin, double asShotTint)
@@ -1308,7 +1307,6 @@ namespace Fujify.Views
         private void OnViewSizeChanged(object? sender, SizeChangedEventArgs e)
         {
             ApplyResponsiveLayout(e.NewSize.Width);
-            SyncViewportTransform(anchorToCenterOnZoomChange: false);
         }
 
         private bool? _lastLayoutCompact;
