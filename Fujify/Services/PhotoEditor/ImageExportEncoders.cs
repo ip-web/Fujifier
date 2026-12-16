@@ -19,7 +19,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -610,7 +609,9 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        private static void EncodeViaTempPngAndTool(byte[] rgba, int width, int height, string outputPath, string tool, Func<string, string, string> argsFactory)
+        internal static void EncodeViaTempPngAndTool(
+            byte[] rgba, int width, int height, string outputPath, string tool,
+            Func<string, string, string> argsFactory, ProcessRunner? runner = null)
         {
             string tmpPng = outputPath + $".heic_src_{Guid.NewGuid():N}.png";
             try
@@ -624,19 +625,13 @@ namespace Fujify.Services.PhotoEditor
                     png.SaveTo(fs);
                 }
 
-                var psi = new ProcessStartInfo(tool, argsFactory(tmpPng, outputPath))
+                // ProcessRunner drains stdout and stderr asynchronously and kills the tree
+                // after its timeout; a tool that logs more than the pipe buffer cannot wedge us.
+                var result = (runner ?? new ProcessRunner())
+                    .Run(tool, argsFactory(tmpPng, outputPath));
+                if (result.ExitCode != 0 || !File.Exists(outputPath))
                 {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardError = true,
-                    RedirectStandardOutput = true
-                };
-                using var proc = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start {tool}.");
-                proc.WaitForExit();
-                if (proc.ExitCode != 0 || !File.Exists(outputPath))
-                {
-                    string err = proc.StandardError.ReadToEnd();
-                    throw new InvalidOperationException($"HEIC encoding via {tool} failed: {err}");
+                    throw new InvalidOperationException($"HEIC encoding via {tool} failed: {result.Error}");
                 }
             }
             finally

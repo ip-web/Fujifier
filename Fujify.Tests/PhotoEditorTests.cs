@@ -911,6 +911,53 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void ImageExportEncoders_ExternalHeicToolWithLargeStderr_DoesNotHang()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_heic_pipe_test_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string script = Path.Combine(tempDir, OperatingSystem.IsWindows() ? "fake-heic.ps1" : "fake-heic.sh");
+                string outputPath = Path.Combine(tempDir, "out.heic");
+                const int stderrBytes = 1024 * 1024;
+                if (OperatingSystem.IsWindows())
+                {
+                    File.WriteAllText(script,
+                        "param([string]$Tmp, [string]$Out)\n" +
+                        $"[Console]::Error.Write(('w' * {stderrBytes}))\n" +
+                        "[Console]::Error.Flush()\n" +
+                        "Copy-Item -LiteralPath $Tmp -Destination $Out\n");
+                }
+                else
+                {
+                    File.WriteAllText(script,
+                        "#!/bin/sh\n" +
+                        $"head -c {stderrBytes} /dev/zero | tr '\\0' w >&2\n" +
+                        "cp \"$1\" \"$2\"\n");
+                }
+
+                byte[] rgba = new byte[8 * 8 * 4];
+                Array.Fill(rgba, (byte)200);
+                string tool = OperatingSystem.IsWindows() ? "powershell" : "/bin/sh";
+                Func<string, string, string> args = OperatingSystem.IsWindows()
+                    ? (tmp, output) => $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Tmp \"{tmp}\" -Out \"{output}\""
+                    : (tmp, output) => $"\"{script}\" \"{tmp}\" \"{output}\"";
+
+                // A short timeout turns a blocked pipe into a fast, clear failure.
+                var runner = new ProcessRunner(TimeSpan.FromSeconds(30));
+                ImageExportEncoders.EncodeViaTempPngAndTool(
+                    rgba, 8, 8, outputPath, tool, args, runner);
+
+                Assert.True(File.Exists(outputPath), "the fake tool should have written its output after logging");
+                Assert.True(new FileInfo(outputPath).Length > 0);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
         public void EditorExportSettings_PersistInPreferences_AndSyncToPhotoEditorModal()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_expset_test_{Guid.NewGuid():N}");
