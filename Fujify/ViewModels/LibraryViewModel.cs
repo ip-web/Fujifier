@@ -20,6 +20,8 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -151,13 +153,17 @@ namespace Fujify.ViewModels
         private readonly Action? _closeLibrary;
 
         private readonly List<LibraryPhotoItem> _allFolderPhotos = new();
+        private readonly RangeObservableCollection<LibraryPhotoItem> _filteredPhotos = new();
         private LibraryPhotoItem? _selectionAnchor;
         private CancellationTokenSource? _loadPhotosCts;
         private CancellationTokenSource? _scanTreeCts;
         private CancellationTokenSource? _folderOpenCts;
+        private int _searchDebounceVersion;
+
+        private const int SearchDebounceMilliseconds = 200;
 
         public ObservableCollection<LibraryFolderNode> FolderRoots { get; } = new();
-        public ObservableCollection<LibraryPhotoItem> FilteredPhotos { get; } = new();
+        public ObservableCollection<LibraryPhotoItem> FilteredPhotos => _filteredPhotos;
 
         public LibraryViewModel(
             IDialogService dialogService,
@@ -291,9 +297,23 @@ namespace Fujify.ViewModels
             {
                 if (SetProperty(ref _searchText, value ?? string.Empty))
                 {
-                    ApplyFilter();
+                    ScheduleFilterRefresh();
                 }
             }
+        }
+
+        /// <summary>
+        /// Typing in the search box must not rebuild the whole filtered list on every keystroke:
+        /// coalesce bursts and apply only the latest query.
+        /// </summary>
+        private void ScheduleFilterRefresh()
+        {
+            int version = Interlocked.Increment(ref _searchDebounceVersion);
+            _ = Task.Delay(SearchDebounceMilliseconds).ContinueWith(_ =>
+            {
+                if (version != Volatile.Read(ref _searchDebounceVersion)) return;
+                RunOnUi(ApplyFilter);
+            }, TaskScheduler.Default);
         }
 
         private bool _includeSubfolders = true;
@@ -788,16 +808,17 @@ namespace Fujify.ViewModels
         private void ApplyFilter()
         {
             string query = _searchText.Trim();
-            FilteredPhotos.Clear();
+            var filtered = new List<LibraryPhotoItem>(_allFolderPhotos.Count);
             foreach (var item in _allFolderPhotos)
             {
                 if (string.IsNullOrEmpty(query) ||
                     item.FileName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                     item.FolderName.Contains(query, StringComparison.OrdinalIgnoreCase))
                 {
-                    FilteredPhotos.Add(item);
+                    filtered.Add(item);
                 }
             }
+            _filteredPhotos.ReplaceAll(filtered);
             NotifyPhotoListChanged();
         }
 
@@ -997,5 +1018,26 @@ namespace Fujify.ViewModels
         }
 
         private void RunOnUi(Action action) => UiDispatch(action);
+
+        /// <summary>
+        /// ObservableCollection whose contents can be swapped with a single Reset notification
+        /// instead of one CollectionChanged per item.
+        /// </summary>
+        private sealed class RangeObservableCollection<T> : ObservableCollection<T>
+        {
+            public void ReplaceAll(IEnumerable<T> items)
+            {
+                CheckReentrancy();
+                var snapshot = new List<T>(items);
+                Items.Clear();
+                foreach (var item in snapshot)
+                {
+                    Items.Add(item);
+                }
+                OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+                OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+                OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+            }
+        }
     }
 }

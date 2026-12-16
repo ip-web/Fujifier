@@ -2041,6 +2041,77 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task LibrarySearch_DebouncesAndFiltersWithSingleResetNotification()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_libsearch_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                File.WriteAllBytes(Path.Combine(tempDir, "Alpha.RAF"), [1, 2, 3]);
+                File.WriteAllBytes(Path.Combine(tempDir, "Beta.RAF"), [1, 2, 3]);
+
+                var settingsSvc = new TestSettingsService();
+                var catalogSvc = new PhotoCatalogService(Path.Combine(tempDir, "cat.json"), persistToDisk: false);
+                var lib = new LibraryViewModel(
+                    new TestDialogService(),
+                    new ThumbnailService(),
+                    settingsSvc,
+                    catalogSvc,
+                    new[] { ".raf" },
+                    ownerResolver: () => null,
+                    openInConvert: _ => { },
+                    openInEditor: _ => { })
+                {
+                    UiDispatch = static action => action()
+                };
+
+                Assert.True(await AddFolderAndWaitForScanAsync(lib, tempDir, expectedCount: 2));
+
+                int resets = 0;
+                int perItemChanges = 0;
+                var filtered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void OnCollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+                {
+                    if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset) resets++;
+                    else perItemChanges++;
+                    filtered.TrySetResult();
+                }
+
+                lib.FilteredPhotos.CollectionChanged += OnCollectionChanged;
+                try
+                {
+                    // The list is not rebuilt synchronously on the keystroke; it updates after the debounce.
+                    lib.SearchText = "Alpha";
+                    Assert.Equal(2, lib.FilteredPhotos.Count);
+
+                    await filtered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    Assert.Single(lib.FilteredPhotos);
+                    Assert.Equal("Alpha.RAF", lib.FilteredPhotos[0].FileName);
+                    Assert.Equal(1, resets);
+                    Assert.Equal(0, perItemChanges);
+
+                    // A burst of edits only applies the latest query.
+                    filtered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    lib.SearchText = "Alpha";
+                    lib.SearchText = "Beta";
+                    await filtered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    Assert.Single(lib.FilteredPhotos);
+                    Assert.Equal("Beta.RAF", lib.FilteredPhotos[0].FileName);
+                    Assert.Equal(2, resets);
+                    Assert.Equal(0, perItemChanges);
+                }
+                finally
+                {
+                    lib.FilteredPhotos.CollectionChanged -= OnCollectionChanged;
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
         public async Task LibraryFolderOpenCommand_EnumeratesOffTheCallingThread_AndDispatchesPaths()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_libopen_{Guid.NewGuid():N}");
