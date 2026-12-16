@@ -59,7 +59,7 @@ public class AppDelegate : AvaloniaAppDelegate<App>
         AppDomain.CurrentDomain.UnhandledException += (s, e) =>
         {
             var ex = e.ExceptionObject as Exception;
-            System.Diagnostics.Debug.WriteLine($"[Fujify iOS Crash]: {ex}");
+            AppLog.Fatal("iOS", "Unhandled exception", ex);
         };
 
         // Wire native in-app OAuth authentication session (ASWebAuthenticationSession)

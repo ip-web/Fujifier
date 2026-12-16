@@ -19,7 +19,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Text;
@@ -280,7 +279,7 @@ namespace Fujify.Services
                 }
                 catch (Exception ex)
                 {
-                    Debug.WriteLine($"[SettingsService] Failed to load candidate '{candidatePath}': {ex.Message}");
+                    AppLog.Warn("Settings", $"Failed to load candidate '{candidatePath}'", ex);
                     if (string.Equals(candidatePath, _settingsFilePath, StringComparison.OrdinalIgnoreCase))
                     {
                         primaryFileWasCorrupt = true;
@@ -359,8 +358,7 @@ namespace Fujify.Services
                 }
                 catch (Exception ex)
                 {
-                    Debug.WriteLine(
-                        $"[SettingsService] Ignoring invalid value for '{property.Name}': {ex.Message}");
+                    AppLog.Warn("Settings", $"Ignoring invalid value for '{property.Name}'", ex);
                 }
             }
 
@@ -565,7 +563,7 @@ namespace Fujify.Services
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[SettingsService] Failed to save settings: {ex.Message}");
+                AppLog.Error("Settings", "Failed to save settings", ex);
                 try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
             }
         }

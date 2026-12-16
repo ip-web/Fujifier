@@ -665,6 +665,92 @@ namespace Fujify.Tests
 
         #endregion
 
+        [Theory]
+        [InlineData("ar-SA")]
+        [InlineData("fa-IR")]
+        [InlineData("fr-FR")]
+        public void ConversionLogService_GenerateLogContent_IsCultureInvariant(string cultureName)
+        {
+            using var culture = new CultureScope(cultureName);
+            var failures = new System.Collections.Generic.List<FailedConversionEntry>
+            {
+                new(
+                    "D:\\Photos\\IMG_0042.CR3",
+                    "Canon EOS R5",
+                    string.Empty,
+                    "Lightroom (DNG)",
+                    "Fujifilm X-T5",
+                    "Decoding failed",
+                    null,
+                    new DateTime(2026, 12, 16, 10, 0, 0, DateTimeKind.Utc))
+            };
+
+            string log = ConversionLogService.GenerateLogContent(
+                failures, 3, 2, TimeSpan.FromSeconds(12.34));
+
+            Assert.Contains("Duration           : 12.3s", log);
+            Assert.Contains("2026-12-16 10:00:00 UTC", log);
+            Assert.DoesNotContain("12,3s", log);
+        }
+
+        [Fact]
+        public void ConversionLogService_WriteFailureLog_ReturnsNullWhenNothingCouldBeWritten()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "FujifyLogTest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            string blockingFile = Path.Combine(tempDir, "blocked");
+            File.WriteAllText(blockingFile, "x");
+            string? previousLogOverride = ConversionLogService.LatestFailureLogPathOverride;
+            ConversionLogService.LatestFailureLogPathOverride = Path.Combine(blockingFile, "latest_failures.log");
+            try
+            {
+                var failures = new System.Collections.Generic.List<FailedConversionEntry>
+                {
+                    new("C:\\raw\\sample.nef", "Nikon Z 6", string.Empty, "Lightroom (DNG)",
+                        "Fujifilm X-T5", "Decoding failed", null, DateTime.UtcNow)
+                };
+
+                string? writtenPath = ConversionLogService.WriteFailureLog(
+                    failures, 1, 0, TimeSpan.FromSeconds(1.0), null, exportToDirectory: false);
+
+                Assert.Null(writtenPath);
+            }
+            finally
+            {
+                ConversionLogService.LatestFailureLogPathOverride = previousLogOverride;
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void ConversionLogService_WriteFailureLog_ExportedFileNameIsInvariant()
+        {
+            using var culture = new CultureScope("ar-SA");
+            string tempDir = Path.Combine(Path.GetTempPath(), "FujifyLogTest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            string? previousLogOverride = ConversionLogService.LatestFailureLogPathOverride;
+            ConversionLogService.LatestFailureLogPathOverride = Path.Combine(tempDir, "latest_failures.log");
+            try
+            {
+                var failures = new System.Collections.Generic.List<FailedConversionEntry>
+                {
+                    new("C:\\raw\\sample.nef", "Nikon Z 6", string.Empty, "Lightroom (DNG)",
+                        "Fujifilm X-T5", "Decoding failed", null, DateTime.UtcNow)
+                };
+
+                string? writtenPath = ConversionLogService.WriteFailureLog(
+                    failures, 1, 0, TimeSpan.FromSeconds(1.0), tempDir, exportToDirectory: true);
+
+                Assert.NotNull(writtenPath);
+                Assert.Matches(@"fujify_failures_\d{8}_\d{6}\.log$", writtenPath);
+            }
+            finally
+            {
+                ConversionLogService.LatestFailureLogPathOverride = previousLogOverride;
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
         private class MockSettingsService : ISettingsService
         {
             public AppSettings Settings { get; set; } = new();

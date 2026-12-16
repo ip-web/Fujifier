@@ -19,6 +19,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 
@@ -37,6 +38,8 @@ namespace Fujify.Services
 
     public static class ConversionLogService
     {
+        private static readonly object _writeLock = new();
+
         /// <summary>Test-only override so tests never touch the developer's latest failure log.</summary>
         internal static string? LatestFailureLogPathOverride { get; set; }
 
@@ -80,12 +83,12 @@ namespace Fujify.Services
             sb.AppendLine("================================================================================");
             sb.AppendLine("FUJIFY - FAILED CONVERSIONS REPORT");
             sb.AppendLine("================================================================================");
-            sb.AppendLine($"Timestamp          : {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+            sb.AppendLine($"Timestamp          : {DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC");
             sb.AppendLine($"OS Version         : {Environment.OSVersion} ({System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture})");
             sb.AppendLine($"Total Processed    : {totalCount}");
             sb.AppendLine($"Succeeded          : {successCount}");
             sb.AppendLine($"Failed             : {failures.Count}");
-            sb.AppendLine($"Duration           : {duration.TotalSeconds:F1}s");
+            sb.AppendLine($"Duration           : {duration.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture)}s");
             sb.AppendLine("================================================================================");
             sb.AppendLine();
             sb.AppendLine("FAILED ITEMS DETAILS:");
@@ -102,7 +105,7 @@ namespace Fujify.Services
                 }
                 sb.AppendLine($"    Target Mode    : {entry.TargetMode}");
                 sb.AppendLine($"    Target Profile : {entry.TargetCamera}");
-                sb.AppendLine($"    Failure Time   : {entry.Timestamp:yyyy-MM-dd HH:mm:ss}");
+                sb.AppendLine($"    Failure Time   : {entry.Timestamp.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC");
                 sb.AppendLine($"    Error Message  : {entry.ErrorMessage}");
                 if (!string.IsNullOrWhiteSpace(entry.StackTrace))
                 {
@@ -132,31 +135,52 @@ namespace Fujify.Services
 
             string content = GenerateLogContent(failures, totalCount, successCount, duration);
             string latestLogPath = GetLatestFailureLogPath();
-
-            try
-            {
-                string? dir = Path.GetDirectoryName(latestLogPath);
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                File.WriteAllText(latestLogPath, content, Encoding.UTF8);
-            }
-            catch { }
+            bool latestWritten = TryWriteAtomically(latestLogPath, content);
 
             string? exportedFilePath = null;
             if (exportToDirectory && !string.IsNullOrWhiteSpace(exportDirectory) && Directory.Exists(exportDirectory))
             {
                 try
                 {
-                    string fileName = $"fujify_failures_{DateTime.Now:yyyyMMdd_HHmmss}.log";
-                    exportedFilePath = Path.Combine(exportDirectory, fileName);
-                    File.WriteAllText(exportedFilePath, content, Encoding.UTF8);
+                    string fileName =
+                        $"fujify_failures_{DateTime.UtcNow.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture)}.log";
+                    string exportedPath = Path.Combine(exportDirectory, fileName);
+                    if (TryWriteAtomically(exportedPath, content))
+                    {
+                        exportedFilePath = exportedPath;
+                    }
                 }
-                catch
+                catch (Exception ex)
                 {
-                    exportedFilePath = null;
+                    AppLog.Warn("ConversionLog", "Could not build the exported failure log path", ex);
                 }
             }
 
-            return exportedFilePath ?? latestLogPath;
+            // A path is only reported when a file actually exists behind it: the UI turns
+            // this into a "View failure log" action that would otherwise open nothing.
+            return exportedFilePath ?? (latestWritten ? latestLogPath : null);
+        }
+
+        private static bool TryWriteAtomically(string path, string content)
+        {
+            string tempPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                lock (_writeLock)
+                {
+                    string? dir = Path.GetDirectoryName(path);
+                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                    File.WriteAllText(tempPath, content, Encoding.UTF8);
+                    File.Move(tempPath, path, overwrite: true);
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                AppLog.Warn("ConversionLog", $"Could not write the failure log '{path}'", ex);
+                return false;
+            }
         }
     }
 }

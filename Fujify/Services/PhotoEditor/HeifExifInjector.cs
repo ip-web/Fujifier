@@ -128,8 +128,9 @@ namespace Fujify.Services.PhotoEditor
                 output.Write(exifData, 0, exifData.Length);
                 return output.ToArray();
             }
-            catch
+            catch (Exception ex)
             {
+                AppLog.Warn("HeifExif", "Could not embed EXIF into the HEIC output", ex);
                 return heic;
             }
         }

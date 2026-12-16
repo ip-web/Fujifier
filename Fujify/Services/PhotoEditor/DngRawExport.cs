@@ -105,9 +105,10 @@ namespace Fujify.Services.PhotoEditor
                 arguments.Add(targetPath);
                 procRunner.Run(runner.Value.Command, arguments);
             }
-            catch
+            catch (Exception ex)
             {
                 // The artist tag is best-effort; the DNG itself is complete.
+                AppLog.Warn("DngExport", "Could not write the artist tag with ExifTool", ex);
             }
         }
     }

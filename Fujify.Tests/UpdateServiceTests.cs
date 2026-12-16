@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,6 +20,47 @@ namespace Fujify.Tests
             public AppSettings Settings { get; } = new();
             public void Save() { }
             public void Load() { }
+        }
+
+        private sealed class ThrowingHandler : HttpMessageHandler
+        {
+            private readonly Exception _exception;
+
+            public ThrowingHandler(Exception exception) => _exception = exception;
+
+            protected override Task<HttpResponseMessage> SendAsync(
+                HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return Task.FromException<HttpResponseMessage>(
+                        new OperationCanceledException(cancellationToken));
+                }
+                return Task.FromException<HttpResponseMessage>(_exception);
+            }
+        }
+
+        [Fact]
+        public async Task CheckForUpdateAsync_Cancelled_PropagatesOperationCanceledException()
+        {
+            using var client = new HttpClient(new ThrowingHandler(new OperationCanceledException()));
+            var service = new UpdateService(new MockSettingsService(), client);
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => service.CheckForUpdateAsync(force: true));
+        }
+
+        [Fact]
+        public async Task CheckForUpdateAsync_NetworkFailure_ReturnsFailureResult()
+        {
+            using var client = new HttpClient(new ThrowingHandler(new HttpRequestException("offline")));
+            var service = new UpdateService(new MockSettingsService(), client);
+
+            var result = await service.CheckForUpdateAsync(force: true);
+
+            Assert.False(result.Success);
+            Assert.False(result.IsUpdateAvailable);
+            Assert.Contains("Could not retrieve latest release information", result.ErrorMessage);
         }
 
         [Theory]

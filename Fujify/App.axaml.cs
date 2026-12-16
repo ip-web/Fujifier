@@ -654,7 +654,7 @@ public partial class App : Application
                     }
                     catch (System.Exception ex)
                     {
-                        System.Diagnostics.Debug.WriteLine($"[App] Background update check error: {ex.Message}");
+                        Services.AppLog.Warn("App", "Background update check error", ex);
                     }
                 });
             }
@@ -706,7 +706,7 @@ public partial class App : Application
                     }
                     catch (System.Exception ex)
                     {
-                        System.Diagnostics.Debug.WriteLine($"[App] Background update check error: {ex.Message}");
+                        Services.AppLog.Warn("App", "Background update check error", ex);
                     }
                 });
             }
@@ -745,7 +745,7 @@ public partial class App : Application
         }
         catch (System.Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"[App] Error syncing context menu: {ex.Message}");
+            Services.AppLog.Warn("App", "Error syncing context menu", ex);
         }
     }
 }
