@@ -4132,7 +4132,17 @@ namespace Fujify.ViewModels
 
         private async Task LoadPhotoThumbnailAndMetaAsync(EditorPhotoItem item)
         {
-            CancellationToken ct = item.ThumbnailLoadCts.Token;
+            CancellationToken ct;
+            try
+            {
+                ct = item.ThumbnailLoadCts.Token;
+            }
+            catch (ObjectDisposedException)
+            {
+                // The item was removed before its load started.
+                return;
+            }
+
             try
             {
                 await _thumbnailLoadGate.WaitAsync(ct).ConfigureAwait(false);

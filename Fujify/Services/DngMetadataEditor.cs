@@ -903,13 +903,18 @@ namespace Fujify.Services
 
         private sealed record DirectoryXmpIndex(DateTime LastWriteUtc, string[] XmpFiles);
 
+        private const int MaxCachedXmpDirectories = 512;
+
+        // Paths are case-sensitive on Linux/macOS; on Windows they are not.
         private static readonly ConcurrentDictionary<string, DirectoryXmpIndex> _xmpIndexByDirectory =
-            new(StringComparer.OrdinalIgnoreCase);
+            new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
         /// <summary>
         /// Lists the `.xmp` files of a directory once per directory version instead of re-enumerating
         /// the whole directory for every converted file. The directory's last-write time invalidates
-        /// the entry when a sidecar is added or removed.
+        /// the entry when a sidecar is added or removed (subject to the filesystem's timestamp
+        /// granularity, so a sidecar created in the very same tick as the cached scan can be missed
+        /// until the next change).
         /// </summary>
         private static string[] GetXmpFilesInDirectory(string dir)
         {
@@ -940,6 +945,10 @@ namespace Fujify.Services
                 xmpFiles = Array.Empty<string>();
             }
 
+            if (_xmpIndexByDirectory.Count >= MaxCachedXmpDirectories)
+            {
+                _xmpIndexByDirectory.Clear();
+            }
             _xmpIndexByDirectory[dir] = new DirectoryXmpIndex(lastWrite, xmpFiles);
             return xmpFiles;
         }

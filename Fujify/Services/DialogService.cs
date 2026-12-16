@@ -772,9 +772,10 @@ namespace Fujify.Services
         }
 
         /// <summary>
-        /// Recursively lists the supported files under <paramref name="root"/> without
-        /// following reparse points (junction/symlink cycles) and stops at
-        /// <paramref name="maxFiles"/>. Runs on a worker thread from the folder picker.
+        /// Recursively lists the supported files under <paramref name="root"/> without entering
+        /// reparse-point directories (junction/symlink cycles), while still listing symlinked
+        /// files, and stops at <paramref name="maxFiles"/>. Runs on a worker thread from the
+        /// folder picker.
         /// </summary>
         internal static List<string> EnumerateFolderFiles(
             string root,
@@ -783,31 +784,57 @@ namespace Fujify.Services
             CancellationToken ct)
         {
             var results = new List<string>();
-            if (maxFiles <= 0) return results;
+            if (maxFiles <= 0 || !Directory.Exists(root)) return results;
 
-            var options = new EnumerationOptions
-            {
-                RecurseSubdirectories = true,
-                IgnoreInaccessible = true,
-                // Skip junctions/symlinks so a cycle cannot make the walk unbounded.
-                AttributesToSkip = FileAttributes.ReparsePoint,
-                MatchType = MatchType.Simple
-            };
+            var pending = new Stack<string>();
+            pending.Push(root);
 
-            foreach (string file in Directory.EnumerateFiles(root, "*", options))
+            while (pending.Count > 0)
             {
                 ct.ThrowIfCancellationRequested();
-                if (supportedExtensions != null &&
-                    !supportedExtensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase))
+                string dir = pending.Pop();
+
+                string[] subDirectories;
+                try
+                {
+                    foreach (string file in Directory.EnumerateFiles(dir))
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (supportedExtensions != null &&
+                            !supportedExtensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        results.Add(file);
+                        if (results.Count >= maxFiles)
+                        {
+                            AppLog.Warn("DialogService",
+                                $"Folder import capped at {maxFiles} files under '{root}'; the rest was not listed.");
+                            return results;
+                        }
+                    }
+
+                    subDirectories = Directory.GetDirectories(dir);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
                 {
                     continue;
                 }
 
-                results.Add(file);
-                if (results.Count >= maxFiles)
+                foreach (string sub in subDirectories)
                 {
-                    System.Diagnostics.Debug.WriteLine($"[Fujify] Folder import capped at {maxFiles} files under {root}");
-                    break;
+                    ct.ThrowIfCancellationRequested();
+                    try
+                    {
+                        // Only directories: a symlinked RAW file must still be imported.
+                        if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0) continue;
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+                    pending.Push(sub);
                 }
             }
 

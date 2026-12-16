@@ -191,6 +191,11 @@ namespace Fujify.Services.PhotoEditor
             float highlightBoostEv = 2.2f,
             int gainmapQuality = 88)
         {
+            if (primarySdrJpegBytes == null || primarySdrJpegBytes.Length < 4 ||
+                primarySdrJpegBytes[0] != 0xFF || primarySdrJpegBytes[1] != 0xD8)
+            {
+                throw new ArgumentException("Primary SDR bytes must be a valid JPEG.", nameof(primarySdrJpegBytes));
+            }
             if (sdrBytes == null || width <= 0 || height <= 0 ||
                 sdrBytes.Length < (long)width * height * 4)
             {
