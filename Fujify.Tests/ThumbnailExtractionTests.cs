@@ -41,22 +41,19 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void RealSonyArw_ShouldExtractEmbeddedThumbnail()
+        public void RealNikonNef_ShouldExtractEmbeddedThumbnail()
         {
-            string rootDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
-            string arwPath = Path.Combine(rootDir, "DSC00381.ARW");
+            string? rawPath = TestPaths.TestFile("Nikon-Z6.NEF");
+            if (rawPath == null) return;
 
-            if (File.Exists(arwPath))
-            {
-                var jpegBytes = ThumbnailService.TryExtractEmbeddedJpeg(arwPath);
-                Assert.NotNull(jpegBytes);
-                Assert.True(jpegBytes.Length > 1000);
+            var jpegBytes = ThumbnailService.TryExtractEmbeddedJpeg(rawPath);
+            Assert.NotNull(jpegBytes);
+            Assert.True(jpegBytes.Length > 1000);
 
-                using var bmp = SKBitmap.Decode(jpegBytes);
-                Assert.NotNull(bmp);
-                Assert.True(bmp.Width > 0);
-                Assert.True(bmp.Height > 0);
-            }
+            using var bmp = SKBitmap.Decode(jpegBytes);
+            Assert.NotNull(bmp);
+            Assert.True(bmp.Width > 0);
+            Assert.True(bmp.Height > 0);
         }
 
         [Fact]
@@ -266,19 +263,8 @@ namespace Fujify.Tests
         [Fact]
         public void RealCanonD60_ShouldExtractEmbeddedJpegPreview()
         {
-            string d60Path = @"D:\Users\isisk\Documents\test sony\test files\Canon-EOS-D60.CRW";
-            if (!File.Exists(d60Path))
-            {
-                string altPath = @"D:\Users\isisk\Documents\test sony\test files\raws\canon\d60\RAW_CANON_D60_ARGB.CRW";
-                if (File.Exists(altPath))
-                {
-                    d60Path = altPath;
-                }
-                else
-                {
-                    return; // Skip if file not found in test environment
-                }
-            }
+            string? d60Path = TestPaths.TestFile("Canon-EOS-D60.CRW");
+            if (d60Path == null) return;
 
             var jpegBytes = ThumbnailService.TryExtractEmbeddedJpeg(d60Path);
             Assert.NotNull(jpegBytes);
