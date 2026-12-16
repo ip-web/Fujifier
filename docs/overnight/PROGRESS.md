@@ -38,7 +38,7 @@
 | 11 | N10-performance | **merged** 17:27 | SubQ Savant max impl; SubQ Savant max diff review | merge `1821030` (--no-ff), tag `overnight/batch-11`; source 5bbdec1 | PASS after one review-fix round: build 0 warnings; 12 related classes exit 0; SMOKE 133/133 exit 0; Native TRX 43 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | IP-001, IP-003, IP-007 partly, IP-008, IP-009 remainder, E1-010, E1-013, E1-014, E1-024, E1-027 fixed; 5 skipped needs-owner/native. 15 files +1178/-122. |
 | 14 | N5-raw-writers | **merged** 17:28 | SubQ Savant max impl; SubQ Savant max diff review | merge `bb0c4ca` (--no-ff), tag `overnight/batch-14`; source 6fb8fd9 | PASS: build 0 warnings; 11 related classes exit 0; SMOKE 133/133 exit 0; Native TRX 43 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | all 9 rows fixed. 5 files +870/-226. |
 | 3 | N1a-native-lifetime | **merged** 19:02 | SubQ Savant max impl; SubQ Savant max diff review | merge `ef42f3e` (--no-ff), tag `overnight/batch-3`; source eaec07e | PASS after follow-up fix: build 0 warnings; 17 related classes exit 0; SMOKE 135/135 exit 0; Native TRX 44 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | C1-002/003/004/007/008/009/010/011, IR-001 fixed; C1-001 already W1; 5 skipped needs-owner. 9 files +887/-261. |
-
+| 7 | N1b-native-gating-async | **merged** 20:06 | SubQ Savant max impl; SubQ Savant max diff review | merge `99424ec` (--no-ff), tag `overnight/batch-7`; source e761eaa | PASS: build 0 warnings; 15 related classes incl Study exit 0; SMOKE 135/135 exit 0; Native TRX 44 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | C2-002,004,007,008 partly,009,010,IA-004 fixed; C2-001/006, IA-003/005/006, D1-004 already fixed; C2-003/IA-002, IA-001, C2-005, D1-001/002-Rust/003/005/006 skipped needs-owner/Rust. 9 files +474/-83. |
 ## Gate log: W1 (1154c28..63dac41)
 
 - Debug win-x64 `Fujify` build: 0 warnings / 0 errors. Release test build: 0 warnings.
@@ -203,6 +203,17 @@
 - Fixed: C1-002, C1-003, C1-004, C1-007, C1-008, C1-009, C1-010, C1-011, IR-001. C1-001 already fixed by W1. Skipped needs-owner: C1-005, C1-006, IR-003, IR-004, IR-005.
 - Review residuals: overlapping export generation still can be clobbered; ReleaseRetouchSourceForImage gated sync can block UI; Capabilities/NativeHandle gate-block; viewport-host NativeHandle escape not lease-protected; ProbeSize temp image released outside gate; some tests now use TrackingOpenImage changing retention branch.
 - Merge `ef42f3e8fbdf2231f95367356e2920c4ac9acb10` (--no-ff), tag `overnight/batch-3` -> `1aebdb37005fb9d79868e7d02ff23863f02cf2c4`. Dry-check exit 0, tree `bc8b4fb2cc23dbbc0ee69081118433b7175e5679`.
+
+
+## Gate log: Batch 7 (fcb4058..e761eaa)
+
+- Final queue batch. SubQ Savant max implementation and review. 5 commits, 9 files +474/-83; no Rust/vendored/native/secret changes.
+- Re-verified fixed/previously fixed: C2-001, C2-006, IA-003, IA-005, IA-006, D1-004 (batch 3 TryPinEngine). Fixed: C2-002 (RenderViewportFrame via WithNative transaction), C2-004 (drop f32 Source after upload), C2-007 (Fail under render lock), C2-008 partly (size-keyed RGBA scratch pool; BGRA/histogram arrays escape so not pooled), C2-009 doc, C2-010 volatile, IA-004 async spot detection + error surfaced.
+- Debug win-x64 build 0 warnings / 0 errors; Release test build 0 warnings; 15 related classes incl Study exit 0 (142.5 s); SMOKE 135/135 exit 0 (312.2 s); Native TRX 44/44 passed, 0 skipped; byte identity 6/6.
+- Independent review: SubQ Savant max, PASS WITH COMMENTS. Comments (non-blocking): IA-004 IsRendering save/restore can clobber render pipeline (latent), concurrent FindDustSpots/FindBlemishes AsyncRelayCommands have no shared guard; generation read after CurrentEdit.Clone (order differs from Masking); catch around SetView/Render keeps host alive with misleading message; Fail waits for _renderLock and gate-held render can block UI ThrowIfUnavailable; scratch pool retained at most 4 sizes not counted in ResidentBytes; Study timing includes render; coverage gaps for error surfacing/eviction/_suspended visibility.
+- Skipped needs-owner/Rust: C2-003+IA-002 (Dispose waiting on _renderLock decision), IA-001 (render lease ownership design), C2-005 (budget policy), D1-001, D1-002 Rust half, D1-003, D1-005, D1-006.
+- Merge `99424ec1ae0e06c9d4b1e63544baa02f091c52b4` (--no-ff), tag `overnight/batch-7` -> `0f97dfd50544bd1b15574389c1bf62c4d6a64959`. Dry-check exit 0, tree `3733985ea1440bd20ded093bfee83e4906da7dd9`.
+- Final full gate on integration after all merges: Debug build 0 warnings; SMOKE 135/135 exit 0 (291.3 s); Native TRX 44/44 passed, 0 skipped; six byte-identity hashes unchanged; dry-check exit 0.
 ## Decisions applied (provisional)
 
 - W1/H1-003: NoPatches parity bound is invalid; assert documented reduced-path gap. X-T4 seam is real (NEW-XT4-SEAM); the newly added X-T4 bound was removed, all other H1-003 assertions kept. (Owner decision, review docs 72.)
@@ -239,13 +250,16 @@
 - Batch 14 review comments (non-blocking): DNG concurrent writers can race (no exclusive lock); atomic replace loses file attributes/hardlinks; RafConversionResult.Warning not shown in UI; no truncation of old appended DNG data; some non-cited uint patterns remain; IS-008 app1-bounded writes but no ASCII cap; test thresholds heuristic; MetadataService ExifTool fallback untouched (Batch 11 carve-out).
 - **Batch 3 skipped needs-owner**: C1-005 (honour request flags vs document/remove), C1-006 (preview cancellation; Rust + design), IR-003 / IR-004 (bitmap retirement strategy), IR-005 (VM teardown ownership / IAsyncDisposable).
 - Batch 3 review comments (non-blocking): overlapping export generation clobber; ReleaseRetouchSourceForImage gated sync; Capabilities/NativeHandle gate-block; viewport-host NativeHandle escape not lease-protected; ProbeSize temp image outside gate; test fidelity changes.
+- **Batch 7 skipped needs-owner/Rust**: C2-003+IA-002 (Dispose waiting on _renderLock), IA-001 (render lease ownership), C2-005 (budget policy), D1-001, D1-002 Rust half, D1-003, D1-005, D1-006.
+- Batch 7 review comments (non-blocking): IA-004 IsRendering save/restore may clobber pipeline state; concurrent detection commands unguarded; generation read after CurrentEdit.Clone; catch around SetView/Render keeps host alive with misleading message; Fail may wait behind warm frame; render gate can block UI ThrowIfUnavailable; scratch pool retained not counted; Study timing includes render; error-surfacing/eviction/_suspended visibility untested.
 ## Budget notes
 
 - Start: 02:38 local. Stop starting new batches with <45 min left (after 10:53 local).
 
-## Checkpoint after batch 3 (19:02 local, user-extended run)
+## Final state (20:13 local)
 
-- Merged batches 11, 14 and 3 sequentially after safe parallel implementation; batch 3 included one review follow-up round. Remaining queue: 7.
-- Integration tip after merge `ef42f3e`; current tip is docs commit after this block.
-- Last gates: batch 3 build 0 warnings; SMOKE 135/135; Native TRX 44/44; byte identity 6/6; final dry-check after docs exit 0.
-- Cleanup: test_files/native DLL copies removed from completed worktrees after gates; main tree tracked clean; master 1154c28 untouched.
+- Queue exhausted: all planned batches through batch 7 were processed; outstanding items are the explicit needs-owner/Rust/deferred lists only (not unprocessed queue rows).
+- Final integration tip before the docs commit: `99424ec` (batch 7 merge); current tip is this docs commit. Last batch source `e761eaa`.
+- Final full gate on integration: Debug win-x64 build 0 warnings; SMOKE 135/135 exit 0 (291.3 s, `TestResults/overnight-final-smoke.csv`); Native TRX 44/44 passed, 0 skipped (`trx-final-native/final-native.trx`); six byte-identity hashes unchanged; dry-check exit 0, tree `3733985ea1440bd20ded093bfee83e4906da7dd9`.
+- Tags present: overnight/batch-W1, 2, 16, 17, 8, 9, 10, 12, 13, 6, 5, 4, 19, 11, 14, 3, 7.
+- Master still 1154c28, tracked-clean; all work only on overnight/integration; nothing pushed. Cleanup: test_files/native DLL copies removed from completed worktrees after the final gate; worktrees/branches/tags kept.
