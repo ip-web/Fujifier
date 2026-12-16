@@ -10,7 +10,7 @@ namespace Fujify.Tests
         [Fact]
         public void PhoneLayout_BottomPillNavRoutesBetweenConvertLibraryEditorAndCamera()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.UpdateLayoutMode(390, 844); // Mobile breakpoint (< 650)
 
             Assert.True(vm.IsPhoneLayout);
@@ -56,7 +56,7 @@ namespace Fujify.Tests
         [Fact]
         public void PhoneLayout_FloatingNavAutoHidesOnSettingsAboutMultiSelectAndOptionsSheet()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.UpdateLayoutMode(390, 844);
             vm.SelectBatchModeCommand.Execute(null);
 
@@ -90,7 +90,7 @@ namespace Fujify.Tests
         [Fact]
         public void DesktopLayout_PreservesSidebarLibraryAndHidesPhoneFloatingNav()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.UpdateLayoutMode(1280, 800);
 
             Assert.False(vm.IsPhoneLayout);
@@ -110,7 +110,7 @@ namespace Fujify.Tests
         [Fact]
         public void HandleBackAction_ClosesPhoneLibraryAndEditorPopoverBeforeExiting()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.UpdateLayoutMode(390, 844);
 
             vm.SelectEditorModeCommand.Execute(null);
@@ -127,7 +127,7 @@ namespace Fujify.Tests
         [Fact]
         public void PhotoEditor_MobileDisplayLongEdge_CapsWithinMobileBudget()
         {
-            var editor = new MainViewModel().PhotoEditor;
+            var editor = new MainViewModel(settingsService: new InMemorySettingsService()).PhotoEditor;
             editor.SetViewportPhysicalSize(3200, 2400);
 
             editor.IsMobileLayout = true;
@@ -140,7 +140,7 @@ namespace Fujify.Tests
         [Fact]
         public void PhoneHeaderBar_HidesInMobileEditor_AndShowsInConvertAndLibrary()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.IsPhoneLayout = true;
 
             vm.SelectBatchModeCommand.Execute(null);
@@ -156,7 +156,7 @@ namespace Fujify.Tests
         [Fact]
         public void MobileCurveEditor_TogglesDedicatedOverlay_AndBackClosesIt()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.IsPhoneLayout = true;
             vm.SelectEditorModeCommand.Execute(null);
 

@@ -231,7 +231,7 @@ public sealed class CameraGalleryViewerTests : IClassFixture<GcAfterClassFixture
     [Fact]
     public void GalleryCloseAndBackReturnToTheCamera()
     {
-        var vm = new MainViewModel();
+        var vm = new MainViewModel(settingsService: new InMemorySettingsService());
         vm.UpdateLayoutMode(390, 844);
         vm.SelectBatchModeCommand.Execute(null); // baseline: convert screen, no camera/editor
 

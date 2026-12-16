@@ -260,7 +260,7 @@ namespace Fujify.Tests
         [Fact]
         public void ProgressSummaryText_ShouldFormatDecimalProperly_NeverOmitDecimalPoint()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             // Create a fake file with 118.1 MB (118.1 * 1024 * 1024 = 123836826 bytes)
             long bytes = (long)(118.1 * 1024 * 1024);
             var tempFile = Path.Combine(Path.GetTempPath(), $"test_size_{Guid.NewGuid():N}.dng");
@@ -448,7 +448,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task ConflictModal_PropertiesAndResolution_ShouldWorkProperly()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             string testPath = Path.Combine("C:", "Photos", "Output", "image.raf");
             vm.ConflictFilePath = testPath;
 

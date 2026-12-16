@@ -191,7 +191,7 @@ namespace Fujify.Tests
         public void ShowBatchSummaryModal_AllSuccess_FormatsDurationSpeedAndVolume()
         {
             using var culture = new CultureScope("en-US");
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
 
             TimeSpan duration = TimeSpan.FromSeconds(5.0);
             long bytes = 100 * 1024 * 1024; // 100 MB
@@ -212,7 +212,7 @@ namespace Fujify.Tests
         public void ShowBatchSummaryModal_WithErrors_ShowsWarningBadge()
         {
             using var culture = new CultureScope("en-US");
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
 
             TimeSpan duration = TimeSpan.FromSeconds(75.0); // 1m 15s
             long bytes = 2L * 1024 * 1024 * 1024; // 2 GB
@@ -230,7 +230,7 @@ namespace Fujify.Tests
         [Fact]
         public void ShowBatchSummaryModal_WithSkippedFiles_ShowsSkippedCount()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
 
             TimeSpan duration = TimeSpan.FromSeconds(10.0);
             long bytes = 50 * 1024 * 1024; // 50 MB
@@ -247,7 +247,7 @@ namespace Fujify.Tests
         [Fact]
         public void ShowBatchSummaryModal_AllSkipped_ShowsAllSkippedMessageAndBadge()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
 
             TimeSpan duration = TimeSpan.FromSeconds(2.0);
             long bytes = 10 * 1024 * 1024;
@@ -265,7 +265,7 @@ namespace Fujify.Tests
         [Fact]
         public void ShowBatchSummaryModal_WithSkippedAndErrors_ShowsBothCounts()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
 
             TimeSpan duration = TimeSpan.FromSeconds(30.0);
             long bytes = 100 * 1024 * 1024;
@@ -301,7 +301,7 @@ namespace Fujify.Tests
         [Fact]
         public void ClearQueueAndCloseModal_ClosesModalAndClearsQueue()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
 
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\img.dng" });
             vm.ShowBatchSummaryModal(totalCount: 1, successCount: 1, duration: TimeSpan.FromSeconds(1), totalBytes: 1024, hasErrors: false);
@@ -324,7 +324,7 @@ namespace Fujify.Tests
         [Fact]
         public void MultiSelectionMode_FullWorkflowTests()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             var item1 = new FileItem { FilePath = "C:\\test\\photo1.dng" };
             var item2 = new FileItem { FilePath = "C:\\test\\photo2.dng" };
             var item3 = new FileItem { FilePath = "C:\\test\\photo3.dng" };
@@ -370,7 +370,7 @@ namespace Fujify.Tests
         [Fact]
         public void MultiSelectionMode_Exit_RestoresSingleSelection()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             var item1 = new FileItem { FilePath = "C:\\test\\photo1.dng" };
             var item2 = new FileItem { FilePath = "C:\\test\\photo2.dng" };
             vm.Files.Add(item1);
@@ -395,7 +395,7 @@ namespace Fujify.Tests
         [Fact]
         public void OverallStatusText_WhenAllPhotosSucceed_DisplaysAllConvertedSuccessfully()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo1.dng", Status = "✔" });
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo2.dng", Status = "✔" });
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo3.dng", Status = "✔" });
@@ -408,7 +408,7 @@ namespace Fujify.Tests
         [Fact]
         public void OverallStatusText_WhenSomePhotosFail_DisplaysActualSuccessAndFailureCount()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo1.dng", Status = "✔" });
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo2.dng", Status = "✔" });
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo3.dng", Status = "Error: Invalid header" });
@@ -421,7 +421,7 @@ namespace Fujify.Tests
         [Fact]
         public void OverallStatusText_WhenAllPhotosFail_DisplaysAllFailed()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo1.dng", Status = "Error: Timeout" });
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo2.dng", Status = "Error: Corrupted" });
 
