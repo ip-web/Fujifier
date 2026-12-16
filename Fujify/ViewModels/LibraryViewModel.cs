@@ -156,6 +156,7 @@ namespace Fujify.ViewModels
         private readonly RangeObservableCollection<LibraryPhotoItem> _filteredPhotos = new();
         private LibraryPhotoItem? _selectionAnchor;
         private int _selectedCount;
+        private bool _isLoaded;
         private CancellationTokenSource? _loadPhotosCts;
         private CancellationTokenSource? _scanTreeCts;
         private CancellationTokenSource? _folderOpenCts;
@@ -217,7 +218,17 @@ namespace Fujify.ViewModels
                 node => node != null && !node.IsAllCatalog);
             ToggleIncludeSubfoldersCommand = new RelayCommand(() => IncludeSubfolders = !IncludeSubfolders);
             ToggleMobileFoldersCommand = new RelayCommand(() => IsMobileFoldersOpen = !IsMobileFoldersOpen);
+        }
 
+        /// <summary>
+        /// Builds the folder tree and loads the selected folder's photos on first use.
+        /// The app constructs the library at startup whether or not it is ever opened, so the
+        /// catalog walk, the per-file catalog lookups and the thumbnail decodes are deferred
+        /// until the library view is actually shown.
+        /// </summary>
+        public void EnsureLoaded()
+        {
+            if (_isLoaded) return;
             RebuildFolderTree(selectPath: null);
         }
 
@@ -422,6 +433,7 @@ namespace Fujify.ViewModels
 
         private void RebuildFolderTree(string? selectPath)
         {
+            _isLoaded = true;
             _scanTreeCts?.Cancel();
             var cts = new CancellationTokenSource();
             _scanTreeCts = cts;

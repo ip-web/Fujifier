@@ -2054,6 +2054,25 @@ namespace Fujify.Tests
             public void Load() { }
         }
 
+        private sealed class CountingThumbnailService : IThumbnailService
+        {
+            private int _generateCalls;
+            public int GenerateCalls => Volatile.Read(ref _generateCalls);
+            public TaskCompletionSource FirstThumbnail { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public Avalonia.Media.Imaging.Bitmap? GenerateThumbnail(string filePath, int? orientation = null)
+            {
+                Interlocked.Increment(ref _generateCalls);
+                FirstThumbnail.TrySetResult();
+                return null;
+            }
+
+            public Avalonia.Media.Imaging.Bitmap? GeneratePreview(string filePath, int maxDimension = 2048) => null;
+
+            public Avalonia.Media.Imaging.Bitmap? GetPlaceholderImage() => null;
+        }
+
         private sealed class TestDialogService : IDialogService
         {
             public Task ShowMessageAsync(Avalonia.Controls.Window? owner, string title, string message, bool isSuccess = true) => Task.CompletedTask;
@@ -2412,6 +2431,50 @@ namespace Fujify.Tests
                 {
                     lib.FilteredPhotos.CollectionChanged -= OnCollectionChanged;
                 }
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task LibraryViewModel_DefersCatalogScanAndThumbnailDecodeUntilOpened()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_liblazy_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                File.WriteAllBytes(Path.Combine(tempDir, "A_001.RAF"), [1, 2, 3]);
+
+                var settingsSvc = new TestSettingsService();
+                settingsSvc.Settings.LibraryFolders = new System.Collections.Generic.List<string> { tempDir };
+                var thumbs = new CountingThumbnailService();
+
+                var lib = new LibraryViewModel(
+                    new TestDialogService(),
+                    thumbs,
+                    settingsSvc,
+                    new PhotoCatalogService(Path.Combine(tempDir, "cat.json"), persistToDisk: false),
+                    new[] { ".raf" },
+                    ownerResolver: () => null,
+                    openInConvert: _ => { },
+                    openInEditor: _ => { })
+                {
+                    UiDispatch = static action => action()
+                };
+
+                // Constructing the app's library must not walk the catalog nor decode a thumbnail.
+                Assert.Empty(lib.FolderRoots);
+                Assert.Empty(lib.FilteredPhotos);
+                Assert.Equal(0, thumbs.GenerateCalls);
+
+                lib.EnsureLoaded();
+                await thumbs.FirstThumbnail.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+                Assert.Equal(1, thumbs.GenerateCalls);
+                Assert.Single(lib.FilteredPhotos);
+                Assert.Contains(lib.FolderRoots, n => n.IsAllCatalog);
             }
             finally
             {
