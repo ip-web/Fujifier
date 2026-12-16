@@ -120,10 +120,7 @@ namespace Fujify.ViewModels
         {
             var bitmap = _thumbnail;
             _thumbnail = null;
-            if (bitmap != null && !ReferenceEquals(bitmap, ThumbnailService.CachedPlaceholder))
-            {
-                bitmap.Dispose();
-            }
+            ThumbnailService.DisposeThumbnailIfOwned(bitmap);
         }
     }
 
@@ -525,7 +522,7 @@ namespace Fujify.ViewModels
 
                     if (ct.IsCancellationRequested)
                     {
-                        thumbnail.Dispose();
+                        ThumbnailService.DisposeThumbnailIfOwned(thumbnail);
                         return;
                     }
 
@@ -539,7 +536,7 @@ namespace Fujify.ViewModels
                         {
                             if (ct.IsCancellationRequested)
                             {
-                                thumbnail.Dispose();
+                                ThumbnailService.DisposeThumbnailIfOwned(thumbnail);
                             }
                             else
                             {

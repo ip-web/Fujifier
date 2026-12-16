@@ -19,58 +19,58 @@
         <Grid RowDefinitions="Auto, *, Auto, Auto">
             <!-- Header: Icon & Tier Badge -->
             <StackPanel Grid.Row="0" Spacing="6" HorizontalAlignment="Center" Margin="0,0,0,10">
-                <Border Width="44" Height="44" CornerRadius="22" 
-                        Background="#1AB89BE4" 
+                <Border Width="44" Height="44" CornerRadius="22"
+                        Background="#1AB89BE4"
                         HorizontalAlignment="Center">
-                    <TextBlock x:Name="IconText" Text="⏳" FontSize="20" 
-                               Foreground="{DynamicResource AppAccentLightBrush}" 
+                    <TextBlock x:Name="IconText" Text="⏳" FontSize="20"
+                               Foreground="{DynamicResource AppAccentLightBrush}"
                                HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Border>
-                <TextBlock x:Name="TitleText" Text="{loc:Loc FreeTierDialogTitle}" FontWeight="SemiBold" FontSize="16" 
-                           Foreground="{DynamicResource AppTextPrimaryBrush}" 
+                <TextBlock x:Name="TitleText" Text="{loc:Loc FreeTierDialogTitle}" FontWeight="SemiBold" FontSize="16"
+                           Foreground="{DynamicResource AppTextPrimaryBrush}"
                            HorizontalAlignment="Center" TextAlignment="Center"/>
             </StackPanel>
 
             <!-- Explanation & Details -->
             <StackPanel Grid.Row="1" Spacing="10" VerticalAlignment="Center">
-                <TextBlock x:Name="MessageText" FontSize="11" TextWrapping="Wrap" 
-                           Foreground="{DynamicResource AppTextSecondaryBrush}" 
+                <TextBlock x:Name="MessageText" FontSize="11" TextWrapping="Wrap"
+                           Foreground="{DynamicResource AppTextSecondaryBrush}"
                            HorizontalAlignment="Center" TextAlignment="Center" LineHeight="16"
                            Text="{loc:Loc FreeTierDialogDesc}"/>
 
                 <!-- Cooldown Progress -->
                 <StackPanel Spacing="5" Margin="0,6,0,0">
-                    <ProgressBar x:Name="CountdownProgressBar" Height="4" CornerRadius="2" 
-                                 Minimum="0" Maximum="15" Value="0" 
+                    <ProgressBar x:Name="CountdownProgressBar" Height="4" CornerRadius="2"
+                                 Minimum="0" Value="0"
                                  Foreground="{DynamicResource AppAccentBrush}"/>
-                    <TextBlock x:Name="CountdownStatusText" Text="Cooldown active: 15s remaining..." 
-                               FontSize="11" Foreground="{DynamicResource AppTextSecondaryBrush}" 
-                               HorizontalAlignment="Center"/>
+                    <TextBlock x:Name="CountdownStatusText" Text="{loc:Loc CooldownActive}"
+                                FontSize="11" Foreground="{DynamicResource AppTextSecondaryBrush}"
+                                HorizontalAlignment="Center"/>
                 </StackPanel>
 
                 <!-- License Key Entry Section (Expandable) -->
                 <StackPanel x:Name="LicenseKeySection" IsVisible="False" Spacing="6" Margin="0,6,0,0">
                     <Grid ColumnDefinitions="*, Auto">
-                        <TextBox x:Name="LicenseKeyInput" Grid.Column="0" 
-                                 PlaceholderText="{loc:Loc LicenseKeyWatermark}" 
+                        <TextBox x:Name="LicenseKeyInput" Grid.Column="0"
+                                 PlaceholderText="{loc:Loc LicenseKeyWatermark}"
                                  Background="{DynamicResource AppSurfaceSecondaryBrush}"
                                  Foreground="{DynamicResource AppTextPrimaryBrush}"
                                  BorderThickness="1" BorderBrush="{DynamicResource AppEdgeBrush}"
-                                 FontSize="11" Height="34" CornerRadius="8" 
+                                 FontSize="11" Height="34" CornerRadius="8"
                                  VerticalContentAlignment="Center" Margin="0,0,8,0"/>
-                        <Button Grid.Column="1" Content="{loc:Loc ActivateKey}" Click="ActivateKey_Click" 
+                        <Button Grid.Column="1" Content="{loc:Loc ActivateKey}" Click="ActivateKey_Click"
                                 Classes="primary" Height="34" Padding="16,0" CornerRadius="17"
                                 VerticalContentAlignment="Center"/>
                     </Grid>
-                    <TextBlock x:Name="LicenseActivationError" FontSize="11" 
-                               Foreground="#E74C3C" IsVisible="False" 
+                    <TextBlock x:Name="LicenseActivationError" FontSize="11"
+                               Foreground="#E74C3C" IsVisible="False"
                                TextAlignment="Center"/>
                 </StackPanel>
             </StackPanel>
 
             <!-- Middle Links (Upgrade, Google Sign In & License Key) -->
             <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8" Margin="0,12,0,12">
-                <Button Content="{loc:Loc UpgradeToPro}" Click="Upgrade_Click" Classes="primary" 
+                <Button Content="{loc:Loc UpgradeToPro}" Click="Upgrade_Click" Classes="primary"
                         Height="34" Padding="14,0" CornerRadius="17"
                         VerticalContentAlignment="Center" FontWeight="SemiBold" FontSize="11.5"/>
                 <Button x:Name="GoogleSignInButton" Click="GoogleSignIn_Click" Classes="secondary"
@@ -94,10 +94,10 @@
             </StackPanel>
 
             <!-- Bottom Action: Continue with Free Version (Disabled until timer finishes) -->
-            <Button Grid.Row="3" x:Name="ContinueButton" 
-                    Content="{loc:Loc ContinueWithFreeVersion}" 
+            <Button Grid.Row="3" x:Name="ContinueButton"
+                    Content="{loc:Loc ContinueWithFreeVersion}"
                     Click="Continue_Click" IsEnabled="False" Classes="secondary"
-                    Height="36" CornerRadius="18" HorizontalAlignment="Stretch" 
+                    Height="36" CornerRadius="18" HorizontalAlignment="Stretch"
                     HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
         </Grid>
     </Border>

@@ -2503,6 +2503,15 @@ namespace Fujify.ViewModels
             // 0.5 If Camera viewfinder is active on mobile, close it cleanly
             if (IsCameraActive)
             {
+                // The options sheet is modal over the viewfinder: Back dismisses it first and
+                // stays on the camera. The recipe drawer is intentionally not modal, so it does
+                // not get a Back step here.
+                if (Camera.IsCameraOptionsOpen)
+                {
+                    Camera.IsCameraOptionsOpen = false;
+                    return true;
+                }
+
                 IsCameraActive = false;
                 return true;
             }

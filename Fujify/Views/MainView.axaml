@@ -2244,7 +2244,8 @@
                 </Transitions>
             </Grid.Transitions>
 
-            <Grid x:Name="PreferencesRootGrid" RowDefinitions="Auto,*" DataContext="{Binding Preferences}">
+            <Grid x:Name="PreferencesRootGrid" RowDefinitions="Auto,*" x:DataType="vm:PreferencesViewModel"
+                  DataContext="{x:Null}">
                 <!-- Navigation Top Bar -->
                 <Border x:Name="PreferencesHeaderBar" Grid.Row="0"
                         Background="{DynamicResource AppHeaderBrush}"

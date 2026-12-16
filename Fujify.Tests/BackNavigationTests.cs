@@ -89,6 +89,42 @@ namespace Fujify.Tests
             Assert.True(handledMulti);
             Assert.False(vm.IsMultiSelectMode);
         }
+
+        [Fact]
+        public void HandleBackAction_WithCameraOptionsSheetOpen_DismissesSheetBeforeClosingCamera()
+        {
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
+            vm.UpdateLayoutMode(390, 844);
+            vm.SelectCameraModeCommand.Execute(null);
+            vm.Camera.IsCameraOptionsOpen = true;
+
+            Assert.True(vm.IsCameraActive);
+            Assert.True(vm.Camera.IsCameraOptionsOpen);
+
+            // The modal options sheet consumes Back; the viewfinder stays active.
+            Assert.True(vm.HandleBackAction());
+            Assert.False(vm.Camera.IsCameraOptionsOpen);
+            Assert.True(vm.IsCameraActive);
+
+            // The next Back leaves the camera as before, and the long-lived camera VM must not
+            // remember the sheet for the next session.
+            Assert.True(vm.HandleBackAction());
+            Assert.False(vm.IsCameraActive);
+            Assert.False(vm.Camera.IsCameraOptionsOpen);
+        }
+
+        [Fact]
+        public void CameraSessionStop_ResetsTheOptionsSheetState()
+        {
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
+            vm.UpdateLayoutMode(390, 844);
+            vm.SelectCameraModeCommand.Execute(null);
+            vm.Camera.IsCameraOptionsOpen = true;
+
+            vm.CloseCameraModeCommand.Execute(null);
+
+            Assert.False(vm.IsCameraActive);
+            Assert.False(vm.Camera.IsCameraOptionsOpen);
+        }
     }
 }
-
