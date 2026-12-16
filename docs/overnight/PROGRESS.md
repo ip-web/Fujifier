@@ -32,6 +32,7 @@
 | 12 | N15-editor-ui-input | **merged** 09:40 | DeepSeek 4.1 Flash high impl; SubQ Savant max diff review | merge `f6c622f` (--no-ff), tag `overnight/batch-12`; source 218206a | PASS: build 0 warnings; 18 editor classes exit 0; SMOKE 123/123 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | B1-001,002,006,007,008,009,010,011,013,014,015,017 fixed; B1-004 already fixed by batch 9; B1-003,005,016 skipped needs-owner. 8 files +593/-126. |
 | 13 | N16-shell-ui-dialogs | **merged** 10:27 | DeepSeek 4.1 Flash medium impl; SubQ Savant max diff review | merge `f884f59` (--no-ff), tag `overnight/batch-13`; source 76049c7 | PASS after flake fix: build 0 warnings; 18 related classes exit 0; SMOKE 127/127 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | B3-001, B3-002, B2-005, B2-007, B2-010, B3-004 fixed; B2-001 already fixed batch 10; 8 skipped needs-owner. 17 files +872/-92. |
 | 6 | N12-settings-license | **merged** 11:16 | DeepSeek 4.1 Flash medium impl; SubQ Savant max diff review | merge `9028b17` (--no-ff), tag `overnight/batch-6`; source 67cf14b | PASS after test-only hermeticity fix: build 0 warnings; 9 related classes exit 0; SMOKE 127/127 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | E1-017, E1-018, E1-021, E1-022, E1-023, E1-031 fixed; E1-020 skipped needs-owner. 7 files +526/-64. |
+| 5 | N9-observability | **merged** 12:56 | SubQ Savant max impl; SubQ Savant max diff review | merge `fb8af25` (--no-ff), tag `overnight/batch-5`; source 6ee83ba | PASS: build 0 warnings; 19 related classes exit 0; SMOKE 129/129 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | IE-001, IE-004, IE-005 partly, IE-008, IE-009, IE-014, IE-015, IE-016, IE-017, E1-028, E1-030 fixed; 8 skipped needs-owner. 23 files +1138/-78. |
 
 ## Gate log: W1 (1154c28..63dac41)
 
@@ -136,6 +137,17 @@
 - Merge `9028b1743d27bc41482e02780a83933ce707a103` (--no-ff), tag `overnight/batch-6` -> `deea2132497a3b687f165487948e337957be3c55`. Dry-check exit 0, tree `fab72dfe1a670cede137bc6535276a86cd68a006`.
 - Findings fixed: E1-017 (UTC parse), E1-018 (explicit license code only clears key), E1-021 (durable temp writes/mirrors), E1-022 (per-top-level-property settings recovery + tolerant nullable enum), E1-023 (no-UI confirmations default false; 7 callers audited), E1-031 (in-process metadata first on all platforms). **E1-020 skipped needs-owner** (user chose last-writer-wins with reload, but safe impl needs per-instance baseline delta + locks; not attempted due time).
 
+## Gate log: Batch 5 (e89c5b8..6ee83ba)
+
+- After the user said "continue from Batch 5", resumed the goal past the original 9h window. Implementation and review both delegated to SubQ Savant max.
+- Debug win-x64 `Fujify` build 0 warnings / 0 errors; release test build 0 warnings; 11 commits; 23 files +1138/-78.
+- 19 related classes (AppLogTests new, BatchExportFailureSummaryTests new, FeatureEnhancementsTests, UpdateServiceTests, SettingsPersistenceTests, LicensingAndTierGatingTests, PhotoEditorTests, PhotoEditorInitialPreviewTests, PhotoEditorStage1aDecodeTests, GreyCardViewportHostTests, GreyCardExportTests, CameraModeFixTests, CameraBurstContractTests, ConversionPipelineSafetyTests, GreyCardExportMetadataTests, MetadataAndConversionTests, MultilingualLocalizationTests, GreyCardByteIdentityTests, CameraBurstUiTests) exit 0, 260.1 s (`overnight-b5-targeted.csv`); byte identity 6/6 unchanged.
+- SMOKE `-Category Fast,Native -NoBuild`: **129 class runs**, 0 non-zero, 519.2 s (`overnight-b5-smoke.csv`) - previous 127 + AppLogTests + BatchExportFailureSummaryTests. Native-category TRX: 42/42 passed, 0 skipped (`trx-b5-native/b5-native.trx`).
+- Independent diff review: SubQ Savant max, PASS WITH COMMENTS; no tests weakened/deleted (0 test lines removed; +15 Facts, +3 Theories, +11 InlineData; no Skip added). AppLog tests use temp overrides, never real AppData.
+- Comments (non-blocking): AppLog.Redact regex lacks RegexOptions.CultureInvariant (under tr-TR API_KEY/AUTHORIZATION/BASIC not redacted); redaction gaps cookies/session ids/URL userinfo; multi-instance appends can lose entries on sharing violation (File.AppendAllText FileShare.Read), racy length check, BOM bytes uncounted, app-*-overflow.log uncapped; prune failure is swallowed and _pruneDone set before append; HttpClient timeout now classified as OCE in UpdateService; shared _lastLinearProxyError can be overwritten by concurrent decode; eager dnglab/raw2raf load at startup for version logging; export failure details only appended when PostExportAction == DoNothing; Hijri regex test may not detect; AppLog files default permissions; IE-004/008/014/015/016/017 and crash hooks have no new dedicated tests; iOS/Android edits not build-verified.
+- Merge `fb8af254c2732d1cfaf7499751f5ad6e8f8d1b18` (--no-ff), tag `overnight/batch-5` -> `0393efb1db9795c21c3264edf36f9b5daf5fcd36`. Dry-check exit 0, tree `1e1d33c8d48c94a59af4ecbdf12d2109f2d5b4dd`.
+- Findings fixed: IE-001 (AppLog foundation + high-value sites, not all 207 Debug lines), IE-009 (desktop crash/session header + minimal mobile), IE-004, IE-005 partly, IE-008, IE-014, IE-015, IE-016, IE-017, E1-028, E1-030. Skipped needs-owner: IE-002, IE-003, IE-006 (UI/warning-channel decisions; evidence sites now log durably), IE-007, IE-011, IE-012, IE-013, IE-018 (Rust/C ABI, IE-018 warn-vs-fail).
+
 
 
 
@@ -165,15 +177,18 @@
 - Batch 13 review comments (non-blocking): MainView lifecycle coverage is static after the thread fix; duplicated TapMovementTolerance; unformatted placeholder template cosmetic; disposed-bitmap assumption; Avalonia thread-affinity risk in two new test classes; gesture-test nits.
 - **Batch 6 skipped needs-owner**: E1-020 multiple SettingsService instances (pre-made policy "last-writer-wins with reload" not implemented; needs baseline/delta per instance + cross-process lock; risky M, 72 Save call sites).
 - Batch 6 review comments (non-blocking): no E1-031 order-specific regression test; OfflineTokenExpires not cleared after definitive rejection; directory fsync and .bak durability not covered; tolerant recovery is per top-level property; no-UI Dialog test depends on Application.Current==null; save test not a durability proof; optional-native test gating.
+- **Batch 5 skipped needs-owner**: IE-002 / IE-003 (UI warning channel for catalog/settings save failures), IE-006 (export metadata warning surface), IE-007 / IE-011 / IE-012 / IE-013 / IE-018 (Rust/native ABI changes; IE-018 needs warn-vs-fail choice).
+- Batch 5 review comments (non-blocking): AppLog redaction culture-invariant gap for Turkish casing; redaction gaps for cookies/session ids/URL userinfo; multi-instance append loss; prune/header failure handling; HttpClient timeout now OCE; shared error-field race; eager native version loads; failure details hidden in some post-export modes; Hijri regex test weakness; log file permissions; missing dedicated tests for several fixed rows; mobile builds not verified.
 
 ## Budget notes
 
 - Start: 02:38 local. Stop starting new batches with <45 min left (after 10:53 local).
 
-## Checkpoint after batch 6 (11:16 local)
+## Checkpoint after batch 5 (12:56 local, user-extended run)
 
-- Continued in the automatic goal round and merged batch 6. Now stopped after batch 6 because the session execution budget was exhausted (not the 9h wall-clock deadline; 11:38). Remaining queue not started: 5, 4, 11, 14, 3, 7, 19.
-- Integration tip after merge `9028b17`; current tip is the docs commit created after this block (run `git rev-parse overnight/integration`).
+- The original 9h wall-clock window ended at 11:38 after batch 6. The user then said "continue from Batch 5"; the goal was rearmed and Batch 5 was merged with SubQ Savant max implementation and review.
+- Remaining queue not started: 4, 11, 14, 3, 7, 19.
+- Integration tip after merge `fb8af25`; current tip is the docs commit created after this block (run `git rev-parse overnight/integration`).
 - Final `git merge-tree --write-tree --name-only wip/engine-switch overnight/integration`: exit 0.
-- Cleanup: copied `test_files/` removed from all batch worktrees after their gates; batch-2 native/greycard_ffi/target (1.27 GB) removed; later worktrees checked. Worktrees, branches, tags, bin/obj/TestResults kept for inspection. Main tree tracked status clean; main still master 1154c28.
+- Cleanup: copied `test_files/` removed from all batch worktrees after their gates; batch-2 native/greycard_ffi/target (1.27 GB) and batch-6 greycard target removed; later worktrees checked. Worktrees, branches, tags, bin/obj/TestResults kept for inspection. Main tree tracked status clean; main still master 1154c28.
 - Master was never merged or pushed to; all overnight merges are on overnight/integration only.
