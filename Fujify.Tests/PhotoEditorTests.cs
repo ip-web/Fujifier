@@ -574,6 +574,51 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void PhotoEditorView_PanGesture_IsOwnedByOnePointerAndResets()
+        {
+            var gesture = new Views.PhotoEditorView.ViewportPanGesture();
+            Assert.True(gesture.TryBegin(7, new Avalonia.Point(100, 100), panX: 12.0, panY: -4.0));
+            Assert.True(gesture.IsPointerDown);
+            Assert.False(gesture.IsPanning);
+            Assert.True(gesture.IsActivePointer(7));
+            Assert.False(gesture.IsActivePointer(8));
+
+            // Below the 3px drag threshold the gesture is armed but does not pan yet.
+            Assert.False(gesture.TryUpdate(7, new Avalonia.Point(102, 101), 3.0, out double panX, out double panY));
+            Assert.False(gesture.IsPanning);
+            Assert.Equal(12.0, panX);
+            Assert.Equal(-4.0, panY);
+
+            // A second finger cannot overwrite the first finger's origin.
+            Assert.False(gesture.TryBegin(8, new Avalonia.Point(500, 500), 999.0, 999.0));
+            Assert.Equal(7, gesture.PointerId);
+            Assert.False(gesture.TryUpdate(8, new Avalonia.Point(600, 600), 3.0, out _, out _));
+            Assert.Equal(new Avalonia.Point(100, 100), gesture.StartPoint);
+
+            Assert.True(gesture.TryUpdate(7, new Avalonia.Point(110, 94), 3.0, out panX, out panY));
+            Assert.True(gesture.IsPanning);
+            Assert.Equal(22.0, panX);
+            Assert.Equal(-10.0, panY);
+
+            // Lifting/ending another pointer must not end the active pan.
+            Assert.True(gesture.IsPointerDown);
+            Assert.False(gesture.End(8));
+            Assert.True(gesture.IsPointerDown);
+
+            Assert.True(gesture.End(7));
+            Assert.False(gesture.IsPointerDown);
+            Assert.False(gesture.IsPanning);
+            Assert.Equal(-1, gesture.PointerId);
+            Assert.False(gesture.TryUpdate(7, new Avalonia.Point(130, 80), 3.0, out _, out _));
+
+            // A fresh pointer starts a fresh gesture.
+            Assert.True(gesture.TryBegin(9, new Avalonia.Point(20, 30), panX: 0.0, panY: 0.0));
+            gesture.Reset();
+            Assert.False(gesture.IsPointerDown);
+            Assert.False(gesture.IsActivePointer(9));
+        }
+
+        [Fact]
         public void FilmSimulationDropdownAndMiniatureBrowser_DownsamplesAndSyncsSelection()
         {
             const int srcW = 320, srcH = 200;

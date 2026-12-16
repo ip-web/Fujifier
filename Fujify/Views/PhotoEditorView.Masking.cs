@@ -630,7 +630,7 @@ namespace Fujify.Views
                 }
             }
 
-            if (!_isPointerDown)
+            if (!_panGesture.IsPointerDown)
             {
                 UpdateBrushCursorVisual();
                 UpdateHealCursorVisual();

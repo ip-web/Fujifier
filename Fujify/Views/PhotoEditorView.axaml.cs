@@ -66,11 +66,7 @@ namespace Fujify.Views
         private Border? _cropHandleT, _cropHandleB, _cropHandleL, _cropHandleR;
 
         private TopLevel? _hookedTopLevel;
-        private bool _isPointerDown;
-        private bool _isPanning;
-        private Point _panStartPoint;
-        private double _panStartX;
-        private double _panStartY;
+        private readonly ViewportPanGesture _panGesture = new();
         private BrushSizeDrag? _brushResize;
         private bool _brushResizeIsMask;
 
@@ -101,6 +97,66 @@ namespace Fujify.Views
             Bottom,
             BottomLeft,
             Left
+        }
+
+        /// <summary>
+        /// Tracks the single pointer that owns the viewport pan gesture. A second
+        /// contact is ignored until the first one ends, so another finger cannot
+        /// overwrite the pan origin or start a second pan.
+        /// </summary>
+        internal sealed class ViewportPanGesture
+        {
+            public bool IsPointerDown { get; private set; }
+            public bool IsPanning { get; private set; }
+            public int PointerId { get; private set; } = -1;
+            public Point StartPoint { get; private set; }
+            public double StartPanX { get; private set; }
+            public double StartPanY { get; private set; }
+
+            public bool TryBegin(int pointerId, Point startPoint, double panX, double panY)
+            {
+                if (IsPointerDown) return false;
+                IsPointerDown = true;
+                IsPanning = false;
+                PointerId = pointerId;
+                StartPoint = startPoint;
+                StartPanX = panX;
+                StartPanY = panY;
+                return true;
+            }
+
+            public bool IsActivePointer(int pointerId) => IsPointerDown && PointerId == pointerId;
+
+            public bool TryUpdate(int pointerId, Point currentPoint, double threshold, out double panX, out double panY)
+            {
+                panX = StartPanX;
+                panY = StartPanY;
+                if (!IsActivePointer(pointerId)) return false;
+                double dx = currentPoint.X - StartPoint.X;
+                double dy = currentPoint.Y - StartPoint.Y;
+                if (!IsPanning)
+                {
+                    if (Math.Abs(dx) < threshold && Math.Abs(dy) < threshold) return false;
+                    IsPanning = true;
+                }
+                panX = StartPanX + dx;
+                panY = StartPanY + dy;
+                return true;
+            }
+
+            public bool End(int pointerId)
+            {
+                if (!IsActivePointer(pointerId)) return false;
+                Reset();
+                return true;
+            }
+
+            public void Reset()
+            {
+                IsPointerDown = false;
+                IsPanning = false;
+                PointerId = -1;
+            }
         }
 
         private CropDragHandle _activeCropHandle = CropDragHandle.None;
@@ -184,6 +240,7 @@ namespace Fujify.Views
                     UpdateSplitWipeOverlay();
                 };
                 _viewportHost.AddHandler(PointerWheelChangedEvent, Viewport_PointerWheelChanged, RoutingStrategies.Tunnel);
+                _viewportHost.PointerExited += Viewport_PointerExited;
             }
             InitializeMaskOverlayControls();
             InitializeHealOverlayControls();
@@ -1517,6 +1574,8 @@ namespace Fujify.Views
             if (TryBeginBrushResize(e)) return;
             var props = e.GetCurrentPoint(_viewportHost).Properties;
             if (!props.IsLeftButtonPressed) return;
+            // A second contact must not steal the active pan (or restart its origin).
+            if (_panGesture.IsPointerDown && !_panGesture.IsActivePointer(e.Pointer.Id)) return;
 
             Point vpPos = e.GetPosition(_viewportHost);
 
@@ -1601,16 +1660,28 @@ namespace Fujify.Views
                 }
             }
 
-            _isPointerDown = true;
-            _isPanning = false;
-            _panStartPoint = vpPos;
-            _panStartX = _panX;
-            _panStartY = _panY;
+            if (!_panGesture.TryBegin(e.Pointer.Id, vpPos, _panX, _panY)) return;
+            // Capture on press, before the three-pixel drag threshold, so a short
+            // press released outside the viewport still delivers its release here.
+            e.Pointer.Capture(_viewportHost);
         }
 
         private void Viewport_PointerMoved(object? sender, PointerEventArgs e)
         {
             if (_viewportHost == null || _boundVm == null) return;
+
+            if (_panGesture.IsPointerDown)
+            {
+                if (!_panGesture.IsActivePointer(e.Pointer.Id)) return;
+                // A mouse button-up can be missed if capture was lost without an event;
+                // the next move with no button held ends the gesture instead of panning.
+                if (e.Pointer.Type != PointerType.Touch &&
+                    !e.GetCurrentPoint(_viewportHost).Properties.IsLeftButtonPressed)
+                {
+                    EndPan(e.Pointer);
+                    return;
+                }
+            }
 
             if (TryApplyBrushResize(e)) return;
 
@@ -1794,7 +1865,7 @@ namespace Fujify.Views
                 return;
             }
 
-            if (!_isPointerDown && _boundVm.IsBeforeAfterSplitWipe && _viewportHost.Bounds.Width > 10.0)
+            if (!_panGesture.IsPointerDown && _boundVm.IsBeforeAfterSplitWipe && _viewportHost.Bounds.Width > 10.0)
             {
                 Point vpPos = e.GetPosition(_viewportHost);
                 double splitX = Math.Clamp(_boundVm.SplitWipePosition, 0.02, 0.98) * _viewportHost.Bounds.Width;
@@ -1808,7 +1879,7 @@ namespace Fujify.Views
                 }
             }
 
-            if (!_isPointerDown && _boundVm.IsCropMode && _appliedScale > 0)
+            if (!_panGesture.IsPointerDown && _boundVm.IsCropMode && _appliedScale > 0)
             {
                 Point vpPos = e.GetPosition(_viewportHost);
                 if (_boundVm.IsStraightenLineToolActive)
@@ -1823,17 +1894,13 @@ namespace Fujify.Views
                 }
             }
 
-            if (!_isPointerDown) return;
+            if (!_panGesture.IsPointerDown) return;
 
             Point current = e.GetPosition(_viewportHost);
-            double dx = current.X - _panStartPoint.X;
-            double dy = current.Y - _panStartPoint.Y;
-
-            if (!_isPanning)
+            bool wasPanning = _panGesture.IsPanning;
+            if (!_panGesture.TryUpdate(e.Pointer.Id, current, 3.0, out double panX, out double panY)) return;
+            if (!wasPanning && _panGesture.IsPanning)
             {
-                if (Math.Abs(dx) < 3.0 && Math.Abs(dy) < 3.0) return;
-                _isPanning = true;
-                e.Pointer.Capture(_viewportHost);
                 _viewportHost.Cursor = new Cursor(StandardCursorType.SizeAll);
             }
 
@@ -1842,8 +1909,8 @@ namespace Fujify.Views
             double vpW = Math.Max(100.0, _viewportHost.Bounds.Width);
             double vpH = Math.Max(100.0, _viewportHost.Bounds.Height);
 
-            _panX = _panStartX + dx;
-            _panY = _panStartY + dy;
+            _panX = panX;
+            _panY = panY;
             ClampPan(vpW, vpH, refWPan, refHPan, _appliedScale);
             ApplyMatrix(_appliedScale, _panX, _panY);
             NotifyViewportRoi(vpW, vpH, refWPan, refHPan, _appliedScale);
@@ -1852,12 +1919,23 @@ namespace Fujify.Views
 
         private void Viewport_PointerReleased(object? sender, PointerReleasedEventArgs e)
         {
+            if (_panGesture.IsPointerDown && !_panGesture.IsActivePointer(e.Pointer.Id)) return;
             EndPan(e.Pointer);
         }
 
         private void Viewport_PointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
         {
-            EndPan(null);
+            if (_panGesture.IsPointerDown && !_panGesture.IsActivePointer(e.Pointer.Id)) return;
+            EndPan(e.Pointer);
+        }
+
+        private void Viewport_PointerExited(object? sender, PointerEventArgs e)
+        {
+            if (!_panGesture.IsActivePointer(e.Pointer.Id)) return;
+            // While captured, moving outside the viewport is still a valid drag; the
+            // release is routed here. Only an uncaptured exit ends an armed gesture.
+            if (ReferenceEquals(e.Pointer.Captured, _viewportHost)) return;
+            EndPan(e.Pointer);
         }
 
         private void EndPan(IPointer? pointer)
@@ -1903,15 +1981,13 @@ namespace Fujify.Views
 
             if (TryEndMaskDrag(pointer))
             {
-                _isPointerDown = false;
-                _isPanning = false;
+                _panGesture.Reset();
                 return;
             }
             var finishedHandle = _activeCropHandle;
             bool wasCropDrag = finishedHandle != CropDragHandle.None;
-            bool wasActive = _isPanning || wasCropDrag;
-            _isPointerDown = false;
-            _isPanning = false;
+            bool wasActive = _panGesture.IsPointerDown || wasCropDrag;
+            _panGesture.Reset();
             _activeCropHandle = CropDragHandle.None;
             if (_viewportHost != null)
             {
