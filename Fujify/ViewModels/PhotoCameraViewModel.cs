@@ -1086,6 +1086,7 @@ namespace Fujify.ViewModels
 
         private void CloseCamera()
         {
+            IsCameraOptionsOpen = false;
             CancelSelfTimer();
             _closeCameraCallback?.Invoke();
         }
@@ -2109,6 +2110,9 @@ namespace Fujify.ViewModels
             // Cleared before the gate so a disconnect observed while the user closes the camera
             // cannot start a recovery that would immediately reopen it.
             _sessionWanted = false;
+            // The options sheet must not come back open the next time the long-lived VM's camera
+            // is shown. Reset it on every stop (Back, mode switch, gallery, app navigation).
+            ApplyBurstStatus(() => IsCameraOptionsOpen = false);
             Interlocked.Increment(ref _lifecycleGeneration);
             CancelSessionRecovery();
 
