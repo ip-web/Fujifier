@@ -385,22 +385,22 @@ namespace Fujify.Services.PhotoEditor
                     e.CurveBlue = IdentityCurve();
                 }),
             new(EditControlGroup.PointColor, "Point color",
-                "Point color is not available with the GreyCard engine.",
+                "Point color maps to GreyCard's OkLCh targeted stage after the look table, before the vignette.",
                 ["PointColors"],
                 e => e.PointColors.Count > 0 && e.PointColors.Any(p => !p.IsNeutral),
                 e => e.PointColors.Clear()),
             new(EditControlGroup.ColorGrading, "Color grading",
-                "Three-way grading is not implemented.",
+                "Shadows, midtones and highlights map to GreyCard's three wheels; the global wheel and per-wheel luminance have no GreyCard field.",
                 ["ColorGrading"],
                 e => !e.ColorGrading.IsNeutral,
                 e => e.ColorGrading.Reset()),
             new(EditControlGroup.Calibration, "Calibration",
-                "Camera calibration is not available with the GreyCard engine.",
+                "Camera calibration maps to GreyCard's scene-linear sRGB primary matrix and shadow tint, before the Oklab pass.",
                 ["Calibration"],
                 e => !e.Calibration.IsNeutral,
                 e => e.Calibration.Reset()),
             new(EditControlGroup.Grayscale, "Black & white",
-                "Conversion and the grayscale mixer are not mapped.",
+                "Conversion and the eight band weights map to GreyCard's black and white; its band gain is in stops rather than Oklab L steps.",
                 ["ConvertToGrayscale", "GrayscaleMix"],
                 e => e.ConvertToGrayscale || !e.GrayscaleMix.IsNeutral,
                 e =>
@@ -458,7 +458,7 @@ namespace Fujify.Services.PhotoEditor
                     e.GreyCardGrainKind = GrainKind.Cubic;
                 }),
             new(EditControlGroup.OpticalEffects, "Optical effects",
-                "Diffusion, halation, bleach bypass and fade are not available with the GreyCard engine.",
+                "Diffusion, halation, bleach bypass and fade map to GreyCard's optical finish, after the look table and before the grain.",
                 ["HighlightDiffusion", "Halation", "BleachBypass", "Fade"],
                 e => MathF.Abs(e.HighlightDiffusion) > 0.01f ||
                      MathF.Abs(e.Halation) > 0.01f ||

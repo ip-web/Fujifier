@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -170,6 +170,22 @@ namespace Fujify.Tests
                 string mapped = GreyCardEditMapper.ToJson(edit);
                 Assert.True(baseline == mapped,
                     $"{definition.Group} changed the edit sent to GreyCard:\n{baseline}\n{mapped}");
+            }
+        }
+
+        [Fact]
+        public void MapperNotesDoNotContradictTheCapabilityTable()
+        {
+            RenderEngineControls grey = GreyCardEditControls.Controls;
+
+            foreach (EditControlDefinition definition in EditControlCatalog.All)
+            {
+                if (!grey.IsEnabled(definition.Group)) continue;
+
+                string note = definition.MapperNote;
+                Assert.DoesNotContain("not available", note, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("not implemented", note, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("not mapped", note, StringComparison.OrdinalIgnoreCase);
             }
         }
 
