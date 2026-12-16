@@ -239,6 +239,50 @@ namespace Fujify.Tests
             }
         }
 
+        [Fact]
+        public void DngMetadataEditor_DeepExistingXmp_FallsBackToTheDefaultXmp()
+        {
+            string deepXmp = BuildDeepXmp(4000);
+            Assert.False(DngMetadataEditor.IsXmlWithinNestingLimit(deepXmp, 256));
+
+            string result = DngMetadataEditor.MergeCameraProfilesIntoXmp(
+                deepXmp, "FUJIFILM", "X-T5", "Fujifilm X-T5");
+
+            Assert.Contains("UniqueCameraModel>Fujifilm X-T5</", result);
+            Assert.Contains("CameraProfiles", result);
+            Assert.DoesNotContain("DeepLook", result);
+        }
+
+        [Fact]
+        public void DngMetadataEditor_DeepSidecarXmp_IsIgnoredWithoutSerializingTheDeepTree()
+        {
+            string deepSidecar = BuildDeepXmp(4000);
+
+            string result = DngMetadataEditor.MergeCameraProfilesIntoXmp(
+                existingXmp: null,
+                make: "FUJIFILM",
+                model: "X-T5",
+                uniqueModel: "Fujifilm X-T5",
+                sidecarXmp: deepSidecar);
+
+            Assert.Contains("UniqueCameraModel>Fujifilm X-T5</", result);
+            Assert.Contains("CameraProfiles", result);
+            Assert.DoesNotContain("DeepLook", result);
+        }
+
+        private static string BuildDeepXmp(int nestingDepth)
+        {
+            var sb = new StringBuilder();
+            sb.Append("<x:xmpmeta xmlns:x='adobe:ns:meta/'>");
+            sb.Append("<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>");
+            sb.Append("<rdf:Description rdf:about='' xmlns:crs='http://ns.adobe.com/camera-raw-settings/1.0/' crs:LookName='DeepLook'>");
+            for (int i = 0; i < nestingDepth; i++) sb.Append("<n>");
+            sb.Append("deep");
+            for (int i = 0; i < nestingDepth; i++) sb.Append("</n>");
+            sb.Append("</rdf:Description></rdf:RDF></x:xmpmeta>");
+            return sb.ToString();
+        }
+
         private static string FindRepoRoot()
         {
             string? dir = AppContext.BaseDirectory;

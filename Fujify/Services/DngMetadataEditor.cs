@@ -24,6 +24,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml;
 using System.Xml.Linq;
 using Fujify.Common;
 
@@ -751,7 +752,9 @@ namespace Fujify.Services
                     if (xmpStart >= 0 && xmpEnd > xmpStart)
                     {
                         string xmlContent = existingXmp.Substring(xmpStart, xmpEnd + "</x:xmpmeta>".Length - xmpStart);
-                        doc = XDocument.Parse(xmlContent);
+                        doc = IsXmlWithinNestingLimit(xmlContent, MaxXmpNestingDepth)
+                            ? XDocument.Parse(xmlContent)
+                            : XDocument.Parse(BuildDefaultXmpXml(make, model, uniqueModel));
                     }
                     else
                     {
@@ -935,6 +938,11 @@ namespace Fujify.Services
                     }
                 }
 
+                if (!IsXmlWithinNestingLimit(xmlToParse, MaxXmpNestingDepth))
+                {
+                    return;
+                }
+
                 var sidecarDoc = XDocument.Parse(xmlToParse);
                 XNamespace photoshop = "http://ns.adobe.com/photoshop/1.0/";
 
@@ -978,6 +986,47 @@ namespace Fujify.Services
             catch
             {
                 // Gracefully ignore malformed sidecar XML
+            }
+        }
+
+        /// <summary>
+        /// Maximum element nesting accepted from an embedded/sidecar XMP packet.
+        /// XDocument.ToString() serialises recursively, so a pathologically deep
+        /// document must be rejected before it reaches the serialiser.
+        /// </summary>
+        private const int MaxXmpNestingDepth = 256;
+
+        /// <summary>
+        /// Iteratively pre-scans an XML string (XmlReader is not recursive) and
+        /// returns false when the element depth exceeds <paramref name="maxDepth"/>.
+        /// Malformed XML also returns false.
+        /// </summary>
+        internal static bool IsXmlWithinNestingLimit(string xml, int maxDepth)
+        {
+            try
+            {
+                var settings = new XmlReaderSettings
+                {
+                    DtdProcessing = DtdProcessing.Ignore,
+                    XmlResolver = null,
+                    IgnoreComments = true,
+                    IgnoreProcessingInstructions = true,
+                    IgnoreWhitespace = true
+                };
+                using var stringReader = new StringReader(xml);
+                using var reader = XmlReader.Create(stringReader, settings);
+                while (reader.Read())
+                {
+                    if (reader.Depth > maxDepth)
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            catch (XmlException)
+            {
+                return false;
             }
         }
 
