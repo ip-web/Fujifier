@@ -79,6 +79,41 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task QuickProcessViewModel_RestartAfterCompletion_RaisesProcessingStateChanges()
+        {
+            var mockSettings = new MockSettingsService();
+            var vm = new QuickProcessViewModel(initialFiles: null, showOptions: false, settingsService: mockSettings);
+
+            // Empty run completes after the quiet-window delay.
+            await vm.StartAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(vm.IsCompleted);
+            Assert.False(vm.IsProcessing);
+            Assert.False(vm.IsProgressIndeterminate);
+
+            var changed = new List<string?>();
+            var completedAgain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.PropertyChanged += (s, e) =>
+            {
+                changed.Add(e.PropertyName);
+                if (e.PropertyName == nameof(QuickProcessViewModel.IsCompleted) && vm.IsCompleted)
+                {
+                    completedAgain.TrySetResult();
+                }
+            };
+
+            vm.AddFiles(Array.Empty<string>());
+
+            // The restarted run must notify the bindings (Cancel visible, Done hidden) and reset progress.
+            Assert.False(vm.IsCompleted);
+            Assert.True(vm.IsProcessing);
+            Assert.True(vm.IsProgressIndeterminate);
+            Assert.Contains(nameof(QuickProcessViewModel.IsCompleted), changed);
+            Assert.Contains(nameof(QuickProcessViewModel.IsProcessing), changed);
+
+            await completedAgain.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+
+        [Fact]
         public async Task QuickProcessViewModel_ConcurrentAddFiles_ThreadSafeAndLossless()
         {
             var tempDir = Path.Combine(Path.GetTempPath(), $"fujify_test_{Guid.NewGuid():N}");
