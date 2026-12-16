@@ -889,13 +889,19 @@ namespace Fujify.Views
             }
         }
 
-        private void ApplyMatrix(double scale, double panX, double panY)
+        private void ApplyMatrix(double scale, double panX, double panY, bool refreshImageOverlays = true)
         {
             if (_imageStageCanvas == null) return;
             _imageStageCanvas.RenderTransformOrigin = RelativePoint.TopLeft;
             _imageStageCanvas.RenderTransform = new MatrixTransform(new Matrix(scale, 0.0, 0.0, scale, panX, panY));
-            UpdateCropOverlay();
-            UpdateMaskOverlay();
+            // The crop/mask/spot overlays live inside the transformed stage, and
+            // their image-space geometry depends only on the scale. Pan-only
+            // matrices therefore do not need to rebuild them.
+            if (refreshImageOverlays)
+            {
+                UpdateCropOverlay();
+                UpdateMaskOverlay();
+            }
             UpdateSplitWipeOverlay();
         }
 
@@ -1477,7 +1483,7 @@ namespace Fujify.Views
                 double dy = Math.Abs(e.Delta.Y) > 1e-4 ? e.Delta.Y : e.Delta.X;
                 _panY += dy * scrollStep;
                 ClampPan(vpW, vpH, refW, refH, _appliedScale);
-                ApplyMatrix(_appliedScale, _panX, _panY);
+                ApplyMatrix(_appliedScale, _panX, _panY, refreshImageOverlays: false);
                 NotifyViewportRoi(vpW, vpH, refW, refH, _appliedScale);
                 e.Handled = true;
                 return;
@@ -1488,7 +1494,7 @@ namespace Fujify.Views
                 double dx = Math.Abs(e.Delta.X) > Math.Abs(e.Delta.Y) ? e.Delta.X : e.Delta.Y;
                 _panX += dx * scrollStep;
                 ClampPan(vpW, vpH, refW, refH, _appliedScale);
-                ApplyMatrix(_appliedScale, _panX, _panY);
+                ApplyMatrix(_appliedScale, _panX, _panY, refreshImageOverlays: false);
                 NotifyViewportRoi(vpW, vpH, refW, refH, _appliedScale);
                 e.Handled = true;
                 return;
@@ -1912,7 +1918,7 @@ namespace Fujify.Views
             _panX = panX;
             _panY = panY;
             ClampPan(vpW, vpH, refWPan, refHPan, _appliedScale);
-            ApplyMatrix(_appliedScale, _panX, _panY);
+            ApplyMatrix(_appliedScale, _panX, _panY, refreshImageOverlays: false);
             NotifyViewportRoi(vpW, vpH, refWPan, refHPan, _appliedScale);
             e.Handled = true;
         }
