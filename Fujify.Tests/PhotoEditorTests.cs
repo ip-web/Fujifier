@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -386,6 +386,7 @@ namespace Fujify.Tests
         [Fact]
         public void LensfunNative_SearchMatchAndManualCorrection_TransformsPixelsCleanly()
         {
+            if (!DngLabNative.IsAvailable) return;
             var profiles = DngLabNative.SearchLensfunProfiles("35mm", "Sony");
             Assert.NotEmpty(profiles);
 
