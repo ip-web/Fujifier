@@ -650,6 +650,7 @@ namespace Fujify.Views
             _lastRefWidth = 0;
             _lastRefHeight = 0;
             _lastLayoutCompact = null;
+            _pendingSpotSourcePt = null;
             if (_previewImage != null)
             {
                 _previewImage.RenderTransform = null;
@@ -664,6 +665,7 @@ namespace Fujify.Views
         {
             if (e.PropertyName is nameof(PhotoEditorViewModel.SelectedPhoto))
             {
+                _pendingSpotSourcePt = null;
                 if (_previewImage != null)
                 {
                     _previewImage.RenderTransform = null;
@@ -723,8 +725,10 @@ namespace Fujify.Views
                 UpdateMaskOverlay();
             }
             else if (e.PropertyName is nameof(PhotoEditorViewModel.IsSpotMode)
-                or nameof(PhotoEditorViewModel.IsRedEyeMode))
+                or nameof(PhotoEditorViewModel.IsRedEyeMode)
+                or nameof(PhotoEditorViewModel.ActiveSpotMode))
             {
+                _pendingSpotSourcePt = null;
                 if (_boundVm?.IsSpotMode == true || _boundVm?.IsRedEyeMode == true)
                 {
                     var sv = this.FindControl<ScrollViewer>("InspectorScrollViewer");

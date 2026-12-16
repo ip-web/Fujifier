@@ -669,6 +669,7 @@ namespace Fujify.Views
             _draggingMaskComp = null;
             _activeBrushStroke = null;
             _activeSpot = null;
+            _pendingSpotSourcePt = null;
             if (pointer != null) pointer.Capture(null);
             SetViewportCursor(Cursor.Default);
 
