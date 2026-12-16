@@ -1007,7 +1007,13 @@ namespace Fujify.Services.PhotoEditor
             };
             byte[] error = new byte[1024];
             int code = gc_viewport_adapter_info(ref request, ref info, error, (UIntPtr)error.Length);
-            if (code != Ok) return null;
+            if (code != Ok)
+            {
+                AppLog.Warn(
+                    "GreyCard",
+                    $"Viewport adapter query failed (code {code}): {ErrorText(error)}");
+                return null;
+            }
             int end = Array.IndexOf(info.AdapterName, (byte)0);
             if (end < 0) end = info.AdapterName.Length;
             return new GreyCardViewportAdapter(
@@ -1053,7 +1059,13 @@ namespace Fujify.Services.PhotoEditor
             };
             byte[] error = new byte[1024];
             int code = gc_viewport_plan(ref request, ref plan, error, (UIntPtr)error.Length);
-            if (code != Ok) return null;
+            if (code != Ok)
+            {
+                AppLog.Warn(
+                    "GreyCard",
+                    $"Viewport plan query failed (code {code}): {ErrorText(error)}");
+                return null;
+            }
             int end = Array.IndexOf(plan.Reason, (byte)0);
             if (end < 0) end = plan.Reason.Length;
             return new GreyCardViewportPlan(
