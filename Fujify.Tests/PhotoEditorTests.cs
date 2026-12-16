@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Fujify.Models;
 using Fujify.Services;
@@ -1025,6 +1026,96 @@ namespace Fujify.Tests
                 Assert.NotNull(crossParams);
                 Assert.Equal(-0.75f, crossParams!.ExposureEv, 2);
                 Assert.Equal(22f, crossParams.Clarity, 2);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void PhotoCatalogService_IndexPreservesLookupPrecedence()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_catalog_index_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string photoDir = Path.Combine(tempDir, "Shoot");
+                Directory.CreateDirectory(photoDir);
+
+                string exactPath = Path.Combine(photoDir, "Exact.ARW");
+                string casePath = Path.Combine(photoDir, "Case.ARW");
+                string volPath = Path.Combine(photoDir, "Vol.ARW");
+                string namePath = Path.Combine(photoDir, "Name.ARW");
+                string ambPath = Path.Combine(photoDir, "Amb.ARW");
+                string dupPath = Path.Combine(photoDir, "Dup.ARW");
+                File.WriteAllBytes(exactPath, new byte[100]);
+                File.WriteAllBytes(casePath, new byte[100]);
+                File.WriteAllBytes(volPath, new byte[50]);
+                File.WriteAllBytes(namePath, new byte[42]);
+                File.WriteAllBytes(ambPath, new byte[22]);
+                File.WriteAllBytes(dupPath, new byte[7]);
+
+                string exactPortable = PhotoCatalogService.NormalizePortablePath(exactPath);
+                string casePortable = PhotoCatalogService.NormalizePortablePath(casePath).ToUpperInvariant();
+                string volRel = PhotoCatalogService.ExtractVolumeRelativePath(volPath);
+                string ambRel = PhotoCatalogService.ExtractVolumeRelativePath(ambPath);
+
+                var document = new PhotoCatalogDocument
+                {
+                    LastPlatform = "macOS",
+                    Entries =
+                    [
+                        // Exact portable path wins over every fuzzier match.
+                        new CatalogPhotoEntry { PortablePath = exactPortable, EditParameters = new RawEditParameters { ExposureEv = 1f } },
+                        new CatalogPhotoEntry { PortablePath = exactPortable.ToUpperInvariant(), EditParameters = new RawEditParameters { ExposureEv = 2f } },
+                        new CatalogPhotoEntry { PortablePath = "/elsewhere/Exact.ARW", VolumeRelativePath = PhotoCatalogService.ExtractVolumeRelativePath(exactPath), EditParameters = new RawEditParameters { ExposureEv = 3f } },
+                        new CatalogPhotoEntry { PortablePath = "/other/Exact.ARW", VolumeRelativePath = "other/Exact.ARW", FileName = "Exact.ARW", FileSizeBytes = 100, EditParameters = new RawEditParameters { ExposureEv = 4f } },
+                        // Case-insensitive portable path when the exact case does not exist.
+                        new CatalogPhotoEntry { PortablePath = casePortable, EditParameters = new RawEditParameters { ExposureEv = 5f } },
+                        // Volume-relative match before filename+size.
+                        new CatalogPhotoEntry { PortablePath = "/elsewhere/Vol.ARW", VolumeRelativePath = volRel, FileName = "Vol.ARW", FileSizeBytes = 50, EditParameters = new RawEditParameters { ExposureEv = 6f } },
+                        // Unique filename+size when neither path matches.
+                        new CatalogPhotoEntry { PortablePath = "/elsewhere/Name.ARW", VolumeRelativePath = "elsewhere/Name.ARW", FileName = "Name.ARW", FileSizeBytes = 42, EditParameters = new RawEditParameters { ExposureEv = 7f } },
+                        // Ambiguous volume-relative path resolves by size.
+                        new CatalogPhotoEntry { PortablePath = "/a/Amb.ARW", VolumeRelativePath = ambRel, FileName = "Amb.ARW", FileSizeBytes = 11, EditParameters = new RawEditParameters { ExposureEv = 8f } },
+                        new CatalogPhotoEntry { PortablePath = "/b/Amb.ARW", VolumeRelativePath = ambRel, FileName = "Amb.ARW", FileSizeBytes = 22, EditParameters = new RawEditParameters { ExposureEv = 9f } },
+                        // Ambiguous filename+size must not match at all.
+                        new CatalogPhotoEntry { PortablePath = "/a/Dup.ARW", VolumeRelativePath = "a/Dup.ARW", FileName = "Dup.ARW", FileSizeBytes = 7, EditParameters = new RawEditParameters { ExposureEv = 10f } },
+                        new CatalogPhotoEntry { PortablePath = "/b/Dup.ARW", VolumeRelativePath = "b/Dup.ARW", FileName = "Dup.ARW", FileSizeBytes = 7, EditParameters = new RawEditParameters { ExposureEv = 11f } },
+                    ]
+                };
+
+                string catalogPath = Path.Combine(tempDir, "editor-catalog.json");
+                File.WriteAllText(catalogPath, JsonSerializer.Serialize(document));
+
+                var service = new PhotoCatalogService(catalogPath);
+
+                Assert.True(service.TryGetParameters(exactPath, out var exact, 100));
+                Assert.Equal(1f, exact!.ExposureEv);
+
+                Assert.True(service.TryGetParameters(casePath, out var caseInsensitive, 100));
+                Assert.Equal(5f, caseInsensitive!.ExposureEv);
+
+                Assert.True(service.TryGetParameters(volPath, out var volumeRelative, 50));
+                Assert.Equal(6f, volumeRelative!.ExposureEv);
+
+                Assert.True(service.TryGetParameters(namePath, out var byName, 42));
+                Assert.Equal(7f, byName!.ExposureEv);
+
+                Assert.True(service.TryGetParameters(ambPath, out var ambiguousVolume, 22));
+                Assert.Equal(9f, ambiguousVolume!.ExposureEv);
+
+                Assert.False(service.TryGetParameters(dupPath, out _, 7));
+
+                // Upsert must update the indexes in place, not append a duplicate entry.
+                service.UpsertEntry(exactPath, new RawEditParameters { ExposureEv = 12f });
+                service.FlushSave();
+                var reloaded = new PhotoCatalogService(catalogPath);
+                Assert.True(reloaded.TryGetParameters(exactPath, out var updated, 100));
+                Assert.Equal(12f, updated!.ExposureEv);
+                Assert.True(reloaded.TryGetParameters(volPath, out var volAfterUpsert, 50));
+                Assert.Equal(6f, volAfterUpsert!.ExposureEv);
             }
             finally
             {

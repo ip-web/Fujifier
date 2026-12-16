@@ -655,7 +655,8 @@ namespace Fujify.ViewModels
                         {
                             try { size = new FileInfo(path).Length; } catch { }
                         }
-                        bool edited = _catalogService.TryGetParameters(path, out _);
+                        // The enumeration already knows the size; don't stat the file again per catalog lookup.
+                        bool edited = _catalogService.TryGetParameters(path, out _, size > 0 ? size : null);
                         items.Add(new LibraryPhotoItem(path, size, edited));
                     }
 
