@@ -370,6 +370,35 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void OpticalEffectsRoundTrip()
+        {
+            var edit = new RawEditParameters
+            {
+                BleachBypass = 25f,
+                Fade = 40f,
+                HighlightDiffusion = 55f,
+                Halation = 70f
+            };
+
+            string json = GreyCardEditMapper.ToJson(edit);
+            using (var doc = JsonDocument.Parse(json))
+            {
+                JsonElement root = doc.RootElement;
+                Assert.Equal(0.25f, root.GetProperty("bleach_bypass").GetSingle(), 4);
+                Assert.Equal(0.40f, root.GetProperty("fade").GetSingle(), 4);
+                Assert.Equal(0.55f, root.GetProperty("highlight_diffusion").GetSingle(), 4);
+                Assert.Equal(0.70f, root.GetProperty("halation").GetSingle(), 4);
+            }
+
+            var back = GreyCardEditMapper.FromJson(json);
+            Assert.NotNull(back);
+            Assert.Equal(25f, back!.Edit.BleachBypass, 3);
+            Assert.Equal(40f, back.Edit.Fade, 3);
+            Assert.Equal(55f, back.Edit.HighlightDiffusion, 3);
+            Assert.Equal(70f, back.Edit.Halation, 3);
+        }
+
+        [Fact]
         public void DetailUnitsAndRoundTrip()
         {
             var edit = new RawEditParameters

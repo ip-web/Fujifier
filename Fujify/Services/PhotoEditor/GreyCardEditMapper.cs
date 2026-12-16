@@ -247,6 +247,7 @@ namespace Fujify.Services.PhotoEditor
                 ReadGrain(root, edit);
                 ReadCalibration(root, edit);
                 ReadPointColor(root, edit);
+                ReadOptics(root, edit);
                 if (root.TryGetProperty("geometry", out JsonElement geometry) &&
                     geometry.ValueKind == JsonValueKind.Object)
                 {
@@ -1023,6 +1024,17 @@ namespace Fujify.Services.PhotoEditor
                     LumRange = Clamp(ReadFloat(s, "lum_range", 50f), 0f, 100f)
                 });
             }
+        }
+
+        /// <summary>Reads the four optical-finish fields <see cref="WriteOptics"/>
+        /// writes at the root, 0..1 back to the slider's 0..100.</summary>
+        private static void ReadOptics(JsonElement root, RawEditParameters edit)
+        {
+            edit.BleachBypass = Clamp(ReadFloat(root, "bleach_bypass", 0f) * 100f, 0f, 100f);
+            edit.Fade = Clamp(ReadFloat(root, "fade", 0f) * 100f, 0f, 100f);
+            edit.HighlightDiffusion = Clamp(
+                ReadFloat(root, "highlight_diffusion", 0f) * 100f, 0f, 100f);
+            edit.Halation = Clamp(ReadFloat(root, "halation", 0f) * 100f, 0f, 100f);
         }
 
         /// <summary>The picked color a target names, for the swatch
