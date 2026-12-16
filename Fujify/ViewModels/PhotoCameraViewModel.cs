@@ -1206,6 +1206,7 @@ namespace Fujify.ViewModels
                 camera.WbShiftR = _recipe.WbShiftRed;
                 camera.WbShiftB = _recipe.WbShiftBlue;
                 camera.Tint = _recipe.Tint;
+                camera.WhiteBalanceKelvin = _recipe.TemperatureKelvin;
             });
         }
 
@@ -1648,6 +1649,8 @@ namespace Fujify.ViewModels
                     _hwSettings.WhiteBalanceKelvin = c;
                     OnPropertyChanged();
                     BakeRecipe();
+                    PushHardwareSettings();
+                    PersistCameraLook();
                     NotifyWhiteBalancePresetFlags();
                 }
             }
@@ -3243,6 +3246,8 @@ namespace Fujify.ViewModels
             RefreshSpektrafilmControls();
             RequestSpektrafilmPreviewLut();
             BakeRecipe();
+            _hwSettings.WhiteBalanceKelvin = _recipe.TemperatureKelvin;
+            PushHardwareSettings();
             StatusMessage = $"Applied recipe: {item.Name}";
             PersistCameraLook();
         }
@@ -3302,6 +3307,8 @@ namespace Fujify.ViewModels
             RefreshSpektrafilmControls(resetTuning: engine == RenderingEngine.Spektrafilm);
             RequestSpektrafilmPreviewLut();
             BakeRecipe();
+            _hwSettings.WhiteBalanceKelvin = _recipe.TemperatureKelvin;
+            PushHardwareSettings();
             PersistCameraLook();
         }
 
@@ -3532,11 +3539,6 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(EvDisplayText));
             IsAutoWhiteBalance = camera.WhiteBalanceAuto;
             _hwSettings.WhiteBalanceKelvin = camera.WhiteBalanceKelvin;
-            if (!camera.WhiteBalanceAuto)
-            {
-                // Manual WB restores the persisted Kelvin on the film recipe too.
-                TemperatureKelvin = camera.WhiteBalanceKelvin;
-            }
             NotifyWhiteBalancePresetFlags();
             _hwSettings.Iso = camera.Iso;
             OnPropertyChanged(nameof(Iso));
@@ -3544,6 +3546,13 @@ namespace Fujify.ViewModels
             _hwSettings.ShutterSeconds = camera.ShutterSeconds;
 
             ApplyPersistedCameraLook(camera);
+            if (!camera.WhiteBalanceAuto)
+            {
+                // Manual WB restores the persisted Kelvin on the film recipe too. Do this after
+                // ApplyPersistedCameraLook so the setter's look persistence cannot overwrite the
+                // look fields before they have been read back from settings.
+                TemperatureKelvin = camera.WhiteBalanceKelvin;
+            }
             // Persist the validated/clamped look so a rejected stock/film id does not linger.
             PersistCameraLook();
 
