@@ -592,7 +592,7 @@ public class MainActivity : AvaloniaMainActivity
         if (uris.Count == 0) return;
 
         // Process incoming URIs on a background thread so UI doesn't block while streaming
-        Task.Run(() =>
+        Task.Run(async () =>
         {
             var stagedPaths = new List<string>();
             string stagingDir = DialogService.GetStagingDirectory();
@@ -601,7 +601,7 @@ public class MainActivity : AvaloniaMainActivity
             {
                 try
                 {
-                    string staged = StageUri(uri, stagingDir);
+                    string staged = await StageUriAsync(uri, stagingDir).ConfigureAwait(false);
                     if (!string.IsNullOrEmpty(staged) && File.Exists(staged))
                     {
                         stagedPaths.Add(staged);
@@ -630,7 +630,7 @@ public class MainActivity : AvaloniaMainActivity
         });
     }
 
-    private string StageUri(global::Android.Net.Uri uri, string stagingDir)
+    private async Task<string> StageUriAsync(global::Android.Net.Uri uri, string stagingDir)
     {
         if (uri.Scheme == "file")
         {
@@ -677,21 +677,19 @@ public class MainActivity : AvaloniaMainActivity
             fileName = $"shared_{Guid.NewGuid():N}.raw";
         }
 
-        foreach (char c in Path.GetInvalidFileNameChars())
-        {
-            fileName = fileName.Replace(c, '_');
-        }
-
-        string destFilePath = Path.Combine(stagingDir, fileName);
-
+        string destFilePath;
         if (ContentResolver != null)
         {
             using var inStream = ContentResolver.OpenInputStream(uri);
-            if (inStream != null)
+            if (inStream == null)
             {
-                using var outStream = File.Create(destFilePath);
-                inStream.CopyTo(outStream);
+                return string.Empty;
             }
+            destFilePath = await DialogService.StageFileAsync(inStream, fileName, stagingDir).ConfigureAwait(false);
+        }
+        else
+        {
+            return string.Empty;
         }
 
         if (!File.Exists(destFilePath))
@@ -705,8 +703,9 @@ public class MainActivity : AvaloniaMainActivity
             string detected = DialogService.DetectRawExtension(destFilePath);
             if (!string.IsNullOrEmpty(detected) && !detected.Equals(".raw", StringComparison.OrdinalIgnoreCase))
             {
-                string renamed = Path.ChangeExtension(destFilePath, detected);
-                if (File.Exists(renamed)) File.Delete(renamed);
+                string renamed = DialogService.GetUniqueStagingPath(
+                    stagingDir,
+                    Path.ChangeExtension(Path.GetFileName(destFilePath), detected));
                 File.Move(destFilePath, renamed);
                 destFilePath = renamed;
             }

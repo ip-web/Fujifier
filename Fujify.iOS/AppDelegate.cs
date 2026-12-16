@@ -458,10 +458,14 @@ public class AppDelegate : AvaloniaAppDelegate<App>
                 fileName = $"shared_{Guid.NewGuid():N}.raw";
             }
 
-            string destPath = Path.Combine(stagingDir, fileName);
-
-            // Copy file to staging directory to release file lock / inbox sandbox
-            File.Copy(sourcePath, destPath, true);
+            // Copy file to staging directory to release file lock / inbox sandbox.
+            // The shared helper sanitises the provider-supplied name and never overwrites
+            // another staged import with the same display name.
+            string destPath;
+            using (var sourceStream = File.OpenRead(sourcePath))
+            {
+                destPath = DialogService.StageFileAsync(sourceStream, fileName, stagingDir).GetAwaiter().GetResult();
+            }
 
             // Detect extension from magic bytes if extension is missing or generic
             string ext = Path.GetExtension(destPath);
@@ -470,8 +474,9 @@ public class AppDelegate : AvaloniaAppDelegate<App>
                 string detected = DialogService.DetectRawExtension(destPath);
                 if (!string.IsNullOrEmpty(detected) && !detected.Equals(".raw", StringComparison.OrdinalIgnoreCase))
                 {
-                    string renamed = Path.ChangeExtension(destPath, detected);
-                    if (File.Exists(renamed)) File.Delete(renamed);
+                    string renamed = DialogService.GetUniqueStagingPath(
+                        stagingDir,
+                        Path.ChangeExtension(Path.GetFileName(destPath), detected));
                     File.Move(destPath, renamed);
                     destPath = renamed;
                 }
