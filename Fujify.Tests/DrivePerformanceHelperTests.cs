@@ -17,6 +17,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+using System.IO;
 using Fujify.Common;
 using Xunit;
 
@@ -52,6 +53,32 @@ namespace Fujify.Tests
             ];
 
             Assert.Equal("8:33", DrivePerformanceHelper.FindMountDeviceForPath("/media/My Disk/DCIM/a.raw", mountInfo));
+        }
+
+        [Fact]
+        public void IsRemovableOrSlowDrive_OnLinux_UsesTheDiskBackingTheFilePath_NotTheVolumeRoot()
+        {
+            string[] mountInfo =
+            [
+                "23 1 8:0 / / rw,relatime - ext4 /dev/root rw",
+                "25 23 8:17 / /mnt/hdd rw,relatime - xfs /dev/sdb1 rw"
+            ];
+
+            // The HDD is the only rotational disk.
+            bool Probe(string path) =>
+                DrivePerformanceHelper.FindMountDeviceForPath(path, mountInfo) == "8:17";
+
+            string fullPath = "/mnt/hdd/photos/a.raw";
+            const string root = "/"; // what Path.GetPathRoot returns on Linux, for every path
+
+            Assert.True(DrivePerformanceHelper.IsRemovableOrSlowDrive(
+                DriveType.Fixed, isWindows: false, isLinux: true, fullPath, root,
+                hasSeekPenalty: _ => false, isRotational: Probe));
+
+            // Passing the volume root instead of the file would silently report the SSD system disk.
+            Assert.False(DrivePerformanceHelper.IsRemovableOrSlowDrive(
+                DriveType.Fixed, isWindows: false, isLinux: true, root, root,
+                hasSeekPenalty: _ => false, isRotational: Probe));
         }
 
         [Fact]

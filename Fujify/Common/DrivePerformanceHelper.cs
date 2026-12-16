@@ -94,27 +94,54 @@ namespace Fujify.Common
 
                 var drive = new DriveInfo(root);
 
-                // Removable media (SD Card, USB flash, CFexpress adapter, Camera mass storage)
-                if (drive.DriveType == DriveType.Removable || drive.DriveType == DriveType.Network)
-                {
-                    return true;
-                }
-
-                // Windows seek penalty detection (mechanical HDD vs solid state SSD)
-                if (OperatingSystem.IsWindows() && HasSeekPenaltyWindows(root))
-                {
-                    return true;
-                }
-
-                // Linux rotational device detection
-                if (OperatingSystem.IsLinux() && IsRotationalLinux(root))
-                {
-                    return true;
-                }
+                return IsRemovableOrSlowDrive(
+                    drive.DriveType,
+                    isWindows: OperatingSystem.IsWindows(),
+                    isLinux: OperatingSystem.IsLinux(),
+                    fullPath,
+                    root,
+                    hasSeekPenalty: HasSeekPenaltyWindows,
+                    isRotational: IsRotationalLinux);
             }
             catch (Exception ex)
             {
                 Debug.WriteLine($"[DrivePerformanceHelper] Error evaluating drive speed for '{filePath}': {ex.Message}");
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Platform-independent decision behind <see cref="IsRemovableOrSlowDrive"/>, with the
+        /// probes injected. The rotational probe must receive the file path, never the volume
+        /// root: on Linux <see cref="Path.GetPathRoot(string)"/> always returns "/" and would
+        /// report the system disk instead of the disk that actually holds the photo.
+        /// </summary>
+        internal static bool IsRemovableOrSlowDrive(
+            DriveType driveType,
+            bool isWindows,
+            bool isLinux,
+            string fullPath,
+            string root,
+            Func<string, bool> hasSeekPenalty,
+            Func<string, bool> isRotational)
+        {
+            // Removable media (SD Card, USB flash, CFexpress adapter, Camera mass storage)
+            if (driveType == DriveType.Removable || driveType == DriveType.Network)
+            {
+                return true;
+            }
+
+            // Windows seek penalty detection (mechanical HDD vs solid state SSD)
+            if (isWindows && hasSeekPenalty(root))
+            {
+                return true;
+            }
+
+            // Linux rotational device detection: resolve the mount backing the file.
+            if (isLinux && isRotational(fullPath))
+            {
+                return true;
             }
 
             return false;
@@ -177,7 +204,7 @@ namespace Fujify.Common
                     if (drive.DriveType == DriveType.Removable) return "SD Card / Removable Media";
                     if (drive.DriveType == DriveType.Network) return "Network Share (NAS)";
                     if (OperatingSystem.IsWindows() && HasSeekPenaltyWindows(root)) return "Mechanical Hard Drive (HDD)";
-                    if (OperatingSystem.IsLinux() && IsRotationalLinux(root)) return "Rotational Hard Drive (HDD)";
+                    if (OperatingSystem.IsLinux() && IsRotationalLinux(fullPath)) return "Rotational Hard Drive (HDD)";
                 }
             }
             catch { }
@@ -239,7 +266,7 @@ namespace Fujify.Common
             return false;
         }
 
-        private static bool IsRotationalLinux(string rootPath)
+        private static bool IsRotationalLinux(string path)
         {
             if (!OperatingSystem.IsLinux()) return false;
 
@@ -250,7 +277,7 @@ namespace Fujify.Common
                     // Ask which block device actually backs this path instead of checking
                     // every disk: an SSD system disk next to an HDD data disk used to
                     // throttle conversions for photos that live on the SSD.
-                    string? device = ResolveLinuxMountDevice(rootPath);
+                    string? device = ResolveLinuxMountDevice(path);
                     if (device != null)
                     {
                         bool? rotational = ReadLinuxRotational(device);
@@ -282,7 +309,9 @@ namespace Fujify.Common
         {
             try
             {
-                string fullPath = Path.GetFullPath(path).Replace('\\', '/');
+                string fullPath = Path.GetFullPath(path);
+                // A backslash is a legal filename character on Unix: only Windows uses it as a separator.
+                if (OperatingSystem.IsWindows()) fullPath = fullPath.Replace('\\', '/');
                 return FindMountDeviceForPath(fullPath, File.ReadLines("/proc/self/mountinfo"));
             }
             catch
