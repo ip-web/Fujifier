@@ -558,6 +558,47 @@ namespace Fujify.Tests
             }
         }
 
+        [Fact]
+        public async Task CompareRenderFailure_IsCaughtAndReported()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_compare_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                using var inline = new InlineUiDispatch();
+                var engine = new GatedPreviewEngine(greyCard: false) { ThrowOnNextNeutral = true };
+                var vm = NewVm(tempDir, seam: engine);
+                var item = new EditorPhotoItem(WriteEmptyFile(tempDir, "a.NEF"));
+                vm.Photos.Add(item);
+                SelectWithoutDecode(vm, item);
+                var raw = TinyRaw();
+                SetField(vm, "_activePreviewRaw", raw);
+                SetField(vm, "_activeDecodedRaw", raw);
+                SetField(vm, "_activeFullRaw", raw);
+                SetField(vm, "_activeDecodedPath", item.FilePath);
+
+                var reported = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                vm.PropertyChanged += (_, e) =>
+                {
+                    if (e.PropertyName == nameof(PhotoEditorViewModel.StatusMessage) &&
+                        vm.StatusMessage.StartsWith("Compare failed", StringComparison.Ordinal))
+                    {
+                        reported.TrySetResult();
+                    }
+                };
+
+                vm.IsComparingOriginal = true;
+                await reported.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.True(vm.IsComparingOriginal);
+                Assert.StartsWith("Compare failed", vm.StatusMessage);
+                Assert.False(vm.IsRendering);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
         /// <summary>
         /// RenderPreviewAsync (neutral compare requests only) can hold the
         /// first call until the test releases it; later calls answer at once
@@ -568,13 +609,26 @@ namespace Fujify.Tests
             private readonly RecordingFakeSeam _inner = new();
             private readonly TaskCompletionSource _releaseFirst =
                 new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly bool _greyCard;
             private int _neutralCalls;
+
+            public GatedPreviewEngine(bool greyCard = true)
+            {
+                _greyCard = greyCard;
+            }
 
             public ManualResetEventSlim FirstNeutralEntered { get; } = new(false);
             public TaskCompletionSource ReleaseFirst => _releaseFirst;
+            public bool ThrowOnNextNeutral { get; set; }
 
-            public RenderEngineKind Kind => _inner.Kind;
-            public RenderEngineCapabilities Capabilities => _inner.Capabilities;
+            public RenderEngineKind Kind => _greyCard ? _inner.Kind : RenderEngineKind.Fujify;
+            public RenderEngineCapabilities Capabilities => _greyCard
+                ? _inner.Capabilities
+                : new RenderEngineCapabilities(
+                    RenderEngineKind.Fujify,
+                    IsAvailable: true, SupportsRoi: true, SupportsDraft: true,
+                    SupportsCompare: true, SupportsMaskOverlay: false, SupportsScopes: false,
+                    SupportsExport: false, FallbackReason: null, SupportsPreview: true);
 
             public Task<IOpenImage> OpenAsync(
                 string path, RenderOpenOptions? options = null, CancellationToken ct = default) =>
@@ -593,6 +647,13 @@ namespace Fujify.Tests
                 {
                     return _inner.RenderPreviewAsync(
                         image, edit, baseLiftEv, asShotKelvin, asShotTint, request, ct);
+                }
+
+                if (ThrowOnNextNeutral)
+                {
+                    ThrowOnNextNeutral = false;
+                    return Task.FromException<PreviewFrame>(
+                        new InvalidOperationException("compare render failed"));
                 }
 
                 int call = Interlocked.Increment(ref _neutralCalls);

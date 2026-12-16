@@ -1452,6 +1452,7 @@ namespace Fujify.ViewModels
         }
 
         private bool _isComparingOriginal;
+        private int _compareGeneration;
         public bool IsComparingOriginal
         {
             get => _isComparingOriginal;
@@ -1459,7 +1460,7 @@ namespace Fujify.ViewModels
             {
                 if (SetProperty(ref _isComparingOriginal, value))
                 {
-                    HandleCompareToggleAsync(value);
+                    StartCompareToggle(value);
                 }
             }
         }
@@ -4622,8 +4623,28 @@ namespace Fujify.ViewModels
             catch { }
         }
 
-        private async void HandleCompareToggleAsync(bool comparing)
+        private void StartCompareToggle(bool comparing)
         {
+            _ = ObserveCompareToggleAsync(comparing);
+        }
+
+        private async Task ObserveCompareToggleAsync(bool comparing)
+        {
+            try
+            {
+                await HandleCompareToggleAsync(comparing);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[PhotoEditor] compare toggle failed: {ex}");
+                UiDispatch.Post(() => StatusMessage = $"Compare failed: {ex.Message}");
+            }
+        }
+
+        private async Task HandleCompareToggleAsync(bool comparing)
+        {
+            int generation = Interlocked.Increment(ref _compareGeneration);
             var photo = SelectedPhoto;
             var activeRaw = _activeFullRaw ?? _activeDecodedRaw;
             if (photo == null || activeRaw == null)
@@ -4685,14 +4706,15 @@ namespace Fujify.ViewModels
             // 2. Fast Skia full-size JPEG cache decode (<25ms)
             if (photo.CachedCompareJpeg != null && string.Equals(photo.CachedCompareKey, key, StringComparison.Ordinal))
             {
-                byte[] jpeg = photo.CachedCompareJpeg;
-                var wb = await Task.Run(() => DecodeJpegToWriteableBitmap(jpeg));
-                if (!IsComparingOriginal || SelectedPhoto != photo) return;
-                if (wb != null)
+                byte[] cachedJpeg = photo.CachedCompareJpeg;
+                var cachedBitmap = await Task.Run(() => DecodeJpegToWriteableBitmap(cachedJpeg));
+                if (generation != Volatile.Read(ref _compareGeneration) ||
+                    !IsComparingOriginal || !ReferenceEquals(SelectedPhoto, photo)) return;
+                if (cachedBitmap != null)
                 {
-                    _cachedCompareBitmap = wb;
+                    _cachedCompareBitmap = cachedBitmap;
                     _cachedCompareKey = key;
-                    PreviewBitmap = wb;
+                    PreviewBitmap = cachedBitmap;
                     RoiPreviewBitmap = null;
                     if (photo.CachedCompareHistL != null) HistLumaPoints = photo.CachedCompareHistL;
                     if (photo.CachedCompareHistR != null) HistRedPoints = photo.CachedCompareHistR;
@@ -4713,60 +4735,58 @@ namespace Fujify.ViewModels
             }
 
             // 3. First-time generation: render full-res neutral compare once, cache as full-size JPEG + WriteableBitmap
-            IsRendering = true;
-            try
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var editSnapshot = photo.EditParameters.Clone();
+            float baseLift = photo.BaseLiftEv;
+            float asShotK = photo.AsShotKelvin;
+            float asShotTint = photo.AsShotTint;
+
+            var frame = await _renderEngineSeam.RenderPreviewAsync(
+                MemoryOpenImage.Wrap(activeRaw, activeRaw, hasFullResolution: false, sourcePath: null),
+                editSnapshot, baseLift, asShotK, asShotTint,
+                ApplyPreviewCapabilities(new RenderPreviewRequest(
+                    ForceNeutralCompare: true,
+                    ImageAlreadyTransformed: true)));
+            if (generation != Volatile.Read(ref _compareGeneration) ||
+                !IsComparingOriginal || !ReferenceEquals(SelectedPhoto, photo)) return;
+
+            var rendered = frame.ToRenderedPhotoResult();
+            var (wb, jpeg, histL, histR, histG, histB) = await Task.Run(() =>
             {
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                var editSnapshot = photo.EditParameters.Clone();
-                float baseLift = photo.BaseLiftEv;
-                float asShotK = photo.AsShotKelvin;
-                float asShotTint = photo.AsShotTint;
+                byte[] encoded = EncodeBgraToJpeg(rendered.BgraBytes, rendered.Width, rendered.Height, 92);
+                var bmp = CreateWriteableBitmap(rendered);
+                return (
+                    bmp,
+                    encoded,
+                    BuildHistogramPolygon(rendered.HistLuma),
+                    BuildHistogramPolygon(rendered.HistR),
+                    BuildHistogramPolygon(rendered.HistG),
+                    BuildHistogramPolygon(rendered.HistB));
+            });
+            sw.Stop();
 
-                var frame = await _renderEngineSeam.RenderPreviewAsync(
-                    MemoryOpenImage.Wrap(activeRaw, activeRaw, hasFullResolution: false, sourcePath: null),
-                    editSnapshot, baseLift, asShotK, asShotTint,
-                    ApplyPreviewCapabilities(new RenderPreviewRequest(
-                        ForceNeutralCompare: true,
-                        ImageAlreadyTransformed: true)));
-                var rendered = frame.ToRenderedPhotoResult();
-                var (wb, jpeg, histL, histR, histG, histB) = await Task.Run(() =>
-                {
-                    byte[] encoded = EncodeBgraToJpeg(rendered.BgraBytes, rendered.Width, rendered.Height, 92);
-                    var bmp = CreateWriteableBitmap(rendered);
-                    return (
-                        bmp,
-                        encoded,
-                        BuildHistogramPolygon(rendered.HistLuma),
-                        BuildHistogramPolygon(rendered.HistR),
-                        BuildHistogramPolygon(rendered.HistG),
-                        BuildHistogramPolygon(rendered.HistB));
-                });
-                sw.Stop();
+            if (generation != Volatile.Read(ref _compareGeneration) ||
+                !IsComparingOriginal || !ReferenceEquals(SelectedPhoto, photo)) return;
 
-                photo.CachedCompareJpeg = jpeg;
-                photo.CachedCompareKey = key;
-                photo.CachedCompareHistL = histL;
-                photo.CachedCompareHistR = histR;
-                photo.CachedCompareHistG = histG;
-                photo.CachedCompareHistB = histB;
+            photo.CachedCompareJpeg = jpeg;
+            photo.CachedCompareKey = key;
+            photo.CachedCompareHistL = histL;
+            photo.CachedCompareHistR = histR;
+            photo.CachedCompareHistG = histG;
+            photo.CachedCompareHistB = histB;
 
-                _cachedCompareBitmap = wb;
-                _cachedCompareKey = key;
+            _cachedCompareBitmap = wb;
+            _cachedCompareKey = key;
 
-                if (IsComparingOriginal && SelectedPhoto == photo)
-                {
-                    PreviewBitmap = wb;
-                    RoiPreviewBitmap = null;
-                    HistLumaPoints = histL;
-                    HistRedPoints = histR;
-                    HistGreenPoints = histG;
-                    HistBluePoints = histB;
-                    RenderTimingText = $"Original Reference • {sw.ElapsedMilliseconds} ms (cached)";
-                }
-            }
-            finally
+            if (IsComparingOriginal && ReferenceEquals(SelectedPhoto, photo))
             {
-                IsRendering = false;
+                PreviewBitmap = wb;
+                RoiPreviewBitmap = null;
+                HistLumaPoints = histL;
+                HistRedPoints = histR;
+                HistGreenPoints = histG;
+                HistBluePoints = histB;
+                RenderTimingText = $"Original Reference • {sw.ElapsedMilliseconds} ms (cached)";
             }
         }
 
