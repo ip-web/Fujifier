@@ -392,57 +392,67 @@ namespace Fujify.Tests
         [Fact]
         public async Task FileConflictQueuing_WhenApplyToAllChecked_DismissesQueuedTasksWithoutFurtherPrompts()
         {
-            var conflictLock = new SemaphoreSlim(1, 1);
-            ConflictChoice? batchConflictChoice = null;
-            int promptCount = 0;
-
-            async Task<ConflictChoice> SimulateFileConflictAsync(string filePath)
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_conflict_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
             {
-                var batchChoice = batchConflictChoice;
-                if (batchChoice.HasValue)
+                int promptCount = 0;
+                var dialog = new NoopDialogService
                 {
-                    return batchChoice.Value;
+                    OnPromptFileConflict = _ =>
+                    {
+                        Interlocked.Increment(ref promptCount);
+                        return new FileConflictResolution(ConflictChoice.Skip, applyToAll: true);
+                    }
+                };
+                var settings = new InMemorySettingsService();
+                var vm = new MainViewModel(dialogService: dialog, settingsService: settings);
+
+                string[] files = Enumerable.Range(1, 5)
+                    .Select(i => Path.Combine(tempDir, $"file{i}.arw"))
+                    .ToArray();
+                foreach (string path in files)
+                {
+                    File.WriteAllBytes(path, [1, 2, 3]);
+                    File.WriteAllBytes(Path.ChangeExtension(path, ".dng"), [4, 5, 6]);
                 }
 
-                await conflictLock.WaitAsync();
-                try
-                {
-                    batchChoice = batchConflictChoice;
-                    if (batchChoice.HasValue)
+                // Drive the same private multi-file overload that ProcessFilesAsync
+                // uses: shared conflict lock, shared batch choice, real conflict guard.
+                var method = typeof(MainViewModel).GetMethod(
+                    "ProcessSingleFileAsync",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
+                    binder: null,
+                    types: new[]
                     {
-                        return batchChoice.Value;
-                    }
+                        typeof(string), typeof(bool), typeof(string), typeof(SemaphoreSlim),
+                        typeof(Func<ConflictChoice?>), typeof(Action<ConflictChoice>),
+                        typeof(HashSet<string>), typeof(CancellationToken)
+                    },
+                    modifiers: null);
+                Assert.NotNull(method);
 
-                    // Prompt dialog
-                    Interlocked.Increment(ref promptCount);
-                    await Task.Delay(50); // Simulate user interacting with dialog
-                    var result = new FileConflictResolution(ConflictChoice.Skip, applyToAll: true);
-                    if (result.ApplyToAll)
-                    {
-                        batchConflictChoice = result.Choice;
-                    }
-                    return result.Choice;
-                }
-                finally
+                var conflictLock = new SemaphoreSlim(1, 1);
+                ConflictChoice? batchConflictChoice = null;
+                var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var tasks = files.Select(path => (Task<bool>)method!.Invoke(vm, new object?[]
                 {
-                    conflictLock.Release();
-                }
+                    path, false, null, conflictLock,
+                    (Func<ConflictChoice?>)(() => batchConflictChoice),
+                    (Action<ConflictChoice>)(choice => batchConflictChoice = choice),
+                    reserved, CancellationToken.None
+                })!).ToArray();
+
+                var results = await Task.WhenAll(tasks);
+
+                Assert.Equal(1, promptCount);
+                Assert.All(results, Assert.False);
+                Assert.Equal(ConflictChoice.Skip, batchConflictChoice);
             }
-
-            // Launch 5 parallel tasks encountering conflicts simultaneously
-            var tasks = new[]
+            finally
             {
-                SimulateFileConflictAsync("file1.dng"),
-                SimulateFileConflictAsync("file2.dng"),
-                SimulateFileConflictAsync("file3.dng"),
-                SimulateFileConflictAsync("file4.dng"),
-                SimulateFileConflictAsync("file5.dng"),
-            };
-
-            var results = await Task.WhenAll(tasks);
-
-            Assert.Equal(1, promptCount);
-            Assert.All(results, choice => Assert.Equal(ConflictChoice.Skip, choice));
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
         }
 
         [Fact]
