@@ -52,6 +52,30 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void SettingsService_Save_LeavesNoTempFileAndWritesUtf8WithoutBom()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"settings_test_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+
+            try
+            {
+                var service = new SettingsService(settingsFile);
+                service.Settings.Language = "fr";
+                service.Save();
+
+                Assert.False(File.Exists(settingsFile + ".tmp"));
+                byte[] bytes = File.ReadAllBytes(settingsFile);
+                Assert.False(bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF);
+                Assert.Equal("fr", new SettingsService(settingsFile).Settings.Language);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
         public void SettingsService_Load_RecoversFromBak_WhenPrimaryMissing()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"settings_test_{Guid.NewGuid():N}");

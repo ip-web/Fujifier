@@ -21,6 +21,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -385,8 +386,10 @@ namespace Fujify.Services
 
                 string bakPath = _settingsFilePath + ".bak";
 
-                // 1. Atomic write to temporary file
-                File.WriteAllText(tempPath, json);
+                // 1. Write to temporary file and flush the data to disk before the rename.
+                // Without the flush a power loss can leave the renamed file zero-length or
+                // truncated even though the directory entry for the new name survived.
+                WriteAllTextDurable(tempPath, json);
 
                 // 2. Backup previous valid settings file
                 if (File.Exists(_settingsFilePath))
@@ -424,7 +427,7 @@ namespace Fujify.Services
                             string localDir = Path.Combine(localApp, "Fujifier");
                             Directory.CreateDirectory(localDir);
                             string localPath = Path.Combine(localDir, "settings.json");
-                            File.WriteAllText(localPath, mirrorJson);
+                            WriteMirrorAtomically(localPath, mirrorJson);
                             RestrictFilePermissionsIfUnix(localPath);
                         }
                     }
@@ -439,7 +442,7 @@ namespace Fujify.Services
                             string userDir = Path.Combine(userProfile, ".fujifier");
                             Directory.CreateDirectory(userDir);
                             string userPath = Path.Combine(userDir, "settings.json");
-                            File.WriteAllText(userPath, mirrorJson);
+                            WriteMirrorAtomically(userPath, mirrorJson);
                             RestrictFilePermissionsIfUnix(userPath);
                         }
                     }
@@ -468,6 +471,40 @@ namespace Fujify.Services
             }
             catch { }
             return json;
+        }
+
+        /// <summary>
+        /// Writes UTF-8 (no BOM) contents and forces them to disk before returning. Mirrors
+        /// and the primary settings file use this so a rename never commits data that the
+        /// OS still holds only in its write cache.
+        /// </summary>
+        private static void WriteAllTextDurable(string path, string contents)
+        {
+            byte[] bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(contents);
+            using var stream = new FileStream(path, new FileStreamOptions
+            {
+                Mode = FileMode.Create,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                Options = FileOptions.WriteThrough
+            });
+            stream.Write(bytes, 0, bytes.Length);
+            stream.Flush(flushToDisk: true);
+        }
+
+        private static void WriteMirrorAtomically(string path, string contents)
+        {
+            string tempPath = path + ".tmp";
+            try
+            {
+                WriteAllTextDurable(tempPath, contents);
+                File.Move(tempPath, path, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                throw;
+            }
         }
 
         private static void RestrictFilePermissionsIfUnix(string filePath)
