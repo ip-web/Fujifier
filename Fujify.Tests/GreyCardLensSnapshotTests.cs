@@ -64,7 +64,8 @@ namespace Fujify.Tests
             if (!GreyCardNative.IsAvailable) return;
             string? directory = LensfunDataService.EnsureInstalled();
             Assert.NotNull(directory);
-            LensfunDataService.Snapshot manifest = LensfunDataService.ReadManifest()!;
+            LensfunDataService.Snapshot? manifest = LensfunDataService.ReadManifest();
+            Assert.NotNull(manifest);
 
             var options = new GreyCardNative.GcEngineOptions
             {

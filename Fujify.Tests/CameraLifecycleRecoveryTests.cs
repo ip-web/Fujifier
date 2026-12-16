@@ -19,7 +19,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -37,13 +36,24 @@ namespace Fujify.Tests;
 /// still needs a physical device.
 /// </summary>
 [Trait("Category", "Fast")]
-public sealed class CameraLifecycleRecoveryTests
+public sealed class CameraLifecycleRecoveryTests : IDisposable
 {
-    static CameraLifecycleRecoveryTests()
+    private readonly int _previousDebounceMs;
+    private readonly int _previousRetryDelayMs;
+
+    public CameraLifecycleRecoveryTests()
     {
         // Recovery is time-based in production; collapse the waits so the class stays well under 5 s.
+        _previousDebounceMs = PhotoCameraViewModel.SessionRecoveryDebounceMs;
+        _previousRetryDelayMs = PhotoCameraViewModel.SessionRecoveryRetryDelayMs;
         PhotoCameraViewModel.SessionRecoveryDebounceMs = 1;
         PhotoCameraViewModel.SessionRecoveryRetryDelayMs = 5;
+    }
+
+    public void Dispose()
+    {
+        PhotoCameraViewModel.SessionRecoveryDebounceMs = _previousDebounceMs;
+        PhotoCameraViewModel.SessionRecoveryRetryDelayMs = _previousRetryDelayMs;
     }
 
     [Fact]
@@ -71,7 +81,7 @@ public sealed class CameraLifecycleRecoveryTests
         Assert.Null(fixture.Vm.ViewfinderBitmap);
 
         // The pause alone must not resume anything: only an explicit resume reopens the camera.
-        await Task.Delay(60);
+        await fixture.Vm.SessionRecoveryTaskForTests;
         Assert.Equal(1, fixture.Fake.StartCalls);
     }
 
@@ -107,8 +117,7 @@ public sealed class CameraLifecycleRecoveryTests
 
         fixture.Fake.RaiseSessionLost("Camera device disconnected");
 
-        await WaitUntilAsync(() => fixture.Fake.StartCalls == 2);
-        await Task.Delay(80);
+        await fixture.Vm.SessionRecoveryTaskForTests.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(2, fixture.Fake.StartCalls);
         Assert.Equal(1, fixture.Fake.StopCalls);
@@ -128,10 +137,9 @@ public sealed class CameraLifecycleRecoveryTests
         fixture.Fake.RaiseSessionLost("Camera device error: CameraError");
 
         int expectedStarts = 1 + PhotoCameraViewModel.SessionRecoveryMaxAttempts;
-        await WaitUntilAsync(() => fixture.Fake.StartCalls >= expectedStarts);
-        await WaitUntilAsync(() => fixture.Vm.ToastMessage.Contains("Camera lost", StringComparison.Ordinal));
+        await fixture.Vm.SessionRecoveryTaskForTests.WaitAsync(TimeSpan.FromSeconds(5));
 
-        await Task.Delay(80);
+        Assert.Contains("Camera lost", fixture.Vm.ToastMessage, StringComparison.Ordinal);
         Assert.Equal(expectedStarts, fixture.Fake.StartCalls);
         Assert.Equal(PhotoCameraViewModel.SessionRecoveryMaxAttempts, fixture.Fake.StopCalls);
         Assert.Contains("Camera lost", fixture.Vm.StatusMessage, StringComparison.Ordinal);
@@ -147,24 +155,11 @@ public sealed class CameraLifecycleRecoveryTests
 
         await fixture.Vm.HandleAppResumedAsync();
         fixture.Fake.RaiseSessionLost("late disconnect");
-        await Task.Delay(120);
+        await fixture.Vm.SessionRecoveryTaskForTests;
 
         Assert.Equal(1, fixture.Fake.StartCalls);
         Assert.Equal(1, fixture.Fake.StopCalls);
         Assert.False(fixture.Fake.IsRunning);
-    }
-
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5000)
-    {
-        var watch = Stopwatch.StartNew();
-        while (!condition())
-        {
-            if (watch.ElapsedMilliseconds > timeoutMs)
-            {
-                throw new TimeoutException("Timed out waiting for the camera lifecycle condition.");
-            }
-            await Task.Delay(10);
-        }
     }
 
     private sealed class Fixture : IDisposable

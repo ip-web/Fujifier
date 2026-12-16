@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -42,9 +42,10 @@ namespace Fujify.Tests
     public class GreyCardFitPreviewTests
     {
         [Fact]
-        public void SliderTick_RendersTheFitPreviewFromTheReducedOpen()
+        public async Task SliderTick_RendersTheFitPreviewFromTheReducedOpen()
         {
             if (!DngLabNative.IsAvailable) return;
+            using var dispatch = new InlineUiDispatch();
             EnsureAvalonia();
             var seam = new GreyCardSeam();
             var vm = new PhotoEditorViewModel(
@@ -61,9 +62,10 @@ seam);
             vm.Photos.Add(item);
             vm.SelectedPhoto = item;
 
-            PumpUntil(
-                () => seam.FullOpened && vm.PreviewBitmap != null &&
-                      ReferenceEquals(GetField(vm, "_activeFullOpenImage"), seam.Full),
+            await seam.WaitForAsync(
+                () => seam.FullOpened &&
+                      ReferenceEquals(GetField(vm, "_activeFullOpenImage"), seam.Full) &&
+                      seam.PreviewCount > 0,
                 TimeSpan.FromSeconds(10));
             Assert.NotNull(seam.Reduced);
             Assert.NotNull(seam.Full);
@@ -75,10 +77,11 @@ seam);
             seam.ClearPreviews();
             vm.BeginInteractiveEdit();
             vm.ExposureEv = 0.5f;
-            PumpUntil(() => seam.PreviewImages.Count > 0, TimeSpan.FromSeconds(10));
+            await seam.WaitForAsync(() => seam.PreviewCount > 0, TimeSpan.FromSeconds(10));
 
-            Assert.NotEmpty(seam.PreviewImages);
-            Assert.All(seam.PreviewImages, image => Assert.Same(seam.Reduced, image));
+            IOpenImage[] previews = seam.SnapshotPreviews();
+            Assert.NotEmpty(previews);
+            Assert.All(previews, image => Assert.Same(seam.Reduced, image));
         }
 
         private static object? GetField(object target, string name)
@@ -89,24 +92,16 @@ seam);
             return field.GetValue(target);
         }
 
-        private static void PumpUntil(Func<bool> condition, TimeSpan timeout)
-        {
-            var sw = Stopwatch.StartNew();
-            while (!condition() && sw.Elapsed < timeout)
-            {
-                try { Dispatcher.UIThread.RunJobs(); } catch { }
-                Thread.Yield();
-            }
-            try { Dispatcher.UIThread.RunJobs(); } catch { }
-        }
-
-        private static bool _avaloniaReady;
-
         private static void EnsureAvalonia()
         {
-            if (_avaloniaReady) return;
-            _avaloniaReady = true;
-            try { Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
+            if (Avalonia.Application.Current == null)
+            {
+                Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting();
+            }
+            // Avalonia installs its dispatcher SynchronizationContext on this
+            // thread. This test awaits seam signals and never pumps that
+            // dispatcher, so continuations must stay on the thread pool.
+            SynchronizationContext.SetSynchronizationContext(null);
         }
 
         private static string? PathWithExtension()
@@ -126,11 +121,67 @@ seam);
 
         private sealed class GreyCardSeam : IRenderEngine
         {
+            private readonly object _gate = new();
             private RawEditParameters _edit = new();
+            private TaskCompletionSource _changed = NewSignal();
+            private volatile int _previewCount;
+            private volatile bool _fullOpened;
+            private readonly System.Collections.Generic.List<IOpenImage> _previewImages = new();
+
             public GreyCardOpenImage? Reduced { get; private set; }
             public GreyCardOpenImage? Full { get; private set; }
-            public bool FullOpened { get; private set; }
-            public System.Collections.Generic.List<IOpenImage> PreviewImages { get; } = new();
+            public bool FullOpened => _fullOpened;
+            public int PreviewCount => _previewCount;
+
+            public IOpenImage[] SnapshotPreviews()
+            {
+                lock (_gate) { return _previewImages.ToArray(); }
+            }
+
+            public async Task WaitForAsync(Func<bool> condition, TimeSpan timeout)
+            {
+                var watch = Stopwatch.StartNew();
+                while (true)
+                {
+                    Task signal;
+                    lock (_gate)
+                    {
+                        if (condition()) return;
+                        signal = _changed.Task;
+                    }
+                    if (condition()) return;
+
+                    TimeSpan remaining = timeout - watch.Elapsed;
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        Assert.True(condition(), "timed out waiting for the GreyCard seam");
+                        return;
+                    }
+                    try
+                    {
+                        await signal.WaitAsync(remaining);
+                    }
+                    catch (TimeoutException)
+                    {
+                        Assert.True(condition(), "timed out waiting for the GreyCard seam");
+                        return;
+                    }
+                }
+            }
+
+            private static TaskCompletionSource NewSignal() =>
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            private void Signal()
+            {
+                TaskCompletionSource signal;
+                lock (_gate)
+                {
+                    signal = _changed;
+                    _changed = NewSignal();
+                }
+                signal.TrySetResult();
+            }
 
             public RenderEngineKind Kind => RenderEngineKind.GreyCard;
 
@@ -146,10 +197,12 @@ seam);
                 if (options?.DecodeFullResolution == true)
                 {
                     Full = new GreyCardOpenImage(IntPtr.Zero, Metadata(4096, 3072, full: true));
-                    FullOpened = true;
+                    _fullOpened = true;
+                    Signal();
                     return Task.FromResult<IOpenImage>(Full);
                 }
                 Reduced = new GreyCardOpenImage(IntPtr.Zero, Metadata(1024, 768, full: false));
+                Signal();
                 return Task.FromResult<IOpenImage>(Reduced);
             }
 
@@ -166,7 +219,13 @@ seam);
                 CancellationToken ct = default)
             {
                 ct.ThrowIfCancellationRequested();
-                PreviewImages.Add(image);
+                Assert.IsType<GreyCardOpenImage>(image);
+                lock (_gate)
+                {
+                    _previewImages.Add(image);
+                    _previewCount = _previewImages.Count;
+                }
+                Signal();
                 int w = request.HasTargetSize ? Math.Max(1, request.TargetWidth) : 64;
                 int h = request.HasTargetSize ? Math.Max(1, request.TargetHeight) : 48;
                 var bgra = new byte[w * h * 4];
@@ -176,7 +235,14 @@ seam);
                     bgra, w, h, w * 4, 0, 0, w, h, 1.0, hist, null, request.Generation));
             }
 
-            public void ClearPreviews() => PreviewImages.Clear();
+            public void ClearPreviews()
+            {
+                lock (_gate)
+                {
+                    _previewImages.Clear();
+                    _previewCount = 0;
+                }
+            }
 
             public Task<(int Width, int Height)> GetPreviewSizeAsync(
                 IOpenImage image, RawEditParameters edit, bool useFullResolution,

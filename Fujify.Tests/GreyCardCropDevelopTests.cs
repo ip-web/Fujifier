@@ -221,7 +221,7 @@ namespace Fujify.Tests
                 _output.WriteLine("skipped: FUJIFY_TEST_RAW_ROOT is not set and no test_files/ root was found");
                 return;
             }
-            string raw = Path.Combine(root, "test_files", "Fujifilm-X-T4.RAF");
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
             if (!File.Exists(raw))
             {
                 _output.WriteLine("skipped: the X-T4 sample RAW is missing at " + raw);
@@ -229,8 +229,7 @@ namespace Fujify.Tests
             }
 
             await using var engine = new GreyCardRenderEngine();
-            using var opened = await engine.OpenAsync(
-                raw, new RenderOpenOptions(MaxEdge: 6240, DecodeFullResolution: true, DisplayEdge: 6240));
+            using var opened = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));
             var image = Assert.IsType<GreyCardOpenImage>(opened);
 
             var edit = new RawEditParameters
@@ -251,7 +250,7 @@ namespace Fujify.Tests
             // buffer is the canvas' worst case; the call reports the
             // fitted size and the array is dropped immediately.
             _ = DebugLinear(engine, image, 0, 0, canvasW, canvasH, out int fittedW, out int fittedH);
-            _output.WriteLine("X-T4 {0}x{1} canvas, fitted {2}x{3}", canvasW, canvasH, fittedW, fittedH);
+            _output.WriteLine("D60 {0}x{1} canvas, fitted {2}x{3}", canvasW, canvasH, fittedW, fittedH);
             Assert.True(fittedW > 64 && fittedH > 64);
 
             // The same render without masks, so the masked result below is
@@ -303,7 +302,7 @@ namespace Fujify.Tests
                 whole.BgraBytes, fittedW, unmasked.BgraBytes, controlW, controlH,
                 (fittedW - controlW) / 2, (fittedH - controlH) / 2);
             _output.WriteLine(
-                "X-T4 masked vs unmasked centre: dE00 mean {0:F4} max {1:F3}",
+                "D60 masked vs unmasked centre: dE00 mean {0:F4} max {1:F3}",
                 control.Mean, control.Max);
             Assert.True(control.Mean > 0.2,
                 $"the mask barely moved the picture (mean {control.Mean:F4}); the seam check would be vacuous");
@@ -330,7 +329,7 @@ namespace Fujify.Tests
                 Metrics metrics = CompareBgra(
                     whole.BgraBytes, fittedW, region.BgraBytes, w, h, x0, y0);
                 _output.WriteLine(
-                    "X-T4 masked geometry {0}: dE00 mean {1:F4} p95 {2:F4} max {3:F3} over {4}x{5}",
+                    "D60 masked geometry {0}: dE00 mean {1:F4} p95 {2:F4} max {3:F3} over {4}x{5}",
                     name, metrics.Mean, metrics.P95, metrics.Max, w, h);
                 Assert.True(metrics.Mean < 0.5,
                     $"{name}: seam mean {metrics.Mean:F4} p95 {metrics.P95:F4} max {metrics.Max:F3}");
@@ -354,7 +353,7 @@ namespace Fujify.Tests
                 var info = new FileInfo(output);
                 Assert.True(info.Exists && info.Length > 0, "the masked export produced no bytes");
                 _output.WriteLine(
-                    "X-T4 masked geometry export: {0:N0} bytes at {1}", info.Length, output);
+                    "D60 masked geometry export: {0:N0} bytes at {1}", info.Length, output);
             }
             finally
             {

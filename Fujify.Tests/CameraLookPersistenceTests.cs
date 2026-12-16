@@ -461,8 +461,8 @@ namespace Fujify.Tests
             {
                 vm.SelectRenderingEngine(RenderingEngine.Fotufilm);
                 vm.SelectFotufilmStock("portra400");
-                Assert.True(SpinWait.SpinUntil(() => vm.HasFotufilmControls, TimeSpan.FromSeconds(20)),
-                    "the Fotufilm control panel did not load");
+                await vm.FotufilmControlsLoadTask.WaitAsync(TimeSpan.FromSeconds(20));
+                Assert.True(vm.HasFotufilmControls, "the Fotufilm control panel did not load");
 
                 FotufilmControlItem push = vm.FotufilmControlGroups
                     .SelectMany(group => group.Items)
@@ -483,8 +483,8 @@ namespace Fujify.Tests
                 Assert.True(restored.IsFotufilmEngine);
                 Assert.Equal("portra400", restored.FotufilmStock);
                 Assert.NotNull(restored.FotufilmDocument);
-                Assert.True(SpinWait.SpinUntil(() => restored.HasFotufilmControls, TimeSpan.FromSeconds(20)),
-                    "the restored Fotufilm control panel did not load");
+                await restored.FotufilmControlsLoadTask.WaitAsync(TimeSpan.FromSeconds(20));
+                Assert.True(restored.HasFotufilmControls, "the restored Fotufilm control panel did not load");
             }
             finally
             {

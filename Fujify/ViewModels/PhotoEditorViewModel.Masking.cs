@@ -29,6 +29,7 @@ using Avalonia;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Fujify.Common;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
 
@@ -990,7 +991,7 @@ namespace Fujify.ViewModels
                 {
                     await Task.Delay(200, ct).ConfigureAwait(false);
                     if (ct.IsCancellationRequested || !IsMaskMode) return;
-                    Dispatcher.UIThread.Post(() =>
+                    UiDispatch.Post(() =>
                     {
                         if (!ct.IsCancellationRequested && IsMaskMode)
                         {
@@ -1092,7 +1093,7 @@ namespace Fujify.ViewModels
                     var histG = BuildHistogramPolygon(rendered.HistG);
                     var histB = BuildHistogramPolygon(rendered.HistB);
 
-                    Dispatcher.UIThread.Post(() =>
+                    UiDispatch.Post(() =>
                     {
                         if (!IsMaskMode || Volatile.Read(ref _renderGeneration) != gen || SelectedPhoto != photo) return;
 

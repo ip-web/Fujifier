@@ -153,6 +153,11 @@ namespace Fujify.ViewModels
         private readonly object _recoveryLock = new();
         private CancellationTokenSource? _recoveryCts;
         private int _recoveryActive;
+        private Task _sessionRecoveryTask = Task.CompletedTask;
+
+        /// <summary>Test hook: the task started by the latest session-lost event.</summary>
+        internal Task SessionRecoveryTaskForTests => _sessionRecoveryTask;
+
         private int _resumeActive;
         private int _lifecycleGeneration;
 
@@ -2241,7 +2246,7 @@ namespace Fujify.ViewModels
         {
             if (!_sessionWanted || !_isRunning) return;
             System.Diagnostics.Debug.WriteLine($"[Camera] Session lost: {reason}");
-            _ = Task.Run(RecoverSessionAsync);
+            _sessionRecoveryTask = Task.Run(RecoverSessionAsync);
         }
 
         /// <summary>

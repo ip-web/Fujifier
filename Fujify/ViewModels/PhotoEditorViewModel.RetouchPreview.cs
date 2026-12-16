@@ -27,6 +27,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Fujify.Common;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
 
@@ -603,8 +604,8 @@ namespace Fujify.ViewModels
             try { prev?.Cancel(); } catch { }
 
             CancellationToken ct = cts.Token;
-            Dispatcher.UIThread.Post(() => IsRendering = true);
-            Dispatcher.UIThread.Post(() => IsRetouchRefining = true);
+            UiDispatch.Post(() => IsRendering = true);
+            UiDispatch.Post(() => IsRetouchRefining = true);
             try
             {
                 RetouchSourceFrame? source = await EnsureRetouchSourceAsync(
@@ -620,7 +621,7 @@ namespace Fujify.ViewModels
                 var histR = BuildHistogramPolygon(source.Histogram.R);
                 var histG = BuildHistogramPolygon(source.Histogram.G);
                 var histB = BuildHistogramPolygon(source.Histogram.B);
-                Dispatcher.UIThread.Post(() =>
+                UiDispatch.Post(() =>
                 {
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
                     {
@@ -661,8 +662,8 @@ namespace Fujify.ViewModels
                 cts.Dispose();
                 if (current)
                 {
-                    Dispatcher.UIThread.Post(() => IsRendering = false);
-                    Dispatcher.UIThread.Post(() => IsRetouchRefining = false);
+                    UiDispatch.Post(() => IsRendering = false);
+                    UiDispatch.Post(() => IsRetouchRefining = false);
                 }
             }
             return true;
@@ -708,7 +709,7 @@ namespace Fujify.ViewModels
             try { prev?.Cancel(); } catch { }
 
             CancellationToken ct = cts.Token;
-            Dispatcher.UIThread.Post(() => IsRetouchRefining = true);
+            UiDispatch.Post(() => IsRetouchRefining = true);
             try
             {
                 RetouchSourceFrame? source = await EnsureRetouchSourceAsync(
@@ -739,7 +740,7 @@ namespace Fujify.ViewModels
                     var histR = BuildHistogramPolygon(source.Histogram.R);
                     var histG = BuildHistogramPolygon(source.Histogram.G);
                     var histB = BuildHistogramPolygon(source.Histogram.B);
-                    Dispatcher.UIThread.Post(() =>
+                    UiDispatch.Post(() =>
                     {
                         if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
                         {
@@ -773,7 +774,7 @@ namespace Fujify.ViewModels
                 var hR = BuildHistogramPolygon(crop.HistR);
                 var hG = BuildHistogramPolygon(crop.HistG);
                 var hB = BuildHistogramPolygon(crop.HistB);
-                Dispatcher.UIThread.Post(() =>
+                UiDispatch.Post(() =>
                 {
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
                     {
@@ -803,7 +804,7 @@ namespace Fujify.ViewModels
                 cts.Dispose();
                 if (current)
                 {
-                    Dispatcher.UIThread.Post(() => IsRetouchRefining = false);
+                    UiDispatch.Post(() => IsRetouchRefining = false);
                 }
             }
             return true;

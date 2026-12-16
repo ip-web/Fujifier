@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -28,8 +28,11 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class NativeSelfTestTests
     {
+        // Synthetic on purpose: this test passes it through a fake probe, so it
+        // must not have to change whenever the native library is rebuilt. The
+        // real library fingerprint is asserted by GreyCardNativeContractTests.
         private const string Fingerprint =
-            "b99ad6dc292dbec413e6ad4bcf847ceefb2df77c7c329294ac09b91ad5e67456";
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
         private sealed record FakeProbe(
             bool IsAvailable,

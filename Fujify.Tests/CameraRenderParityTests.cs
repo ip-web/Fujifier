@@ -247,8 +247,18 @@ namespace Fujify.Tests
                 Assert.InRange(value, 0f, 1f);
             }
 
-            byte[] frame = Apply(Bake(extreme), (0, 0, 0), (255, 255, 255), (51, 51, 51), (204, 153, 115), (30, 80, 230));
+            (byte R, byte G, byte B)[] pixels =
+                [(0, 0, 0), (255, 255, 255), (51, 51, 51), (204, 153, 115), (30, 80, 230)];
+            byte[] neutralFrame = Apply(Bake(Neutral()), pixels);
+            byte[] frame = Apply(Bake(extreme), pixels);
             Assert.Equal(20, frame.Length);
+            int changed = 0;
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                if (At(frame, i) != At(neutralFrame, i)) changed++;
+                Assert.Equal((byte)255, frame[i * 4 + 3]);
+            }
+            Assert.True(changed > 0, "extreme grading must change the frame, not only stay finite");
         }
 
         // (g) The Android GL viewfinder samples this same 33^3 cube through a half-float

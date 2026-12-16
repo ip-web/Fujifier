@@ -19,6 +19,7 @@
 
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Fujify.Services.PhotoEditor;
 using Xunit;
@@ -154,8 +155,8 @@ namespace Fujify.Tests
             Assert.True(Math.Abs(legacySh.HighFrequency - baseStats.HighFrequency) <= baseStats.HighFrequency * 0.01,
                 $"{name}: the unmapped Fujify sharpness must not change fine detail ({baseStats.HighFrequency:F4} -> {legacySh.HighFrequency:F4})");
             // These corpus frames are low-ISO: the profiled denoiser estimates
-            // no noise and correctly leaves them alone. The direction is
-            // covered on a noisy synthetic buffer by the S19 stage test.
+            // no noise and correctly leaves them alone. The reduction direction
+            // is asserted on a noisy synthetic buffer by GreyCardDenoiseStageTests.
             Assert.True(nr.HighFrequency <= baseStats.HighFrequency * 1.01,
                 $"{name}: luminance NR +80 must not add fine detail ({baseStats.HighFrequency:F4} -> {nr.HighFrequency:F4})");
             Assert.True(df.Fringe <= baseStats.Fringe * 1.02 + 1e-4,
@@ -253,6 +254,86 @@ namespace Fujify.Tests
                 }
             }
             return mean;
+        }
+    }
+
+    /// <summary>
+    /// S19: the profiled luminance denoiser's direction, on a noisy flat
+    /// field. The corpus frames in GreyCardDetailSampleTests are too clean
+    /// for the denoiser to act, so this supplies the noise itself.
+    /// </summary>
+    [Collection("RenderEngineContract")]
+    [Trait("Category", "Slow")]
+    public class GreyCardDenoiseStageTests : IClassFixture<GcAfterClassFixture>
+    {
+        [Fact]
+        public void LuminanceNoiseReduction_ReducesFineNoiseOnAFlatField()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+
+            const int width = 64, height = 64;
+            var buffer = new float[width * height * 3];
+            uint seed = 0x1234_5678;
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                seed = seed * 1_664_525 + 1_013_904_223;
+                float noise = ((seed >> 8) / 16_777_215f - 0.5f) * 0.08f;
+                buffer[i] = 0.18f + noise;
+            }
+
+            double before = HighFrequency(buffer, width, height);
+            var desc = new GreyCardNative.GcDebugStageDesc
+            {
+                StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcDebugStageDesc>(),
+                AbiVersion = GreyCardNative.AbiVersion,
+                Width = width,
+                Height = height,
+                Stage = GreyCardNative.DebugStageDenoise,
+                Amount = 2.5f
+            };
+            byte[] error = new byte[1024];
+            var pin = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+            try
+            {
+                int code = GreyCardNative.gc_debug_stage(
+                    ref desc, pin.AddrOfPinnedObject(), (UIntPtr)buffer.Length,
+                    error, (UIntPtr)error.Length);
+                Assert.True(code == GreyCardNative.Ok, GreyCardNative.ErrorText(error));
+            }
+            finally
+            {
+                pin.Free();
+            }
+
+            double after = HighFrequency(buffer, width, height);
+            Assert.True(after < before * 0.95,
+                $"denoise stage must reduce fine noise: {before:F5} -> {after:F5}");
+        }
+
+        private static double HighFrequency(float[] buffer, int width, int height)
+        {
+            double sum = 0;
+            int count = 0;
+            for (int y = 1; y < height - 1; y++)
+            {
+                for (int x = 1; x < width - 1; x++)
+                {
+                    int i = (y * width + x) * 3;
+                    float mean = 0;
+                    for (int yy = y - 1; yy <= y + 1; yy++)
+                    {
+                        for (int xx = x - 1; xx <= x + 1; xx++)
+                        {
+                            mean += buffer[(yy * width + xx) * 3];
+                        }
+                    }
+                    mean /= 9f;
+                    double d = buffer[i] - mean;
+                    sum += d * d;
+                    count++;
+                }
+            }
+            return Math.Sqrt(sum / count);
         }
     }
 }

@@ -21,6 +21,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Threading;
+using Fujify.Common;
 using Fujify.Models;
 
 namespace Fujify.ViewModels
@@ -82,7 +83,7 @@ namespace Fujify.ViewModels
                     {
                         return;
                     }
-                    Dispatcher.UIThread.Post(() =>
+                    UiDispatch.Post(() =>
                     {
                         if (ct.IsCancellationRequested || _suppressRender)
                         {

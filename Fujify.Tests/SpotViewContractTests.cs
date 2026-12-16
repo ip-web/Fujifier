@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -217,12 +217,6 @@ namespace Fujify.Tests
             return ((float)(px / pw), (float)(py / ph));
         }
 
-        private static void PumpUi()
-        {
-            try { Dispatcher.UIThread.RunJobs(); } catch { }
-            try { Dispatcher.UIThread.RunJobs(); } catch { }
-        }
-
         private static async Task InvokeRenderActiveAsync(PhotoEditorViewModel vm, bool useFullRes)
         {
             MethodInfo method = typeof(PhotoEditorViewModel).GetMethod(
@@ -231,7 +225,6 @@ namespace Fujify.Tests
             long gen = CurrentGeneration(vm);
             var task = (Task)method.Invoke(vm, new object?[] { gen, useFullRes, false })!;
             await task;
-            PumpUi();
         }
 
         private static async Task InvokeRenderRegionAsync(
@@ -244,7 +237,6 @@ namespace Fujify.Tests
             long current = CurrentGeneration(vm);
             var task = (Task)method.Invoke(vm, new object?[] { current, x, y, w, h, false })!;
             await task;
-            PumpUi();
         }
 
         private static long CurrentGeneration(PhotoEditorViewModel vm)
@@ -263,6 +255,7 @@ namespace Fujify.Tests
             string name, Action<RawEditParameters> apply, float sourceAspect, double scale, double panX, double panY)
         {
             _ = sourceAspect;
+            using var dispatch = new InlineUiDispatch();
             const int sourceW = 300, sourceH = 200;
             PhotoEditorViewModel vm = CreateVm(out _, out _, sourceW, sourceH);
             RawEditParameters edit = vm.SelectedPhoto!.EditParameters;
@@ -375,6 +368,7 @@ namespace Fujify.Tests
             float cl, float ct, float cw, float ch, int expectW, int expectH)
         {
             _ = aspect;
+            using var dispatch = new InlineUiDispatch();
             PhotoEditorViewModel vm = CreateVm(out CountingSpotSeam seam, out _, 300, 200);
             RawEditParameters edit = vm.SelectedPhoto!.EditParameters;
             edit.Rotation90Steps = steps;
@@ -413,6 +407,7 @@ namespace Fujify.Tests
         {
             _ = name;
             _ = aspect;
+            using var dispatch = new InlineUiDispatch();
             PhotoEditorViewModel vm = CreateVm(out CountingSpotSeam seam, out _, 300, 200);
             RawEditParameters edit = vm.SelectedPhoto!.EditParameters;
             edit.Rotation90Steps = steps;
@@ -519,15 +514,6 @@ namespace Fujify.Tests
         private static string PathWithExtension() =>
             Path.Combine(Path.GetTempPath(), $"fujify_spot_view_{Guid.NewGuid():N}.RAF");
 
-        private static bool _avaloniaReady;
-
-        private static void EnsureAvalonia()
-        {
-            if (_avaloniaReady) return;
-            _avaloniaReady = true;
-            try { Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
-        }
-
         private static PhotoEditorViewModel CreateVm(
             out CountingSpotSeam seam, out EditorPhotoItem item, int rawW = 300, int rawH = 200)
         {
@@ -551,9 +537,21 @@ seam);
             SetField(vm, "_activeDecodedRaw", raw);
             SetField(vm, "_activeDecodedPath", path);
             SetField(vm, "_isFullResolutionPreview", true);
-            SetField(vm, "_activeSeamFullImage", new FakeOpenImage(rawW, rawH));
-            SetField(vm, "_activeSeamDisplayImage", new FakeOpenImage(rawW, rawH));
+            SetField(vm, "_activeSeamFullImage", GreyCardImage(rawW, rawH));
+            SetField(vm, "_activeSeamDisplayImage", GreyCardImage(rawW, rawH));
             return vm;
+        }
+
+        private static GreyCardOpenImage GreyCardImage(int w, int h) =>
+            new(IntPtr.Zero, new ImageMetadata(w, h, w, h, true, 0, 0f, 5500f, 0f, false));
+
+        private static void EnsureAvalonia()
+        {
+            if (Avalonia.Application.Current == null)
+            {
+                Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting();
+            }
+            SynchronizationContext.SetSynchronizationContext(null);
         }
 
         private static void AddSpot(PhotoEditorViewModel vm, float ux, float uy, float size = 0.02f)
@@ -590,7 +588,7 @@ seam);
 
             public Task<IOpenImage> OpenAsync(
                 string path, RenderOpenOptions? options = null, CancellationToken ct = default) =>
-                Task.FromResult<IOpenImage>(new FakeOpenImage(300, 200));
+                Task.FromResult<IOpenImage>(GreyCardImage(300, 200));
 
             public void SetEdit(RawEditParameters edit) { }
             public RawEditParameters GetEdit() => new();
@@ -605,6 +603,7 @@ seam);
                 CancellationToken ct = default)
             {
                 ct.ThrowIfCancellationRequested();
+                Assert.IsType<GreyCardOpenImage>(image);
                 lock (_gate) { Requests.Add(request); }
                 (int w, int h) = request.HasRoi
                     ? (Math.Max(1, request.RoiW), Math.Max(1, request.RoiH))
@@ -643,17 +642,6 @@ seam);
 
             public void Cancel() { }
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-        }
-
-        private sealed class FakeOpenImage : IOpenImage
-        {
-            private readonly int _w;
-            private readonly int _h;
-            public FakeOpenImage(int w, int h) { _w = w; _h = h; }
-            public int Width => _w;
-            public int Height => _h;
-            public ImageMetadata Metadata => new(_w, _h, _w, _h, true, 0, 0f, 5500f, 0f, false);
-            public void Dispose() { }
         }
 
         private sealed class NoopDialogService : IDialogService

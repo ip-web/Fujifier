@@ -18,6 +18,8 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Text;
 using System.Text.Json;
 using Fujify.Services;
@@ -95,8 +97,9 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void TwelveGeometriesAreAllEightCanonicalSymmetries()
+        public void SixteenGeometriesCollapseToEightCanonicalJsonForms()
         {
+            var canonical = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
             for (int steps = 0; steps < 4; steps++)
             foreach (bool h in new[] { false, true })
             foreach (bool v in new[] { false, true })
@@ -112,7 +115,9 @@ namespace Fujify.Tests
                 Assert.NotNull(back);
                 string twice = GreyCardEditMapper.ToJson(back!.Edit);
                 Assert.Equal(once, twice);
+                canonical.Add(once);
             }
+            Assert.Equal(8, canonical.Count);
         }
 
         [Fact]
@@ -1436,6 +1441,167 @@ namespace Fujify.Tests
                 Assert.False(lens.GetProperty("enabled").GetBoolean());
                 Assert.False(lens.GetProperty("distortion").GetBoolean());
             }
+        }
+
+        [Fact]
+        public void ManagedSchemaSnapshotMatchesTheCheckedInShape()
+        {
+            string snapshotPath = Path.Combine(AppContext.BaseDirectory, "GreyCardEditSchema.json");
+            Assert.True(File.Exists(snapshotPath), $"the edit schema snapshot is missing at {snapshotPath}");
+            string expected = File.ReadAllText(snapshotPath).Replace("\r\n", "\n").TrimEnd('\n');
+            string actual = ComputeSchemaSnapshot().Replace("\r\n", "\n").TrimEnd('\n');
+            Assert.Equal(expected, actual);
+        }
+
+        /// <summary>
+        /// The emitted edit JSON as a path -> JSON-kind schema. Checked into
+        /// GreyCardEditSchema.json so schema drift is caught without the
+        /// native library; JsonIsAcceptedByGreyCardItself remains the real
+        /// acceptance gate.
+        /// </summary>
+        internal static string ComputeSchemaSnapshot()
+        {
+            var schema = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (RawEditParameters sample in SchemaSamples())
+            {
+                string json = GreyCardEditMapper.ToJson(sample, 0.2f);
+                using var doc = JsonDocument.Parse(json);
+                WalkSchema(doc.RootElement, "", schema);
+            }
+            return JsonSerializer.Serialize(schema, new JsonSerializerOptions { WriteIndented = true }) + "\n";
+        }
+
+        private static void WalkSchema(
+            JsonElement element, string path, SortedDictionary<string, string> schema)
+        {
+            switch (element.ValueKind)
+            {
+                case JsonValueKind.Object:
+                    foreach (JsonProperty property in element.EnumerateObject())
+                    {
+                        WalkSchema(property.Value,
+                            path.Length == 0 ? property.Name : path + "." + property.Name, schema);
+                    }
+                    break;
+                case JsonValueKind.Array:
+                    schema[path] = "array";
+                    foreach (JsonElement item in element.EnumerateArray())
+                    {
+                        WalkSchema(item, path + "[]", schema);
+                    }
+                    break;
+                default:
+                    schema[path] = element.ValueKind switch
+                    {
+                        JsonValueKind.String => "string",
+                        JsonValueKind.Number => "number",
+                        JsonValueKind.True or JsonValueKind.False => "boolean",
+                        JsonValueKind.Null => "null",
+                        _ => element.ValueKind.ToString().ToLowerInvariant()
+                    };
+                    break;
+            }
+        }
+
+        private static IEnumerable<RawEditParameters> SchemaSamples()
+        {
+            var full = new RawEditParameters
+            {
+                ExposureEv = 0.4f,
+                WhiteBalance = WhiteBalancePreset.Custom,
+                TemperatureKelvin = 6100f,
+                Tint = 4f,
+                WbShiftRed = 2,
+                WbShiftBlue = -1,
+                Rotation90Steps = 1,
+                FlipHorizontal = true,
+                CropLeft = 0.2f,
+                CropTop = 0.1f,
+                CropWidth = 0.6f,
+                CropHeight = 0.5f,
+                StraightenAngleDeg = 3f,
+                PerspectiveVertical = 20f,
+                PerspectiveHorizontal = -10f,
+                FilmProfile = FilmProfileId.Acros,
+                MonoFilter = MonoColorFilter.Red,
+                Contrast = 25f,
+                Highlights = -30f,
+                Shadows = 20f,
+                Whites = 10f,
+                Blacks = -15f,
+                Saturation = 12f,
+                Vibrance = -8f,
+                Dehaze = 25f,
+                ConvertToGrayscale = true,
+                Vignette = -30f,
+                VignetteFeather = 40f,
+                GrainAmount = 40f,
+                GrainSizeNumeric = 60f,
+                GrainRoughness = 70f,
+                GreyCardGrainAmount = 0.8f,
+                GreyCardGrainSize = 1.4f,
+                GreyCardGrainRoughness = 0.7f,
+                GreyCardGrainKind = GrainKind.Tabular,
+                GreyCardSharpenAmount = 120f,
+                GreyCardSharpenRadius = 2f,
+                GreyCardSharpenThreshold = 4f,
+                GreyCardNoiseEnabled = true,
+                GreyCardNoiseStrength = 2f,
+                DynamicRange = 400,
+                GreyCardDynamicRange = 137f,
+                ColorChrome = EffectStrength.Strong,
+                ColorChromeBlue = EffectStrength.Weak,
+                LensCorrectionMode = LensCorrectionMode.Manual,
+                LensProfileMaker = "Lensfun",
+                LensProfileModel = "Canon RF 85mm F2 MACRO IS STM",
+                HighlightDiffusion = 10f,
+                Halation = 10f,
+                BleachBypass = 10f,
+                Fade = 10f,
+                Flash = 20f,
+                Bloom = 10f,
+                SoftLight = 10f,
+                Dispersion = 10f,
+                AddedNoise = 10f,
+                LowRes = 10f
+            };
+            full.GrayscaleMix.Red = 30f;
+            full.ColorGrading.Shadows = new GradingWheel(35f, 40f, 0f);
+            full.ColorGrading.Balance = -20f;
+            full.CurveRgb = [new(0f, 0f), new(0.5f, 0.4f), new(1f, 1f)];
+            full.ParametricCurve.Shadows = 15f;
+            full.ColorMixer.SetBand(0, new HslBandAdjustment(10f, -5f, 15f));
+            full.ColorMixer.SetBand(5, new HslBandAdjustment(-20f, 30f, -10f));
+            full.Calibration.ShadowTint = 5f;
+            full.Calibration.RedHue = 5f;
+            full.Calibration.RedSaturation = 5f;
+            full.Calibration.GreenHue = 5f;
+            full.Calibration.GreenSaturation = 5f;
+            full.Calibration.BlueHue = 5f;
+            full.Calibration.BlueSaturation = 5f;
+            full.PointColors.Add(new PointColorTarget { HueShift = 12f, SatShift = -8f });
+            full.Spots.Add(new SpotAdjustment
+            {
+                Mode = SpotMode.Heal,
+                Size = 0.02f,
+                Feather = 35f,
+                Opacity = 100f,
+                Points = [new MaskStrokePoint(0.5f, 0.5f)]
+            });
+            full.RedEyes.Add(new RedEyeCorrection { CenterX = 0.4f, CenterY = 0.4f });
+            yield return full;
+
+            var lcp = new RawEditParameters
+            {
+                LensCorrectionMode = LensCorrectionMode.Manual,
+                LensProfileMaker = "Adobe",
+                LensLcpFile = "Canon RF 85mm.lcp",
+                FilmProfile = FilmProfileId.Provia
+            };
+            yield return lcp;
+
+            var defaults = new RawEditParameters();
+            yield return defaults;
         }
     }
 }

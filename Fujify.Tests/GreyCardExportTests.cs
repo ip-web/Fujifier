@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -36,8 +36,7 @@ namespace Fujify.Tests
     /// <summary>
     /// S26: the export rail through GreyCard. The ICC, dither and
     /// stage-order checks feed a synthetic linear picture to the
-    /// diagnostic export so no RAW decode is involved; the parity check
-    /// drives the real engine on the held-out frames.
+    /// diagnostic export so no RAW decode is involved.
     /// </summary>
     [Trait("Category", "Slow")]
     public class GreyCardExportTests : IClassFixture<GcAfterClassFixture>
@@ -375,20 +374,6 @@ namespace Fujify.Tests
             }
         }
 
-        private static byte[] DebugExportToPixels(
-            float[] linear, int w, int h, int longEdge,
-            ExportColorSpace space, uint sharpen, out int outW, out int outH)
-        {
-            using var engine = new GreyCardRenderEngine();
-            var (code, pixels, info) = DebugExport(engine, linear, w, h,
-                GreyCardNative.ExportRgb16, space, sharpen,
-                dither: false, outputPath: null, longEdge, quality: 95, generation: 0);
-            Assert.Equal(GreyCardNative.Ok, code);
-            outW = (int)info.Width;
-            outH = (int)info.Height;
-            return pixels!;
-        }
-
         private static (int Code, byte[]? Pixels, GreyCardNative.GcExportInfo Info) DebugExport(
             GreyCardRenderEngine engine,
             float[] linear, int w, int h, uint format, ExportColorSpace space,
@@ -469,106 +454,6 @@ namespace Fujify.Tests
             {
                 src.Free();
             }
-        }
-
-        private static (double Mean, double P95, double Max, double Ssim) CompareRgb16(
-            byte[] rgb16, float[] fuji, int w, int h)
-        {
-            var diffs = new double[w * h * 3];
-            int n = w * h * 3;
-            double sum = 0;
-            double max = 0;
-            int k = 0;
-            for (int i = 0; i < n; i++)
-            {
-                int v = rgb16[i * 2] | (rgb16[i * 2 + 1] << 8);
-                double refv = Math.Clamp(fuji[i], 0f, 1f) * 65535.0;
-                double d = Math.Abs(v - refv) / 65535.0 * 255.0;
-                diffs[k++] = d;
-                sum += d;
-                max = Math.Max(max, d);
-            }
-            Array.Sort(diffs);
-            double mean = sum / n;
-            double p95 = diffs[(int)(n * 0.95)];
-            double ssim = Ssim(rgb16, fuji, w, h);
-            return (mean, p95, max, ssim);
-        }
-
-        private static double Ssim(byte[] rgb16, float[] fuji, int w, int h)
-        {
-            // Single-scale SSIM on 8-bit luma, 7x7 Gaussian weights.
-            static double LumaA(byte[] data, int p)
-            {
-                int i = p * 6;
-                double r = (data[i] | (data[i + 1] << 8)) / 65535.0 * 255.0;
-                double g = (data[i + 2] | (data[i + 3] << 8)) / 65535.0 * 255.0;
-                double b = (data[i + 4] | (data[i + 5] << 8)) / 65535.0 * 255.0;
-                return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            }
-            static double LumaB(float[] data, int p)
-            {
-                double r = Math.Clamp(data[p * 3], 0f, 1f) * 255.0;
-                double g = Math.Clamp(data[p * 3 + 1], 0f, 1f) * 255.0;
-                double b = Math.Clamp(data[p * 3 + 2], 0f, 1f) * 255.0;
-                return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            }
-
-            const int radius = 3;
-            var weights = new double[(radius * 2 + 1) * (radius * 2 + 1)];
-            double wsum = 0;
-            int t = 0;
-            for (int dy = -radius; dy <= radius; dy++)
-            {
-                for (int dx = -radius; dx <= radius; dx++)
-                {
-                    double v = Math.Exp(-(dx * dx + dy * dy) / (2.0 * 2.0));
-                    weights[t++] = v;
-                    wsum += v;
-                }
-            }
-            for (int i = 0; i < weights.Length; i++) weights[i] /= wsum;
-
-            double ssim = 0;
-            int count = 0;
-            for (int y = radius; y < h - radius; y++)
-            {
-                for (int x = radius; x < w - radius; x++)
-                {
-                    double ma = 0, mb = 0;
-                    t = 0;
-                    for (int dy = -radius; dy <= radius; dy++)
-                    {
-                        for (int dx = -radius; dx <= radius; dx++)
-                        {
-                            int p = (y + dy) * w + (x + dx);
-                            ma += weights[t] * LumaA(rgb16, p);
-                            mb += weights[t] * LumaB(fuji, p);
-                            t++;
-                        }
-                    }
-                    double va = 0, vb = 0, cov = 0;
-                    t = 0;
-                    for (int dy = -radius; dy <= radius; dy++)
-                    {
-                        for (int dx = -radius; dx <= radius; dx++)
-                        {
-                            int p = (y + dy) * w + (x + dx);
-                            double da = LumaA(rgb16, p) - ma;
-                            double db = LumaB(fuji, p) - mb;
-                            va += weights[t] * da * da;
-                            vb += weights[t] * db * db;
-                            cov += weights[t] * da * db;
-                            t++;
-                        }
-                    }
-                    const double c1 = 6.5025, c2 = 58.5225;
-                    ssim += ((2 * ma * mb + c1) * (2 * cov + c2)) /
-                        ((ma * ma + mb * mb + c1) * (va + vb + c2));
-                    count++;
-                }
-            }
-            return count > 0 ? ssim / count : 1.0;
         }
 
         // ---- ICC extraction and parsing ----

@@ -18,7 +18,6 @@
  */
 
 using System;
-using SkiaSharp;
 
 namespace Fujify.Tests
 {
@@ -120,77 +119,5 @@ namespace Fujify.Tests
         private static double F(double t) =>
             t > Math.Pow(6.0 / 29, 3) ? Math.Cbrt(t) : t / (3 * Math.Pow(6.0 / 29, 2)) + 4.0 / 29;
 
-        public static double SsimLuma(SKBitmap a, SKBitmap b)
-        {
-            int w = a.Width, h = b.Height;
-            const int radius = 3;
-            var weights = new double[(radius * 2 + 1) * (radius * 2 + 1)];
-            double wsum = 0;
-            int t = 0;
-            for (int dy = -radius; dy <= radius; dy++)
-            {
-                for (int dx = -radius; dx <= radius; dx++)
-                {
-                    double v = Math.Exp(-(dx * dx + dy * dy) / 8.0);
-                    weights[t++] = v;
-                    wsum += v;
-                }
-            }
-            for (int i = 0; i < weights.Length; i++) weights[i] /= wsum;
-
-            var la = new double[w * h];
-            var lb = new double[w * h];
-            for (int y = 0; y < h; y++)
-            {
-                for (int x = 0; x < w; x++)
-                {
-                    var ca = a.GetPixel(x, y);
-                    var cb = b.GetPixel(x, y);
-                    la[y * w + x] = 0.2126 * ca.Red + 0.7152 * ca.Green + 0.0722 * ca.Blue;
-                    lb[y * w + x] = 0.2126 * cb.Red + 0.7152 * cb.Green + 0.0722 * cb.Blue;
-                }
-            }
-
-            double ssim = 0;
-            int count = 0;
-            for (int y = radius; y < h - radius; y++)
-            {
-                for (int x = radius; x < w - radius; x++)
-                {
-                    double ma = 0, mb = 0;
-                    t = 0;
-                    for (int dy = -radius; dy <= radius; dy++)
-                    {
-                        for (int dx = -radius; dx <= radius; dx++)
-                        {
-                            int p = (y + dy) * w + (x + dx);
-                            ma += weights[t] * la[p];
-                            mb += weights[t] * lb[p];
-                            t++;
-                        }
-                    }
-                    double va = 0, vb = 0, cov = 0;
-                    t = 0;
-                    for (int dy = -radius; dy <= radius; dy++)
-                    {
-                        for (int dx = -radius; dx <= radius; dx++)
-                        {
-                            int p = (y + dy) * w + (x + dx);
-                            double da = la[p] - ma;
-                            double db = lb[p] - mb;
-                            va += weights[t] * da * da;
-                            vb += weights[t] * db * db;
-                            cov += weights[t] * da * db;
-                            t++;
-                        }
-                    }
-                    const double c1 = 6.5025, c2 = 58.5225;
-                    ssim += ((2 * ma * mb + c1) * (2 * cov + c2)) /
-                        ((ma * ma + mb * mb + c1) * (va + vb + c2));
-                    count++;
-                }
-            }
-            return count > 0 ? ssim / count : 1.0;
-        }
     }
 }

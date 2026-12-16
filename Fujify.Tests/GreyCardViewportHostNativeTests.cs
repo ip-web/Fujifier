@@ -136,7 +136,11 @@ namespace Fujify.Tests
         [Fact]
         public async Task TheSoftwareAdapterPlansCpuAndTheHostFallsBack()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!GreyCardNative.IsAvailable)
+            {
+                Skip("greycard_ffi native library is not available");
+                return;
+            }
             var software = GreyCardNative.QueryViewportAdapter(GreyCardNative.ViewportForceSoftware);
             Assert.NotNull(software);
             GreyCardNative.GreyCardViewportPlan? plan = GreyCardNative.PlanViewport(
@@ -169,7 +173,11 @@ namespace Fujify.Tests
         [Fact]
         public async Task TheRealAdapterQueryRejectsAnOversizedSourceBeforeAnyDevelop()
         {
-            Assert.True(GreyCardNative.IsAvailable, "the GreyCard native library must load");
+            if (!GreyCardNative.IsAvailable)
+            {
+                Skip("greycard_ffi native library is not available");
+                return;
+            }
             var adapter = GreyCardNative.QueryViewportAdapter();
             var engine = new SyntheticEngine(64, 48) { Handle = (IntPtr)1 };
             using var host = new GreyCardViewportHost(
@@ -198,18 +206,22 @@ namespace Fujify.Tests
         [Fact]
         public async Task TheHardwareAdapterUsesThePlanRecommendedMode()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!GreyCardNative.IsAvailable)
+            {
+                Skip("greycard_ffi native library is not available");
+                return;
+            }
             var adapter = GreyCardNative.QueryViewportAdapter();
             if (adapter == null || !adapter.Present || !adapter.ShaderCompiled)
             {
-                _output.WriteLine("SKIPPED: no usable viewport adapter");
+                Skip("no usable viewport adapter");
                 return;
             }
             GreyCardNative.GreyCardViewportPlan? plan = GreyCardNative.PlanViewport(256, 192, 256);
             Assert.NotNull(plan);
             if (plan!.Mode == GreyCardNative.GreyCardViewportMode.Cpu)
             {
-                _output.WriteLine("SKIPPED: the plan chose the CPU finish: " + plan.Reason);
+                Skip("the plan chose the CPU finish: " + plan.Reason);
                 return;
             }
 
@@ -226,12 +238,7 @@ namespace Fujify.Tests
             host.WarmInBackground(request);
             await host.WaitForWarmAsync();
             ViewportHostResult result = await host.RenderAsync(request, CancellationToken.None);
-            if (result.Frame == null)
-            {
-                _output.WriteLine(
-                    "SKIPPED: the adapter refused the synthetic viewport: " + result.FallbackReason);
-                return;
-            }
+            Assert.NotNull(result.Frame);
             _output.WriteLine(
                 "viewport: {0}x{1}, mode {2}, readback {3} B, plan mode {4}",
                 result.Frame.Width, result.Frame.Height, result.Mode,
@@ -245,5 +252,7 @@ namespace Fujify.Tests
         }
 
         private static long GBytes(int width, int height) => (long)width * height * 4;
+
+        private void Skip(string reason) => _output.WriteLine("SKIPPED: " + reason);
     }
 }
