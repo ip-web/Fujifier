@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.ComponentModel;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
@@ -47,6 +48,8 @@ namespace Fujify.Views
         private EventHandler<Avalonia.Controls.Platform.InputPaneStateEventArgs>? _inputPaneStateChangedHandler;
         private Action<bool>? _bannerVisibilityChangedHandler;
         private EventHandler<Fujify.Services.LicenseStatus>? _licenseChangedHandler;
+        private MainViewModel? _handlerViewModel;
+        private PropertyChangedEventHandler? _viewModelPropertyChangedHandler;
         private Window? _attachedWindow;
         private EventHandler? _windowActivatedHandler;
         private EventHandler? _windowDeactivatedHandler;
@@ -78,6 +81,7 @@ namespace Fujify.Views
             if (DataContext is MainViewModel vmShell)
             {
                 vmShell.AttachEvents();
+                AttachViewModelPropertyChanged(vmShell);
             }
 
             _prefPanel = this.FindControl<Grid>("PreferencesSlidePanel");
@@ -203,6 +207,8 @@ namespace Fujify.Views
 
         private void DetachTrackedHandlers()
         {
+            DetachViewModelPropertyChanged();
+
             if (DataContext is MainViewModel vmShell)
             {
                 vmShell.DetachEvents();
@@ -547,6 +553,18 @@ namespace Fujify.Views
             if (_prefPanel != null)
             {
                 bool isOpen = vm.IsPreferencesModal;
+                if (isOpen)
+                {
+                    // The hidden panel used to bind DataContext to the lazy Preferences property,
+                    // which built the view model (LUT scan + device refresh) at startup. Assign it
+                    // here, before the panel becomes visible, so the open animation and all
+                    // compiled bindings still have a data context on the first frame.
+                    var prefRoot = this.FindControl<Grid>("PreferencesRootGrid");
+                    if (prefRoot != null && !ReferenceEquals(prefRoot.DataContext, vm.Preferences))
+                    {
+                        prefRoot.DataContext = vm.Preferences;
+                    }
+                }
                 UpdatePanelState(_prefPanel, isOpen, width, animated, ref _prefPanelCts);
             }
 
@@ -624,16 +642,10 @@ namespace Fujify.Views
         protected override void OnDataContextChanged(System.EventArgs e)
         {
             base.OnDataContextChanged(e);
+            DetachViewModelPropertyChanged();
             if (DataContext is MainViewModel vm)
             {
-                vm.PropertyChanged += (s, args) =>
-                {
-                    if (args.PropertyName == nameof(MainViewModel.IsPreferencesModal) ||
-                        args.PropertyName == nameof(MainViewModel.IsAboutModal))
-                    {
-                        UpdateSlidePanels(animated: true);
-                    }
-                };
+                AttachViewModelPropertyChanged(vm);
 
                 if (Bounds.Width > 0)
                 {
@@ -645,6 +657,39 @@ namespace Fujify.Views
                     }
                 }
                 UpdateSlidePanels(animated: false);
+            }
+        }
+
+        private void AttachViewModelPropertyChanged(MainViewModel vm)
+        {
+            if (ReferenceEquals(_handlerViewModel, vm))
+            {
+                return;
+            }
+
+            DetachViewModelPropertyChanged();
+            _viewModelPropertyChangedHandler = OnViewModelPropertyChanged;
+            _handlerViewModel = vm;
+            vm.PropertyChanged += _viewModelPropertyChangedHandler;
+        }
+
+        private void DetachViewModelPropertyChanged()
+        {
+            if (_handlerViewModel != null && _viewModelPropertyChangedHandler != null)
+            {
+                _handlerViewModel.PropertyChanged -= _viewModelPropertyChangedHandler;
+            }
+
+            _handlerViewModel = null;
+            _viewModelPropertyChangedHandler = null;
+        }
+
+        private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs args)
+        {
+            if (args.PropertyName == nameof(MainViewModel.IsPreferencesModal) ||
+                args.PropertyName == nameof(MainViewModel.IsAboutModal))
+            {
+                UpdateSlidePanels(animated: true);
             }
         }
 
