@@ -19,6 +19,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Threading;
@@ -26,6 +28,7 @@ using Avalonia;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
+using Fujify.Models;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
 using Fujify.ViewModels;
@@ -236,6 +239,34 @@ namespace Fujify.Tests
             Assert.Contains(bitmap, released);
         }
 
+        [Fact]
+        public void RetouchReplacement_ReleasesTheOldSourceOnlyAfterTheRebind()
+        {
+            PhotoEditorViewModel vm = CreateRetouchVm();
+            List<WriteableBitmap> released = HookRelease(vm);
+            SynchronizationContext.SetSynchronizationContext(null);
+
+            vm.IsSpotMode = true;
+            vm.StartSpotAtNormalized(0.3f, 0.3f);
+            vm.CommitRetouchInteraction();
+            Assert.True(
+                PumpUntil(() => vm.PreviewBitmap != null, aboveBackground: true, TimeSpan.FromSeconds(10)),
+                "the first retouch source must reach the preview");
+            Assert.NotNull(GetField(vm, "_retouchSource"));
+            WriteableBitmap first = vm.PreviewBitmap!;
+
+            vm.SelectedPhoto!.EditParameters.ExposureEv += 1f;
+            vm.CommitRetouchInteraction();
+            Assert.True(
+                PumpUntil(() => !ReferenceEquals(vm.PreviewBitmap, first), aboveBackground: true, TimeSpan.FromSeconds(10)),
+                "the second retouch source must reach the preview");
+
+            // The preview rebound, but the deferred release has not run yet.
+            Assert.DoesNotContain(first, released);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Contains(first, released);
+        }
+
         private static BitmapRetiree NewRetiree(
             Func<WriteableBitmap?, bool> isReferenced, List<WriteableBitmap> released)
         {
@@ -258,6 +289,55 @@ namespace Fujify.Tests
                 new NoopMetadataService(),
                 new RecordingFakeSeam(),
                 catalogService: new PhotoCatalogService(persistToDisk: false));
+        }
+
+        private static PhotoEditorViewModel CreateRetouchVm()
+        {
+            PhotoEditorViewModel vm = CreateVm();
+            string path = Path.Combine(
+                Path.GetTempPath(), $"fujify-retire-{Guid.NewGuid():N}.RAF");
+            var item = new EditorPhotoItem(path);
+            vm.Photos.Add(item);
+            SetField(vm, "_selectedPhoto", item);
+            var raw = new DecodedLinearRaw(
+                new float[64 * 64 * 3], 64, 64,
+                new[] { 1f, 1f, 1f, 1f },
+                new[] { 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f }, 0f, 1, false);
+            SetField(vm, "_activeFullRaw", raw);
+            SetField(vm, "_activeDisplayRaw", raw);
+            SetField(vm, "_activePreviewRaw", raw);
+            SetField(vm, "_activeDecodedRaw", raw);
+            SetField(vm, "_activeDecodedPath", path);
+            SetField(vm, "_activeSeamFullImage", new FakeOpenImage());
+            SetField(vm, "_activeSeamDisplayImage", new FakeOpenImage());
+            return vm;
+        }
+
+        private static bool PumpUntil(Func<bool> condition, bool aboveBackground, TimeSpan timeout)
+        {
+            var sw = Stopwatch.StartNew();
+            while (true)
+            {
+                if (aboveBackground)
+                {
+                    // Default and above: the rebind runs, the Background
+                    // release stays queued.
+                    Dispatcher.UIThread.RunJobs(DispatcherPriority.Default);
+                }
+                else
+                {
+                    Dispatcher.UIThread.RunJobs();
+                }
+                if (condition())
+                {
+                    return true;
+                }
+                if (sw.Elapsed > timeout)
+                {
+                    return false;
+                }
+                Thread.Yield();
+            }
         }
 
         private static WriteableBitmap CreateBitmap(int width = 4, int height = 4)

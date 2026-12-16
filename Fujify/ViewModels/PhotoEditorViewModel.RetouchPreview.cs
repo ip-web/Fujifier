@@ -399,15 +399,17 @@ namespace Fujify.ViewModels
         {
             CancellationTokenSource? settle = Interlocked.Exchange(ref _retouchSettleCts, null);
             try { settle?.Cancel(); } catch { }
+            RetouchSourceFrame? oldSource = _retouchSource;
             _retouchSource = null;
             LastRetouchDirtyRect = null;
+            _bitmapRetiree.RetireIfUnreferenced(oldSource?.Bitmap);
             if (image != null)
             {
                 RenderEngineSeam.GreyCardEngine(_renderEngineSeam)?.ReleaseRetouchCache(image);
             }
         }
 
-        private async Task<RetouchSourceFrame?> EnsureRetouchSourceAsync(
+        private async Task<(RetouchSourceFrame? Source, WriteableBitmap? Replaced)> EnsureRetouchSourceAsync(
             EditorPhotoItem photo, RawEditParameters snapshot, float baseLift,
             float asShotKelvin, float asShotTint, bool forceFull, CancellationToken ct)
         {
@@ -416,7 +418,7 @@ namespace Fujify.ViewModels
             if (!forceFull && _retouchSource != null &&
                 string.Equals(_retouchSource.Key, key, StringComparison.Ordinal))
             {
-                return _retouchSource;
+                return (_retouchSource, null);
             }
 
             await _retouchSourceGate.WaitAsync(ct).ConfigureAwait(false);
@@ -427,7 +429,7 @@ namespace Fujify.ViewModels
             if (!forceFull && _retouchSource != null &&
                 string.Equals(_retouchSource.Key, key, StringComparison.Ordinal))
             {
-                return _retouchSource;
+                return (_retouchSource, null);
             }
 
             // S43: a spot edit at the same upstream edit updates only the
@@ -458,7 +460,7 @@ namespace Fujify.ViewModels
                         _retouchSource.Edit = snapshot.Clone();
                         _retouchSource.NeedsFullSettle = true;
                         ScheduleRetouchFullSettle();
-                        return _retouchSource;
+                        return (_retouchSource, null);
                     }
                 }
             }
@@ -497,7 +499,7 @@ namespace Fujify.ViewModels
                 old.Edit = snapshot.Clone();
                 old.UpstreamKey = upstreamKey;
                 old.NeedsFullSettle = false;
-                return old;
+                return (old, null);
             }
             var source = new RetouchSourceFrame
             {
@@ -512,7 +514,9 @@ namespace Fujify.ViewModels
             };
             LastRetouchDirtyRect = null;
             _retouchSource = source;
-            return source;
+            // The caller retires the replaced bitmap from the UI post that
+            // rebinds PreviewBitmap, never before that rebind.
+            return (source, old?.Bitmap);
             }
             finally
             {
@@ -574,7 +578,9 @@ namespace Fujify.ViewModels
                 }
                 else if (IsComparingOriginal)
                 {
+                    RetouchSourceFrame? oldSource = _retouchSource;
                     _retouchSource = null;
+                    _bitmapRetiree.RetireIfUnreferenced(oldSource?.Bitmap);
                 }
                 return false;
             }
@@ -606,12 +612,13 @@ namespace Fujify.ViewModels
             UiDispatch.Post(() => IsRetouchRefining = true);
             try
             {
-                RetouchSourceFrame? source = await EnsureRetouchSourceAsync(
+                var (source, replaced) = await EnsureRetouchSourceAsync(
                     photo, snapshot, baseLift, asShotK, asShotTint, forceRetouchFull, ct)
                     .ConfigureAwait(false);
                 if (source == null || ct.IsCancellationRequested ||
                     Interlocked.Read(ref _renderGeneration) != gen)
                 {
+                    _bitmapRetiree.RetireIfUnreferenced(replaced);
                     return true;
                 }
 
@@ -623,6 +630,7 @@ namespace Fujify.ViewModels
                 {
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
                     {
+                        _bitmapRetiree.RetireIfUnreferenced(replaced);
                         return;
                     }
                     // S43: an in-place region update keeps the same
@@ -646,6 +654,7 @@ namespace Fujify.ViewModels
                     HistGreenPoints = histG;
                     HistBluePoints = histB;
                     RenderTimingText = $"{ActiveFilmName} • retouch source {source.ElapsedMs} ms";
+                    _bitmapRetiree.RetireIfUnreferenced(replaced);
                 });
             }
             catch (OperationCanceledException) { }
@@ -683,7 +692,9 @@ namespace Fujify.ViewModels
                 }
                 else if (IsComparingOriginal)
                 {
+                    RetouchSourceFrame? oldSource = _retouchSource;
                     _retouchSource = null;
+                    _bitmapRetiree.RetireIfUnreferenced(oldSource?.Bitmap);
                 }
                 return false;
             }
@@ -710,11 +721,12 @@ namespace Fujify.ViewModels
             UiDispatch.Post(() => IsRetouchRefining = true);
             try
             {
-                RetouchSourceFrame? source = await EnsureRetouchSourceAsync(
+                var (source, replaced) = await EnsureRetouchSourceAsync(
                     photo, snapshot, baseLift, asShotK, asShotTint, forceRetouchFull, ct)
                     .ConfigureAwait(false);
                 if (source == null || ct.IsCancellationRequested)
                 {
+                    _bitmapRetiree.RetireIfUnreferenced(replaced);
                     return true;
                 }
 
@@ -742,6 +754,7 @@ namespace Fujify.ViewModels
                     {
                         if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
                         {
+                            _bitmapRetiree.RetireIfUnreferenced(replaced);
                             return;
                         }
                         if (ReferenceEquals(PreviewBitmap, source.Bitmap))
@@ -759,6 +772,7 @@ namespace Fujify.ViewModels
                         HistRedPoints = histR;
                         HistGreenPoints = histG;
                         HistBluePoints = histB;
+                        _bitmapRetiree.RetireIfUnreferenced(replaced);
                     });
                     return true;
                 }
@@ -766,6 +780,7 @@ namespace Fujify.ViewModels
                 RenderedPhotoResult crop = CropRetouchSource(source, x0, y0, w, h);
                 if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
                 {
+                    _bitmapRetiree.RetireIfUnreferenced(replaced);
                     return true;
                 }
                 var hL = BuildHistogramPolygon(crop.HistLuma);
@@ -776,6 +791,7 @@ namespace Fujify.ViewModels
                 {
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
                     {
+                        _bitmapRetiree.RetireIfUnreferenced(replaced);
                         return;
                     }
                     RoiLeft = x0;
@@ -788,6 +804,7 @@ namespace Fujify.ViewModels
                     HistGreenPoints = hG;
                     HistBluePoints = hB;
                     RenderTimingText = $"{ActiveFilmName} • retouch view";
+                    _bitmapRetiree.RetireIfUnreferenced(replaced);
                 });
             }
             catch (OperationCanceledException) { }
