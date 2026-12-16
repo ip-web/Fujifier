@@ -33,7 +33,8 @@ namespace Fujify.Views
     {
         private readonly ILicenseService _licenseService;
         private readonly DispatcherTimer _timer;
-        private int _remainingSeconds = 15;
+        private readonly int _delaySeconds;
+        private int _remainingSeconds;
         private bool _isUnlocked = false;
 
         public FreeTierDelayDialog() : this(LicenseService.Instance ?? new LicenseService(), false)
@@ -45,6 +46,10 @@ namespace Fujify.Views
             InitializeComponent();
             NativeWindowHelper.ConfigureDialogWindow(this);
             _licenseService = licenseService;
+            _delaySeconds = Math.Max(0, _licenseService.DelaySeconds);
+            _remainingSeconds = _delaySeconds;
+            CountdownProgressBar.Maximum = _delaySeconds;
+            CountdownStatusText.Text = Localization.LocalizationManager.TrFormat("CooldownActive", _remainingSeconds);
 
             if (isPostConversion)
             {
@@ -60,9 +65,16 @@ namespace Fujify.Views
 
             Loaded += (s, e) =>
             {
-                CountdownProgressBar.Maximum = _licenseService.DelaySeconds;
-                CountdownProgressBar.Value = 0;
-                _timer.Start();
+                CountdownProgressBar.Maximum = _delaySeconds;
+                CountdownProgressBar.Value = Math.Max(0, _delaySeconds - _remainingSeconds);
+                if (_remainingSeconds > 0)
+                {
+                    _timer.Start();
+                }
+                else
+                {
+                    FinishCountdown();
+                }
             };
 
             Closed += (s, e) =>
@@ -79,16 +91,21 @@ namespace Fujify.Views
             {
                 ContinueButton.Content = $"{Localization.LocalizationManager.Tr("ContinueWithFreeVersion")} ({_remainingSeconds}s)";
                 CountdownStatusText.Text = Localization.LocalizationManager.TrFormat("CooldownActive", _remainingSeconds);
-                CountdownProgressBar.Value = _licenseService.DelaySeconds - _remainingSeconds;
+                CountdownProgressBar.Value = _delaySeconds - _remainingSeconds;
             }
             else
             {
-                _timer.Stop();
-                ContinueButton.IsEnabled = true;
-                ContinueButton.Content = Localization.LocalizationManager.Tr("ContinueWithFreeVersion");
-                CountdownStatusText.Text = Localization.LocalizationManager.Tr("CooldownFinished");
-                CountdownProgressBar.Value = _licenseService.DelaySeconds;
+                FinishCountdown();
             }
+        }
+
+        private void FinishCountdown()
+        {
+            _timer.Stop();
+            ContinueButton.IsEnabled = true;
+            ContinueButton.Content = Localization.LocalizationManager.Tr("ContinueWithFreeVersion");
+            CountdownStatusText.Text = Localization.LocalizationManager.Tr("CooldownFinished");
+            CountdownProgressBar.Value = _delaySeconds;
         }
 
         private void Continue_Click(object? sender, RoutedEventArgs e)
