@@ -199,8 +199,18 @@ namespace Fujify.Services
             }
         }
 
+        /// <summary>Test hook: redirect the persistent container store to a
+        /// temporary directory so tests never write into the user's AppData.</summary>
+        internal static string? ContainersDirectoryOverrideForTests { get; set; }
+
         public static string GetContainersDirectory()
         {
+            string? overrideDir = ContainersDirectoryOverrideForTests;
+            if (!string.IsNullOrWhiteSpace(overrideDir))
+            {
+                Directory.CreateDirectory(overrideDir);
+                return overrideDir;
+            }
             try
             {
                 string baseDir = OperatingSystem.IsIOS() || OperatingSystem.IsAndroid()
