@@ -49,7 +49,7 @@ namespace Fujify.ViewModels
         Updates
     }
 
-    public class PreferencesViewModel : ObservableObject
+    public class PreferencesViewModel : ObservableObject, IDisposable
     {
         private readonly ISettingsService _settingsService;
         private readonly ILicenseService _licenseService;
@@ -57,6 +57,10 @@ namespace Fujify.ViewModels
         private readonly IDialogService? _dialogService;
         private readonly ILightroomPresetService _lightroomPresetService;
         private readonly OfficialLutService _lutService = new OfficialLutService();
+        private readonly EventHandler<LicenseStatus> _licenseChangedHandler;
+        private readonly EventHandler _devicesChangedHandler;
+        private readonly EventHandler _languageChangedHandler;
+        private bool _disposed;
 
         public Avalonia.Controls.Window? OwnerWindow { get; set; }
 
@@ -1703,7 +1707,7 @@ namespace Fujify.ViewModels
             _checkForUpdatesOnStartup = settings.CheckForUpdatesOnStartup;
 
             bool wasPro = _licenseService.IsPro;
-            _licenseService.LicenseChanged += (s, status) =>
+            _licenseChangedHandler = (s, status) =>
             {
                 bool becamePro = status.IsPro && !wasPro;
                 wasPro = status.IsPro;
@@ -1737,8 +1741,10 @@ namespace Fujify.ViewModels
                 OnPropertyChanged(nameof(CanActivateThisDevice));
                 OnPropertyChanged(nameof(HasAccountLicense));
             };
+            _licenseService.LicenseChanged += _licenseChangedHandler;
 
-            _licenseService.DevicesChanged += (s, e) => UpdateRegisteredDevicesCollection();
+            _devicesChangedHandler = (s, e) => UpdateRegisteredDevicesCollection();
+            _licenseService.DevicesChanged += _devicesChangedHandler;
 
             _language = LocalizationManager.NormalizeLanguageCode(settings.Language);
             _themeMode = string.IsNullOrEmpty(settings.ThemeMode)
@@ -1865,7 +1871,7 @@ namespace Fujify.ViewModels
             SelectLicenseTabCommand = new RelayCommand(() => SelectedTab = PreferencesTab.License);
             SelectUpdatesTabCommand = new RelayCommand(() => SelectedTab = PreferencesTab.Updates);
 
-            LocalizationManager.Instance.LanguageChanged += (s, e) =>
+            _languageChangedHandler = (s, e) =>
             {
                 OnPropertyChanged(nameof(CurrentSectionTitle));
                 OnPropertyChanged(nameof(ContextMenuTitle));
@@ -1876,6 +1882,7 @@ namespace Fujify.ViewModels
                 OnPropertyChanged(nameof(CameraVideoBitrateLabels));
                 OnPropertyChanged(nameof(CameraVideoOrientationLabels));
             };
+            LocalizationManager.Instance.LanguageChanged += _languageChangedHandler;
 
             LoginWithGoogleCommand = new AsyncRelayCommand(async () =>
             {
@@ -2194,6 +2201,21 @@ namespace Fujify.ViewModels
             {
                 _ = RefreshDevicesAsync();
             }
+        }
+
+        /// <summary>
+        /// PreferencesViewModel instances created for a modal dialog subscribe to app-lifetime
+        /// events; the dialog owner calls Dispose once the dialog is closed so the instance can be
+        /// collected. The cached mobile instance is kept alive and simply stays subscribed.
+        /// </summary>
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _licenseService.LicenseChanged -= _licenseChangedHandler;
+            _licenseService.DevicesChanged -= _devicesChangedHandler;
+            LocalizationManager.Instance.LanguageChanged -= _languageChangedHandler;
+            GC.SuppressFinalize(this);
         }
 
         private void Save()

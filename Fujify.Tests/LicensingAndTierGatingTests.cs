@@ -175,6 +175,45 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task PreferencesViewModel_Dispose_UnsubscribesFromAppLifetimeEvents()
+        {
+            var settings = new MockSettingsService();
+            var service = new LicenseService(settings);
+            var vm = new PreferencesViewModel(settings, service);
+
+            int licenseNotifications = 0;
+            int languageNotifications = 0;
+            vm.PropertyChanged += (s, e) =>
+            {
+                if (e.PropertyName == nameof(PreferencesViewModel.IsPro)) licenseNotifications++;
+                if (e.PropertyName == nameof(PreferencesViewModel.CurrentSectionTitle)) languageNotifications++;
+            };
+
+            try
+            {
+                await service.ActivateLicenseKeyAsync("FUJIFIER-PRO-DEV-OVERRIDE");
+                Assert.True(licenseNotifications > 0);
+
+                Fujify.Localization.LocalizationManager.Instance.SetLanguage("fr");
+                Assert.True(languageNotifications > 0);
+
+                vm.Dispose();
+
+                int licenseAfterDispose = licenseNotifications;
+                int languageAfterDispose = languageNotifications;
+                await service.ActivateLicenseKeyAsync("FUJIFIER-PRO-DEV-OVERRIDE");
+                Fujify.Localization.LocalizationManager.Instance.SetLanguage("en");
+                Assert.Equal(licenseAfterDispose, licenseNotifications);
+                Assert.Equal(languageAfterDispose, languageNotifications);
+            }
+            finally
+            {
+                vm.Dispose();
+                Fujify.Localization.LocalizationManager.Instance.SetLanguage("en");
+            }
+        }
+
+        [Fact]
         public void PreferencesViewModel_FreeTier_LosslessCompression_IsDisabledAndCannotBeEnabled()
         {
             var settings = new MockSettingsService();
