@@ -70,10 +70,6 @@ namespace Fujify.Services.PhotoEditor
         /// to 0.5 rad at the slider's end, through a focal length of
         /// 1.5 in centred coordinates normalised to half the long edge.</summary>
         public const float PerspectiveMaxRotationRad = 0.50f;
-        public const float PerspectiveReferenceFocal = 1.5f;
-        /// <summary>GreyCard's official ACROS LUT kind
-        /// (<see cref="FilmProfileId.Acros"/>).</summary>
-        public const int AcrosLutKind = (int)FilmProfileId.Acros;
         /// <summary>Fujify's Color Chrome density at Strong: Weak is half
         /// of it. It is a display-encoded chroma op after the LUT.</summary>
         public const float ColorChromeScale = 0.437f;

@@ -52,7 +52,6 @@ namespace Fujify.Services.PhotoEditor
         public const int PingValue = 0x50494E47;
         public const uint FujifilmPreserveHue = 1;
         public const uint PixelF32RgbLinearWorking = 2;
-        public const uint PixelF32RgbSrgb = 3;
 
         // S26 export formats: the four GreyCard writes to a path, and
         // the two pixel formats the C# encoders consume.
@@ -61,7 +60,6 @@ namespace Fujify.Services.PhotoEditor
         public const uint ExportTiff16 = 2;
         public const uint ExportTiff8 = 3;
         public const uint ExportRgb16 = 100;
-        public const uint ExportRgba16 = 101;
 
         public const uint SpaceSrgb = 0;
         public const uint SpaceDisplayP3 = 1;
