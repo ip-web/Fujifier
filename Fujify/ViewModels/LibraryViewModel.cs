@@ -20,6 +20,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -153,6 +154,7 @@ namespace Fujify.ViewModels
         private LibraryPhotoItem? _selectionAnchor;
         private CancellationTokenSource? _loadPhotosCts;
         private CancellationTokenSource? _scanTreeCts;
+        private CancellationTokenSource? _folderOpenCts;
 
         public ObservableCollection<LibraryFolderNode> FolderRoots { get; } = new();
         public ObservableCollection<LibraryPhotoItem> FilteredPhotos { get; } = new();
@@ -190,8 +192,10 @@ namespace Fujify.ViewModels
             OpenSelectedInEditorCommand = new RelayCommand(() => OpenTargetsInEditor(null), () => FilteredPhotos.Count > 0);
             OpenItemInConvertCommand = new RelayCommand<LibraryPhotoItem>(item => OpenTargetsInConvert(item), item => (item ?? SelectedPhoto) != null || FilteredPhotos.Count > 0);
             OpenItemInEditorCommand = new RelayCommand<LibraryPhotoItem>(item => OpenTargetsInEditor(item), item => (item ?? SelectedPhoto) != null || FilteredPhotos.Count > 0);
-            OpenFolderInConvertCommand = new RelayCommand<LibraryFolderNode>(ExecuteOpenFolderInConvert, n => n != null);
-            OpenFolderInEditorCommand = new RelayCommand<LibraryFolderNode>(ExecuteOpenFolderInEditor, n => n != null);
+            OpenFolderInConvertCommand = new AsyncRelayCommand<LibraryFolderNode>(
+                n => ExecuteOpenFolderAsync(n, _openInConvert), n => n != null);
+            OpenFolderInEditorCommand = new AsyncRelayCommand<LibraryFolderNode>(
+                n => ExecuteOpenFolderAsync(n, _openInEditor), n => n != null);
             RevealItemInExplorerCommand = new RelayCommand<LibraryPhotoItem>(
                 item => { if (item != null) CrossPlatformLauncher.RevealFileInFolder(item.FilePath); },
                 item => item != null);
@@ -883,25 +887,39 @@ namespace Fujify.ViewModels
             MaterializeAndDispatch(paths, _openInEditor);
         }
 
-        private void ExecuteOpenFolderInConvert(LibraryFolderNode? node)
+        private async Task ExecuteOpenFolderAsync(LibraryFolderNode? node, Action<IReadOnlyList<string>> targetAction)
         {
-            var paths = CollectFolderPaths(node);
-            MaterializeAndDispatch(paths, _openInConvert);
-        }
+            if (node == null) return;
 
-        private void ExecuteOpenFolderInEditor(LibraryFolderNode? node)
-        {
-            var paths = CollectFolderPaths(node);
-            MaterializeAndDispatch(paths, _openInEditor);
-        }
-
-        private List<string> CollectFolderPaths(LibraryFolderNode? node)
-        {
-            if (node == null) return new List<string>();
+            // Snapshot what the walk needs on the UI thread; the recursive walk itself can take
+            // seconds on a large catalog or a network share and must not block the UI.
             var roots = node.IsAllCatalog
-                ? (_settingsService.Settings.LibraryFolders ?? new List<string>())
+                ? (_settingsService.Settings.LibraryFolders ?? new List<string>()).ToList()
                 : new List<string> { node.FolderPath };
-            return EnumerateRawFiles(roots, node.IsAllCatalog || IncludeSubfolders, CancellationToken.None);
+            bool recursive = node.IsAllCatalog || IncludeSubfolders;
+
+            _folderOpenCts?.Cancel();
+            var cts = new CancellationTokenSource();
+            _folderOpenCts = cts;
+            var ct = cts.Token;
+
+            List<string> paths;
+            try
+            {
+                paths = await Task.Run(() => EnumerateRawFiles(roots, recursive, ct), ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[Library] Folder enumeration failed: {ex}");
+                return;
+            }
+
+            if (ct.IsCancellationRequested) return;
+            RunOnUi(() => MaterializeAndDispatch(paths, targetAction));
         }
 
         private void NotifyPhotoListChanged()

@@ -1976,6 +1976,71 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task LibraryFolderOpenCommand_EnumeratesOffTheCallingThread_AndDispatchesPaths()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_libopen_{Guid.NewGuid():N}");
+            string subDir = Path.Combine(tempDir, "Day1");
+            Directory.CreateDirectory(subDir);
+            try
+            {
+                string f1 = Path.Combine(tempDir, "A_001.RAF");
+                string f2 = Path.Combine(subDir, "B_002.NEF");
+                File.WriteAllBytes(f1, [1, 2, 3]);
+                File.WriteAllBytes(f2, [1, 2, 3]);
+
+                var settingsSvc = new TestSettingsService();
+                var catalogSvc = new PhotoCatalogService(Path.Combine(tempDir, "cat.json"), persistToDisk: false);
+                IReadOnlyList<string>? convertedPaths = null;
+                var lib = new LibraryViewModel(
+                    new TestDialogService(),
+                    new ThumbnailService(),
+                    settingsSvc,
+                    catalogSvc,
+                    new[] { ".raf", ".nef" },
+                    ownerResolver: () => null,
+                    openInConvert: p => convertedPaths = p,
+                    openInEditor: _ => { })
+                {
+                    UiDispatch = static action => action()
+                };
+
+                Assert.True(await AddFolderAndWaitForScanAsync(lib, tempDir, expectedCount: 2));
+                var rootNode = lib.FolderRoots.First(r => r.IsRoot);
+
+                int callingThread = Environment.CurrentManagedThreadId;
+                int? enumerationThread = null;
+                var previousEnumerator = DialogService.PlatformDirectoryEnumerator;
+                // Returning null keeps the real filesystem walk but records the thread it runs on.
+                DialogService.PlatformDirectoryEnumerator = _ =>
+                {
+                    enumerationThread ??= Environment.CurrentManagedThreadId;
+                    return null;
+                };
+                try
+                {
+                    var command = Assert.IsAssignableFrom<CommunityToolkit.Mvvm.Input.IAsyncRelayCommand>(
+                        lib.OpenFolderInConvertCommand);
+                    await command.ExecuteAsync(rootNode);
+                }
+                finally
+                {
+                    DialogService.PlatformDirectoryEnumerator = previousEnumerator;
+                }
+
+                Assert.NotNull(convertedPaths);
+                Assert.Equal(
+                    new[] { f1, f2 }.OrderBy(p => p, StringComparer.OrdinalIgnoreCase),
+                    convertedPaths!.OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
+                Assert.NotNull(enumerationThread);
+                Assert.NotEqual(callingThread, enumerationThread);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
         public void FujifilmRecipeParser_ParsesStandardOnlineRecipeFormat()
         {
             const string recipe = """
