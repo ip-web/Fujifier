@@ -1430,17 +1430,27 @@ namespace Fujify.Services.PhotoEditor
                         var imageInfo = new SKImageInfo(
                             width, height, SKColorType.Rgba8888, SKAlphaType.Opaque,
                             SKColorSpace.CreateSrgb());
-                        using var data = SKData.CreateCopy(rgba);
-                        using var image = SKImage.FromPixels(imageInfo, data, width * 4)
-                            ?? throw new InvalidOperationException(
-                                $"Skia could not make a {width}x{height} image.");
-                        using var encoded = image.Encode(SKEncodedImageFormat.Jpeg, quality)
-                            ?? throw new InvalidOperationException(
-                                $"Skia could not encode a {width}x{height} JPEG.");
-                        byte[] bytes = encoded.ToArray();
-                        return exif.Length == 0
-                            ? bytes
-                            : ImageExportEncoders.InjectJpegExifPacket(bytes, exif);
+                        // Wrap the existing RGBA buffer instead of copying it (a full-frame copy
+                        // was 104 MB at 26 MP); the pin lives only for the encode below.
+                        var rgbaHandle = GCHandle.Alloc(rgba, GCHandleType.Pinned);
+                        try
+                        {
+                            using var data = SKData.Create(rgbaHandle.AddrOfPinnedObject(), rgba.Length);
+                            using var image = SKImage.FromPixels(imageInfo, data, width * 4)
+                                ?? throw new InvalidOperationException(
+                                    $"Skia could not make a {width}x{height} image.");
+                            using var encoded = image.Encode(SKEncodedImageFormat.Jpeg, quality)
+                                ?? throw new InvalidOperationException(
+                                    $"Skia could not encode a {width}x{height} JPEG.");
+                            byte[] bytes = encoded.ToArray();
+                            return exif.Length == 0
+                                ? bytes
+                                : ImageExportEncoders.InjectJpegExifPacket(bytes, exif);
+                        }
+                        finally
+                        {
+                            rgbaHandle.Free();
+                        }
                     }, ct).ConfigureAwait(false);
                     if (ultraHdr)
                     {
