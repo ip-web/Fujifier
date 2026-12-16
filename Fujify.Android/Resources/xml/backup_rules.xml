@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- API <= 30 auto-backup rules. Keep only the non-secret editor catalog;
+     settings.json (OAuth tokens, licence keys) and its atomic-write variants
+     must never leave the device through cloud backup or device transfer. -->
+<full-backup-content>
+    <exclude domain="file" path="Fujifier/settings.json" />
+    <exclude domain="file" path="Fujifier/settings.json.bak" />
+    <exclude domain="file" path="Fujifier/settings.json.tmp" />
+    <include domain="file" path="Fujifier/editor-catalog.json" />
+    <include domain="file" path="Fujifier/editor-catalog.json.bak" />
+    <include domain="file" path="Fujifier/editor-catalog.json.tmp" />
+</full-backup-content>

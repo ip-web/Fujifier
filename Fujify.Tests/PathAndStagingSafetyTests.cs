@@ -358,6 +358,53 @@ namespace Fujify.Tests
             Assert.Equal("PHOTO", File.ReadAllText(staged));
         }
 
+        [Fact]
+        public void GetUniqueStagingPath_ForExtensionRename_AvoidsAnExistingStagedFile()
+        {
+            string staging = NewDir("staging_rename");
+            string existing = Path.Combine(staging, "IMG_0001.NEF");
+            File.WriteAllText(existing, "EXISTING");
+
+            string unique = DialogService.GetUniqueStagingPath(staging, "IMG_0001.NEF");
+
+            Assert.NotEqual(existing, unique);
+            Assert.Equal(staging, Path.GetDirectoryName(unique));
+            Assert.EndsWith(".NEF", unique, StringComparison.OrdinalIgnoreCase);
+            Assert.False(File.Exists(unique));
+            Assert.Equal("EXISTING", File.ReadAllText(existing));
+        }
+
+        [Fact]
+        public async Task StagingDirectoryAndStagedFile_AreOwnerOnlyOnUnix()
+        {
+            if (OperatingSystem.IsWindows()) return;
+
+            string baseDir = NewDir("staging_perms");
+            var previous = DialogService.PlatformStagingDirectoryResolver;
+            try
+            {
+                DialogService.PlatformStagingDirectoryResolver = () => baseDir;
+                string staging = DialogService.GetStagingDirectory();
+                Assert.Equal(
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                    File.GetUnixFileMode(staging));
+
+                string staged;
+                await using (var source = new MemoryStream(Bytes("PHOTO")))
+                {
+                    staged = await DialogService.StageFileAsync(source, "IMG_0001.NEF", staging);
+                }
+
+                Assert.Equal(
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                    File.GetUnixFileMode(staged));
+            }
+            finally
+            {
+                DialogService.PlatformStagingDirectoryResolver = previous;
+            }
+        }
+
         // ---- E1-006: staged copies are reclaimed ----
 
         [Fact]

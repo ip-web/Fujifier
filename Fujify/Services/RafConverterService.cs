@@ -96,7 +96,7 @@ namespace Fujify.Services
 
             try
             {
-                string arguments = BuildArguments(inputRawPath, outputRafPath, resolvedContainers, exiftoolPath);
+                var arguments = BuildArguments(inputRawPath, outputRafPath, resolvedContainers, exiftoolPath);
                 var (exitCode, output, error) = _processRunner.Run(raw2RafPath, arguments);
 
                 if (exitCode != 0 || output.Contains("[ERROR]", StringComparison.OrdinalIgnoreCase) || !File.Exists(outputRafPath))
@@ -175,7 +175,7 @@ namespace Fujify.Services
 
             try
             {
-                string arguments = BuildArguments(inputRawPath, outputRafPath, resolvedContainers, exiftoolPath);
+                var arguments = BuildArguments(inputRawPath, outputRafPath, resolvedContainers, exiftoolPath);
                 var (exitCode, output, error) = await _processRunner.RunAsync(raw2RafPath, arguments, cancellationToken);
 
                 if (exitCode != 0 || output.Contains("[ERROR]", StringComparison.OrdinalIgnoreCase) || !File.Exists(outputRafPath))
@@ -315,25 +315,28 @@ namespace Fujify.Services
             return containerArg.Trim();
         }
 
-        private static string BuildArguments(string inputRawPath, string outputRafPath, string containerArg, string? exiftoolPath)
+        private static List<string> BuildArguments(string inputRawPath, string outputRafPath, string containerArg, string? exiftoolPath)
         {
             var containers = containerArg.Split(new[] { ';', '|', ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var sb = new StringBuilder();
+            var arguments = new List<string>();
 
             foreach (var rawC in containers)
             {
                 string c = rawC.Trim('\"', '\'', ' ');
                 if (!string.IsNullOrWhiteSpace(c))
                 {
-                    sb.Append($"--container \"{c}\" ");
+                    arguments.Add("--container");
+                    arguments.Add(c);
                 }
             }
 
-            sb.Append("--auto-container ");
-            sb.Append("--non-gfx-model \"GFX50S II\" ");
-            sb.Append("--no-metadata ");
-            sb.Append($"\"{inputRawPath}\" \"{outputRafPath}\"");
-            return sb.ToString().Trim();
+            arguments.Add("--auto-container");
+            arguments.Add("--non-gfx-model");
+            arguments.Add("GFX50S II");
+            arguments.Add("--no-metadata");
+            arguments.Add(inputRawPath);
+            arguments.Add(outputRafPath);
+            return arguments;
         }
 
         public static string? FindRaw2RafPath()

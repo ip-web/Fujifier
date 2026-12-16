@@ -42,13 +42,18 @@ namespace Fujify.Tests
         private class MockProcessRunner : IProcessRunner
         {
             public string? LastFileName { get; private set; }
-            public string? LastArguments { get; private set; }
+            public IReadOnlyList<string>? LastArguments { get; private set; }
             public int ReturnExitCode { get; set; } = 0;
             public string ReturnOutput { get; set; } = "[INFO] repacked into RAF container";
             public string ReturnError { get; set; } = string.Empty;
-            public Action<string, string>? OnRun { get; set; }
+            public Action<string, IReadOnlyList<string>>? OnRun { get; set; }
 
             public (int ExitCode, string Output, string Error) Run(string fileName, string arguments)
+            {
+                return Run(fileName, new[] { arguments });
+            }
+
+            public (int ExitCode, string Output, string Error) Run(string fileName, IReadOnlyList<string> arguments)
             {
                 LastFileName = fileName;
                 LastArguments = arguments;
@@ -56,9 +61,14 @@ namespace Fujify.Tests
                 return (ReturnExitCode, ReturnOutput, ReturnError);
             }
 
-            public Func<string, string, Task>? OnRunAsync { get; set; }
+            public Func<string, IReadOnlyList<string>, Task>? OnRunAsync { get; set; }
 
             public async Task<(int ExitCode, string Output, string Error)> RunAsync(string fileName, string arguments, CancellationToken cancellationToken = default)
+            {
+                return await RunAsync(fileName, new[] { arguments }, cancellationToken);
+            }
+
+            public async Task<(int ExitCode, string Output, string Error)> RunAsync(string fileName, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
             {
                 LastFileName = fileName;
                 LastArguments = arguments;
@@ -142,12 +152,13 @@ namespace Fujify.Tests
 
                 Assert.True(res.Success);
                 Assert.NotNull(runner.LastArguments);
-                Assert.Contains("--container \"C:\\donor.raf\"", runner.LastArguments);
+                Assert.Contains("--container", runner.LastArguments);
+                Assert.Contains("C:\\donor.raf", runner.LastArguments);
                 Assert.Contains("--auto-container", runner.LastArguments);
                 Assert.Contains("--no-metadata", runner.LastArguments);
                 Assert.DoesNotContain("--exiftool", runner.LastArguments);
-                Assert.Contains("\"sample.arw\"", runner.LastArguments);
-                Assert.Contains($"\"{tempOut}\"", runner.LastArguments);
+                Assert.Contains("sample.arw", runner.LastArguments);
+                Assert.Contains(tempOut, runner.LastArguments);
             }
             finally
             {
@@ -198,7 +209,7 @@ namespace Fujify.Tests
                     await Task.Delay(60);
 
                     // Simulate output file creation
-                    string outArg = args.Split('\"')[^2];
+                    string outArg = args[^1];
                     if (!File.Exists(outArg))
                     {
                         File.WriteAllText(outArg, "dummy converted raf");

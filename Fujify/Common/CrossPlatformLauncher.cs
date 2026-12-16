@@ -331,23 +331,7 @@ namespace Fujify.Common
         {
             if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath)) return null;
 
-            // 1. ShellExecute (matches Windows Explorer Open With behavior)
-            try
-            {
-                var psi = new ProcessStartInfo(executable)
-                {
-                    UseShellExecute = true,
-                    Arguments = $"\"{filePath}\"",
-                    WorkingDirectory = Path.GetDirectoryName(filePath) ?? string.Empty
-                };
-                return Process.Start(psi);
-            }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[CrossPlatformLauncher] ShellExecute failed for {filePath}: {ex.Message}");
-            }
-
-            // 2. Direct Process creation fallback
+            // 1. Direct CreateProcess with an argv list; the path is never re-parsed as command-line text.
             try
             {
                 var psi = new ProcessStartInfo(executable)
@@ -360,10 +344,72 @@ namespace Fujify.Common
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[CrossPlatformLauncher] CreateProcess fallback failed for {filePath}: {ex.Message}");
+                Debug.WriteLine($"[CrossPlatformLauncher] Direct launch failed for {filePath}: {ex.Message}");
+            }
+
+            // 2. ShellExecute fallback (matches Windows Explorer Open With / App Paths behavior).
+            // ShellExecute only accepts a command-line string, so quote and escape the single
+            // argument instead of interpolating a raw path.
+            try
+            {
+                var psi = new ProcessStartInfo(executable)
+                {
+                    UseShellExecute = true,
+                    Arguments = QuoteWindowsArgument(filePath),
+                    WorkingDirectory = Path.GetDirectoryName(filePath) ?? string.Empty
+                };
+                return Process.Start(psi);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[CrossPlatformLauncher] ShellExecute fallback failed for {filePath}: {ex.Message}");
             }
 
             return null;
+        }
+
+        /// <summary>
+        /// Quotes one argument for a Windows command line using the standard
+        /// CommandLineToArgvW/MSVCRT rules: quotes are escaped and backslashes are
+        /// doubled only when they precede a quote or the closing quote.
+        /// </summary>
+        internal static string QuoteWindowsArgument(string argument)
+        {
+            var sb = new System.Text.StringBuilder(argument.Length + 2);
+            sb.Append('"');
+            int backslashes = 0;
+            foreach (char c in argument)
+            {
+                if (c == '\\')
+                {
+                    backslashes++;
+                    continue;
+                }
+
+                if (c == '"')
+                {
+                    sb.Append('\\', backslashes * 2 + 1);
+                    sb.Append('"');
+                    backslashes = 0;
+                    continue;
+                }
+
+                if (backslashes > 0)
+                {
+                    sb.Append('\\', backslashes);
+                    backslashes = 0;
+                }
+
+                sb.Append(c);
+            }
+
+            if (backslashes > 0)
+            {
+                sb.Append('\\', backslashes * 2);
+            }
+
+            sb.Append('"');
+            return sb.ToString();
         }
 
         [System.Runtime.Versioning.SupportedOSPlatform("windows")]
@@ -599,7 +645,7 @@ namespace Fujify.Common
                 Process.Start(new ProcessStartInfo
                 {
                     FileName = "rundll32.exe",
-                    Arguments = $"shell32.dll,OpenAs_RunDLL \"{fullPath}\"",
+                    Arguments = "shell32.dll,OpenAs_RunDLL " + QuoteWindowsArgument(fullPath),
                     UseShellExecute = true
                 });
             }
@@ -685,7 +731,7 @@ namespace Fujify.Common
                 {
                     Process.Start(new ProcessStartInfo("explorer.exe")
                     {
-                        Arguments = $"/select,\"{fullPath}\"",
+                        Arguments = "/select," + QuoteWindowsArgument(fullPath),
                         UseShellExecute = true
                     });
                 }

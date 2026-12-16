@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -170,8 +171,10 @@ namespace Fujify.Common
                     UseShellExecute = false,
                     CreateNoWindow = true
                 };
-                psi.ArgumentList.Add("-e");
-                psi.ArgumentList.Add($"tell application \"Finder\" to delete POSIX file \"{fullPath.Replace("\"", "\\\"")}\"");
+                foreach (string argument in BuildMacTrashArguments(fullPath))
+                {
+                    psi.ArgumentList.Add(argument);
+                }
 
                 using var proc = Process.Start(psi);
                 if (proc != null)
@@ -213,6 +216,31 @@ namespace Fujify.Common
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Arguments passed to <c>osascript</c> when moving a file to the macOS Trash via Finder.
+        /// The path is an argv operand, never part of the script source, so quotes, backslashes,
+        /// newlines and AppleScript syntax in a filename are plain data and cannot break out.
+        /// </summary>
+        internal static IReadOnlyList<string> BuildMacTrashArguments(string fullPath)
+        {
+            if (string.IsNullOrWhiteSpace(fullPath))
+            {
+                throw new ArgumentException("A file path is required.", nameof(fullPath));
+            }
+
+            return new[]
+            {
+                "-e",
+                "on run argv",
+                "-e",
+                "tell application \"Finder\" to delete POSIX file (item 1 of argv)",
+                "-e",
+                "end run",
+                "--",
+                fullPath
+            };
         }
 
         private static bool SendToTrashLinux(string filePath)
