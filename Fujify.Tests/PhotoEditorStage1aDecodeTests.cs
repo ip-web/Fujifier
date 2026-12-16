@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -60,7 +60,7 @@ namespace Fujify.Tests
                 _output.WriteLine("Nikon-Z6.NEF missing; skipped.");
                 return;
             }
-            EnsureAvalonia();
+            AvaloniaTestHost.EnsureInitialized();
 
             var grey = new GreyCardSeam();
             var vm = new PhotoEditorViewModel(
@@ -74,10 +74,11 @@ grey);
             vm.Photos.Add(item);
             vm.SelectedPhoto = item;
 
-            PumpUntil(
+            DispatcherTestPump.WaitUntil(
                 () => GetField(vm, "_activeDecodedRaw") != null ||
                       (vm.StatusMessage?.StartsWith("Decode error") ?? false),
-                TimeSpan.FromSeconds(90));
+                TimeSpan.FromSeconds(90),
+                "GreyCardOpenNikonZ6 linear decode");
 
             object? decoded = GetField(vm, "_activeDecodedRaw");
             _output.WriteLine($"status={vm.StatusMessage}");
@@ -103,7 +104,7 @@ grey);
                 _output.WriteLine("Canon-EOS-D60.CRW missing; skipped.");
                 return;
             }
-            EnsureAvalonia();
+            AvaloniaTestHost.EnsureInitialized();
 
             var grey = new GreyCardSeam();
             var vm = new PhotoEditorViewModel(
@@ -117,10 +118,11 @@ grey);
             vm.Photos.Add(item);
             vm.SelectedPhoto = item;
 
-            PumpUntil(
+            DispatcherTestPump.WaitUntil(
                 () => GetField(vm, "_activeFullRaw") != null ||
                       (vm.StatusMessage?.StartsWith("Decode error") ?? false),
-                TimeSpan.FromSeconds(90));
+                TimeSpan.FromSeconds(90),
+                "GreyCardFullResolution Canon CRW decode");
 
             object? full = GetField(vm, "_activeFullRaw");
             _output.WriteLine($"status={vm.StatusMessage}");
@@ -135,26 +137,6 @@ grey);
                 name, BindingFlags.Instance | BindingFlags.NonPublic);
             if (field == null) throw new MissingFieldException(name);
             return field.GetValue(target);
-        }
-
-        private static void PumpUntil(Func<bool> condition, TimeSpan timeout)
-        {
-            var sw = Stopwatch.StartNew();
-            while (!condition() && sw.Elapsed < timeout)
-            {
-                try { Dispatcher.UIThread.RunJobs(); } catch { }
-                Thread.Yield();
-            }
-            try { Dispatcher.UIThread.RunJobs(); } catch { }
-        }
-
-        private static bool _avaloniaReady;
-
-        private static void EnsureAvalonia()
-        {
-            if (_avaloniaReady) return;
-            _avaloniaReady = true;
-            try { Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
         }
 
         private static string? RawPath(string name)

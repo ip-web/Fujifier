@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -77,7 +77,8 @@ namespace Fujify.Tests
                 Assert.Equal(i == 1 ? 1 : 1, seam.MaxConcurrencySeen);
             }
 
-            PumpUntil(() => vm.IsRetouchRefining, TimeSpan.FromSeconds(2));
+            DispatcherTestPump.WaitUntil(
+                () => vm.IsRetouchRefining, TimeSpan.FromSeconds(2), "retouch refining started");
             Assert.True(vm.IsRetouchRefining, "the editor must say it is refining");
             Assert.Same(prior, vm.PreviewBitmap);
             _output.WriteLine("entries after five quick edits: {0}, max concurrency {1}, refining {2}, preview kept {3}",
@@ -88,29 +89,23 @@ namespace Fujify.Tests
             Assert.Equal(1, seam.WaitingGates);
 
             seam.ReleaseNext();
-            PumpUntil(() => seam.Entries >= 2, TimeSpan.FromSeconds(10));
+            DispatcherTestPump.WaitUntil(
+                () => seam.Entries >= 2, TimeSpan.FromSeconds(10), "second retouch engine entry");
             Assert.Equal(1, seam.MaxConcurrencySeen);
             Assert.Equal(2, seam.Entries);
             seam.ReleaseNext();
-            PumpUntil(() => tasks.TrueForAll(t => t.IsCompleted) && !vm.IsRetouchRefining,
-                TimeSpan.FromSeconds(10));
+            DispatcherTestPump.WaitUntil(
+                () => tasks.TrueForAll(t => t.IsCompleted) && !vm.IsRetouchRefining,
+                TimeSpan.FromSeconds(10),
+                "superseded retouch renders completed");
             Assert.True(tasks.TrueForAll(t => t.IsCompleted), "all superseded renders must complete");
             Assert.False(vm.IsRetouchRefining, "the refining indicator must clear");
             Assert.NotNull(vm.PreviewBitmap);
         }
 
-        private static bool _avaloniaReady;
-
-        private static void EnsureAvalonia()
-        {
-            if (_avaloniaReady) return;
-            _avaloniaReady = true;
-            try { Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
-        }
-
         private static PhotoEditorViewModel CreateVm(GatedEngine seam)
         {
-            EnsureAvalonia();
+            AvaloniaTestHost.EnsureInitialized();
             var vm = new PhotoEditorViewModel(
                 new NoopDialogService(),
                 new ThumbnailService(),
@@ -152,17 +147,6 @@ seam);
                 "RenderActivePreviewAsync", BindingFlags.Instance | BindingFlags.NonPublic)
                 ?? throw new MissingMethodException("RenderActivePreviewAsync");
             return (Task)method.Invoke(vm, new object?[] { gen, false, false })!;
-        }
-
-        private static void PumpUntil(Func<bool> condition, TimeSpan timeout)
-        {
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            while (!condition() && sw.Elapsed < timeout)
-            {
-                try { Avalonia.Threading.Dispatcher.UIThread.RunJobs(); } catch { }
-                Thread.Yield();
-            }
-            try { Avalonia.Threading.Dispatcher.UIThread.RunJobs(); } catch { }
         }
 
         private static void SetField(PhotoEditorViewModel vm, string name, object? value)

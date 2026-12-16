@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -45,7 +45,7 @@ namespace Fujify.Tests
         [Fact]
         public void GreyCardThumbnails_RenderDistinctOnGreyCardWithoutFujifyAdapter()
         {
-            EnsureAvalonia();
+            AvaloniaTestHost.EnsureInitialized();
             var grey = new GreyCardSeam();
             var vm = CreateVm(grey);
 
@@ -57,7 +57,10 @@ namespace Fujify.Tests
             Assert.True(expected.Count >= 2, "expected at least two renderable film profiles");
 
             var sw = Stopwatch.StartNew();
-            PumpUntil(() => expected.All(o => o.ThumbnailPreview != null), TimeSpan.FromSeconds(30));
+            DispatcherTestPump.WaitUntil(
+                () => expected.All(o => o.ThumbnailPreview != null),
+                TimeSpan.FromSeconds(30),
+                "GreyCard film thumbnails");
             sw.Stop();
 
             Assert.All(expected, o =>
@@ -80,12 +83,13 @@ namespace Fujify.Tests
         [Fact]
         public void GreyCardThumbnails_CancelCleanlyOnImageSwitch()
         {
-            EnsureAvalonia();
+            AvaloniaTestHost.EnsureInitialized();
             var grey = new BlockingGreyCardSeam();
             var vm = CreateVm(grey);
 
             vm.IsFilmBrowserExpanded = true;
-            PumpUntil(() => grey.Entered, TimeSpan.FromSeconds(10));
+            DispatcherTestPump.WaitUntil(
+                () => grey.Entered, TimeSpan.FromSeconds(10), "blocking thumbnail entered");
             Assert.True(grey.Entered);
 
             var clear = typeof(PhotoEditorViewModel).GetMethod(
@@ -93,10 +97,11 @@ namespace Fujify.Tests
             Assert.NotNull(clear);
             clear!.Invoke(vm, null);
 
-            PumpUntil(
+            DispatcherTestPump.WaitUntil(
                 () => GetField(vm, "_thumbCts") == null &&
                       vm.FilmOptions.All(o => o.ThumbnailPreview == null),
-                TimeSpan.FromSeconds(10));
+                TimeSpan.FromSeconds(10),
+                "cancelled film thumbnails");
 
             Assert.Null(GetField(vm, "_thumbCts"));
             Assert.All(vm.FilmOptions, o => Assert.Null(o.ThumbnailPreview));
@@ -151,26 +156,6 @@ grey);
                 name, BindingFlags.Instance | BindingFlags.NonPublic);
             if (field == null) throw new MissingFieldException(name);
             field.SetValue(target, value);
-        }
-
-        private static void PumpUntil(Func<bool> condition, TimeSpan timeout)
-        {
-            var sw = Stopwatch.StartNew();
-            while (!condition() && sw.Elapsed < timeout)
-            {
-                try { Dispatcher.UIThread.RunJobs(); } catch { }
-                Thread.Yield();
-            }
-            try { Dispatcher.UIThread.RunJobs(); } catch { }
-        }
-
-        private static bool _avaloniaReady;
-
-        private static void EnsureAvalonia()
-        {
-            if (_avaloniaReady) return;
-            _avaloniaReady = true;
-            try { Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
         }
 
         private static ImageMetadata Metadata(int w, int h, bool full) =>

@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -80,7 +80,10 @@ namespace Fujify.Tests
                 Load(RenderEngineKind.GreyCard, withSpot: false, 0, 0, 0, 0);
             int before = seam.RenderCount;
             vm.SetViewportPhysicalSize(1600, 1000);
-            PumpUntil(() => seam.RenderCount > before, TimeSpan.FromSeconds(2));
+            DispatcherTestPump.WaitUntil(
+                () => seam.RenderCount > before,
+                TimeSpan.FromSeconds(10),
+                "viewport arrived after load");
             _output.WriteLine("renders before {0}, after the viewport arrived {1}, preview {2}",
                 before, seam.RenderCount, vm.PreviewBitmap == null ? "null" : "set");
             Assert.True(seam.RenderCount > before,
@@ -94,9 +97,12 @@ namespace Fujify.Tests
             (PhotoEditorViewModel vm, FakeSeam seam) =
                 Load(RenderEngineKind.GreyCard, withSpot: false, 1600, 1000, 0, 0);
             int before = seam.RenderCount;
+            object? refreshBefore = GetField(vm, "_fitViewportCts");
             vm.SetViewportPhysicalSize(1600, 1000);
             vm.SetViewportPhysicalSize(1600, 1000);
-            PumpFor(TimeSpan.FromMilliseconds(500));
+            // Scheduling a viewport refresh synchronously replaces this token;
+            // an unchanged size must leave both the token and the render count alone.
+            Assert.Same(refreshBefore, GetField(vm, "_fitViewportCts"));
             _output.WriteLine("renders before {0}, after two unchanged sets {1}", before, seam.RenderCount);
             Assert.Equal(before, seam.RenderCount);
         }
@@ -108,7 +114,10 @@ namespace Fujify.Tests
                 Load(RenderEngineKind.GreyCard, withSpot: false, 1600, 1000, 0, 0);
             int before = seam.RenderCount;
             vm.SetViewportPhysicalSize(1920, 1080);
-            PumpUntil(() => seam.RenderCount > before, TimeSpan.FromSeconds(2));
+            DispatcherTestPump.WaitUntil(
+                () => seam.RenderCount > before,
+                TimeSpan.FromSeconds(10),
+                "changed viewport fit preview");
             _output.WriteLine("renders before {0}, after 1920 {1}", before, seam.RenderCount);
             Assert.True(seam.RenderCount > before,
                 "a changed viewport size must re-issue the fit preview once");
@@ -120,29 +129,20 @@ namespace Fujify.Tests
             (PhotoEditorViewModel vm, FakeSeam seam) =
                 Load(RenderEngineKind.GreyCard, withSpot: true, 1600, 1000, 0, 0);
             int before = seam.RenderCount;
+            object? refreshBefore = GetField(vm, "_fitViewportCts");
             vm.SetViewportPhysicalSize(1920, 1080);
-            PumpFor(TimeSpan.FromMilliseconds(500));
+            // The retouch single source must not even schedule a viewport refresh.
+            Assert.Same(refreshBefore, GetField(vm, "_fitViewportCts"));
             _output.WriteLine("single source renders before {0}, after 1920 {1}", before, seam.RenderCount);
             Assert.Equal(before, seam.RenderCount);
             Assert.NotNull(vm.PreviewBitmap);
-        }
-
-        private static void PumpFor(TimeSpan duration)
-        {
-            var sw = Stopwatch.StartNew();
-            while (sw.Elapsed < duration)
-            {
-                try { Dispatcher.UIThread.RunJobs(); } catch { }
-                Thread.Yield();
-            }
-            try { Dispatcher.UIThread.RunJobs(); } catch { }
         }
 
         private static (PhotoEditorViewModel Vm, FakeSeam Seam) Load(
             RenderEngineKind kind, bool withSpot,
             int beforeWidth, int beforeHeight, int afterWidth, int afterHeight)
         {
-            EnsureAvalonia();
+            AvaloniaTestHost.EnsureInitialized();
             (PhotoEditorViewModel vm, FakeSeam seam) = CreateVm(kind, withSpot);
             // Stage 2 goes through Dispatcher.UIThread.InvokeAsync, which
             // no headless test pumps; the first preview is stage 1's.
@@ -167,14 +167,18 @@ namespace Fujify.Tests
             vm.Photos.Add(item);
             vm.SelectedPhoto = item;
 
-            PumpUntil(() => seam.RenderCount > 0, TimeSpan.FromSeconds(10));
-            PumpUntil(() => vm.PreviewBitmap != null, TimeSpan.FromSeconds(10));
+            DispatcherTestPump.WaitUntil(
+                () => seam.RenderCount > 0, TimeSpan.FromSeconds(10), "first preview render request");
+            DispatcherTestPump.WaitUntil(
+                () => vm.PreviewBitmap != null, TimeSpan.FromSeconds(10), "first preview bitmap");
 
             if (afterWidth > 0 && afterHeight > 0)
             {
                 vm.SetViewportPhysicalSize(afterWidth, afterHeight);
-                PumpUntil(() => !vm.IsDecoding, TimeSpan.FromSeconds(10));
-                PumpUntil(() => vm.PreviewBitmap != null, TimeSpan.FromSeconds(10));
+                DispatcherTestPump.WaitUntil(
+                    () => !vm.IsDecoding, TimeSpan.FromSeconds(10), "stage 2 decode finished");
+                DispatcherTestPump.WaitUntil(
+                    () => vm.PreviewBitmap != null, TimeSpan.FromSeconds(10), "resized preview bitmap");
             }
 
             return (vm, seam);
@@ -196,23 +200,20 @@ seam);
             return (vm, seam);
         }
 
-        private static void PumpUntil(Func<bool> condition, TimeSpan timeout)
-        {
-            var sw = Stopwatch.StartNew();
-            while (!condition() && sw.Elapsed < timeout)
-            {
-                try { Dispatcher.UIThread.RunJobs(); } catch { }
-                Thread.Yield();
-            }
-            try { Dispatcher.UIThread.RunJobs(); } catch { }
-        }
-
         private static void SetField(PhotoEditorViewModel vm, string name, object? value)
         {
             var field = typeof(PhotoEditorViewModel).GetField(
                 name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
                 ?? throw new MissingFieldException(name);
             field.SetValue(vm, value);
+        }
+
+        private static object? GetField(PhotoEditorViewModel vm, string name)
+        {
+            var field = typeof(PhotoEditorViewModel).GetField(
+                name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                ?? throw new MissingFieldException(name);
+            return field.GetValue(vm);
         }
 
         private static void OnPropertyChanged(PhotoEditorViewModel vm, string name)
@@ -222,15 +223,6 @@ seam);
                 null, new[] { typeof(System.ComponentModel.PropertyChangedEventArgs) }, null)
                 ?? throw new MissingMethodException("OnPropertyChanged");
             method.Invoke(vm, new object[] { new System.ComponentModel.PropertyChangedEventArgs(name) });
-        }
-
-        private static bool _avaloniaReady;
-
-        private static void EnsureAvalonia()
-        {
-            if (_avaloniaReady) return;
-            _avaloniaReady = true;
-            try { Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
         }
 
         private static string PathWithExtension() =>

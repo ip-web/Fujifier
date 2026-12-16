@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -56,7 +56,7 @@ namespace Fujify.Tests
             if (root == null) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
             if (!File.Exists(raw)) return;
-            EnsureAvalonia();
+            AvaloniaTestHost.EnsureInitialized();
 
             using var engine = new GreyCardRenderEngine();
             // The test pumps Avalonia's dispatcher itself, as the timing
@@ -166,13 +166,8 @@ engine);
                 .GetField("_renderGeneration", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .GetValue(vm)!;
             var task = (Task)method.Invoke(vm, new object?[] { gen, false, false })!;
-            var sw = Stopwatch.StartNew();
-            while (!task.IsCompleted && sw.Elapsed < TimeSpan.FromSeconds(120))
-            {
-                try { Dispatcher.UIThread.RunJobs(); } catch { }
-                Thread.Yield();
-            }
-            try { Dispatcher.UIThread.RunJobs(); } catch { }
+            DispatcherTestPump.WaitUntil(
+                () => task.IsCompleted, TimeSpan.FromSeconds(120), "RenderActivePreviewAsync");
             if (task.IsFaulted) throw task.Exception!;
             // Cancel the idle whole-frame settle the incremental update
             // scheduled; the test is the incremental result.
@@ -184,12 +179,8 @@ engine);
                     .GetField("_retouchSettleTask", BindingFlags.Instance | BindingFlags.NonPublic)?
                     .GetValue(vm) is Task settleTask)
             {
-                var wait = Stopwatch.StartNew();
-                while (!settleTask.IsCompleted && wait.Elapsed < TimeSpan.FromSeconds(30))
-                {
-                    try { Dispatcher.UIThread.RunJobs(); } catch { }
-                    Thread.Yield();
-                }
+                DispatcherTestPump.WaitUntil(
+                    () => settleTask.IsCompleted, TimeSpan.FromSeconds(30), "retouch settle task");
             }
         }
 
@@ -211,15 +202,6 @@ engine);
                 name, BindingFlags.Instance | BindingFlags.NonPublic)
                 ?? throw new MissingFieldException(name);
             field.SetValue(vm, value);
-        }
-
-        private static bool _avaloniaReady;
-
-        private static void EnsureAvalonia()
-        {
-            if (_avaloniaReady) return;
-            _avaloniaReady = true;
-            try { Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
         }
 
         private static string? FindRepoRoot()
