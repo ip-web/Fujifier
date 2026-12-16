@@ -630,30 +630,30 @@ namespace Fujify.Views
                 }
             }
 
-            if (!_isPointerDown)
+            if (!_panGesture.IsPointerDown)
             {
                 UpdateBrushCursorVisual();
                 UpdateHealCursorVisual();
                 var hoverHit = HitTestMaskHandle(imgPt, refW, refH, out _);
                 if (hoverHit == MaskDragMode.RadialRotate)
                 {
-                    _viewportHost.Cursor = GetRotateCursor();
+                    SetViewportCursor(GetRotateCursor());
                 }
                 else if (hoverHit != MaskDragMode.None)
                 {
-                    _viewportHost.Cursor = new Cursor(StandardCursorType.SizeAll);
+                    SetViewportCursor(GetStandardCursor(StandardCursorType.SizeAll));
                 }
                 else if (_boundVm.ActiveMaskTool is MaskComponentType.LuminanceRange or MaskComponentType.ColorRange)
                 {
-                    _viewportHost.Cursor = new Cursor(StandardCursorType.Cross);
+                    SetViewportCursor(GetStandardCursor(StandardCursorType.Cross));
                 }
                 else if (_boundVm.ActiveMaskTool == MaskComponentType.Brush)
                 {
-                    _viewportHost.Cursor = new Cursor(StandardCursorType.Cross);
+                    SetViewportCursor(GetStandardCursor(StandardCursorType.Cross));
                 }
                 else
                 {
-                    _viewportHost.Cursor = new Cursor(StandardCursorType.Cross);
+                    SetViewportCursor(GetStandardCursor(StandardCursorType.Cross));
                 }
             }
 
@@ -669,8 +669,9 @@ namespace Fujify.Views
             _draggingMaskComp = null;
             _activeBrushStroke = null;
             _activeSpot = null;
+            _pendingSpotSourcePt = null;
             if (pointer != null) pointer.Capture(null);
-            if (_viewportHost != null) _viewportHost.Cursor = Cursor.Default;
+            SetViewportCursor(Cursor.Default);
 
             if (finishedDrag == MaskDragMode.RedEyeDrag && _boundVm != null)
             {

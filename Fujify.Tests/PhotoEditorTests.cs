@@ -562,6 +562,223 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void PhotoEditorView_UndoRedoShortcutGuard_LeavesTextInputAndModalsAlone()
+        {
+            Assert.True(Views.PhotoEditorView.ShouldHandleUndoRedo(isTextInputSource: false, isEditorModalOpen: false));
+            Assert.False(Views.PhotoEditorView.ShouldHandleUndoRedo(isTextInputSource: true, isEditorModalOpen: false));
+            Assert.False(Views.PhotoEditorView.ShouldHandleUndoRedo(isTextInputSource: false, isEditorModalOpen: true));
+            Assert.False(Views.PhotoEditorView.ShouldHandleUndoRedo(isTextInputSource: true, isEditorModalOpen: true));
+
+            Assert.False(Views.PhotoEditorView.IsTextInputSource(null));
+            Assert.False(Views.PhotoEditorView.IsTextInputSource("not a visual"));
+        }
+
+        [Fact]
+        public void PhotoEditorView_PanGesture_IsOwnedByOnePointerAndResets()
+        {
+            var gesture = new Views.PhotoEditorView.ViewportPanGesture();
+            Assert.True(gesture.TryBegin(7, new Avalonia.Point(100, 100), panX: 12.0, panY: -4.0));
+            Assert.True(gesture.IsPointerDown);
+            Assert.False(gesture.IsPanning);
+            Assert.True(gesture.IsActivePointer(7));
+            Assert.False(gesture.IsActivePointer(8));
+
+            // Below the 3px drag threshold the gesture is armed but does not pan yet.
+            Assert.False(gesture.TryUpdate(7, new Avalonia.Point(102, 101), 3.0, out double panX, out double panY));
+            Assert.False(gesture.IsPanning);
+            Assert.Equal(12.0, panX);
+            Assert.Equal(-4.0, panY);
+
+            // A second finger cannot overwrite the first finger's origin.
+            Assert.False(gesture.TryBegin(8, new Avalonia.Point(500, 500), 999.0, 999.0));
+            Assert.Equal(7, gesture.PointerId);
+            Assert.False(gesture.TryUpdate(8, new Avalonia.Point(600, 600), 3.0, out _, out _));
+            Assert.Equal(new Avalonia.Point(100, 100), gesture.StartPoint);
+
+            Assert.True(gesture.TryUpdate(7, new Avalonia.Point(110, 94), 3.0, out panX, out panY));
+            Assert.True(gesture.IsPanning);
+            Assert.Equal(22.0, panX);
+            Assert.Equal(-10.0, panY);
+
+            // Lifting/ending another pointer must not end the active pan.
+            Assert.True(gesture.IsPointerDown);
+            Assert.False(gesture.End(8));
+            Assert.True(gesture.IsPointerDown);
+
+            Assert.True(gesture.End(7));
+            Assert.False(gesture.IsPointerDown);
+            Assert.False(gesture.IsPanning);
+            Assert.Equal(-1, gesture.PointerId);
+            Assert.False(gesture.TryUpdate(7, new Avalonia.Point(130, 80), 3.0, out _, out _));
+
+            // A fresh pointer starts a fresh gesture.
+            Assert.True(gesture.TryBegin(9, new Avalonia.Point(20, 30), panX: 0.0, panY: 0.0));
+            gesture.Reset();
+            Assert.False(gesture.IsPointerDown);
+            Assert.False(gesture.IsActivePointer(9));
+        }
+
+        [Fact]
+        public void PhotoEditorView_PanFitAnchorZoomAndRoiMath_WorkCleanly()
+        {
+            // Fit scale: letterboxed fit, crop-mode padding, and both clamps.
+            Assert.Equal(2.45, Views.PhotoEditorView.ComputeFitScale(1000, 800, 400, 300, isCropMode: false), 5);
+            Assert.Equal(2.36, Views.PhotoEditorView.ComputeFitScale(1000, 800, 400, 300, isCropMode: true), 5);
+            Assert.Equal(0.05, Views.PhotoEditorView.ComputeFitScale(100, 100, 4000, 3000, isCropMode: false), 5);
+            Assert.Equal(6.0, Views.PhotoEditorView.ComputeFitScale(1000, 800, 10, 10, isCropMode: false), 5);
+            Assert.Equal(1.0, Views.PhotoEditorView.ComputeFitScale(1000, 800, 0, 300, isCropMode: false), 5);
+
+            // Smaller-than-viewport images are centred.
+            double panX = 123, panY = -456;
+            Views.PhotoEditorView.ClampPanOffset(1000, 800, 400, 300, 1.0, ref panX, ref panY);
+            Assert.Equal(300.0, panX, 5);
+            Assert.Equal(250.0, panY, 5);
+
+            // Larger images clamp to their edges (never past the viewport).
+            panX = 50;
+            panY = -500;
+            Views.PhotoEditorView.ClampPanOffset(1000, 800, 2000, 1000, 1.0, ref panX, ref panY);
+            Assert.Equal(0.0, panX, 5);
+            Assert.Equal(-200.0, panY, 5);
+
+            panX = -5000;
+            panY = 5000;
+            Views.PhotoEditorView.ClampPanOffset(1000, 800, 2000, 1000, 1.0, ref panX, ref panY);
+            Assert.Equal(-1000.0, panX, 5);
+            Assert.Equal(0.0, panY, 5);
+
+            // Anchor zoom keeps the image point under the anchor fixed.
+            double anchorX = 123.5, anchorY = 77.25;
+            double oldPanX = -40.0, oldPanY = 12.0, oldScale = 1.5, newScale = 2.75;
+            var zoomed = Views.PhotoEditorView.ComputeAnchoredZoomPan(
+                anchorX, anchorY, oldPanX, oldPanY, oldScale, newScale);
+            Assert.Equal((anchorX - oldPanX) / oldScale, (anchorX - zoomed.PanX) / newScale, 8);
+            Assert.Equal((anchorY - oldPanY) / oldScale, (anchorY - zoomed.PanY) / newScale, 8);
+
+            var unchanged = Views.PhotoEditorView.ComputeAnchoredZoomPan(
+                anchorX, anchorY, oldPanX, oldPanY, oldScale, oldScale);
+            Assert.Equal(oldPanX, unchanged.PanX, 8);
+            Assert.Equal(oldPanY, unchanged.PanY, 8);
+
+            var degenerate = Views.PhotoEditorView.ComputeAnchoredZoomPan(
+                anchorX, anchorY, oldPanX, oldPanY, 0.0, newScale);
+            Assert.Equal(oldPanX, degenerate.PanX, 8);
+            Assert.Equal(oldPanY, degenerate.PanY, 8);
+
+            // ROI derivation: pan/zoom window clipped to the image bounds.
+            var full = Views.PhotoEditorView.ComputeViewportRoi(1000, 800, 4000, 3000, -100, -100, 1.0);
+            Assert.Equal(100, full.X);
+            Assert.Equal(100, full.Y);
+            Assert.Equal(1000, full.Width);
+            Assert.Equal(800, full.Height);
+
+            double fitScale = Views.PhotoEditorView.ComputeFitScale(1000, 800, 400, 300, isCropMode: false);
+            double fitPanX = (1000 - 400 * fitScale) * 0.5;
+            double fitPanY = (800 - 300 * fitScale) * 0.5;
+            var fitted = Views.PhotoEditorView.ComputeViewportRoi(
+                1000, 800, 400, 300, fitPanX, fitPanY, fitScale);
+            Assert.Equal(0, fitted.X);
+            Assert.Equal(0, fitted.Y);
+            Assert.Equal(400, fitted.Width);
+            Assert.Equal(300, fitted.Height);
+
+            var subset = Views.PhotoEditorView.ComputeViewportRoi(1000, 800, 4000, 3000, -300, -200, 4.0);
+            Assert.Equal(75, subset.X);
+            Assert.Equal(50, subset.Y);
+            Assert.Equal(250, subset.Width);
+            Assert.Equal(200, subset.Height);
+        }
+
+        [Fact]
+        public void ToneCurveControl_SanitizesUnsortedDensePointsAndGuardsDragClamp()
+        {
+            var normal = new[]
+            {
+                new ToneCurvePoint(0f, 0f),
+                new ToneCurvePoint(0.5f, 0.72f),
+                new ToneCurvePoint(1f, 1f)
+            };
+            var unchanged = Views.ToneCurveControl.SanitizeCurvePoints(normal);
+            Assert.Equal(3, unchanged.Count);
+            for (int i = 0; i < normal.Length; i++) Assert.Equal(normal[i], unchanged[i]);
+
+            var fallback = Views.ToneCurveControl.SanitizeCurvePoints(null);
+            Assert.Equal(2, fallback.Count);
+            Assert.Equal(new ToneCurvePoint(0f, 0f), fallback[0]);
+            Assert.Equal(new ToneCurvePoint(1f, 1f), fallback[1]);
+
+            var sorted = Views.ToneCurveControl.SanitizeCurvePoints(new[]
+            {
+                new ToneCurvePoint(1f, 1f),
+                new ToneCurvePoint(0.75f, 0.8f),
+                new ToneCurvePoint(0f, 0f)
+            });
+            Assert.Equal(3, sorted.Count);
+            Assert.Equal(0f, sorted[0].X);
+            Assert.Equal(0.75f, sorted[1].X);
+            Assert.Equal(1f, sorted[2].X);
+
+            var cleaned = Views.ToneCurveControl.SanitizeCurvePoints(new[]
+            {
+                new ToneCurvePoint(0f, 0f),
+                new ToneCurvePoint(0.5f, 0.5f),
+                new ToneCurvePoint(0.505f, 0.51f),
+                new ToneCurvePoint(0.51f, 0.52f),
+                new ToneCurvePoint(0.99f, 0.99f),
+                new ToneCurvePoint(1f, 1f),
+                new ToneCurvePoint(float.NaN, 0.2f)
+            });
+            Assert.True(cleaned.Count >= 2);
+            Assert.Equal(0f, cleaned[0].X);
+            Assert.Equal(1f, cleaned[^1].X);
+            for (int i = 1; i < cleaned.Count; i++)
+            {
+                Assert.True(cleaned[i].X - cleaned[i - 1].X >= 0.015f - 1e-5f,
+                    $"points {i - 1} and {i} are closer than the minimum spacing");
+            }
+
+            // A legacy dense middle point has no room; clamp to the midpoint instead of throwing.
+            Assert.False(Views.ToneCurveControl.TryClampToneCurveDragX(0.51f, 0.5f, 0.52f, out float middle));
+            Assert.Equal(0.51f, middle, 3);
+
+            Assert.True(Views.ToneCurveControl.TryClampToneCurveDragX(0.6f, 0.5f, 0.8f, out float clamped));
+            Assert.Equal(0.6f, clamped, 3);
+            Assert.True(Views.ToneCurveControl.TryClampToneCurveDragX(0f, 0.5f, 0.8f, out float lower));
+            Assert.Equal(0.515f, lower, 3);
+        }
+
+        [Fact]
+        public void GlassBlurDrawOp_ComparesEveryRenderField()
+        {
+            var bounds = new Avalonia.Rect(0, 0, 120, 64);
+            var corner = new Avalonia.CornerRadius(16);
+            var tint = Avalonia.Media.Color.FromArgb(200, 20, 30, 40);
+            var rim = Avalonia.Media.Color.FromArgb(30, 255, 255, 255);
+
+            var baseline = new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, corner, 20f, 1.35f, tint, rim);
+            var equal = new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, corner, 20f, 1.35f, tint, rim);
+
+            Assert.True(baseline.Equals(equal));
+            Assert.True(equal.Equals(baseline));
+            Assert.False(baseline.Equals(null));
+
+            Assert.False(baseline.Equals(new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                new Avalonia.Rect(0, 0, 121, 64), corner, 20f, 1.35f, tint, rim)));
+            Assert.False(baseline.Equals(new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, new Avalonia.CornerRadius(17), 20f, 1.35f, tint, rim)));
+            Assert.False(baseline.Equals(new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, corner, 21f, 1.35f, tint, rim)));
+            Assert.False(baseline.Equals(new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, corner, 20f, 1.4f, tint, rim)));
+            Assert.False(baseline.Equals(new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, corner, 20f, 1.35f, Avalonia.Media.Color.FromArgb(201, 20, 30, 40), rim)));
+            Assert.False(baseline.Equals(new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, corner, 20f, 1.35f, tint, Avalonia.Media.Color.FromArgb(31, 255, 255, 255))));
+        }
+
+        [Fact]
         public void FilmSimulationDropdownAndMiniatureBrowser_DownsamplesAndSyncsSelection()
         {
             const int srcW = 320, srcH = 200;
