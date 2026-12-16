@@ -146,7 +146,8 @@ namespace Fujify.ViewModels
 
         private readonly record struct ViewportHostAttempt(
             PreviewFrame? Frame, bool Superseded, string? Fallback,
-            bool Warming = false, ViewportHostRequest? WarmRequest = null);
+            bool Warming = false, ViewportHostRequest? WarmRequest = null,
+            GreyCardViewportHost? Host = null);
 
         private int _viewportWarmWaiterActive;
 
@@ -172,12 +173,15 @@ namespace Fujify.ViewModels
                 {
                     Interlocked.Exchange(ref _viewportWarmWaiterActive, 0);
                 }
-                if (!ReferenceEquals(_viewportHost, host) || _viewportHostSuspended ||
-                    SelectedPhoto == null || IsDecoding || _suppressRender || _isExplicitSliderDrag)
+                Dispatcher.UIThread.Post(() =>
                 {
-                    return;
-                }
-                ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
+                    if (!ReferenceEquals(_viewportHost, host) || _viewportHostSuspended ||
+                        SelectedPhoto == null || IsDecoding || _suppressRender || _isExplicitSliderDrag)
+                    {
+                        return;
+                    }
+                    ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
+                });
             });
         }
 
@@ -327,7 +331,7 @@ namespace Fujify.ViewModels
             string reason = result.FallbackReason ?? "the viewport is unavailable";
             SetViewportHostStatus(result.Status);
             return new ViewportHostAttempt(
-                null, false, reason, result.Warming, result.Warming ? request : null);
+                null, false, reason, result.Warming, result.Warming ? request : null, host);
         }
     }
 }
