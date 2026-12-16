@@ -70,12 +70,7 @@ namespace Fujify.Views
         private double _safeAreaRight;
         private double _safeAreaBottom;
 
-        private bool _isPinching;
-        private double _pinchStartDistance;
-        private double _pinchStartZoom = 1.0;
-        private Point _pressStartPoint;
-        private Point _lastMovePoint;
-        private double _pointerMovedDistance;
+        private readonly CameraGalleryViewerGestureState _viewerGesture = new();
         private DateTime _lastTapTime;
         private Point _lastTapPoint;
 
@@ -130,7 +125,7 @@ namespace Fujify.Views
             }
 
             _activePointers.Clear();
-            _isPinching = false;
+            _viewerGesture.Reset();
             CancelViewerSlide();
             CancelLongPress();
             _suppressClickItem = null;
@@ -141,7 +136,7 @@ namespace Fujify.Views
         {
             base.OnDetachedFromVisualTree(e);
             _activePointers.Clear();
-            _isPinching = false;
+            _viewerGesture.Reset();
             CancelViewerSlide();
             CancelLongPress();
         }
@@ -151,7 +146,7 @@ namespace Fujify.Views
             if (e.PropertyName == nameof(CameraGalleryViewModel.SelectedItem))
             {
                 _activePointers.Clear();
-                _isPinching = false;
+                _viewerGesture.Reset();
                 CancelViewerSlide();
                 ApplyViewerTransform();
             }
@@ -477,19 +472,11 @@ namespace Fujify.Views
 
             var point = e.GetPosition(_viewerSurface);
             _activePointers[e.Pointer.Id] = point;
-
-            if (_activePointers.Count == 1)
-            {
-                _pressStartPoint = point;
-                _lastMovePoint = point;
-                _pointerMovedDistance = 0;
-            }
+            _viewerGesture.OnPointerPressed(_activePointers.Count, point);
 
             if (_activePointers.Count >= 2)
             {
-                _isPinching = true;
-                _pinchStartDistance = ComputePointerDistance();
-                _pinchStartZoom = _attachedVm.ViewerZoom.Zoom;
+                _viewerGesture.OnPinchStarted(ComputePointerDistance(), _attachedVm.ViewerZoom.Zoom);
                 e.Handled = true;
             }
         }
@@ -502,16 +489,16 @@ namespace Fujify.Views
             }
 
             var point = e.GetPosition(_viewerSurface);
-            double deltaX = point.X - _lastMovePoint.X;
-            double deltaY = point.Y - _lastMovePoint.Y;
+            double deltaX = point.X - _viewerGesture.LastMovePoint.X;
+            double deltaY = point.Y - _viewerGesture.LastMovePoint.Y;
             _activePointers[e.Pointer.Id] = point;
 
-            if (_isPinching && _activePointers.Count >= 2 && _pinchStartDistance >= 10.0)
+            if (_viewerGesture.IsPinching && _activePointers.Count >= 2 && _viewerGesture.PinchStartDistance >= 10.0)
             {
                 double distance = ComputePointerDistance();
                 if (distance > 4.0)
                 {
-                    double targetZoom = _pinchStartZoom * (distance / _pinchStartDistance);
+                    double targetZoom = _viewerGesture.PinchStartZoom * (distance / _viewerGesture.PinchStartDistance);
                     var (viewportWidth, viewportHeight, contentWidth, contentHeight) = GetViewerMetrics();
                     var midpoint = ComputePointerMidpoint();
                     _attachedVm.ViewerZoom.ApplyZoom(targetZoom, viewportWidth, viewportHeight,
@@ -520,7 +507,7 @@ namespace Fujify.Views
                     e.Handled = true;
                 }
 
-                _lastMovePoint = point;
+                _viewerGesture.OnPinchMoved(point);
                 return;
             }
 
@@ -532,8 +519,7 @@ namespace Fujify.Views
                 e.Handled = true;
             }
 
-            _pointerMovedDistance += Math.Sqrt(deltaX * deltaX + deltaY * deltaY);
-            _lastMovePoint = point;
+            _viewerGesture.OnPointerMoved(point, deltaX, deltaY);
         }
 
         private void OnViewerPointerReleased(object? sender, PointerReleasedEventArgs e)
@@ -547,20 +533,11 @@ namespace Fujify.Views
             var point = e.GetPosition(_viewerSurface!);
             _activePointers.Remove(e.Pointer.Id);
 
-            if (_isPinching)
+            if (_viewerGesture.IsPinching)
             {
                 if (_activePointers.Count < 2)
                 {
-                    _isPinching = false;
-                    _pinchStartDistance = 0.0;
-                    if (_activePointers.Count == 1)
-                    {
-                        foreach (var remaining in _activePointers.Values)
-                        {
-                            _lastMovePoint = remaining;
-                            break;
-                        }
-                    }
+                    _viewerGesture.OnPinchEnded(GetSingleRemainingPointer());
                 }
 
                 return;
@@ -571,9 +548,9 @@ namespace Fujify.Views
                 return;
             }
 
-            double totalX = point.X - _pressStartPoint.X;
-            double totalY = point.Y - _pressStartPoint.Y;
-            bool tap = _pointerMovedDistance <= TapMovementTolerance;
+            double totalX = point.X - _viewerGesture.PressStartPoint.X;
+            double totalY = point.Y - _viewerGesture.PressStartPoint.Y;
+            bool tap = _viewerGesture.PointerMovedDistance <= CameraGalleryViewerGestureState.TapMovementTolerance;
 
             if (tap)
             {
@@ -626,10 +603,9 @@ namespace Fujify.Views
             }
 
             _activePointers.Remove(e.Pointer.Id);
-            if (_activePointers.Count < 2)
+            if (_viewerGesture.IsPinching && _activePointers.Count < 2)
             {
-                _isPinching = false;
-                _pinchStartDistance = 0.0;
+                _viewerGesture.OnPinchEnded(GetSingleRemainingPointer());
             }
         }
 
@@ -729,6 +705,21 @@ namespace Fujify.Views
             double dx = second.X - first.X;
             double dy = second.Y - first.Y;
             return Math.Sqrt(dx * dx + dy * dy);
+        }
+
+        private Point? GetSingleRemainingPointer()
+        {
+            if (_activePointers.Count != 1)
+            {
+                return null;
+            }
+
+            foreach (var pointer in _activePointers.Values)
+            {
+                return pointer;
+            }
+
+            return null;
         }
 
         private Point ComputePointerMidpoint()
