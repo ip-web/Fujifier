@@ -1315,6 +1315,11 @@ namespace Fujify.ViewModels
 
         private void ReplaceActiveImages(IOpenImage? preview, IOpenImage? full)
         {
+            // A draft render may still be reading the images this call
+            // retires: stop it, and let the disposal trail its task instead
+            // of blocking the caller (often the UI thread) on the render.
+            CancelInteractiveDraftRender();
+
             if (_viewportHost != null &&
                 (!ReferenceEquals(_activePreviewOpenImage, preview) ||
                  !ReferenceEquals(_activeFullOpenImage, full)))
@@ -1333,15 +1338,35 @@ namespace Fujify.ViewModels
                 !ReferenceEquals(oldPreview, preview) &&
                 !ReferenceEquals(oldPreview, full))
             {
-                oldPreview.Dispose();
+                RetireOpenImage(oldPreview);
             }
             if (oldFull != null &&
                 !ReferenceEquals(oldFull, preview) &&
                 !ReferenceEquals(oldFull, full))
             {
                 ReleaseRetouchSourceForImage(oldFull);
-                oldFull.Dispose();
+                RetireOpenImage(oldFull);
             }
+        }
+
+        /// <summary>
+        /// Releases an image once the cancelled draft loop has stopped: the
+        /// loop may still be inside a native call, and the image's own
+        /// dispose waits for the engine gate anyway. Deferring keeps the UI
+        /// thread from waiting on that render while still ordering the
+        /// release after the last reader.
+        /// </summary>
+        private void RetireOpenImage(IOpenImage image)
+        {
+            Task? draft = _interactiveDraftTask;
+            if (draft is { IsCompleted: false })
+            {
+                _ = draft.ContinueWith(
+                    _ => image.Dispose(), CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                return;
+            }
+            image.Dispose();
         }
 
         private void RebuildSeamImages()
@@ -1371,7 +1396,7 @@ namespace Fujify.ViewModels
                 !ReferenceEquals(oldDisplay, _activePreviewOpenImage) &&
                 !ReferenceEquals(oldDisplay, _activeFullOpenImage))
             {
-                oldDisplay.Dispose();
+                RetireOpenImage(oldDisplay);
             }
             if (oldFull != null &&
                 !ReferenceEquals(oldFull, _activeSeamFullImage) &&
@@ -1379,7 +1404,7 @@ namespace Fujify.ViewModels
                 !ReferenceEquals(oldFull, _activeFullOpenImage))
             {
                 ReleaseRetouchSourceForImage(oldFull);
-                oldFull.Dispose();
+                RetireOpenImage(oldFull);
             }
         }
 
@@ -4206,11 +4231,14 @@ namespace Fujify.ViewModels
             StatusMessage = $"Decoding {item.FileName}...";
             RenderTimingText = string.Empty;
 
+            // One owner from the open until ReplaceActiveImages takes it:
+            // an exception or cancellation anywhere in between must release
+            // the native image, which has no finalizer.
+            IOpenImage? openImage = null;
             try
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 int displayEdge = GetDisplayTargetLongEdge();
-                IOpenImage openImage;
                 try
                 {
                     openImage = await _renderEngineSeam.OpenAsync(
@@ -4370,6 +4398,7 @@ namespace Fujify.ViewModels
                 _activeFullRaw = null;
                 _activeDecodedRaw = decoded;
                 ReplaceActiveImages(openImage, null);
+                openImage = null;
                 RebuildSeamImages();
                 _activeDecodedPath = item.FilePath;
                 RoiPreviewBitmap = null;
@@ -4450,6 +4479,7 @@ namespace Fujify.ViewModels
             }
             finally
             {
+                openImage?.Dispose();
                 lock (_ctsLock)
                 {
                     if (ReferenceEquals(_decodeCts, cts))
@@ -4495,139 +4525,146 @@ namespace Fujify.ViewModels
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
             int displayEdge = GetDisplayTargetLongEdge();
-            IOpenImage openImage;
+            // One owner from the open until ReplaceActiveImages takes it:
+            // a cancellation or exception anywhere in between must release
+            // the native image, which has no finalizer.
+            IOpenImage? openImage = null;
             try
             {
-                openImage = await _renderEngineSeam.OpenAsync(
-                    item.FilePath,
-                    new RenderOpenOptions(DecodeFullResolution: true, DisplayEdge: displayEdge),
-                    ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-            catch (Exception ex)
-            {
-                UiDispatch.Post(() =>
+                try
                 {
-                    if (!ct.IsCancellationRequested && SelectedPhoto == item)
-                    {
-                        StatusMessage = $"Using 1600px preview ({ex.Message})";
-                    }
-                });
-                return;
-            }
-
-            if (ct.IsCancellationRequested)
-            {
-                openImage.Dispose();
-                return;
-            }
-
-            if (!TryGetMemoryPixels(openImage, out var fullRaw, out var displayRaw))
-            {
-                // Same split as the preview open: GreyCard keeps the
-                // full-resolution develop; decode the linear pixels the
-                // edit, geometry and display-linear consumers read directly
-                // with DngLabNative, not through the Fujify adapter.
-                var proxy = await DecodeLinearProxyAsync(
-                    item.FilePath, 0, full: true, displayEdge, ct).ConfigureAwait(false);
-                if (proxy == null)
+                    openImage = await _renderEngineSeam.OpenAsync(
+                        item.FilePath,
+                        new RenderOpenOptions(DecodeFullResolution: true, DisplayEdge: displayEdge),
+                        ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
                 {
-                    openImage.Dispose();
+                    return;
+                }
+                catch (Exception ex)
+                {
                     UiDispatch.Post(() =>
                     {
                         if (!ct.IsCancellationRequested && SelectedPhoto == item)
                         {
-                            StatusMessage = _lastLinearProxyError
-                                ?? "The selected render engine cannot provide full-resolution linear pixels yet.";
+                            StatusMessage = $"Using 1600px preview ({ex.Message})";
                         }
                     });
                     return;
                 }
-                fullRaw = proxy.Value.Full;
-                displayRaw = proxy.Value.Display;
-            }
 
-            sw.Stop();
-
-            if (ct.IsCancellationRequested)
-            {
-                openImage.Dispose();
-                return;
-            }
-
-            await UiDispatch.InvokeAsync(() =>
-            {
-                if (ct.IsCancellationRequested || SelectedPhoto != item || !string.Equals(_activeDecodedPath, item.FilePath, StringComparison.OrdinalIgnoreCase))
+                if (ct.IsCancellationRequested)
                 {
-                    openImage.Dispose();
                     return;
                 }
 
-                _activeFullRaw = fullRaw;
-                _activeDisplayRaw = displayRaw;
-                // GreyCard has no separate display picture: a fit preview
-                // drawn from the full open resizes the whole develop on
-                // every slider tick. Keep the reduced preview open for the
-                // display seam; zoom, retouch and export use the full one.
-                IOpenImage previewImage =
-                    IsGreyCardPreviewActive &&
-                    _activePreviewOpenImage is GreyCardOpenImage reduced &&
-                    !ReferenceEquals(reduced, openImage)
-                        ? reduced
-                        : openImage;
-                ReplaceActiveImages(previewImage, openImage);
-                RebuildSeamImages();
-                bool keepLowResCropProxy = IsCropMode && _activePreviewRaw != null;
-                bool deferMobileHeavyWork = (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()) && IsFitZoom && !IsBeforeAfterActive && !IsComparingOriginal;
-                if (IsFullResolutionPreview && !keepLowResCropProxy)
+                if (!TryGetMemoryPixels(openImage, out var fullRaw, out var displayRaw))
                 {
-                    _activeDecodedRaw = fullRaw;
-                    // With a retouch the reference frame is the full display
-                    // canvas (crop and turn applied), not the sensor frame:
-                    // the ROI, the pointer and the overlay all measure it.
-                    bool retouchCanvas = IsGreyCardPreviewActive && item.EditParameters.Spots.Count > 0;
-                    if (!retouchCanvas && !IsFitZoom && ReferencePixelWidth > 0 && ReferencePixelWidth != fullRaw.Width)
+                    // Same split as the preview open: GreyCard keeps the
+                    // full-resolution develop; decode the linear pixels the
+                    // edit, geometry and display-linear consumers read directly
+                    // with DngLabNative, not through the Fujify adapter.
+                    var proxy = await DecodeLinearProxyAsync(
+                        item.FilePath, 0, full: true, displayEdge, ct).ConfigureAwait(false);
+                    if (proxy == null)
                     {
-                        double ratio = (double)ReferencePixelWidth / fullRaw.Width;
-                        _zoomLevel = Math.Clamp(_zoomLevel * ratio, 0.05, 6.0);
-                        OnPropertyChanged(nameof(ZoomLabel));
-                        OnPropertyChanged(nameof(EffectiveZoomScale));
-                    }
-                    if (!deferMobileHeavyWork)
-                    {
-                        if (retouchCanvas)
+                        UiDispatch.Post(() =>
                         {
-                            (ReferencePixelWidth, ReferencePixelHeight) = SpotCoordinateMapper.CanvasSize(
-                                item.EditParameters, fullRaw.Width, fullRaw.Height);
+                            if (!ct.IsCancellationRequested && SelectedPhoto == item)
+                            {
+                                StatusMessage = _lastLinearProxyError
+                                    ?? "The selected render engine cannot provide full-resolution linear pixels yet.";
+                            }
+                        });
+                        return;
+                    }
+                    fullRaw = proxy.Value.Full;
+                    displayRaw = proxy.Value.Display;
+                }
+
+                sw.Stop();
+
+                if (ct.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                await UiDispatch.InvokeAsync(() =>
+                {
+                    if (ct.IsCancellationRequested || SelectedPhoto != item || !string.Equals(_activeDecodedPath, item.FilePath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+
+                    _activeFullRaw = fullRaw;
+                    _activeDisplayRaw = displayRaw;
+                    // GreyCard has no separate display picture: a fit preview
+                    // drawn from the full open resizes the whole develop on
+                    // every slider tick. Keep the reduced preview open for the
+                    // display seam; zoom, retouch and export use the full one.
+                    IOpenImage previewImage =
+                        IsGreyCardPreviewActive &&
+                        _activePreviewOpenImage is GreyCardOpenImage reduced &&
+                        !ReferenceEquals(reduced, openImage)
+                            ? reduced
+                            : openImage!;
+                    ReplaceActiveImages(previewImage, openImage);
+                    openImage = null;
+                    RebuildSeamImages();
+                    bool keepLowResCropProxy = IsCropMode && _activePreviewRaw != null;
+                    bool deferMobileHeavyWork = (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()) && IsFitZoom && !IsBeforeAfterActive && !IsComparingOriginal;
+                    if (IsFullResolutionPreview && !keepLowResCropProxy)
+                    {
+                        _activeDecodedRaw = fullRaw;
+                        // With a retouch the reference frame is the full display
+                        // canvas (crop and turn applied), not the sensor frame:
+                        // the ROI, the pointer and the overlay all measure it.
+                        bool retouchCanvas = IsGreyCardPreviewActive && item.EditParameters.Spots.Count > 0;
+                        if (!retouchCanvas && !IsFitZoom && ReferencePixelWidth > 0 && ReferencePixelWidth != fullRaw.Width)
+                        {
+                            double ratio = (double)ReferencePixelWidth / fullRaw.Width;
+                            _zoomLevel = Math.Clamp(_zoomLevel * ratio, 0.05, 6.0);
+                            OnPropertyChanged(nameof(ZoomLabel));
+                            OnPropertyChanged(nameof(EffectiveZoomScale));
+                        }
+                        if (!deferMobileHeavyWork)
+                        {
+                            if (retouchCanvas)
+                            {
+                                (ReferencePixelWidth, ReferencePixelHeight) = SpotCoordinateMapper.CanvasSize(
+                                    item.EditParameters, fullRaw.Width, fullRaw.Height);
+                            }
+                            else
+                            {
+                                ReferencePixelWidth = fullRaw.Width;
+                                ReferencePixelHeight = fullRaw.Height;
+                            }
+                            ImageDimensionsText = $"{fullRaw.Width}×{fullRaw.Height} px";
+                            StatusMessage = $"Full resolution {item.FileName} ({fullRaw.Width}×{fullRaw.Height} px, {sw.ElapsedMilliseconds} ms)";
+                            ScheduleRender(immediate: true, saveToCatalog: false);
+                            _ = PrewarmCompareJpegAsync(item, fullRaw, ct);
                         }
                         else
                         {
-                            ReferencePixelWidth = fullRaw.Width;
-                            ReferencePixelHeight = fullRaw.Height;
+                            ImageDimensionsText = $"{fullRaw.Width}×{fullRaw.Height} px";
+                            StatusMessage = $"Loaded {item.FileName} ({fullRaw.Width}×{fullRaw.Height} px, {sw.ElapsedMilliseconds} ms)";
                         }
-                        ImageDimensionsText = $"{fullRaw.Width}×{fullRaw.Height} px";
-                        StatusMessage = $"Full resolution {item.FileName} ({fullRaw.Width}×{fullRaw.Height} px, {sw.ElapsedMilliseconds} ms)";
-                        ScheduleRender(immediate: true, saveToCatalog: false);
-                        _ = PrewarmCompareJpegAsync(item, fullRaw, ct);
                     }
                     else
                     {
-                        ImageDimensionsText = $"{fullRaw.Width}×{fullRaw.Height} px";
-                        StatusMessage = $"Loaded {item.FileName} ({fullRaw.Width}×{fullRaw.Height} px, {sw.ElapsedMilliseconds} ms)";
+                        if (keepLowResCropProxy && !deferMobileHeavyWork)
+                        {
+                            _ = PrewarmCompareJpegAsync(item, fullRaw, ct);
+                        }
+                        StatusMessage = $"Loaded {item.FileName} ({sw.ElapsedMilliseconds} ms)";
                     }
-                }
-                else
-                {
-                    if (keepLowResCropProxy && !deferMobileHeavyWork)
-                    {
-                        _ = PrewarmCompareJpegAsync(item, fullRaw, ct);
-                    }
-                    StatusMessage = $"Loaded {item.FileName} ({sw.ElapsedMilliseconds} ms)";
-                }
-            });
+                });
+            }
+            finally
+            {
+                openImage?.Dispose();
+            }
         }
 
         private static string BuildCompareKey(EditorPhotoItem item) =>
@@ -4918,6 +4955,7 @@ namespace Fujify.ViewModels
         private volatile bool _interactiveDraftRunning;
         private volatile bool _interactiveDraftDirty;
         private CancellationTokenSource? _interactiveDraftCts;
+        private Task? _interactiveDraftTask;
         private CancellationTokenSource? _settleRefineCts;
         private CancellationTokenSource? _zoomRoiRefreshCts;
         private float _interactiveDraftScale = 1.0f;
@@ -5023,7 +5061,7 @@ namespace Fujify.ViewModels
             {
                 _interactiveDraftCts = cts;
             }
-            _ = Task.Run(() => RunInteractiveDraftLoop(cts));
+            _interactiveDraftTask = Task.Run(() => RunInteractiveDraftLoop(cts));
         }
 
         private void CancelInteractiveDraftRender()

@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -131,6 +132,45 @@ grey);
 
         }
 
+        [Fact]
+        public async Task ThrowingBaseLift_DisposesTheOpenedImage()
+        {
+            if (!DngLabNative.IsAvailable)
+            {
+                _output.WriteLine("DngLabNative unavailable; skipped.");
+                return;
+            }
+            string? raw = RawPath("Nikon-Z6.NEF");
+            if (raw == null)
+            {
+                _output.WriteLine("Nikon-Z6.NEF missing; skipped.");
+                return;
+            }
+            AvaloniaTestHost.EnsureInitialized();
+
+            var grey = new GreyCardSeam { ThrowOnBaseLift = true };
+            var vm = new PhotoEditorViewModel(
+                new NoopDialogService(),
+                new ThumbnailService(),
+                new NoopMetadataService("Nikon Z6"),
+                grey);
+            vm.IsFullResolutionPreview = false;
+
+            var item = new EditorPhotoItem(raw);
+            vm.Photos.Add(item);
+            vm.SelectedPhoto = item;
+
+            DispatcherTestPump.WaitUntil(
+                () => (grey.OpenedImages.Count > 0 &&
+                       grey.OpenedImages.TrueForAll(i => i.Disposed)) ||
+                      (vm.StatusMessage?.StartsWith("Decode error") ?? false),
+                TimeSpan.FromSeconds(90),
+                "throwing base lift disposes the open image");
+
+            Assert.NotEmpty(grey.OpenedImages);
+            Assert.All(grey.OpenedImages, image => Assert.True(image.Disposed));
+        }
+
         private static object? GetField(object target, string name)
         {
             var field = target.GetType().GetField(
@@ -170,6 +210,8 @@ grey);
             private RawEditParameters _edit = new();
             public int OpenCalls { get; private set; }
             public int RenderCalls { get; private set; }
+            public bool ThrowOnBaseLift { get; init; }
+            public List<TrackingOpenImage> OpenedImages { get; } = new();
 
             public RenderEngineKind Kind => RenderEngineKind.GreyCard;
 
@@ -185,15 +227,21 @@ grey);
                 OpenCalls++;
                 if (options?.DecodeFullResolution == true)
                 {
-                    return Task.FromResult<IOpenImage>(
-                        new GreyCardOpenImage(IntPtr.Zero, Metadata(4032, 2688, full: true)));
+                    return Task.FromResult<IOpenImage>(Track(
+                        4032, 2688, Metadata(4032, 2688, full: true)));
                 }
                 int edge = options?.MaxEdge ?? 1600;
                 if (edge <= 0 || edge > 4032) edge = 1600;
                 int w = edge;
                 int h = Math.Max(1, (int)Math.Round(w * (double)2688 / 4032));
-                return Task.FromResult<IOpenImage>(
-                    new GreyCardOpenImage(IntPtr.Zero, Metadata(w, h, full: false)));
+                return Task.FromResult<IOpenImage>(Track(w, h, Metadata(w, h, full: false)));
+            }
+
+            private TrackingOpenImage Track(int width, int height, ImageMetadata metadata)
+            {
+                var image = new TrackingOpenImage(width, height, metadata);
+                OpenedImages.Add(image);
+                return image;
             }
 
             public void SetEdit(RawEditParameters edit) => _edit = edit;
@@ -201,7 +249,10 @@ grey);
 
             public Task<float> ComputeBaseLiftAsync(
                 string rawPath, IOpenImage image, int fujiDevelopmentDr, CancellationToken ct = default) =>
-                Task.FromResult(0f);
+                ThrowOnBaseLift
+                    ? Task.FromException<float>(
+                        new InvalidOperationException("The base lift could not be computed."))
+                    : Task.FromResult(0f);
 
             public Task<PreviewFrame> RenderPreviewAsync(
                 IOpenImage image, RawEditParameters edit, float baseLiftEv,
@@ -246,6 +297,23 @@ grey);
 
             public void Cancel() { }
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
+
+        private sealed class TrackingOpenImage : IOpenImage
+        {
+            public TrackingOpenImage(int width, int height, ImageMetadata metadata)
+            {
+                Width = width;
+                Height = height;
+                Metadata = metadata;
+            }
+
+            public int Width { get; }
+            public int Height { get; }
+            public ImageMetadata Metadata { get; }
+            public bool Disposed { get; private set; }
+
+            public void Dispose() => Disposed = true;
         }
 
 
