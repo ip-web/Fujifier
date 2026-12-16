@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -381,6 +382,82 @@ namespace Fujify.Tests
 
             Assert.True(service.IsPro);
             Assert.Equal("1 of 3 device slots active", service.SlotInfoText);
+        }
+
+        [Theory]
+        [InlineData("2026-01-15T12:00:00Z", 2026, 1, 15, 12, 0, 0)]
+        [InlineData("2026-01-15T14:00:00+02:00", 2026, 1, 15, 12, 0, 0)]
+        [InlineData("2026-01-15T07:00:00-05:00", 2026, 1, 15, 12, 0, 0)]
+        public void LicenseService_ServerTimestamp_ParsesToUtc(string raw, int year, int month, int day, int hour, int minute, int second)
+        {
+            Assert.True(LicenseService.TryParseServerTimestampUtc(raw, out var utc));
+            Assert.Equal(DateTimeKind.Utc, utc.Kind);
+            Assert.Equal(new DateTime(year, month, day, hour, minute, second, DateTimeKind.Utc), utc);
+        }
+
+        [Fact]
+        public void LicenseService_ServerTimestamp_IgnoresCurrentCultureAndNormalizesLocalValues()
+        {
+            CultureInfo previousCulture = CultureInfo.CurrentCulture;
+            try
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
+                Assert.True(LicenseService.TryParseServerTimestampUtc("2026-01-15T12:00:00Z", out var utc));
+                Assert.Equal(DateTimeKind.Utc, utc.Kind);
+                Assert.Equal(new DateTime(2026, 1, 15, 12, 0, 0, DateTimeKind.Utc), utc);
+
+                // A culture-only day/month order is not a valid wire timestamp.
+                Assert.False(LicenseService.TryParseServerTimestampUtc("31/01/2026 12:00:00", out _));
+
+                // A value persisted as local by an older build is converted, not reinterpreted.
+                var local = new DateTime(2026, 1, 15, 12, 0, 0, DateTimeKind.Local);
+                DateTime? normalized = LicenseService.NormalizeUtc(local);
+                Assert.Equal(local.ToUniversalTime(), normalized!.Value);
+                Assert.Equal(DateTimeKind.Utc, normalized.Value.Kind);
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = previousCulture;
+            }
+        }
+
+        [Fact]
+        public async Task LicenseService_MockHttp_ActivationWithZonedExpiry_StoresUtc()
+        {
+            var settings = new MockSettingsService();
+            var handler = new MockHttpMessageHandler(req =>
+            {
+                var responseObj = new LicenseActivationResponse
+                {
+                    Success = true,
+                    LicenseKey = "FUJI-TEST-KEY-0001",
+                    Status = "active",
+                    UsedActivations = 1,
+                    MaxActivations = 3,
+                    OfflineToken = "signed.offline.jwt",
+                    OfflineExpires = "2026-01-15T14:00:00+02:00"
+                };
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(responseObj))
+                };
+            });
+            var service = new LicenseService(settings, new HttpClient(handler));
+            CultureInfo previousCulture = CultureInfo.CurrentCulture;
+            try
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
+                var result = await service.ActivateLicenseKeyAsync("FUJI-TEST-KEY-0001");
+                Assert.True(result.Success, result.ErrorMessage);
+                var expected = new DateTime(2026, 1, 15, 12, 0, 0, DateTimeKind.Utc);
+                Assert.Equal(expected, settings.Settings.OfflineTokenExpires!.Value);
+                Assert.Equal(DateTimeKind.Utc, settings.Settings.OfflineTokenExpires.Value.Kind);
+                Assert.Equal(expected, service.CurrentStatus.ExpirationDate!.Value);
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = previousCulture;
+            }
         }
 
         [Fact]
