@@ -1,6 +1,6 @@
 # Overnight fix report - FujifyNET code-review plan
 
-Status: **review queue complete; owner-decision implementation in progress** at 2026-12-16 22:55 Europe/Paris. All planned queue batches were processed (see below). The user then accepted all owner-choice recommendations and said "ok start the work": implementing lifetime and ABI batches -> UX -> CI/release -> flagged follow-ups. Lifetime L3 is merged; remaining accepted decisions are pending. Current integration tip: `overnight/integration` after docs commits (see git log -1).
+Status: **review queue complete; owner-decision implementation in progress** at 2026-12-16 23:54 Europe/Paris. All queue batches processed; user accepted all owner-choice recommendations and said start. Lifetime L3 and L2 are merged; ABI v10 is under review; UX/CI follow-up accepted decisions pending. Current tip: overnight/integration after docs commits.
 
 Master was **not** modified (still `1154c28`); nothing was pushed. `overnight/integration` branches from `master` @ `1154c28` and every merged batch is a `--no-ff` merge tagged `overnight/batch-<id>`.
 
@@ -139,3 +139,10 @@ The user accepted all owner-choice recommendations on 2026-12-16 and authorised 
 - Source `7cf4910`, merge `1667f94`, tag `owner/lifetime-l3` -> `dca9739`; dry-check exit 0, tree `139799da...`. 28 files +362/-107.
 - Gate: Debug 0 warnings, 18 changed Fast/Native/Slow classes exit 0 (184.9 s) + changed Study class exit 0 (43.5 s), SMOKE 135/135 exit 0 (283.9 s), Native TRX 44/44, byte identity 6/6; independent review PASS WITH COMMENTS.
 - Review comments: TeardownTask/concurrent-Dispose edge cases; teardown TCS in finally even if Destroy throws; detach discards teardown task; stale comments; AppLog.Warn under render lock; test sync context not restored; LENS_MAINTENANCE leftover flag references.
+
+### Lifetime L2 (accepted decisions) — merged 23:54
+
+- **IR-003 / IR-004** bitmap retirement via new `BitmapRetiree`: Background dispatcher turn, owner rechecks, dedupe; routes previews/ROI/scope, caches, panes, scope slots, drag pool, film thumbnails, retouch source after rebind. New BitmapRetirementTests 12 tests; DisposeAll ready for L1.
+- Source `50daf9b`, merge `b5a4409`, tag `owner/lifetime-l2` -> `7c3326c`; dry-check exit 0, tree `7c04591b...`. 5 files, 3 commits.
+- Gate: Debug 0 warnings, 15 changed/related classes exit 0 (49.4 s), SMOKE 136/136 exit 0 (338.6 s), Native TRX 44/44, byte identity 6/6; independent review PASS WITH COMMENTS.
+- Comments: retouch source background reader race; missed `_cachedGradedBitmap = null` retire; custom LUT thumbnails clear unretired; DisposeAll requires owners cleared; presentation guarantee approximate; test gaps.
