@@ -911,6 +911,47 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void ImageExportEncoders_WicHeicQuality_ChangesTheEncodedSize()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return;
+            }
+
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_wicq_test_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                const int w = 128, h = 128;
+                byte[] rgba = new byte[w * h * 4];
+                uint seed = 12345;
+                for (int i = 0; i < w * h; i++)
+                {
+                    seed = seed * 1664525u + 1013904223u;
+                    rgba[i * 4] = (byte)(seed >> 24);
+                    rgba[i * 4 + 1] = (byte)(seed >> 16);
+                    rgba[i * 4 + 2] = (byte)(seed >> 8);
+                    rgba[i * 4 + 3] = 255;
+                }
+
+                string low = Path.Combine(tempDir, "q50.heic");
+                string high = Path.Combine(tempDir, "q100.heic");
+                ImageExportEncoders.WicHeifHelper.EncodeRgbaToHeic(rgba, w, h, 50, low);
+                ImageExportEncoders.WicHeifHelper.EncodeRgbaToHeic(rgba, w, h, 100, high);
+
+                long lowSize = new FileInfo(low).Length;
+                long highSize = new FileInfo(high).Length;
+                Assert.True(lowSize > 0 && highSize > 0);
+                Assert.True(highSize > lowSize,
+                    $"quality 100 ({highSize} bytes) should be larger than quality 50 ({lowSize} bytes)");
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
         public void ImageExportEncoders_ExternalHeicToolWithLargeStderr_DoesNotHang()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_heic_pipe_test_{Guid.NewGuid():N}");
