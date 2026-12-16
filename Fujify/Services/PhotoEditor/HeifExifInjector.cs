@@ -73,13 +73,13 @@ namespace Fujify.Services.PhotoEditor
                 byte[] infe = BuildInfe(exifId);
                 byte[] newIinf = AppendIinf(heic, iinf, infe);
                 byte[] newIref = AppendIref(heic, iref, exifId, primary);
-                byte[] ilocPlaceholder = BuildIloc(heic, iloc, locations, exifId, 0, exifData.Length, 0);
+                byte[] ilocPlaceholder = BuildIloc(heic, iloc, locations, exifId, 0, exifData.Length, 0, metaEnd);
                 int oldIrefSize = iref?.Size ?? 0;
                 int metaDelta = newIinf.Length - iinf.Size + ilocPlaceholder.Length - iloc.Size
                     + newIref.Length - oldIrefSize;
                 int exifOffset = heic.Length + metaDelta + 8;
                 byte[] newIloc = BuildIloc(
-                    heic, iloc, locations, exifId, exifOffset, exifData.Length, metaDelta);
+                    heic, iloc, locations, exifId, exifOffset, exifData.Length, metaDelta, metaEnd);
 
                 var metaStream = new MemoryStream(meta.Size + metaDelta);
                 WriteU32(metaStream, (uint)(meta.Size + metaDelta));
@@ -224,7 +224,7 @@ namespace Fujify.Services.PhotoEditor
 
         private static byte[] BuildIloc(
             byte[] source, Box oldBox, List<IlocEntry> entries, ushort exifId,
-            long exifOffset, int exifLength, int metaDelta)
+            long exifOffset, int exifLength, int metaDelta, int shiftFrom)
         {
             var data = new MemoryStream(oldBox.Size + 32);
             WriteU32(data, 0);
@@ -261,7 +261,12 @@ namespace Fujify.Services.PhotoEditor
                     baseOffset = entry.Extents[0].Offset;
                     offsetInBase = true;
                 }
-                if (patch && offsetInBase)
+                // Only absolute item locations (construction method 0) that point after
+                // the old meta box move when meta grows. Method 1 addresses the meta
+                // box's own idat payload and method 2 another file, so both stay put;
+                // absolute offsets to data before meta do not move either.
+                bool absolute = entry.Method == 0;
+                if (patch && absolute && offsetInBase && baseOffset >= (ulong)shiftFrom)
                 {
                     baseOffset = checked((ulong)((long)baseOffset + metaDelta));
                 }
@@ -274,7 +279,7 @@ namespace Fujify.Services.PhotoEditor
                         WriteUInt(data, extent.Index, indexSize);
                     }
                     ulong offset = offsetInBase ? 0 : extent.Offset;
-                    if (patch && !offsetInBase)
+                    if (patch && absolute && !offsetInBase && offset >= (ulong)shiftFrom)
                     {
                         offset = checked((ulong)((long)offset + metaDelta));
                     }
