@@ -131,6 +131,23 @@ namespace Fujify.Tests
                 error = null;
                 return _rgb;
             }
+
+            public ViewportFrameOutcome RenderViewportFrame(
+                IGreyCardViewportApi api, IntPtr viewport,
+                RawEditParameters edit, float baseLiftEv, float frameAspect,
+                int targetWidth, int targetHeight, float zoom, float centerX, float centerY,
+                byte[] rgba, long readbackBytes)
+            {
+                PrepareEdit(edit, baseLiftEv, frameAspect);
+                if (!api.SetView(viewport, targetWidth, targetHeight, zoom, centerX, centerY,
+                        out string viewError))
+                {
+                    return new ViewportFrameOutcome(GreyCardNative.Ok, 0, 0, viewError, true);
+                }
+                int code = api.Render(viewport, Handle, rgba, out int width, out int height,
+                    readbackBytes, out string renderError);
+                return new ViewportFrameOutcome(code, width, height, renderError, false);
+            }
         }
 
         [Fact]

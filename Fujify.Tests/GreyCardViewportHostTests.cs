@@ -78,6 +78,11 @@ namespace Fujify.Tests
             public int SetViewCalls;
             public int RenderCalls;
             public long MemoryPerViewport;
+            public object? DestroyLockProbe;
+            public bool DestroyedUnderRenderLock;
+            public object? EngineGateProbe;
+            public bool RenderUnderEngineGate;
+            public readonly List<byte[]> RgbaBuffers = new();
             public uint LastCreateMode;
             public uint LastSourceWidth;
             public uint LastSourceHeight;
@@ -131,6 +136,16 @@ namespace Fujify.Tests
             public void Destroy(IntPtr viewport)
             {
                 DestroyCalls++;
+                if (DestroyLockProbe != null)
+                {
+                    // Record whether the destroy ran while holding the host's
+                    // render lock, then wake the test waiting on that lock.
+                    if (Monitor.IsEntered(DestroyLockProbe)) DestroyedUnderRenderLock = true;
+                    lock (DestroyLockProbe)
+                    {
+                        Monitor.PulseAll(DestroyLockProbe);
+                    }
+                }
                 Live.Remove(viewport);
             }
 
@@ -160,6 +175,8 @@ namespace Fujify.Tests
                 long readbackBytes, out string error)
             {
                 RenderCalls++;
+                RgbaBuffers.Add(rgba);
+                if (EngineGateProbe != null) RenderUnderEngineGate = Monitor.IsEntered(EngineGateProbe);
                 RenderEntered?.Set();
                 RenderGate?.Wait(5000);
                 width = LastTargetWidth;
@@ -180,10 +197,14 @@ namespace Fujify.Tests
 
         private sealed class FakeEngine : IViewportHostEngine
         {
-            public IntPtr Handle => (IntPtr)7;
+            public IntPtr HandleValue = (IntPtr)7;
+            public IntPtr Handle => HandleValue;
             public bool HasMasks { get; set; }
             public int PrepareCalls;
             public int ReadCalls;
+            public int FrameCalls;
+            public readonly object FrameGate = new();
+            public Action<float[]>? OnDeveloped;
             public Exception? PrepareException;
             public ManualResetEventSlim? ReadEntered;
             public ManualResetEventSlim? ReadGate;
@@ -206,7 +227,30 @@ namespace Fujify.Tests
                 error = null;
                 var rgb = new float[displayWidth * displayHeight * 3];
                 for (int i = 0; i < rgb.Length; i++) rgb[i] = 0.25f;
+                OnDeveloped?.Invoke(rgb);
                 return rgb;
+            }
+
+            public ViewportFrameOutcome RenderViewportFrame(
+                IGreyCardViewportApi api, IntPtr viewport,
+                RawEditParameters edit, float baseLiftEv, float frameAspect,
+                int targetWidth, int targetHeight, float zoom, float centerX, float centerY,
+                byte[] rgba, long readbackBytes)
+            {
+                FrameCalls++;
+                lock (FrameGate)
+                {
+                    PrepareEdit(edit, baseLiftEv, frameAspect);
+                    if (!api.SetView(viewport, targetWidth, targetHeight, zoom, centerX, centerY,
+                            out string viewError))
+                    {
+                        return new ViewportFrameOutcome(
+                            GreyCardNative.Ok, 0, 0, viewError, true);
+                    }
+                    int code = api.Render(viewport, Handle, rgba, out int width, out int height,
+                        readbackBytes, out string renderError);
+                    return new ViewportFrameOutcome(code, width, height, renderError, false);
+                }
             }
         }
 
@@ -523,6 +567,42 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task AFailFromTheWorkerTakesTheRenderLockBeforeDroppingTheSlots()
+        {
+            var (host, api, engine) = Create();
+            object renderLock = typeof(GreyCardViewportHost)
+                .GetField("_renderLock", System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic)!
+                .GetValue(host)!;
+            try
+            {
+                ViewportHostResult warm = await WarmRenderAsync(host, Request(), CancellationToken.None);
+                Assert.NotNull(warm.Frame);
+                Assert.Equal(1, api.CreateCalls);
+
+                api.DestroyLockProbe = renderLock;
+                engine.HandleValue = IntPtr.Zero;
+                Task<ViewportHostResult> failed;
+                lock (renderLock)
+                {
+                    failed = host.RenderAsync(Request(generation: 9), CancellationToken.None);
+                    // Release the lock while waiting: with Fail taking it, the
+                    // worker acquires it, destroys the slot under it and wakes
+                    // us; without it the destroy happens while we hold it.
+                    Monitor.Wait(renderLock, TimeSpan.FromSeconds(5));
+                }
+                ViewportHostResult result = await failed;
+                Assert.Null(result.Frame);
+                Assert.Contains("not initialized", result.FallbackReason);
+                Assert.Equal(1, api.DestroyCalls);
+                Assert.True(api.DestroyedUnderRenderLock,
+                    "Fail dropped the slot table without the render lock");
+                Assert.Empty(api.Live);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
         public async Task AMissingLutKeepsTheHostEnabledForTheNextFrame()
         {
             var (host, api, engine) = Create();
@@ -551,10 +631,13 @@ namespace Fujify.Tests
             {
                 ViewportHostResult first = await WarmRenderAsync(host, Request(), CancellationToken.None);
                 Assert.NotNull(first.Frame);
+                api.EngineGateProbe = engine.FrameGate;
                 ViewportHostResult second = await WarmRenderAsync(host,
                     Request(zoom: 1.25f, centerX: 20f, centerY: 30f, generation: 2),
                     CancellationToken.None);
                 Assert.NotNull(second.Frame);
+                Assert.True(api.RenderUnderEngineGate,
+                    "the viewport frame must run inside the engine transaction");
                 Assert.Equal(1, api.CreateCalls);
                 Assert.Equal(1, api.SetSourceCalls);
                 Assert.Equal(2, api.RenderCalls);
@@ -1061,6 +1144,7 @@ namespace Fujify.Tests
                 Assert.Equal(0, api.DestroyCalls);
                 Assert.Equal(2, engine.ReadCalls);
                 Assert.Equal(2, api.SetSourceCalls);
+                Assert.Equal(480_000, host.ResidentBytes);
 
                 for (int i = 0; i < 5; i++)
                 {
@@ -1083,6 +1167,49 @@ namespace Fujify.Tests
             finally { host.Dispose(); }
             Assert.Equal(2, api.DestroyCalls);
             Assert.Empty(api.Live);
+        }
+
+        [Fact]
+        public async Task TheReadBackScratchIsReusedPerTargetSize()
+        {
+            var (host, api, _) = Create();
+            try
+            {
+                await WarmRenderAsync(host, Request(targetWidth: 50, targetHeight: 40));
+                await WarmRenderAsync(host, Request(
+                    targetWidth: 60, targetHeight: 30, generation: 2));
+                await WarmRenderAsync(host, Request(
+                    targetWidth: 50, targetHeight: 40, generation: 3));
+
+                Assert.Equal(3, api.RgbaBuffers.Count);
+                Assert.Same(api.RgbaBuffers[0], api.RgbaBuffers[2]);
+                Assert.NotSame(api.RgbaBuffers[0], api.RgbaBuffers[1]);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task AnUploadedSourceIsNotRetainedByTheSlot()
+        {
+            var (host, _, engine) = Create();
+            WeakReference? source = null;
+            engine.OnDeveloped = rgb => source = new WeakReference(rgb);
+            try
+            {
+                Assert.NotNull((await WarmRenderAsync(host, Request())).Frame);
+                Assert.NotNull(source);
+                for (int i = 0; i < 5 && source.IsAlive; i++)
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                    GC.Collect();
+                }
+                Assert.False(source.IsAlive,
+                    "the slot must not retain the uploaded float source");
+                // The size stays in the budget arithmetic.
+                Assert.Equal(100 * 80 * 3 * 4, host.ResidentBytes);
+            }
+            finally { host.Dispose(); }
         }
 
         [Fact]
