@@ -225,6 +225,9 @@ namespace Fujify.ViewModels
         internal Stack<RawEditParameters> UndoHistory { get; } = new();
         internal Stack<RawEditParameters> RedoHistory { get; } = new();
 
+        /// <summary>Cancels a still-queued filmstrip thumbnail/metadata load when the item is removed.</summary>
+        internal CancellationTokenSource ThumbnailLoadCts { get; } = new();
+
         public EditorPhotoItem(string filePath)
         {
             FilePath = filePath;
@@ -232,6 +235,13 @@ namespace Fujify.ViewModels
 
         public void Dispose()
         {
+            try
+            {
+                ThumbnailLoadCts.Cancel();
+                ThumbnailLoadCts.Dispose();
+            }
+            catch { }
+
             var thumb = _thumbnail;
             _thumbnail = null;
             if (thumb != null && !ReferenceEquals(thumb, ThumbnailService.CachedPlaceholder))
@@ -281,6 +291,9 @@ namespace Fujify.ViewModels
         private CancellationTokenSource? _decodeCts;
         private CancellationTokenSource? _renderCts;
         private Task? _decodeTask;
+        // Filmstrip metadata + thumbnail decodes are bounded: opening a folder used to start
+        // one unbounded thread-pool task per photo (each reading an embedded JPEG).
+        private readonly SemaphoreSlim _thumbnailLoadGate = new(3, 3);
         private long _renderGeneration;
         private bool _suppressRender;
         private RawEditParameters? _copiedRecipe;
@@ -4119,20 +4132,62 @@ namespace Fujify.ViewModels
 
         private async Task LoadPhotoThumbnailAndMetaAsync(EditorPhotoItem item)
         {
-            await Task.Run(() =>
+            CancellationToken ct;
+            try
             {
-                try
+                ct = item.ThumbnailLoadCts.Token;
+            }
+            catch (ObjectDisposedException)
+            {
+                // The item was removed before its load started.
+                return;
+            }
+
+            try
+            {
+                await _thumbnailLoadGate.WaitAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            try
+            {
+                if (ct.IsCancellationRequested) return;
+
+                await Task.Run(() =>
                 {
-                    string cam = _metadataService.GetCameraMakeAndModel(item.FilePath);
-                    var thumb = _thumbnailService.GenerateThumbnail(item.FilePath);
-                    UiDispatch.Post(() =>
+                    try
                     {
-                        item.CameraInfo = cam;
-                        item.Thumbnail = thumb;
-                    });
-                }
-                catch { }
-            });
+                        string cam = _metadataService.GetCameraMakeAndModel(item.FilePath);
+                        if (ct.IsCancellationRequested) return;
+
+                        var thumb = _thumbnailService.GenerateThumbnail(item.FilePath);
+                        if (ct.IsCancellationRequested)
+                        {
+                            ThumbnailService.DisposeThumbnailIfOwned(thumb);
+                            return;
+                        }
+
+                        UiDispatch.Post(() =>
+                        {
+                            if (ct.IsCancellationRequested)
+                            {
+                                ThumbnailService.DisposeThumbnailIfOwned(thumb);
+                                return;
+                            }
+                            item.CameraInfo = cam;
+                            item.Thumbnail = thumb;
+                        });
+                    }
+                    catch { }
+                }).ConfigureAwait(false);
+            }
+            finally
+            {
+                _thumbnailLoadGate.Release();
+            }
         }
 
         private async Task LoadAndDecodePhotoAsync(EditorPhotoItem item)

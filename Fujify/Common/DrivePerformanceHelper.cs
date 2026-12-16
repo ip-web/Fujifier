@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -93,27 +94,54 @@ namespace Fujify.Common
 
                 var drive = new DriveInfo(root);
 
-                // Removable media (SD Card, USB flash, CFexpress adapter, Camera mass storage)
-                if (drive.DriveType == DriveType.Removable || drive.DriveType == DriveType.Network)
-                {
-                    return true;
-                }
-
-                // Windows seek penalty detection (mechanical HDD vs solid state SSD)
-                if (OperatingSystem.IsWindows() && HasSeekPenaltyWindows(root))
-                {
-                    return true;
-                }
-
-                // Linux rotational device detection
-                if (OperatingSystem.IsLinux() && IsRotationalLinux(root))
-                {
-                    return true;
-                }
+                return IsRemovableOrSlowDrive(
+                    drive.DriveType,
+                    isWindows: OperatingSystem.IsWindows(),
+                    isLinux: OperatingSystem.IsLinux(),
+                    fullPath,
+                    root,
+                    hasSeekPenalty: HasSeekPenaltyWindows,
+                    isRotational: IsRotationalLinux);
             }
             catch (Exception ex)
             {
                 Debug.WriteLine($"[DrivePerformanceHelper] Error evaluating drive speed for '{filePath}': {ex.Message}");
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Platform-independent decision behind <see cref="IsRemovableOrSlowDrive"/>, with the
+        /// probes injected. The rotational probe must receive the file path, never the volume
+        /// root: on Linux <see cref="Path.GetPathRoot(string)"/> always returns "/" and would
+        /// report the system disk instead of the disk that actually holds the photo.
+        /// </summary>
+        internal static bool IsRemovableOrSlowDrive(
+            DriveType driveType,
+            bool isWindows,
+            bool isLinux,
+            string fullPath,
+            string root,
+            Func<string, bool> hasSeekPenalty,
+            Func<string, bool> isRotational)
+        {
+            // Removable media (SD Card, USB flash, CFexpress adapter, Camera mass storage)
+            if (driveType == DriveType.Removable || driveType == DriveType.Network)
+            {
+                return true;
+            }
+
+            // Windows seek penalty detection (mechanical HDD vs solid state SSD)
+            if (isWindows && hasSeekPenalty(root))
+            {
+                return true;
+            }
+
+            // Linux rotational device detection: resolve the mount backing the file.
+            if (isLinux && isRotational(fullPath))
+            {
+                return true;
             }
 
             return false;
@@ -176,7 +204,7 @@ namespace Fujify.Common
                     if (drive.DriveType == DriveType.Removable) return "SD Card / Removable Media";
                     if (drive.DriveType == DriveType.Network) return "Network Share (NAS)";
                     if (OperatingSystem.IsWindows() && HasSeekPenaltyWindows(root)) return "Mechanical Hard Drive (HDD)";
-                    if (OperatingSystem.IsLinux() && IsRotationalLinux(root)) return "Rotational Hard Drive (HDD)";
+                    if (OperatingSystem.IsLinux() && IsRotationalLinux(fullPath)) return "Rotational Hard Drive (HDD)";
                 }
             }
             catch { }
@@ -238,7 +266,7 @@ namespace Fujify.Common
             return false;
         }
 
-        private static bool IsRotationalLinux(string rootPath)
+        private static bool IsRotationalLinux(string path)
         {
             if (!OperatingSystem.IsLinux()) return false;
 
@@ -246,6 +274,17 @@ namespace Fujify.Common
             {
                 if (Directory.Exists("/sys/block"))
                 {
+                    // Ask which block device actually backs this path instead of checking
+                    // every disk: an SSD system disk next to an HDD data disk used to
+                    // throttle conversions for photos that live on the SSD.
+                    string? device = ResolveLinuxMountDevice(path);
+                    if (device != null)
+                    {
+                        bool? rotational = ReadLinuxRotational(device);
+                        if (rotational.HasValue) return rotational.Value;
+                    }
+
+                    // Unknown mount/device: keep the conservative any-rotational answer.
                     foreach (var dir in Directory.GetDirectories("/sys/block"))
                     {
                         string rotationalFile = Path.Combine(dir, "queue", "rotational");
@@ -260,6 +299,115 @@ namespace Fujify.Common
             catch { }
 
             return false;
+        }
+
+        /// <summary>
+        /// Resolves the block device ("major:minor") backing a path from /proc/self/mountinfo,
+        /// choosing the longest mount point that contains it.
+        /// </summary>
+        internal static string? ResolveLinuxMountDevice(string path)
+        {
+            try
+            {
+                string fullPath = Path.GetFullPath(path);
+                // A backslash is a legal filename character on Unix: only Windows uses it as a separator.
+                if (OperatingSystem.IsWindows()) fullPath = fullPath.Replace('\\', '/');
+                return FindMountDeviceForPath(fullPath, File.ReadLines("/proc/self/mountinfo"));
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        internal static string? FindMountDeviceForPath(string fullPath, IEnumerable<string> mountInfoLines)
+        {
+            string? bestMount = null;
+            string? bestDevice = null;
+
+            foreach (var line in mountInfoLines)
+            {
+                var fields = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (fields.Length < 5) continue;
+
+                string mountPoint = UnescapeMountInfoField(fields[4]);
+                if (!IsPathUnderMount(fullPath, mountPoint)) continue;
+
+                if (bestMount == null || mountPoint.Length > bestMount.Length)
+                {
+                    bestMount = mountPoint;
+                    bestDevice = fields[2];
+                }
+            }
+
+            return bestDevice;
+        }
+
+        private static bool IsPathUnderMount(string path, string mountPoint)
+        {
+            if (string.IsNullOrEmpty(mountPoint)) return false;
+            if (mountPoint == "/") return path.StartsWith('/');
+            string mount = mountPoint.Length > 1 ? mountPoint.TrimEnd('/') : mountPoint;
+            return path.Equals(mount, StringComparison.Ordinal) ||
+                   path.StartsWith(mount + "/", StringComparison.Ordinal);
+        }
+
+        /// <summary>mountinfo escapes space, tab, newline and backslash as octal (\040, \011, \012, \134).</summary>
+        private static string UnescapeMountInfoField(string field)
+        {
+            if (!field.Contains('\\', StringComparison.Ordinal)) return field;
+
+            var sb = new System.Text.StringBuilder(field.Length);
+            for (int i = 0; i < field.Length; i++)
+            {
+                if (field[i] == '\\' && i + 3 < field.Length &&
+                    field[i + 1] >= '0' && field[i + 1] <= '7' &&
+                    field[i + 2] >= '0' && field[i + 2] <= '7' &&
+                    field[i + 3] >= '0' && field[i + 3] <= '7')
+                {
+                    sb.Append((char)((field[i + 1] - '0') * 64 + (field[i + 2] - '0') * 8 + (field[i + 3] - '0')));
+                    i += 3;
+                }
+                else
+                {
+                    sb.Append(field[i]);
+                }
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Reads /sys/dev/block/&lt;major:minor&gt;/queue/rotational. Partition nodes have no queue
+        /// directory of their own, so walk up the resolved device tree until one is found.
+        /// </summary>
+        private static bool? ReadLinuxRotational(string majorMinor)
+        {
+            if (string.IsNullOrWhiteSpace(majorMinor)) return null;
+
+            try
+            {
+                string linkPath = $"/sys/dev/block/{majorMinor}";
+                string? dir = null;
+                if (Directory.Exists(linkPath))
+                {
+                    var target = new DirectoryInfo(linkPath).ResolveLinkTarget(returnFinalTarget: true);
+                    dir = target?.FullName ?? linkPath;
+                }
+
+                for (int depth = 0; depth < 8 && !string.IsNullOrEmpty(dir); depth++)
+                {
+                    string rotationalFile = Path.Combine(dir, "queue", "rotational");
+                    if (File.Exists(rotationalFile))
+                    {
+                        return File.ReadAllText(rotationalFile).Trim() == "1";
+                    }
+                    if (!dir.StartsWith("/sys/devices", StringComparison.Ordinal)) break;
+                    dir = Path.GetDirectoryName(dir);
+                }
+            }
+            catch { }
+
+            return null;
         }
     }
 }

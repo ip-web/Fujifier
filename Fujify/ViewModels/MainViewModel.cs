@@ -583,6 +583,12 @@ namespace Fujify.ViewModels
             {
                 if (SetProperty(ref _isLibraryOpen, value))
                 {
+                    if (value)
+                    {
+                        // The library is constructed at startup; its catalog scan and thumbnail
+                        // decode only run once the view is actually opened.
+                        Library.EnsureLoaded();
+                    }
                     RaiseMobileNavProperties();
                 }
             }

@@ -86,6 +86,31 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void FindSidecarXmp_CaseInsensitiveFallback_SeesNewSidecarAfterCachedMiss()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "FujifyTest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string rawPath = Path.Combine(tempDir, "photo3.ARW");
+                File.WriteAllText(rawPath, "raw bytes");
+
+                // First lookup caches the (empty) directory index.
+                Assert.Null(DngMetadataEditor.FindSidecarXmp(rawPath));
+
+                // A name only the case-insensitive fallback can match, added after the cache was primed.
+                string xmpPath = Path.Combine(tempDir, "photo3.ARW.extra.XMP");
+                File.WriteAllText(xmpPath, "<x:xmpmeta/>");
+
+                Assert.Equal(xmpPath, DngMetadataEditor.FindSidecarXmp(rawPath));
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
         public void MergeCameraProfilesIntoXmp_MergesRatingLabelAndDevelopSettings()
         {
             string sidecarXmp = @"<?xpacket begin='﻿' id='W5M0MpCehiHzreSzNTczkc9d'?>

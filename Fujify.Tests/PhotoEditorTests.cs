@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Fujify.Models;
 using Fujify.Services;
@@ -1033,6 +1034,96 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void PhotoCatalogService_IndexPreservesLookupPrecedence()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_catalog_index_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string photoDir = Path.Combine(tempDir, "Shoot");
+                Directory.CreateDirectory(photoDir);
+
+                string exactPath = Path.Combine(photoDir, "Exact.ARW");
+                string casePath = Path.Combine(photoDir, "Case.ARW");
+                string volPath = Path.Combine(photoDir, "Vol.ARW");
+                string namePath = Path.Combine(photoDir, "Name.ARW");
+                string ambPath = Path.Combine(photoDir, "Amb.ARW");
+                string dupPath = Path.Combine(photoDir, "Dup.ARW");
+                File.WriteAllBytes(exactPath, new byte[100]);
+                File.WriteAllBytes(casePath, new byte[100]);
+                File.WriteAllBytes(volPath, new byte[50]);
+                File.WriteAllBytes(namePath, new byte[42]);
+                File.WriteAllBytes(ambPath, new byte[22]);
+                File.WriteAllBytes(dupPath, new byte[7]);
+
+                string exactPortable = PhotoCatalogService.NormalizePortablePath(exactPath);
+                string casePortable = PhotoCatalogService.NormalizePortablePath(casePath).ToUpperInvariant();
+                string volRel = PhotoCatalogService.ExtractVolumeRelativePath(volPath);
+                string ambRel = PhotoCatalogService.ExtractVolumeRelativePath(ambPath);
+
+                var document = new PhotoCatalogDocument
+                {
+                    LastPlatform = "macOS",
+                    Entries =
+                    [
+                        // Exact portable path wins over every fuzzier match.
+                        new CatalogPhotoEntry { PortablePath = exactPortable, EditParameters = new RawEditParameters { ExposureEv = 1f } },
+                        new CatalogPhotoEntry { PortablePath = exactPortable.ToUpperInvariant(), EditParameters = new RawEditParameters { ExposureEv = 2f } },
+                        new CatalogPhotoEntry { PortablePath = "/elsewhere/Exact.ARW", VolumeRelativePath = PhotoCatalogService.ExtractVolumeRelativePath(exactPath), EditParameters = new RawEditParameters { ExposureEv = 3f } },
+                        new CatalogPhotoEntry { PortablePath = "/other/Exact.ARW", VolumeRelativePath = "other/Exact.ARW", FileName = "Exact.ARW", FileSizeBytes = 100, EditParameters = new RawEditParameters { ExposureEv = 4f } },
+                        // Case-insensitive portable path when the exact case does not exist.
+                        new CatalogPhotoEntry { PortablePath = casePortable, EditParameters = new RawEditParameters { ExposureEv = 5f } },
+                        // Volume-relative match before filename+size.
+                        new CatalogPhotoEntry { PortablePath = "/elsewhere/Vol.ARW", VolumeRelativePath = volRel, FileName = "Vol.ARW", FileSizeBytes = 50, EditParameters = new RawEditParameters { ExposureEv = 6f } },
+                        // Unique filename+size when neither path matches.
+                        new CatalogPhotoEntry { PortablePath = "/elsewhere/Name.ARW", VolumeRelativePath = "elsewhere/Name.ARW", FileName = "Name.ARW", FileSizeBytes = 42, EditParameters = new RawEditParameters { ExposureEv = 7f } },
+                        // Ambiguous volume-relative path resolves by size.
+                        new CatalogPhotoEntry { PortablePath = "/a/Amb.ARW", VolumeRelativePath = ambRel, FileName = "Amb.ARW", FileSizeBytes = 11, EditParameters = new RawEditParameters { ExposureEv = 8f } },
+                        new CatalogPhotoEntry { PortablePath = "/b/Amb.ARW", VolumeRelativePath = ambRel, FileName = "Amb.ARW", FileSizeBytes = 22, EditParameters = new RawEditParameters { ExposureEv = 9f } },
+                        // Ambiguous filename+size must not match at all.
+                        new CatalogPhotoEntry { PortablePath = "/a/Dup.ARW", VolumeRelativePath = "a/Dup.ARW", FileName = "Dup.ARW", FileSizeBytes = 7, EditParameters = new RawEditParameters { ExposureEv = 10f } },
+                        new CatalogPhotoEntry { PortablePath = "/b/Dup.ARW", VolumeRelativePath = "b/Dup.ARW", FileName = "Dup.ARW", FileSizeBytes = 7, EditParameters = new RawEditParameters { ExposureEv = 11f } },
+                    ]
+                };
+
+                string catalogPath = Path.Combine(tempDir, "editor-catalog.json");
+                File.WriteAllText(catalogPath, JsonSerializer.Serialize(document));
+
+                var service = new PhotoCatalogService(catalogPath);
+
+                Assert.True(service.TryGetParameters(exactPath, out var exact, 100));
+                Assert.Equal(1f, exact!.ExposureEv);
+
+                Assert.True(service.TryGetParameters(casePath, out var caseInsensitive, 100));
+                Assert.Equal(5f, caseInsensitive!.ExposureEv);
+
+                Assert.True(service.TryGetParameters(volPath, out var volumeRelative, 50));
+                Assert.Equal(6f, volumeRelative!.ExposureEv);
+
+                Assert.True(service.TryGetParameters(namePath, out var byName, 42));
+                Assert.Equal(7f, byName!.ExposureEv);
+
+                Assert.True(service.TryGetParameters(ambPath, out var ambiguousVolume, 22));
+                Assert.Equal(9f, ambiguousVolume!.ExposureEv);
+
+                Assert.False(service.TryGetParameters(dupPath, out _, 7));
+
+                // Upsert must update the indexes in place, not append a duplicate entry.
+                service.UpsertEntry(exactPath, new RawEditParameters { ExposureEv = 12f });
+                service.FlushSave();
+                var reloaded = new PhotoCatalogService(catalogPath);
+                Assert.True(reloaded.TryGetParameters(exactPath, out var updated, 100));
+                Assert.Equal(12f, updated!.ExposureEv);
+                Assert.True(reloaded.TryGetParameters(volPath, out var volAfterUpsert, 50));
+                Assert.Equal(6f, volAfterUpsert!.ExposureEv);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
         public void ToneCurveControl_MeasureOverride_EnforcesSquareAspectRatio()
         {
             var ctrl = new Fujify.Views.ToneCurveControl();
@@ -1963,6 +2054,70 @@ namespace Fujify.Tests
             public void Load() { }
         }
 
+        private sealed class CountingThumbnailService : IThumbnailService
+        {
+            private int _generateCalls;
+            public int GenerateCalls => Volatile.Read(ref _generateCalls);
+            public TaskCompletionSource FirstThumbnail { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public Avalonia.Media.Imaging.Bitmap? GenerateThumbnail(string filePath, int? orientation = null)
+            {
+                Interlocked.Increment(ref _generateCalls);
+                FirstThumbnail.TrySetResult();
+                return null;
+            }
+
+            public Avalonia.Media.Imaging.Bitmap? GeneratePreview(string filePath, int maxDimension = 2048) => null;
+
+            public Avalonia.Media.Imaging.Bitmap? GetPlaceholderImage() => null;
+        }
+
+        /// <summary>
+        /// Thumbnail service that parks every decode until the test releases it and records how
+        /// many decodes ran at the same time.
+        /// </summary>
+        private sealed class ConcurrencyTrackingThumbnailService : IThumbnailService
+        {
+            private readonly int _expectedCalls;
+            private readonly ManualResetEventSlim _release = new(false);
+            private int _concurrent;
+            private int _maxConcurrent;
+            private int _completed;
+
+            public ConcurrencyTrackingThumbnailService(int expectedCalls)
+            {
+                _expectedCalls = expectedCalls;
+            }
+
+            public TaskCompletionSource EnteredThree { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource AllCompleted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public int MaxConcurrency => Volatile.Read(ref _maxConcurrent);
+
+            public void Release() => _release.Set();
+
+            public Avalonia.Media.Imaging.Bitmap? GenerateThumbnail(string filePath, int? orientation = null)
+            {
+                int now = Interlocked.Increment(ref _concurrent);
+                int max;
+                while (now > (max = Volatile.Read(ref _maxConcurrent)))
+                {
+                    Interlocked.CompareExchange(ref _maxConcurrent, now, max);
+                }
+                if (now >= 3) EnteredThree.TrySetResult();
+
+                _release.Wait(TimeSpan.FromSeconds(30));
+
+                Interlocked.Decrement(ref _concurrent);
+                if (Interlocked.Increment(ref _completed) == _expectedCalls) AllCompleted.TrySetResult();
+                return null;
+            }
+
+            public Avalonia.Media.Imaging.Bitmap? GeneratePreview(string filePath, int maxDimension = 2048) => null;
+
+            public Avalonia.Media.Imaging.Bitmap? GetPlaceholderImage() => null;
+        }
+
         private sealed class TestDialogService : IDialogService
         {
             public Task ShowMessageAsync(Avalonia.Controls.Window? owner, string title, string message, bool isSuccess = true) => Task.CompletedTask;
@@ -2321,6 +2476,92 @@ namespace Fujify.Tests
                 {
                     lib.FilteredPhotos.CollectionChanged -= OnCollectionChanged;
                 }
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task LibraryViewModel_DefersCatalogScanAndThumbnailDecodeUntilOpened()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_liblazy_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                File.WriteAllBytes(Path.Combine(tempDir, "A_001.RAF"), [1, 2, 3]);
+
+                var settingsSvc = new TestSettingsService();
+                settingsSvc.Settings.LibraryFolders = new System.Collections.Generic.List<string> { tempDir };
+                var thumbs = new CountingThumbnailService();
+
+                var lib = new LibraryViewModel(
+                    new TestDialogService(),
+                    thumbs,
+                    settingsSvc,
+                    new PhotoCatalogService(Path.Combine(tempDir, "cat.json"), persistToDisk: false),
+                    new[] { ".raf" },
+                    ownerResolver: () => null,
+                    openInConvert: _ => { },
+                    openInEditor: _ => { })
+                {
+                    UiDispatch = static action => action()
+                };
+
+                // Constructing the app's library must not walk the catalog nor decode a thumbnail.
+                Assert.Empty(lib.FolderRoots);
+                Assert.Empty(lib.FilteredPhotos);
+                Assert.Equal(0, thumbs.GenerateCalls);
+
+                lib.EnsureLoaded();
+                await thumbs.FirstThumbnail.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+                Assert.Equal(1, thumbs.GenerateCalls);
+                Assert.Single(lib.FilteredPhotos);
+                Assert.Contains(lib.FolderRoots, n => n.IsAllCatalog);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task PhotoEditorViewModel_OpenPaths_BoundsFilmstripThumbnailConcurrency()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_filmstrip_bound_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                const int photoCount = 200;
+                string[] paths = Enumerable.Range(0, photoCount)
+                    .Select(i =>
+                    {
+                        string p = Path.Combine(tempDir, $"IMG_{i:D4}.ARW");
+                        File.WriteAllBytes(p, [1, 2, 3]);
+                        return p;
+                    })
+                    .ToArray();
+
+                using var inline = new InlineUiDispatch();
+                var thumbs = new ConcurrencyTrackingThumbnailService(expectedCalls: photoCount);
+                var vm = new PhotoEditorViewModel(
+                    new TestDialogService(),
+                    thumbs,
+                    new MetadataService(),
+                    settingsService: new TestSettingsService(),
+                    catalogService: new PhotoCatalogService(Path.Combine(tempDir, "cat.json"), persistToDisk: false));
+
+                vm.OpenPaths(paths, selectFirst: false);
+
+                // Wait until the loader really runs several decodes at once, then let them finish.
+                await thumbs.EnteredThree.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                thumbs.Release();
+                await thumbs.AllCompleted.Task.WaitAsync(TimeSpan.FromSeconds(60));
+
+                // Exactly the gate width: opening a 200 photo folder must not start 200 decodes.
+                Assert.Equal(3, thumbs.MaxConcurrency);
             }
             finally
             {

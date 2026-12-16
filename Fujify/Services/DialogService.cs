@@ -41,6 +41,11 @@ namespace Fujify.Services
         private readonly ISettingsService _settingsService;
         private readonly ILicenseService? _licenseService;
 
+        /// <summary>Cap for a desktop folder import; the SAF/mobile path caps at 500.</summary>
+        internal const int MaxDesktopFolderImportFiles = 5000;
+
+        private static CancellationTokenSource? _folderEnumerationCts;
+
         public static Func<string>? PlatformStagingDirectoryResolver { get; set; }
         public static Func<string>? PlatformDefaultOutputDirectoryResolver { get; set; }
         public static Func<Uri, string?>? PlatformFolderResolver { get; set; }
@@ -726,12 +731,21 @@ namespace Fujify.Services
                 string? localPath = folder.TryGetLocalPath();
                 if (!string.IsNullOrEmpty(localPath) && Directory.Exists(localPath))
                 {
+                    var previous = Interlocked.Exchange(ref _folderEnumerationCts, new CancellationTokenSource());
+                    previous?.Cancel();
+                    previous?.Dispose();
+                    var cts = _folderEnumerationCts!;
                     try
                     {
-                        var files = Directory.EnumerateFiles(localPath, "*.*", SearchOption.AllDirectories)
-                            .Where(f => supportedExtensions == null || supportedExtensions.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase))
-                            .ToList();
-                        return files;
+                        // Never walk the tree on the UI thread: a photo archive can hold 100k
+                        // files and a junction/symlink cycle can be unbounded.
+                        return await Task.Run(
+                            () => EnumerateFolderFiles(localPath, supportedExtensions, MaxDesktopFolderImportFiles, cts.Token),
+                            cts.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return Array.Empty<string>();
                     }
                     catch (Exception ex)
                     {
@@ -755,6 +769,76 @@ namespace Fujify.Services
             }
 
             return resultPaths;
+        }
+
+        /// <summary>
+        /// Recursively lists the supported files under <paramref name="root"/> without entering
+        /// reparse-point directories (junction/symlink cycles), while still listing symlinked
+        /// files, and stops at <paramref name="maxFiles"/>. Runs on a worker thread from the
+        /// folder picker.
+        /// </summary>
+        internal static List<string> EnumerateFolderFiles(
+            string root,
+            IReadOnlyCollection<string>? supportedExtensions,
+            int maxFiles,
+            CancellationToken ct)
+        {
+            var results = new List<string>();
+            if (maxFiles <= 0 || !Directory.Exists(root)) return results;
+
+            var pending = new Stack<string>();
+            pending.Push(root);
+
+            while (pending.Count > 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                string dir = pending.Pop();
+
+                string[] subDirectories;
+                try
+                {
+                    foreach (string file in Directory.EnumerateFiles(dir))
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (supportedExtensions != null &&
+                            !supportedExtensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        results.Add(file);
+                        if (results.Count >= maxFiles)
+                        {
+                            AppLog.Warn("DialogService",
+                                $"Folder import capped at {maxFiles} files under '{root}'; the rest was not listed.");
+                            return results;
+                        }
+                    }
+
+                    subDirectories = Directory.GetDirectories(dir);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+                {
+                    continue;
+                }
+
+                foreach (string sub in subDirectories)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try
+                    {
+                        // Only directories: a symlinked RAW file must still be imported.
+                        if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0) continue;
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+                    pending.Push(sub);
+                }
+            }
+
+            return results;
         }
 
         private async Task EnumerateStorageFolderRecursiveAsync(

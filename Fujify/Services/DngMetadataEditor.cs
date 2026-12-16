@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -887,25 +888,69 @@ namespace Fujify.Services
             }
 
             // Case-insensitive fallback directory lookup for case-sensitive filesystems (Linux/macOS)
-            try
+            foreach (var file in GetXmpFilesInDirectory(dir))
             {
-                var dirFiles = Directory.GetFiles(dir);
-                foreach (var file in dirFiles)
+                string fileName = Path.GetFileName(file);
+                if (fileName.StartsWith(nameWithoutExt + ".", StringComparison.OrdinalIgnoreCase) ||
+                    fileName.StartsWith(fullName + ".", StringComparison.OrdinalIgnoreCase))
                 {
-                    string fileName = Path.GetFileName(file);
-                    if (fileName.EndsWith(".xmp", StringComparison.OrdinalIgnoreCase))
-                    {
-                        if (fileName.StartsWith(nameWithoutExt + ".", StringComparison.OrdinalIgnoreCase) ||
-                            fileName.StartsWith(fullName + ".", StringComparison.OrdinalIgnoreCase))
-                        {
-                            return file;
-                        }
-                    }
+                    return file;
                 }
             }
-            catch { }
 
             return null;
+        }
+
+        private sealed record DirectoryXmpIndex(DateTime LastWriteUtc, string[] XmpFiles);
+
+        private const int MaxCachedXmpDirectories = 512;
+
+        // Paths are case-sensitive on Linux/macOS; on Windows they are not.
+        private static readonly ConcurrentDictionary<string, DirectoryXmpIndex> _xmpIndexByDirectory =
+            new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        /// <summary>
+        /// Lists the `.xmp` files of a directory once per directory version instead of re-enumerating
+        /// the whole directory for every converted file. The directory's last-write time invalidates
+        /// the entry when a sidecar is added or removed (subject to the filesystem's timestamp
+        /// granularity, so a sidecar created in the very same tick as the cached scan can be missed
+        /// until the next change).
+        /// </summary>
+        private static string[] GetXmpFilesInDirectory(string dir)
+        {
+            DateTime lastWrite;
+            try
+            {
+                lastWrite = Directory.GetLastWriteTimeUtc(dir);
+            }
+            catch
+            {
+                return Array.Empty<string>();
+            }
+
+            if (_xmpIndexByDirectory.TryGetValue(dir, out var cached) && cached.LastWriteUtc == lastWrite)
+            {
+                return cached.XmpFiles;
+            }
+
+            string[] xmpFiles;
+            try
+            {
+                xmpFiles = Directory.GetFiles(dir)
+                    .Where(f => f.EndsWith(".xmp", StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+            }
+            catch
+            {
+                xmpFiles = Array.Empty<string>();
+            }
+
+            if (_xmpIndexByDirectory.Count >= MaxCachedXmpDirectories)
+            {
+                _xmpIndexByDirectory.Clear();
+            }
+            _xmpIndexByDirectory[dir] = new DirectoryXmpIndex(lastWrite, xmpFiles);
+            return xmpFiles;
         }
 
         /// <summary>
