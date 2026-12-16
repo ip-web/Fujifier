@@ -70,9 +70,7 @@ namespace Fujify.Services
                     }
 
                     // In-process pure C# metadata migration (zero external process)
-                    RafMetadataModifier.InjectMetadata(outputRafPath, inputRawPath, "GFX50S II");
-
-                    return new RafConversionResult(true, outputRafPath, null);
+                    return FinalizeConvertedRaf(outputRafPath, inputRawPath);
                 }
                 catch (Exception ex)
                 {
@@ -106,9 +104,7 @@ namespace Fujify.Services
                 }
 
                 // In-process pure C# metadata migration (zero external process)
-                RafMetadataModifier.InjectMetadata(outputRafPath, inputRawPath, "GFX50S II");
-
-                return new RafConversionResult(true, outputRafPath, null);
+                return FinalizeConvertedRaf(outputRafPath, inputRawPath);
             }
             catch (Exception ex)
             {
@@ -145,9 +141,7 @@ namespace Fujify.Services
                     }
 
                     // In-process pure C# metadata migration (zero external process)
-                    RafMetadataModifier.InjectMetadata(outputRafPath, inputRawPath, "GFX50S II");
-
-                    return new RafConversionResult(true, outputRafPath, null);
+                    return FinalizeConvertedRaf(outputRafPath, inputRawPath);
                 }
                 catch (OperationCanceledException)
                 {
@@ -185,9 +179,7 @@ namespace Fujify.Services
                 }
 
                 // In-process pure C# metadata migration (zero external process)
-                RafMetadataModifier.InjectMetadata(outputRafPath, inputRawPath, "GFX50S II");
-
-                return new RafConversionResult(true, outputRafPath, null);
+                return FinalizeConvertedRaf(outputRafPath, inputRawPath);
             }
             catch (OperationCanceledException)
             {
@@ -197,6 +189,23 @@ namespace Fujify.Services
             {
                 return new RafConversionResult(false, null, $"Exception during RAF conversion: {ex.Message}");
             }
+        }
+
+        /// <summary>
+        /// Runs the metadata migration on a successfully converted RAF. A migration failure
+        /// must not fail the conversion (the RAF itself is valid and the caller would delete
+        /// it on failure), but it must not be silent either: surface it as a warning and log it.
+        /// </summary>
+        internal static RafConversionResult FinalizeConvertedRaf(string outputRafPath, string inputRawPath)
+        {
+            if (RafMetadataModifier.InjectMetadata(outputRafPath, inputRawPath, "GFX50S II"))
+            {
+                return new RafConversionResult(true, outputRafPath, null);
+            }
+
+            const string warning = "Metadata migration failed; the converted RAF is kept but may show the donor camera metadata.";
+            AppLog.Warn("RafConverter", $"{warning} Output: '{Path.GetFileName(outputRafPath)}'");
+            return new RafConversionResult(true, outputRafPath, null) { Warning = warning };
         }
 
         /// <summary>Test hook: redirect the persistent container store to a
