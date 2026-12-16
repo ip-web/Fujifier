@@ -1,0 +1,95 @@
+/*
+ * This file is part of Fujify.
+ *
+ * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System;
+using System.IO;
+using Fujify.Services;
+using Fujify.Services.PhotoEditor;
+using Fujify.ViewModels;
+using Xunit;
+
+namespace Fujify.Tests
+{
+    /// <summary>
+    /// Batch N13 editor view-model state: undo coalescing, selection,
+    /// notifications, export extension and mask state. These tests drive the
+    /// public view-model surface without a real RAW decode.
+    /// </summary>
+    [Trait("Category", "Fast")]
+    public class PhotoEditorVmStateTests
+    {
+        private static PhotoEditorViewModel NewVm(string tempDir)
+        {
+            return new PhotoEditorViewModel(
+                new NoopDialogService(),
+                new ThumbnailService(),
+                new NoopMetadataService(),
+                catalogService: new PhotoCatalogService(
+                    Path.Combine(tempDir, "editor-catalog.json"), persistToDisk: false));
+        }
+
+        private static string WriteEmptyFile(string tempDir, string name)
+        {
+            string path = Path.Combine(tempDir, name);
+            File.WriteAllBytes(path, Array.Empty<byte>());
+            return path;
+        }
+
+        [Fact]
+        public void SwitchingPhotos_ResetsUndoCoalescingState_ForTheNewPhoto()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_undo_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string rawA = WriteEmptyFile(tempDir, "a.NEF");
+                string rawB = WriteEmptyFile(tempDir, "b.NEF");
+                var vm = NewVm(tempDir);
+                vm.OpenPaths(new[] { rawA, rawB }, selectFirst: true);
+                var photoA = vm.SelectedPhoto!;
+                Assert.NotSame(photoA, vm.Photos[1]);
+
+                // A same-named edit on A arms the 600 ms coalescing window.
+                vm.ExposureEv = 1f;
+                Assert.Equal(1, photoA.UndoHistory.Count);
+
+                var photoB = vm.Photos[1];
+                // A stale redo entry must be dropped by B's first edit.
+                photoB.RedoHistory.Push(photoB.EditParameters.Clone());
+                vm.SelectedPhoto = photoB;
+                Assert.Same(photoB, vm.SelectedPhoto);
+
+                // This is the same group key inside the previous photo's
+                // window: B must still get its own pre-edit snapshot.
+                vm.ExposureEv = 0.5f;
+                Assert.Equal(1, photoB.UndoHistory.Count);
+                Assert.Empty(photoB.RedoHistory);
+                Assert.Equal(1f, photoA.EditParameters.ExposureEv, 3);
+                Assert.Equal(0.5f, photoB.EditParameters.ExposureEv, 3);
+
+                vm.UndoCommand.Execute(null);
+                Assert.Equal(0f, photoB.EditParameters.ExposureEv, 3);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+    }
+}

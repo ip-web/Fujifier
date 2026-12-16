@@ -775,6 +775,12 @@ namespace Fujify.ViewModels
                 var prev = _selectedPhoto;
                 if (SetProperty(ref _selectedPhoto, value))
                 {
+                    // Undo coalescing is per photo. Without this reset a
+                    // same-named edit on the newly selected photo could fall
+                    // inside the previous photo's 600 ms group window, skip
+                    // its snapshot and leave its stale redo stack alive.
+                    _lastUndoGroupKey = null;
+                    _lastUndoPushUtc = DateTime.MinValue;
                     ClearActivePresetState();
                     if (prev != null)
                     {
