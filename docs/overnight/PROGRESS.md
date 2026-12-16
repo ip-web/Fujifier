@@ -173,6 +173,24 @@
 
 
 
+## Gate log: Batch 11 (f6d1063..5bbdec1)
+
+- Implemented in parallel with Batch 14 (separate worktrees) after user authorised safe parallelisation; both were reviewed/merged sequentially (11 then 14). 11 commits, 15 files +1178/-122.
+- Initial independent review **FAIL** on E1-027: IsRemovableOrSlowDrive passed Path.GetPathRoot(path) (always "/" on Linux) into IsRotationalLinux, so disk detection resolved the root filesystem's device; fixed in e225067 (full file path + testable helper), with extra hardening 5bbdec1 (XMP cache comparer/bound, symlink-file retention, thumbnail token guard, UltraHDR validation). Re-review PASS WITH COMMENTS.
+- Debug win-x64 build 0 warnings/0 errors; 12 related classes exit 0 after fix (134.9 s); SMOKE after fix 133/133 class exit 0, 564.3 s; post-merge combined smoke 135/135, 559.0 s; Native TRX 43/43 passed, 0 skipped after fix (`trx-b11-native2/b11-native2.trx`); byte identity 6/6.
+- Fixed: IP-001 (lazy library load), IP-003 (catalog index), IP-007 partly (C# half; export buffer copies), IP-008 (bounded editor thumbnail/meta loads), IP-009 remainder (incremental selection count), E1-010 (XMP sidecar cache), E1-013 (linear JPEG scan), E1-014 (stream fallback decode), E1-024 (off-thread capped folder enumeration), E1-027 (correct disk backing path).
+- Skipped: IP-002 (virtualization owner decision), IP-004 (duplicate A1-013), IP-005 (needs mask/render ownership redesign), IP-010 (mask revision redesign), IP-006 (Rust/native).
+- Review comments (non-blocking): XMP cache overflow clear-all/same-tick miss on coarse filesystems; 5000-file cap still silent to user; WaitAsync ODE window narrowed; export byte-exactness has no asserting test; no test for symlink-file retention; allocation test thresholds heuristic.
+- Merge `1821030716b43306580ad2a402f0b62d0e7d04ce` (--no-ff), tag `overnight/batch-11` -> `1d804985ff521d21e2f6453abadfda6c058adf17`. Dry-check exit 0, tree `517a7e2148331b4754d70f9a20cfd3453b466515`.
+
+## Gate log: Batch 14 (f6d1063..6fb8fd9)
+
+- Implemented in parallel with Batch 11 (disjoint file paths; only DngMetadataEditor.cs shared, and batch 14 avoided the sidecar-scan code owned by 11). Merged after 11 with clean auto-merge; post-merge build 0 warnings, combined SMOKE 135/135 and Native 43/43.
+- Debug win-x64 build 0 warnings / 0 errors; 5 commits, 5 files +870/-226; 11 related classes exit 0 (97.9 s); SMOKE 133/133 exit 0, 857.9 s (slow under parallel load); Native TRX 43/43 passed, 0 skipped; byte identity 6/6.
+- Independent review: SubQ Savant max, PASS WITH COMMENTS; new RawWriterSafetyTests.cs (13 Facts = 7 red at base, 5 valid controls, 1 API), no existing test touched, no unrelated/native/secret files.
+- Fixed: IS-003/E1-032 (RAF CFA meta length ulong + 32 MiB cap), IS-006 (CIFF range + 64 KiB cap), E1-007 (JPEG Exif tiffBase reader), E1-008 (refuse IFD0 rewrite on failed read), E1-009 (temp-copy + Flush(flushToDisk:true) + atomic move), E1-015/IS-008 (APP1-bounded RAF writer), E1-029 (RafConversionResult.Warning + AppLog; Success stays true per review recommendation).
+- Review comments (non-blocking): DNG read-modify-write no longer holds FileShare.None, concurrent writers can race; atomic replace loses attributes/hardlinks and needs free space; Warning not shown in UI; E1-009 old appended data still grows (no truncation); some non-cited uint patterns remain; IS-008 no ASCII cap inside app1 (app1 bound covers allocations/writes); crafted test thresholds heuristic. MetadataService fallback was not touched (batch-11 carve-out).
+- Merge `bb0c4ca8bd3833a96ddf725bc7833824158ae1b5` (--no-ff), tag `overnight/batch-14` -> `93a7b005db125e037c06930da24137bafbfb2c78`. Dry-check exit 0, tree `aa0b66518b3084b730700e0569d51f7ebd5aabc1`.
 ## Decisions applied (provisional)
 
 - W1/H1-003: NoPatches parity bound is invalid; assert documented reduced-path gap. X-T4 seam is real (NEW-XT4-SEAM); the newly added X-T4 bound was removed, all other H1-003 assertions kept. (Owner decision, review docs 72.)
@@ -204,14 +222,17 @@
 - Batch 4 review comments (non-blocking): projective mask maps are first-order (Jacobian at center / one brush radius, exact for quarter turns); native-backed tests early-return when GreyCardNative/test RAW unavailable; LocalMaskEnhancements allocation assert can flake; MaxMasks now 16; overlay mapping clamps; miter comment corrected.
 - Batch 19 review comments (non-blocking): TESTING.md disk arithmetic mismatch; stale pixel-format comment; trailing whitespace; stale OkLabColorMath summary; dead render_gpu binaries still committed (out of scope); AppInfo uses AssemblyVersion; 12 rows deferred (see above).
 
+- **Batch 11 skipped needs-owner**: IP-002 (virtualization decision, 60 Q8 open), IP-004 (duplicate A1-013; needs owner), IP-005 (needs ownership/render redesign), IP-010 (mask revision redesign), IP-006 (Rust/native). E1-027 fixed after review fix.
+- Batch 11 review comments (non-blocking): XMP cache overflow clear-all/same-tick miss; 5000-file cap silent to user; WaitAsync ODE window narrowed; export byte-exactness lacks asserting test; no symlink-file retention test.
+- Batch 14 review comments (non-blocking): DNG concurrent writers can race (no exclusive lock); atomic replace loses file attributes/hardlinks; RafConversionResult.Warning not shown in UI; no truncation of old appended DNG data; some non-cited uint patterns remain; IS-008 app1-bounded writes but no ASCII cap; test thresholds heuristic; MetadataService ExifTool fallback untouched (Batch 11 carve-out).
 ## Budget notes
 
 - Start: 02:38 local. Stop starting new batches with <45 min left (after 10:53 local).
 
-## Checkpoint after batch 19 (16:07 local, parallel user-extended run)
+## Checkpoint after batch 14 (17:28 local, user-extended parallel run)
 
-- User authorised "as much parallelisation as possible as long as safe". Preverification for batches 14/3/7/19 ran concurrently with batch 11 implementation; batch 19 safe subset implementation ran in parallel with 11 and 14 (separate worktrees, disjoint files). Gates/reviews were serialised.
-- Batches 11, 14, 3, 7 remain (11 and 14 implementations in flight). Batch 19's safe subset is merged; 12 Batch-19 rows deferred.
-- Integration tip after merge `32326af`; current tip is the docs commit after this block.
-- Final `git merge-tree --write-tree --name-only wip/engine-switch overnight/integration`: exit 0.
-- Cleanup note: test_files/native DLL copies in active batch worktrees remain until their gates finish.
+- After review, merged 19 safe subset (16:07), 11 (17:27, after one review-fix round), and 14 (17:28, clean auto-merge after 11). User authorised safe parallelisation: preverify for 13/7 ran in parallel; batch 19 impl and batch 14 impl ran alongside batch 11; gates/reviews serialized.
+- Combined post-merge gate at integration after 11+14: Debug win-x64 build 0 warnings; SMOKE 135/135 exit 0 (559.0 s); Release Native TRX 43/43 passed, 0 skipped.
+- Remaining queue: 3, 7. (Batch 19 safe subset merged; its 12 deferred rows remain.)
+- Integration tip after merges `bb0c4ca`; current tip is docs commit after this block.
+- Cleanup: test_files/native DLL copies removed from completed worktrees after gates; main tree tracked clean; master 1154c28 untouched.
