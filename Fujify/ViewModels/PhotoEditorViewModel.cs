@@ -6801,6 +6801,9 @@ namespace Fujify.ViewModels
             _ => ".jpg"
         };
 
+        private static string GetExportExtensionName(PhotoExportFormat format) =>
+            GetExportExtension(format).TrimStart('.');
+
         private async Task RunConfiguredExportAsync(PhotoExportBatchScope scope)
         {
             var targets = scope switch
@@ -6933,7 +6936,7 @@ namespace Fujify.ViewModels
             if (SelectedPhoto == null) return;
             var owner = OwnerWindowResolver?.Invoke();
             string filmSlug = SelectedPhoto.EditParameters.FilmProfile.ToString().ToLowerInvariant();
-            string ext = ExportFormat == PhotoExportFormat.Png ? ".png" : ".jpg";
+            string ext = GetExportExtension(ExportFormat);
             string defaultName = $"{Path.GetFileNameWithoutExtension(SelectedPhoto.FileName)}_{filmSlug}{ext}";
             string? initialDir = Path.GetDirectoryName(SelectedPhoto.FilePath);
 
@@ -6942,7 +6945,7 @@ namespace Fujify.ViewModels
                 "Export Developed Photo",
                 defaultName,
                 initialDir,
-                ExportFormat == PhotoExportFormat.Png ? "png" : "jpg");
+                GetExportExtensionName(ExportFormat));
 
             if (string.IsNullOrWhiteSpace(destPath)) return;
 
@@ -6982,14 +6985,14 @@ namespace Fujify.ViewModels
         {
             if (Photos.Count == 0) return;
             var owner = OwnerWindowResolver?.Invoke();
-            string? folder = await _dialogService.ShowFolderBrowserDialogAsync(owner, "Select Output Folder for JPG Export");
+            string? folder = await _dialogService.ShowFolderBrowserDialogAsync(owner, "Select Output Folder for Export");
             if (string.IsNullOrWhiteSpace(folder)) return;
 
             IsExporting = true;
             int total = Photos.Count;
             int done = 0;
             int failed = 0;
-            string ext = ExportFormat == PhotoExportFormat.Png ? ".png" : ".jpg";
+            string ext = GetExportExtension(ExportFormat);
 
             try
             {

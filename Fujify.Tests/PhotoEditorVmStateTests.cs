@@ -20,6 +20,9 @@
 using System;
 using System.Reflection;
 using System.IO;
+using System.Threading.Tasks;
+using CommunityToolkit.Mvvm.Input;
+using Fujify.Models;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
 using Fujify.ViewModels;
@@ -35,10 +38,10 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class PhotoEditorVmStateTests
     {
-        private static PhotoEditorViewModel NewVm(string tempDir)
+        private static PhotoEditorViewModel NewVm(string tempDir, IDialogService? dialog = null)
         {
             return new PhotoEditorViewModel(
-                new NoopDialogService(),
+                dialog ?? new NoopDialogService(),
                 new ThumbnailService(),
                 new NoopMetadataService(),
                 catalogService: new PhotoCatalogService(
@@ -76,7 +79,7 @@ namespace Fujify.Tests
 
                 // A same-named edit on A arms the 600 ms coalescing window.
                 vm.ExposureEv = 1f;
-                Assert.Equal(1, photoA.UndoHistory.Count);
+                Assert.Single(photoA.UndoHistory);
 
                 var photoB = vm.Photos[1];
                 // A stale redo entry must be dropped by B's first edit.
@@ -87,7 +90,7 @@ namespace Fujify.Tests
                 // This is the same group key inside the previous photo's
                 // window: B must still get its own pre-edit snapshot.
                 vm.ExposureEv = 0.5f;
-                Assert.Equal(1, photoB.UndoHistory.Count);
+                Assert.Single(photoB.UndoHistory);
                 Assert.Empty(photoB.RedoHistory);
                 Assert.Equal(1f, photoA.EditParameters.ExposureEv, 3);
                 Assert.Equal(0.5f, photoB.EditParameters.ExposureEv, 3);
@@ -213,6 +216,75 @@ namespace Fujify.Tests
             {
                 try { Directory.Delete(tempDir, true); } catch { }
             }
+        }
+
+        [Theory]
+        [InlineData(PhotoExportFormat.Tiff, ".tif", "tif")]
+        [InlineData(PhotoExportFormat.Heic, ".heic", "heic")]
+        [InlineData(PhotoExportFormat.Dng, ".dng", "dng")]
+        [InlineData(PhotoExportFormat.Png, ".png", "png")]
+        [InlineData(PhotoExportFormat.Jpeg, ".jpg", "jpg")]
+        public async Task ExportCurrent_UsesTheExportFormatsExtensionAndDialogFilter(
+            PhotoExportFormat format, string expectedExtension, string expectedFilter)
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_export_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var dialog = new SaveDialogRecorder();
+                var vm = NewVm(tempDir, dialog);
+                SelectWithoutDecode(vm, new EditorPhotoItem(WriteEmptyFile(tempDir, "shot.NEF")));
+                vm.ExportFormat = format;
+
+                await ((IAsyncRelayCommand)vm.ExportCurrentCommand).ExecuteAsync(null);
+
+                Assert.NotNull(dialog.SuggestedFileName);
+                Assert.EndsWith(expectedExtension, dialog.SuggestedFileName, StringComparison.OrdinalIgnoreCase);
+                Assert.Equal(expectedFilter, dialog.Extension);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        private sealed class SaveDialogRecorder : IDialogService
+        {
+            private readonly NoopDialogService _inner = new();
+            public string? SuggestedFileName { get; private set; }
+            public string? Extension { get; private set; }
+
+            public Task<string?> ShowSaveImageDialogAsync(
+                Avalonia.Controls.Window? owner, string title, string suggestedFileName,
+                string? initialDirectory, string extension)
+            {
+                SuggestedFileName = suggestedFileName;
+                Extension = extension;
+                return Task.FromResult<string?>(null);
+            }
+
+            public Task ShowMessageAsync(Avalonia.Controls.Window? owner, string title, string message, bool isSuccess = true) =>
+                _inner.ShowMessageAsync(owner, title, message, isSuccess);
+            public Task<bool> ShowConfirmationAsync(Avalonia.Controls.Window? owner, string title, string message, string? confirmText = null, string? cancelText = null) =>
+                _inner.ShowConfirmationAsync(owner, title, message, confirmText, cancelText);
+            public Task<FileConflictResolution> PromptFileConflictAsync(Avalonia.Controls.Window? owner, string filePath) =>
+                _inner.PromptFileConflictAsync(owner, filePath);
+            public Task<System.Collections.Generic.IReadOnlyList<string>> ShowOpenFileDialogAsync(Avalonia.Controls.Window? owner, string title, bool allowMultiple = true) =>
+                _inner.ShowOpenFileDialogAsync(owner, title, allowMultiple);
+            public Task<System.Collections.Generic.IReadOnlyList<string>> ShowOpenFolderFilesDialogAsync(Avalonia.Controls.Window? owner, string title, System.Collections.Generic.IReadOnlyCollection<string>? supportedExtensions) =>
+                _inner.ShowOpenFolderFilesDialogAsync(owner, title, supportedExtensions);
+            public Task<string?> ShowFolderBrowserDialogAsync(Avalonia.Controls.Window? owner, string title) =>
+                _inner.ShowFolderBrowserDialogAsync(owner, title);
+            public Task ShowPreferencesDialogAsync(Avalonia.Controls.Window? owner) => _inner.ShowPreferencesDialogAsync(owner);
+            public Task ShowAboutDialogAsync(Avalonia.Controls.Window? owner) => _inner.ShowAboutDialogAsync(owner);
+            public Task<string?> ShowOpenArchiveDialogAsync(Avalonia.Controls.Window? owner, string title) =>
+                _inner.ShowOpenArchiveDialogAsync(owner, title);
+            public Task<System.Collections.Generic.IReadOnlyList<string>> ShowOpenCustomLutFilesDialogAsync(Avalonia.Controls.Window? owner, string title) =>
+                _inner.ShowOpenCustomLutFilesDialogAsync(owner, title);
+            public Task<System.Collections.Generic.IReadOnlyList<string>> ShowOpenPresetFilesDialogAsync(Avalonia.Controls.Window? owner, string title) =>
+                _inner.ShowOpenPresetFilesDialogAsync(owner, title);
+            public Task<System.Collections.Generic.IReadOnlyList<string>> ShowOpenLcpFilesDialogAsync(Avalonia.Controls.Window? owner, string title) =>
+                _inner.ShowOpenLcpFilesDialogAsync(owner, title);
         }
     }
 }

@@ -970,9 +970,14 @@ namespace Fujify.Services
                 try { startFolder = await storage.TryGetFolderFromPathAsync(initialDirectory); } catch { }
             }
 
-            var fileTypes = extension.Equals("png", StringComparison.OrdinalIgnoreCase)
-                ? new[] { new FilePickerFileType("PNG Image") { Patterns = new[] { "*.png" } } }
-                : new[] { new FilePickerFileType("JPEG Image") { Patterns = new[] { "*.jpg", "*.jpeg" } } };
+            var fileTypes = extension.ToLowerInvariant() switch
+            {
+                "png" => new[] { new FilePickerFileType("PNG Image") { Patterns = new[] { "*.png" } } },
+                "tif" or "tiff" => new[] { new FilePickerFileType("TIFF Image") { Patterns = new[] { "*.tif", "*.tiff" } } },
+                "heic" or "heif" => new[] { new FilePickerFileType("HEIC Image") { Patterns = new[] { "*.heic", "*.heif" } } },
+                "dng" => new[] { new FilePickerFileType("DNG Image") { Patterns = new[] { "*.dng" } } },
+                _ => new[] { new FilePickerFileType("JPEG Image") { Patterns = new[] { "*.jpg", "*.jpeg" } } }
+            };
 
             var result = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
             {
