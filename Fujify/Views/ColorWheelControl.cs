@@ -247,6 +247,12 @@ namespace Fujify.Views
             e.Handled = true;
         }
 
+        protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
+        {
+            base.OnPointerCaptureLost(e);
+            _dragging = false;
+        }
+
         private void ApplyPointerDrag(Point pos, KeyModifiers mods, bool initialClick)
         {
             bool lockHue = mods.HasFlag(KeyModifiers.Shift);
