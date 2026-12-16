@@ -282,13 +282,8 @@ namespace Fujify.Services.PhotoEditor
                 float aspect = SafeAspect(sourceAspect);
                 double w = aspect, h = 1.0;
                 int steps = Steps(edit);
-                int turns = (4 - steps) % 4;
-                bool flip = edit.FlipHorizontal;
-                if (edit.FlipVertical)
-                {
-                    flip = !flip;
-                    turns = (turns + 2) % 4;
-                }
+                var (turns, flip) = GreyCardEditMapper.ToGreyCardFacing(
+                    steps, edit.FlipHorizontal, edit.FlipVertical);
                 double pw = turns % 2 == 1 ? h : w;
                 double ph = turns % 2 == 1 ? w : h;
                 double angle = -Math.Clamp(edit.StraightenAngleDeg, -MaxAngle, MaxAngle)
