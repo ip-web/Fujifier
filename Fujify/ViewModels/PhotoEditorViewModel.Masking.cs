@@ -1146,13 +1146,21 @@ namespace Fujify.ViewModels
 
         public (double ScaleX, double ScaleY) GetMaskUncropDisplayScale()
         {
-            if (!IsCropMode && CurrentEdit.HasCrop)
-            {
-                return (
-                    1.0 / MathF.Max(0.01f, CurrentEdit.CropWidth),
-                    1.0 / MathF.Max(0.01f, CurrentEdit.CropHeight));
-            }
-            return (1.0, 1.0);
+            if (IsCropMode) return (1.0, 1.0);
+            int sourceWidth = SpotSourcePixelWidth;
+            int sourceHeight = SpotSourcePixelHeight;
+            if (sourceWidth <= 0 || sourceHeight <= 0) return (1.0, 1.0);
+
+            // The overlay centre goes through PlaneToDisplayed, which uses the
+            // frame the engine actually develops (crop plus the straighten /
+            // keystone largest fit). Radii must use the same plane-to-frame
+            // scale, not just the crop fraction.
+            var (planeWidth, planeHeight) =
+                SpotCoordinateMapper.PlaneSize(CurrentEdit, sourceWidth, sourceHeight);
+            var frame = SpotCoordinateMapper.FramePixels(CurrentEdit, sourceWidth, sourceHeight);
+            return (
+                planeWidth / Math.Max(1.0, frame.Width),
+                planeHeight / Math.Max(1.0, frame.Height));
         }
 
         public (float Ux, float Uy) DisplayedNormalizedToUncropped(float dx, float dy) =>

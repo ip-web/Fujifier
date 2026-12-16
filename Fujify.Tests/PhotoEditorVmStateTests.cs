@@ -317,6 +317,44 @@ namespace Fujify.Tests
             }
         }
 
+        [Fact]
+        public void MaskOverlayScale_FollowsTheStraightenFrameFit()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_scale_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = NewVm(tempDir);
+                var item = new EditorPhotoItem(WriteEmptyFile(tempDir, "a.NEF"));
+                SelectWithoutDecode(vm, item);
+                typeof(PhotoEditorViewModel).GetField("_referencePixelWidth", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, 4000);
+                typeof(PhotoEditorViewModel).GetField("_referencePixelHeight", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(vm, 3000);
+
+                vm.StraightenAngleDeg = 18f;
+                float aspect = 4000f / 3000f;
+                var frame = SpotCoordinateMapper.Frame(item.EditParameters, aspect);
+                var (sx, sy) = vm.GetMaskUncropDisplayScale();
+                Assert.Equal(aspect / frame.Width, sx, 5);
+                Assert.Equal(1.0 / frame.Height, sy, 5);
+                Assert.True(sx > 1.02 && sy > 1.02,
+                    $"a straightened frame must shrink the overlay radius (got {sx:F3}, {sy:F3})");
+
+                // A pure crop still maps to the reciprocal crop fraction.
+                vm.StraightenAngleDeg = 0f;
+                item.EditParameters.CropLeft = 0.1f;
+                item.EditParameters.CropTop = 0.1f;
+                item.EditParameters.CropWidth = 0.5f;
+                item.EditParameters.CropHeight = 0.5f;
+                (sx, sy) = vm.GetMaskUncropDisplayScale();
+                Assert.Equal(2.0, sx, 3);
+                Assert.Equal(2.0, sy, 3);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
         private sealed class SaveDialogRecorder : IDialogService
         {
             private readonly NoopDialogService _inner = new();
