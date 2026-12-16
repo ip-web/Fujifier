@@ -121,9 +121,13 @@ namespace Fujify.Services
 
                 return UpdateCheckResult.UpdateAvailable(release, CurrentVersionString);
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[UpdateService] Error checking for updates: {ex.Message}");
+                AppLog.Warn("Update", "Error checking for updates", ex);
                 return UpdateCheckResult.Failure($"Update check failed: {ex.Message}", CurrentVersionString);
             }
         }
@@ -146,9 +150,13 @@ namespace Fujify.Services
                 string json = await response.Content.ReadAsStringAsync(ct);
                 return ParseReleaseJson(json);
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[UpdateService] Error fetching release from {repo}: {ex.Message}");
+                AppLog.Warn("Update", $"Error fetching release from {repo}", ex);
                 return null;
             }
         }
@@ -219,7 +227,7 @@ namespace Fujify.Services
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[UpdateService] Error parsing release JSON: {ex.Message}");
+                AppLog.Warn("Update", "Error parsing release JSON", ex);
                 return null;
             }
         }
@@ -554,7 +562,7 @@ namespace Fujify.Services
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[UpdateService] Failed to launch installer: {ex.Message}");
+                AppLog.Warn("Update", "Failed to launch installer", ex);
                 return false;
             }
         }
