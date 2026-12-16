@@ -98,6 +98,10 @@ sealed class Program
         }
         finally
         {
+            // The window close starts the shell teardown; hold the process
+            // until it finishes (bounded) so the render engine and its native
+            // resources are released in order.
+            App.DrainShutdownDisposal(TimeSpan.FromSeconds(5));
             if (OperatingSystem.IsWindows())
             {
                 SingleInstanceService.Release(channel);

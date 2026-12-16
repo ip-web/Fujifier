@@ -50,6 +50,59 @@ public partial class App : Application
 
     public static bool SupportsMica => System.OperatingSystem.IsWindows() && System.Environment.OSVersion.Version.Build >= 22000;
 
+    private static System.Threading.Tasks.Task? _shutdownDisposal;
+
+    /// <summary>The view-model teardown the window close started, or null
+    /// when the app never had a shell to dispose.</summary>
+    public static System.Threading.Tasks.Task? ShutdownDisposal =>
+        System.Threading.Volatile.Read(ref _shutdownDisposal);
+
+    /// <summary>
+    /// Starts (once) the shell's disposal and returns the shared task. The
+    /// window close calls it; the entry point drains the same task before
+    /// the process exits.
+    /// </summary>
+    public static System.Threading.Tasks.Task BeginShutdownDisposal(MainViewModel? viewModel)
+    {
+        if (viewModel == null)
+        {
+            return System.Threading.Tasks.Task.CompletedTask;
+        }
+        System.Threading.Tasks.Task? running = ShutdownDisposal;
+        if (running != null)
+        {
+            return running;
+        }
+        System.Threading.Tasks.Task started = viewModel.DisposeAsync().AsTask();
+        return System.Threading.Interlocked.CompareExchange(ref _shutdownDisposal, started, null) ?? started;
+    }
+
+    /// <summary>
+    /// Waits (bounded) for the shell teardown the close started. Runs after
+    /// the UI loop is gone, so it never waits on UI-thread work.
+    /// </summary>
+    public static void DrainShutdownDisposal(System.TimeSpan timeout)
+    {
+        System.Threading.Tasks.Task? running = ShutdownDisposal;
+        if (running == null || running.IsCompleted)
+        {
+            return;
+        }
+        try
+        {
+            if (!running.Wait(timeout))
+            {
+                Services.AppLog.Warn(
+                    "App",
+                    $"View-model disposal did not finish within {timeout.TotalSeconds:F0}s");
+            }
+        }
+        catch (System.Exception ex)
+        {
+            Services.AppLog.Warn("App", "View-model disposal failed", ex);
+        }
+    }
+
     public static void ApplyTheme(string themeMode)
     {
         if (Current == null) return;

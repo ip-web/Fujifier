@@ -91,6 +91,7 @@ namespace Fujify.Views
         private Avalonia.PixelPoint? _lastNormalPosition;
         private Avalonia.Size? _lastNormalSize;
         private bool _isRestoringWindowBounds;
+        private bool _closeDisposalStarted;
 
         public MainWindow()
         {
@@ -111,6 +112,7 @@ namespace Fujify.Views
                 SaveWindowPlacement();
                 ViewModels.MainViewModel.Instance?.PhotoEditor.CatalogService.FlushSave();
             };
+            Closing += OnClosingDisposeViewModels;
             if (!App.SupportsMica)
             {
                 TransparencyLevelHint = new[] { WindowTransparencyLevel.None };
@@ -150,6 +152,37 @@ namespace Fujify.Views
                     EnsureDwmTransitionsEnabled(handle.Value);
                 }
             }
+        }
+
+        /// <summary>
+        /// H2-002: the editor and its engine are owned by this window's view
+        /// model. Closing starts their teardown, holds the close until it is
+        /// done (bounded), then closes for real; the entry point drains the
+        /// same task if the process exits another way.
+        /// </summary>
+        private async void OnClosingDisposeViewModels(object? sender, WindowClosingEventArgs e)
+        {
+            if (_closeDisposalStarted)
+            {
+                return;
+            }
+            _closeDisposalStarted = true;
+            var vm = DataContext as ViewModels.MainViewModel ?? ViewModels.MainViewModel.Instance;
+            if (vm == null)
+            {
+                return;
+            }
+
+            e.Cancel = true;
+            try
+            {
+                await App.BeginShutdownDisposal(vm).WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            catch (Exception ex)
+            {
+                Services.AppLog.Warn("App", "View-model disposal on window close failed", ex);
+            }
+            Close();
         }
 
         public void AttachAndRestoreSettings(Services.ISettingsService settingsService)

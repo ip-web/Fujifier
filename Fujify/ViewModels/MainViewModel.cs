@@ -38,7 +38,7 @@ using Fujify.Views;
 
 namespace Fujify.ViewModels
 {
-    public class MainViewModel : ViewModelBase
+    public class MainViewModel : ViewModelBase, IAsyncDisposable
     {
         private readonly IRawConverterService _rawConverterService;
         private readonly IRafConverterService _rafConverterService;
@@ -54,6 +54,8 @@ namespace Fujify.ViewModels
         private readonly EventHandler<LicenseStatus> _anyLicenseChangedHandler;
         private readonly EventHandler _languageChangedHandler;
         private bool _eventsAttached;
+        private readonly object _disposeLock = new();
+        private Task? _disposeTask;
 
         public bool IsPro => _licenseService.IsPro;
         public ILicenseService LicenseService => _licenseService;
@@ -540,6 +542,71 @@ namespace Fujify.ViewModels
             _licenseService.LicenseChanged -= _licenseChangedHandler;
             Services.LicenseService.AnyLicenseChanged -= _anyLicenseChangedHandler;
             LocalizationManager.Instance.LanguageChanged -= _languageChangedHandler;
+        }
+
+        /// <summary>
+        /// H2-002 / H2B-002: releases the shell and its editor exactly once.
+        /// The window close starts it; the entry point drains the same task
+        /// before the process exits.
+        /// </summary>
+        public ValueTask DisposeAsync()
+        {
+            lock (_disposeLock)
+            {
+                _disposeTask ??= DisposeCoreAsync();
+                return new ValueTask(_disposeTask);
+            }
+        }
+
+        private async Task DisposeCoreAsync()
+        {
+            DetachEvents();
+            try
+            {
+                _processingCts?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (AggregateException ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[MainViewModel] processing cancellation failed: {ex}");
+            }
+
+            try
+            {
+                await PhotoEditor.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[MainViewModel] editor disposal failed: {ex}");
+            }
+
+            PreferencesViewModel? preferences = _preferences;
+            _preferences = null;
+            try
+            {
+                preferences?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[MainViewModel] preferences disposal failed: {ex}");
+            }
+
+            // The static instance is the app-lifetime root that kept the
+            // editor and its engine alive: clear it before the process ends.
+            if (ReferenceEquals(Instance, this))
+            {
+                Instance = null;
+            }
+
+            try
+            {
+                _importSemaphore.Dispose();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
 
         /// <summary>
