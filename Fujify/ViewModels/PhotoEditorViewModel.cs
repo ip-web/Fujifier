@@ -781,6 +781,15 @@ namespace Fujify.ViewModels
                     // its snapshot and leave its stale redo stack alive.
                     _lastUndoGroupKey = null;
                     _lastUndoPushUtc = DateTime.MinValue;
+                    // Any decode for the previous selection is now stale.
+                    // Cancel it before the new selection starts its own.
+                    CancellationTokenSource? previousDecode;
+                    lock (_ctsLock)
+                    {
+                        previousDecode = _decodeCts;
+                        _decodeCts = null;
+                    }
+                    try { previousDecode?.Cancel(); } catch { }
                     ClearActivePresetState();
                     if (prev != null)
                     {
@@ -852,6 +861,7 @@ namespace Fujify.ViewModels
                     }
                     else
                     {
+                        IsDecoding = false;
                         _activeDecodedRaw = null;
                         _activePreviewRaw = null;
                         _activeDisplayRaw = null;
@@ -4152,7 +4162,7 @@ namespace Fujify.ViewModels
                     return;
                 }
 
-                if (ct.IsCancellationRequested)
+                if (ct.IsCancellationRequested || !ReferenceEquals(SelectedPhoto, item))
                 {
                     openImage.Dispose();
                     return;
@@ -4166,6 +4176,11 @@ namespace Fujify.ViewModels
                     // with DngLabNative, not through the Fujify adapter.
                     var proxy = await DecodeLinearProxyAsync(
                         item.FilePath, displayEdge, full: false, displayEdge, ct);
+                    if (ct.IsCancellationRequested || !ReferenceEquals(SelectedPhoto, item))
+                    {
+                        openImage.Dispose();
+                        return;
+                    }
                     if (proxy == null)
                     {
                         openImage.Dispose();
@@ -4185,10 +4200,10 @@ namespace Fujify.ViewModels
                 int fujiDr = await Task.Run(() => RawMetadataReader.TryGetFujiDevelopmentDynamicRange(item.FilePath), ct);
                 var exifData = await Task.Run(() => _metadataService.GetExifData(item.FilePath), ct);
                 string camModel = await Task.Run(() => _metadataService.GetCameraMakeAndModel(item.FilePath), ct);
-                if (ct.IsCancellationRequested) { openImage.Dispose(); return; }
+                if (ct.IsCancellationRequested || !ReferenceEquals(SelectedPhoto, item)) { openImage.Dispose(); return; }
 
                 float baseLift = await _renderEngineSeam.ComputeBaseLiftAsync(item.FilePath, openImage, fujiDr, ct);
-                if (ct.IsCancellationRequested) { openImage.Dispose(); return; }
+                if (ct.IsCancellationRequested || !ReferenceEquals(SelectedPhoto, item)) { openImage.Dispose(); return; }
                 var (asShotK, asShotTint) = WhiteBalanceMath.EstimateAsShotTemperatureAndTint(decoded.WbCoeffs, decoded.CamToSrgb);
                 LensfunMatchResult lensMatch;
                 GreyCardLensReport? greyLens = null;
@@ -4212,7 +4227,11 @@ namespace Fujify.ViewModels
                     lensMatch = await Task.Run(
                         () => DngLabNative.MatchLensfunProfile(null, camModel, exifData?.Lens), ct);
                 }
-                if (ct.IsCancellationRequested) return;
+                if (ct.IsCancellationRequested || !ReferenceEquals(SelectedPhoto, item))
+                {
+                    openImage.Dispose();
+                    return;
+                }
 
                 float detectedFocal = TryParseFirstFloat(exifData?.FocalLength, 50f);
                 float detectedAperture = TryParseFirstFloat(exifData?.Aperture, 2.8f);
@@ -4271,7 +4290,7 @@ namespace Fujify.ViewModels
                     }
                 }
 
-                if (ct.IsCancellationRequested) { openImage.Dispose(); return; }
+                if (ct.IsCancellationRequested || !ReferenceEquals(SelectedPhoto, item)) { openImage.Dispose(); return; }
                 ClearLensRawCaches();
                 ClearFilmThumbnailPreviews();
                 _activePreviewRaw = decoded;

@@ -21,6 +21,7 @@ using System;
 using System.ComponentModel;
 using System.Reflection;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.Input;
 using Fujify.Models;
@@ -39,8 +40,19 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class PhotoEditorVmStateTests
     {
-        private static PhotoEditorViewModel NewVm(string tempDir, IDialogService? dialog = null)
+        private static PhotoEditorViewModel NewVm(
+            string tempDir, IDialogService? dialog = null, IRenderEngine? seam = null)
         {
+            if (seam != null)
+            {
+                return new PhotoEditorViewModel(
+                    dialog ?? new NoopDialogService(),
+                    new ThumbnailService(),
+                    new NoopMetadataService(),
+                    seam,
+                    catalogService: new PhotoCatalogService(
+                        Path.Combine(tempDir, "editor-catalog.json"), persistToDisk: false));
+            }
             return new PhotoEditorViewModel(
                 dialog ?? new NoopDialogService(),
                 new ThumbnailService(),
@@ -405,6 +417,102 @@ namespace Fujify.Tests
             {
                 try { Directory.Delete(tempDir, true); } catch { }
             }
+        }
+
+        [Fact]
+        public async Task DeselectingTheLastPhoto_CancelsTheInFlightDecode()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_decode_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var engine = new GatedOpenEngine();
+                var vm = NewVm(tempDir, seam: engine);
+                var item = new EditorPhotoItem(WriteEmptyFile(tempDir, "a.NEF"));
+                vm.Photos.Add(item);
+                vm.SelectedPhoto = item;
+                Assert.True(engine.OpenEntered.Wait(TimeSpan.FromSeconds(10)),
+                    "the decode never reached the render seam");
+                Assert.True(vm.IsDecoding);
+
+                vm.SelectedPhoto = null;
+
+                Assert.True(engine.CancellationObserved.Wait(TimeSpan.FromSeconds(5)),
+                    "deselecting must cancel the in-flight decode token");
+                var decodeTask = (Task)typeof(PhotoEditorViewModel)
+                    .GetField("_decodeTask", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .GetValue(vm)!;
+                await decodeTask.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.False(vm.IsDecoding);
+                Assert.Null(vm.SelectedPhoto);
+                Assert.Null(vm.PreviewBitmap);
+                Assert.Null(typeof(PhotoEditorViewModel)
+                    .GetField("_activeDecodedRaw", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .GetValue(vm));
+                Assert.Null(typeof(PhotoEditorViewModel)
+                    .GetField("_activeDecodedPath", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .GetValue(vm));
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        /// <summary>OpenAsync waits until its token is cancelled.</summary>
+        private sealed class GatedOpenEngine : IRenderEngine
+        {
+            private readonly RecordingFakeSeam _inner = new();
+            private readonly TaskCompletionSource<IOpenImage> _open =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public ManualResetEventSlim OpenEntered { get; } = new(false);
+            public ManualResetEventSlim CancellationObserved { get; } = new(false);
+
+            public RenderEngineKind Kind => _inner.Kind;
+            public RenderEngineCapabilities Capabilities => _inner.Capabilities;
+
+            public Task<IOpenImage> OpenAsync(
+                string path, RenderOpenOptions? options = null, CancellationToken ct = default)
+            {
+                OpenEntered.Set();
+                ct.Register(() =>
+                {
+                    CancellationObserved.Set();
+                    _open.TrySetCanceled(ct);
+                });
+                return _open.Task;
+            }
+
+            public void SetEdit(RawEditParameters edit) => _inner.SetEdit(edit);
+            public RawEditParameters GetEdit() => _inner.GetEdit();
+            public Task<float> ComputeBaseLiftAsync(string rawPath, IOpenImage image, int fujiDevelopmentDr, CancellationToken ct = default) =>
+                _inner.ComputeBaseLiftAsync(rawPath, image, fujiDevelopmentDr, ct);
+            public Task<PreviewFrame> RenderPreviewAsync(
+                IOpenImage image, RawEditParameters edit, float baseLiftEv,
+                float asShotKelvin, float asShotTint, RenderPreviewRequest request,
+                CancellationToken ct = default) =>
+                _inner.RenderPreviewAsync(image, edit, baseLiftEv, asShotKelvin, asShotTint, request, ct);
+            public Task<(int Width, int Height)> GetPreviewSizeAsync(
+                IOpenImage image, RawEditParameters edit, bool useFullResolution,
+                bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
+                _inner.GetPreviewSizeAsync(image, edit, useFullResolution, applyCrop, applyStraighten, ct);
+            public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
+                IOpenImage image, RawEditParameters edit, float baseLiftEv,
+                float asShotKelvin, float asShotTint, RenderPreviewRequest request,
+                CancellationToken ct = default) =>
+                _inner.RenderDisplayLinearAsync(image, edit, baseLiftEv, asShotKelvin, asShotTint, request, ct);
+            public Task ExportAsync(
+                string rawPath, string outputPath, RawEditParameters edit, PhotoExportSettings settings,
+                int fujiDevelopmentDr = 100, float? overrideBaseLiftEv = null,
+                IProgress<RenderProgress>? progress = null, CancellationToken ct = default) =>
+                _inner.ExportAsync(rawPath, outputPath, edit, settings, fujiDevelopmentDr, overrideBaseLiftEv, progress, ct);
+            public Task<ScopeData?> ComputeScopesAsync(
+                byte[] bgra, int width, int height, ScopeKind kind,
+                int outWidth, int outHeight, CancellationToken ct = default) =>
+                _inner.ComputeScopesAsync(bgra, width, height, kind, outWidth, outHeight, ct);
+            public void Cancel() => _inner.Cancel();
+            public ValueTask DisposeAsync() => _inner.DisposeAsync();
         }
 
         private sealed class SaveDialogRecorder : IDialogService
