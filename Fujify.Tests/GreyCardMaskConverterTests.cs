@@ -71,7 +71,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void RadialCenterAndRadiiStayInTheMasksUnits()
+        public void RadialCenterAndRadiiUseWidthUnitsForAThreeByTwoFrame()
         {
             var mask = new ImageMask { Id = "radial" };
             mask.Components.Add(new MaskComponent
@@ -79,21 +79,25 @@ namespace Fujify.Tests
                 Type = MaskComponentType.RadialGradient,
                 CenterX = 0.5f,
                 CenterY = 0.5f,
-                RadiusX = 0.25f,
-                RadiusY = 0.20f,
+                RadiusX = 0.28f,
+                RadiusY = 0.28f,
                 AngleDeg = 0f,
                 Feather = 50f
             });
 
             var (set, _) = GreyCardMaskConverter.Convert(
-                new List<ImageMask> { mask }, frameAspect: 2f);
+                new List<ImageMask> { mask }, frameAspect: 1.5f);
 
             var shape = Assert.IsType<GreyCardRadialMaskShape>(
                 Assert.Single(Assert.Single(set.Masks).Mask.Components).Shape);
             Assert.Equal(0.5, shape.Center.U, 6);
-            Assert.Equal(0.25, shape.Center.V, 6);
-            Assert.True(shape.Radius.U > 0.0);
-            Assert.True(shape.Radius.V > 0.0);
+            Assert.Equal(0.5 / 1.5, shape.Center.V, 6);
+            // k = H/W = 2/3: the circular normalized ellipse is 0.28
+            // wide and 0.28 * k = 0.186667 tall in width units, with the
+            // eigen axis turned a quarter counter-clockwise.
+            Assert.Equal(0.28 * (2.0 / 3.0), shape.Radius.U, 6);
+            Assert.Equal(0.28, shape.Radius.V, 6);
+            Assert.Equal(90.0, shape.Angle, 6);
             Assert.Equal(0.5, shape.Feather, 6);
         }
 

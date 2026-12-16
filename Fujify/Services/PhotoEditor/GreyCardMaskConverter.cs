@@ -253,8 +253,8 @@ namespace Fujify.Services.PhotoEditor
             // eigen-decomposition of the vertical-scaled quadratic form.
             double k = aspect;
             double m11 = c * c / (rx * rx) + s * s / (ry * ry);
-            double m22 = k * k * (s * s / (rx * rx) + c * c / (ry * ry));
-            double m12 = k * c * s * (1.0 / (rx * rx) - 1.0 / (ry * ry));
+            double m22 = (s * s / (rx * rx) + c * c / (ry * ry)) / (k * k);
+            double m12 = c * s * (1.0 / (rx * rx) - 1.0 / (ry * ry)) / k;
             double tr = m11 + m22;
             double det = m11 * m22 - m12 * m12;
             double disc = Math.Sqrt(Math.Max(0.0, tr * tr - 4.0 * det));
