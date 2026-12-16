@@ -30,6 +30,7 @@
 | 9 | N13-editor-vm-state | **merged** 07:43 | DeepSeek 4.1 Flash high impl; SubQ Savant max diff review | merge `a87edab` (--no-ff), tag `overnight/batch-9`; source 43af0c3 | PASS: build 0 warnings; 18 touched/editor classes + ByteIdentity exit 0; SMOKE 122/122 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | 15 rows fixed incl A1-005=A2-004: A2-004, A1-005,006,007, A2-005, A1-003,010, A2-001,010, A1-001,002,011,012, A2-003, A2-006(b,c). 8 skipped needs owner. 8 files +1442/-337. |
 | 10 | N14-camera-shell-vm | **merged** 08:53 | DeepSeek 4.1 Flash high impl; SubQ Savant max diff review | merge `5f050cb` (--no-ff), tag `overnight/batch-10`; source 3c81612 | PASS: build 0 warnings; 23 camera/shell classes exit 0; SMOKE 123/123 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | 15 rows fixed: V1-001,002,003 partly,004,008,009,010, IR-002, V1B-004,005,007 partly,008,009,001,003. 7 skipped needs owner. 18 files +1292/-159. |
 | 12 | N15-editor-ui-input | **merged** 09:40 | DeepSeek 4.1 Flash high impl; SubQ Savant max diff review | merge `f6c622f` (--no-ff), tag `overnight/batch-12`; source 218206a | PASS: build 0 warnings; 18 editor classes exit 0; SMOKE 123/123 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | B1-001,002,006,007,008,009,010,011,013,014,015,017 fixed; B1-004 already fixed by batch 9; B1-003,005,016 skipped needs-owner. 8 files +593/-126. |
+| 13 | N16-shell-ui-dialogs | **merged** 10:27 | DeepSeek 4.1 Flash medium impl; SubQ Savant max diff review | merge `f884f59` (--no-ff), tag `overnight/batch-13`; source 76049c7 | PASS after flake fix: build 0 warnings; 18 related classes exit 0; SMOKE 127/127 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | B3-001, B3-002, B2-005, B2-007, B2-010, B3-004 fixed; B2-001 already fixed batch 10; 8 skipped needs-owner. 17 files +872/-92. |
 
 ## Gate log: W1 (1154c28..63dac41)
 
@@ -115,6 +116,16 @@
 - Merge `f6c622f23bb3691a5e45cc84f741e7491832bfb1` (--no-ff), tag `overnight/batch-12` -> `e79a0fb94a226d37d6a406c0b73d0c39a5c69be1`. Dry-check exit 0, tree `664cd95fe13770bfd939988058d68029c1e50ce9`.
 - Findings fixed: B1-001, B1-002, B1-006, B1-007, B1-008, B1-009, B1-010, B1-011, B1-013, B1-014, B1-015, B1-017. B1-004 no longer reproducible (batch 9 A2-010); skipped needs-owner: B1-003, B1-005, B1-016. UI-only fixes B1-006/007/008/011/013/014/015 have no headless tests (static review only).
 
+## Gate log: Batch 13 (1401d41..76049c7)
+
+- Debug win-x64 `Fujify` build 0 warnings/0 errors; Debug+Release test builds 0 warnings; 6 commits.
+- First 18-class gate run had **MainViewLifecycleTests exit 1** with Avalonia "calling thread cannot access this object" (thread affinity; MainView constructed on an xUnit worker thread). Batch 13 implementer fixed it in `76049c7`: no MainView/Avalonia UI construction in the tests, extracts MainViewModelModalSubscription helper used by MainView, static XAML check, MainView.axaml TestContent. After fix: 18 related classes passed (48.2 s, `overnight-b13-targeted3.csv`), MainViewLifecycleTests passed alone 5/5 before the fix, and the pre-fix full group passed on rerun (50.7 s). Reviewer confirmed no tests weakened; coverage trade-off recorded below.
+- SMOKE `-Category Fast,Native -NoBuild` after fix: **127 class runs**, 0 non-zero, 286.1 s (`overnight-b13-smoke.csv`) - previous 123 + 4 new classes. Native-category TRX 42/42 passed, 0 skipped; byte identity 6/6 unchanged.
+- Independent diff review: SubQ Savant max on latest HEAD 76049c7, PASS WITH COMMENTS. No pre-existing assertions lost; BackNavigationTests +37/-1 (blank line) adds 2 Facts; other tests are new classes. Comments: MainViewLifecycleTests after thread fix no longer exercises runtime UpdateSlidePanels wiring (static XAML + VM only; old eager view access could slip through); duplicated TapMovementTolerance (24.0) in view vs gesture helper; CooldownActive template shown unformatted but overwritten; disposed-bitmap assertion assumes ObjectDisposedException; ThumbnailPlaceholderOwnershipTests/FreeTierDelayDialogTests still rely on AvaloniaTestHost first-thread caching; gesture test has redundant/tautological assertions.
+- Merge `f884f5917638bdc53f05c8e01ed03f3d4764a9ad` (--no-ff), tag `overnight/batch-13` -> `f8011d5f0669dd97b25b24748218bcc198e916f3`. Dry-check exit 0, tree `a73546a45d3992e75e8b1684e480839e49334362`.
+- Findings fixed: B3-001 (gallery pinch origin state machine, new CameraGalleryViewerGestureState), B3-002 (ThumbnailService.DisposeThumbnailIfOwned shared placeholder), B2-005 (lazy Preferences root DataContext), B2-007 (MainView PropertyChanged detach/reattach), B2-010 (FreeTierDelayDialog uses ILicenseService.DelaySeconds + localized status), B3-004 (Back dismisses camera options sheet first; reset on close/stop). B2-001 already fixed batch 10 IR-002. Skipped needs-owner: B2-002, B2-003, B2-006 (partly), B2-008, B2-009, B2-013, B3-003, B3-005.
+
+
 
 ## Decisions applied (provisional)
 
@@ -138,15 +149,17 @@
 - Batch 10 review comments (non-blocking, possible follow-ups): teardown races above; V1B-004 stale recipe WB Kelvin possible regression; V1B-008 early exception; V1-001 scope is per-MainViewModel only.
 - **Batch 12 skipped needs-owner**: B1-003 (1:1 DIP vs device-pixel zoom semantics), B1-005 (pinch-to-zoom UX), B1-016 (accessibility scope). B1-004 fixed by batch 9 A2-010.
 - Batch 12 review comments (non-blocking): cursor ring lag at clamped pan edge; ColorWheel bitmap leak on Lock/Marshal.Copy throw; positive text-input undo guard branch untested; Equals without GetHashCode; UI-thread-only cursor cache; UI-only fixes have no headless tests.
+- **Batch 13 skipped needs-owner**: B2-002 (Cancel/prefs immediate-save semantics), B2-003 (settings debounce timing; dup V1-005), B2-006 (accessibility scope, partly), B2-008 (12-language localization content), B2-009 (modal summary/cooldown order; dup V1-011), B2-013 (cross-process settings merge decision), B3-003 (tablet gallery presentation design), B3-005 (viewer keyboard/a11y scope).
+- Batch 13 review comments (non-blocking): MainView lifecycle coverage is static after the thread fix; duplicated TapMovementTolerance; unformatted placeholder template cosmetic; disposed-bitmap assumption; Avalonia thread-affinity risk in two new test classes; gesture-test nits.
 
 ## Budget notes
 
 - Start: 02:38 local. Stop starting new batches with <45 min left (after 10:53 local).
 
-## Checkpoint after batch 12 (09:40 local)
+## Checkpoint after batch 13 (10:27 local)
 
-- Continued in the automatic goal round and merged batch 12. Now stopped after batch 12 because the session execution budget was exhausted (not the 9h wall-clock deadline). Remaining queue not started: 13, 6, 5, 4, 11, 14, 3, 7, 19.
-- Integration tip after merge `f6c622f`; current tip is the docs commit created after this block (run `git rev-parse overnight/integration`).
+- Continued in the automatic goal round and merged batch 13. Now stopped after batch 13 because the session execution budget was exhausted (not the 9h wall-clock deadline). Remaining queue not started: 6, 5, 4, 11, 14, 3, 7, 19.
+- Integration tip after merge `f884f59`; current tip is the docs commit created after this block (run `git rev-parse overnight/integration`).
 - Final `git merge-tree --write-tree --name-only wip/engine-switch overnight/integration`: exit 0.
-- Cleanup: copied `test_files/` removed from fix/review-wave1 and batch 2/16/17/8/9/10/12 worktrees; batch-2 native/greycard_ffi/target (1.27 GB) removed; later worktrees checked. Worktrees, branches, tags, bin/obj/TestResults kept for inspection. Main tree tracked status clean; main still master 1154c28.
+- Cleanup: copied `test_files/` removed from all batch worktrees after their gates; batch-2 native/greycard_ffi/target (1.27 GB) removed; later worktrees checked. Worktrees, branches, tags, bin/obj/TestResults kept for inspection. Main tree tracked status clean; main still master 1154c28.
 - Master was never merged or pushed to; all overnight merges are on overnight/integration only.
