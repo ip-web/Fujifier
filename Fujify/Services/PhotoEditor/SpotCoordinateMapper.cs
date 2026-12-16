@@ -184,13 +184,15 @@ namespace Fujify.Services.PhotoEditor
                 ux * geometry.PlaneWidth, uy * geometry.PlaneHeight,
                 out double jxx, out double jxy, out double jyx, out double jyy);
             // Chain the pixel derivative through the normalized frames: each
-            // column scales by the plane side it differentiates, each row by
-            // the reciprocal of the source side it lands on.
-            double same = geometry.PlaneWidth / geometry.SourceWidth;
-            double cross = geometry.PlaneWidth / geometry.SourceHeight;
-            return (jxx * same, jxy * cross,
-                    jyx * geometry.PlaneHeight / geometry.SourceWidth,
-                    jyy * geometry.PlaneHeight / geometry.SourceHeight);
+            // column scales by the plane side it differentiates (x column by
+            // PlaneWidth, y column by PlaneHeight), each row by the
+            // reciprocal of the source side it lands on (x row by
+            // SourceWidth, y row by SourceHeight).
+            return (
+                jxx * geometry.PlaneWidth / geometry.SourceWidth,
+                jxy * geometry.PlaneHeight / geometry.SourceWidth,
+                jyx * geometry.PlaneWidth / geometry.SourceHeight,
+                jyy * geometry.PlaneHeight / geometry.SourceHeight);
         }
 
         /// <summary>A saved plane point as the native patch point: both

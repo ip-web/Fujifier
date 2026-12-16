@@ -33,7 +33,7 @@ namespace Fujify.Services.PhotoEditor
         public readonly record struct Point(double X, double Y);
 
         /// <summary>Below this the offset lines meet so far away (a turn
-        /// past ~151 degrees) that the arc is the better inner edge.</summary>
+        /// past ~139 degrees) that the arc is the better inner edge.</summary>
         private const double MinMiterDenominator = 0.25;
 
         /// <summary>

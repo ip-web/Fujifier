@@ -442,7 +442,8 @@ namespace Fujify.Services.PhotoEditor
         /// <summary>The longest document accepted; a real mask set is far
         /// under it and it bounds what a corrupt one can allocate.</summary>
         public const int MaxDocumentLength = 16 * 1024 * 1024;
-        public const int MaxMasks = 256;
+        /// <summary>The native <c>MAX_MASKS</c>: more is refused by the ABI.</summary>
+        public const int MaxMasks = 16;
         public const int MaxComponentsPerMask = 128;
         public const int MaxStrokesPerBrush = 8192;
         public const int MaxPointsPerStroke = 200_000;

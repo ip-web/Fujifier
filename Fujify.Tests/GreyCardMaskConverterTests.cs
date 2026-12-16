@@ -298,10 +298,20 @@ namespace Fujify.Tests
             return (float)(1.0 - t * t * (3.0 - 2.0 * t));
         }
 
-        [Fact]
-        public void AQuarterTurnedRadialMatchesThePlaneEvaluation()
+        [Theory]
+        [InlineData(1, 0f)]
+        [InlineData(0, 5f)]
+        [InlineData(2, -5f)]
+        public void ARotatedRadialMatchesThePlaneEvaluation(int rotationSteps, float straighten)
         {
-            var edit = new RawEditParameters { Rotation90Steps = 1 };
+            // An odd turn alone is affine with unit cross factors, so it
+            // cannot tell the normalization factors apart; an even turn
+            // with a straighten on a non-square source does.
+            var edit = new RawEditParameters
+            {
+                Rotation90Steps = rotationSteps,
+                StraightenAngleDeg = straighten
+            };
             var mask = new ImageMask { Id = "radial" };
             var component = new MaskComponent
             {

@@ -238,7 +238,8 @@ namespace Fujify.Services.PhotoEditor
             }
 
             public (float U, float V) At(int x, int y) =>
-                (_u0 + x * _du, _v0 + y * _dv);
+                (Math.Clamp(_u0 + x * _du, 0f, 1f),
+                 Math.Clamp(_v0 + y * _dv, 0f, 1f));
         }
 
         private static byte ToByte(float value) =>
