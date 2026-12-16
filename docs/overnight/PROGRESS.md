@@ -116,3 +116,11 @@
 ## Budget notes
 
 - Start: 02:38 local. Stop starting new batches with <45 min left (after 10:53 local).
+
+## Session end (07:44 local)
+
+- Stopped after batch 9: this session's execution/context budget was exhausted, not the 9h wall-clock deadline. Remaining queue not started: 10, 12, 13, 6, 5, 4, 11, 14, 3, 7, 19.
+- Final integration tip before this block: `531380b30d8a4fa2067ccab9f39a36952806ee35` (docs only after batch 9 code `43af0c3`).
+- Final `git merge-tree --write-tree --name-only wip/engine-switch overnight/integration`: exit 0 (after report commit; rerun after this docs block also exit 0).
+- Cleanup: copied `test_files/` removed from fix/review-wave1 and batch 2/16/17/8/9 worktrees; batch-2 native/greycard_ffi/target (1.27 GB) removed. Worktrees, branches, tags, bin/obj/TestResults kept for inspection. Main tree tracked status clean; main still master 1154c28.
+- Master was never merged or pushed to; all overnight merges are on overnight/integration only.
