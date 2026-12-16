@@ -26,6 +26,7 @@
 | 2 | N4-untrusted-input | **merged** 04:08 | DeepSeek 4.1 Flash medium impl; SubQ Savant max diff review | merge `7fb417ab` (--no-ff), tag `overnight/batch-2`; source 8d49d46 | PASS: build 0 warnings; 19 targeted classes exit 0; SMOKE 120/120 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | 11 of 13 rows fixed; E1-019+IS-010 skipped (needs owner: installer trust anchor); IS-009/IS-013 completed after N3 partial. |
 | 16 | N8a-test-hygiene-native | **merged** 05:17 | DeepSeek 4.1 Flash high impl; SubQ Savant max diff review | merge `5a4a10a` (--no-ff), tag `overnight/batch-16`; source 6bec4a5 | PASS: build 0 warnings; 21 Fast/Native/Slow touched classes + Multilingual + ByteIdentity exit 0; 7 touched Study classes exit 0; SMOKE 120/120 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | H1-001,005,006,007,008,010,011,012,013,014,015,016,017 fixed; H1-009 partly; H1-004 skipped needs owner CI policy; H1-002/H1-003 done in W1. 43 files +1368/-2153. |
 | 17 | N8b-test-hygiene-app | **merged** 06:19 | DeepSeek 4.1 Flash high impl; SubQ Savant max diff review (first reviewer HTTP 502, retried) | merge `c50b1e9` (--no-ff), tag `overnight/batch-17`; source a6c6534 | PASS: build 0 warnings; 34 touched classes + byte identity exit 0; SMOKE 120/120 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | H2-003, H2-007..018 (018 partly), H2B-003..011 (004 partly) fixed; H2-002, H2B-002, H2-004, H2-005, H2B-001, H2-006 skipped needs owner. 38 files +932/-919. |
+| 8 | N6-export-scopes | **merged** 06:50 | DeepSeek 4.1 Flash medium impl; SubQ Savant max diff review | merge `a429c6e` (--no-ff), tag `overnight/batch-8`; source dc0f4c4 | PASS: build 0 warnings; 8 touched export/scope classes + Multilingual + ByteIdentity exit 0; SMOKE 121/121 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | C3-002..008 fixed; C3-001 already W1; D11B-002 skipped needs owner (Rust/vendored). 10 files +701/-33. |
 
 ## Gate log: W1 (1154c28..63dac41)
 
@@ -72,6 +73,16 @@
 - Findings fixed: H2-003, H2-007, H2-008, H2-009, H2-010, H2-011, H2-012, H2-013, H2-014, H2-015, H2-016, H2-017, H2-018 (partly), H2B-003, H2B-004 (partly; W1 vectorscope), H2B-005, H2B-006, H2B-007, H2B-008, H2B-009, H2B-010, H2B-011. Skipped needs-owner: H2-002, H2B-002, H2-004, H2-005, H2B-001, H2-006. H2-001 excluded (already fixed).
 - Implementation defaults/applied: test-side explicit `en-US` CultureScope; LicenseService background verify test switch; ConversionLogService log path override; 35 MainViewModel test sites now InMemorySettingsService; shared Noop doubles; H2-011 drives real private multi-file conflict method by reflection.
 
+## Gate log: Batch 8 (fe3570d..dc0f4c4)
+
+- Debug win-x64 `Fujify` build 0 warnings / 0 errors; Debug+Release test builds 0 warnings.
+- 8 classes: ScopeRendererTests, PhotoEditorTests, ExportPipelineTests, HeifExifInjectorTests, GreyCardExportMetadataTests, GreyCardScopesTests, MultilingualLocalizationTests, GreyCardByteIdentityTests -> exit 0, 67.3 s (`overnight-b8-targeted.csv`); byte identity 6/6 unchanged. New HeifExifInjectorTests class added.
+- SMOKE `-Category Fast,Native -NoBuild`: **121 class runs**, 0 non-zero, 265.7 s (`overnight-b8-smoke.csv`) - 120 previous + new HeifExifInjectorTests. (Run on the same dc0f4c4 code after merge; record corrected here.)
+- Native-category TRX: 42/42 passed, 0 skipped (`TestResults/trx-b8-native/b8-native.trx`).
+- Independent diff review: SubQ Savant max, PASS WITH COMMENTS; explicit no-tests-weakened confirmation (0 Facts removed, 0 assertions removed; only BOM/comment/caller-flag/test-comment churn). Non-blocking comments: ImageExportEncoders.WriteImageQuality dereferences `propBag` without a null guard (CreateNewFrame options may be null); HEIF offset shifting does not handle external data_reference_index !=0; pre-existing multi-extent iloc lossiness; long-multiply guard can itself overflow at int.MaxValue dims; empty stderr on exit-0 missing output; file BOM/CRLF nits.
+- Merge `a429c6e928657c469b5e8b2a620c4e824f5cffc7` (--no-ff), tag `overnight/batch-8` -> `87786d85cdc98cfe0ec8315f7b040649affa87b9`. Dry-check exit 0, tree `94b09b8ddfb5a37f3a02084300e724b3f23d8e27`.
+- Findings: C3-002 (required `sdrIsBgra` contract; editor false, camera true), C3-003 (APP2 length), C3-004 (HEIC ProcessRunner), C3-005 (WIC ImageQuality), C3-006 (HEIF method-0/post-meta offsets), C3-007 (buffer length guard), C3-008 (float inv dense bins) fixed. C3-001 already W1. D11B-002 skipped needs owner: requires vendored GreyCard scopes.rs EditKey/fujifilm invalidation (Rust).
+
 ## Decisions applied (provisional)
 
 - W1/H1-003: NoPatches parity bound is invalid; assert documented reduced-path gap. X-T4 seam is real (NEW-XT4-SEAM); the newly added X-T4 bound was removed, all other H1-003 assertions kept. (Owner decision, review docs 72.)
@@ -86,6 +97,8 @@
 - **H1-009 remainder**: GreyCardExportMetadataTests still opens full resolution (native gc_export / Ultra HDR require it); only the masked-geometry crop open was lowered to 6MP D60 at MaxEdge 1600. Batch 16 diff review residual risks noted above (schema snapshot, D60 skip-text, static hooks rely on serial tests).
 - **Batch 17 skipped needs-owner**: H2-002 (MainViewModel static subscriptions/disposal), H2B-002 (PhotoEditorViewModel lifetime/disposal), H2-004 (registry isolation capability), H2-005 (fixture commit/CI), H2B-001 (CI native builds), H2-006 (machine-only fixture paths). These require VM lifetime, registry, fixture or CI policy decisions. See hygiene preverify for the detailed rationale.
 - Batch 17 review comments (non-blocking): some silent native skips remain; timing budget may flake; LUT boundary tests partial; dispatcher pump still polls; static seams rely on serialized tests.
+- **D11B-002** (Batch 8, skipped needs-owner): scope invalidation key omits the Fujifilm finish; requires Rust/vendored GreyCard scopes.rs edit (wip/engine-switch-vs-patch decision). Not implemented.
+- Batch 8 review comments (non-blocking, follow-up): WriteImageQuality possible null propBag AV; HEIF external data_reference_index and multi-extent iloc limits; ScopeRenderer guard overflow at int.MaxValue dimensions; smaller nits.
 
 ## Budget notes
 
