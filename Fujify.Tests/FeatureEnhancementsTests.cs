@@ -475,6 +475,8 @@ namespace Fujify.Tests
         {
             string tempDir = Path.Combine(Path.GetTempPath(), "FujifyLogTest_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
+            string? previousLogOverride = ConversionLogService.LatestFailureLogPathOverride;
+            ConversionLogService.LatestFailureLogPathOverride = Path.Combine(tempDir, "latest_failures.log");
             try
             {
                 var failures = new System.Collections.Generic.List<FailedConversionEntry>
@@ -509,11 +511,18 @@ namespace Fujify.Tests
 
                 // Latest log in app data should also exist
                 Assert.True(ConversionLogService.HasLatestFailureLog());
+                string latestPath = ConversionLogService.GetLatestFailureLogPath();
+                Assert.Equal(Path.Combine(tempDir, "latest_failures.log"), latestPath);
+                Assert.True(File.Exists(latestPath));
+                Assert.Contains("sample.nef", File.ReadAllText(latestPath));
+
+                ConversionLogService.ClearLatestFailureLog();
+                Assert.False(ConversionLogService.HasLatestFailureLog());
             }
             finally
             {
+                ConversionLogService.LatestFailureLogPathOverride = previousLogOverride;
                 try { Directory.Delete(tempDir, true); } catch { }
-                ConversionLogService.ClearLatestFailureLog();
             }
         }
 
