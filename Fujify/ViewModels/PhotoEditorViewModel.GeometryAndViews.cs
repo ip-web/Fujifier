@@ -670,7 +670,14 @@ namespace Fujify.ViewModels
         public WriteableBitmap? BeforePreviewBitmap
         {
             get => _beforePreviewBitmap;
-            set => SetProperty(ref _beforePreviewBitmap, value);
+            set
+            {
+                WriteableBitmap? old = _beforePreviewBitmap;
+                if (SetProperty(ref _beforePreviewBitmap, value))
+                {
+                    _bitmapRetiree.RetireIfUnreferenced(old);
+                }
+            }
         }
 
         private async Task EnsureBeforeBitmapAsync()
@@ -738,7 +745,14 @@ namespace Fujify.ViewModels
         public WriteableBitmap? CompareCandidateBitmap
         {
             get => _compareCandidateBitmap;
-            set => SetProperty(ref _compareCandidateBitmap, value);
+            set
+            {
+                WriteableBitmap? old = _compareCandidateBitmap;
+                if (SetProperty(ref _compareCandidateBitmap, value))
+                {
+                    _bitmapRetiree.RetireIfUnreferenced(old);
+                }
+            }
         }
 
         private EditorPhotoItem? _referencePhoto;
@@ -759,7 +773,14 @@ namespace Fujify.ViewModels
         public WriteableBitmap? ReferenceBitmap
         {
             get => _referenceBitmap;
-            set => SetProperty(ref _referenceBitmap, value);
+            set
+            {
+                WriteableBitmap? old = _referenceBitmap;
+                if (SetProperty(ref _referenceBitmap, value))
+                {
+                    _bitmapRetiree.RetireIfUnreferenced(old);
+                }
+            }
         }
 
         private void RefreshSecondaryViewportMode()
