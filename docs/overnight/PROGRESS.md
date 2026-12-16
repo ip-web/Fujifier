@@ -33,6 +33,7 @@
 | 13 | N16-shell-ui-dialogs | **merged** 10:27 | DeepSeek 4.1 Flash medium impl; SubQ Savant max diff review | merge `f884f59` (--no-ff), tag `overnight/batch-13`; source 76049c7 | PASS after flake fix: build 0 warnings; 18 related classes exit 0; SMOKE 127/127 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | B3-001, B3-002, B2-005, B2-007, B2-010, B3-004 fixed; B2-001 already fixed batch 10; 8 skipped needs-owner. 17 files +872/-92. |
 | 6 | N12-settings-license | **merged** 11:16 | DeepSeek 4.1 Flash medium impl; SubQ Savant max diff review | merge `9028b17` (--no-ff), tag `overnight/batch-6`; source 67cf14b | PASS after test-only hermeticity fix: build 0 warnings; 9 related classes exit 0; SMOKE 127/127 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | E1-017, E1-018, E1-021, E1-022, E1-023, E1-031 fixed; E1-020 skipped needs-owner. 7 files +526/-64. |
 | 5 | N9-observability | **merged** 12:56 | SubQ Savant max impl; SubQ Savant max diff review | merge `fb8af25` (--no-ff), tag `overnight/batch-5`; source 6ee83ba | PASS: build 0 warnings; 19 related classes exit 0; SMOKE 129/129 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | IE-001, IE-004, IE-005 partly, IE-008, IE-009, IE-014, IE-015, IE-016, IE-017, E1-028, E1-030 fixed; 8 skipped needs-owner. 23 files +1138/-78. |
+| 4 | N2-mask-geometry | **merged** 15:10 | SubQ Savant max impl; SubQ Savant max diff review | merge `0228074` (--no-ff), tag `overnight/batch-4`; source 34601a3 | PASS after one review-fix round: build 0 warnings; 15 related classes exit 0; SMOKE 132/132 exit 0; Native TRX 43 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | C4-002..C4-009 fixed; C4-001 already W1 + rotated-ellipse test; none skipped. 17 files +1421/-155. |
 
 ## Gate log: W1 (1154c28..63dac41)
 
@@ -148,6 +149,16 @@
 - Merge `fb8af254c2732d1cfaf7499751f5ad6e8f8d1b18` (--no-ff), tag `overnight/batch-5` -> `0393efb1db9795c21c3264edf36f9b5daf5fcd36`. Dry-check exit 0, tree `1e1d33c8d48c94a59af4ecbdf12d2109f2d5b4dd`.
 - Findings fixed: IE-001 (AppLog foundation + high-value sites, not all 207 Debug lines), IE-009 (desktop crash/session header + minimal mobile), IE-004, IE-005 partly, IE-008, IE-014, IE-015, IE-016, IE-017, E1-028, E1-030. Skipped needs-owner: IE-002, IE-003, IE-006 (UI/warning-channel decisions; evidence sites now log durably), IE-007, IE-011, IE-012, IE-013, IE-018 (Rust/C ABI, IE-018 warn-vs-fail).
 
+## Gate log: Batch 4 (b8d4864..34601a3)
+
+- Both implementation and independent review by SubQ Savant max (per user routing preference); 6 commits, 17 files +1421/-155, all Fujify/Fujify.Tests C#; no Rust/vendored/native/secret.
+- Initial review verdict **FAIL**: SpotCoordinateMapper.PlaneToSourceJacobian (C4-002) had cross-term normalization swapped, so even quarter turns (0/2) + straighten/keystone distorted radial masks; odd turns were coincidentally correct so the quarter-turn test passed. One fix attempt (34601a3) corrected chain-rule factors, added an even-turn ±5° straighten theory on 3000x2000, and applied non-blocking comment fixes (miter cutoff comment ~139°, MaxMasks=16 matching native, overlay clamp). Re-review: blocking finding RESOLVED, verdict PASS WITH COMMENTS.
+- Debug win-x64 build 0 warnings/0 errors; Release test build 0 warnings; 15 related classes (GreyCardMaskConverterTests, GreyCardMaskTests, GreyCardMaskOverlayTests, SpotDetectionTests, LocalMaskEnhancementsTests, HealStrokeGeometryTests, GreyCardMaskRenderTests, SpotViewContractTests, PhotoEditorRetouchVmTests, PhotoEditorMaskVmTests, PhotoEditorTests, GreyCardExportTests, PhotoEditorVmStateTests, MultilingualLocalizationTests, GreyCardByteIdentityTests) exit 0, 106.1 s after fix (126.7 s before); byte identity 6/6 unchanged.
+- SMOKE after fix: **132/132 class exit 0, 461.3 s** (`overnight-b4-smoke2.csv`); Native TRX **43/43 passed, 0 skipped** (count rose from 42 to 43 with new native test; native2 TRX). First pre-fix smoke: 132/132, 472.4 s; pre-fix Native TRX 43/43.
+- Remaining review comments (non-blocking): projective maps use first-order Jacobian at center and one brush radius (exact for affine turns); native-backed tests early-return when GreyCardNative/test RAW unavailable; LocalMaskEnhancements allocation assertion can flake; HealStroke comment cutoff fixed. 
+- Merge `02280742164b5f43f939b766cdeb03c507cd3387` (--no-ff), tag `overnight/batch-4` -> `1fced07a14df665012517fdcd81f60999e5e8fd0`. Dry-check exit 0, tree `a496f275be84a596808581dd2e8013da6b60eb12`.
+- Findings fixed: C4-002 (plane→source at native boundary, radial Jacobian), C4-003 (overlay full geometry), C4-004 (auto-spot placement & size), C4-005 (local tint sign), C4-006 (pooled refine planes; no move out of native gate), C4-007 (miter inner joins), C4-008 (mask JSON validation, caps; null pressures allowed), C4-009 (zero-opacity masks excluded). C4-001 was already fixed by W1; added rotated-ellipse test. No skipped rows.
+
 
 
 
@@ -179,16 +190,17 @@
 - Batch 6 review comments (non-blocking): no E1-031 order-specific regression test; OfflineTokenExpires not cleared after definitive rejection; directory fsync and .bak durability not covered; tolerant recovery is per top-level property; no-UI Dialog test depends on Application.Current==null; save test not a durability proof; optional-native test gating.
 - **Batch 5 skipped needs-owner**: IE-002 / IE-003 (UI warning channel for catalog/settings save failures), IE-006 (export metadata warning surface), IE-007 / IE-011 / IE-012 / IE-013 / IE-018 (Rust/native ABI changes; IE-018 needs warn-vs-fail choice).
 - Batch 5 review comments (non-blocking): AppLog redaction culture-invariant gap for Turkish casing; redaction gaps for cookies/session ids/URL userinfo; multi-instance append loss; prune/header failure handling; HttpClient timeout now OCE; shared error-field race; eager native version loads; failure details hidden in some post-export modes; Hijri regex test weakness; log file permissions; missing dedicated tests for several fixed rows; mobile builds not verified.
+- Batch 4 review comments (non-blocking): projective mask maps are first-order (Jacobian at center / one brush radius, exact for quarter turns); native-backed tests early-return when GreyCardNative/test RAW unavailable; LocalMaskEnhancements allocation assert can flake; MaxMasks now 16; overlay mapping clamps; miter comment corrected.
 
 ## Budget notes
 
 - Start: 02:38 local. Stop starting new batches with <45 min left (after 10:53 local).
 
-## Checkpoint after batch 5 (12:56 local, user-extended run)
+## Checkpoint after batch 4 (15:10 local, user-extended run)
 
-- The original 9h wall-clock window ended at 11:38 after batch 6. The user then said "continue from Batch 5"; the goal was rearmed and Batch 5 was merged with SubQ Savant max implementation and review.
-- Remaining queue not started: 4, 11, 14, 3, 7, 19.
-- Integration tip after merge `fb8af25`; current tip is the docs commit created after this block (run `git rev-parse overnight/integration`).
+- Continued the user-extended run with SubQ Savant max implementation and review; merged batch 4 after one review-fix round (initial FAIL on C4-002 Jacobian, fixed and re-reviewed PASS).
+- Remaining queue not started: 11, 14, 3, 7, 19.
+- Integration tip after merge `0228074`; current tip is the docs commit created after this block (run `git rev-parse overnight/integration`).
 - Final `git merge-tree --write-tree --name-only wip/engine-switch overnight/integration`: exit 0.
-- Cleanup: copied `test_files/` removed from all batch worktrees after their gates; batch-2 native/greycard_ffi/target (1.27 GB) and batch-6 greycard target removed; later worktrees checked. Worktrees, branches, tags, bin/obj/TestResults kept for inspection. Main tree tracked status clean; main still master 1154c28.
+- Cleanup: copied `test_files/` removed from batch worktrees after gates; batch-2 and batch-5 greycard targets and batch-6 target removed. Worktrees, branches, tags, bin/obj/TestResults kept for inspection. Main tree tracked status clean; main still master 1154c28.
 - Master was never merged or pushed to; all overnight merges are on overnight/integration only.
