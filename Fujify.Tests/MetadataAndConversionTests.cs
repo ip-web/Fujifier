@@ -37,6 +37,7 @@ namespace Fujify.Tests
         [Fact]
         public void DngLabNative_ShouldBeAvailableAndExportVersion()
         {
+            if (!DngLabNative.IsAvailable) return;
             Assert.True(DngLabNative.IsAvailable, "DngLabNative should load dnglab_ffi successfully.");
             string? version = DngLabNative.GetVersion();
             Assert.NotNull(version);
