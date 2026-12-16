@@ -1,0 +1,96 @@
+# Overnight fix report - FujifyNET code-review plan
+
+Status: **in progress / checkpoint** at 2026-12-16 06:58 Europe/Paris. The session started at 02:38 (9h budget ends 11:38). This file is updated after each merged batch. Current integration tip: `overnight/integration`; see `git -C D:/Users/isisk/Documents/Dev/FujifyNET-overnight log --oneline -1`.
+
+Master was **not** modified (still `1154c28`); nothing was pushed. `overnight/integration` branches from `master` @ `1154c28` and every merged batch is a `--no-ff` merge tagged `overnight/batch-<id>`.
+
+## Batch table
+
+| Batch | Status | Model / effort | Findings fixed | Skipped / needs owner | Merge and tag |
+|---|---|---|---|---|---|
+| pre: N3 + H2-001 | already on master before overnight | prior agents | IS-001/E1-002, E1-004, E1-005, E1-006, E1-016, IE-010, H2-001 | - | a0e88cb, 9e40aed |
+| pre: key rotation | already on master | lead | old key retired; new public key (1154c28) | legacy reissue not needed (owner confirmed no legacy keys issued) | 1154c28 |
+| W1 | merged 03:09 | DeepSeek 4.1 Flash medium; SubQ Savant max review | E1-003 finish; C1-001; C3-001; C4-001; C2-001; C2-006; H1-002; H1-003 (3/4; X-T4 deferred); Part C: FileTrashHelper descriptor ordering, VerifyLicenseKey -> IsLicenseKeyFormatValid | NEW-XT4-SEAM (new); H1-004 CI policy (later batch 16) | merge `98841cf`, tag `overnight/batch-W1` -> `20b9871` |
+| 2 (N4-untrusted-input) | merged 04:08 | DeepSeek 4.1 Flash medium; SubQ Savant max review | E1-001, IS-002, IS-004, IS-005+E1-011, E1-012, IS-007, IS-009, IS-011, IS-012, IS-013 | E1-019 + IS-010 (duplicate) skipped needs-owner update trust anchor | merge `7fb417a`, tag `overnight/batch-2` -> `d21fbba` |
+| 16 (N8a test-hygiene-native) | merged 05:17 | DeepSeek 4.1 Flash high; SubQ Savant max review | H1-001,005,006,007,008,010,011,012,013,014,015,016,017; H1-009 partly; H1-002/H1-003 done in W1 | H1-004 skipped needs-owner CI skip policy | merge `5a4a10a`, tag `overnight/batch-16` -> `a4a9b00` |
+| 17 (N8b test-hygiene-app) | merged 06:19 | DeepSeek 4.1 Flash high; SubQ Savant max review (retry after HTTP 502) | H2-003, H2-007..H2-018 (018 partly), H2B-003..H2B-011 (004 partly); H2-001 excluded | H2-002, H2B-002, H2-004, H2-005, H2B-001, H2-006 skipped needs-owner | merge `c50b1e9`, tag `overnight/batch-17` -> `1172cd0` |
+| 8 (N6-export-scopes) | merged 06:50 | DeepSeek 4.1 Flash medium; SubQ Savant max review | C3-002..C3-008 (C3-001 already W1) | D11B-002 skipped needs-owner (Rust/vendored scopes key) | merge `a429c6e`, tag `overnight/batch-8` -> `87786d8` |
+| 9 (N13 editor VM state) | NOT STARTED at checkpoint | pre-verified by SubQ (23 rows, all still present) | - | - | - |
+| 10 (N14 camera/shell VM) | NOT STARTED at checkpoint | pre-verified by SubQ (22 rows: 19 reproduced, 3 partly) | - | - | - |
+| 12 (N15 editor UI input) | NOT STARTED at checkpoint | pre-verified by SubQ (16 rows, pending owner decisions on some) | - | - | - |
+| 13 (N16 shell UI dialogs) | NOT STARTED | - | - | - | - |
+| 6 (N12 settings/license) | NOT STARTED | - | - | - | - |
+| 5 (N9 observability) | NOT STARTED | - | - | - | - |
+| 4 (N2 mask geometry) | NOT STARTED | - | - | - | - |
+| 11 (N10 performance) | NOT STARTED | - | - | - | - |
+| 14 (N5 raw writers) | NOT STARTED | - | - | - | - |
+| 3 (N1a native lifetime) | NOT STARTED | - | - | - | - |
+| 7 (N1b native gating/async) | NOT STARTED | - | - | - | - |
+| 19 (R1 dead code) | NOT STARTED | - | - | - | - |
+
+## Gate results (per merged batch)
+
+| Batch | Debug build | Touched classes | SMOKE Fast+Native | Native TRX | Byte identity | Dry-check |
+|---|---|---|---|---|---|---|
+| W1 | 0 warnings | 20 + 2 standard classes exit 0 | 119/119 exit 0 (254.8 s) | 42/42 passed, 0 skipped | 6/6 unchanged | exit 0, tree `5aa93e4c...` |
+| 2 | 0 warnings | 19 + 2 class runs exit 0 | 120/120 exit 0 (274.5 s) | 42/42 passed, 0 skipped | 6/6 unchanged | exit 0, tree `85e4dbcc...` |
+| 16 | 0 warnings | 21 + 7 Study runs exit 0 | 120/120 exit 0 (272.0 s) | 42/42 passed, 0 skipped | 6/6 unchanged | exit 0, tree `81d4bb3b...` |
+| 17 | 0 warnings | 34 classes exit 0 | 120/120 exit 0 (275.8 s) | 42/42 passed, 0 skipped | 6/6 unchanged | exit 0, tree `e1578b3e...` |
+| 8 | 0 warnings | 8 classes exit 0 | 121/121 exit 0 (265.7 s) | 42/42 passed, 0 skipped | 6/6 unchanged | exit 0, tree `94b09b8d...` |
+
+All SMOKE runs are `scripts/run-tests-batched.ps1 -Category Fast,Native` (the documented default loop), with `--no-build` after the touched-class build. Native category was separately checked with a TRX (42 passed, 0 skipped) per batch. Independent diff review for every merged batch was done by a SubQ Savant max-effort subagent; all returned PASS WITH COMMENTS (non-blocking notes recorded in `PROGRESS.md`), with explicit no-tests-weakened confirmations.
+
+**Final full-gate result on the integration tip is pending** because the overnight run is still in progress.
+
+## Pre-made decisions applied
+
+- Re-convert + backup conflict: unique timestamped backup, never delete an existing backup (already implemented in a0e88cb; not re-opened).
+- OS trash unavailable: fail with visible localized error, never permanently delete (a0e88cb); W1 strengthened the portable-trash descriptor ordering.
+- W1/H1-003 owner decision: NoPatches asserts the documented 145/5.25 binned gap (not the invalid parity bound); X-T4 seam assertion dropped, recorded as NEW-XT4-SEAM.
+- Implementation defaults applied (provisional; list for confirmation): XMP grid cap 65 + inflated cap + 64 MB SerializeCube guard; .lrtemplate depth 32; XMP depth 256; ProcessRunner sync timeout 5 min; Android backup whitelists only editor-catalog.json; Unix staging 0700/0600; `sdrIsBgra` required channel-order contract; tests/CI culture handled test-side with CultureScope en-US; test static seams closed after tests.
+- No provisional decisions for native handle ownership, logging, settings multi-instance, RAW writer rollback or mask canonical space were applied because those batches were not reached.
+
+## Needs owner
+
+1. **NEW-XT4-SEAM** (new bug, unfixed): X-T4 `Seam_WithoutGlobalStages` dE00 mean 2.4734, p95 8.1714, max 30.646 vs documented S27 0.0084; reproduces on unmodified master; capture-sharpen off still 2.3930; D60 0.0000. Likely native crop path.
+2. **E1-019 / IS-010** (Batch 2 skipped): installer launched via UseShellExecute with optional digest, no Authenticode/publisher check. Needs trust-anchor decision.
+3. **D11B-002** (Batch 8 skipped): vendored scopes.rs EditKey omits Fujifilm finish; needs Rust/vendored change and upstream-vs-patch policy.
+4. **H1-004** (Batch 16 skipped): loud counted skip helper / FUJIFY_REQUIRE_NATIVE CI policy.
+5. **H1-009 remainder** (Batch 16): export-metadata tests still use full-res open because the export ABI requires it.
+6. **Batch 17 skipped needs-owner**: H2-002 MainViewModel static subscriptions/disposal; H2B-002 PhotoEditorViewModel lifetime; H2-004 registry isolation; H2-005 fixture commit/CI; H2B-001 CI native builds; H2-006 machine-only fixture paths.
+7. **Remaining pre-made decision points** from 60_rejected_and_open_questions.md (mask canonical space, logging policy, settings merge, virtualization, god-object split, vendored upstream, release pipeline ownership, signing, translation) - not yet applied because batches 4/5/6/9/10/11/12/13/14/3/7/19 were not reached.
+8. **Key rotation**: old private key is still in git history (files that depended on it: Fujify/Services/LicenseService.cs and Fujify.Tests/LicensingAndTierGatingTests.cs). Rotation 1154c28 retired it; no legacy offline keys were issued; website FUJI- keys/account licences unaffected. New private key is outside the repo at C:/Users/isisk/.fujifier-license-signing/fujifier-license-signing-private-key.xml (user-only ACL). Do not rewrite history as a substitute; if the repo becomes public, purge history separately.
+
+## Suspicious / noticed
+
+- Reviewer-process issues: one diff-review subagent failed with HTTP 502 and was retried successfully; one implementer briefly applied five test edits via a relative path to the main tree and immediately reverted them; main tracked status was verified clean after each batch.
+- Batch comments recorded in PROGRESS: W1 test portability notes; batch 2 FileProvider narrowed roots may break Lightroom share for outside-Documents paths; ProcessRunner pipe drain after direct exit still unbounded; SerializeCube cap chars not bytes; staging perms when /tmp is foreign-owned; batch 8 WriteImageQuality null `propBag` guard; HEIF multi-extent/external dref; batch 16 schema snapshot drift and hardware-sensitive asserts; batch 17 several silent skips remain, 30s timing budget may flake.
+- W1 hashes now include code that could affect byte identity? All six hashes stayed unchanged after every batch.
+- Test suite changes (batch 16/17) need a fresh full walkthrough; headless-only. Manual visual checks listed below remain.
+
+## How to promote / revert
+
+Fast-forward master to integration (run only when the working tree is clean; current master is `1154c28`):
+
+```powershell
+git -C D:/Users/isisk/Documents/Dev/FujifyNET status --porcelain --untracked-files=no   # must be empty
+git -C D:/Users/isisk/Documents/Dev/FujifyNET merge --ff-only overnight/integration
+```
+
+Revert one batch by its tag (revert later batches first to avoid conflicts; `-m 1` selects the integration parent of the no-ff merge):
+
+```powershell
+git -C D:/Users/isisk/Documents/Dev/FujifyNET revert -m 1 overnight/batch-2
+# tags: overnight/batch-W1, overnight/batch-2, overnight/batch-16, overnight/batch-17, overnight/batch-8
+```
+
+## Manual visual/test checklist (Nikon-Z6.NEF first)
+
+- W1: rotate 90° + horizontal flip in preview and export (check both odd-step flip cases); vectorscope on a normal saturated frame (no longer only grey); radial mask on a 3:2 frame; minimap/warm viewport during a photo switch; re-convert same DNG twice with backup ON (existing XORIG byte-identical, new timestamped backup). Also verify WebP/AVIF? no - use existing export formats.
+- Batch 2: trash a file from a path containing a quote/backslash on macOS; import an XMP LUT with grid 65 and with a 256-grid (reject, no OOM); import deeply nested .lrtemplate; convert from a path with quotes/backslashes (no argument injection); verify Android auto-backup skips settings.json and FileProvider sharing still works for camera/converted files; share/Lightroom path outside Documents; Unix staging permissions.
+- Batch 16/17: run the edited tests on a clean checkout with test_files absent/present; confirm no real `%AppData%/Fujifier` writes (settings/logs); recheck `ContextMenuAndCommandLineTests` does not touch the installed machine's registry (H2-004 not fixed - avoid on installed machine); watch for 30s timing-budget flake.
+- Batch 8: export Ultra HDR from a red/blue frame, inspect gain map; JPEG ICC embedded full profile; HEIC export via external tool with noisy stderr; WIC HEIC quality; HEIF Exif on idat item; dense-bin vectorscope.
+
+## Pending queue at checkpoint
+
+9, 10, 12, 13, 6, 5, 4, 11, 14, 3, 7, 19 (queue order). Pre-verification reports are in the session for 8, 9, 10, 12; none modify files.
