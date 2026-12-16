@@ -619,6 +619,64 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void ToneCurveControl_SanitizesUnsortedDensePointsAndGuardsDragClamp()
+        {
+            var normal = new[]
+            {
+                new ToneCurvePoint(0f, 0f),
+                new ToneCurvePoint(0.5f, 0.72f),
+                new ToneCurvePoint(1f, 1f)
+            };
+            var unchanged = Views.ToneCurveControl.SanitizeCurvePoints(normal);
+            Assert.Equal(3, unchanged.Count);
+            for (int i = 0; i < normal.Length; i++) Assert.Equal(normal[i], unchanged[i]);
+
+            var fallback = Views.ToneCurveControl.SanitizeCurvePoints(null);
+            Assert.Equal(2, fallback.Count);
+            Assert.Equal(new ToneCurvePoint(0f, 0f), fallback[0]);
+            Assert.Equal(new ToneCurvePoint(1f, 1f), fallback[1]);
+
+            var sorted = Views.ToneCurveControl.SanitizeCurvePoints(new[]
+            {
+                new ToneCurvePoint(1f, 1f),
+                new ToneCurvePoint(0.75f, 0.8f),
+                new ToneCurvePoint(0f, 0f)
+            });
+            Assert.Equal(3, sorted.Count);
+            Assert.Equal(0f, sorted[0].X);
+            Assert.Equal(0.75f, sorted[1].X);
+            Assert.Equal(1f, sorted[2].X);
+
+            var cleaned = Views.ToneCurveControl.SanitizeCurvePoints(new[]
+            {
+                new ToneCurvePoint(0f, 0f),
+                new ToneCurvePoint(0.5f, 0.5f),
+                new ToneCurvePoint(0.505f, 0.51f),
+                new ToneCurvePoint(0.51f, 0.52f),
+                new ToneCurvePoint(0.99f, 0.99f),
+                new ToneCurvePoint(1f, 1f),
+                new ToneCurvePoint(float.NaN, 0.2f)
+            });
+            Assert.True(cleaned.Count >= 2);
+            Assert.Equal(0f, cleaned[0].X);
+            Assert.Equal(1f, cleaned[^1].X);
+            for (int i = 1; i < cleaned.Count; i++)
+            {
+                Assert.True(cleaned[i].X - cleaned[i - 1].X >= 0.015f - 1e-5f,
+                    $"points {i - 1} and {i} are closer than the minimum spacing");
+            }
+
+            // A legacy dense middle point has no room; clamp to the midpoint instead of throwing.
+            Assert.False(Views.ToneCurveControl.TryClampToneCurveDragX(0.51f, 0.5f, 0.52f, out float middle));
+            Assert.Equal(0.51f, middle, 3);
+
+            Assert.True(Views.ToneCurveControl.TryClampToneCurveDragX(0.6f, 0.5f, 0.8f, out float clamped));
+            Assert.Equal(0.6f, clamped, 3);
+            Assert.True(Views.ToneCurveControl.TryClampToneCurveDragX(0f, 0.5f, 0.8f, out float lower));
+            Assert.Equal(0.515f, lower, 3);
+        }
+
+        [Fact]
         public void FilmSimulationDropdownAndMiniatureBrowser_DownsamplesAndSyncsSelection()
         {
             const int srcW = 320, srcH = 200;
