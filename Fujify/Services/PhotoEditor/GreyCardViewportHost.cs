@@ -412,11 +412,11 @@ namespace Fujify.Services.PhotoEditor
         }
     }
 
-    /// <summary>V3: the engine the host develops through and renders
-    /// against, behind an interface for the headless tests.</summary>
     internal readonly record struct ViewportFrameOutcome(
         int Code, int Width, int Height, string Error, bool ViewRefused);
 
+    /// <summary>V3: the engine the host develops through and renders
+    /// against, behind an interface for the headless tests.</summary>
     internal interface IViewportHostEngine
     {
         IntPtr Handle { get; }
