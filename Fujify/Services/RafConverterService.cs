@@ -410,6 +410,9 @@ namespace Fujify.Services
             return null;
         }
 
+        /// <summary>Defensive cap for the CFA Meta Directory length read from a RAF header.</summary>
+        internal const uint MaxCfaMetaDirectoryBytes = 32 * 1024 * 1024;
+
         public RafContainerInspection InspectContainer(string rafFilePath)
         {
             return InspectContainerStatic(rafFilePath);
@@ -453,7 +456,11 @@ namespace Fujify.Services
                 uint metaOff = (uint)((header[0x5C] << 24) | (header[0x5D] << 16) | (header[0x5E] << 8) | header[0x5F]);
                 uint metaLen = (uint)((header[0x60] << 24) | (header[0x61] << 16) | (header[0x62] << 8) | header[0x63]);
 
-                if (metaOff == 0 || metaLen < 4 || metaOff + metaLen > fs.Length)
+                // Compare in ulong: metaOff + metaLen is uint arithmetic and wraps for a crafted
+                // header (e.g. 0x100 + 0xFFFFFF00), letting a huge metaLen pass. Cap metaLen too:
+                // a real CFA Meta Directory is a few kB, so 32 MiB is already very generous.
+                if (metaOff == 0 || metaLen < 4 || metaLen > MaxCfaMetaDirectoryBytes ||
+                    (ulong)metaOff + metaLen > (ulong)fs.Length)
                 {
                     return new RafContainerInspection(false, RafSensorType.Invalid, model, 0, 0, "Invalid CFA Meta Directory offset or length.");
                 }
