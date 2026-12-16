@@ -701,7 +701,7 @@ namespace Fujify.ViewModels
                     if (_isConfirmingDisableBackup) return;
                     _isConfirmingDisableBackup = true;
 
-                    Avalonia.Threading.Dispatcher.UIThread.Post(async () =>
+                    PostAsync(async () =>
                     {
                         try
                         {
@@ -722,29 +722,25 @@ namespace Fujify.ViewModels
                                 {
                                     MainViewModel.Instance.SetCreateBackupDirect(false);
                                 }
-                                OnPropertyChanged(nameof(BackupOriginalFile));
                             }
                             else
                             {
-                                // User clicked "Keep Backup" -> restore / keep enabled
-                                _backupOriginalFile = false;
-                                OnPropertyChanged(nameof(BackupOriginalFile));
-                                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                                // User clicked "Keep Backup" -> keep the backup enabled. The toggle
+                                // already moved visually, so the notification below puts it back.
+                                _backupOriginalFile = true;
+                                _settingsService.Settings.BackupOriginalFile = true;
+                                _settingsService.Save();
+                                if (MainViewModel.Instance != null)
                                 {
-                                    _backupOriginalFile = true;
-                                    _settingsService.Settings.BackupOriginalFile = true;
-                                    _settingsService.Save();
-                                    if (MainViewModel.Instance != null)
-                                    {
-                                        MainViewModel.Instance.SetCreateBackupDirect(true);
-                                    }
-                                    OnPropertyChanged(nameof(BackupOriginalFile));
-                                }, Avalonia.Threading.DispatcherPriority.Input);
+                                    MainViewModel.Instance.SetCreateBackupDirect(true);
+                                }
                             }
                         }
                         finally
                         {
                             _isConfirmingDisableBackup = false;
+                            // Also resynchronizes the toggle if the dialog threw before changing anything.
+                            OnPropertyChanged(nameof(BackupOriginalFile));
                         }
                     });
                     return;
@@ -2216,6 +2212,25 @@ namespace Fujify.ViewModels
             _licenseService.DevicesChanged -= _devicesChangedHandler;
             LocalizationManager.Instance.LanguageChanged -= _languageChangedHandler;
             GC.SuppressFinalize(this);
+        }
+
+        /// <summary>
+        /// Posts an asynchronous operation to the UI thread and observes it: an exception is
+        /// logged instead of escaping an async void dispatcher callback and terminating the app.
+        /// </summary>
+        private void PostAsync(Func<Task> operation)
+        {
+            Dispatcher.UIThread.Post(async () =>
+            {
+                try
+                {
+                    await operation();
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[PreferencesViewModel] Posted operation failed: {ex}");
+                }
+            });
         }
 
         private void Save()
