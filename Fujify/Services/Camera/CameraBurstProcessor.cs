@@ -162,7 +162,7 @@ namespace Fujify.Services.Camera
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[CameraBurstProcessor] {ex.Message}");
+                AppLog.Error("CameraBurst", "Burst grading failed", ex);
                 return new CameraBurstGradingResult(
                     false, groupId, graded, graded.Count > 0 ? graded[0].Path : null, ex.Message);
             }

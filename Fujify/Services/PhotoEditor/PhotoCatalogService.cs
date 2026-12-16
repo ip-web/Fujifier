@@ -19,7 +19,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -470,7 +469,7 @@ namespace Fujify.Services.PhotoEditor
                 }
                 catch (Exception ex)
                 {
-                    Debug.WriteLine($"[PhotoCatalogService] Failed loading '{path}': {ex.Message}");
+                    AppLog.Warn("PhotoCatalog", $"Failed loading '{path}'", ex);
                 }
             }
         }
@@ -505,7 +504,10 @@ namespace Fujify.Services.PhotoEditor
                             File.Copy(_catalogFilePath, _catalogFilePath + ".bak", overwrite: true);
                         }
                     }
-                    catch { }
+                    catch (Exception ex)
+                    {
+                        AppLog.Warn("PhotoCatalog", $"Could not refresh the catalog backup '{_catalogFilePath}.bak'", ex);
+                    }
                 }
 
                 File.Move(tempPath, _catalogFilePath, overwrite: true);
@@ -515,12 +517,15 @@ namespace Fujify.Services.PhotoEditor
                     {
                         File.SetUnixFileMode(_catalogFilePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
                     }
-                    catch { }
+                    catch (Exception ex)
+                    {
+                        AppLog.Warn("PhotoCatalog", $"Could not restrict permissions on '{_catalogFilePath}'", ex);
+                    }
                 }
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[PhotoCatalogService] Failed saving catalog: {ex.Message}");
+                AppLog.Error("PhotoCatalog", "Failed saving the editor catalog", ex);
                 try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
             }
         }

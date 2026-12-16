@@ -1271,8 +1271,7 @@ namespace Fujify.Services.PhotoEditor
             }
             if (code != GreyCardNative.ErrBufferTooSmall || (ulong)length == 0)
             {
-                System.Diagnostics.Debug.WriteLine(
-                    $"[GreyCard] metadata packet unavailable: {GreyCardNative.ErrorText(error)}");
+                AppLog.Warn("GreyCard", $"metadata packet unavailable: {GreyCardNative.ErrorText(error)}");
                 return Array.Empty<byte>();
             }
 
@@ -1291,8 +1290,7 @@ namespace Fujify.Services.PhotoEditor
             }
             if (code != GreyCardNative.Ok)
             {
-                System.Diagnostics.Debug.WriteLine(
-                    $"[GreyCard] metadata packet failed: {GreyCardNative.ErrorText(error)}");
+                AppLog.Warn("GreyCard", $"metadata packet failed: {GreyCardNative.ErrorText(error)}");
                 return Array.Empty<byte>();
             }
             return packet;
