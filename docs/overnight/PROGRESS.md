@@ -31,6 +31,7 @@
 | 10 | N14-camera-shell-vm | **merged** 08:53 | DeepSeek 4.1 Flash high impl; SubQ Savant max diff review | merge `5f050cb` (--no-ff), tag `overnight/batch-10`; source 3c81612 | PASS: build 0 warnings; 23 camera/shell classes exit 0; SMOKE 123/123 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | 15 rows fixed: V1-001,002,003 partly,004,008,009,010, IR-002, V1B-004,005,007 partly,008,009,001,003. 7 skipped needs owner. 18 files +1292/-159. |
 | 12 | N15-editor-ui-input | **merged** 09:40 | DeepSeek 4.1 Flash high impl; SubQ Savant max diff review | merge `f6c622f` (--no-ff), tag `overnight/batch-12`; source 218206a | PASS: build 0 warnings; 18 editor classes exit 0; SMOKE 123/123 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | B1-001,002,006,007,008,009,010,011,013,014,015,017 fixed; B1-004 already fixed by batch 9; B1-003,005,016 skipped needs-owner. 8 files +593/-126. |
 | 13 | N16-shell-ui-dialogs | **merged** 10:27 | DeepSeek 4.1 Flash medium impl; SubQ Savant max diff review | merge `f884f59` (--no-ff), tag `overnight/batch-13`; source 76049c7 | PASS after flake fix: build 0 warnings; 18 related classes exit 0; SMOKE 127/127 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | B3-001, B3-002, B2-005, B2-007, B2-010, B3-004 fixed; B2-001 already fixed batch 10; 8 skipped needs-owner. 17 files +872/-92. |
+| 6 | N12-settings-license | **merged** 11:16 | DeepSeek 4.1 Flash medium impl; SubQ Savant max diff review | merge `9028b17` (--no-ff), tag `overnight/batch-6`; source 67cf14b | PASS after test-only hermeticity fix: build 0 warnings; 9 related classes exit 0; SMOKE 127/127 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | E1-017, E1-018, E1-021, E1-022, E1-023, E1-031 fixed; E1-020 skipped needs-owner. 7 files +526/-64. |
 
 ## Gate log: W1 (1154c28..63dac41)
 
@@ -125,6 +126,17 @@
 - Merge `f884f5917638bdc53f05c8e01ed03f3d4764a9ad` (--no-ff), tag `overnight/batch-13` -> `f8011d5f0669dd97b25b24748218bcc198e916f3`. Dry-check exit 0, tree `a73546a45d3992e75e8b1684e480839e49334362`.
 - Findings fixed: B3-001 (gallery pinch origin state machine, new CameraGalleryViewerGestureState), B3-002 (ThumbnailService.DisposeThumbnailIfOwned shared placeholder), B2-005 (lazy Preferences root DataContext), B2-007 (MainView PropertyChanged detach/reattach), B2-010 (FreeTierDelayDialog uses ILicenseService.DelaySeconds + localized status), B3-004 (Back dismisses camera options sheet first; reset on close/stop). B2-001 already fixed batch 10 IR-002. Skipped needs-owner: B2-002, B2-003, B2-006 (partly), B2-008, B2-009, B2-013, B3-003, B3-005.
 
+## Gate log: Batch 6 (9c0174b..67cf14b)
+
+- Debug win-x64 `Fujify` build 0 warnings/0 errors; Release test build 0 warnings; 7 commits.
+- 9 related classes (LicensingAndTierGatingTests, SettingsPersistenceTests, MetadataAndConversionTests, PhotoEditorTests, CameraGalleryViewerTests, PreferencesCameraSettingsTests, UpdateServiceTests, MultilingualLocalizationTests, GreyCardByteIdentityTests) exit 0, 42.3 s (`overnight-b6-targeted.csv`); byte identity 6/6 unchanged.
+- First SMOKE `-Category Fast,Native -NoBuild` had **127 class runs, 1 nonzero: CameraLookPersistenceTests** (line 287 expected FotufilmDocument `{"push":1}`, got null; 14/15 pass in that class) and took 508.8 s. Diagnosed as native-availability-dependent test: the stock assertion was gated on FotufilmNative.IsAvailable but the document assertion wasn't; gate environment had the optional native unavailable. Test-only fix `67cf14b` moved document assert inside the existing branch and adds else asserting documented null fallback; ungated settings round-trip assertions unchanged. Rerun SMOKE: **127/127 exit 0, 295.9 s** (`overnight-b6-smoke2.csv`).
+- Native-category TRX (run before the test-only fix; unchanged code): 42/42 passed, 0 skipped (`trx-b6-native/b6-native.trx`). The first smoke run also suppressed/overlapped its Native TRX run (completed in 1m39s, 42 passed).
+- Independent diff review: SubQ Savant max, PASS WITH COMMENTS on both 74e399d and final HEAD 67cf14b. No tests weakened/deleted; test files +241/-1 (only removed line is moved assertion). Comments: E1-031 has no order-specific regression test; after definitive rejection OfflineToken is cleared but OfflineTokenExpires remains; directory-fsync and .bak copy durability are not covered; tolerant recovery is per top-level property (bad nested Camera field resets whole Camera); new no-UI Dialog test assumes Application.Current==null (safe in one-class-per-process runner); new save test is a smoke test not a durability proof.
+- Merge `9028b1743d27bc41482e02780a83933ce707a103` (--no-ff), tag `overnight/batch-6` -> `deea2132497a3b687f165487948e337957be3c55`. Dry-check exit 0, tree `fab72dfe1a670cede137bc6535276a86cd68a006`.
+- Findings fixed: E1-017 (UTC parse), E1-018 (explicit license code only clears key), E1-021 (durable temp writes/mirrors), E1-022 (per-top-level-property settings recovery + tolerant nullable enum), E1-023 (no-UI confirmations default false; 7 callers audited), E1-031 (in-process metadata first on all platforms). **E1-020 skipped needs-owner** (user chose last-writer-wins with reload, but safe impl needs per-instance baseline delta + locks; not attempted due time).
+
+
 
 
 ## Decisions applied (provisional)
@@ -151,15 +163,17 @@
 - Batch 12 review comments (non-blocking): cursor ring lag at clamped pan edge; ColorWheel bitmap leak on Lock/Marshal.Copy throw; positive text-input undo guard branch untested; Equals without GetHashCode; UI-thread-only cursor cache; UI-only fixes have no headless tests.
 - **Batch 13 skipped needs-owner**: B2-002 (Cancel/prefs immediate-save semantics), B2-003 (settings debounce timing; dup V1-005), B2-006 (accessibility scope, partly), B2-008 (12-language localization content), B2-009 (modal summary/cooldown order; dup V1-011), B2-013 (cross-process settings merge decision), B3-003 (tablet gallery presentation design), B3-005 (viewer keyboard/a11y scope).
 - Batch 13 review comments (non-blocking): MainView lifecycle coverage is static after the thread fix; duplicated TapMovementTolerance; unformatted placeholder template cosmetic; disposed-bitmap assumption; Avalonia thread-affinity risk in two new test classes; gesture-test nits.
+- **Batch 6 skipped needs-owner**: E1-020 multiple SettingsService instances (pre-made policy "last-writer-wins with reload" not implemented; needs baseline/delta per instance + cross-process lock; risky M, 72 Save call sites).
+- Batch 6 review comments (non-blocking): no E1-031 order-specific regression test; OfflineTokenExpires not cleared after definitive rejection; directory fsync and .bak durability not covered; tolerant recovery is per top-level property; no-UI Dialog test depends on Application.Current==null; save test not a durability proof; optional-native test gating.
 
 ## Budget notes
 
 - Start: 02:38 local. Stop starting new batches with <45 min left (after 10:53 local).
 
-## Checkpoint after batch 13 (10:27 local)
+## Checkpoint after batch 6 (11:16 local)
 
-- Continued in the automatic goal round and merged batch 13. Now stopped after batch 13 because the session execution budget was exhausted (not the 9h wall-clock deadline). Remaining queue not started: 6, 5, 4, 11, 14, 3, 7, 19.
-- Integration tip after merge `f884f59`; current tip is the docs commit created after this block (run `git rev-parse overnight/integration`).
+- Continued in the automatic goal round and merged batch 6. Now stopped after batch 6 because the session execution budget was exhausted (not the 9h wall-clock deadline; 11:38). Remaining queue not started: 5, 4, 11, 14, 3, 7, 19.
+- Integration tip after merge `9028b17`; current tip is the docs commit created after this block (run `git rev-parse overnight/integration`).
 - Final `git merge-tree --write-tree --name-only wip/engine-switch overnight/integration`: exit 0.
 - Cleanup: copied `test_files/` removed from all batch worktrees after their gates; batch-2 native/greycard_ffi/target (1.27 GB) removed; later worktrees checked. Worktrees, branches, tags, bin/obj/TestResults kept for inspection. Main tree tracked status clean; main still master 1154c28.
 - Master was never merged or pushed to; all overnight merges are on overnight/integration only.
