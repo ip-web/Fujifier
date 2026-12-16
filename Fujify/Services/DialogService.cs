@@ -187,8 +187,7 @@ namespace Fujify.Services
                     if (!string.IsNullOrWhiteSpace(dir))
                     {
                         string staging = Path.Combine(dir, "Fujifier_Staging");
-                        Directory.CreateDirectory(staging);
-                        return staging;
+                        return EnsureStagingDirectory(staging);
                     }
                 }
                 catch (Exception ex)
@@ -211,14 +210,51 @@ namespace Fujify.Services
                 }
 
                 string stagingDir = Path.Combine(baseDir, "Fujifier_Staging");
-                Directory.CreateDirectory(stagingDir);
-                return stagingDir;
+                return EnsureStagingDirectory(stagingDir);
             }
             catch
             {
                 string fallback = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Fujifier_Staging");
-                Directory.CreateDirectory(fallback);
-                return fallback;
+                return EnsureStagingDirectory(fallback);
+            }
+        }
+
+        private static string EnsureStagingDirectory(string stagingDir)
+        {
+            Directory.CreateDirectory(stagingDir);
+            RestrictStagingDirectoryPermissions(stagingDir);
+            return stagingDir;
+        }
+
+        /// <summary>
+        /// Staged RAW copies are private imports. On Unix the directory is created or
+        /// tightened to 0700 so other local users cannot enumerate or read it.
+        /// </summary>
+        internal static void RestrictStagingDirectoryPermissions(string stagingDir)
+        {
+            if (OperatingSystem.IsWindows()) return;
+            try
+            {
+                File.SetUnixFileMode(stagingDir,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Fujify] Could not restrict staging directory permissions: {ex.Message}");
+            }
+        }
+
+        /// <summary>Staged RAW copies are owner-readable/writable only (0600 on Unix).</summary>
+        internal static void RestrictStagedFilePermissions(string filePath)
+        {
+            if (OperatingSystem.IsWindows()) return;
+            try
+            {
+                File.SetUnixFileMode(filePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Fujify] Could not restrict staged file permissions: {ex.Message}");
             }
         }
 
@@ -298,8 +334,22 @@ namespace Fujify.Services
             }
 
             string destFilePath = GetUniqueStagingPath(stagingDir, safeName);
-            await using (var destStream = File.Create(destFilePath))
+            var options = new FileStreamOptions
             {
+                Mode = FileMode.Create,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                Options = FileOptions.Asynchronous
+            };
+            if (!OperatingSystem.IsWindows())
+            {
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            }
+
+            await using (var destStream = new FileStream(destFilePath, options))
+            {
+                // UnixCreateMode is umask-filtered; enforce 0600 even if the file already existed.
+                RestrictStagedFilePermissions(destFilePath);
                 await source.CopyToAsync(destStream, ct).ConfigureAwait(false);
             }
             return destFilePath;
