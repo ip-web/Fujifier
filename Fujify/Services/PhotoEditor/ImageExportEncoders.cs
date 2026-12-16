@@ -414,7 +414,7 @@ namespace Fujify.Services.PhotoEditor
                 int length = Math.Min(maxPayload, iccProfile.Length - offset);
                 ms.WriteByte(0xFF);
                 ms.WriteByte(0xE2);
-                int segmentLength = 2 + 12 + length;
+                int segmentLength = 2 + 12 + 2 + length;
                 ms.WriteByte((byte)(segmentLength >> 8));
                 ms.WriteByte((byte)segmentLength);
                 ms.Write(Encoding.ASCII.GetBytes("ICC_PROFILE\0"));
