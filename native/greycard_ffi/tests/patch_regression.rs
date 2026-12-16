@@ -197,8 +197,8 @@ fn patch_0015_viewport_abi_remains() {
     let ffi = read("native/greycard_ffi/src/lib.rs");
     assert!(ffi.contains("pub mod viewport;"), "0015 lost: the module");
     assert!(
-        ffi.contains("pub const GC_ABI_VERSION: u32 = 9;"),
-        "0015 lost: the ABI, now 9 with the viewport plan, M2's masks and the region rail"
+        ffi.contains("pub const GC_ABI_VERSION: u32 = 10;"),
+        "0015 lost: the ABI, now 10 with the viewport plan, M2's masks, the region rail and the finish's byte lengths"
     );
     assert!(
         read("native/greycard_ffi/src/preview.rs").contains("pub fn fujifilm_finish("),
@@ -403,8 +403,8 @@ fn patch_0017_viewport_plan_remains() {
         assert!(viewport.contains(marker), "0017 lost: {marker}");
     }
     assert!(
-        read("native/greycard_ffi/src/lib.rs").contains("pub const GC_ABI_VERSION: u32 = 9;"),
-        "0017 lost: ABI 9"
+        read("native/greycard_ffi/src/lib.rs").contains("pub const GC_ABI_VERSION: u32 = 10;"),
+        "0017 lost: ABI 10"
     );
     assert!(patch("0017-viewport-plan.patch").contains("gc_viewport_plan"));
 }

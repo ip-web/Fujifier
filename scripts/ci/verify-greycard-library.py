@@ -5,7 +5,7 @@
 # Portable verification of a built greycard_ffi library:
 #   - exported/linked gc_* symbols (PE export table, ELF/Mach-O/archive symbols)
 #   - the build.rs fingerprint string embedded from FINGERPRINT.txt
-#   - on a host that can load the file: gc_abi_version() == 9 and
+#   - on a host that can load the file: gc_abi_version() == 10 and
 #     gc_build_fingerprint() equals the checked-in FINGERPRINT.txt
 #
 # Needs the Rust LLVM tools (rustup component add llvm-tools) for llvm-nm and
@@ -161,7 +161,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("libraries", nargs="+")
     parser.add_argument("--fingerprint-file", default=str(DEFAULT_FINGERPRINT))
-    parser.add_argument("--abi", type=int, default=9)
+    parser.add_argument("--abi", type=int, default=10)
     parser.add_argument("--symbol", action="append", dest="symbols")
     parser.add_argument("--load", action="store_true",
                         help="load the first library and call its version exports")

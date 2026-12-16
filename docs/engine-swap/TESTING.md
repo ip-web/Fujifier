@@ -1215,7 +1215,7 @@ fingerprint, host load), and fetched locally by
 "Loads in an app head" is the `FUJIFY_NATIVE_SELFTEST=1` startup path in
 `Fujify/Services/NativeSelfTest.cs`: the published head calls
 `gc_abi_version` and `gc_build_fingerprint` before creating any UI, prints
-`FUJIFY_SELFTEST abi=9 fingerprint=<hex> engine=GreyCard` and exits 0.
+`FUJIFY_SELFTEST abi=10 fingerprint=<hex> engine=GreyCard` and exits 0.
 The workflow asserts that line against `native/greycard_ffi/FINGERPRINT.txt`.
 
 | Target | Built by | Loads in an app head (CI) | Verified | Not verified |
