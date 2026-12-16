@@ -2507,12 +2507,13 @@ namespace Fujify.ViewModels
                             SelectedPhoto.AsShotTint,
                             CurrentEdit.TemperatureKelvin,
                             CurrentEdit.Tint);
-                        _suppressRender = true;
-                        CurrentEdit.TemperatureKelvin = k;
-                        CurrentEdit.Tint = t;
-                        OnPropertyChanged(nameof(TemperatureKelvin));
-                        OnPropertyChanged(nameof(Tint));
-                        _suppressRender = false;
+                        using (SuppressRender())
+                        {
+                            CurrentEdit.TemperatureKelvin = k;
+                            CurrentEdit.Tint = t;
+                            OnPropertyChanged(nameof(TemperatureKelvin));
+                            OnPropertyChanged(nameof(Tint));
+                        }
                     }
                     ScheduleRender();
                 }
@@ -3835,6 +3836,28 @@ namespace Fujify.ViewModels
 
         #endregion
 
+        /// <summary>
+        /// Temporarily suppresses rendering, undo recording and catalog
+        /// persistence while a batch of edits is applied. Dispose always
+        /// restores the previous state, including when a mutation throws.
+        /// </summary>
+        private SuppressRenderScope SuppressRender() => new(this);
+
+        private readonly struct SuppressRenderScope : IDisposable
+        {
+            private readonly PhotoEditorViewModel _owner;
+            private readonly bool _previous;
+
+            internal SuppressRenderScope(PhotoEditorViewModel owner)
+            {
+                _owner = owner;
+                _previous = owner._suppressRender;
+                owner._suppressRender = true;
+            }
+
+            public void Dispose() => _owner._suppressRender = _previous;
+        }
+
         private void RecordUndoBeforeMutation(string groupKey, bool discrete = false)
         {
             if (_suppressRender || SelectedPhoto == null) return;
@@ -4293,9 +4316,10 @@ namespace Fujify.ViewModels
                     ExifSummaryText = camModel;
                 }
 
-                _suppressRender = true;
-                RaiseAllEditBindings();
-                _suppressRender = false;
+                using (SuppressRender())
+                {
+                    RaiseAllEditBindings();
+                }
 
                 sw.Stop();
                 StatusMessage = IsFullResolutionPreview
@@ -5940,10 +5964,11 @@ namespace Fujify.ViewModels
             if (_activeDecodedRaw == null || SelectedPhoto == null) return;
             RecordUndoBeforeMutation(nameof(ExecuteAutoExposure), discrete: true);
             float autoEv = RenderSupport.EstimateAutoExposureEv(_activeDecodedRaw, SelectedPhoto.BaseLiftEv);
-            _suppressRender = true;
-            SelectedPhoto.EditParameters.ExposureEv = Math.Clamp(autoEv, -5f, 5f);
-            OnPropertyChanged(nameof(ExposureEv));
-            _suppressRender = false;
+            using (SuppressRender())
+            {
+                SelectedPhoto.EditParameters.ExposureEv = Math.Clamp(autoEv, -5f, 5f);
+                OnPropertyChanged(nameof(ExposureEv));
+            }
             ScheduleRender();
             StatusMessage = $"Auto exposure set to {autoEv:+0.00;-0.00;0.00} EV for F-Log2 middle gray.";
         }
@@ -5952,18 +5977,19 @@ namespace Fujify.ViewModels
         {
             if (SelectedPhoto == null) return;
             RecordUndoBeforeMutation(nameof(ExecuteResetWb), discrete: true);
-            _suppressRender = true;
-            SelectedPhoto.EditParameters.WhiteBalance = WhiteBalancePreset.AsShot;
-            SelectedPhoto.EditParameters.TemperatureKelvin = SelectedPhoto.AsShotKelvin;
-            SelectedPhoto.EditParameters.Tint = SelectedPhoto.AsShotTint;
-            SelectedPhoto.EditParameters.WbShiftRed = 0;
-            SelectedPhoto.EditParameters.WbShiftBlue = 0;
-            OnPropertyChanged(nameof(WhiteBalance));
-            OnPropertyChanged(nameof(TemperatureKelvin));
-            OnPropertyChanged(nameof(Tint));
-            OnPropertyChanged(nameof(WbShiftRed));
-            OnPropertyChanged(nameof(WbShiftBlue));
-            _suppressRender = false;
+            using (SuppressRender())
+            {
+                SelectedPhoto.EditParameters.WhiteBalance = WhiteBalancePreset.AsShot;
+                SelectedPhoto.EditParameters.TemperatureKelvin = SelectedPhoto.AsShotKelvin;
+                SelectedPhoto.EditParameters.Tint = SelectedPhoto.AsShotTint;
+                SelectedPhoto.EditParameters.WbShiftRed = 0;
+                SelectedPhoto.EditParameters.WbShiftBlue = 0;
+                OnPropertyChanged(nameof(WhiteBalance));
+                OnPropertyChanged(nameof(TemperatureKelvin));
+                OnPropertyChanged(nameof(Tint));
+                OnPropertyChanged(nameof(WbShiftRed));
+                OnPropertyChanged(nameof(WbShiftBlue));
+            }
             ScheduleRender(immediate: true);
         }
 
@@ -5995,11 +6021,12 @@ namespace Fujify.ViewModels
                 if (ReferenceEquals(target, SelectedPhoto))
                 {
                     RecordUndoBeforeMutation(nameof(ExecuteResetAll), discrete: true);
-                    _suppressRender = true;
-                    target.EditParameters.ResetAdjustments(target.AsShotKelvin, target.AsShotTint);
-                    target.EditParameters.FilmProfile = defaultProfile;
-                    RaiseAllEditBindings();
-                    _suppressRender = false;
+                    using (SuppressRender())
+                    {
+                        target.EditParameters.ResetAdjustments(target.AsShotKelvin, target.AsShotTint);
+                        target.EditParameters.FilmProfile = defaultProfile;
+                        RaiseAllEditBindings();
+                    }
                     touchedActive = true;
                 }
                 else
@@ -6026,12 +6053,13 @@ namespace Fujify.ViewModels
         {
             if (SelectedPhoto == null) return;
             RecordUndoBeforeMutation(nameof(ExecuteResetAll), discrete: true);
-            _suppressRender = true;
-            ClearActivePresetState();
-            SelectedPhoto.EditParameters.ResetAdjustments(SelectedPhoto.AsShotKelvin, SelectedPhoto.AsShotTint);
-            SelectedPhoto.EditParameters.FilmProfile = AreLutsInstalled ? FilmProfileId.Provia : FilmProfileId.Neutral;
-            RaiseAllEditBindings();
-            _suppressRender = false;
+            using (SuppressRender())
+            {
+                ClearActivePresetState();
+                SelectedPhoto.EditParameters.ResetAdjustments(SelectedPhoto.AsShotKelvin, SelectedPhoto.AsShotTint);
+                SelectedPhoto.EditParameters.FilmProfile = AreLutsInstalled ? FilmProfileId.Provia : FilmProfileId.Neutral;
+                RaiseAllEditBindings();
+            }
             IsComparingOriginal = false;
             ScheduleRender(immediate: false, skipDebounce: true);
             StatusMessage = "All adjustments reset.";
@@ -6045,14 +6073,15 @@ namespace Fujify.ViewModels
             SelectedPhoto.RedoHistory.Push(SelectedPhoto.EditParameters.Clone());
             _lastUndoGroupKey = null;
 
-            _suppressRender = true;
-            SelectedPhoto.EditParameters = previous;
-            if (!AreLutsInstalled && FilmOptions.FirstOrDefault(o => o.Id == previous.FilmProfile)?.RequiresOfficialLut == true)
+            using (SuppressRender())
             {
-                SelectedPhoto.EditParameters.FilmProfile = FilmProfileId.FLog2Flat;
+                SelectedPhoto.EditParameters = previous;
+                if (!AreLutsInstalled && FilmOptions.FirstOrDefault(o => o.Id == previous.FilmProfile)?.RequiresOfficialLut == true)
+                {
+                    SelectedPhoto.EditParameters.FilmProfile = FilmProfileId.FLog2Flat;
+                }
+                RaiseAllEditBindings();
             }
-            RaiseAllEditBindings();
-            _suppressRender = false;
 
             if (_isComparingOriginal)
             {
@@ -6075,14 +6104,15 @@ namespace Fujify.ViewModels
             SelectedPhoto.UndoHistory.Push(SelectedPhoto.EditParameters.Clone());
             _lastUndoGroupKey = null;
 
-            _suppressRender = true;
-            SelectedPhoto.EditParameters = next;
-            if (!AreLutsInstalled && FilmOptions.FirstOrDefault(o => o.Id == next.FilmProfile)?.RequiresOfficialLut == true)
+            using (SuppressRender())
             {
-                SelectedPhoto.EditParameters.FilmProfile = FilmProfileId.FLog2Flat;
+                SelectedPhoto.EditParameters = next;
+                if (!AreLutsInstalled && FilmOptions.FirstOrDefault(o => o.Id == next.FilmProfile)?.RequiresOfficialLut == true)
+                {
+                    SelectedPhoto.EditParameters.FilmProfile = FilmProfileId.FLog2Flat;
+                }
+                RaiseAllEditBindings();
             }
-            RaiseAllEditBindings();
-            _suppressRender = false;
 
             if (_isComparingOriginal)
             {
@@ -6168,36 +6198,37 @@ namespace Fujify.ViewModels
                     : new List<EditorPhotoItem> { SelectedPhoto };
 
                 RecordUndoBeforeMutation(nameof(ExecutePasteRecipeAsync), discrete: true);
-                _suppressRender = true;
-                foreach (var target in targets)
+                using (SuppressRender())
                 {
-                    if (!ReferenceEquals(target, SelectedPhoto))
+                    foreach (var target in targets)
                     {
-                        target.UndoHistory.Push(target.EditParameters.Clone());
-                        target.RedoHistory.Clear();
+                        if (!ReferenceEquals(target, SelectedPhoto))
+                        {
+                            target.UndoHistory.Push(target.EditParameters.Clone());
+                            target.RedoHistory.Clear();
+                        }
+                        if (_copiedMask != null)
+                        {
+                            CopySettingsMask.ApplySelectedGroups(
+                                parsed, target.EditParameters, _copiedMask,
+                                target.AsShotKelvin, target.AsShotTint);
+                        }
+                        else if (ReferenceEquals(target, SelectedPhoto))
+                        {
+                            target.EditParameters = parsed;
+                        }
+                        else
+                        {
+                            target.EditParameters = parsed.Clone();
+                        }
+                        if (!AreLutsInstalled && FilmOptions.FirstOrDefault(o => o.Id == parsed.FilmProfile)?.RequiresOfficialLut == true)
+                        {
+                            target.EditParameters.FilmProfile = FilmProfileId.FLog2Flat;
+                        }
+                        _catalogService.UpsertEntry(target.FilePath, target.EditParameters);
                     }
-                    if (_copiedMask != null)
-                    {
-                        CopySettingsMask.ApplySelectedGroups(
-                            parsed, target.EditParameters, _copiedMask,
-                            target.AsShotKelvin, target.AsShotTint);
-                    }
-                    else if (ReferenceEquals(target, SelectedPhoto))
-                    {
-                        target.EditParameters = parsed;
-                    }
-                    else
-                    {
-                        target.EditParameters = parsed.Clone();
-                    }
-                    if (!AreLutsInstalled && FilmOptions.FirstOrDefault(o => o.Id == parsed.FilmProfile)?.RequiresOfficialLut == true)
-                    {
-                        target.EditParameters.FilmProfile = FilmProfileId.FLog2Flat;
-                    }
-                    _catalogService.UpsertEntry(target.FilePath, target.EditParameters);
+                    RaiseAllEditBindings();
                 }
-                RaiseAllEditBindings();
-                _suppressRender = false;
                 ScheduleRender(immediate: true);
                 StatusMessage = targets.Count > 1
                     ? $"Edit recipe pasted to {targets.Count} selected photos."
@@ -6221,66 +6252,66 @@ namespace Fujify.ViewModels
                 : new List<EditorPhotoItem> { SelectedPhoto };
 
             RecordUndoBeforeMutation(nameof(TryApplyPlainTextRecipe), discrete: true);
-            _suppressRender = true;
-
-            foreach (var target in targets)
+            using (SuppressRender())
             {
-                if (!ReferenceEquals(target, SelectedPhoto))
+                foreach (var target in targets)
                 {
-                    target.UndoHistory.Push(target.EditParameters.Clone());
-                    target.RedoHistory.Clear();
+                    if (!ReferenceEquals(target, SelectedPhoto))
+                    {
+                        target.UndoHistory.Push(target.EditParameters.Clone());
+                        target.RedoHistory.Clear();
+                    }
+
+                    var cloned = ReferenceEquals(target, SelectedPhoto)
+                        ? parsed.Parameters
+                        : FujifilmRecipeParser.Parse(recipeText, target.EditParameters).Parameters;
+
+                    if (cloned.WhiteBalance == WhiteBalancePreset.AsShot)
+                    {
+                        cloned.TemperatureKelvin = target.AsShotKelvin;
+                        cloned.Tint = target.AsShotTint;
+                    }
+                    if (!AreLutsInstalled && FilmOptions.FirstOrDefault(o => o.Id == cloned.FilmProfile)?.RequiresOfficialLut == true)
+                    {
+                        cloned.FilmProfile = FilmProfileId.FLog2Flat;
+                    }
+
+                    target.EditParameters = cloned;
+                    _catalogService.UpsertEntry(target.FilePath, target.EditParameters);
                 }
 
-                var cloned = ReferenceEquals(target, SelectedPhoto)
-                    ? parsed.Parameters
-                    : FujifilmRecipeParser.Parse(recipeText, target.EditParameters).Parameters;
-
-                if (cloned.WhiteBalance == WhiteBalancePreset.AsShot)
+                if (saveAsPreset)
                 {
-                    cloned.TemperatureKelvin = target.AsShotKelvin;
-                    cloned.Tint = target.AsShotTint;
+                    var filmOpt = FilmOptions.FirstOrDefault(o => o.Id == SelectedPhoto.EditParameters.FilmProfile);
+                    string presetName = !string.IsNullOrWhiteSpace(explicitName)
+                        ? explicitName.Trim()
+                        : !string.IsNullOrWhiteSpace(parsed.DetectedTitle)
+                            ? parsed.DetectedTitle
+                            : $"{filmOpt?.DisplayName ?? ActiveFilmName} #{SavedRecipes.Count + 1}";
+
+                    var preset = new SavedFilmRecipe
+                    {
+                        Id = Guid.NewGuid().ToString("N"),
+                        Name = presetName,
+                        FilmTag = filmOpt?.ShortTag ?? "LUT",
+                        SourceFormat = "FujifyRecipe",
+                        Parameters = SelectedPhoto.EditParameters.Clone()
+                    };
+                    var item = new SavedFilmRecipeItem(preset, filmOpt?.DisplayName ?? ActiveFilmName);
+                    foreach (var existing in SavedRecipes) existing.IsActive = false;
+                    item.IsActive = true;
+                    SavedRecipes.Insert(0, item);
+                    PersistSavedRecipes();
+                    IsRecipesSectionExpanded = true;
+                    RefreshModeFilteredSavedCollections();
                 }
-                if (!AreLutsInstalled && FilmOptions.FirstOrDefault(o => o.Id == cloned.FilmProfile)?.RequiresOfficialLut == true)
+                else
                 {
-                    cloned.FilmProfile = FilmProfileId.FLog2Flat;
+                    foreach (var existing in SavedRecipes) existing.IsActive = false;
                 }
 
-                target.EditParameters = cloned;
-                _catalogService.UpsertEntry(target.FilePath, target.EditParameters);
+                RaiseAllEditBindings();
             }
-
-            if (saveAsPreset)
-            {
-                var filmOpt = FilmOptions.FirstOrDefault(o => o.Id == SelectedPhoto.EditParameters.FilmProfile);
-                string presetName = !string.IsNullOrWhiteSpace(explicitName)
-                    ? explicitName.Trim()
-                    : !string.IsNullOrWhiteSpace(parsed.DetectedTitle)
-                        ? parsed.DetectedTitle
-                        : $"{filmOpt?.DisplayName ?? ActiveFilmName} #{SavedRecipes.Count + 1}";
-
-                var preset = new SavedFilmRecipe
-                {
-                    Id = Guid.NewGuid().ToString("N"),
-                    Name = presetName,
-                    FilmTag = filmOpt?.ShortTag ?? "LUT",
-                    SourceFormat = "FujifyRecipe",
-                    Parameters = SelectedPhoto.EditParameters.Clone()
-                };
-                var item = new SavedFilmRecipeItem(preset, filmOpt?.DisplayName ?? ActiveFilmName);
-                foreach (var existing in SavedRecipes) existing.IsActive = false;
-                item.IsActive = true;
-                SavedRecipes.Insert(0, item);
-                PersistSavedRecipes();
-                IsRecipesSectionExpanded = true;
-                RefreshModeFilteredSavedCollections();
-            }
-            else
-            {
-                foreach (var existing in SavedRecipes) existing.IsActive = false;
-            }
-
-            RaiseAllEditBindings();
-            _suppressRender = false;
             if (_isComparingOriginal)
             {
                 _isComparingOriginal = false;
@@ -6554,37 +6585,38 @@ namespace Fujify.ViewModels
                 : new List<EditorPhotoItem> { SelectedPhoto };
 
             RecordUndoBeforeMutation(nameof(ExecuteApplySavedRecipe), discrete: true);
-            _suppressRender = true;
-            _activePresetBaselines.Clear();
-
-            foreach (var target in targets)
+            using (SuppressRender())
             {
-                if (!ReferenceEquals(target, SelectedPhoto))
+                _activePresetBaselines.Clear();
+
+                foreach (var target in targets)
                 {
-                    target.UndoHistory.Push(target.EditParameters.Clone());
-                    target.RedoHistory.Clear();
+                    if (!ReferenceEquals(target, SelectedPhoto))
+                    {
+                        target.UndoHistory.Push(target.EditParameters.Clone());
+                        target.RedoHistory.Clear();
+                    }
+
+                    _activePresetBaselines[target] = target.EditParameters.Clone();
+                    target.EditParameters = LightroomPresetImporter.ApplyRecipeWithAmount(
+                        item.Model,
+                        _activePresetBaselines[target],
+                        100f,
+                        target.AsShotKelvin,
+                        target.AsShotTint,
+                        AreLutsInstalled);
+                    _catalogService.UpsertEntry(target.FilePath, target.EditParameters);
                 }
 
-                _activePresetBaselines[target] = target.EditParameters.Clone();
-                target.EditParameters = LightroomPresetImporter.ApplyRecipeWithAmount(
-                    item.Model,
-                    _activePresetBaselines[target],
-                    100f,
-                    target.AsShotKelvin,
-                    target.AsShotTint,
-                    AreLutsInstalled);
-                _catalogService.UpsertEntry(target.FilePath, target.EditParameters);
+                foreach (var r in SavedRecipes) r.IsActive = ReferenceEquals(r, item);
+                _suppressPresetAmountApply = true;
+                _activePresetAmount = 100.0;
+                OnPropertyChanged(nameof(ActivePresetAmount));
+                _suppressPresetAmountApply = false;
+                ActiveSavedRecipe = item;
+
+                RaiseAllEditBindings();
             }
-
-            foreach (var r in SavedRecipes) r.IsActive = ReferenceEquals(r, item);
-            _suppressPresetAmountApply = true;
-            _activePresetAmount = 100.0;
-            OnPropertyChanged(nameof(ActivePresetAmount));
-            _suppressPresetAmountApply = false;
-            ActiveSavedRecipe = item;
-
-            RaiseAllEditBindings();
-            _suppressRender = false;
             if (_isComparingOriginal)
             {
                 _isComparingOriginal = false;
@@ -6601,24 +6633,24 @@ namespace Fujify.ViewModels
             if (_activeSavedRecipe == null || SelectedPhoto == null || _activePresetBaselines.Count == 0) return;
 
             RecordUndoBeforeMutation(nameof(ActivePresetAmount), discrete: false);
-            _suppressRender = true;
-
-            foreach (var kv in _activePresetBaselines)
+            using (SuppressRender())
             {
-                var target = kv.Key;
-                var baseline = kv.Value;
-                target.EditParameters = LightroomPresetImporter.ApplyRecipeWithAmount(
-                    _activeSavedRecipe.Model,
-                    baseline,
-                    (float)amountPercent,
-                    target.AsShotKelvin,
-                    target.AsShotTint,
-                    AreLutsInstalled);
-                _catalogService.UpsertEntry(target.FilePath, target.EditParameters);
-            }
+                foreach (var kv in _activePresetBaselines)
+                {
+                    var target = kv.Key;
+                    var baseline = kv.Value;
+                    target.EditParameters = LightroomPresetImporter.ApplyRecipeWithAmount(
+                        _activeSavedRecipe.Model,
+                        baseline,
+                        (float)amountPercent,
+                        target.AsShotKelvin,
+                        target.AsShotTint,
+                        AreLutsInstalled);
+                    _catalogService.UpsertEntry(target.FilePath, target.EditParameters);
+                }
 
-            RaiseAllEditBindings();
-            _suppressRender = false;
+                RaiseAllEditBindings();
+            }
             ScheduleRender();
         }
 

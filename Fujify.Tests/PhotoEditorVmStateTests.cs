@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.ComponentModel;
 using System.Reflection;
 using System.IO;
 using System.Threading.Tasks;
@@ -348,6 +349,57 @@ namespace Fujify.Tests
                 (sx, sy) = vm.GetMaskUncropDisplayScale();
                 Assert.Equal(2.0, sx, 3);
                 Assert.Equal(2.0, sy, 3);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void ExceptionDuringUndo_DoesNotLeaveRenderSuppressionStuck()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_suppress_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = NewVm(tempDir);
+                SelectWithoutDecode(vm, new EditorPhotoItem(WriteEmptyFile(tempDir, "a.NEF")));
+                vm.ExposureEv = 1f;
+                var photo = vm.SelectedPhoto!;
+                Assert.Single(photo.UndoHistory);
+
+                // A bound view throwing while the undo batch raises its
+                // bindings simulates any exception in the suppressed scope.
+                void ThrowOnExposure(object? sender, PropertyChangedEventArgs e)
+                {
+                    if (e.PropertyName == nameof(PhotoEditorViewModel.ExposureEv))
+                    {
+                        throw new InvalidOperationException("view binding failed");
+                    }
+                }
+
+                vm.PropertyChanged += ThrowOnExposure;
+                try
+                {
+                    Assert.Throws<InvalidOperationException>(() => vm.UndoCommand.Execute(null));
+                }
+                finally
+                {
+                    vm.PropertyChanged -= ThrowOnExposure;
+                }
+
+                bool suppressed = (bool)typeof(PhotoEditorViewModel)
+                    .GetField("_suppressRender", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .GetValue(vm)!;
+                Assert.False(suppressed);
+
+                // The next edit must record its snapshot and clear the redo
+                // stack instead of silently doing neither.
+                vm.ExposureEv = 2f;
+                Assert.Single(photo.UndoHistory);
+                Assert.Empty(photo.RedoHistory);
+                Assert.False(vm.CanRedo);
             }
             finally
             {
