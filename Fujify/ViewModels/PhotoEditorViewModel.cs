@@ -824,6 +824,7 @@ namespace Fujify.ViewModels
                     }
 
                     OnPropertyChanged(nameof(HasSelectedPhoto));
+                    OnPropertyChanged(nameof(ShowMobileFloatingHistogram));
                     OnPropertyChanged(nameof(CanUseMasks));
                     OnPropertyChanged(nameof(CanUseRetouch));
                     RefreshUnappliedControls();

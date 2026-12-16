@@ -91,5 +91,43 @@ namespace Fujify.Tests
                 try { Directory.Delete(tempDir, true); } catch { }
             }
         }
+
+        [Fact]
+        public void SelectingAndDeselectingPhoto_RaisesMobileFloatingHistogram()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_hist_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = NewVm(tempDir);
+                vm.IsMobileLayout = true;
+                vm.IsMobileHistogramVisible = true;
+                Assert.False(vm.ShowMobileFloatingHistogram);
+
+                bool raised = false;
+                vm.PropertyChanged += (_, e) =>
+                {
+                    if (e.PropertyName == nameof(PhotoEditorViewModel.ShowMobileFloatingHistogram))
+                    {
+                        raised = true;
+                    }
+                };
+
+                var item = new EditorPhotoItem(WriteEmptyFile(tempDir, "a.NEF"));
+                vm.Photos.Add(item);
+                vm.SelectedPhoto = item;
+                Assert.True(raised);
+                Assert.True(vm.ShowMobileFloatingHistogram);
+
+                raised = false;
+                vm.SelectedPhoto = null;
+                Assert.True(raised);
+                Assert.False(vm.ShowMobileFloatingHistogram);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
     }
 }
