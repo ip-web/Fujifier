@@ -283,8 +283,17 @@ namespace Fujify.Tests
                 if (FotufilmNative.IsAvailable)
                 {
                     Assert.Equal("portra400", vm.FotufilmStock);
+                    Assert.Equal("{\"push\":1}", vm.FotufilmDocument);
                 }
-                Assert.Equal("{\"push\":1}", vm.FotufilmDocument);
+                else
+                {
+                    // With the optional native runtime absent the documented restore
+                    // fallback drops the stock and its document (H1-002). Keep the
+                    // native-dependent assertions gated; the settings round-trip is
+                    // covered ungated by CameraLookSettings_RoundTripThroughATempPathSettingsService.
+                    Assert.Null(vm.FotufilmStock);
+                    Assert.Null(vm.FotufilmDocument);
+                }
                 Assert.Equal("kodak_portra_400", vm.SelectedSpektrafilmFilm);
                 Assert.Equal("kodak_2383", vm.SelectedSpektrafilmPaper);
                 Assert.Equal("{\"filmGamma\":1.2}", vm.SpektrafilmOptionsJson);
