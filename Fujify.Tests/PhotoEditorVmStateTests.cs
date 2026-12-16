@@ -599,6 +599,72 @@ namespace Fujify.Tests
             }
         }
 
+        [Fact]
+        public async Task LateInteractiveDraft_DoesNotOverwriteTheSettledPreview()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_draft_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                EnsureAvalonia();
+                using var inline = new InlineUiDispatch();
+                var engine = new GatedPreviewEngine { GateInteractiveDraft = true };
+                var vm = NewVm(tempDir, seam: engine);
+                var item = new EditorPhotoItem(WriteEmptyFile(tempDir, "a.NEF"));
+                vm.Photos.Add(item);
+                SelectWithoutDecode(vm, item);
+                var raw = TinyRaw();
+                SetField(vm, "_activePreviewRaw", raw);
+                SetField(vm, "_activeDecodedRaw", raw);
+                SetField(vm, "_activeDisplayRaw", raw);
+                SetField(vm, "_activeFullRaw", raw);
+                SetField(vm, "_activeDecodedPath", item.FilePath);
+
+                vm.BeginInteractiveEdit();
+                vm.ExposureEv = 1f;
+                Assert.True(engine.FirstInteractiveDraftEntered.Wait(TimeSpan.FromSeconds(10)),
+                    "the interactive draft render never started");
+
+                vm.EndInteractiveEdit();
+                var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                vm.PropertyChanged += (_, e) =>
+                {
+                    if (e.PropertyName == nameof(PhotoEditorViewModel.PreviewBitmap) && vm.PreviewBitmap != null)
+                    {
+                        settled.TrySetResult();
+                    }
+                };
+
+                // Settle now instead of waiting for the debounce timer.
+                var schedule = typeof(PhotoEditorViewModel).GetMethod(
+                    "ScheduleRender", BindingFlags.Instance | BindingFlags.NonPublic, null,
+                    new[] { typeof(bool), typeof(bool), typeof(bool) }, null)!;
+                schedule.Invoke(vm, new object[] { true, true, false });
+                await settled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                var settleBitmap = vm.PreviewBitmap;
+                Assert.NotNull(settleBitmap);
+                Assert.Equal(221, FirstPixel(settleBitmap!));
+
+                // Let the older draft frame finish and give its loop time to
+                // run its checks; it must not replace the settled preview.
+                engine.ReleaseInteractiveFirst.TrySetResult();
+                bool stopped = SpinWait.SpinUntil(() =>
+                {
+                    bool running = (bool)typeof(PhotoEditorViewModel)
+                        .GetField("_interactiveDraftRunning", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .GetValue(vm)!;
+                    return !running;
+                }, TimeSpan.FromSeconds(10));
+                Assert.True(stopped);
+                Assert.Same(settleBitmap, vm.PreviewBitmap);
+                Assert.Equal(221, FirstPixel(vm.PreviewBitmap!));
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
         /// <summary>
         /// RenderPreviewAsync (neutral compare requests only) can hold the
         /// first call until the test releases it; later calls answer at once
@@ -609,8 +675,11 @@ namespace Fujify.Tests
             private readonly RecordingFakeSeam _inner = new();
             private readonly TaskCompletionSource _releaseFirst =
                 new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly TaskCompletionSource _releaseInteractiveFirst =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
             private readonly bool _greyCard;
             private int _neutralCalls;
+            private int _interactiveDraftCalls;
 
             public GatedPreviewEngine(bool greyCard = true)
             {
@@ -618,8 +687,11 @@ namespace Fujify.Tests
             }
 
             public ManualResetEventSlim FirstNeutralEntered { get; } = new(false);
+            public ManualResetEventSlim FirstInteractiveDraftEntered { get; } = new(false);
             public TaskCompletionSource ReleaseFirst => _releaseFirst;
+            public TaskCompletionSource ReleaseInteractiveFirst => _releaseInteractiveFirst;
             public bool ThrowOnNextNeutral { get; set; }
+            public bool GateInteractiveDraft { get; set; }
 
             public RenderEngineKind Kind => _greyCard ? _inner.Kind : RenderEngineKind.Fujify;
             public RenderEngineCapabilities Capabilities => _greyCard
@@ -645,6 +717,16 @@ namespace Fujify.Tests
             {
                 if (!request.ForceNeutralCompare)
                 {
+                    if (GateInteractiveDraft && request.IsInteractiveDraft)
+                    {
+                        int draftCall = Interlocked.Increment(ref _interactiveDraftCalls);
+                        if (draftCall == 1)
+                        {
+                            FirstInteractiveDraftEntered.Set();
+                            return WaitForInteractiveReleaseAsync((byte)99, request);
+                        }
+                        return Task.FromResult(FlatFrame((byte)222, request));
+                    }
                     return _inner.RenderPreviewAsync(
                         image, edit, baseLiftEv, asShotKelvin, asShotTint, request, ct);
                 }
@@ -668,6 +750,12 @@ namespace Fujify.Tests
             private async Task<PreviewFrame> WaitForReleaseAsync(byte level, RenderPreviewRequest request)
             {
                 await _releaseFirst.Task;
+                return FlatFrame(level, request);
+            }
+
+            private async Task<PreviewFrame> WaitForInteractiveReleaseAsync(byte level, RenderPreviewRequest request)
+            {
+                await _releaseInteractiveFirst.Task;
                 return FlatFrame(level, request);
             }
 

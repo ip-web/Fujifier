@@ -356,6 +356,7 @@ namespace Fujify.ViewModels
                     {
                         return;
                     }
+                    CancelInteractiveDraftRender();
                     long gen = Interlocked.Increment(ref _renderGeneration);
                     if (IsFitZoom || IsCropMode)
                     {

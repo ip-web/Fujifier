@@ -794,6 +794,8 @@ namespace Fujify.ViewModels
                     // secondary panes must not land after this selection.
                     Interlocked.Increment(ref _beforeRenderGeneration);
                     Interlocked.Increment(ref _secondaryRenderGeneration);
+                    CancelInteractiveDraftRender();
+                    _interactiveDraftDirty = false;
                     ClearActivePresetState();
                     if (prev != null)
                     {
@@ -4850,6 +4852,7 @@ namespace Fujify.ViewModels
         private long _lastSliderChangeTicksMs;
         private volatile bool _interactiveDraftRunning;
         private volatile bool _interactiveDraftDirty;
+        private CancellationTokenSource? _interactiveDraftCts;
         private CancellationTokenSource? _settleRefineCts;
         private CancellationTokenSource? _zoomRoiRefreshCts;
         private float _interactiveDraftScale = 1.0f;
@@ -4905,6 +4908,7 @@ namespace Fujify.ViewModels
                         rx = _roiPxX; ry = _roiPxY; rw = _roiPxW; rh = _roiPxH;
                     }
                     if (rw <= 8 || rh <= 8) return;
+                    CancelInteractiveDraftRender();
                     long gen = Interlocked.Increment(ref _renderGeneration);
                     await RenderRegionPreviewAsync(gen, rx, ry, rw, rh).ConfigureAwait(false);
                 }
@@ -4949,11 +4953,29 @@ namespace Fujify.ViewModels
             _interactiveDraftDirty = true;
             if (_interactiveDraftRunning) return;
             _interactiveDraftRunning = true;
-            _ = Task.Run(RunInteractiveDraftLoop);
+            var cts = new CancellationTokenSource();
+            lock (_ctsLock)
+            {
+                _interactiveDraftCts = cts;
+            }
+            _ = Task.Run(() => RunInteractiveDraftLoop(cts));
         }
 
-        private void RunInteractiveDraftLoop()
+        private void CancelInteractiveDraftRender()
         {
+            CancellationTokenSource? cts;
+            lock (_ctsLock)
+            {
+                cts = _interactiveDraftCts;
+                _interactiveDraftCts = null;
+            }
+            _interactiveDraftDirty = false;
+            try { cts?.Cancel(); } catch { }
+        }
+
+        private void RunInteractiveDraftLoop(CancellationTokenSource cts)
+        {
+            var ct = cts.Token;
             try
             {
                 while (_interactiveDraftDirty)
@@ -4999,7 +5021,7 @@ namespace Fujify.ViewModels
                                 hasFullResolution: true, sourcePath: null);
                         var (previewW, previewH) = _renderEngineSeam.GetPreviewSizeAsync(
                             roiImage, snapshot, useFullResolution: true,
-                            applyCrop, applyStraighten, CancellationToken.None).GetAwaiter().GetResult();
+                            applyCrop, applyStraighten, ct).GetAwaiter().GetResult();
                         int x0 = Math.Clamp(rx, 0, Math.Max(0, previewW - 1));
                         int y0 = Math.Clamp(ry, 0, Math.Max(0, previewH - 1));
                         int cw = Math.Clamp(rw, 1, previewW - x0);
@@ -5029,19 +5051,19 @@ namespace Fujify.ViewModels
                             Generation: (ulong)gen));
                         var roiFrame = _renderEngineSeam.RenderPreviewAsync(
                             roiImage, snapshot, baseLift, asShotK, asShotTint, roiRequest,
-                            CancellationToken.None).GetAwaiter().GetResult();
+                            ct).GetAwaiter().GetResult();
                         var rendered = roiFrame.ToRenderedPhotoResult();
                         sw.Stop();
                         _interactiveNeedsFullSettle = true;
 
-                        if (SelectedPhoto != photo) break;
+                        if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen) break;
                         var histL = BuildHistogramPolygon(rendered.HistLuma);
                         var histR = BuildHistogramPolygon(rendered.HistR);
                         var histG = BuildHistogramPolygon(rendered.HistG);
                         var histB = BuildHistogramPolygon(rendered.HistB);
                         UiDispatch.Post(() =>
                         {
-                            if (SelectedPhoto != photo) return;
+                            if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen) return;
                             RoiLeft = x0; RoiTop = y0; RoiWidth = cw; RoiHeight = ch;
                             RoiPreviewBitmap = CreateWriteableBitmap(rendered);
                             HistLumaPoints = histL; HistRedPoints = histR; HistGreenPoints = histG; HistBluePoints = histB;
@@ -5055,7 +5077,7 @@ namespace Fujify.ViewModels
                             ?? MemoryOpenImage.Wrap(srcRaw, srcRaw, hasFullResolution: false, sourcePath: null);
                         var (previewW, previewH) = _renderEngineSeam.GetPreviewSizeAsync(
                             draftImage, snapshot, useFullResolution: false, applyCrop, applyStraighten,
-                            CancellationToken.None).GetAwaiter().GetResult();
+                            ct).GetAwaiter().GetResult();
                         int maxDim = Math.Max(previewW, previewH);
                         float draftScale = Math.Clamp(_interactiveDraftScale, 0.55f, 1.0f);
                         if (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS() || IsMobileLayout)
@@ -5079,7 +5101,7 @@ namespace Fujify.ViewModels
                             Generation: (ulong)gen));
                         var draftFrame = _renderEngineSeam.RenderPreviewAsync(
                             draftImage, snapshot, baseLift, asShotK, asShotTint, draftRequest,
-                            CancellationToken.None).GetAwaiter().GetResult();
+                            ct).GetAwaiter().GetResult();
                         var rendered = draftFrame.ToRenderedPhotoResult();
                         sw.Stop();
 
@@ -5099,14 +5121,14 @@ namespace Fujify.ViewModels
                         }
                         _interactiveNeedsFullSettle = usedReducedDraft || snapshot.RemoveHotPixels || snapshot.NoiseReduction > 0.5f || snapshot.ColorNoiseReduction > 0.5f;
 
-                        if (SelectedPhoto != photo) break;
+                        if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen) break;
                         var histL = BuildHistogramPolygon(rendered.HistLuma);
                         var histR = BuildHistogramPolygon(rendered.HistR);
                         var histG = BuildHistogramPolygon(rendered.HistG);
                         var histB = BuildHistogramPolygon(rendered.HistB);
                         UiDispatch.Post(() =>
                         {
-                            if (SelectedPhoto != photo) return;
+                            if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen) return;
                             PreviewBitmap = GetOrCreateDragWriteableBitmap(rendered);
                             RoiPreviewBitmap = null;
                             if (ReferencePixelWidth <= 0 || ReferencePixelHeight <= 0)
@@ -5124,6 +5146,14 @@ namespace Fujify.ViewModels
             catch { }
             finally
             {
+                lock (_ctsLock)
+                {
+                    if (ReferenceEquals(_interactiveDraftCts, cts))
+                    {
+                        _interactiveDraftCts = null;
+                    }
+                }
+                cts.Dispose();
                 _interactiveDraftRunning = false;
                 if (_interactiveDraftDirty)
                 {
@@ -5167,12 +5197,14 @@ namespace Fujify.ViewModels
                         lock (_ctsLock) { rx = _roiPxX; ry = _roiPxY; rw = _roiPxW; rh = _roiPxH; }
                         if (rw > 8 && rh > 8 && ((double)rw * rh) < (_activeFullRaw.Width * (double)_activeFullRaw.Height * 0.72))
                         {
+                            CancelInteractiveDraftRender();
                             long roiGen = Interlocked.Increment(ref _renderGeneration);
                             await RenderRegionPreviewAsync(roiGen, rx, ry, rw, rh).ConfigureAwait(false);
                             return;
                         }
                     }
                     if (!_interactiveNeedsFullSettle) return;
+                    CancelInteractiveDraftRender();
                     long gen = Interlocked.Increment(ref _renderGeneration);
                     await RenderActivePreviewAsync(gen, useFullRes: false).ConfigureAwait(false);
                 }
@@ -5263,6 +5295,7 @@ namespace Fujify.ViewModels
             var prevSettle = Interlocked.Exchange(ref _settleRefineCts, null);
             try { prevSettle?.Cancel(); } catch { }
 
+            CancelInteractiveDraftRender();
             long gen = Interlocked.Increment(ref _renderGeneration);
             CancellationTokenSource? inFlight;
             lock (_ctsLock)
