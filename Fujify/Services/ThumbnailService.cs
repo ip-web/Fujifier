@@ -35,6 +35,23 @@ namespace Fujify.Services
         public static Bitmap? CachedPlaceholder => _cachedPlaceholder;
         private static readonly object _placeholderLock = new();
 
+        /// <summary>
+        /// Disposes a thumbnail bitmap only when the caller owns it. <see cref="GenerateThumbnail"/>
+        /// can return the process-wide <see cref="CachedPlaceholder"/> for a missing or undecodable
+        /// file; that shared bitmap must stay alive for every other item and the next gallery open.
+        /// </summary>
+        /// <returns>True when the bitmap was disposed, false for null or the shared placeholder.</returns>
+        public static bool DisposeThumbnailIfOwned(Bitmap? bitmap)
+        {
+            if (bitmap == null || ReferenceEquals(bitmap, CachedPlaceholder))
+            {
+                return false;
+            }
+
+            bitmap.Dispose();
+            return true;
+        }
+
         public ThumbnailService(IProcessRunner? processRunner = null)
         {
         }
