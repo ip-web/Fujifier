@@ -41,9 +41,12 @@ namespace Fujify.Services.PhotoEditor
     {
         private const int BttRgbTable = 1;
         private const int RgbTableVersion = 1;
-        private const int MaxDecompressedBytes = 128 * 1024 * 1024;
         private const int MinGridSize = 2;
-        private const int MaxGridSize = 256;
+        private const int MaxGridSize = 65;
+
+        // A grid at the maximum size occupies 16 + 65^3 * 6 bytes in the table payload.
+        // Reject a larger declared decompressed size before allocating the inflated buffer.
+        private const int MaxDecompressedBytes = 16 + MaxGridSize * MaxGridSize * MaxGridSize * 6;
 
         private static readonly XNamespace RdfNs = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
         private static readonly XNamespace CrsNs = "http://ns.adobe.com/camera-raw-settings/1.0/";

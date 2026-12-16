@@ -124,10 +124,28 @@ namespace Fujify.Services.PhotoEditor
             return new LutCube3D(gridSize, values);
         }
 
+        internal const int MaxSerializedCubeBytes = 64 * 1024 * 1024;
+
         internal static byte[] SerializeCube(LutCube3D cube)
         {
             int n = cube.Size;
-            var sb = new StringBuilder(Math.Max(64, cube.Data.Length * 10));
+            if (n < 2 || n > 512)
+            {
+                throw new InvalidDataException($"Cannot serialize a {n}^3 LUT: grid size is out of range.");
+            }
+
+            long sampleCount = (long)n * n * n;
+            // Format() emits at most "0.######" (8 chars) per channel plus two spaces and a
+            // newline. Reject the output on this upper bound before allocating a huge builder.
+            long worstCaseCharacters = sampleCount * 10 * 3 + 32;
+            if (worstCaseCharacters > MaxSerializedCubeBytes)
+            {
+                throw new InvalidDataException(
+                    $"Cannot serialize a {n}^3 LUT: its .cube output would exceed the " +
+                    $"{MaxSerializedCubeBytes / (1024 * 1024)} MB safety limit.");
+            }
+
+            var sb = new StringBuilder((int)Math.Max(64, worstCaseCharacters));
             sb.Append("LUT_3D_SIZE ").Append(n).Append('\n');
             for (int b = 0; b < n; b++)
             {
