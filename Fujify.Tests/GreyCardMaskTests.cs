@@ -62,7 +62,7 @@ namespace Fujify.Tests
                 EndY = 1f
             });
             var (set, _) = GreyCardMaskConverter.Convert(
-                new List<ImageMask> { mask }, frameAspect: 1.5f);
+                new List<ImageMask> { mask }, new RawEditParameters(), 1500, 1000);
             Assert.Empty(set.Masks);
 
             engine.SetMasks(set);

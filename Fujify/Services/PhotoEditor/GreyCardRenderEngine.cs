@@ -800,7 +800,7 @@ namespace Fujify.Services.PhotoEditor
         private void SetMasksFromEdit(RawEditParameters edit, int width, int height)
         {
             var (set, _) = GreyCardMaskConverter.Convert(
-                edit.Masks, width / (float)Math.Max(1, height));
+                edit.Masks, edit, width, height);
             if (set.Masks.Count == 0)
             {
                 if (HasMasks)
