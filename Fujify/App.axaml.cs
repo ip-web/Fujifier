@@ -320,6 +320,10 @@ public partial class App : Application
         ApplyTheme(settingsService.Settings.ThemeMode);
         UpdateAccentBrush();
 
+        // Reclaim staged import copies left over from earlier sessions (SAF sources are copied
+        // into the staging directory and would otherwise accumulate forever).
+        Services.DialogService.CleanupStagingDirectory();
+
         var licenseService = new Services.LicenseService(settingsService);
         Services.LicenseService.Instance = licenseService;
 

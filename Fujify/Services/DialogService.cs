@@ -59,6 +59,14 @@ namespace Fujify.Services
         {
             if (string.IsNullOrWhiteSpace(pathOrUri)) return string.Empty;
 
+            // Only Android document ids and URIs need the SAF heuristics below. Applying them to
+            // an ordinary desktop path rewrote a legal name containing ':' into /storage/<volume>
+            // and percent-decoded every %xx in the folder name.
+            if (!LooksLikeAndroidDocumentReference(pathOrUri))
+            {
+                return pathOrUri;
+            }
+
             string unescaped = Uri.UnescapeDataString(pathOrUri).Trim();
 
             // 0. Raw POSIX document IDs (e.g. raw:/storage/emulated/0/Download/...)
@@ -117,8 +125,9 @@ namespace Fujify.Services
             }
 
             // 2b. Bare docId "<volume>:<rel>" (passed directly from DocumentsContract.GetTreeDocumentId; exclude Windows drive letters like C:\)
+            // Only meaningful from an Android document provider.
             int bareColon = unescaped.IndexOf(':');
-            if (bareColon > 1 && !unescaped.Contains("://", StringComparison.Ordinal))
+            if (bareColon > 1 && OperatingSystem.IsAndroid() && !unescaped.Contains("://", StringComparison.Ordinal))
             {
                 string volume = unescaped.Substring(0, bareColon);
                 string rel = unescaped.Substring(bareColon + 1).TrimStart('/', '\\').Replace('\\', '/');
@@ -138,6 +147,34 @@ namespace Fujify.Services
             }
 
             return pathOrUri;
+        }
+
+        /// <summary>
+        /// True when <paramref name="value"/> is shaped like an Android SAF document id, tree URI
+        /// or content URI; false for an ordinary Linux/macOS/Windows filesystem path.
+        /// </summary>
+        internal static bool LooksLikeAndroidDocumentReference(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return false;
+
+            if (value.Contains("://", StringComparison.Ordinal)) return true;
+            if (value.Contains("/tree/", StringComparison.OrdinalIgnoreCase)) return true;
+            if (value.Contains("/document/", StringComparison.OrdinalIgnoreCase)) return true;
+            if (value.Contains("primary:", StringComparison.OrdinalIgnoreCase)) return true;
+            if (value.Contains("home:", StringComparison.OrdinalIgnoreCase)) return true;
+            if (value.Contains("raw:", StringComparison.OrdinalIgnoreCase)) return true;
+
+            // "<volume>:<rel>" with no separator before the colon, e.g. "1234-5678:DCIM".
+            // A POSIX path with a colon in a file name has a separator first; a Windows drive
+            // letter puts the colon at index 1.
+            int colon = value.IndexOf(':');
+            if (colon > 1)
+            {
+                int separator = value.IndexOfAny(new[] { '/', '\\' });
+                if (separator < 0 || separator > colon) return true;
+            }
+
+            return false;
         }
 
         public static string GetStagingDirectory()
@@ -223,6 +260,92 @@ namespace Fujify.Services
             }
             catch { }
             return ".arw";
+        }
+
+        /// <summary>Staged imports older than this are reclaimed at startup.</summary>
+        internal const int StagingRetentionDays = 7;
+
+        /// <summary>
+        /// A staging path that never overwrites a file another import already staged under the
+        /// same name. Selecting <c>a/IMG_0001.ARW</c> and <c>b/IMG_0001.ARW</c> used to stage both
+        /// onto one path, so the first photo was silently never processed.
+        /// </summary>
+        internal static string GetUniqueStagingPath(string stagingDir, string fileName)
+        {
+            string candidate = Path.Combine(stagingDir, fileName);
+            if (!File.Exists(candidate)) return candidate;
+
+            string name = Path.GetFileNameWithoutExtension(fileName);
+            string ext = Path.GetExtension(fileName);
+            return Path.Combine(stagingDir, $"{name}_{Guid.NewGuid():N}{ext}");
+        }
+
+        /// <summary>
+        /// Copies a stream into the staging directory under a sanitized, unique name. Shared by
+        /// every import dialog so identical file names can no longer replace each other.
+        /// </summary>
+        internal static async Task<string> StageFileAsync(Stream source, string fileName, string stagingDir, CancellationToken ct = default)
+        {
+            string safeName = Path.GetFileName(fileName);
+            if (string.IsNullOrWhiteSpace(safeName))
+            {
+                safeName = $"import_{Guid.NewGuid():N}.raw";
+            }
+
+            foreach (char c in Path.GetInvalidFileNameChars())
+            {
+                safeName = safeName.Replace(c, '_');
+            }
+
+            string destFilePath = GetUniqueStagingPath(stagingDir, safeName);
+            await using (var destStream = File.Create(destFilePath))
+            {
+                await source.CopyToAsync(destStream, ct).ConfigureAwait(false);
+            }
+            return destFilePath;
+        }
+
+        /// <summary>
+        /// Deletes staged imports older than <paramref name="maxAge"/>. Imported originals are
+        /// copied here for SAF sources; without this the app kept every imported RAW forever.
+        /// Age-bounded so a file still in this session's queue is never removed.
+        /// </summary>
+        internal static int CleanupStagingDirectory(string stagingDir, DateTime utcNow, TimeSpan maxAge)
+        {
+            if (!Directory.Exists(stagingDir)) return 0;
+
+            int removed = 0;
+            foreach (string file in Directory.EnumerateFiles(stagingDir))
+            {
+                try
+                {
+                    if (utcNow - File.GetLastWriteTimeUtc(file) < maxAge) continue;
+                    File.Delete(file);
+                    removed++;
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[Fujify] Could not reclaim staged file '{file}': {ex.Message}");
+                }
+            }
+            return removed;
+        }
+
+        /// <summary>Reclaims this platform's staging directory at startup.</summary>
+        internal static int CleanupStagingDirectory()
+        {
+            try
+            {
+                return CleanupStagingDirectory(
+                    GetStagingDirectory(),
+                    DateTime.UtcNow,
+                    TimeSpan.FromDays(StagingRetentionDays));
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Fujify] Staging cleanup skipped: {ex.Message}");
+                return 0;
+            }
         }
 
         public DialogService(ISettingsService? settingsService = null, ILicenseService? licenseService = null)
@@ -481,19 +604,10 @@ namespace Fujify.Services
                             fileName = $"import_{Guid.NewGuid():N}.raw";
                         }
 
-                        // Sanitize filename to avoid any path traversal or invalid characters
-                        fileName = Path.GetFileName(fileName);
-                        foreach (char c in Path.GetInvalidFileNameChars())
-                        {
-                            fileName = fileName.Replace(c, '_');
-                        }
-
-                        string destFilePath = Path.Combine(stagingDir, fileName);
-
+                        string destFilePath;
                         await using (var sourceStream = await file.OpenReadAsync())
-                        await using (var destStream = File.Create(destFilePath))
                         {
-                            await sourceStream.CopyToAsync(destStream);
+                            destFilePath = await StageFileAsync(sourceStream, fileName, stagingDir);
                         }
 
                         // If file has no extension (e.g. Android SAF content URI gave a name without extension),
@@ -503,8 +617,9 @@ namespace Fujify.Services
                             string detectedExt = DetectRawExtension(destFilePath);
                             if (!string.IsNullOrEmpty(detectedExt))
                             {
-                                string newDestPath = Path.ChangeExtension(destFilePath, detectedExt);
-                                if (File.Exists(newDestPath)) File.Delete(newDestPath);
+                                string newDestPath = GetUniqueStagingPath(
+                                    stagingDir,
+                                    Path.ChangeExtension(Path.GetFileName(destFilePath), detectedExt));
                                 File.Move(destFilePath, newDestPath);
                                 destFilePath = newDestPath;
                             }
@@ -625,24 +740,10 @@ namespace Fujify.Services
                             fileName = $"folder_import_{Guid.NewGuid():N}.raw";
                         }
 
-                        fileName = Path.GetFileName(fileName);
-                        foreach (char c in Path.GetInvalidFileNameChars())
-                        {
-                            fileName = fileName.Replace(c, '_');
-                        }
-
-                        string destFilePath = Path.Combine(stagingDir, fileName);
-                        if (File.Exists(destFilePath))
-                        {
-                            string nameWithoutExt = Path.GetFileNameWithoutExtension(fileName);
-                            string itemExt = Path.GetExtension(fileName);
-                            destFilePath = Path.Combine(stagingDir, $"{nameWithoutExt}_{Guid.NewGuid():N}{itemExt}");
-                        }
-
+                        string destFilePath;
                         await using (var sourceStream = await file.OpenReadAsync())
-                        await using (var destStream = File.Create(destFilePath))
                         {
-                            await sourceStream.CopyToAsync(destStream);
+                            destFilePath = await StageFileAsync(sourceStream, fileName, stagingDir);
                         }
 
                         if (string.IsNullOrEmpty(Path.GetExtension(destFilePath)))
@@ -650,8 +751,9 @@ namespace Fujify.Services
                             string detectedExt = DetectRawExtension(destFilePath);
                             if (!string.IsNullOrEmpty(detectedExt))
                             {
-                                string newDestPath = Path.ChangeExtension(destFilePath, detectedExt);
-                                if (File.Exists(newDestPath)) File.Delete(newDestPath);
+                                string newDestPath = GetUniqueStagingPath(
+                                    stagingDir,
+                                    Path.ChangeExtension(Path.GetFileName(destFilePath), detectedExt));
                                 File.Move(destFilePath, newDestPath);
                                 destFilePath = newDestPath;
                             }
@@ -865,10 +967,9 @@ namespace Fujify.Services
 
             // Stream to staging if mobile/SAF
             string stagingDir = GetStagingDirectory();
-            string dest = Path.Combine(stagingDir, file.Name ?? "lut_archive.zip");
+            string dest;
             await using var src = await file.OpenReadAsync();
-            await using var dst = File.Create(dest);
-            await src.CopyToAsync(dst);
+            dest = await StageFileAsync(src, file.Name ?? "lut_archive.zip", stagingDir);
             return dest;
         }
 
@@ -907,10 +1008,9 @@ namespace Fujify.Services
                     continue;
                 }
 
-                string dest = Path.Combine(stagingDir, file.Name ?? $"custom_{Guid.NewGuid():N}.cube");
+                string dest;
                 await using var src = await file.OpenReadAsync();
-                await using var dst = File.Create(dest);
-                await src.CopyToAsync(dst);
+                dest = await StageFileAsync(src, file.Name ?? $"custom_{Guid.NewGuid():N}.cube", stagingDir);
                 result.Add(dest);
             }
 
@@ -952,10 +1052,9 @@ namespace Fujify.Services
                     continue;
                 }
 
-                string dest = Path.Combine(stagingDir, file.Name ?? $"lens_{Guid.NewGuid():N}.lcp");
+                string dest;
                 await using var src = await file.OpenReadAsync();
-                await using var dst = File.Create(dest);
-                await src.CopyToAsync(dst);
+                dest = await StageFileAsync(src, file.Name ?? $"lens_{Guid.NewGuid():N}.lcp", stagingDir);
                 result.Add(dest);
             }
 
@@ -997,10 +1096,9 @@ namespace Fujify.Services
                     continue;
                 }
 
-                string dest = Path.Combine(stagingDir, file.Name ?? $"preset_{Guid.NewGuid():N}.xmp");
+                string dest;
                 await using var src = await file.OpenReadAsync();
-                await using var dst = File.Create(dest);
-                await src.CopyToAsync(dst);
+                dest = await StageFileAsync(src, file.Name ?? $"preset_{Guid.NewGuid():N}.xmp", stagingDir);
                 result.Add(dest);
             }
 

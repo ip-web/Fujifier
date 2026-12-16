@@ -49,9 +49,14 @@ namespace Fujify.Common
         [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern int SHFileOperation(ref SHFILEOPSTRUCT lpFileOp);
 
+        /// <summary>Test-only override of the platform trash attempt.</summary>
+        internal static Func<string, bool>? TrashOperationOverride { get; set; }
+
         /// <summary>
         /// Sends the specified file to the system Recycle Bin / Trash.
-        /// Falls back to standard file deletion if Recycle Bin is unsupported or fails.
+        /// Returns <c>false</c> when the file could not be trashed; it never
+        /// falls back to a permanent delete, because the product promise is
+        /// that originals stay recoverable.
         /// </summary>
         public static bool SendToTrash(string filePath)
         {
@@ -62,6 +67,12 @@ namespace Fujify.Common
 
             try
             {
+                var overrideOperation = TrashOperationOverride;
+                if (overrideOperation != null)
+                {
+                    return overrideOperation(filePath);
+                }
+
                 if (OperatingSystem.IsWindows())
                 {
                     return SendToTrashWindows(filePath);
@@ -76,22 +87,13 @@ namespace Fujify.Common
                 }
                 else
                 {
-                    File.Delete(filePath);
-                    return true;
+                    return SendToTrashPortable(filePath);
                 }
             }
             catch (Exception ex)
             {
                 Debug.WriteLine($"[FileTrashHelper] SendToTrash exception: {ex.Message}");
-                try
-                {
-                    File.Delete(filePath);
-                    return true;
-                }
-                catch
-                {
-                    return false;
-                }
+                return false;
             }
         }
 
@@ -123,9 +125,37 @@ namespace Fujify.Common
                 Debug.WriteLine($"[FileTrashHelper] Windows Recycle Bin error: {ex.Message}");
             }
 
-            // Fallback to regular delete if recycle bin was unavailable or failed
-            File.Delete(filePath);
-            return true;
+            // No permanent-delete fallback: the caller keeps the file and reports the failure.
+            return false;
+        }
+
+        /// <summary>
+        /// Explicit, user-requested deletion of a file the app itself created (a camera capture
+        /// in the gallery). Trash is used when the platform offers it, otherwise the file is
+        /// removed because the user asked for deletion. Originals must never use this method.
+        /// </summary>
+        public static bool DeleteUserCreatedFile(string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            {
+                return false;
+            }
+
+            if (SendToTrash(filePath))
+            {
+                return true;
+            }
+
+            try
+            {
+                File.Delete(filePath);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[FileTrashHelper] DeleteUserCreatedFile failed: {ex.Message}");
+                return false;
+            }
         }
 
         private static bool SendToTrashMac(string filePath)
@@ -147,7 +177,7 @@ namespace Fujify.Common
                 if (proc != null)
                 {
                     proc.WaitForExit(3000);
-                    if (proc.ExitCode == 0 && !File.Exists(fullPath))
+                    if (proc.HasExited && proc.ExitCode == 0 && !File.Exists(fullPath))
                     {
                         return true;
                     }
@@ -158,7 +188,7 @@ namespace Fujify.Common
                 Debug.WriteLine($"[FileTrashHelper] macOS Finder Trash error: {ex.Message}");
             }
 
-            // Fallback: move to ~/.Trash
+            // A manual move into ~/.Trash is still trash, not a delete.
             try
             {
                 string trashDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".Trash");
@@ -177,10 +207,12 @@ namespace Fujify.Common
                     return true;
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[FileTrashHelper] macOS ~/.Trash fallback error: {ex.Message}");
+            }
 
-            File.Delete(filePath);
-            return true;
+            return false;
         }
 
         private static bool SendToTrashLinux(string filePath)
@@ -202,9 +234,15 @@ namespace Fujify.Common
                 if (proc != null)
                 {
                     proc.WaitForExit(3000);
-                    if (proc.ExitCode == 0 && !File.Exists(fullPath))
+                    if (proc.HasExited && proc.ExitCode == 0 && !File.Exists(fullPath))
                     {
                         return true;
+                    }
+
+                    // Do not fall through while gio may still be moving the file.
+                    if (!proc.HasExited)
+                    {
+                        try { proc.Kill(entireProcessTree: true); } catch { }
                     }
                 }
             }
@@ -213,9 +251,52 @@ namespace Fujify.Common
                 Debug.WriteLine($"[FileTrashHelper] Linux gio trash error: {ex.Message}");
             }
 
-            File.Delete(filePath);
-            return true;
+            return SendToTrashPortable(filePath);
+        }
+
+        /// <summary>
+        /// XDG Trash fallback: moving the file into <c>~/.local/share/Trash/files</c> with a
+        /// matching <c>.trashinfo</c> descriptor keeps it recoverable where <c>gio</c> is absent.
+        /// </summary>
+        private static bool SendToTrashPortable(string filePath)
+        {
+            try
+            {
+                string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (string.IsNullOrWhiteSpace(home)) return false;
+
+                string trashRoot = Path.Combine(home, ".local", "share", "Trash");
+                string filesDir = Path.Combine(trashRoot, "files");
+                string infoDir = Path.Combine(trashRoot, "info");
+                Directory.CreateDirectory(filesDir);
+                Directory.CreateDirectory(infoDir);
+
+                string fileName = Path.GetFileName(filePath);
+                string target = Path.Combine(filesDir, fileName);
+                string infoPath = Path.Combine(infoDir, fileName + ".trashinfo");
+                int counter = 1;
+                while (File.Exists(target) || File.Exists(infoPath))
+                {
+                    string nameOnly = Path.GetFileNameWithoutExtension(fileName);
+                    string ext = Path.GetExtension(fileName);
+                    target = Path.Combine(filesDir, $"{nameOnly}_{counter}{ext}");
+                    infoPath = Path.Combine(infoDir, $"{nameOnly}_{counter}{ext}.trashinfo");
+                    counter++;
+                }
+
+                File.Move(filePath, target);
+
+                string info = "[Trash Info]\n"
+                    + $"Path={Uri.EscapeDataString(Path.GetFullPath(filePath))}\n"
+                    + $"DeletionDate={DateTime.Now:yyyy-MM-ddTHH:mm:ss}\n";
+                File.WriteAllText(infoPath, info);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[FileTrashHelper] Portable trash error: {ex.Message}");
+                return false;
+            }
         }
     }
 }
-

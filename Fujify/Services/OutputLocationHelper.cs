@@ -34,7 +34,9 @@ namespace Fujify.Services
         {
             string sourceDir = Path.GetDirectoryName(sourceFilePath) ?? string.Empty;
             string baseDir = !string.IsNullOrEmpty(customOutputFolder)
-                ? DialogService.ResolveAndroidStoragePathString(customOutputFolder)
+                ? (OperatingSystem.IsAndroid()
+                    ? DialogService.ResolveAndroidStoragePathString(customOutputFolder)
+                    : customOutputFolder)
                 : sourceDir;
 
             if (!createSubfolder)
@@ -103,4 +105,3 @@ namespace Fujify.Services
         }
     }
 }
-

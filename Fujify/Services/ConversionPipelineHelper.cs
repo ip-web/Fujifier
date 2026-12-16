@@ -19,6 +19,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -43,6 +44,12 @@ namespace Fujify.Services
     /// <summary>
     /// Shared single-file conversion, metadata injection, integrity check, rollback, and cleanup pipeline
     /// used consistently by the desktop/mobile GUI, Quick Process window, and CLI runner.
+    ///
+    /// Safety rules that this method must keep (see Fujify/AGENTS.md):
+    /// - a backup of the original is never deleted or overwritten to make room for a new one;
+    /// - a destination file this operation did not create is never deleted on failure;
+    /// - an original is only ever sent to the system trash, never permanently deleted, and a
+    ///   trash failure fails the operation with a visible message instead of falling back.
     /// </summary>
     public static class ConversionPipelineHelper
     {
@@ -64,6 +71,24 @@ namespace Fujify.Services
             return newFilePath;
         }
 
+        /// <summary>
+        /// Picks the backup path for the original. The first conversion keeps the documented
+        /// <c>&lt;name&gt;ORIG&lt;ext&gt;</c> name; when that backup already exists (a re-conversion)
+        /// the new backup gets a unique timestamped name so the existing backup is never touched.
+        /// </summary>
+        internal static string GetBackupPath(string directory, string baseName, string extension)
+        {
+            string documented = Path.Combine(directory, $"{baseName}ORIG{extension}");
+            if (!File.Exists(documented))
+            {
+                return documented;
+            }
+
+            string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+            string stamped = Path.Combine(directory, $"{baseName}ORIG_{stamp}{extension}");
+            return File.Exists(stamped) ? GetUniqueFilePath(stamped) : stamped;
+        }
+
         private static void EnsureDirectoryExists(string? filePath)
         {
             string? dir = Path.GetDirectoryName(filePath);
@@ -83,6 +108,21 @@ namespace Fujify.Services
             }
         }
 
+        /// <summary>
+        /// Sends an original to the system trash. A failure keeps the file in place and fails the
+        /// operation with a localized, visible message; there is no permanent-delete fallback.
+        /// </summary>
+        private static void TrashOriginalOrThrow(string filePath)
+        {
+            if (!File.Exists(filePath)) return;
+
+            if (!FileTrashHelper.SendToTrash(filePath))
+            {
+                throw new InvalidOperationException(
+                    LocalizationManager.TrFormat("TrashFailedOriginalKept", filePath));
+            }
+        }
+
         public static async Task<string> ExecuteSingleConversionAsync(
             SingleConversionRequest request,
             IRawConverterService rawConverterService,
@@ -96,11 +136,11 @@ namespace Fujify.Services
             bool createBackup = request.CreateBackup;
             string inputDir = Path.GetDirectoryName(filePath) ?? string.Empty;
             string outputDir = Path.GetDirectoryName(finalDestFilePath) ?? string.Empty;
-            bool isSameFolder = string.Equals(Path.GetFullPath(inputDir), Path.GetFullPath(outputDir), StringComparison.OrdinalIgnoreCase);
+            bool isSameFolder = PathUtil.PathEquals(inputDir, outputDir);
 
             string targetExt = request.IsCaptureOneMode ? ".raf" : ".dng";
             bool isOriginallyTarget = filePath.EndsWith(targetExt, StringComparison.OrdinalIgnoreCase);
-            bool isExactSameFilePath = isOriginallyTarget && string.Equals(Path.GetFullPath(filePath), Path.GetFullPath(finalDestFilePath), StringComparison.OrdinalIgnoreCase);
+            bool isExactSameFilePath = isOriginallyTarget && PathUtil.PathEquals(filePath, finalDestFilePath);
 
             if (request.IsCaptureOneMode)
             {
@@ -116,44 +156,50 @@ namespace Fujify.Services
                     if (isExactSameFilePath && createBackup && isSameFolder)
                     {
                         string origBaseName = Path.GetFileNameWithoutExtension(filePath);
-                        string origBackup = Path.Combine(inputDir, $"{origBaseName}ORIG.RAF");
-                        if (File.Exists(origBackup)) File.Delete(origBackup);
+                        string origBackup = GetBackupPath(inputDir, origBaseName, ".RAF");
                         File.Move(filePath, origBackup);
                         sourceForPatch = origBackup;
                     }
 
-                    var patchResult = await rafConverterService.PatchModelAsync(sourceForPatch, finalDestFilePath, targetModel, ct);
-                    if (!patchResult.Success)
+                    // A destination that existed before this operation (and is not the source
+                    // itself) must never be deleted on failure.
+                    bool destinationPreExisted = File.Exists(finalDestFilePath) && !PathUtil.PathEquals(filePath, finalDestFilePath);
+                    bool destinationIsSource = PathUtil.PathEquals(sourceForPatch, finalDestFilePath);
+
+                    try
                     {
+                        var patchResult = await rafConverterService.PatchModelAsync(sourceForPatch, finalDestFilePath, targetModel, ct);
+                        if (!patchResult.Success)
+                        {
+                            throw new InvalidOperationException(patchResult.ErrorMessage ?? "RAF model patch failed");
+                        }
+
+                        if (request.VerifyFileIntegrity)
+                        {
+                            request.StatusCallback?.Invoke("Verifying file integrity");
+                            var integrity = await fileIntegrityService.VerifyIntegrityAsync(finalDestFilePath, ct);
+                            if (!integrity.IsValid)
+                            {
+                                throw new InvalidOperationException($"File integrity check failed: {integrity.ErrorMessage}");
+                            }
+                        }
+
+                        if (!createBackup && !destinationIsSource)
+                        {
+                            TrashOriginalOrThrow(sourceForPatch);
+                        }
+                    }
+                    catch
+                    {
+                        if (!destinationPreExisted && !destinationIsSource && File.Exists(finalDestFilePath))
+                        {
+                            try { File.Delete(finalDestFilePath); } catch { }
+                        }
                         if (isExactSameFilePath && createBackup && isSameFolder && File.Exists(sourceForPatch) && !File.Exists(filePath))
                         {
                             try { File.Move(sourceForPatch, filePath); } catch { }
                         }
-                        throw new InvalidOperationException(patchResult.ErrorMessage ?? "RAF model patch failed");
-                    }
-
-                    if (request.VerifyFileIntegrity)
-                    {
-                        request.StatusCallback?.Invoke("Verifying file integrity");
-                        var integrity = await fileIntegrityService.VerifyIntegrityAsync(finalDestFilePath, ct);
-                        if (!integrity.IsValid)
-                        {
-                            string err = $"File integrity check failed: {integrity.ErrorMessage}";
-                            if (File.Exists(finalDestFilePath) && !string.Equals(Path.GetFullPath(sourceForPatch), Path.GetFullPath(finalDestFilePath), StringComparison.OrdinalIgnoreCase))
-                            {
-                                try { File.Delete(finalDestFilePath); } catch { }
-                            }
-                            if (isExactSameFilePath && createBackup && isSameFolder && File.Exists(sourceForPatch) && !File.Exists(filePath))
-                            {
-                                try { File.Move(sourceForPatch, filePath); } catch { }
-                            }
-                            throw new InvalidOperationException(err);
-                        }
-                    }
-
-                    if (!createBackup && !string.Equals(Path.GetFullPath(sourceForPatch), Path.GetFullPath(finalDestFilePath), StringComparison.OrdinalIgnoreCase))
-                    {
-                        FileTrashHelper.SendToTrash(sourceForPatch);
+                        throw;
                     }
 
                     return finalDestFilePath;
@@ -168,9 +214,16 @@ namespace Fujify.Services
                 EnsureDirectoryExists(finalDestFilePath);
                 request.StatusCallback?.Invoke(LocalizationManager.Tr("ConvertingToRaf"));
 
+                bool convertedDestPreExisted = File.Exists(finalDestFilePath) && !PathUtil.PathEquals(filePath, finalDestFilePath);
+                bool convertedDestIsSource = PathUtil.PathEquals(filePath, finalDestFilePath);
+
                 var rafResult = await rafConverterService.ConvertToRafAsync(filePath, finalDestFilePath, resolvedContainer, null, ct);
                 if (!rafResult.Success || string.IsNullOrEmpty(rafResult.OutputRafPath))
                 {
+                    if (!convertedDestPreExisted && !convertedDestIsSource && File.Exists(finalDestFilePath))
+                    {
+                        try { File.Delete(finalDestFilePath); } catch { }
+                    }
                     throw new InvalidOperationException(rafResult.ErrorMessage ?? "Conversion to RAF failed");
                 }
 
@@ -181,7 +234,7 @@ namespace Fujify.Services
                     if (!integrity.IsValid)
                     {
                         string err = $"File integrity check failed: {integrity.ErrorMessage}";
-                        if (File.Exists(finalDestFilePath) && !string.Equals(Path.GetFullPath(filePath), Path.GetFullPath(finalDestFilePath), StringComparison.OrdinalIgnoreCase))
+                        if (!convertedDestPreExisted && !convertedDestIsSource && File.Exists(finalDestFilePath))
                         {
                             try { File.Delete(finalDestFilePath); } catch { }
                         }
@@ -189,9 +242,20 @@ namespace Fujify.Services
                     }
                 }
 
-                if (!createBackup)
+                if (!createBackup && !convertedDestIsSource)
                 {
-                    FileTrashHelper.SendToTrash(filePath);
+                    try
+                    {
+                        TrashOriginalOrThrow(filePath);
+                    }
+                    catch
+                    {
+                        if (!convertedDestPreExisted && File.Exists(finalDestFilePath))
+                        {
+                            try { File.Delete(finalDestFilePath); } catch { }
+                        }
+                        throw;
+                    }
                 }
 
                 return finalDestFilePath;
@@ -202,16 +266,16 @@ namespace Fujify.Services
             string? tempInPlaceOutputFile = null;
             string? origBackupPath = null;
 
+            // The raw converter overwrites the destination when it already exists; rollback must
+            // not delete a file that was there before this operation started.
+            bool dngDestinationPreExisted = File.Exists(finalDestFilePath) && !PathUtil.PathEquals(filePath, finalDestFilePath);
+
             if (isOriginallyDng)
             {
                 if (createBackup && isSameFolder)
                 {
                     string origBaseName = Path.GetFileNameWithoutExtension(filePath);
-                    origBackupPath = Path.Combine(inputDir, $"{origBaseName}ORIG.DNG");
-                    if (File.Exists(origBackupPath))
-                    {
-                        File.Delete(origBackupPath);
-                    }
+                    origBackupPath = GetBackupPath(inputDir, origBaseName, ".DNG");
                     File.Move(filePath, origBackupPath);
                     dngFilePath = origBackupPath;
                 }
@@ -245,7 +309,7 @@ namespace Fujify.Services
                     request.StatusCallback?.Invoke("Conversion successful");
                 }
 
-                string? customOutputPath = tempInPlaceOutputFile ?? ((!string.IsNullOrEmpty(request.OutputFolder) || finalDestFilePath != dngFilePath)
+                string? customOutputPath = tempInPlaceOutputFile ?? ((!string.IsNullOrEmpty(request.OutputFolder) || !PathUtil.PathEquals(finalDestFilePath, dngFilePath))
                     ? finalDestFilePath
                     : null);
 
@@ -285,29 +349,33 @@ namespace Fujify.Services
 
                 if (!string.IsNullOrEmpty(tempInPlaceOutputFile))
                 {
-                    FileTrashHelper.SendToTrash(filePath);
+                    // Move the processed temp over the source only after the original is safely
+                    // in the trash; a trash failure keeps the original and drops the temp copy.
+                    TrashOriginalOrThrow(filePath);
                     File.Move(tempInPlaceOutputFile, finalDestFilePath, overwrite: true);
                 }
                 else if (!createBackup)
                 {
-                    FileTrashHelper.SendToTrash(filePath);
-
+                    // The sidecar belongs to the original: trash it first so a raw that cannot be
+                    // trashed still has its sidecar, then move the raw itself.
                     string? origSidecar = DngMetadataEditor.FindSidecarXmp(filePath);
                     if (!string.IsNullOrEmpty(origSidecar) && File.Exists(origSidecar))
                     {
                         string targetSidecar = Path.ChangeExtension(finalDestFilePath, ".xmp");
-                        if (!string.Equals(Path.GetFullPath(origSidecar), Path.GetFullPath(targetSidecar), StringComparison.OrdinalIgnoreCase))
+                        if (!PathUtil.PathEquals(origSidecar, targetSidecar))
                         {
-                            FileTrashHelper.SendToTrash(origSidecar);
+                            TrashOriginalOrThrow(origSidecar);
                         }
                     }
+
+                    TrashOriginalOrThrow(filePath);
                 }
 
                 return finalDestFilePath;
             }
             catch
             {
-                if (!isOriginallyDng && !string.IsNullOrEmpty(finalDestFilePath) && File.Exists(finalDestFilePath))
+                if (!isOriginallyDng && !dngDestinationPreExisted && !string.IsNullOrEmpty(finalDestFilePath) && File.Exists(finalDestFilePath))
                 {
                     try { File.Delete(finalDestFilePath); } catch { }
                 }

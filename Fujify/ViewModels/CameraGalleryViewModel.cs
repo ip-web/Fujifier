@@ -891,7 +891,9 @@ namespace Fujify.ViewModels
         {
             try
             {
-                var delete = _deleteFile ?? FileTrashHelper.SendToTrash;
+                // A capture delete is an explicit user action on an app-created file, not the
+                // trash-only rule that protects conversion originals.
+                var delete = _deleteFile ?? FileTrashHelper.DeleteUserCreatedFile;
                 bool deleted = delete(item.FilePath);
                 if (!deleted)
                 {

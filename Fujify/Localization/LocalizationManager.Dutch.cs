@@ -354,6 +354,7 @@ namespace Fujify.Localization
                 ["ConversionModeCaptureOne"] = "Capture One (RAF)",
                 ["ConvertingToRaf"] = "Converteren naar RAF-container...",
                 ["MissingRafContainerError"] = "Capture One-modus vereist een referentie-RAF-container. Configureer deze in Instellingen.",
+                ["TrashFailedOriginalKept"] = "Het origineel kon niet naar de prullenbak worden verplaatst en is bewaard op {0}. De conversie is gestopt en er is geen bestand verwijderd.",
                 ["OpenInCaptureOne"] = "Openen in Capture One",
                 ["AutoOpenInCaptureOne"] = "Geconverteerde foto's automatisch openen in Capture One",
                 ["AutoOpenInCaptureOneDesc"] = "Start Capture One automatisch met verwerkte RAF's",

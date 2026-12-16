@@ -397,7 +397,8 @@ namespace Fujify.Tests
                     "AddFiles", "AddFolder", "ClearQueue", "DropPhotosHere",
                     "Close", "Cancel", "Save", "Done", "GotIt", "GetPro", "BuyPro",
                     "NonWorkingCameras", "PartiallyWorkingCameras", "FreeTierDialogTitle",
-                    "FileConflictTitle", "NewVersionAvailable", "Updates"
+                    "FileConflictTitle", "NewVersionAvailable", "Updates",
+                    "TrashFailedOriginalKept"
                 };
 
                 foreach (var key in criticalKeys)
