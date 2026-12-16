@@ -630,6 +630,96 @@ namespace Fujify.Tests
             }
         }
 
+        [Fact]
+        public void EnumerateFolderFiles_FiltersSupportedExtensions_AndCapsResults()
+        {
+            string root = Path.Combine(Path.GetTempPath(), $"fujify_enum_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(Path.Combine(root, "nested"));
+            try
+            {
+                for (int i = 0; i < 8; i++)
+                {
+                    File.WriteAllBytes(Path.Combine(root, $"IMG_{i}.RAF"), [1]);
+                    File.WriteAllText(Path.Combine(root, $"note_{i}.txt"), "x");
+                }
+                File.WriteAllBytes(Path.Combine(root, "nested", "SUB.RAF"), [1]);
+
+                var filtered = DialogService.EnumerateFolderFiles(root, new[] { ".raf" }, maxFiles: 100, CancellationToken.None);
+                Assert.Equal(9, filtered.Count);
+                Assert.All(filtered, f => Assert.Equal(".raf", Path.GetExtension(f).ToLowerInvariant()));
+
+                var capped = DialogService.EnumerateFolderFiles(root, new[] { ".raf" }, maxFiles: 4, CancellationToken.None);
+                Assert.Equal(4, capped.Count);
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void EnumerateFolderFiles_DoesNotFollowDirectoryReparsePointCycles()
+        {
+            string root = Path.Combine(Path.GetTempPath(), $"fujify_enumcycle_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(Path.Combine(root, "sub"));
+            try
+            {
+                File.WriteAllBytes(Path.Combine(root, "TOP.RAF"), [1]);
+                File.WriteAllBytes(Path.Combine(root, "sub", "DEEP.RAF"), [1]);
+
+                string loop = Path.Combine(root, "loop");
+                bool linked = false;
+                try
+                {
+                    // A symlink back to the root: following it would recurse forever.
+                    Directory.CreateSymbolicLink(loop, root);
+                    linked = true;
+                }
+                catch
+                {
+                    // Creating links needs privileges on some systems; the plain walk still runs.
+                }
+
+                try
+                {
+                    var files = DialogService.EnumerateFolderFiles(root, new[] { ".raf" }, maxFiles: 100, CancellationToken.None);
+                    Assert.Equal(2, files.Count);
+                    Assert.DoesNotContain(files, f => f.StartsWith(loop, StringComparison.OrdinalIgnoreCase));
+                }
+                finally
+                {
+                    if (linked)
+                    {
+                        try { Directory.Delete(loop); } catch { }
+                    }
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void EnumerateFolderFiles_HonoursCancellation()
+        {
+            string root = Path.Combine(Path.GetTempPath(), $"fujify_enumcancel_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(root);
+            try
+            {
+                File.WriteAllBytes(Path.Combine(root, "A.RAF"), [1]);
+                using var cts = new CancellationTokenSource();
+                cts.Cancel();
+
+                Assert.Throws<OperationCanceledException>(
+                    () => DialogService.EnumerateFolderFiles(root, null, maxFiles: 100, cts.Token));
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
         private class MockRawConverter : IRawConverterService
         {
             public Func<string, bool, string?, bool, ConversionResult>? OnConvert { get; set; }
