@@ -568,12 +568,17 @@ namespace Fujify.Services.PhotoEditor
         private readonly long _memoryBudgetOverride;
         private readonly object _queueLock = new();
         private readonly object _renderLock = new();
+        private readonly object _teardownLock = new();
         private readonly object _warmStateLock = new();
 
         private ViewportHostRequest? _pending;
         private TaskCompletionSource<ViewportHostResult>? _pendingTcs;
         private bool _workerRunning;
         private volatile bool _disposed;
+        // Set by Dispose when the render lock is busy: the holder destroys the
+        // slots when it finishes instead of making the caller wait.
+        private volatile bool _dropRequested;
+        private TaskCompletionSource? _teardownTcs;
         // Advisory suspend flag: written under _queueLock, read by the warm
         // loop under _warmStateLock and by WarmLocked without a lock. It is
         // volatile so a suspend is observed promptly; the queued work is
@@ -594,6 +599,12 @@ namespace Fujify.Services.PhotoEditor
         private long _residentBytes;
         private long _memoryBudgetBytes;
         private bool _budgetResolved;
+        // The viewport the last warm or frame produced. It is the last resort
+        // for the memory budget, so an oversized slot can stay resident.
+        private ViewportHostRole? _lastProducedRole;
+        private ViewportHostRole? _oversizedKeepLoggedRole;
+        private long _oversizedKeepNotes;
+        private string? _lastOversizedKeepNote;
 
         private GreyCardViewportAdapter? _adapter;
         private bool _adapterQueried;
@@ -745,6 +756,24 @@ namespace Fujify.Services.PhotoEditor
         internal string? LastEvictionNote => _lastEvictionNote;
         internal long ResidentBytes => Interlocked.Read(ref _residentBytes);
         internal long MemoryBudgetBytes => _memoryBudgetBytes;
+        internal long OversizedKeepNotes => Interlocked.Read(ref _oversizedKeepNotes);
+        internal string? LastOversizedKeepNote => _lastOversizedKeepNote;
+
+        /// <summary>Completes once every native viewport of this host has been
+        /// destroyed. Dispose returns immediately even when a warm or a frame
+        /// holds the render lock; the caller awaits this before releasing the
+        /// open image the viewport was built from. Already complete before the
+        /// first Dispose.</summary>
+        public Task TeardownTask
+        {
+            get
+            {
+                lock (_teardownLock)
+                {
+                    return _teardownTcs?.Task ?? Task.CompletedTask;
+                }
+            }
+        }
 
         internal bool IsViewportWarm(ViewportHostRole role)
         {
@@ -925,6 +954,7 @@ namespace Fujify.Services.PhotoEditor
                     }
                 }
 
+                bool stop = false;
                 lock (_renderLock)
                 {
                     try
@@ -936,7 +966,17 @@ namespace Fujify.Services.PhotoEditor
                         RecordWarmFailure(
                             work.Request, $"the viewport could not be warmed: {ex.Message}");
                     }
+                    finally
+                    {
+                        // Dispose could not take the lock while this warm held
+                        // it. The slots belong to the lock, so this is the
+                        // last place that can destroy them before the image
+                        // handle is released.
+                        stop = _disposed || _dropRequested;
+                        if (stop) DropAllSlotsAndCompleteTeardownLocked();
+                    }
                 }
+                if (stop) return;
             }
         }
 
@@ -1083,6 +1123,7 @@ namespace Fujify.Services.PhotoEditor
             slot.HasSource = true;
             slot.SourceBytes = (long)linear.LongLength * sizeof(float);
             slot.LastUsed = ++_lastUsed;
+            _lastProducedRole = role;
             slot.GpuBytes = _api.QueryMemory(slot.Viewport);
             _lastMode = slot.Mode;
             lock (_warmStateLock)
@@ -1212,7 +1253,12 @@ namespace Fujify.Services.PhotoEditor
             }
             try
             {
-                return RenderCoreLocked(request);
+                ViewportHostResult result = RenderCoreLocked(request);
+                if (_disposed || _dropRequested)
+                {
+                    DropAllSlotsAndCompleteTeardownLocked();
+                }
+                return result;
             }
             finally
             {
@@ -1346,6 +1392,7 @@ namespace Fujify.Services.PhotoEditor
             }
 
             slot.LastUsed = ++_lastUsed;
+            _lastProducedRole = role;
             slot.GpuBytes = _api.QueryMemory(slot.Viewport);
             _lastMode = slot.Mode;
             EnforceBudgetLocked();
@@ -1489,6 +1536,8 @@ namespace Fujify.Services.PhotoEditor
             ViewportSlot? slot = _slots[(int)role];
             if (slot == null) return;
             _slots[(int)role] = null;
+            if (_lastProducedRole == role) _lastProducedRole = null;
+            if (_oversizedKeepLoggedRole == role) _oversizedKeepLoggedRole = null;
             slot.HasSource = false;
             slot.SourceBytes = 0;
             if (slot.Viewport != IntPtr.Zero)
@@ -1504,6 +1553,33 @@ namespace Fujify.Services.PhotoEditor
             {
                 DropSlotLocked((ViewportHostRole)i);
             }
+        }
+
+        private void DropAllSlotsAndCompleteTeardownLocked()
+        {
+            try
+            {
+                DropAllSlotsLocked();
+            }
+            finally
+            {
+                CompleteTeardownLocked();
+            }
+        }
+
+        /// <summary>Completes <see cref="TeardownTask"/> once a dispose that
+        /// deferred the drop has run its destroy. Called only while holding
+        /// the render lock.</summary>
+        private void CompleteTeardownLocked()
+        {
+            if (!_dropRequested) return;
+            _dropRequested = false;
+            TaskCompletionSource? teardown;
+            lock (_teardownLock)
+            {
+                teardown = _teardownTcs;
+            }
+            teardown?.TrySetResult();
         }
 
         private static long SlotResidentBytes(ViewportSlot slot) =>
@@ -1542,19 +1618,38 @@ namespace Fujify.Services.PhotoEditor
             long total = TotalResidentBytesLocked();
             while (total > budget)
             {
+                int resident = 0;
+                for (int i = 0; i < _slots.Length; i++)
+                {
+                    if (_slots[i] != null) resident++;
+                }
+                if (resident <= 1)
+                {
+                    // One slot alone is over budget. Keeping it is the owner
+                    // decision: evicting it here would re-develop the source
+                    // on every frame because the next request finds it cold.
+                    if (resident == 1) LogOversizedSoleSlotLocked(budget, total);
+                    break;
+                }
                 ViewportSlot? victim = null;
                 long least = long.MaxValue;
                 for (int i = 0; i < _slots.Length; i++)
                 {
                     ViewportSlot? candidate = _slots[i];
                     if (candidate == null) continue;
+                    // The slot the last warm or frame produced is the last
+                    // resort: evict the other role first (C2-005).
+                    if (resident > 1 && _lastProducedRole == candidate.Role) continue;
                     if (candidate.LastUsed < least)
                     {
                         least = candidate.LastUsed;
                         victim = candidate;
                     }
                 }
-                if (victim == null) break;
+                if (victim == null)
+                {
+                    break;
+                }
                 long bytes = SlotResidentBytes(victim);
                 string roleName = victim.Role == ViewportHostRole.Fit ? "fit" : "roi";
                 DropSlotLocked(victim.Role);
@@ -1567,6 +1662,29 @@ namespace Fujify.Services.PhotoEditor
                 total = TotalResidentBytesLocked();
             }
             Interlocked.Exchange(ref _residentBytes, total);
+        }
+
+        /// <summary>Records the one oversized slot that was kept as the only
+        /// resident. Logged once per kept slot, not once per frame.</summary>
+        private void LogOversizedSoleSlotLocked(long budget, long total)
+        {
+            ViewportSlot? only = null;
+            for (int i = 0; i < _slots.Length; i++)
+            {
+                if (_slots[i] == null) continue;
+                only = _slots[i];
+                break;
+            }
+            if (only == null || _oversizedKeepLoggedRole == only.Role) return;
+            _oversizedKeepLoggedRole = only.Role;
+            Interlocked.Increment(ref _oversizedKeepNotes);
+            string roleName = only.Role == ViewportHostRole.Fit ? "fit" : "roi";
+            _lastOversizedKeepNote = string.Create(
+                CultureInfo.InvariantCulture,
+                $"kept oversized {roleName} viewport ({SlotResidentBytes(only) / (1024 * 1024)} MiB) " +
+                $"as only resident; memory budget {budget / (1024 * 1024)} MiB exceeded " +
+                $"({total / (1024 * 1024)} MiB resident)");
+            AppLog.Warn("GreyCardViewportHost", _lastOversizedKeepNote);
         }
 
         private ViewportHostResult Fail(
@@ -1593,7 +1711,7 @@ namespace Fujify.Services.PhotoEditor
                     reason = ViewportSessionSafety.CpuReason;
                 }
                 _failedReason = reason;
-                DropAllSlotsLocked();
+                DropAllSlotsAndCompleteTeardownLocked();
                 lock (_warmStateLock)
                 {
                     _warmQueue.Clear();
@@ -1703,10 +1821,46 @@ namespace Fujify.Services.PhotoEditor
             {
                 _warmQueue.Clear();
             }
-            lock (_renderLock)
+
+            lock (_teardownLock)
             {
-                DropAllSlotsLocked();
+                _dropRequested = true;
+                _teardownTcs ??= new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
             }
+
+            if (Monitor.TryEnter(_renderLock))
+            {
+                try
+                {
+                    DropAllSlotsLocked();
+                }
+                finally
+                {
+                    CompleteTeardownLocked();
+                    Monitor.Exit(_renderLock);
+                }
+                return;
+            }
+
+            // A warm or a frame holds the lock: it destroys the slots when it
+            // finishes (see WarmLoop and RenderCore). This fallback covers a
+            // short holder that never reaches those checks, so TeardownTask
+            // always completes once the lock is free.
+            _ = Task.Run(() =>
+            {
+                lock (_renderLock)
+                {
+                    try
+                    {
+                        DropAllSlotsLocked();
+                    }
+                    finally
+                    {
+                        CompleteTeardownLocked();
+                    }
+                }
+            });
         }
     }
 }

@@ -122,7 +122,6 @@ namespace Fujify.Tests
                     roi = await RenderBytesAsync(engine, image, edit, lift,
                         new RenderPreviewRequest(
                             RoiX: x0, RoiY: y0, RoiW: roiW, RoiH: roiH,
-                            UseFullResolution: true,
                             ViewportWidth: vpWidth, ViewportHeight: vpHeight));
                 }
 

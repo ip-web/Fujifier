@@ -337,8 +337,7 @@ namespace Fujify.Tests
             PreviewFrame frame = await engine.RenderPreviewAsync(
                 image, edit, lift, 5500f, 0f,
                 new RenderPreviewRequest(
-                    TargetWidth: image.Width, TargetHeight: image.Height,
-                    UseFullResolution: true),
+                    TargetWidth: image.Width, TargetHeight: image.Height),
                 CancellationToken.None);
             return frame.BgraBytes;
         }

@@ -1212,8 +1212,7 @@ namespace Fujify.ViewModels
                     RoiW = 0,
                     RoiH = 0,
                     TargetWidth = 0,
-                    TargetHeight = 0,
-                    UseFullResolution = true
+                    TargetHeight = 0
                 };
             }
 
@@ -1320,13 +1319,14 @@ namespace Fujify.ViewModels
             // of blocking the caller (often the UI thread) on the render.
             CancelInteractiveDraftRender();
 
+            Task viewportTeardown = Task.CompletedTask;
             if (_viewportHost != null &&
                 (!ReferenceEquals(_activePreviewOpenImage, preview) ||
                  !ReferenceEquals(_activeFullOpenImage, full)))
             {
                 // The source the host uploaded is about to be released:
                 // destroy its device before the image goes away.
-                DisposeViewportHost();
+                viewportTeardown = DisposeViewportHost();
             }
 
             var oldPreview = _activePreviewOpenImage;
@@ -1338,14 +1338,14 @@ namespace Fujify.ViewModels
                 !ReferenceEquals(oldPreview, preview) &&
                 !ReferenceEquals(oldPreview, full))
             {
-                RetireOpenImage(oldPreview);
+                RetireOpenImage(oldPreview, viewportTeardown);
             }
             if (oldFull != null &&
                 !ReferenceEquals(oldFull, preview) &&
                 !ReferenceEquals(oldFull, full))
             {
                 ReleaseRetouchSourceForImage(oldFull);
-                RetireOpenImage(oldFull);
+                RetireOpenImage(oldFull, viewportTeardown);
             }
         }
 
@@ -1356,12 +1356,17 @@ namespace Fujify.ViewModels
         /// thread from waiting on that render while still ordering the
         /// release after the last reader.
         /// </summary>
-        private void RetireOpenImage(IOpenImage image)
+        private void RetireOpenImage(IOpenImage image, Task? after = null)
         {
             Task? draft = _interactiveDraftTask;
+            Task? wait = after;
             if (draft is { IsCompleted: false })
             {
-                _ = draft.ContinueWith(
+                wait = wait is { IsCompleted: false } ? Task.WhenAll(draft, wait) : draft;
+            }
+            if (wait is { IsCompleted: false })
+            {
+                _ = wait.ContinueWith(
                     _ => image.Dispose(), CancellationToken.None,
                     TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                 return;
@@ -4697,8 +4702,7 @@ namespace Fujify.ViewModels
                     compareImage,
                     editSnapshot, baseLift, asShotK, asShotTint,
                     ApplyPreviewCapabilities(new RenderPreviewRequest(
-                        ForceNeutralCompare: true,
-                        ImageAlreadyTransformed: true)),
+                        ForceNeutralCompare: true)),
                     ct).ConfigureAwait(false);
                 if (ct.IsCancellationRequested) return;
                 var rendered = frame.ToRenderedPhotoResult();
@@ -4849,8 +4853,7 @@ namespace Fujify.ViewModels
                 MemoryOpenImage.Wrap(activeRaw, activeRaw, hasFullResolution: false, sourcePath: null),
                 editSnapshot, baseLift, asShotK, asShotTint,
                 ApplyPreviewCapabilities(new RenderPreviewRequest(
-                    ForceNeutralCompare: true,
-                    ImageAlreadyTransformed: true)));
+                    ForceNeutralCompare: true)));
             if (generation != Volatile.Read(ref _compareGeneration) ||
                 !IsComparingOriginal || !ReferenceEquals(SelectedPhoto, photo)) return;
 
@@ -5103,7 +5106,6 @@ namespace Fujify.ViewModels
                     float asShotK = photo.AsShotKelvin;
                     float asShotTint = photo.AsShotTint;
                     bool applyCrop = !IsCropMode;
-                    bool applyStraighten = !IsCropMode;
 
                     int rx, ry, rw, rh;
                     lock (_ctsLock)
@@ -5124,7 +5126,7 @@ namespace Fujify.ViewModels
                                 hasFullResolution: true, sourcePath: null);
                         var (previewW, previewH) = _renderEngineSeam.GetPreviewSizeAsync(
                             roiImage, snapshot, useFullResolution: true,
-                            applyCrop, applyStraighten, ct).GetAwaiter().GetResult();
+                            applyCrop, ct).GetAwaiter().GetResult();
                         int x0 = Math.Clamp(rx, 0, Math.Max(0, previewW - 1));
                         int y0 = Math.Clamp(ry, 0, Math.Max(0, previewH - 1));
                         int cw = Math.Clamp(rw, 1, previewW - x0);
@@ -5141,14 +5143,11 @@ namespace Fujify.ViewModels
                             RoiW: cw,
                             RoiH: ch,
                             ForceNeutralCompare: compare,
-                            IsCroppedCanvas: applyCrop,
                             OverlayMaskId: overlayMaskId,
                             VisualizePointColor: visualizePointColor,
                             OverlayStyle: MaskOverlayStyleMode,
                             VisualizeSpots: false,
                             IsInteractiveDraft: true,
-                            ApplyStraighten: applyStraighten,
-                            UseFullResolution: true,
                             ViewportWidth: vpW,
                             ViewportHeight: vpH,
                             Generation: (ulong)gen));
@@ -5179,7 +5178,7 @@ namespace Fujify.ViewModels
                         var draftImage = _activeSeamDisplayImage
                             ?? MemoryOpenImage.Wrap(srcRaw, srcRaw, hasFullResolution: false, sourcePath: null);
                         var (previewW, previewH) = _renderEngineSeam.GetPreviewSizeAsync(
-                            draftImage, snapshot, useFullResolution: false, applyCrop, applyStraighten,
+                            draftImage, snapshot, useFullResolution: false, applyCrop,
                             ct).GetAwaiter().GetResult();
                         int maxDim = Math.Max(previewW, previewH);
                         float draftScale = Math.Clamp(_interactiveDraftScale, 0.55f, 1.0f);
@@ -5193,13 +5192,11 @@ namespace Fujify.ViewModels
                         bool usedReducedDraft = targetEdge < maxDim;
                         var draftRequest = ApplyPreviewCapabilities(new RenderPreviewRequest(
                             ForceNeutralCompare: compare,
-                            IsCroppedCanvas: applyCrop,
                             OverlayMaskId: overlayMaskId,
                             VisualizePointColor: visualizePointColor,
                             OverlayStyle: MaskOverlayStyleMode,
                             VisualizeSpots: false,
                             IsInteractiveDraft: true,
-                            ApplyStraighten: applyStraighten,
                             DraftMaxEdge: usedReducedDraft ? targetEdge : 0,
                             Generation: (ulong)gen));
                         var draftFrame = _renderEngineSeam.RenderPreviewAsync(
@@ -5584,10 +5581,7 @@ namespace Fujify.ViewModels
                     snapshot.CustomLutId = opt.CustomLutId;
                     var request = ApplyPreviewCapabilities(new RenderPreviewRequest(
                         TargetWidth: tw,
-                        TargetHeight: th,
-                        ImageAlreadyTransformed: true,
-                        ApplyLensCorrection: false,
-                        ApplyStraighten: false));
+                        TargetHeight: th));
                     var frame = await _renderEngineSeam.RenderPreviewAsync(
                         opened, snapshot, baseLift, asShotK, asShotTint, request, ct)
                         .ConfigureAwait(false);
@@ -5660,8 +5654,6 @@ namespace Fujify.ViewModels
             try
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
-                bool applyCrop = !IsCropMode;
-                bool applyStraighten = !IsCropMode;
                 int vpW, vpH;
                 lock (_ctsLock)
                 {
@@ -5676,14 +5668,11 @@ namespace Fujify.ViewModels
                     RoiW: wOut,
                     RoiH: hOut,
                     ForceNeutralCompare: compare,
-                    IsCroppedCanvas: applyCrop,
                     OverlayMaskId: overlayMaskId,
                     VisualizePointColor: visualizePointColor,
                     OverlayStyle: MaskOverlayStyleMode,
                     VisualizeSpots: false,
                     IsInteractiveDraft: false,
-                    ApplyStraighten: applyStraighten,
-                    UseFullResolution: true,
                     ViewportWidth: vpW,
                     ViewportHeight: vpH,
                     Generation: (ulong)gen));
@@ -5876,8 +5865,6 @@ namespace Fujify.ViewModels
             try
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
-                bool applyCrop = !IsCropMode;
-                bool applyStraighten = !IsCropMode;
                 var seamImage = ReferenceEquals(raw, _activeFullRaw)
                     ? _activeSeamFullImage
                     : _activeSeamDisplayImage;
@@ -5891,14 +5878,11 @@ namespace Fujify.ViewModels
                 }
                 var request = ApplyPreviewCapabilities(new RenderPreviewRequest(
                     ForceNeutralCompare: compare,
-                    IsCroppedCanvas: applyCrop,
                     OverlayMaskId: overlayMaskId,
                     VisualizePointColor: visualizePointColor,
                     OverlayStyle: MaskOverlayStyleMode,
                     VisualizeSpots: false,
                     IsInteractiveDraft: false,
-                    ApplyStraighten: applyStraighten,
-                    UseFullResolution: fullFit,
                     // The reduced fit preview falls back to the app's
                     // 1600-long-edge default before the viewport is known.
                     ViewportWidth: fullFit ? 0 : fitVpW,

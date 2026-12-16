@@ -246,7 +246,7 @@ seam);
 
             public Task<(int Width, int Height)> GetPreviewSizeAsync(
                 IOpenImage image, RawEditParameters edit, bool useFullResolution,
-                bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
+                bool applyCrop, CancellationToken ct = default) =>
                 Task.FromResult((512, 384));
 
             public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(

@@ -215,7 +215,6 @@ seam);
                 RawEditParameters edit,
                 bool useFullResolution,
                 bool applyCrop,
-                bool applyStraighten,
                 CancellationToken ct = default) => Task.FromResult((8, 8));
 
             public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(

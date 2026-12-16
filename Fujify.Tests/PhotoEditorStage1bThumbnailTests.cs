@@ -218,7 +218,7 @@ grey);
 
             public Task<(int Width, int Height)> GetPreviewSizeAsync(
                 IOpenImage image, RawEditParameters edit, bool useFullResolution,
-                bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
+                bool applyCrop, CancellationToken ct = default) =>
                 Task.FromResult((image.Width, image.Height));
 
             public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
@@ -283,7 +283,7 @@ grey);
 
             public Task<(int Width, int Height)> GetPreviewSizeAsync(
                 IOpenImage image, RawEditParameters edit, bool useFullResolution,
-                bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
+                bool applyCrop, CancellationToken ct = default) =>
                 Task.FromResult((image.Width, image.Height));
 
             public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(

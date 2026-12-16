@@ -107,7 +107,7 @@ namespace Fujify.Tests
             });
 
             var request = new RenderPreviewRequest(
-                TargetWidth: canvasW, TargetHeight: canvasH, UseFullResolution: true);
+                TargetWidth: canvasW, TargetHeight: canvasH);
             PreviewFrame beforeFrame = await RenderFrameAsync(engine, image, neutral, lift, request);
             PreviewFrame afterFrame = await RenderFrameAsync(engine, image, patched, lift, request);
             byte[] before = beforeFrame.BgraBytes;

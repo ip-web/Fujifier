@@ -1211,7 +1211,6 @@ namespace Fujify.Services.PhotoEditor
             RawEditParameters edit,
             bool useFullResolution,
             bool applyCrop,
-            bool applyStraighten,
             CancellationToken ct = default)
         {
             if (image is not GreyCardOpenImage grey) throw new ArgumentException("Expected a GreyCard image.", nameof(image));

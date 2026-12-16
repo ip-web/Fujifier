@@ -1128,12 +1128,8 @@ namespace Fujify.ViewModels
                     TargetWidth: proxyTargetSize ? fastMaskRaw.Width : 0,
                     TargetHeight: proxyTargetSize ? fastMaskRaw.Height : 0,
                     ForceNeutralCompare: compare,
-                    IsCroppedCanvas: applyCrop,
                     OverlayMaskId: overlayMaskId,
-                    OverlayStyle: MaskOverlayStyleMode,
-                    ApplyStraighten: false,
-                    ApplyLensCorrection: false,
-                    ImageAlreadyTransformed: true)),
+                    OverlayStyle: MaskOverlayStyleMode)),
                 CancellationToken.None).GetAwaiter().GetResult();
             var rendered = maskFrame.ToRenderedPhotoResult();
 

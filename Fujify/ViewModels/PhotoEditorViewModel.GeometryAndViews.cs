@@ -681,16 +681,11 @@ namespace Fujify.ViewModels
 
             long generation = Interlocked.Increment(ref _beforeRenderGeneration);
             var snapshot = photo.EditParameters.Clone();
-            bool applyCrop = !IsCropMode;
-            bool applyStraighten = !IsCropMode;
             var frame = await _renderEngineSeam.RenderPreviewAsync(
                 MemoryOpenImage.Wrap(raw, raw, hasFullResolution: false, sourcePath: null),
                 snapshot, photo.BaseLiftEv, photo.AsShotKelvin, photo.AsShotTint,
                 ApplyPreviewCapabilities(new RenderPreviewRequest(
-                    ForceNeutralCompare: true,
-                    IsCroppedCanvas: applyCrop,
-                    ApplyStraighten: applyStraighten,
-                    ApplyLensCorrection: false))).ConfigureAwait(false);
+                    ForceNeutralCompare: true))).ConfigureAwait(false);
             var rendered = frame.ToRenderedPhotoResult();
 
             UiDispatch.Post(() =>
@@ -804,9 +799,7 @@ namespace Fujify.ViewModels
                 var frame = await _renderEngineSeam.RenderPreviewAsync(
                     openImage,
                     p, lift, k, t,
-                    ApplyPreviewCapabilities(new RenderPreviewRequest(
-                        IsCroppedCanvas: true,
-                        ApplyLensCorrection: false))).ConfigureAwait(false);
+                    ApplyPreviewCapabilities(new RenderPreviewRequest())).ConfigureAwait(false);
                 var rendered = frame.ToRenderedPhotoResult();
 
                 UiDispatch.Post(() =>
