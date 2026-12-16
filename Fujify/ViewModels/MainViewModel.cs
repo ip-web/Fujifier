@@ -513,7 +513,7 @@ namespace Fujify.ViewModels
             {
                 var pending = PendingInitialFiles.ToList();
                 PendingInitialFiles.Clear();
-                Dispatcher.UIThread.Post(async () => await AddFilesAsync(pending));
+                PostAsync(() => AddFilesAsync(pending));
             }
 
             AttachEvents();
@@ -540,6 +540,25 @@ namespace Fujify.ViewModels
             _licenseService.LicenseChanged -= _licenseChangedHandler;
             Services.LicenseService.AnyLicenseChanged -= _anyLicenseChangedHandler;
             LocalizationManager.Instance.LanguageChanged -= _languageChangedHandler;
+        }
+
+        /// <summary>
+        /// Posts an asynchronous operation to the UI thread and observes it: an exception is
+        /// logged instead of escaping an async void dispatcher callback and terminating the app.
+        /// </summary>
+        private void PostAsync(Func<Task> operation)
+        {
+            Dispatcher.UIThread.Post(async () =>
+            {
+                try
+                {
+                    await operation();
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[MainViewModel] Posted operation failed: {ex}");
+                }
+            });
         }
 
         public PhotoEditorViewModel PhotoEditor { get; }
@@ -2579,7 +2598,7 @@ namespace Fujify.ViewModels
 
         public void ImportSharedFiles(IEnumerable<string> filePaths)
         {
-            Dispatcher.UIThread.Post(async () => await AddFilesAsync(filePaths));
+            PostAsync(() => AddFilesAsync(filePaths));
         }
 
         public IReadOnlyList<string> GetAllBatchOutputFiles()
@@ -2688,7 +2707,7 @@ namespace Fujify.ViewModels
                     if (_isConfirmingDisableBackup) return;
                     _isConfirmingDisableBackup = true;
 
-                    Dispatcher.UIThread.Post(async () =>
+                    PostAsync(async () =>
                     {
                         try
                         {
@@ -2708,31 +2727,26 @@ namespace Fujify.ViewModels
                                 {
                                     _preferences.SetBackupOriginalFileDirect(false);
                                 }
-                                OnPropertyChanged(nameof(CreateBackup));
-                                OnPropertyChanged(nameof(QuickSettingsSummary));
                             }
                             else
                             {
-                                // User clicked "Keep Backup" -> restore / keep enabled
-                                _createBackup = false;
-                                OnPropertyChanged(nameof(CreateBackup));
-                                Dispatcher.UIThread.Post(() =>
+                                // User clicked "Keep Backup" -> keep the backup enabled. The toggle
+                                // already moved visually, so the property notification below puts it back.
+                                _createBackup = true;
+                                _settingsService.Settings.BackupOriginalFile = true;
+                                _settingsService.Save();
+                                if (_preferences != null)
                                 {
-                                    _createBackup = true;
-                                    _settingsService.Settings.BackupOriginalFile = true;
-                                    _settingsService.Save();
-                                    if (_preferences != null)
-                                    {
-                                        _preferences.SetBackupOriginalFileDirect(true);
-                                    }
-                                    OnPropertyChanged(nameof(CreateBackup));
-                                    OnPropertyChanged(nameof(QuickSettingsSummary));
-                                }, DispatcherPriority.Input);
+                                    _preferences.SetBackupOriginalFileDirect(true);
+                                }
                             }
                         }
                         finally
                         {
                             _isConfirmingDisableBackup = false;
+                            // Also resynchronizes the toggle if the dialog threw before changing anything.
+                            OnPropertyChanged(nameof(CreateBackup));
+                            OnPropertyChanged(nameof(QuickSettingsSummary));
                         }
                     });
                     return;
@@ -2942,7 +2956,7 @@ namespace Fujify.ViewModels
                             }
                             catch (Exception ex)
                             {
-                                Dispatcher.UIThread.Post(() =>
+                                PostAsync(() =>
                                     _dialogService.ShowMessageAsync(OwnerWindow, "Error", $"Failed to access files in folder: {ex.Message}"));
                             }
                         }
@@ -2955,7 +2969,7 @@ namespace Fujify.ViewModels
 
                 if (filesToAdd.Count == 0 && inputList.Count > 0)
                 {
-                    Dispatcher.UIThread.Post(() =>
+                    PostAsync(() =>
                         _dialogService.ShowMessageAsync(OwnerWindow, "No Supported Photos Found", "No supported RAW or DNG photos could be loaded from the selection."));
                 }
 
@@ -2964,13 +2978,10 @@ namespace Fujify.ViewModels
                 {
                     if (Files.Count >= _licenseService.MaxFreeQueueSize)
                     {
-                        Dispatcher.UIThread.Post(async () =>
-                        {
-                            await _dialogService.ShowMessageAsync(
+                        PostAsync(() => _dialogService.ShowMessageAsync(
                                 OwnerWindow,
                                 "Free Tier Queue Limit",
-                                $"The Free tier of Fujifier allows up to {_licenseService.MaxFreeQueueSize} photos in the queue.\nUpgrade to Fujifier Pro to convert unlimited photos at once!");
-                        });
+                                $"The Free tier of Fujifier allows up to {_licenseService.MaxFreeQueueSize} photos in the queue.\nUpgrade to Fujifier Pro to convert unlimited photos at once!"));
                         return;
                     }
 
@@ -2979,13 +2990,10 @@ namespace Fujify.ViewModels
                     {
                         int skipped = filesToAdd.Count - availableSlots;
                         filesToAdd = filesToAdd.Take(availableSlots).ToList();
-                        Dispatcher.UIThread.Post(async () =>
-                        {
-                            await _dialogService.ShowMessageAsync(
+                        PostAsync(() => _dialogService.ShowMessageAsync(
                                 OwnerWindow,
                                 "Free Tier Limit Applied",
-                                $"Under the Free tier, the queue is capped at {_licenseService.MaxFreeQueueSize} photos. Added {availableSlots} photos ({skipped} skipped).\nUpgrade to Fujifier Pro for unlimited batch processing!");
-                        });
+                                $"Under the Free tier, the queue is capped at {_licenseService.MaxFreeQueueSize} photos. Added {availableSlots} photos ({skipped} skipped).\nUpgrade to Fujifier Pro for unlimited batch processing!"));
                     }
                 }
 
@@ -3004,7 +3012,7 @@ namespace Fujify.ViewModels
                     }
                     else
                     {
-                        Dispatcher.UIThread.Post(() =>
+                        PostAsync(() =>
                             _dialogService.ShowMessageAsync(OwnerWindow, "Unsupported File Format", $"The file format {extension} is not supported."));
                     }
                 }
@@ -3118,7 +3126,7 @@ namespace Fujify.ViewModels
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"[Fujifier] Exception in AddFilesAsync: {ex}");
-                Dispatcher.UIThread.Post(() =>
+                PostAsync(() =>
                     _dialogService.ShowMessageAsync(OwnerWindow, "Import Error", $"Could not import photos: {ex.Message}"));
             }
             finally
