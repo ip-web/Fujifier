@@ -648,7 +648,6 @@ namespace Fujify.Services.PhotoEditor
             private static readonly Guid CLSID_WICImagingFactory = new("cacaf262-9370-4615-a13b-9f5539da4c0a");
             private static readonly Guid IID_IWICImagingFactory = new("ec5ec8a9-c395-4314-9c77-54d7a935ff70");
             private static readonly Guid GUID_ContainerFormatHeif = new("e1e62521-6787-405b-a339-500715b5763f");
-            private static readonly Guid GUID_WICPixelFormat24bppBGR = new("6fddc324-4e03-4bfe-b185-3d77768dc90c");
             private static readonly Guid GUID_WICPixelFormat32bppBGRA = new("6fddc324-4e03-4bfe-b185-3d77768dc90f");
 
             private const uint CLSCTX_INPROC_SERVER = 1;
@@ -693,9 +692,6 @@ namespace Fujify.Services.PhotoEditor
 
             [UnmanagedFunctionPointer(CallingConvention.StdCall)]
             private delegate int CreateBitmapFromMemoryDelegate(IntPtr self, uint w, uint h, ref Guid pixelFormat, uint cbStride, uint cbBufferSize, [In] byte[] buffer, out IntPtr bitmap);
-
-            [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-            private delegate int FrameWritePixelsDelegate(IntPtr self, uint lineCount, uint cbStride, uint cbBufferSize, [In] byte[] pixels);
 
             [UnmanagedFunctionPointer(CallingConvention.StdCall)]
             private delegate int FrameWriteSourceDelegate(IntPtr self, IntPtr bitmapSource, IntPtr rect);
