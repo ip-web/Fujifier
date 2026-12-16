@@ -27,6 +27,7 @@
 | 16 | N8a-test-hygiene-native | **merged** 05:17 | DeepSeek 4.1 Flash high impl; SubQ Savant max diff review | merge `5a4a10a` (--no-ff), tag `overnight/batch-16`; source 6bec4a5 | PASS: build 0 warnings; 21 Fast/Native/Slow touched classes + Multilingual + ByteIdentity exit 0; 7 touched Study classes exit 0; SMOKE 120/120 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | H1-001,005,006,007,008,010,011,012,013,014,015,016,017 fixed; H1-009 partly; H1-004 skipped needs owner CI policy; H1-002/H1-003 done in W1. 43 files +1368/-2153. |
 | 17 | N8b-test-hygiene-app | **merged** 06:19 | DeepSeek 4.1 Flash high impl; SubQ Savant max diff review (first reviewer HTTP 502, retried) | merge `c50b1e9` (--no-ff), tag `overnight/batch-17`; source a6c6534 | PASS: build 0 warnings; 34 touched classes + byte identity exit 0; SMOKE 120/120 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | H2-003, H2-007..018 (018 partly), H2B-003..011 (004 partly) fixed; H2-002, H2B-002, H2-004, H2-005, H2B-001, H2-006 skipped needs owner. 38 files +932/-919. |
 | 8 | N6-export-scopes | **merged** 06:50 | DeepSeek 4.1 Flash medium impl; SubQ Savant max diff review | merge `a429c6e` (--no-ff), tag `overnight/batch-8`; source dc0f4c4 | PASS: build 0 warnings; 8 touched export/scope classes + Multilingual + ByteIdentity exit 0; SMOKE 121/121 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | C3-002..008 fixed; C3-001 already W1; D11B-002 skipped needs owner (Rust/vendored). 10 files +701/-33. |
+| 9 | N13-editor-vm-state | **merged** 07:43 | DeepSeek 4.1 Flash high impl; SubQ Savant max diff review | merge `a87edab` (--no-ff), tag `overnight/batch-9`; source 43af0c3 | PASS: build 0 warnings; 18 touched/editor classes + ByteIdentity exit 0; SMOKE 122/122 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | 15 rows fixed incl A1-005=A2-004: A2-004, A1-005,006,007, A2-005, A1-003,010, A2-001,010, A1-001,002,011,012, A2-003, A2-006(b,c). 8 skipped needs owner. 8 files +1442/-337. |
 
 ## Gate log: W1 (1154c28..63dac41)
 
@@ -83,6 +84,16 @@
 - Merge `a429c6e928657c469b5e8b2a620c4e824f5cffc7` (--no-ff), tag `overnight/batch-8` -> `87786d85cdc98cfe0ec8315f7b040649affa87b9`. Dry-check exit 0, tree `94b09b8ddfb5a37f3a02084300e724b3f23d8e27`.
 - Findings: C3-002 (required `sdrIsBgra` contract; editor false, camera true), C3-003 (APP2 length), C3-004 (HEIC ProcessRunner), C3-005 (WIC ImageQuality), C3-006 (HEIF method-0/post-meta offsets), C3-007 (buffer length guard), C3-008 (float inv dense bins) fixed. C3-001 already W1. D11B-002 skipped needs owner: requires vendored GreyCard scopes.rs EditKey/fujifilm invalidation (Rust).
 
+## Gate log: Batch 9 (72a7ed4..43af0c3)
+
+- Debug win-x64 `Fujify` build 0 warnings / 0 errors; Debug test build 0 warnings.
+- 18 touched/editor-related classes (PhotoEditorVmStateTests new 17 cases, PhotoEditorTests, PhotoEditorCompareTests, PhotoEditorMaskVmTests, ViewportGreyCard, ZoomRegion, InitialPreview, RetouchVm/Region/Queue, OpticalVm, Stage1aDecode, Stage1bThumbnail, SpotViewContract, GreyCardViewportHostTests, GreyCardFitPreviewTests, MultilingualLocalizationTests, GreyCardByteIdentityTests) exit 0, 58.0 s (`overnight-b9-targeted.csv`).
+- SMOKE `-Category Fast,Native -NoBuild`: **122 class runs**, 0 non-zero, 257.6 s (`overnight-b9-smoke.csv`) - previous 121 + new PhotoEditorVmStateTests. Byte identity 6/6 unchanged.
+- Native-category TRX: 42/42 passed, 0 skipped (`TestResults/trx-b9-native/b9-native.trx`).
+- Independent diff review: SubQ Savant max, PASS WITH COMMENTS; no previous test file touched (only new 888-line test class, 12 Facts + 1 Theory/5 InlineData = 17 cases, 85 asserts, no skips). Comments: A1-010 clamp is behaviorally a no-op and its test would pass pre-fix (needs a property notification if symptom is display -2); compare failure leaves IsComparingOriginal true (the test asserts that state); dropped IsRendering around first neutral compare render; new test class re-implements AvaloniaTestHost.EnsureInitialized without lock/try-catch; reference/compare share one generation counter (low impact); decode catch still leaks openImage on cancellation thrown by awaits; draft CTS Cancel/Dispose race; `_suppressRender` non-volatile (pre-existing); all 12 suppression pairs replaced by scope and nesting restores previous value.
+- Merge `a87edabc1a820dee5e9fdce60f5735dc7f9b1d5b` (--no-ff), tag `overnight/batch-9` -> `25a36222c0f7a489a0eb47327cfdbe9c1673711f`. Dry-check exit 0, tree `59bfe2d089555f4e649f29018c47a5c07e355541`.
+- Findings fixed: A1-005/A2-004, A1-006, A1-007, A2-005, A1-003, A1-010, A2-001, A2-010, A1-001, A2-006(b,c), A1-002, A2-003, A1-011, A1-012. Skipped needs-owner: A1-004, A1-008, A1-009, A1-013, A1-014, A2-002, A2-007, A2-009, A2-006(a).
+
 ## Decisions applied (provisional)
 
 - W1/H1-003: NoPatches parity bound is invalid; assert documented reduced-path gap. X-T4 seam is real (NEW-XT4-SEAM); the newly added X-T4 bound was removed, all other H1-003 assertions kept. (Owner decision, review docs 72.)
@@ -99,6 +110,8 @@
 - Batch 17 review comments (non-blocking): some silent native skips remain; timing budget may flake; LUT boundary tests partial; dispatcher pump still polls; static seams rely on serialized tests.
 - **D11B-002** (Batch 8, skipped needs-owner): scope invalidation key omits the Fujifilm finish; requires Rust/vendored GreyCard scopes.rs edit (wip/engine-switch-vs-patch decision). Not implemented.
 - Batch 8 review comments (non-blocking, follow-up): WriteImageQuality possible null propBag AV; HEIF external data_reference_index and multi-extent iloc limits; ScopeRenderer guard overflow at int.MaxValue dimensions; smaller nits.
+- **Batch 9 skipped needs-owner**: A1-004 (Ultra HDR format gating policy), A1-008 (IsInspectorExpanded toggle semantics), A1-009 (runtime full-res preview toggle), A1-013 (catalog flush/debounce tradeoff), A1-014 (VM lifetime/IDisposable), A2-002 (retouch copy-vs-swap), A2-007 (rename undo granularity), A2-009 (leading Subtract promotion), A2-006(a) MemoryOpenImage fallback.
+- Batch 9 review comments (non-blocking): A1-010 clamp no-op test would pass pre-fix; IsComparingOriginal stays true after compare failure; dropped busy state around neutral compare render; test class ctor reimplements AvaloniaTestHost; shared reference/compare generation; decode cancellation catch leaks openImage; draft CTS race.
 
 ## Budget notes
 
