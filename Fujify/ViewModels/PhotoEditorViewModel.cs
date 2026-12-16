@@ -2216,7 +2216,7 @@ namespace Fujify.ViewModels
                 if (value == null) return;
                 if (value.IsSectionHeader)
                 {
-                    Dispatcher.UIThread.Post(() => OnPropertyChanged(nameof(SelectedFilmOption)));
+                    UiDispatch.Post(() => OnPropertyChanged(nameof(SelectedFilmOption)));
                     return;
                 }
                 bool changed = value.Id != FilmProfile ||
@@ -2226,7 +2226,7 @@ namespace Fujify.ViewModels
                     SelectFilmProfile(value.Id, value.CustomLutId);
                     if (value.Id != FilmProfile || (value.IsCustomLut && !string.Equals(value.CustomLutId, CurrentEdit.CustomLutId, StringComparison.OrdinalIgnoreCase)))
                     {
-                        Dispatcher.UIThread.Post(() => OnPropertyChanged(nameof(SelectedFilmOption)));
+                        UiDispatch.Post(() => OnPropertyChanged(nameof(SelectedFilmOption)));
                     }
                 }
             }
@@ -4062,7 +4062,7 @@ namespace Fujify.ViewModels
                 {
                     string cam = _metadataService.GetCameraMakeAndModel(item.FilePath);
                     var thumb = _thumbnailService.GenerateThumbnail(item.FilePath);
-                    Dispatcher.UIThread.Post(() =>
+                    UiDispatch.Post(() =>
                     {
                         item.CameraInfo = cam;
                         item.Thumbnail = thumb;
@@ -4380,7 +4380,7 @@ namespace Fujify.ViewModels
             }
             catch (Exception ex)
             {
-                Dispatcher.UIThread.Post(() =>
+                UiDispatch.Post(() =>
                 {
                     if (!ct.IsCancellationRequested && SelectedPhoto == item)
                     {
@@ -4407,7 +4407,7 @@ namespace Fujify.ViewModels
                 if (proxy == null)
                 {
                     openImage.Dispose();
-                    Dispatcher.UIThread.Post(() =>
+                    UiDispatch.Post(() =>
                     {
                         if (!ct.IsCancellationRequested && SelectedPhoto == item)
                         {
@@ -4428,7 +4428,7 @@ namespace Fujify.ViewModels
                 return;
             }
 
-            await Dispatcher.UIThread.InvokeAsync(() =>
+            await UiDispatch.InvokeAsync(() =>
             {
                 if (ct.IsCancellationRequested || SelectedPhoto != item || !string.Equals(_activeDecodedPath, item.FilePath, StringComparison.OrdinalIgnoreCase))
                 {
@@ -4957,7 +4957,7 @@ namespace Fujify.ViewModels
                         var histR = BuildHistogramPolygon(rendered.HistR);
                         var histG = BuildHistogramPolygon(rendered.HistG);
                         var histB = BuildHistogramPolygon(rendered.HistB);
-                        Dispatcher.UIThread.Post(() =>
+                        UiDispatch.Post(() =>
                         {
                             if (SelectedPhoto != photo) return;
                             RoiLeft = x0; RoiTop = y0; RoiWidth = cw; RoiHeight = ch;
@@ -5022,7 +5022,7 @@ namespace Fujify.ViewModels
                         var histR = BuildHistogramPolygon(rendered.HistR);
                         var histG = BuildHistogramPolygon(rendered.HistG);
                         var histB = BuildHistogramPolygon(rendered.HistB);
-                        Dispatcher.UIThread.Post(() =>
+                        UiDispatch.Post(() =>
                         {
                             if (SelectedPhoto != photo) return;
                             PreviewBitmap = GetOrCreateDragWriteableBitmap(rendered);
@@ -5378,7 +5378,7 @@ namespace Fujify.ViewModels
                     updates.Add((opt, CreateWriteableBitmap(frame.ToRenderedPhotoResult())));
                 }
 
-                Dispatcher.UIThread.Post(() =>
+                UiDispatch.Post(() =>
                 {
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _thumbGeneration) != gen) return;
                     foreach (var (opt, wb) in updates)
@@ -5437,7 +5437,7 @@ namespace Fujify.ViewModels
             float asShotK = photo.AsShotKelvin;
             float asShotTint = photo.AsShotTint;
 
-            Dispatcher.UIThread.Post(() => IsRendering = true);
+            UiDispatch.Post(() => IsRendering = true);
 
             try
             {
@@ -5527,7 +5527,7 @@ namespace Fujify.ViewModels
                 var histG = BuildHistogramPolygon(rendered.HistG);
                 var histB = BuildHistogramPolygon(rendered.HistB);
 
-                Dispatcher.UIThread.Post(() =>
+                UiDispatch.Post(() =>
                 {
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen) return;
 
@@ -5552,7 +5552,7 @@ namespace Fujify.ViewModels
             catch (OperationCanceledException) { }
             catch (FileNotFoundException)
             {
-                Dispatcher.UIThread.Post(() =>
+                UiDispatch.Post(() =>
                 {
                     IsLutSetupOpen = true;
                     StatusMessage = "Official GFX ETERNA 55 LUTs not installed.";
@@ -5560,7 +5560,7 @@ namespace Fujify.ViewModels
             }
             catch (Exception ex)
             {
-                Dispatcher.UIThread.Post(() => StatusMessage = $"Render error: {ex.Message}");
+                UiDispatch.Post(() => StatusMessage = $"Render error: {ex.Message}");
             }
             finally
             {
@@ -5573,7 +5573,7 @@ namespace Fujify.ViewModels
                 renderCts.Dispose();
                 if (isStillCurrent)
                 {
-                    Dispatcher.UIThread.Post(() => IsRendering = false);
+                    UiDispatch.Post(() => IsRendering = false);
                 }
             }
         }
@@ -5653,7 +5653,7 @@ namespace Fujify.ViewModels
             float asShotK = photo.AsShotKelvin;
             float asShotTint = photo.AsShotTint;
 
-            Dispatcher.UIThread.Post(() => IsRendering = true);
+            UiDispatch.Post(() => IsRendering = true);
 
             try
             {
@@ -5746,7 +5746,7 @@ namespace Fujify.ViewModels
                 var histG = BuildHistogramPolygon(rendered.HistG);
                 var histB = BuildHistogramPolygon(rendered.HistB);
 
-                Dispatcher.UIThread.Post(() =>
+                UiDispatch.Post(() =>
                 {
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen) return;
 
@@ -5785,7 +5785,7 @@ namespace Fujify.ViewModels
             catch (OperationCanceledException) { }
             catch (FileNotFoundException)
             {
-                Dispatcher.UIThread.Post(() =>
+                UiDispatch.Post(() =>
                 {
                     IsLutSetupOpen = true;
                     StatusMessage = "Official GFX ETERNA 55 LUTs not installed.";
@@ -5793,7 +5793,7 @@ namespace Fujify.ViewModels
             }
             catch (Exception ex)
             {
-                Dispatcher.UIThread.Post(() => StatusMessage = $"Render error: {ex.Message}");
+                UiDispatch.Post(() => StatusMessage = $"Render error: {ex.Message}");
             }
             finally
             {
@@ -5806,7 +5806,7 @@ namespace Fujify.ViewModels
                 renderCts.Dispose();
                 if (isStillCurrent)
                 {
-                    Dispatcher.UIThread.Post(() => IsRendering = false);
+                    UiDispatch.Post(() => IsRendering = false);
                 }
             }
         }

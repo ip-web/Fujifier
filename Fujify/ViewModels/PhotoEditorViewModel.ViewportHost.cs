@@ -22,6 +22,7 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Threading;
+using Fujify.Common;
 using Fujify.Services.PhotoEditor;
 using static Fujify.Services.PhotoEditor.GreyCardNative;
 
@@ -103,7 +104,7 @@ namespace Fujify.ViewModels
             }
             else
             {
-                Dispatcher.UIThread.Post(() => ViewportHostStatus = text);
+                UiDispatch.Post(() => ViewportHostStatus = text);
             }
         }
 
@@ -173,7 +174,7 @@ namespace Fujify.ViewModels
                 {
                     Interlocked.Exchange(ref _viewportWarmWaiterActive, 0);
                 }
-                Dispatcher.UIThread.Post(() =>
+                UiDispatch.Post(() =>
                 {
                     if (!ReferenceEquals(_viewportHost, host) || _viewportHostSuspended ||
                         SelectedPhoto == null || IsDecoding || _suppressRender || _isExplicitSliderDrag)

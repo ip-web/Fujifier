@@ -17,6 +17,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+using Fujify.Common;
 using Fujify.Services.PhotoEditor;
 
 namespace Fujify.ViewModels
@@ -57,6 +58,6 @@ namespace Fujify.ViewModels
         }
 
         private void OnCustomLutError(string message) =>
-            Avalonia.Threading.Dispatcher.UIThread.Post(() => StatusMessage = message);
+            UiDispatch.Post(() => StatusMessage = message);
     }
 }

@@ -27,6 +27,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Fujify.Common;
 using Fujify.Services.PhotoEditor;
 
 namespace Fujify.ViewModels
@@ -688,7 +689,7 @@ namespace Fujify.ViewModels
                     ApplyLensCorrection: false))).ConfigureAwait(false);
             var rendered = frame.ToRenderedPhotoResult();
 
-            Dispatcher.UIThread.Post(() => BeforePreviewBitmap = CreateWriteableBitmap(rendered));
+            UiDispatch.Post(() => BeforePreviewBitmap = CreateWriteableBitmap(rendered));
         }
 
         private EditorViewportMode _viewportMode = EditorViewportMode.Loupe;
@@ -796,7 +797,7 @@ namespace Fujify.ViewModels
                         ApplyLensCorrection: false))).ConfigureAwait(false);
                 var rendered = frame.ToRenderedPhotoResult();
 
-                Dispatcher.UIThread.Post(() =>
+                UiDispatch.Post(() =>
                 {
                     var bmp = CreateWriteableBitmap(rendered);
                     if (isReferencePane) ReferenceBitmap = bmp;
