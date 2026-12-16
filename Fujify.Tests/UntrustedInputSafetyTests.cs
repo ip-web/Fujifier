@@ -25,6 +25,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 using Fujify.Common;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
@@ -205,6 +206,52 @@ namespace Fujify.Tests
 
             var configured = new ProcessRunner(TimeSpan.FromMilliseconds(250));
             Assert.Equal(TimeSpan.FromMilliseconds(250), configured.Timeout);
+        }
+
+        [Fact]
+        public void AndroidBackupRules_ExcludeSettingsAndAreReferencedByTheManifest()
+        {
+            string repoRoot = FindRepoRoot();
+            string xmlDir = Path.Combine(repoRoot, "Fujify.Android", "Resources", "xml");
+
+            XNamespace android = "http://schemas.android.com/apk/res/android";
+            XDocument manifest = XDocument.Load(
+                Path.Combine(repoRoot, "Fujify.Android", "Properties", "AndroidManifest.xml"));
+            XElement application = manifest.Root!.Element("application")!;
+            Assert.Equal("true", (string?)application.Attribute(android + "allowBackup"));
+            Assert.Equal("@xml/backup_rules", (string?)application.Attribute(android + "fullBackupContent"));
+            Assert.Equal("@xml/data_extraction_rules", (string?)application.Attribute(android + "dataExtractionRules"));
+
+            XDocument backup = XDocument.Load(Path.Combine(xmlDir, "backup_rules.xml"));
+            XDocument extraction = XDocument.Load(Path.Combine(xmlDir, "data_extraction_rules.xml"));
+            XElement[] backupSections = { backup.Root! };
+            XElement[] transferSections = extraction.Root!.Elements().ToArray();
+            Assert.Equal(2, transferSections.Length);
+
+            foreach (XElement section in backupSections.Concat(transferSections))
+            {
+                Assert.Contains(section.Elements("exclude"),
+                    e => (string?)e.Attribute("path") == "Fujifier/settings.json");
+                Assert.Contains(section.Elements("include"),
+                    e => (string?)e.Attribute("path") == "Fujifier/editor-catalog.json");
+                Assert.DoesNotContain(section.Elements("include"),
+                    e => ((string?)e.Attribute("path") ?? string.Empty).Contains("settings.json", StringComparison.Ordinal));
+            }
+        }
+
+        private static string FindRepoRoot()
+        {
+            string? dir = AppContext.BaseDirectory;
+            while (!string.IsNullOrEmpty(dir))
+            {
+                if (Directory.Exists(Path.Combine(dir, "Fujify.Android")))
+                {
+                    return dir;
+                }
+                dir = Path.GetDirectoryName(dir);
+            }
+
+            throw new DirectoryNotFoundException("Could not locate the FujifyNET repository root from the test output directory.");
         }
 
         private static bool IsProcessAlive(int pid)

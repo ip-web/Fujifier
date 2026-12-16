@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- API 31+ cloud backup and device-to-device transfer rules. Only the
+     non-secret editor catalog is included; settings.json (OAuth tokens,
+     licence keys) and its atomic-write variants are explicitly excluded. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="Fujifier/settings.json" />
+        <exclude domain="file" path="Fujifier/settings.json.bak" />
+        <exclude domain="file" path="Fujifier/settings.json.tmp" />
+        <include domain="file" path="Fujifier/editor-catalog.json" />
+        <include domain="file" path="Fujifier/editor-catalog.json.bak" />
+        <include domain="file" path="Fujifier/editor-catalog.json.tmp" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="Fujifier/settings.json" />
+        <exclude domain="file" path="Fujifier/settings.json.bak" />
+        <exclude domain="file" path="Fujifier/settings.json.tmp" />
+        <include domain="file" path="Fujifier/editor-catalog.json" />
+        <include domain="file" path="Fujifier/editor-catalog.json.bak" />
+        <include domain="file" path="Fujifier/editor-catalog.json.tmp" />
+    </device-transfer>
+</data-extraction-rules>
