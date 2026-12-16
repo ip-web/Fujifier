@@ -278,6 +278,45 @@ namespace Fujify.Tests
             }
         }
 
+        [Fact]
+        public void DeletingTheLastMask_ClearsComponentsAndSelection()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_mask_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = NewVm(tempDir);
+                SelectWithoutDecode(vm, new EditorPhotoItem(WriteEmptyFile(tempDir, "a.NEF")));
+                vm.CreateMaskWithComponent(MaskComponentType.RadialGradient, MaskBooleanOp.Add, initializeDefaults: true);
+                Assert.Single(vm.Masks);
+                Assert.Single(vm.ActiveMaskComponents);
+                Assert.NotNull(vm.SelectedMaskComponent);
+                Assert.True(vm.HasSelectedMask);
+
+                int invalidations = 0;
+                bool hasSelectedMaskRaised = false;
+                vm.MaskOverlayInvalidated += () => invalidations++;
+                vm.PropertyChanged += (_, e) =>
+                {
+                    if (e.PropertyName == nameof(PhotoEditorViewModel.HasSelectedMask)) hasSelectedMaskRaised = true;
+                };
+
+                vm.DeleteMaskCommand.Execute(null);
+
+                Assert.Empty(vm.Masks);
+                Assert.Empty(vm.ActiveMaskComponents);
+                Assert.Null(vm.SelectedMaskComponent);
+                Assert.Null(vm.SelectedMask);
+                Assert.False(vm.HasSelectedMask);
+                Assert.True(hasSelectedMaskRaised);
+                Assert.True(invalidations > 0);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
         private sealed class SaveDialogRecorder : IDialogService
         {
             private readonly NoopDialogService _inner = new();

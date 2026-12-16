@@ -1382,6 +1382,16 @@ namespace Fujify.ViewModels
             _selectedMask = null;
             SelectedMask = nextSelected;
 
+            if (nextSelected == null)
+            {
+                // SetProperty sees null == null and skips the SelectedMask
+                // setter's refresh. A deleted last mask must still drop its
+                // component list, component selection and panel bindings.
+                RefreshActiveMaskComponents();
+                RaiseSelectedMaskBindings();
+                MaskOverlayInvalidated?.Invoke();
+            }
+
             if (nextSelected != null && targetCompId != null)
             {
                 var match = ActiveMaskComponents.FirstOrDefault(c => string.Equals(c.Id, targetCompId, StringComparison.Ordinal));
