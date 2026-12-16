@@ -34,14 +34,15 @@ namespace Fujify.Services.PhotoEditor
             int w,
             int h,
             float sensitivity,
-            float cropL,
-            float cropT,
-            float cropW,
-            float cropH)
+            RawEditParameters edit,
+            int sourceWidth,
+            int sourceHeight)
         {
+            ArgumentNullException.ThrowIfNull(edit);
             var result = new List<SpotAdjustment>();
             if (w < 32 || h < 32) return result;
             float longEdge = Math.Max(w, h);
+            var mapping = SpotMapping.Of(edit, sourceWidth, sourceHeight, w, h);
             float[] lum = new float[w * h];
             for (int i = 0; i < lum.Length; i++)
             {
@@ -101,14 +102,11 @@ namespace Fujify.Services.PhotoEditor
                 bool round = MathF.Max(bw, bh) / MathF.Max(1f, MathF.Min(bw, bh)) <= 1.9f && n >= 0.42f * bw * bh;
                 if (rad >= rMin && rad <= rMax && round)
                 {
-                    float nx = (float)((sx / n + 0.5) / w);
-                    float ny = (float)((sy / n + 0.5) / h);
-                    float ux = Math.Clamp(cropL + nx * cropW, 0f, 1f);
-                    float uy = Math.Clamp(cropT + ny * cropH, 0f, 1f);
+                    (float ux, float uy) = mapping.Point(sx, sy, n, w, h);
                     found.Add((peak, new SpotAdjustment
                     {
                         Mode = SpotMode.Remove,
-                        Size = Math.Clamp((rad / longEdge) * 1.7f * MathF.Max(cropW, cropH), 0.004f, 0.045f),
+                        Size = mapping.Size(rad, 1.7f, 0.004f, 0.045f),
                         Feather = 40f,
                         Points = [new MaskStrokePoint(ux, uy)]
                     }));
@@ -127,14 +125,15 @@ namespace Fujify.Services.PhotoEditor
             int w,
             int h,
             float sensitivity,
-            float cropL,
-            float cropT,
-            float cropW,
-            float cropH)
+            RawEditParameters edit,
+            int sourceWidth,
+            int sourceHeight)
         {
+            ArgumentNullException.ThrowIfNull(edit);
             var result = new List<SpotAdjustment>();
             if (w < 32 || h < 32) return result;
             float longEdge = Math.Max(w, h);
+            var mapping = SpotMapping.Of(edit, sourceWidth, sourceHeight, w, h);
             float[] lum = new float[w * h];
             float[] redness = new float[w * h];
             bool[] isSkin = new bool[w * h];
@@ -204,14 +203,11 @@ namespace Fujify.Services.PhotoEditor
                 bool round = MathF.Max(bw, bh) / MathF.Max(1f, MathF.Min(bw, bh)) < 2.8f && n >= 0.35f * bw * bh && n >= 3;
                 if (rad >= rMin && rad <= rMax && round)
                 {
-                    float nx = (float)((sx / n + 0.5) / w);
-                    float ny = (float)((sy / n + 0.5) / h);
-                    float ux = Math.Clamp(cropL + nx * cropW, 0f, 1f);
-                    float uy = Math.Clamp(cropT + ny * cropH, 0f, 1f);
+                    (float ux, float uy) = mapping.Point(sx, sy, n, w, h);
                     found.Add((peak, new SpotAdjustment
                     {
                         Mode = SpotMode.Heal,
-                        Size = Math.Clamp((rad / longEdge) * 1.8f * MathF.Max(cropW, cropH), 0.006f, 0.045f),
+                        Size = mapping.Size(rad, 1.8f, 0.006f, 0.045f),
                         Feather = 45f,
                         Points = [new MaskStrokePoint(ux, uy)]
                     }));
@@ -228,6 +224,53 @@ namespace Fujify.Services.PhotoEditor
                 result.Add(item.Spot);
             }
             return result;
+        }
+
+        /// <summary>
+        /// The preview pixel to plane map for a detected blob, and the size
+        /// scale: the preview is the canvas (crop and the upright fit
+        /// applied), a spot is stored in the plane, and its size is a
+        /// fraction of the plane's long edge.
+        /// </summary>
+        private readonly struct SpotMapping
+        {
+            private readonly RawEditParameters _edit;
+            private readonly float _sourceAspect;
+            private readonly float _previewLongEdge;
+            private readonly float _sizeScale;
+
+            private SpotMapping(
+                RawEditParameters edit, int sourceWidth, int sourceHeight, int w, int h)
+            {
+                _edit = edit;
+                _sourceAspect = sourceWidth / (float)Math.Max(1, sourceHeight);
+                _previewLongEdge = Math.Max(w, h);
+                (int planeW, int planeH) = SpotCoordinateMapper.PlaneSize(
+                    edit, sourceWidth, sourceHeight);
+                SpotCoordinateMapper.FrameRect frame = SpotCoordinateMapper.FramePixels(
+                    edit, sourceWidth, sourceHeight);
+                _sizeScale = (float)(Math.Max(frame.Width, frame.Height)
+                    / Math.Max(1.0, Math.Max(planeW, planeH)));
+            }
+
+            public static SpotMapping Of(
+                RawEditParameters edit, int sourceWidth, int sourceHeight, int w, int h) =>
+                new(edit, sourceWidth, sourceHeight, w, h);
+
+            /// <summary>The blob centroid, a canvas fraction, as a plane
+            /// fraction.</summary>
+            public (float Ux, float Uy) Point(
+                double sumX, double sumY, int count, int w, int h)
+            {
+                float nx = (float)((sumX / count + 0.5) / w);
+                float ny = (float)((sumY / count + 0.5) / h);
+                return SpotCoordinateMapper.DisplayedToPlane(_edit, nx, ny, _sourceAspect);
+            }
+
+            /// <summary>The blob radius as the stored spot size, a
+            /// fraction of the plane's long edge.</summary>
+            public float Size(float radius, float fudge, float min, float max) =>
+                Math.Clamp(radius / _previewLongEdge * fudge * _sizeScale, min, max);
         }
 
         private static float[] BoxBlurPlane(float[] src, int w, int h, int r)

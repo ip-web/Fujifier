@@ -309,14 +309,14 @@ namespace Fujify.ViewModels
             if (linear == null) return;
             float[] srgb = linear.Rgb;
 
-            float cL = !IsCropMode && snapshot.HasCrop ? snapshot.CropLeft : 0f;
-            float cT = !IsCropMode && snapshot.HasCrop ? snapshot.CropTop : 0f;
-            float cW = !IsCropMode && snapshot.HasCrop ? snapshot.CropWidth : 1f;
-            float cH = !IsCropMode && snapshot.HasCrop ? snapshot.CropHeight : 1f;
-
+            // The linear preview is the canvas (the crop and the upright
+            // fit applied); the detected blobs are mapped back to the
+            // plane the spots are stored in.
             var detected = detectBlemishes
-                ? SpotDetection.DetectBlemishes(srgb, linear.Width, linear.Height, 60f, cL, cT, cW, cH)
-                : SpotDetection.DetectDustSpots(srgb, linear.Width, linear.Height, 60f, cL, cT, cW, cH);
+                ? SpotDetection.DetectBlemishes(
+                    srgb, linear.Width, linear.Height, 60f, snapshot, raw.Width, raw.Height)
+                : SpotDetection.DetectDustSpots(
+                    srgb, linear.Width, linear.Height, 60f, snapshot, raw.Width, raw.Height);
 
             if (detected.Count == 0)
             {
