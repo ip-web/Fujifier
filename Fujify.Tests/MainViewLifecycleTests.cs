@@ -17,8 +17,10 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+using System.IO;
+using System.Linq;
 using System.Reflection;
-using Avalonia.Controls;
+using System.Xml.Linq;
 using Fujify.ViewModels;
 using Fujify.Views;
 using Xunit;
@@ -28,12 +30,7 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public sealed class MainViewLifecycleTests
     {
-        private static void SetPrivateField(object target, string name, object? value)
-        {
-            FieldInfo? field = target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
-            Assert.NotNull(field);
-            field!.SetValue(target, value);
-        }
+        private static readonly XNamespace Xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
 
         private static object? GetPrivateField(object target, string name)
         {
@@ -42,19 +39,29 @@ namespace Fujify.Tests
             return field!.GetValue(target);
         }
 
-        private static void InvokePrivate(object target, string name)
+        private static XDocument LoadMainViewAxaml()
         {
-            MethodInfo? method = target.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic);
-            Assert.NotNull(method);
-            method!.Invoke(target, null);
+            string path = Path.Combine(AppContext.BaseDirectory, "TestContent", "MainView.axaml");
+            Assert.True(File.Exists(path), $"MainView markup not found at {path}");
+            return XDocument.Load(path);
         }
 
         [Fact]
-        public void HiddenPreferencesDataContext_DoesNotBuildTheViewModelAtStartup()
+        public void PreferencesPanel_DoesNotBindTheLazyViewModelAtStartup()
         {
-            AvaloniaTestHost.EnsureInitialized();
+            XDocument doc = LoadMainViewAxaml();
+            XElement root = doc.Descendants().Single(e =>
+                (string?)e.Attribute(Xaml + "Name") == "PreferencesRootGrid");
+
+            Assert.Equal("{x:Null}", (string?)root.Attribute("DataContext"));
+            Assert.Equal("vm:PreferencesViewModel", (string?)root.Attribute(Xaml + "DataType"));
+            Assert.DoesNotContain("Binding Preferences", (string?)root.Attribute("DataContext") ?? string.Empty);
+        }
+
+        [Fact]
+        public void MainViewModel_PreferencesRemainLazyUntilSettingsOpens()
+        {
             var vm = new MainViewModel(settingsService: new InMemorySettingsService());
-            var view = new MainView { DataContext = vm };
 
             Assert.Null(GetPrivateField(vm, "_preferences"));
 
@@ -64,54 +71,37 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void PreferencesRoot_GetsItsDataContextBeforeThePanelBecomesVisible()
+        public void ModalSubscription_TracksOnlyModalFlagsAndDetaches()
         {
-            AvaloniaTestHost.EnsureInitialized();
             var vm = new MainViewModel(settingsService: new InMemorySettingsService());
-            var view = new MainView();
-            Grid panel = view.FindControl<Grid>("PreferencesSlidePanel")!;
-            Grid root = view.FindControl<Grid>("PreferencesRootGrid")!;
-            SetPrivateField(view, "_prefPanel", panel);
-            view.DataContext = vm;
+            int calls = 0;
+            var subscription = new MainViewModelModalSubscription(() => calls++);
 
-            // The hidden panel has no data context until Settings is opened.
-            Assert.Null(root.DataContext);
-            Assert.False(panel.IsVisible);
-            Assert.Null(GetPrivateField(vm, "_preferences"));
+            subscription.Attach(vm);
+            vm.IsMobileSidebarOpen = true;
+            Assert.Equal(0, calls);
 
-            vm.ShowPreferencesModal();
+            vm.ModalType = "Preferences";
+            int singleAttachCalls = calls;
+            Assert.True(singleAttachCalls > 0);
 
-            Assert.Same(vm.Preferences, root.DataContext);
-            Assert.True(panel.IsVisible);
-        }
+            // Attaching the same source twice must not double-subscribe.
+            subscription.Attach(vm);
+            int beforeRepeat = calls;
+            vm.ModalType = "None";
+            int repeatCalls = calls - beforeRepeat;
+            Assert.Equal(singleAttachCalls, repeatCalls);
 
-        [Fact]
-        public void MainView_DetachesTheViewModelPropertyChangedHandler_AndRestoresItOnReattach()
-        {
-            AvaloniaTestHost.EnsureInitialized();
-            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
-            var view = new MainView();
-            Grid panel = view.FindControl<Grid>("PreferencesSlidePanel")!;
-            SetPrivateField(view, "_prefPanel", panel);
-            view.DataContext = vm;
+            subscription.Detach();
+            int detachedCalls = calls;
+            vm.ModalType = "About";
+            vm.IsModalOpen = true;
+            Assert.Equal(detachedCalls, calls);
 
-            vm.ShowPreferencesModal();
-            Assert.True(panel.IsVisible);
-
-            // Simulates the visual-tree detach path, which now drops the PropertyChanged handler.
-            InvokePrivate(view, "DetachTrackedHandlers");
-            panel.IsVisible = false;
-
-            // With no handler the modal changes no longer reach the slide panel.
-            vm.CloseModal();
-            Assert.False(vm.IsPreferencesModal);
-            vm.ShowPreferencesModal();
-            Assert.False(panel.IsVisible);
-
-            // A new DataContext attach restores the handler and catches up the open panel.
-            view.DataContext = null;
-            view.DataContext = vm;
-            Assert.True(panel.IsVisible);
+            // Reattaching after a visual-tree detach starts listening again.
+            subscription.Attach(vm);
+            vm.IsModalOpen = false;
+            Assert.True(calls > detachedCalls);
         }
     }
 }

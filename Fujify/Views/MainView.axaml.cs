@@ -18,7 +18,6 @@
  */
 
 using System;
-using System.ComponentModel;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
@@ -48,8 +47,7 @@ namespace Fujify.Views
         private EventHandler<Avalonia.Controls.Platform.InputPaneStateEventArgs>? _inputPaneStateChangedHandler;
         private Action<bool>? _bannerVisibilityChangedHandler;
         private EventHandler<Fujify.Services.LicenseStatus>? _licenseChangedHandler;
-        private MainViewModel? _handlerViewModel;
-        private PropertyChangedEventHandler? _viewModelPropertyChangedHandler;
+        private MainViewModelModalSubscription? _viewModelModalSubscription;
         private Window? _attachedWindow;
         private EventHandler? _windowActivatedHandler;
         private EventHandler? _windowDeactivatedHandler;
@@ -662,35 +660,14 @@ namespace Fujify.Views
 
         private void AttachViewModelPropertyChanged(MainViewModel vm)
         {
-            if (ReferenceEquals(_handlerViewModel, vm))
-            {
-                return;
-            }
-
-            DetachViewModelPropertyChanged();
-            _viewModelPropertyChangedHandler = OnViewModelPropertyChanged;
-            _handlerViewModel = vm;
-            vm.PropertyChanged += _viewModelPropertyChangedHandler;
+            _viewModelModalSubscription ??= new MainViewModelModalSubscription(
+                () => UpdateSlidePanels(animated: true));
+            _viewModelModalSubscription.Attach(vm);
         }
 
         private void DetachViewModelPropertyChanged()
         {
-            if (_handlerViewModel != null && _viewModelPropertyChangedHandler != null)
-            {
-                _handlerViewModel.PropertyChanged -= _viewModelPropertyChangedHandler;
-            }
-
-            _handlerViewModel = null;
-            _viewModelPropertyChangedHandler = null;
-        }
-
-        private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs args)
-        {
-            if (args.PropertyName == nameof(MainViewModel.IsPreferencesModal) ||
-                args.PropertyName == nameof(MainViewModel.IsAboutModal))
-            {
-                UpdateSlidePanels(animated: true);
-            }
+            _viewModelModalSubscription?.Detach();
         }
 
         private void View_DragEnter(object? sender, DragEventArgs e)
