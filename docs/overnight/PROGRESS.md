@@ -25,6 +25,7 @@
 | W1 | finish E1-003 + small confirmed fixes + Part C | **merged** 03:09 | DeepSeek 4.1 Flash medium impl; SubQ Savant max diff review | merge `98841cf` (--no-ff), tag `overnight/batch-W1`; source 63dac41 | PASS: build 0 warnings; 20 targeted classes exit 0; SMOKE 119/119 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | E1-003 finish, C1-001, C3-001, C4-001, C2-001, C2-006, H1-002, H1-003; Part C FileTrashHelper ordering + VerifyLicenseKey rename. NEW-XT4-SEAM open. |
 | 2 | N4-untrusted-input | **merged** 04:08 | DeepSeek 4.1 Flash medium impl; SubQ Savant max diff review | merge `7fb417ab` (--no-ff), tag `overnight/batch-2`; source 8d49d46 | PASS: build 0 warnings; 19 targeted classes exit 0; SMOKE 120/120 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | 11 of 13 rows fixed; E1-019+IS-010 skipped (needs owner: installer trust anchor); IS-009/IS-013 completed after N3 partial. |
 | 16 | N8a-test-hygiene-native | **merged** 05:17 | DeepSeek 4.1 Flash high impl; SubQ Savant max diff review | merge `5a4a10a` (--no-ff), tag `overnight/batch-16`; source 6bec4a5 | PASS: build 0 warnings; 21 Fast/Native/Slow touched classes + Multilingual + ByteIdentity exit 0; 7 touched Study classes exit 0; SMOKE 120/120 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | H1-001,005,006,007,008,010,011,012,013,014,015,016,017 fixed; H1-009 partly; H1-004 skipped needs owner CI policy; H1-002/H1-003 done in W1. 43 files +1368/-2153. |
+| 17 | N8b-test-hygiene-app | **merged** 06:19 | DeepSeek 4.1 Flash high impl; SubQ Savant max diff review (first reviewer HTTP 502, retried) | merge `c50b1e9` (--no-ff), tag `overnight/batch-17`; source a6c6534 | PASS: build 0 warnings; 34 touched classes + byte identity exit 0; SMOKE 120/120 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | H2-003, H2-007..018 (018 partly), H2B-003..011 (004 partly) fixed; H2-002, H2B-002, H2-004, H2-005, H2B-001, H2-006 skipped needs owner. 38 files +932/-919. |
 
 ## Gate log: W1 (1154c28..63dac41)
 
@@ -59,6 +60,18 @@
 - Findings fixed: H1-001, H1-005, H1-006, H1-007, H1-008, H1-010, H1-011, H1-012, H1-013, H1-014, H1-015, H1-016, H1-017; H1-009 partly (export-metadata opens left: ABI requires full-res). H1-004 skipped needs owner (CI policy for loud skip). H1-002/H1-003 done in W1.
 - Decisions applied (provisional): H1-001 uses repo X-T4 RAF donor for injection; Bayer-only containers come from optional FUJIFY_TEST_RAF_CONTAINER_DIR/test_files/containers and loud skip; H1-009 masked geometry now 6MP D60 MaxEdge 1600; H1-014 denoise assertion after<before*0.95; H1-017 8 canonical forms. New static test hooks (UiDispatch, recovery/load task, container-dir override) restored by tests.
 
+## Gate log: Batch 17 (fa1fda4..a6c6534)
+
+- Debug win-x64 `Fujify` build 0 warnings / 0 errors; Debug test build 0 warnings.
+- 33 changed test classes + GreyCardByteIdentityTests = 34 class runs exit 0, 102.3 s (`TestResults/overnight-b17-targeted.csv`); byte identity 6/6 unchanged. No Study classes changed.
+- SMOKE `-Category Fast,Native -NoBuild`: 120 class runs, 0 non-zero, 275.8 s (`overnight-b17-smoke.csv`).
+- Native-category TRX: 42/42 passed, 0 skipped (`TestResults/trx-b17-native/b17-native.trx`).
+- Independent diff review: SubQ Savant max, PASS WITH COMMENTS (first reviewer attempt failed HTTP 502; retry completed). Explicit no-tests-weakened confirmation: 0 Fact removed, 3 new Facts, 0 Theory/InlineData/Skip/Trait changes. Product seams are internal/test-only: LicenseService.DisableBackgroundVerificationForTests guards both background Task.Run paths; ConversionLogService.LatestFailureLogPathOverride. No real AppData: 0 `new MainViewModel()` and 0 no-arg `new SettingsService()` remain in tests.
+- Comments (non-blocking): a few remaining silent `if (!DngLabNative.IsAvailable) return;` passes; ThumbnailExtractionTests still silent when test_files absent; H2-018 missing grid 1/257 and NaN test; H2B-004 vectorscope item was in W1; 30s wall-clock budget in Stage1b timing; token-identity assertion can pass on null==null; DispatcherTestPump still polls with Thread.Sleep(1); stale comment; static seams rely on serialized tests; TestPaths.FindRepoRoot duplicates helper.
+- Merge `c50b1e90bcdcfa7d7faa9d355e8aa27b0b609c92` (--no-ff), tag `overnight/batch-17` -> `1172cd07846c98e75d9ca1d0bee7757cf9725b9a`. Dry-check exit 0, tree `e1578b3e63be4059bf828a77418421cb643aa6df`.
+- Findings fixed: H2-003, H2-007, H2-008, H2-009, H2-010, H2-011, H2-012, H2-013, H2-014, H2-015, H2-016, H2-017, H2-018 (partly), H2B-003, H2B-004 (partly; W1 vectorscope), H2B-005, H2B-006, H2B-007, H2B-008, H2B-009, H2B-010, H2B-011. Skipped needs-owner: H2-002, H2B-002, H2-004, H2-005, H2B-001, H2-006. H2-001 excluded (already fixed).
+- Implementation defaults/applied: test-side explicit `en-US` CultureScope; LicenseService background verify test switch; ConversionLogService log path override; 35 MainViewModel test sites now InMemorySettingsService; shared Noop doubles; H2-011 drives real private multi-file conflict method by reflection.
+
 ## Decisions applied (provisional)
 
 - W1/H1-003: NoPatches parity bound is invalid; assert documented reduced-path gap. X-T4 seam is real (NEW-XT4-SEAM); the newly added X-T4 bound was removed, all other H1-003 assertions kept. (Owner decision, review docs 72.)
@@ -71,6 +84,8 @@
 - Batch 2 diff-review residual risks (non-blocking, follow-up): IS-012 FileProvider share of a path outside Documents; ProcessRunner pipe drain after direct exit unbounded; SerializeCube char-vs-byte cap; staging permissions when /tmp dir is foreign-owned + TOCTOU; other same-class interpolations (CrossPlatformLauncher ShowFileProperties/OpenFolder, ImageExportEncoders magick args).
 - **H1-004** (Batch 16, skipped): silent native-deferral returns across the test suite; needs owner CI policy (loud counted skip helper / FUJIFY_REQUIRE_NATIVE strict mode). Not implemented.
 - **H1-009 remainder**: GreyCardExportMetadataTests still opens full resolution (native gc_export / Ultra HDR require it); only the masked-geometry crop open was lowered to 6MP D60 at MaxEdge 1600. Batch 16 diff review residual risks noted above (schema snapshot, D60 skip-text, static hooks rely on serial tests).
+- **Batch 17 skipped needs-owner**: H2-002 (MainViewModel static subscriptions/disposal), H2B-002 (PhotoEditorViewModel lifetime/disposal), H2-004 (registry isolation capability), H2-005 (fixture commit/CI), H2B-001 (CI native builds), H2-006 (machine-only fixture paths). These require VM lifetime, registry, fixture or CI policy decisions. See hygiene preverify for the detailed rationale.
+- Batch 17 review comments (non-blocking): some silent native skips remain; timing budget may flake; LUT boundary tests partial; dispatcher pump still polls; static seams rely on serialized tests.
 
 ## Budget notes
 
