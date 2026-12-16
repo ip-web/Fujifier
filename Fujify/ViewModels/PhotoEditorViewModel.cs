@@ -2653,7 +2653,7 @@ namespace Fujify.ViewModels
             get => (int)Math.Round(Math.Clamp(Sharpness / 20.0, 0.0, 4.0));
             set
             {
-                int stepped = Math.Clamp(value, -4, 4);
+                int stepped = Math.Clamp(value, 0, 4);
                 float mapped = stepped > 0 ? stepped * 20f : 0f;
                 if (MathF.Abs(CurrentEdit.Sharpness - mapped) > 0.1f)
                 {
@@ -2671,7 +2671,7 @@ namespace Fujify.ViewModels
             get => (int)Math.Round(Math.Clamp(NoiseReduction / 20.0, 0.0, 4.0));
             set
             {
-                int stepped = Math.Clamp(value, -4, 4);
+                int stepped = Math.Clamp(value, 0, 4);
                 float mapped = stepped > 0 ? stepped * 20f : 0f;
                 if (MathF.Abs(CurrentEdit.NoiseReduction - mapped) > 0.1f)
                 {

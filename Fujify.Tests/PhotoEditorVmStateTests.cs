@@ -248,6 +248,36 @@ namespace Fujify.Tests
             }
         }
 
+        [Fact]
+        public void FujiSharpnessAndNoiseReductionSteps_StayInTheParametersRange()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_steps_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = NewVm(tempDir);
+                SelectWithoutDecode(vm, new EditorPhotoItem(WriteEmptyFile(tempDir, "a.NEF")));
+
+                vm.FujiSharpnessStep = -2;
+                Assert.Equal(0, vm.FujiSharpnessStep);
+                Assert.Equal(0f, vm.Sharpness);
+                vm.FujiSharpnessStep = 9;
+                Assert.Equal(4, vm.FujiSharpnessStep);
+                Assert.Equal(80f, vm.Sharpness);
+
+                vm.FujiNoiseReductionStep = -1;
+                Assert.Equal(0, vm.FujiNoiseReductionStep);
+                Assert.Equal(0f, vm.NoiseReduction);
+                vm.FujiNoiseReductionStep = 9;
+                Assert.Equal(4, vm.FujiNoiseReductionStep);
+                Assert.Equal(80f, vm.NoiseReduction);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
         private sealed class SaveDialogRecorder : IDialogService
         {
             private readonly NoopDialogService _inner = new();
