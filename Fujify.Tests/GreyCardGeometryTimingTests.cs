@@ -18,10 +18,6 @@
  */
 
 using System;
-using System.Diagnostics;
-using System.Runtime.InteropServices;
-using System.Threading;
-using System.Threading.Tasks;
 using Fujify.Services.PhotoEditor;
 using Xunit;
 using Xunit.Abstractions;
@@ -50,31 +46,18 @@ namespace Fujify.Tests
             if (Environment.GetEnvironmentVariable("FUJIFY_S32_GEOMETRY_TIMING") != "1") return;
             if (!GreyCardNative.IsAvailable) return;
 
-            (string Name, int Width, int Height)[] sizes =
-            {
-                ("12 MP", 4000, 3000),
-                ("24 MP", 6000, 4000),
-                ("45 MP", 8192, 5472)
-            };
-
-            foreach (var (name, width, height) in sizes)
+            foreach (var (name, width, height) in GreyCardStageTimingSupport.Sizes)
             {
                 var buffer = new float[width * height * 3];
                 FillWorking(buffer, width, height);
-                WarmUp();
-                var (ms, peak) = RunStage(buffer, width, height, 5f, 10f);
+                GreyCardStageTimingSupport.WarmUp(GreyCardNative.DebugStageGeometry, 5f, 10f, FillWorking);
+                var (ms, peak) = GreyCardStageTimingSupport.RunStage(
+                    buffer, width, height, GreyCardNative.DebugStageGeometry, 5f, 10f);
                 _output.WriteLine(
                     "S32 geometry timing {0} ({1}x{2}), buffer {3:F1} MB: {4:F1} ms, peak working set +{5:F1} MB",
                     name, width, height, buffer.Length * sizeof(float) / 1048576.0, ms, peak);
-                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+                GreyCardStageTimingSupport.Collect();
             }
-        }
-
-        private static void WarmUp()
-        {
-            var buffer = new float[320 * 240 * 3];
-            FillWorking(buffer, 320, 240);
-            RunStage(buffer, 320, 240, 5f, 10f);
         }
 
         private static void FillWorking(float[] buffer, int width, int height)
@@ -96,52 +79,5 @@ namespace Fujify.Tests
             }
         }
 
-        private static (double Milliseconds, double PeakDeltaMb) RunStage(
-            float[] buffer, int width, int height, float angle, float vertical)
-        {
-            var desc = new GreyCardNative.GcDebugStageDesc
-            {
-                StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcDebugStageDesc>(),
-                AbiVersion = GreyCardNative.AbiVersion,
-                Width = (uint)width,
-                Height = (uint)height,
-                Stage = GreyCardNative.DebugStageGeometry,
-                Amount = angle,
-                Radius = vertical
-            };
-            byte[] error = new byte[1024];
-            long before = Environment.WorkingSet;
-            long peak = before;
-            using var stop = new CancellationTokenSource();
-            Task sampler = Task.Run(() =>
-            {
-                while (!stop.IsCancellationRequested)
-                {
-                    long ws = Environment.WorkingSet;
-                    if (ws > peak) peak = ws;
-                    Thread.Sleep(2);
-                }
-            });
-
-            var handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
-            var watch = Stopwatch.StartNew();
-            int code;
-            try
-            {
-                code = GreyCardNative.gc_debug_stage(
-                    ref desc, handle.AddrOfPinnedObject(), (UIntPtr)buffer.Length,
-                    error, (UIntPtr)error.Length);
-            }
-            finally
-            {
-                watch.Stop();
-                handle.Free();
-                stop.Cancel();
-                sampler.Wait();
-            }
-
-            Assert.True(code == GreyCardNative.Ok, GreyCardNative.ErrorText(error));
-            return (watch.Elapsed.TotalMilliseconds, (peak - before) / 1048576.0);
-        }
     }
 }
