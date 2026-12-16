@@ -928,11 +928,11 @@ namespace Fujify.Services
             return (minFocal, maxFocal, minFNum, maxFNum);
         }
 
-        private static void UpdateFujifilmMakerNotes(FileStream fs, long makerNotePos, double minFocal, double maxFocal, double minFNum, double maxFNum, bool isLittleEndian)
+        private static void UpdateFujifilmMakerNotes(FileStream fs, long makerNotePos, long app1End, double minFocal, double maxFocal, double minFNum, double maxFNum, bool isLittleEndian)
         {
             try
             {
-                if (makerNotePos + 14 > fs.Length) return;
+                if (makerNotePos < 0 || makerNotePos + 14 > app1End) return;
                 long savedPos = fs.Position;
                 fs.Seek(makerNotePos, SeekOrigin.Begin);
                 byte[] fujiSig = new byte[12];
@@ -951,7 +951,7 @@ namespace Fujify.Services
 
                 uint ifdRel = ReadUInt32(fujiSig, 8, isLittleEndian);
                 long ifdPos = makerNotePos + ifdRel;
-                if (ifdPos + 2 > fs.Length)
+                if (ifdPos + 2 > app1End)
                 {
                     fs.Seek(savedPos, SeekOrigin.Begin);
                     return;
@@ -974,7 +974,7 @@ namespace Fujify.Services
                 for (int i = 0; i < count; i++)
                 {
                     long entryPos = ifdPos + 2 + i * 12;
-                    if (entryPos + 12 > fs.Length) break;
+                    if (entryPos + 12 > app1End) break;
                     fs.Seek(entryPos, SeekOrigin.Begin);
                     byte[] entry = new byte[12];
                     if (fs.Read(entry, 0, 12) < 12) break;
@@ -997,7 +997,7 @@ namespace Fujify.Services
                             fs.Seek(entryPos + 4, SeekOrigin.Begin);
                             WriteUInt32(fs, 0, isLittleEndian);
                         }
-                        else if (valPos + mnCount <= fs.Length)
+                        else if (valPos >= makerNotePos && valPos + mnCount <= app1End)
                         {
                             fs.Seek(valPos, SeekOrigin.Begin);
                             byte[] empty = new byte[Math.Min(mnCount, 128)];
@@ -1008,7 +1008,7 @@ namespace Fujify.Services
                         continue;
                     }
 
-                    if (valPos + 8 > fs.Length) continue;
+                    if (valPos + 8 > app1End) continue;
 
                     switch (tag)
                     {
@@ -1144,9 +1144,9 @@ namespace Fujify.Services
             return null;
         }
 
-        private static uint GetTagByteLength(ushort type, uint count)
+        private static ulong GetTagByteLength(ushort type, uint count)
         {
-            uint typeSize = type switch
+            ulong typeSize = type switch
             {
                 1 => 1, // BYTE
                 2 => 1, // ASCII
@@ -1158,14 +1158,52 @@ namespace Fujify.Services
                 10 => 8, // SRATIONAL
                 _ => 1
             };
-            return count * typeSize;
+            return (ulong)count * typeSize;
         }
 
         private static bool ApplyMetadataToRaf(string rafFilePath, RawExifInfo exif, string targetModel, bool patchModelOnly = false)
         {
+            if (string.IsNullOrWhiteSpace(rafFilePath) || !File.Exists(rafFilePath)) return false;
+
+            // Patch a sibling temp copy and atomically replace the target only on success.
+            // A malformed APP1 used to leave the user's RAF half-modified (the header was
+            // already patched when a later offset write failed) with only a debug log.
+            string tempFilePath = rafFilePath + "." + Guid.NewGuid().ToString("N") + ".fujify-tmp";
             try
             {
-                using var fs = new FileStream(rafFilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+                File.Copy(rafFilePath, tempFilePath, overwrite: false);
+
+                if (!ApplyMetadataToRafCore(tempFilePath, exif, targetModel, patchModelOnly))
+                {
+                    return false;
+                }
+
+                File.Move(tempFilePath, rafFilePath, overwrite: true);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Fujify] Error applying RAF metadata: {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempFilePath)) File.Delete(tempFilePath);
+                }
+                catch { }
+            }
+        }
+
+        private static bool IsApp1Range(uint offset, ulong length, uint app1DataLen)
+            => (ulong)offset + length <= app1DataLen;
+
+        private static bool ApplyMetadataToRafCore(string rafFilePath, RawExifInfo exif, string targetModel, bool patchModelOnly)
+        {
+            try
+            {
+                using var fs = new FileStream(rafFilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
                 if (fs.Length < 148) return false;
 
                 // 1. Check RAF magic
@@ -1188,7 +1226,7 @@ namespace Fujify.Services
                 // 3. Read jpeg_off and jpeg_len at offset 0x54 (uint32 BE)
                 if (fs.Length < 0x5C)
                 {
-                    fs.Flush();
+                    fs.Flush(flushToDisk: true);
                     return true;
                 }
 
@@ -1196,32 +1234,36 @@ namespace Fujify.Services
                 byte[] offsetsBuf = new byte[8];
                 if (fs.Read(offsetsBuf, 0, 8) < 8)
                 {
-                    fs.Flush();
+                    fs.Flush(flushToDisk: true);
                     return true;
                 }
                 uint jpegOff = (uint)((offsetsBuf[0] << 24) | (offsetsBuf[1] << 16) | (offsetsBuf[2] << 8) | offsetsBuf[3]);
                 uint jpegLen = (uint)((offsetsBuf[4] << 24) | (offsetsBuf[5] << 16) | (offsetsBuf[6] << 8) | offsetsBuf[7]);
 
-                if (jpegOff == 0 || jpegOff + jpegLen > fs.Length)
+                // Compare in ulong: jpegOff + jpegLen is uint arithmetic and wraps for a
+                // crafted RAF header. jpegLen must also cover at least SOI + a marker.
+                if (jpegOff == 0 || jpegLen < 8 || (ulong)jpegOff + jpegLen > (ulong)fs.Length)
                 {
-                    fs.Flush();
+                    fs.Flush(flushToDisk: true);
                     return true;
                 }
+                long jpegEnd = (long)jpegOff + jpegLen;
 
                 // 4. Locate APP1 in embedded JPEG
                 fs.Seek(jpegOff, SeekOrigin.Begin);
                 byte[] soi = new byte[2];
                 if (fs.Read(soi, 0, 2) < 2 || soi[0] != 0xFF || soi[1] != 0xD8)
                 {
-                    fs.Flush();
+                    fs.Flush(flushToDisk: true);
                     return true;
                 }
 
                 long tiffBase = -1;
                 uint app1DataLen = 0;
                 byte[] markerBuf = new byte[4];
-                while (fs.Position < jpegOff + jpegLen - 4)
+                while (fs.Position < jpegEnd - 4)
                 {
+                    long segmentStart = fs.Position;
                     if (fs.Read(markerBuf, 0, 4) < 4) break;
                     if (markerBuf[0] != 0xFF) break;
                     byte marker = markerBuf[1];
@@ -1230,13 +1272,16 @@ namespace Fujify.Services
 
                     if (marker == 0xE1) // APP1
                     {
+                        if (mLen < 8) break;
                         byte[] exifSig = new byte[6];
                         if (fs.Read(exifSig, 0, 6) == 6 &&
                             exifSig[0] == 'E' && exifSig[1] == 'x' && exifSig[2] == 'i' && exifSig[3] == 'f' &&
                             exifSig[4] == 0 && exifSig[5] == 0)
                         {
+                            // The declared segment must fit inside the embedded JPEG.
+                            if (segmentStart + 2 + mLen > jpegEnd) break;
                             tiffBase = fs.Position;
-                            app1DataLen = (uint)Math.Max(0, mLen - 8);
+                            app1DataLen = (uint)(mLen - 8);
                             break;
                         }
                         else
@@ -1256,11 +1301,14 @@ namespace Fujify.Services
 
                 if (tiffBase < 0)
                 {
-                    fs.Flush();
+                    fs.Flush(flushToDisk: true);
                     return true;
                 }
 
+                long app1End = tiffBase + app1DataLen;
+
                 // 5. Read TIFF header
+                if ((ulong)tiffBase + 8 > (ulong)fs.Length) return false;
                 fs.Seek(tiffBase, SeekOrigin.Begin);
                 byte[] tiffHdr = new byte[8];
                 if (fs.Read(tiffHdr, 0, 8) < 8) return false;
@@ -1274,7 +1322,7 @@ namespace Fujify.Services
                     return false;
 
                 uint ifd0Offset = ReadUInt32(tiffHdr, 4, isLittleEndian);
-                if (ifd0Offset == 0 || tiffBase + ifd0Offset + 2 > fs.Length) return false;
+                if (ifd0Offset == 0 || (ulong)ifd0Offset + 2 > app1DataLen) return false;
 
                 // Find Copyright / Artist tag offsets in IFD0 to use as safe scratch buffers if needed,
                 // or calculate free space in APP1 past all used tags and thumbnails
@@ -1283,10 +1331,13 @@ namespace Fujify.Services
                 if (fs.Read(cntBuf, 0, 2) < 2) return false;
                 ushort ifd0Count = ReadUInt16(cntBuf, 0, isLittleEndian);
 
+                // The whole IFD0 table plus its next-IFD pointer must live inside APP1.
+                if ((ulong)ifd0Offset + 2 + (ulong)ifd0Count * 12 + 4 > app1DataLen) return false;
+
                 uint safeBufferOffset = 0;
                 uint safeBufferSize = 0;
                 uint exifIfdOffset = 0;
-                uint maxUsedTiffOffset = ifd0Offset + 2 + (uint)ifd0Count * 12 + 4;
+                ulong maxUsedTiffOffset = (ulong)ifd0Offset + 2 + (ulong)ifd0Count * 12 + 4;
 
                 for (int i = 0; i < ifd0Count; i++)
                 {
@@ -1302,10 +1353,10 @@ namespace Fujify.Services
 
                     if (tag == 0x8298 && count >= 64) // Copyright tag: plenty of blank spaces
                     {
-                        safeBufferOffset = val;
-                        safeBufferSize = count;
-                        if (tiffBase + val + count <= fs.Length)
+                        if (IsApp1Range(val, count, app1DataLen))
                         {
+                            safeBufferOffset = val;
+                            safeBufferSize = count;
                             long curPos = fs.Position;
                             fs.Seek(tiffBase + val, SeekOrigin.Begin);
                             byte[] empty = new byte[Math.Min(count, 512)];
@@ -1315,10 +1366,10 @@ namespace Fujify.Services
                     }
                     else if (tag == 0x013B && count >= 64 && safeBufferOffset == 0) // Artist tag
                     {
-                        safeBufferOffset = val;
-                        safeBufferSize = count;
-                        if (tiffBase + val + count <= fs.Length)
+                        if (IsApp1Range(val, count, app1DataLen))
                         {
+                            safeBufferOffset = val;
+                            safeBufferSize = count;
                             long curPos = fs.Position;
                             fs.Seek(tiffBase + val, SeekOrigin.Begin);
                             byte[] empty = new byte[Math.Min(count, 512)];
@@ -1331,10 +1382,10 @@ namespace Fujify.Services
                         exifIfdOffset = val;
                     }
 
-                    uint byteLen = GetTagByteLength(type, count);
-                    if (byteLen > 4 && val + byteLen <= app1DataLen)
+                    ulong byteLen = GetTagByteLength(type, count);
+                    if (byteLen > 4 && IsApp1Range(val, byteLen, app1DataLen))
                     {
-                        maxUsedTiffOffset = Math.Max(maxUsedTiffOffset, val + byteLen);
+                        maxUsedTiffOffset = Math.Max(maxUsedTiffOffset, (ulong)val + byteLen);
                     }
                 }
 
@@ -1344,80 +1395,86 @@ namespace Fujify.Services
                 if (fs.Read(nextIfdBuf, 0, 4) == 4)
                 {
                     uint ifd1Offset = ReadUInt32(nextIfdBuf, 0, isLittleEndian);
-                    if (ifd1Offset > 0 && ifd1Offset + 2 <= app1DataLen)
+                    if (ifd1Offset > 0 && (ulong)ifd1Offset + 2 <= app1DataLen)
                     {
                         fs.Seek(tiffBase + ifd1Offset, SeekOrigin.Begin);
                         if (fs.Read(cntBuf, 0, 2) == 2)
                         {
                             ushort ifd1Count = ReadUInt16(cntBuf, 0, isLittleEndian);
-                            maxUsedTiffOffset = Math.Max(maxUsedTiffOffset, ifd1Offset + 2 + (uint)ifd1Count * 12 + 4);
-                            uint thumbOff = 0;
-                            uint thumbLen = 0;
-                            for (int k = 0; k < ifd1Count; k++)
+                            if ((ulong)ifd1Offset + 2 + (ulong)ifd1Count * 12 + 4 <= app1DataLen)
                             {
-                                fs.Seek(tiffBase + ifd1Offset + 2 + k * 12, SeekOrigin.Begin);
-                                byte[] entry = new byte[12];
-                                if (fs.Read(entry, 0, 12) < 12) break;
-                                ushort tag = ReadUInt16(entry, 0, isLittleEndian);
-                                ushort type = ReadUInt16(entry, 2, isLittleEndian);
-                                uint count = ReadUInt32(entry, 4, isLittleEndian);
-                                uint val = ReadUInt32(entry, 8, isLittleEndian);
+                                maxUsedTiffOffset = Math.Max(maxUsedTiffOffset, (ulong)ifd1Offset + 2 + (ulong)ifd1Count * 12 + 4);
+                                uint thumbOff = 0;
+                                uint thumbLen = 0;
+                                for (int k = 0; k < ifd1Count; k++)
+                                {
+                                    fs.Seek(tiffBase + ifd1Offset + 2 + k * 12, SeekOrigin.Begin);
+                                    byte[] entry = new byte[12];
+                                    if (fs.Read(entry, 0, 12) < 12) break;
+                                    ushort tag = ReadUInt16(entry, 0, isLittleEndian);
+                                    ushort type = ReadUInt16(entry, 2, isLittleEndian);
+                                    uint count = ReadUInt32(entry, 4, isLittleEndian);
+                                    uint val = ReadUInt32(entry, 8, isLittleEndian);
 
-                                if (tag == 0x0201) thumbOff = val;
-                                else if (tag == 0x0202) thumbLen = val;
-                                else if (tag == 0x0131 || tag == 0x013B || tag == 0x8298 || tag == 0xC62F || tag == 0xA420 || tag == 0xA431 || tag == 0xA435)
-                                {
-                                    long ifd1EntryPos = tiffBase + ifd1Offset + 2 + k * 12;
-                                    if (count <= 4)
+                                    if (tag == 0x0201) thumbOff = val;
+                                    else if (tag == 0x0202) thumbLen = val;
+                                    else if (tag == 0x0131 || tag == 0x013B || tag == 0x8298 || tag == 0xC62F || tag == 0xA420 || tag == 0xA431 || tag == 0xA435)
                                     {
-                                        fs.Seek(ifd1EntryPos + 8, SeekOrigin.Begin);
-                                        WriteUInt32(fs, 0, isLittleEndian);
-                                        fs.Seek(ifd1EntryPos + 4, SeekOrigin.Begin);
-                                        WriteUInt32(fs, 0, isLittleEndian);
+                                        long ifd1EntryPos = tiffBase + ifd1Offset + 2 + k * 12;
+                                        if (count <= 4)
+                                        {
+                                            fs.Seek(ifd1EntryPos + 8, SeekOrigin.Begin);
+                                            WriteUInt32(fs, 0, isLittleEndian);
+                                            fs.Seek(ifd1EntryPos + 4, SeekOrigin.Begin);
+                                            WriteUInt32(fs, 0, isLittleEndian);
+                                        }
+                                        else if (IsApp1Range(val, count, app1DataLen))
+                                        {
+                                            fs.Seek(tiffBase + val, SeekOrigin.Begin);
+                                            byte[] empty = new byte[Math.Min(count, 512)];
+                                            fs.Write(empty, 0, empty.Length);
+                                            fs.Seek(ifd1EntryPos + 4, SeekOrigin.Begin);
+                                            WriteUInt32(fs, 0, isLittleEndian);
+                                        }
                                     }
-                                    else if (tiffBase + val + count <= fs.Length)
+                                    else
                                     {
-                                        fs.Seek(tiffBase + val, SeekOrigin.Begin);
-                                        byte[] empty = new byte[Math.Min(count, 512)];
-                                        fs.Write(empty, 0, empty.Length);
-                                        fs.Seek(ifd1EntryPos + 4, SeekOrigin.Begin);
-                                        WriteUInt32(fs, 0, isLittleEndian);
+                                        ulong byteLen = GetTagByteLength(type, count);
+                                        if (byteLen > 4 && IsApp1Range(val, byteLen, app1DataLen))
+                                            maxUsedTiffOffset = Math.Max(maxUsedTiffOffset, (ulong)val + byteLen);
                                     }
                                 }
-                                else
+                                if (thumbOff > 0)
                                 {
-                                    uint byteLen = GetTagByteLength(type, count);
-                                    if (byteLen > 4 && val + byteLen <= app1DataLen)
-                                        maxUsedTiffOffset = Math.Max(maxUsedTiffOffset, val + byteLen);
+                                    maxUsedTiffOffset = Math.Max(maxUsedTiffOffset, (ulong)thumbOff + thumbLen);
                                 }
-                            }
-                            if (thumbOff > 0)
-                            {
-                                maxUsedTiffOffset = Math.Max(maxUsedTiffOffset, thumbOff + thumbLen);
                             }
                         }
                     }
                 }
 
                 // Scan ExifSubIFD bounds
-                if (exifIfdOffset > 0 && exifIfdOffset + 2 <= app1DataLen)
+                if (exifIfdOffset > 0 && (ulong)exifIfdOffset + 2 <= app1DataLen)
                 {
                     fs.Seek(tiffBase + exifIfdOffset, SeekOrigin.Begin);
                     if (fs.Read(cntBuf, 0, 2) == 2)
                     {
                         ushort subCount = ReadUInt16(cntBuf, 0, isLittleEndian);
-                        maxUsedTiffOffset = Math.Max(maxUsedTiffOffset, exifIfdOffset + 2 + (uint)subCount * 12 + 4);
-                        for (int j = 0; j < subCount; j++)
+                        if ((ulong)exifIfdOffset + 2 + (ulong)subCount * 12 <= app1DataLen)
                         {
-                            fs.Seek(tiffBase + exifIfdOffset + 2 + j * 12, SeekOrigin.Begin);
-                            byte[] entry = new byte[12];
-                            if (fs.Read(entry, 0, 12) < 12) break;
-                            ushort type = ReadUInt16(entry, 2, isLittleEndian);
-                            uint count = ReadUInt32(entry, 4, isLittleEndian);
-                            uint val = ReadUInt32(entry, 8, isLittleEndian);
-                            uint byteLen = GetTagByteLength(type, count);
-                            if (byteLen > 4 && val + byteLen <= app1DataLen)
-                                maxUsedTiffOffset = Math.Max(maxUsedTiffOffset, val + byteLen);
+                            maxUsedTiffOffset = Math.Max(maxUsedTiffOffset, (ulong)exifIfdOffset + 2 + (ulong)subCount * 12 + 4);
+                            for (int j = 0; j < subCount; j++)
+                            {
+                                fs.Seek(tiffBase + exifIfdOffset + 2 + j * 12, SeekOrigin.Begin);
+                                byte[] entry = new byte[12];
+                                if (fs.Read(entry, 0, 12) < 12) break;
+                                ushort type = ReadUInt16(entry, 2, isLittleEndian);
+                                uint count = ReadUInt32(entry, 4, isLittleEndian);
+                                uint val = ReadUInt32(entry, 8, isLittleEndian);
+                                ulong byteLen = GetTagByteLength(type, count);
+                                if (byteLen > 4 && IsApp1Range(val, byteLen, app1DataLen))
+                                    maxUsedTiffOffset = Math.Max(maxUsedTiffOffset, (ulong)val + byteLen);
+                            }
                         }
                     }
                 }
@@ -1425,11 +1482,11 @@ namespace Fujify.Services
                 // Fallback safe buffer allocation in APP1 trailing space
                 if (safeBufferOffset == 0 && app1DataLen > 0)
                 {
-                    uint aligned = (maxUsedTiffOffset + 15) & ~15u;
+                    ulong aligned = (maxUsedTiffOffset + 15) & ~15UL;
                     if (app1DataLen > aligned + 64)
                     {
-                        safeBufferOffset = aligned;
-                        safeBufferSize = app1DataLen - aligned;
+                        safeBufferOffset = (uint)aligned;
+                        safeBufferSize = (uint)(app1DataLen - aligned);
                     }
                 }
 
@@ -1451,14 +1508,14 @@ namespace Fujify.Services
                     if (tag == 0x0110) // Model
                     {
                         byte[] targetModelBytes = Encoding.ASCII.GetBytes(targetModel + "\0");
-                        if (targetModelBytes.Length <= count)
+                        if (targetModelBytes.Length <= count && IsApp1Range(val, count, app1DataLen))
                         {
                             fs.Seek(tiffBase + val, SeekOrigin.Begin);
                             byte[] padded = new byte[count];
                             Array.Copy(targetModelBytes, padded, targetModelBytes.Length);
                             fs.Write(padded, 0, (int)count);
                         }
-                        else if (safeCursor > 0 && safeCursor + targetModelBytes.Length <= safeBufferOffset + safeBufferSize)
+                        else if (safeCursor > 0 && (ulong)safeCursor + (ulong)targetModelBytes.Length <= (ulong)safeBufferOffset + safeBufferSize)
                         {
                             fs.Seek(tiffBase + safeCursor, SeekOrigin.Begin);
                             fs.Write(targetModelBytes, 0, targetModelBytes.Length);
@@ -1473,7 +1530,7 @@ namespace Fujify.Services
                     else if (tag == 0x010F) // Make
                     {
                         byte[] fujiBytes = Encoding.ASCII.GetBytes("FUJIFILM\0");
-                        if (fujiBytes.Length <= count)
+                        if (fujiBytes.Length <= count && IsApp1Range(val, (ulong)fujiBytes.Length, app1DataLen))
                         {
                             fs.Seek(tiffBase + val, SeekOrigin.Begin);
                             fs.Write(fujiBytes, 0, fujiBytes.Length);
@@ -1489,8 +1546,12 @@ namespace Fujify.Services
                         byte[] dateBytes = FormatDateBytes(exif.DateTimeOriginal);
                         if (count >= 20)
                         {
-                            fs.Seek(tiffBase + val, SeekOrigin.Begin);
-                            fs.Write(dateBytes, 0, Math.Min(dateBytes.Length, (int)count));
+                            int writeLen = (int)Math.Min((ulong)dateBytes.Length, count);
+                            if (IsApp1Range(val, (ulong)writeLen, app1DataLen))
+                            {
+                                fs.Seek(tiffBase + val, SeekOrigin.Begin);
+                                fs.Write(dateBytes, 0, writeLen);
+                            }
                         }
                     }
                     else if (tag == 0x0131 || tag == 0x013B || tag == 0x8298 || tag == 0xC62F)
@@ -1503,7 +1564,7 @@ namespace Fujify.Services
                             fs.Seek(entryPos + 4, SeekOrigin.Begin);
                             WriteUInt32(fs, 0, isLittleEndian);
                         }
-                        else if (tiffBase + val + count <= fs.Length)
+                        else if (IsApp1Range(val, count, app1DataLen))
                         {
                             if (val != safeBufferOffset || safeCursor == safeBufferOffset)
                             {
@@ -1518,7 +1579,7 @@ namespace Fujify.Services
                 }
 
                 // 7. Update ExifSubIFD tags (wipes serial numbers and owner even when patchModelOnly is true)
-                if (exifIfdOffset > 0 && tiffBase + exifIfdOffset + 2 <= fs.Length)
+                if (exifIfdOffset > 0 && (ulong)exifIfdOffset + 2 <= app1DataLen)
                 {
                     (double minFocal, double maxFocal, double minFNum, double maxFNum) = !patchModelOnly
                         ? ResolveLensSpecification(exif)
@@ -1528,6 +1589,7 @@ namespace Fujify.Services
                     if (fs.Read(cntBuf, 0, 2) == 2)
                     {
                         ushort subCount = ReadUInt16(cntBuf, 0, isLittleEndian);
+                        if ((ulong)exifIfdOffset + 2 + (ulong)subCount * 12 > app1DataLen) subCount = 0;
                         for (int j = 0; j < subCount; j++)
                         {
                             long entryPos = tiffBase + exifIfdOffset + 2 + j * 12;
@@ -1548,7 +1610,7 @@ namespace Fujify.Services
                             switch (tag)
                             {
                                 case 0x829A: // ExposureTime
-                                    if (exif.ExposureTime.HasValue && exif.ExposureTime.Value.Den > 0)
+                                    if (exif.ExposureTime.HasValue && exif.ExposureTime.Value.Den > 0 && IsApp1Range(val, 8, app1DataLen))
                                     {
                                         fs.Seek(tiffBase + val, SeekOrigin.Begin);
                                         WriteUInt32(fs, exif.ExposureTime.Value.Num, isLittleEndian);
@@ -1557,7 +1619,7 @@ namespace Fujify.Services
                                     break;
 
                                 case 0x9201: // ShutterSpeedValue (APEX srational)
-                                    if (exif.ExposureTime.HasValue && exif.ExposureTime.Value.Den > 0 && exif.ExposureTime.Value.Num > 0)
+                                    if (exif.ExposureTime.HasValue && exif.ExposureTime.Value.Den > 0 && exif.ExposureTime.Value.Num > 0 && IsApp1Range(val, 8, app1DataLen))
                                     {
                                         double expSec = (double)exif.ExposureTime.Value.Num / exif.ExposureTime.Value.Den;
                                         double apex = -Math.Log2(expSec);
@@ -1569,7 +1631,7 @@ namespace Fujify.Services
                                     break;
 
                                 case 0x829D: // FNumber
-                                    if (exif.FNumber.HasValue && exif.FNumber.Value.Den > 0)
+                                    if (exif.FNumber.HasValue && exif.FNumber.Value.Den > 0 && IsApp1Range(val, 8, app1DataLen))
                                     {
                                         fs.Seek(tiffBase + val, SeekOrigin.Begin);
                                         WriteUInt32(fs, exif.FNumber.Value.Num, isLittleEndian);
@@ -1578,7 +1640,7 @@ namespace Fujify.Services
                                     break;
 
                                 case 0x9202: // ApertureValue (APEX rational)
-                                    if (exif.FNumber.HasValue && exif.FNumber.Value.Den > 0 && exif.FNumber.Value.Num > 0)
+                                    if (exif.FNumber.HasValue && exif.FNumber.Value.Den > 0 && exif.FNumber.Value.Num > 0 && IsApp1Range(val, 8, app1DataLen))
                                     {
                                         double fNum = (double)exif.FNumber.Value.Num / exif.FNumber.Value.Den;
                                         double apex = 2.0 * Math.Log2(fNum);
@@ -1590,7 +1652,7 @@ namespace Fujify.Services
                                     break;
 
                                 case 0x9205: // MaxApertureValue (APEX rational)
-                                    if (minFNum > 0 && val + 8 <= fs.Length)
+                                    if (minFNum > 0 && IsApp1Range(val, 8, app1DataLen))
                                     {
                                         double apex = 2.0 * Math.Log2(minFNum);
                                         uint apexNum = (uint)Math.Max(0, Math.Round(apex * 100));
@@ -1598,7 +1660,7 @@ namespace Fujify.Services
                                         WriteUInt32(fs, apexNum, isLittleEndian);
                                         WriteUInt32(fs, 100, isLittleEndian);
                                     }
-                                    else if (minFNum <= 0 && string.IsNullOrWhiteSpace(exif.LensModel) && val + 8 <= fs.Length)
+                                    else if (minFNum <= 0 && string.IsNullOrWhiteSpace(exif.LensModel) && IsApp1Range(val, 8, app1DataLen))
                                     {
                                         fs.Seek(tiffBase + val, SeekOrigin.Begin);
                                         WriteUInt32(fs, 0, isLittleEndian);
@@ -1629,8 +1691,12 @@ namespace Fujify.Services
                                     if (!string.IsNullOrWhiteSpace(exif.DateTimeOriginal))
                                     {
                                         byte[] dateBytes = FormatDateBytes(exif.DateTimeOriginal);
-                                        fs.Seek(tiffBase + val, SeekOrigin.Begin);
-                                        fs.Write(dateBytes, 0, Math.Min(dateBytes.Length, (int)count));
+                                        int writeLen = (int)Math.Min((ulong)dateBytes.Length, count);
+                                        if (writeLen > 0 && IsApp1Range(val, (ulong)writeLen, app1DataLen))
+                                        {
+                                            fs.Seek(tiffBase + val, SeekOrigin.Begin);
+                                            fs.Write(dateBytes, 0, writeLen);
+                                        }
                                     }
                                     break;
 
@@ -1640,14 +1706,18 @@ namespace Fujify.Services
                                         if (!string.IsNullOrWhiteSpace(dt))
                                         {
                                             byte[] dateBytes = FormatDateBytes(dt);
-                                            fs.Seek(tiffBase + val, SeekOrigin.Begin);
-                                            fs.Write(dateBytes, 0, Math.Min(dateBytes.Length, (int)count));
+                                            int writeLen = (int)Math.Min((ulong)dateBytes.Length, count);
+                                            if (writeLen > 0 && IsApp1Range(val, (ulong)writeLen, app1DataLen))
+                                            {
+                                                fs.Seek(tiffBase + val, SeekOrigin.Begin);
+                                                fs.Write(dateBytes, 0, writeLen);
+                                            }
                                         }
                                     }
                                     break;
 
                                 case 0x920A: // FocalLength
-                                    if (exif.FocalLength.HasValue && exif.FocalLength.Value.Den > 0)
+                                    if (exif.FocalLength.HasValue && exif.FocalLength.Value.Den > 0 && IsApp1Range(val, 8, app1DataLen))
                                     {
                                         fs.Seek(tiffBase + val, SeekOrigin.Begin);
                                         WriteUInt32(fs, exif.FocalLength.Value.Num, isLittleEndian);
@@ -1656,7 +1726,7 @@ namespace Fujify.Services
                                     break;
 
                                 case 0x927C: // MakerNotes (Fujifilm MakerNotes)
-                                    UpdateFujifilmMakerNotes(fs, tiffBase + val, minFocal, maxFocal, minFNum, maxFNum, isLittleEndian);
+                                    UpdateFujifilmMakerNotes(fs, tiffBase + val, app1End, minFocal, maxFocal, minFNum, maxFNum, isLittleEndian);
                                     break;
 
                                 case 0xA405: // FocalLengthIn35mmFormat
@@ -1671,14 +1741,14 @@ namespace Fujify.Services
                                     if (!string.IsNullOrWhiteSpace(exif.LensModel))
                                     {
                                         byte[] lensBytes = Encoding.ASCII.GetBytes(exif.LensModel + "\0");
-                                        if (lensBytes.Length <= count)
+                                        if (lensBytes.Length <= count && IsApp1Range(val, count, app1DataLen))
                                         {
                                             fs.Seek(tiffBase + val, SeekOrigin.Begin);
                                             byte[] paddedLens = new byte[count];
                                             Array.Copy(lensBytes, paddedLens, lensBytes.Length);
                                             fs.Write(paddedLens, 0, (int)count);
                                         }
-                                        else if (safeCursor > 0 && safeCursor + lensBytes.Length <= safeBufferOffset + safeBufferSize)
+                                        else if (safeCursor > 0 && (ulong)safeCursor + (ulong)lensBytes.Length <= (ulong)safeBufferOffset + safeBufferSize)
                                         {
                                             fs.Seek(tiffBase + safeCursor, SeekOrigin.Begin);
                                             fs.Write(lensBytes, 0, lensBytes.Length);
@@ -1693,9 +1763,13 @@ namespace Fujify.Services
                                     else
                                     {
                                         // Clear donor lens model so donor kit lens does not falsely display
-                                        fs.Seek(tiffBase + val, SeekOrigin.Begin);
-                                        byte[] empty = new byte[Math.Min(count, 32)];
-                                        fs.Write(empty, 0, empty.Length);
+                                        int writeLen = (int)Math.Min(count, 32u);
+                                        if (writeLen > 0 && IsApp1Range(val, (ulong)writeLen, app1DataLen))
+                                        {
+                                            fs.Seek(tiffBase + val, SeekOrigin.Begin);
+                                            byte[] empty = new byte[writeLen];
+                                            fs.Write(empty, 0, empty.Length);
+                                        }
                                     }
                                     break;
 
@@ -1704,14 +1778,14 @@ namespace Fujify.Services
                                     if (!string.IsNullOrWhiteSpace(lensMake))
                                     {
                                         byte[] makeBytes = Encoding.ASCII.GetBytes(lensMake + "\0");
-                                        if (makeBytes.Length <= count)
+                                        if (makeBytes.Length <= count && IsApp1Range(val, count, app1DataLen))
                                         {
                                             fs.Seek(tiffBase + val, SeekOrigin.Begin);
                                             byte[] padded = new byte[count];
                                             Array.Copy(makeBytes, padded, makeBytes.Length);
                                             fs.Write(padded, 0, (int)count);
                                         }
-                                        else if (safeCursor > 0 && safeCursor + makeBytes.Length <= safeBufferOffset + safeBufferSize)
+                                        else if (safeCursor > 0 && (ulong)safeCursor + (ulong)makeBytes.Length <= (ulong)safeBufferOffset + safeBufferSize)
                                         {
                                             fs.Seek(tiffBase + safeCursor, SeekOrigin.Begin);
                                             fs.Write(makeBytes, 0, makeBytes.Length);
@@ -1724,9 +1798,13 @@ namespace Fujify.Services
                                     }
                                     else
                                     {
-                                        fs.Seek(tiffBase + val, SeekOrigin.Begin);
-                                        byte[] empty = new byte[Math.Min(count, 32)];
-                                        fs.Write(empty, 0, empty.Length);
+                                        int writeLen = (int)Math.Min(count, 32u);
+                                        if (writeLen > 0 && IsApp1Range(val, (ulong)writeLen, app1DataLen))
+                                        {
+                                            fs.Seek(tiffBase + val, SeekOrigin.Begin);
+                                            byte[] empty = new byte[writeLen];
+                                            fs.Write(empty, 0, empty.Length);
+                                        }
                                     }
                                     break;
 
@@ -1740,7 +1818,7 @@ namespace Fujify.Services
                                         fs.Seek(entryPos + 4, SeekOrigin.Begin);
                                         WriteUInt32(fs, 0, isLittleEndian);
                                     }
-                                    else if (tiffBase + val + count <= fs.Length)
+                                    else if (IsApp1Range(val, count, app1DataLen))
                                     {
                                         fs.Seek(tiffBase + val, SeekOrigin.Begin);
                                         byte[] emptySerial = new byte[Math.Min(count, 128)];
@@ -1751,7 +1829,7 @@ namespace Fujify.Services
                                     break;
 
                                 case 0xA432: // LensSpecification
-                                    if (minFocal > 0 && maxFocal > 0 && val + 32 <= fs.Length)
+                                    if (minFocal > 0 && maxFocal > 0 && IsApp1Range(val, 32, app1DataLen))
                                     {
                                         (uint fMinNum, uint fMinDen) = ToRational(minFocal);
                                         (uint fMaxNum, uint fMaxDen) = ToRational(maxFocal);
@@ -1768,11 +1846,15 @@ namespace Fujify.Services
                                         WriteUInt32(fs, fnMaxNum, isLittleEndian);
                                         WriteUInt32(fs, fnMaxDen, isLittleEndian);
                                     }
-                                    else if (string.IsNullOrWhiteSpace(exif.LensModel) && val + 32 <= fs.Length)
+                                    else if (string.IsNullOrWhiteSpace(exif.LensModel) && IsApp1Range(val, 32, app1DataLen))
                                     {
-                                        fs.Seek(tiffBase + val, SeekOrigin.Begin);
-                                        byte[] zeros = new byte[Math.Min(count * 8, 32)];
-                                        fs.Write(zeros, 0, zeros.Length);
+                                        int zeroLen = (int)Math.Min((ulong)count * 8, 32UL);
+                                        if (zeroLen > 0)
+                                        {
+                                            fs.Seek(tiffBase + val, SeekOrigin.Begin);
+                                            byte[] zeros = new byte[zeroLen];
+                                            fs.Write(zeros, 0, zeros.Length);
+                                        }
                                     }
                                     break;
                             }
@@ -1780,7 +1862,7 @@ namespace Fujify.Services
                     }
                 }
 
-                fs.Flush();
+                fs.Flush(flushToDisk: true);
                 return true;
             }
             catch (Exception ex)

@@ -70,9 +70,7 @@ namespace Fujify.Services
                     }
 
                     // In-process pure C# metadata migration (zero external process)
-                    RafMetadataModifier.InjectMetadata(outputRafPath, inputRawPath, "GFX50S II");
-
-                    return new RafConversionResult(true, outputRafPath, null);
+                    return FinalizeConvertedRaf(outputRafPath, inputRawPath);
                 }
                 catch (Exception ex)
                 {
@@ -106,9 +104,7 @@ namespace Fujify.Services
                 }
 
                 // In-process pure C# metadata migration (zero external process)
-                RafMetadataModifier.InjectMetadata(outputRafPath, inputRawPath, "GFX50S II");
-
-                return new RafConversionResult(true, outputRafPath, null);
+                return FinalizeConvertedRaf(outputRafPath, inputRawPath);
             }
             catch (Exception ex)
             {
@@ -145,9 +141,7 @@ namespace Fujify.Services
                     }
 
                     // In-process pure C# metadata migration (zero external process)
-                    RafMetadataModifier.InjectMetadata(outputRafPath, inputRawPath, "GFX50S II");
-
-                    return new RafConversionResult(true, outputRafPath, null);
+                    return FinalizeConvertedRaf(outputRafPath, inputRawPath);
                 }
                 catch (OperationCanceledException)
                 {
@@ -185,9 +179,7 @@ namespace Fujify.Services
                 }
 
                 // In-process pure C# metadata migration (zero external process)
-                RafMetadataModifier.InjectMetadata(outputRafPath, inputRawPath, "GFX50S II");
-
-                return new RafConversionResult(true, outputRafPath, null);
+                return FinalizeConvertedRaf(outputRafPath, inputRawPath);
             }
             catch (OperationCanceledException)
             {
@@ -197,6 +189,23 @@ namespace Fujify.Services
             {
                 return new RafConversionResult(false, null, $"Exception during RAF conversion: {ex.Message}");
             }
+        }
+
+        /// <summary>
+        /// Runs the metadata migration on a successfully converted RAF. A migration failure
+        /// must not fail the conversion (the RAF itself is valid and the caller would delete
+        /// it on failure), but it must not be silent either: surface it as a warning and log it.
+        /// </summary>
+        internal static RafConversionResult FinalizeConvertedRaf(string outputRafPath, string inputRawPath)
+        {
+            if (RafMetadataModifier.InjectMetadata(outputRafPath, inputRawPath, "GFX50S II"))
+            {
+                return new RafConversionResult(true, outputRafPath, null);
+            }
+
+            const string warning = "Metadata migration failed; the converted RAF is kept but may show the donor camera metadata.";
+            AppLog.Warn("RafConverter", $"{warning} Output: '{Path.GetFileName(outputRafPath)}'");
+            return new RafConversionResult(true, outputRafPath, null) { Warning = warning };
         }
 
         /// <summary>Test hook: redirect the persistent container store to a
@@ -410,6 +419,9 @@ namespace Fujify.Services
             return null;
         }
 
+        /// <summary>Defensive cap for the CFA Meta Directory length read from a RAF header.</summary>
+        internal const uint MaxCfaMetaDirectoryBytes = 32 * 1024 * 1024;
+
         public RafContainerInspection InspectContainer(string rafFilePath)
         {
             return InspectContainerStatic(rafFilePath);
@@ -453,7 +465,11 @@ namespace Fujify.Services
                 uint metaOff = (uint)((header[0x5C] << 24) | (header[0x5D] << 16) | (header[0x5E] << 8) | header[0x5F]);
                 uint metaLen = (uint)((header[0x60] << 24) | (header[0x61] << 16) | (header[0x62] << 8) | header[0x63]);
 
-                if (metaOff == 0 || metaLen < 4 || metaOff + metaLen > fs.Length)
+                // Compare in ulong: metaOff + metaLen is uint arithmetic and wraps for a crafted
+                // header (e.g. 0x100 + 0xFFFFFF00), letting a huge metaLen pass. Cap metaLen too:
+                // a real CFA Meta Directory is a few kB, so 32 MiB is already very generous.
+                if (metaOff == 0 || metaLen < 4 || metaLen > MaxCfaMetaDirectoryBytes ||
+                    (ulong)metaOff + metaLen > (ulong)fs.Length)
                 {
                     return new RafContainerInspection(false, RafSensorType.Invalid, model, 0, 0, "Invalid CFA Meta Directory offset or length.");
                 }

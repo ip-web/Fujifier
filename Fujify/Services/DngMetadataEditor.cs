@@ -353,113 +353,138 @@ namespace Fujify.Services
                 }
             }
 
+            string tempFilePath = targetFilePath + "." + Guid.NewGuid().ToString("N") + ".fujify-tmp";
             try
             {
-                using var fs = new FileStream(targetFilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-                if (!TryReadTiffHeader(fs, out bool isLittleEndian, out uint ifd0Offset))
+                // Edit a sibling temp copy, flush it to disk, then atomically replace the
+                // target. A disk-full/IO error or power loss can no longer leave the user's
+                // DNG with a TIFF header pointing at a half-written IFD0.
+                File.Copy(targetFilePath, tempFilePath, overwrite: false);
+                using (var fs = new FileStream(tempFilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 {
-                    return new MetadataResult(false, "Invalid TIFF/DNG header");
+                    if (!TryReadTiffHeader(fs, out bool isLittleEndian, out uint ifd0Offset))
+                    {
+                        return new MetadataResult(false, "Invalid TIFF/DNG header");
+                    }
+
+                    // 1. Read existing IFD0 entries. A truncated/malformed IFD must fail before
+                    // any mutation: rewriting from an empty list would drop every other tag
+                    // (Make/Model/DNGVersion/SubIFD/StripOffsets/...) and report success.
+                    if (!TryReadIfdEntriesWithNext(fs, ifd0Offset, isLittleEndian, out var entries, out uint nextIfdOffset, requireNextOffset: true)
+                        || entries.Count == 0)
+                    {
+                        return new MetadataResult(false, "Invalid or truncated TIFF/DNG IFD0; refusing to rewrite metadata.");
+                    }
+
+                    // 2. Read existing XMP packet if present
+                    string? existingXmp = null;
+                    var existingXmpEntry = entries.FirstOrDefault(e => e.Tag == TagXmp);
+                    if (existingXmpEntry != null && TryReadExactBytes(fs, existingXmpEntry.ValueOrOffset, existingXmpEntry.Count, out byte[] oldXmpBytes))
+                    {
+                        existingXmp = Encoding.UTF8.GetString(oldXmpBytes);
+                    }
+
+                    // 3. Prepare updated XMP and UniqueCameraModel payloads
+                    string newXmpString = MergeCameraProfilesIntoXmp(existingXmp, targetMake, targetModel, targetUniqueCameraModel, sidecarContent);
+                    byte[] newXmpBytes = Encoding.UTF8.GetBytes(newXmpString);
+
+                    string modelStr = targetUniqueCameraModel + "\0";
+                    byte[] modelBytes = Encoding.ASCII.GetBytes(modelStr);
+
+                    // 4. Seek to end of file to append new tag payloads
+                    long appendPos = fs.Length;
+                    // Align to 4 bytes
+                    appendPos = (appendPos + 3) & ~3;
+
+                    // Validate 32-bit TIFF offset limit before mutating the file
+                    long estimatedEnd = appendPos + modelBytes.Length + 4 + newXmpBytes.Length + 4 + 2 + ((entries.Count + 2) * 12) + 4;
+                    if (estimatedEnd > uint.MaxValue)
+                    {
+                        return new MetadataResult(false, "Target DNG exceeds 4 GiB standard TIFF 32-bit offset limit.");
+                    }
+
+                    fs.Seek(appendPos, SeekOrigin.Begin);
+
+                    // Write UniqueCameraModel payload
+                    if (fs.Position > uint.MaxValue) return new MetadataResult(false, "TIFF offset overflow.");
+                    uint modelPayloadOffset = (uint)fs.Position;
+                    fs.Write(modelBytes, 0, modelBytes.Length);
+
+                    // Align to 4 bytes
+                    AlignStream4(fs);
+
+                    // Write XMP payload
+                    if (fs.Position > uint.MaxValue) return new MetadataResult(false, "TIFF offset overflow.");
+                    uint xmpPayloadOffset = (uint)fs.Position;
+                    fs.Write(newXmpBytes, 0, newXmpBytes.Length);
+
+                    // Align to 4 bytes
+                    AlignStream4(fs);
+
+                    // 5. Build new IFD0 entry list:
+                    // Remove existing UniqueCameraModel and Xmp entries
+                    entries.RemoveAll(e => e.Tag == TagUniqueCameraModel || e.Tag == TagXmp);
+
+                    // Add updated UniqueCameraModel entry
+                    entries.Add(new TiffEntry
+                    {
+                        Tag = TagUniqueCameraModel,
+                        Type = TypeAscii,
+                        Count = (uint)modelBytes.Length,
+                        ValueOrOffset = modelPayloadOffset
+                    });
+
+                    // Add updated XMP entry
+                    entries.Add(new TiffEntry
+                    {
+                        Tag = TagXmp,
+                        Type = TypeByte,
+                        Count = (uint)newXmpBytes.Length,
+                        ValueOrOffset = xmpPayloadOffset
+                    });
+
+                    // TIFF 6.0 requirement: IFD entries MUST be sorted by Tag ID ascending
+                    entries.Sort((a, b) => a.Tag.CompareTo(b.Tag));
+
+                    // 6. Write new IFD0 table at end of file
+                    if (fs.Position > uint.MaxValue) return new MetadataResult(false, "TIFF offset overflow.");
+                    uint newIfd0Offset = (uint)fs.Position;
+                    WriteUInt16(fs, (ushort)entries.Count, isLittleEndian);
+
+                    foreach (var entry in entries)
+                    {
+                        WriteUInt16(fs, entry.Tag, isLittleEndian);
+                        WriteUInt16(fs, entry.Type, isLittleEndian);
+                        WriteUInt32(fs, entry.Count, isLittleEndian);
+                        WriteUInt32(fs, entry.ValueOrOffset, isLittleEndian);
+                    }
+
+                    // Write next IFD offset (preserves original chain)
+                    WriteUInt32(fs, nextIfdOffset, isLittleEndian);
+
+                    // 7. Update the IFD0 pointer in the TIFF header (offset 4)
+                    fs.Seek(4, SeekOrigin.Begin);
+                    WriteUInt32(fs, newIfd0Offset, isLittleEndian);
+
+                    // 8. Durability: force the bytes to the device before the atomic replace.
+                    fs.Flush(flushToDisk: true);
                 }
 
-                // 1. Read existing IFD0 entries
-                uint nextIfdOffset;
-                var entries = ReadIfdEntriesWithNext(fs, ifd0Offset, isLittleEndian, out nextIfdOffset);
-
-                // 2. Read existing XMP packet if present
-                string? existingXmp = null;
-                var existingXmpEntry = entries.FirstOrDefault(e => e.Tag == TagXmp);
-                if (existingXmpEntry != null && TryReadExactBytes(fs, existingXmpEntry.ValueOrOffset, existingXmpEntry.Count, out byte[] oldXmpBytes))
-                {
-                    existingXmp = Encoding.UTF8.GetString(oldXmpBytes);
-                }
-
-                // 3. Prepare updated XMP and UniqueCameraModel payloads
-                string newXmpString = MergeCameraProfilesIntoXmp(existingXmp, targetMake, targetModel, targetUniqueCameraModel, sidecarContent);
-                byte[] newXmpBytes = Encoding.UTF8.GetBytes(newXmpString);
-
-                string modelStr = targetUniqueCameraModel + "\0";
-                byte[] modelBytes = Encoding.ASCII.GetBytes(modelStr);
-
-                // 4. Seek to end of file to append new tag payloads
-                long appendPos = fs.Length;
-                // Align to 4 bytes
-                appendPos = (appendPos + 3) & ~3;
-
-                // Validate 32-bit TIFF offset limit before mutating the file
-                long estimatedEnd = appendPos + modelBytes.Length + 4 + newXmpBytes.Length + 4 + 2 + ((entries.Count + 2) * 12) + 4;
-                if (estimatedEnd > uint.MaxValue)
-                {
-                    return new MetadataResult(false, "Target DNG exceeds 4 GiB standard TIFF 32-bit offset limit.");
-                }
-
-                fs.Seek(appendPos, SeekOrigin.Begin);
-
-                // Write UniqueCameraModel payload
-                if (fs.Position > uint.MaxValue) return new MetadataResult(false, "TIFF offset overflow.");
-                uint modelPayloadOffset = (uint)fs.Position;
-                fs.Write(modelBytes, 0, modelBytes.Length);
-
-                // Align to 4 bytes
-                AlignStream4(fs);
-
-                // Write XMP payload
-                if (fs.Position > uint.MaxValue) return new MetadataResult(false, "TIFF offset overflow.");
-                uint xmpPayloadOffset = (uint)fs.Position;
-                fs.Write(newXmpBytes, 0, newXmpBytes.Length);
-
-                // Align to 4 bytes
-                AlignStream4(fs);
-
-                // 5. Build new IFD0 entry list:
-                // Remove existing UniqueCameraModel and Xmp entries
-                entries.RemoveAll(e => e.Tag == TagUniqueCameraModel || e.Tag == TagXmp);
-
-                // Add updated UniqueCameraModel entry
-                entries.Add(new TiffEntry
-                {
-                    Tag = TagUniqueCameraModel,
-                    Type = TypeAscii,
-                    Count = (uint)modelBytes.Length,
-                    ValueOrOffset = modelPayloadOffset
-                });
-
-                // Add updated XMP entry
-                entries.Add(new TiffEntry
-                {
-                    Tag = TagXmp,
-                    Type = TypeByte,
-                    Count = (uint)newXmpBytes.Length,
-                    ValueOrOffset = xmpPayloadOffset
-                });
-
-                // TIFF 6.0 requirement: IFD entries MUST be sorted by Tag ID ascending
-                entries.Sort((a, b) => a.Tag.CompareTo(b.Tag));
-
-                // 6. Write new IFD0 table at end of file
-                if (fs.Position > uint.MaxValue) return new MetadataResult(false, "TIFF offset overflow.");
-                uint newIfd0Offset = (uint)fs.Position;
-                WriteUInt16(fs, (ushort)entries.Count, isLittleEndian);
-
-                foreach (var entry in entries)
-                {
-                    WriteUInt16(fs, entry.Tag, isLittleEndian);
-                    WriteUInt16(fs, entry.Type, isLittleEndian);
-                    WriteUInt32(fs, entry.Count, isLittleEndian);
-                    WriteUInt32(fs, entry.ValueOrOffset, isLittleEndian);
-                }
-
-                // Write next IFD offset (preserves original chain)
-                WriteUInt32(fs, nextIfdOffset, isLittleEndian);
-
-                // 7. Update the IFD0 pointer in the TIFF header (offset 4)
-                fs.Seek(4, SeekOrigin.Begin);
-                WriteUInt32(fs, newIfd0Offset, isLittleEndian);
-
-                fs.Flush();
+                // Atomic replace (same directory, same volume). The original is untouched
+                // until this point, so every failure path above leaves it byte-identical.
+                File.Move(tempFilePath, targetFilePath, overwrite: true);
             }
             catch (Exception ex)
             {
                 return new MetadataResult(false, $"Failed to inject metadata: {ex.Message}");
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempFilePath)) File.Delete(tempFilePath);
+                }
+                catch { }
             }
 
             // 8. Copy sidecar .xmp alongside output .dng if sidecar exists
@@ -529,13 +554,23 @@ namespace Fujify.Services
 
         private static bool TryReadTiffHeader(Stream stream, out bool isLittleEndian, out uint ifdOffset)
         {
+            return TryReadTiffHeaderAt(stream, 0, out isLittleEndian, out ifdOffset);
+        }
+
+        /// <summary>
+        /// Reads a TIFF header at <paramref name="tiffBase"/> instead of offset 0. JPEG EXIF
+        /// stores the TIFF header inside the APP1 segment, so the seek-to-zero overload can
+        /// never succeed for it (the first bytes are the JPEG SOI marker, not II/MM).
+        /// </summary>
+        private static bool TryReadTiffHeaderAt(Stream stream, long tiffBase, out bool isLittleEndian, out uint ifdOffset)
+        {
             isLittleEndian = true;
             ifdOffset = 0;
 
-            if (stream.Length < 8) return false;
+            if (tiffBase < 0 || tiffBase + 8 > stream.Length) return false;
 
             byte[] header = new byte[8];
-            stream.Seek(0, SeekOrigin.Begin);
+            stream.Seek(tiffBase, SeekOrigin.Begin);
             try
             {
                 stream.ReadExactly(header, 0, 8);
@@ -563,7 +598,7 @@ namespace Fujify.Services
             }
 
             ifdOffset = ReadUInt32(header, 4, isLittleEndian);
-            return ifdOffset > 0 && ifdOffset + 2 <= stream.Length;
+            return ifdOffset > 0 && (ulong)tiffBase + ifdOffset + 2 <= (ulong)stream.Length;
         }
 
         private static List<TiffEntry> ReadIfdEntries(Stream stream, uint ifdOffset, bool isLittleEndian)
@@ -573,8 +608,21 @@ namespace Fujify.Services
 
         private static List<TiffEntry> ReadIfdEntriesWithNext(Stream stream, uint ifdOffset, bool isLittleEndian, out uint nextIfdOffset)
         {
+            TryReadIfdEntriesWithNext(stream, ifdOffset, isLittleEndian, out var entries, out nextIfdOffset, requireNextOffset: false);
+            return entries;
+        }
+
+        /// <summary>
+        /// Reads an IFD and reports whether it was structurally complete. The lenient wrapper
+        /// keeps read-only callers working on slightly malformed files; the metadata writer
+        /// uses <c>requireNextOffset</c> so it can refuse to rewrite a truncated IFD0.
+        /// </summary>
+        private static bool TryReadIfdEntriesWithNext(Stream stream, uint ifdOffset, bool isLittleEndian, out List<TiffEntry> entries, out uint nextIfdOffset, bool requireNextOffset)
+        {
+            entries = new List<TiffEntry>();
             nextIfdOffset = 0;
-            var list = new List<TiffEntry>();
+
+            if ((ulong)ifdOffset + 2 > (ulong)stream.Length) return false;
 
             stream.Seek(ifdOffset, SeekOrigin.Begin);
             byte[] countBuf = new byte[2];
@@ -584,12 +632,13 @@ namespace Fujify.Services
             }
             catch (EndOfStreamException)
             {
-                return list;
+                return false;
             }
 
             ushort count = ReadUInt16(countBuf, 0, isLittleEndian);
-            if (count > 2000) return list; // Safety limit
-            if (ifdOffset + 2L + (count * 12L) > stream.Length) return list;
+            if (count > 2000) return false; // Safety limit
+            long entriesEnd = ifdOffset + 2L + (count * 12L);
+            if (entriesEnd > stream.Length) return false;
 
             byte[] entriesBuf = new byte[count * 12];
             try
@@ -598,13 +647,13 @@ namespace Fujify.Services
             }
             catch (EndOfStreamException)
             {
-                return list;
+                return false;
             }
 
             for (int i = 0; i < count; i++)
             {
                 int offset = i * 12;
-                list.Add(new TiffEntry
+                entries.Add(new TiffEntry
                 {
                     Tag = ReadUInt16(entriesBuf, offset, isLittleEndian),
                     Type = ReadUInt16(entriesBuf, offset + 2, isLittleEndian),
@@ -613,14 +662,18 @@ namespace Fujify.Services
                 });
             }
 
-            if (stream.Position + 4 <= stream.Length)
+            if (entriesEnd + 4 <= stream.Length)
             {
                 byte[] nextBuf = new byte[4];
                 stream.ReadExactly(nextBuf, 0, 4);
                 nextIfdOffset = ReadUInt32(nextBuf, 0, isLittleEndian);
             }
+            else if (requireNextOffset)
+            {
+                return false;
+            }
 
-            return list;
+            return true;
         }
 
         private static string? ReadTagString(Stream stream, List<TiffEntry> entries, ushort tag, bool isLittleEndian, long baseOffset = 0)
@@ -1276,9 +1329,11 @@ namespace Fujify.Services
                             exifId[4] == 0 && exifId[5] == 0)
                         {
                             long tiffBase = stream.Position;
-                            if (TryReadTiffHeader(stream, out bool isLittle, out uint ifdOffset))
+                            if (TryReadTiffHeaderAt(stream, tiffBase, out bool isLittle, out uint ifdOffset))
                             {
-                                var entries = ReadIfdEntries(stream, (uint)(tiffBase + ifdOffset), isLittle);
+                                long absoluteIfd = tiffBase + ifdOffset;
+                                if (absoluteIfd > uint.MaxValue) return null;
+                                var entries = ReadIfdEntries(stream, (uint)absoluteIfd, isLittle);
                                 string? make = ReadTagString(stream, entries, TagMake, isLittle, tiffBase);
                                 string? model = ReadTagString(stream, entries, TagModel, isLittle, tiffBase);
                                 return FormatMakeAndModel(make, model);
@@ -1320,9 +1375,12 @@ namespace Fujify.Services
             }
         }
 
+        // A CanonRawMakeModel record is a short ASCII string; 64 KiB is already very generous.
+        private const uint MaxCiffRecordBytes = 64 * 1024;
+
         private static string? ParseCiffDirectory(Stream stream, long blockBase, uint dirOffset, uint blockLen, int depth)
         {
-            if (depth > 10 || dirOffset + 2 > blockLen) return null;
+            if (depth > 10 || (ulong)dirOffset + 2 > blockLen) return null;
 
             stream.Seek(blockBase + dirOffset, SeekOrigin.Begin);
             byte[] countBuf = new byte[2];
@@ -1346,7 +1404,9 @@ namespace Fujify.Services
 
                 if (tagId == 0x080A) // CanonRawMakeModel
                 {
-                    if (offset + length <= blockLen)
+                    // offset + length is uint arithmetic and wraps for crafted directory entries;
+                    // compare in ulong and cap the record length before allocating.
+                    if (length > 0 && length <= MaxCiffRecordBytes && (ulong)offset + length <= blockLen)
                     {
                         stream.Seek(blockBase + offset, SeekOrigin.Begin);
                         byte[] valBuf = new byte[length];
@@ -1374,7 +1434,7 @@ namespace Fujify.Services
                 }
                 else if (tagType == 0x2800 || tagType == 0x3000) // Sub-directory
                 {
-                    if (length >= 4 && offset + length <= blockLen)
+                    if (length >= 4 && (ulong)offset + length <= blockLen)
                     {
                         long subBase = blockBase + offset;
                         stream.Seek(subBase + length - 4, SeekOrigin.Begin);
