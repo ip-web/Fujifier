@@ -155,6 +155,7 @@ namespace Fujify.ViewModels
         private readonly List<LibraryPhotoItem> _allFolderPhotos = new();
         private readonly RangeObservableCollection<LibraryPhotoItem> _filteredPhotos = new();
         private LibraryPhotoItem? _selectionAnchor;
+        private int _selectedCount;
         private CancellationTokenSource? _loadPhotosCts;
         private CancellationTokenSource? _scanTreeCts;
         private CancellationTokenSource? _folderOpenCts;
@@ -262,7 +263,9 @@ namespace Fujify.ViewModels
 
         public bool HasCatalogFolders => (_settingsService.Settings.LibraryFolders?.Count ?? 0) > 0;
         public bool HasPhotos => FilteredPhotos.Count > 0;
-        public int SelectedPhotosCount => FilteredPhotos.Count(p => p.IsSelected);
+        // Kept incrementally: the getters below are raised by NotifyPhotoListChanged, and a
+        // LINQ scan here used to run once per raised property on every keystroke/selection.
+        public int SelectedPhotosCount => _selectedCount;
         public bool HasSelection => SelectedPhotosCount > 0;
         public int ActionTargetCount => HasSelection ? SelectedPhotosCount : FilteredPhotos.Count;
         public string PhotoCountLabel => FilteredPhotos.Count == 1 ? "1 photo" : $"{FilteredPhotos.Count} photos";
@@ -613,6 +616,7 @@ namespace Fujify.ViewModels
             _allFolderPhotos.Clear();
             FilteredPhotos.Clear();
             _selectionAnchor = null;
+            _selectedCount = 0;
             IsScanning = false;
             NotifyPhotoListChanged();
         }
@@ -820,7 +824,18 @@ namespace Fujify.ViewModels
                 }
             }
             _filteredPhotos.ReplaceAll(filtered);
+            RecomputeSelectedCount();
             NotifyPhotoListChanged();
+        }
+
+        private void RecomputeSelectedCount()
+        {
+            int count = 0;
+            foreach (var item in _filteredPhotos)
+            {
+                if (item.IsSelected) count++;
+            }
+            _selectedCount = count;
         }
 
         public void SelectPhoto(LibraryPhotoItem? item, bool ctrlPressed, bool shiftPressed)
@@ -834,6 +849,7 @@ namespace Fujify.ViewModels
                     p.IsSelected = ReferenceEquals(p, item);
                 }
                 _selectionAnchor = item;
+                RecomputeSelectedCount();
                 NotifyPhotoListChanged();
                 return;
             }
@@ -862,6 +878,7 @@ namespace Fujify.ViewModels
                         }
                     }
                 }
+                RecomputeSelectedCount();
                 NotifyPhotoListChanged();
                 return;
             }
@@ -871,6 +888,7 @@ namespace Fujify.ViewModels
             {
                 _selectionAnchor = item;
             }
+            RecomputeSelectedCount();
             NotifyPhotoListChanged();
         }
 
@@ -881,6 +899,7 @@ namespace Fujify.ViewModels
                 p.IsSelected = true;
             }
             _selectionAnchor ??= FilteredPhotos.FirstOrDefault();
+            RecomputeSelectedCount();
             NotifyPhotoListChanged();
         }
 
@@ -891,6 +910,7 @@ namespace Fujify.ViewModels
                 p.IsSelected = false;
             }
             _selectionAnchor = null;
+            _selectedCount = 0;
             NotifyPhotoListChanged();
         }
 
