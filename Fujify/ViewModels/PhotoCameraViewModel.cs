@@ -2992,8 +2992,9 @@ namespace Fujify.ViewModels
             });
 
             _burstCts?.Dispose();
-            _burstCts = new CancellationTokenSource();
-            var ct = _burstCts.Token;
+            var burstCts = new CancellationTokenSource();
+            _burstCts = burstCts;
+            var ct = burstCts.Token;
 
             IReadOnlyList<CameraBurstFrame>? frames;
             try
@@ -3018,9 +3019,17 @@ namespace Fujify.ViewModels
             }
             finally
             {
-                IsBurstCapturing = false;
-                _burstCts?.Dispose();
-                _burstCts = null;
+                // The capture await resumes on a pool thread (ConfigureAwait(false)); marshal the
+                // observable state change and only clear the CTS this run owns.
+                ApplyBurstStatus(() =>
+                {
+                    IsBurstCapturing = false;
+                    if (ReferenceEquals(_burstCts, burstCts))
+                    {
+                        _burstCts = null;
+                    }
+                });
+                burstCts.Dispose();
             }
 
             if (frames == null || frames.Count == 0)
