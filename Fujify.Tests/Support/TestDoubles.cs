@@ -225,7 +225,7 @@ namespace Fujify.Tests
             (RawEditParameters)(NeutralOfMethod.Invoke(null, new object?[] { edit })
                 ?? throw new InvalidOperationException("NeutralOf returned null."));
 
-        public Task<(int Width, int Height)> GetPreviewSizeAsync(IOpenImage image, RawEditParameters edit, bool useFullResolution, bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
+        public Task<(int Width, int Height)> GetPreviewSizeAsync(IOpenImage image, RawEditParameters edit, bool useFullResolution, bool applyCrop, CancellationToken ct = default) =>
             Task.FromResult((64, 64));
 
         /// <summary>Optional linear frame for the spot-detection path: a

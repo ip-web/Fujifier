@@ -380,7 +380,7 @@ namespace Fujify.Tests
                     ViewportWidth: vpW, ViewportHeight: vpH, Generation: 1);
                 var zoomCpu = new RenderPreviewRequest(
                     RoiX: roiX, RoiY: roiY, RoiW: roiW, RoiH: roiH,
-                    ViewportWidth: vpW, ViewportHeight: vpH, UseFullResolution: true, Generation: 1);
+                    ViewportWidth: vpW, ViewportHeight: vpH, Generation: 1);
 
                 // CPU baseline, warmed then measured alternating like the editor.
                 await MeasureCpuAsync(engine, preview, edit, fitCpu with { Generation = 2 }, true);

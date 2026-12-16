@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -256,7 +256,6 @@ seam);
                 RawEditParameters edit,
                 bool useFullResolution,
                 bool applyCrop,
-                bool applyStraighten,
                 CancellationToken ct = default) =>
                 Task.FromResult((64, 64));
 

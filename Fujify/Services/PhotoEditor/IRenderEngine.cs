@@ -114,6 +114,11 @@ namespace Fujify.Services.PhotoEditor
     /// <summary>
     /// One preview request. No ROI means the whole (possibly transformed)
     /// picture; an ROI is in full-image coordinates and means a zoomed crop.
+    ///
+    /// The GreyCard engine always renders the fully transformed picture from
+    /// the edit: the edit's crop, straighten and lens correction are applied.
+    /// A caller that wants an untransformed frame passes an edit copy with
+    /// crop, straighten and lens cleared.
     /// </summary>
     public sealed record RenderPreviewRequest(
         int RoiX = 0,
@@ -121,7 +126,6 @@ namespace Fujify.Services.PhotoEditor
         int RoiW = 0,
         int RoiH = 0,
         bool ForceNeutralCompare = false,
-        bool IsCroppedCanvas = true,
         string? OverlayMaskId = null,
         PointColorTarget? VisualizePointColor = null,
         MaskOverlayStyle OverlayStyle = MaskOverlayStyle.Tint,
@@ -129,10 +133,6 @@ namespace Fujify.Services.PhotoEditor
         bool IsInteractiveDraft = false,
         int TargetWidth = 0,
         int TargetHeight = 0,
-        bool ApplyStraighten = true,
-        bool ApplyLensCorrection = true,
-        bool UseFullResolution = false,
-        bool ImageAlreadyTransformed = false,
         int ViewportWidth = 0,
         int ViewportHeight = 0,
         int DraftMaxEdge = 0,
@@ -221,7 +221,6 @@ namespace Fujify.Services.PhotoEditor
             RawEditParameters edit,
             bool useFullResolution,
             bool applyCrop,
-            bool applyStraighten,
             CancellationToken ct = default);
 
         Task<LinearPreviewFrame?> RenderDisplayLinearAsync(

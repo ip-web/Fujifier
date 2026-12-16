@@ -467,14 +467,11 @@ namespace Fujify.ViewModels
                 snapshot, raw.Width, raw.Height);
             var request = ApplyPreviewCapabilities(new RenderPreviewRequest(
                 ForceNeutralCompare: false,
-                IsCroppedCanvas: true,
                 OverlayMaskId: GetActiveMaskOverlayId(),
                 VisualizePointColor: GetVisualizePointColorTarget(),
                 OverlayStyle: MaskOverlayStyleMode,
                 VisualizeSpots: false,
                 IsInteractiveDraft: false,
-                ApplyStraighten: true,
-                UseFullResolution: true,
                 TargetWidth: canvasW,
                 TargetHeight: canvasH,
                 Generation: (ulong)Interlocked.Read(ref _renderGeneration)));

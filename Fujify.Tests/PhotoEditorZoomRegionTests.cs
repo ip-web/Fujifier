@@ -43,7 +43,8 @@ namespace Fujify.Tests
             Assert.True(await seam.WaitForRegionAsync(TimeSpan.FromSeconds(5)), "first zoom-in should request a region render");
             int afterFirst = seam.RegionRenderCount;
             Assert.True(afterFirst >= 1);
-            Assert.True(seam.LastRegionRequest.UseFullResolution);
+            Assert.True(seam.LastRegionRequest.HasRoi);
+            Assert.False(seam.LastRegionRequest.IsInteractiveDraft);
             Assert.Equal(16, seam.LastRegionRequest.RoiW);
 
             vm.ZoomOutCommand.Execute(null);
@@ -369,7 +370,6 @@ seam);
                 RawEditParameters edit,
                 bool useFullResolution,
                 bool applyCrop,
-                bool applyStraighten,
                 CancellationToken ct = default) =>
                 Task.FromResult((8, 8));
 

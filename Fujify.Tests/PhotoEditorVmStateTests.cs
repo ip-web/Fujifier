@@ -770,8 +770,8 @@ namespace Fujify.Tests
 
             public Task<(int Width, int Height)> GetPreviewSizeAsync(
                 IOpenImage image, RawEditParameters edit, bool useFullResolution,
-                bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
-                _inner.GetPreviewSizeAsync(image, edit, useFullResolution, applyCrop, applyStraighten, ct);
+                bool applyCrop, CancellationToken ct = default) =>
+                _inner.GetPreviewSizeAsync(image, edit, useFullResolution, applyCrop, ct);
             public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
                 IOpenImage image, RawEditParameters edit, float baseLiftEv,
                 float asShotKelvin, float asShotTint, RenderPreviewRequest request,
@@ -826,8 +826,8 @@ namespace Fujify.Tests
                 _inner.RenderPreviewAsync(image, edit, baseLiftEv, asShotKelvin, asShotTint, request, ct);
             public Task<(int Width, int Height)> GetPreviewSizeAsync(
                 IOpenImage image, RawEditParameters edit, bool useFullResolution,
-                bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
-                _inner.GetPreviewSizeAsync(image, edit, useFullResolution, applyCrop, applyStraighten, ct);
+                bool applyCrop, CancellationToken ct = default) =>
+                _inner.GetPreviewSizeAsync(image, edit, useFullResolution, applyCrop, ct);
             public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
                 IOpenImage image, RawEditParameters edit, float baseLiftEv,
                 float asShotKelvin, float asShotTint, RenderPreviewRequest request,

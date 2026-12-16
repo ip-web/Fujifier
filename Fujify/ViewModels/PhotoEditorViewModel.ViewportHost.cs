@@ -109,14 +109,18 @@ namespace Fujify.ViewModels
         }
 
         /// <summary>Release the native device deterministically: the
-        /// editor closed, the image changed or the mode switched.</summary>
-        public void DisposeViewportHost()
+        /// editor closed, the image changed or the mode switched. Returns the
+        /// teardown task so a caller that owns the source image can release it
+        /// only after the viewport device is gone; the view detach ignores it.</summary>
+        public Task DisposeViewportHost()
         {
             GreyCardViewportHost? host = _viewportHost;
             _viewportHost = null;
             _viewportHostResolved = false;
             _viewportHostCpuReason = null;
-            host?.Dispose();
+            if (host == null) return Task.CompletedTask;
+            host.Dispose();
+            return host.TeardownTask;
         }
 
         public void SuspendViewportHost(string reason = "viewport suspended")

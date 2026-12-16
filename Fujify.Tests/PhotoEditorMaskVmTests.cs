@@ -273,9 +273,10 @@ namespace Fujify.Tests
             // The live drag proxy must reach the real engine; it used to be
             // handed a MemoryOpenImage the GreyCard engine rejects.
             Assert.True(SpinUntil(
-                () => seam.Any(r => r.Request.ImageAlreadyTransformed),
+                () => seam.Any(r => r.Request.TargetWidth > 0 &&
+                                    r.Edit.Masks.Any(m => m.Id == linearMask.Id)),
                 TimeSpan.FromSeconds(10)),
-                "the live mask proxy render must reach the real GreyCard engine. " + seam.Diagnose());
+                "the live mask proxy render must reach the real GreyCard engine at a proxy target size. " + seam.Diagnose());
             Assert.Null(seam.LastError);
 
             // ---- Remove the selected linear mask -------------------------------
@@ -491,8 +492,8 @@ namespace Fujify.Tests
 
             public Task<(int Width, int Height)> GetPreviewSizeAsync(
                 IOpenImage image, RawEditParameters edit, bool useFullResolution,
-                bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
-                _inner.GetPreviewSizeAsync(image, edit, useFullResolution, applyCrop, applyStraighten, ct);
+                bool applyCrop, CancellationToken ct = default) =>
+                _inner.GetPreviewSizeAsync(image, edit, useFullResolution, applyCrop, ct);
 
             public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
                 IOpenImage image, RawEditParameters edit, float baseLiftEv, float asShotKelvin,

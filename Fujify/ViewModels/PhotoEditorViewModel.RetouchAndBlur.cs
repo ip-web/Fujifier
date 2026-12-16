@@ -309,10 +309,7 @@ namespace Fujify.ViewModels
             var snapshot = CurrentEdit.Clone();
             var image = _activeSeamDisplayImage
                 ?? MemoryOpenImage.Wrap(raw, raw, hasFullResolution: false, sourcePath: null);
-            var request = ApplyPreviewCapabilities(new RenderPreviewRequest(
-                IsCroppedCanvas: !IsCropMode,
-                ApplyStraighten: true,
-                ApplyLensCorrection: false));
+            var request = ApplyPreviewCapabilities(new RenderPreviewRequest());
             // Any edit or photo switch schedules a render and bumps this;
             // the detection must not land on a newer edit.
             long generation = Volatile.Read(ref _renderGeneration);

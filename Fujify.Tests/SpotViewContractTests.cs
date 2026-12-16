@@ -383,12 +383,12 @@ namespace Fujify.Tests
 
             RenderPreviewRequest request = seam.LastRequest;
             _output.WriteLine(
-                "{0}: one request, target {1}x{2} roi {3} full {4}; reference {5}x{6}",
+                "{0}: one request, target {1}x{2} roi {3} draft {4}; reference {5}x{6}",
                 name, request.TargetWidth, request.TargetHeight, request.HasRoi,
-                request.UseFullResolution, vm.ReferencePixelWidth, vm.ReferencePixelHeight);
+                request.IsInteractiveDraft, vm.ReferencePixelWidth, vm.ReferencePixelHeight);
             Assert.Equal(1, seam.Count);
             Assert.False(request.HasRoi);
-            Assert.True(request.UseFullResolution);
+            Assert.False(request.IsInteractiveDraft);
             Assert.Equal(expectW, request.TargetWidth);
             Assert.Equal(expectH, request.TargetHeight);
             Assert.Equal(expectW, vm.ReferencePixelWidth);
@@ -622,7 +622,7 @@ seam);
 
             public Task<(int Width, int Height)> GetPreviewSizeAsync(
                 IOpenImage image, RawEditParameters edit, bool useFullResolution,
-                bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
+                bool applyCrop, CancellationToken ct = default) =>
                 Task.FromResult((300, 200));
 
             public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
