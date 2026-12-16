@@ -677,6 +677,37 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void GlassBlurDrawOp_ComparesEveryRenderField()
+        {
+            var bounds = new Avalonia.Rect(0, 0, 120, 64);
+            var corner = new Avalonia.CornerRadius(16);
+            var tint = Avalonia.Media.Color.FromArgb(200, 20, 30, 40);
+            var rim = Avalonia.Media.Color.FromArgb(30, 255, 255, 255);
+
+            var baseline = new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, corner, 20f, 1.35f, tint, rim);
+            var equal = new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, corner, 20f, 1.35f, tint, rim);
+
+            Assert.True(baseline.Equals(equal));
+            Assert.True(equal.Equals(baseline));
+            Assert.False(baseline.Equals(null));
+
+            Assert.False(baseline.Equals(new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                new Avalonia.Rect(0, 0, 121, 64), corner, 20f, 1.35f, tint, rim)));
+            Assert.False(baseline.Equals(new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, new Avalonia.CornerRadius(17), 20f, 1.35f, tint, rim)));
+            Assert.False(baseline.Equals(new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, corner, 21f, 1.35f, tint, rim)));
+            Assert.False(baseline.Equals(new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, corner, 20f, 1.4f, tint, rim)));
+            Assert.False(baseline.Equals(new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, corner, 20f, 1.35f, Avalonia.Media.Color.FromArgb(201, 20, 30, 40), rim)));
+            Assert.False(baseline.Equals(new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, corner, 20f, 1.35f, tint, Avalonia.Media.Color.FromArgb(31, 255, 255, 255))));
+        }
+
+        [Fact]
         public void FilmSimulationDropdownAndMiniatureBrowser_DownsamplesAndSyncsSelection()
         {
             const int srcW = 320, srcH = 200;

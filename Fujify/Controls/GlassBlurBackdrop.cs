@@ -124,7 +124,7 @@ namespace Fujify.Controls
             return fallback;
         }
 
-        private sealed class GlassBlurDrawOp : ICustomDrawOperation
+        internal sealed class GlassBlurDrawOp : ICustomDrawOperation
         {
             private readonly Rect _bounds;
             private readonly CornerRadius _cornerRadius;
@@ -152,7 +152,17 @@ namespace Fujify.Controls
             public Rect Bounds => _bounds;
             public void Dispose() { }
             public bool HitTest(Point p) => false;
-            public bool Equals(ICustomDrawOperation? other) => false;
+            public bool Equals(ICustomDrawOperation? other)
+            {
+                if (ReferenceEquals(this, other)) return true;
+                return other is GlassBlurDrawOp op
+                    && _bounds.Equals(op._bounds)
+                    && _cornerRadius.Equals(op._cornerRadius)
+                    && _blurRadius.Equals(op._blurRadius)
+                    && _saturation.Equals(op._saturation)
+                    && _tintColor.Equals(op._tintColor)
+                    && _rimColor.Equals(op._rimColor);
+            }
 
             public void Render(ImmediateDrawingContext context)
             {
