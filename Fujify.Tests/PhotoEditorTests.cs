@@ -1525,7 +1525,16 @@ namespace Fujify.Tests
         private sealed class TestMobileCameraService : Fujify.Services.Camera.IMobileCameraService
         {
             private readonly string _dir;
+            private readonly object _opticalSync = new();
+            private readonly List<Fujify.Services.Camera.OpticalShaderParams> _opticalUpdates = new();
             public Fujify.Services.Camera.MobileCameraSettings LastAppliedSettings { get; private set; } = new();
+            public (float BleachBypass, float HighlightDiffusion, float Halation, float Fade)? ExpectedOptical { get; set; }
+            public TaskCompletionSource OpticalMatched { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public Fujify.Services.Camera.OpticalShaderParams[] OpticalUpdates
+            {
+                get { lock (_opticalSync) { return _opticalUpdates.ToArray(); } }
+            }
             public event Action<byte[], int, int>? PreviewFrameReceived;
             public event Action<Fujify.Services.Camera.MobileCameraCapabilities>? CapabilitiesChanged;
             public event Action<double>? LevelAngleChanged;
@@ -1534,7 +1543,21 @@ namespace Fujify.Tests
             public TestMobileCameraService(string dir) => _dir = dir;
 
             public void SetViewfinderHost(Fujify.Services.Camera.ICameraViewfinderHost? host) { }
-            public void UpdatePreviewShader(float[] rgbCube17, Fujify.Services.Camera.OpticalShaderParams optical) { }
+            public void UpdatePreviewShader(float[] rgbCube17, Fujify.Services.Camera.OpticalShaderParams optical)
+            {
+                lock (_opticalSync)
+                {
+                    _opticalUpdates.Add(optical);
+                    if (ExpectedOptical is { } expected &&
+                        optical.BleachBypass == expected.BleachBypass &&
+                        optical.HighlightDiffusion == expected.HighlightDiffusion &&
+                        optical.Halation == expected.Halation &&
+                        optical.Fade == expected.Fade)
+                    {
+                        OpticalMatched.TrySetResult();
+                    }
+                }
+            }
             public void RaiseLevel(double angle) => LevelAngleChanged?.Invoke(angle);
 
             public Task<Fujify.Services.Camera.MobileCameraCapabilities> StartAsync(string? preferredLensId = null, CancellationToken ct = default)
@@ -2503,11 +2526,22 @@ namespace Fujify.Tests
                 Assert.Equal(RawBurstStackMode.SuperRes2x, vm.RawBurstMode);
 
                 // Optical shader recipe parameters
+                mockCam.ExpectedOptical = (0.4f, 0.35f, 0.25f, 0.2f);
                 vm.BleachBypass = 40f;
                 vm.HighlightDiffusion = 35f;
                 vm.Halation = 25f;
                 vm.Fade = 20f;
-                await Task.Delay(50);
+                await mockCam.OpticalMatched.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                Assert.Equal(40f, vm.BleachBypass);
+                Assert.Equal(35f, vm.HighlightDiffusion);
+                Assert.Equal(25f, vm.Halation);
+                Assert.Equal(20f, vm.Fade);
+                Assert.Contains(mockCam.OpticalUpdates, o =>
+                    o.BleachBypass == 0.4f &&
+                    o.HighlightDiffusion == 0.35f &&
+                    o.Halation == 0.25f &&
+                    o.Fade == 0.2f);
 
                 var renderer = new Fujify.Services.Camera.RealTimeFilmPreviewRenderer();
                 renderer.RebuildCompositeLut(new RawEditParameters
