@@ -164,6 +164,29 @@ public sealed class CameraLifecycleRecoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task Startup_DisablesShutterAndBlocksCaptureUntilOpenCompletes()
+    {
+        using var fixture = new Fixture();
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Fake.StartGate = gate;
+
+        var startTask = fixture.Vm.StartCameraSessionAsync();
+
+        Assert.True(fixture.Vm.IsStarting);
+        Assert.False(fixture.Vm.PrimaryShutterCommand.CanExecute(null));
+
+        await fixture.Vm.CapturePhotoAsync();
+        Assert.Equal(0, fixture.Fake.CaptureCalls);
+
+        gate.TrySetResult(true);
+        await startTask;
+
+        Assert.False(fixture.Vm.IsStarting);
+        Assert.True(fixture.Vm.PrimaryShutterCommand.CanExecute(null));
+        Assert.True(fixture.Fake.IsRunning);
+    }
+
+    [Fact]
     public async Task FailedInitialOpen_AllowsRetryInSameSession()
     {
         using var fixture = new Fixture();
@@ -225,14 +248,18 @@ public sealed class CameraLifecycleRecoveryTests : IDisposable
         public string? LastRequestedLensId { get; private set; }
         public MobileCameraSettings? LastSettings { get; private set; }
         public bool IsRunning { get; private set; }
+        public TaskCompletionSource<bool>? StartGate { get; set; }
+        public int CaptureCalls { get; private set; }
 
         /// <summary>When positive, that many upcoming <see cref="StartAsync"/> calls report an unusable camera.</summary>
         public int UnavailableStartsRemaining { get; set; }
 
         public void RaiseSessionLost(string reason) => SessionLost?.Invoke(reason);
 
-        public Task<MobileCameraCapabilities> StartAsync(string? preferredLensId = null, CancellationToken ct = default)
+        public async Task<MobileCameraCapabilities> StartAsync(string? preferredLensId = null, CancellationToken ct = default)
         {
+            if (StartGate != null) await StartGate.Task;
+
             lock (_sync)
             {
                 StartCalls++;
@@ -245,9 +272,9 @@ public sealed class CameraLifecycleRecoveryTests : IDisposable
                 }
 
                 IsRunning = available;
-                return Task.FromResult(available
+                return available
                     ? BuildCapabilities(1.0f)
-                    : new MobileCameraCapabilities { IsAvailable = false });
+                    : new MobileCameraCapabilities { IsAvailable = false };
             }
         }
 
@@ -279,7 +306,10 @@ public sealed class CameraLifecycleRecoveryTests : IDisposable
         public void UpdatePreviewShader(float[] rgbCube17, OpticalShaderParams optical) { }
 
         public Task<CameraCaptureResult> CapturePhotoAsync(bool captureRaw, CancellationToken ct = default)
-            => Task.FromResult(new CameraCaptureResult(false, ErrorMessage: "not needed for lifecycle tests"));
+        {
+            lock (_sync) { CaptureCalls++; }
+            return Task.FromResult(new CameraCaptureResult(false, ErrorMessage: "not needed for lifecycle tests"));
+        }
 
         public Task<IReadOnlyList<CameraRawFrame>> CaptureRawBurstAsync(int frameCount, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<CameraRawFrame>>(Array.Empty<CameraRawFrame>());

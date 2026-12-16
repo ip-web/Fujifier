@@ -507,6 +507,8 @@ namespace Fujify.ViewModels
                 if (SetProperty(ref _isStarting, value))
                 {
                     (CapturePhotoCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+                    (PrimaryShutterCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+                    (StartBurstCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
                 }
             }
         }
@@ -2790,7 +2792,7 @@ namespace Fujify.ViewModels
 
         public async Task CapturePhotoAsync(bool deferProcessing)
         {
-            if (_cameraService == null || IsCapturing || IsBurstCapturing) return;
+            if (_cameraService == null || IsStarting || IsCapturing || IsBurstCapturing) return;
 
             IsCapturing = true;
             ShutterFlashActive = true;
