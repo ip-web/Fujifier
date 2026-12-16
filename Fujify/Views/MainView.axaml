@@ -4,6 +4,7 @@
              xmlns:models="clr-namespace:Fujify.Models;assembly=Fujifier"
              xmlns:views="clr-namespace:Fujify.Views;assembly=Fujifier"
              xmlns:controls="clr-namespace:Fujify.Controls;assembly=Fujifier"
+             xmlns:common="using:Fujify.Common"
              xmlns:loc="using:Fujify.Localization"
              x:Class="Fujify.Views.MainView"
              x:DataType="vm:MainViewModel"
@@ -3597,7 +3598,7 @@
                         <StackPanel HorizontalAlignment="Center" Spacing="6">
                             <Image Source="/Assets/images/logoXL.png" Width="52" Height="52" HorizontalAlignment="Center"/>
                             <TextBlock Text="Fujifier" FontSize="19" FontWeight="SemiBold" Foreground="{DynamicResource AppTextPrimaryBrush}" HorizontalAlignment="Center"/>
-                            <TextBlock Text="Version 2.2.1 (Cross-Platform)" FontSize="11" 
+                            <TextBlock Text="{x:Static common:AppInfo.VersionText}" FontSize="11" 
                                        Foreground="{DynamicResource AppTextSecondaryBrush}" HorizontalAlignment="Center"/>
                         </StackPanel>
 
