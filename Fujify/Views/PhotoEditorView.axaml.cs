@@ -775,11 +775,20 @@ namespace Fujify.Views
             }
         }
 
-        private double ComputeFitScale(double vpW, double vpH, int refW, int refH)
+        internal static double ComputeFitScale(double vpW, double vpH, int refW, int refH, bool isCropMode)
         {
             if (refW <= 0 || refH <= 0) return 1.0;
-            double pad = _boundVm?.IsCropMode == true ? 56.0 : 20.0;
+            double pad = isCropMode ? 56.0 : 20.0;
             return Math.Clamp(Math.Min((vpW - pad) / refW, (vpH - pad) / refH), 0.05, 6.0);
+        }
+
+        internal static (double PanX, double PanY) ComputeAnchoredZoomPan(
+            double anchorX, double anchorY, double panX, double panY, double oldScale, double newScale)
+        {
+            if (oldScale <= 0) return (panX, panY);
+            double imgX = (anchorX - panX) / oldScale;
+            double imgY = (anchorY - panY) / oldScale;
+            return (anchorX - imgX * newScale, anchorY - imgY * newScale);
         }
 
         private void SyncViewportTransform(bool anchorToCenterOnZoomChange)
@@ -805,7 +814,7 @@ namespace Fujify.Views
             _boundVm.SetViewportPhysicalSize(
                 Math.Max(100, (int)Math.Ceiling(vpW * dpiScale)),
                 Math.Max(100, (int)Math.Ceiling(vpH * dpiScale)));
-            double fitScale = ComputeFitScale(vpW, vpH, refW, refH);
+            double fitScale = ComputeFitScale(vpW, vpH, refW, refH, _boundVm.IsCropMode);
             _boundVm.SetMeasuredFitScale(fitScale);
 
             // Set fixed layout container size ONCE per reference sensor dimensions
@@ -843,12 +852,10 @@ namespace Fujify.Views
             double targetScale = _boundVm.ZoomLevel;
             if (anchorToCenterOnZoomChange && Math.Abs(targetScale - _appliedScale) > 1e-6 && _appliedScale > 0)
             {
-                double centerX = vpW * 0.5;
-                double centerY = vpH * 0.5;
-                double imgX = (centerX - _panX) / _appliedScale;
-                double imgY = (centerY - _panY) / _appliedScale;
-                _panX = centerX - imgX * targetScale;
-                _panY = centerY - imgY * targetScale;
+                var anchored = ComputeAnchoredZoomPan(
+                    vpW * 0.5, vpH * 0.5, _panX, _panY, _appliedScale, targetScale);
+                _panX = anchored.PanX;
+                _panY = anchored.PanY;
             }
 
             _appliedScale = targetScale;
@@ -860,36 +867,47 @@ namespace Fujify.Views
         private void NotifyViewportRoi(double vpW, double vpH, int refW, int refH, double scale)
         {
             if (_boundVm == null || refW <= 0 || refH <= 0 || scale <= 0) return;
+            var roi = ComputeViewportRoi(vpW, vpH, refW, refH, _panX, _panY, scale);
+            _boundVm.SetViewportRoi(roi.X, roi.Y, roi.Width, roi.Height);
+        }
 
-            int x0 = Math.Clamp((int)Math.Floor((0.0 - _panX) / scale), 0, Math.Max(0, refW - 1));
-            int y0 = Math.Clamp((int)Math.Floor((0.0 - _panY) / scale), 0, Math.Max(0, refH - 1));
-            int x1 = Math.Clamp((int)Math.Ceiling((vpW - _panX) / scale), x0 + 1, refW);
-            int y1 = Math.Clamp((int)Math.Ceiling((vpH - _panY) / scale), y0 + 1, refH);
+        internal static (int X, int Y, int Width, int Height) ComputeViewportRoi(
+            double vpW, double vpH, int refW, int refH, double panX, double panY, double scale)
+        {
+            if (refW <= 0 || refH <= 0 || scale <= 0) return (0, 0, 0, 0);
 
-            _boundVm.SetViewportRoi(x0, y0, x1 - x0, y1 - y0);
+            int x0 = Math.Clamp((int)Math.Floor((0.0 - panX) / scale), 0, Math.Max(0, refW - 1));
+            int y0 = Math.Clamp((int)Math.Floor((0.0 - panY) / scale), 0, Math.Max(0, refH - 1));
+            int x1 = Math.Clamp((int)Math.Ceiling((vpW - panX) / scale), x0 + 1, refW);
+            int y1 = Math.Clamp((int)Math.Ceiling((vpH - panY) / scale), y0 + 1, refH);
+            return (x0, y0, x1 - x0, y1 - y0);
         }
 
         private void ClampPan(double vpW, double vpH, int refW, int refH, double scale)
+            => ClampPanOffset(vpW, vpH, refW, refH, scale, ref _panX, ref _panY);
+
+        internal static void ClampPanOffset(
+            double vpW, double vpH, int refW, int refH, double scale, ref double panX, ref double panY)
         {
             double scaledW = refW * scale;
             double scaledH = refH * scale;
 
             if (scaledW <= vpW)
             {
-                _panX = (vpW - scaledW) * 0.5;
+                panX = (vpW - scaledW) * 0.5;
             }
             else
             {
-                _panX = Math.Clamp(_panX, vpW - scaledW, 0.0);
+                panX = Math.Clamp(panX, vpW - scaledW, 0.0);
             }
 
             if (scaledH <= vpH)
             {
-                _panY = (vpH - scaledH) * 0.5;
+                panY = (vpH - scaledH) * 0.5;
             }
             else
             {
-                _panY = Math.Clamp(_panY, vpH - scaledH, 0.0);
+                panY = Math.Clamp(panY, vpH - scaledH, 0.0);
             }
         }
 
@@ -1294,11 +1312,10 @@ namespace Fujify.Views
             double oldScale = _appliedScale > 0 ? _appliedScale : _boundVm.EffectiveZoomScale;
             double clampedScale = Math.Clamp(newScale, 0.05, 6.0);
 
-            double imgX = (focalPoint.X - _panX) / oldScale;
-            double imgY = (focalPoint.Y - _panY) / oldScale;
-
-            _panX = focalPoint.X - imgX * clampedScale;
-            _panY = focalPoint.Y - imgY * clampedScale;
+            var anchored = ComputeAnchoredZoomPan(
+                focalPoint.X, focalPoint.Y, _panX, _panY, oldScale, clampedScale);
+            _panX = anchored.PanX;
+            _panY = anchored.PanY;
             _appliedScale = clampedScale;
             ClampPan(vpW, vpH, refW, refH, clampedScale);
 

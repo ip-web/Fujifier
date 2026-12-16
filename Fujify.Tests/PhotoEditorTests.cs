@@ -619,6 +619,77 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void PhotoEditorView_PanFitAnchorZoomAndRoiMath_WorkCleanly()
+        {
+            // Fit scale: letterboxed fit, crop-mode padding, and both clamps.
+            Assert.Equal(2.45, Views.PhotoEditorView.ComputeFitScale(1000, 800, 400, 300, isCropMode: false), 5);
+            Assert.Equal(2.36, Views.PhotoEditorView.ComputeFitScale(1000, 800, 400, 300, isCropMode: true), 5);
+            Assert.Equal(0.05, Views.PhotoEditorView.ComputeFitScale(100, 100, 4000, 3000, isCropMode: false), 5);
+            Assert.Equal(6.0, Views.PhotoEditorView.ComputeFitScale(1000, 800, 10, 10, isCropMode: false), 5);
+            Assert.Equal(1.0, Views.PhotoEditorView.ComputeFitScale(1000, 800, 0, 300, isCropMode: false), 5);
+
+            // Smaller-than-viewport images are centred.
+            double panX = 123, panY = -456;
+            Views.PhotoEditorView.ClampPanOffset(1000, 800, 400, 300, 1.0, ref panX, ref panY);
+            Assert.Equal(300.0, panX, 5);
+            Assert.Equal(250.0, panY, 5);
+
+            // Larger images clamp to their edges (never past the viewport).
+            panX = 50;
+            panY = -500;
+            Views.PhotoEditorView.ClampPanOffset(1000, 800, 2000, 1000, 1.0, ref panX, ref panY);
+            Assert.Equal(0.0, panX, 5);
+            Assert.Equal(-200.0, panY, 5);
+
+            panX = -5000;
+            panY = 5000;
+            Views.PhotoEditorView.ClampPanOffset(1000, 800, 2000, 1000, 1.0, ref panX, ref panY);
+            Assert.Equal(-1000.0, panX, 5);
+            Assert.Equal(0.0, panY, 5);
+
+            // Anchor zoom keeps the image point under the anchor fixed.
+            double anchorX = 123.5, anchorY = 77.25;
+            double oldPanX = -40.0, oldPanY = 12.0, oldScale = 1.5, newScale = 2.75;
+            var zoomed = Views.PhotoEditorView.ComputeAnchoredZoomPan(
+                anchorX, anchorY, oldPanX, oldPanY, oldScale, newScale);
+            Assert.Equal((anchorX - oldPanX) / oldScale, (anchorX - zoomed.PanX) / newScale, 8);
+            Assert.Equal((anchorY - oldPanY) / oldScale, (anchorY - zoomed.PanY) / newScale, 8);
+
+            var unchanged = Views.PhotoEditorView.ComputeAnchoredZoomPan(
+                anchorX, anchorY, oldPanX, oldPanY, oldScale, oldScale);
+            Assert.Equal(oldPanX, unchanged.PanX, 8);
+            Assert.Equal(oldPanY, unchanged.PanY, 8);
+
+            var degenerate = Views.PhotoEditorView.ComputeAnchoredZoomPan(
+                anchorX, anchorY, oldPanX, oldPanY, 0.0, newScale);
+            Assert.Equal(oldPanX, degenerate.PanX, 8);
+            Assert.Equal(oldPanY, degenerate.PanY, 8);
+
+            // ROI derivation: pan/zoom window clipped to the image bounds.
+            var full = Views.PhotoEditorView.ComputeViewportRoi(1000, 800, 4000, 3000, -100, -100, 1.0);
+            Assert.Equal(100, full.X);
+            Assert.Equal(100, full.Y);
+            Assert.Equal(1000, full.Width);
+            Assert.Equal(800, full.Height);
+
+            double fitScale = Views.PhotoEditorView.ComputeFitScale(1000, 800, 400, 300, isCropMode: false);
+            double fitPanX = (1000 - 400 * fitScale) * 0.5;
+            double fitPanY = (800 - 300 * fitScale) * 0.5;
+            var fitted = Views.PhotoEditorView.ComputeViewportRoi(
+                1000, 800, 400, 300, fitPanX, fitPanY, fitScale);
+            Assert.Equal(0, fitted.X);
+            Assert.Equal(0, fitted.Y);
+            Assert.Equal(400, fitted.Width);
+            Assert.Equal(300, fitted.Height);
+
+            var subset = Views.PhotoEditorView.ComputeViewportRoi(1000, 800, 4000, 3000, -300, -200, 4.0);
+            Assert.Equal(75, subset.X);
+            Assert.Equal(50, subset.Y);
+            Assert.Equal(250, subset.Width);
+            Assert.Equal(200, subset.Height);
+        }
+
+        [Fact]
         public void ToneCurveControl_SanitizesUnsortedDensePointsAndGuardsDragClamp()
         {
             var normal = new[]
