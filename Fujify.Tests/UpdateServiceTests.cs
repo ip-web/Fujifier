@@ -466,7 +466,7 @@ namespace Fujify.Tests
             public Task<IReadOnlyList<Fujify.Models.LicenseDeviceDto>> FetchRegisteredDevicesAsync() => Task.FromResult<IReadOnlyList<Fujify.Models.LicenseDeviceDto>>(Array.Empty<Fujify.Models.LicenseDeviceDto>());
             public Task<bool> LogoutAccountAsync() => Task.FromResult(true);
             public Task<LicenseActivationResult> VerifyCurrentLicenseAsync(bool forceNetwork = false) => Task.FromResult(new LicenseActivationResult(true));
-            public bool VerifyLicenseKey(string licenseKey, out string? email, out string? error) { email = null; error = null; return true; }
+            public bool IsLicenseKeyFormatValid(string licenseKey, out string? email, out string? error) { email = null; error = null; return true; }
         }
     }
 }

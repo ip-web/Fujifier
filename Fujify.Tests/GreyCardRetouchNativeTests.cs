@@ -52,10 +52,24 @@ namespace Fujify.Tests
                 WbShiftBlue = -2
             };
             var empty = edit.Clone();
+            empty.Spots.Add(new SpotAdjustment
+            {
+                Mode = SpotMode.Heal,
+                Size = 0.05f,
+                Points = [new MaskStrokePoint(0.5f, 0.5f)]
+            });
             empty.Spots.Clear();
+            var spotted = edit.Clone();
+            spotted.Spots.Add(new SpotAdjustment
+            {
+                Mode = SpotMode.Heal,
+                Size = 0.05f,
+                Points = [new MaskStrokePoint(0.5f, 0.5f)]
+            });
 
             byte[] withEmpty;
             byte[] without;
+            byte[] withSpot;
             await using (var engine = new GreyCardRenderEngine())
             {
                 using IOpenImage image = await engine.OpenAsync(
@@ -69,8 +83,11 @@ namespace Fujify.Tests
                     raw, new RenderOpenOptions(MaxEdge: 320));
                 float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
                 without = await RenderAsync(engine, image, edit, lift);
+                withSpot = await RenderAsync(engine, image, spotted, lift);
             }
             Assert.Equal(without, withEmpty);
+            Assert.False(without.AsSpan().SequenceEqual(withSpot),
+                "the spotted edit changed no byte");
         }
 
         [Fact]

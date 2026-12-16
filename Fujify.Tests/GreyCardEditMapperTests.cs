@@ -20,6 +20,7 @@
 using System;
 using System.Text;
 using System.Text.Json;
+using Fujify.Services;
 using Fujify.Services.PhotoEditor;
 using Xunit;
 
@@ -897,7 +898,7 @@ namespace Fujify.Tests
             Assert.Equal(-5f, geometry.GetProperty("angle").GetSingle(), 4);
             Assert.Equal(gv, geometry.GetProperty("vertical").GetSingle(), 4);
             Assert.Equal(gh, geometry.GetProperty("horizontal").GetSingle(), 4);
-            Assert.Equal(3, geometry.GetProperty("turns").GetInt32());
+            Assert.Equal(1, geometry.GetProperty("turns").GetInt32());
             Assert.True(geometry.GetProperty("flip").GetBoolean());
             JsonElement crop = geometry.GetProperty("crop");
             Assert.Equal(0.1f, crop.GetProperty("x").GetSingle(), 4);
@@ -911,6 +912,92 @@ namespace Fujify.Tests
             Assert.Equal(-40f, back.Edit.PerspectiveHorizontal, 1);
             Assert.Equal(1, back.Edit.Rotation90Steps);
             Assert.True(back.Edit.FlipHorizontal);
+        }
+
+        [Fact]
+        public void RotateThenFlipPixelsMatchTheGreyCardGeometry()
+        {
+            const int sourceWidth = 3;
+            const int sourceHeight = 2;
+            var pixels = new float[sourceWidth * sourceHeight * 3];
+            for (int i = 0; i < sourceWidth * sourceHeight; i++)
+            {
+                pixels[i * 3] = i;
+                pixels[i * 3 + 1] = i + 10;
+                pixels[i * 3 + 2] = i + 20;
+            }
+            var source = new DecodedLinearRaw(
+                pixels, sourceWidth, sourceHeight,
+                new[] { 1f, 1f, 1f },
+                new[] { 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f },
+                0f, 1, false);
+
+            for (int steps = 0; steps < 4; steps++)
+            foreach (bool flipHorizontal in new[] { false, true })
+            foreach (bool flipVertical in new[] { false, true })
+            {
+                var edit = new RawEditParameters
+                {
+                    Rotation90Steps = steps,
+                    FlipHorizontal = flipHorizontal,
+                    FlipVertical = flipVertical
+                };
+                DecodedLinearRaw intended = ImageGeometryTransform.ApplyTransform(
+                    source, edit, applyCrop: false, applyStraighten: false);
+
+                using var doc = JsonDocument.Parse(
+                    GreyCardEditMapper.ToJson(edit, frameAspect: 1.5f));
+                JsonElement geometry = doc.RootElement.GetProperty("geometry");
+                int turns = geometry.GetProperty("turns").GetInt32();
+                bool flip = geometry.GetProperty("flip").GetBoolean();
+                float[] native = MapThroughGreyCardGeometry(
+                    source, turns, flip);
+
+                Assert.Equal(intended.Width, turns % 2 == 1 ? sourceHeight : sourceWidth);
+                Assert.Equal(intended.Height, turns % 2 == 1 ? sourceWidth : sourceHeight);
+                Assert.True(
+                    intended.Pixels.AsSpan().SequenceEqual(native),
+                    $"steps {steps}, flipH {flipHorizontal}, flipV {flipVertical}");
+            }
+        }
+
+        /// <summary>The vendored Geometry::to_source with no straighten or
+        /// keystone, sampled at plane pixel centres.</summary>
+        private static float[] MapThroughGreyCardGeometry(
+            DecodedLinearRaw source, int turns, bool flip)
+        {
+            int w = source.Width;
+            int h = source.Height;
+            int planeWidth = turns % 2 == 1 ? h : w;
+            int planeHeight = turns % 2 == 1 ? w : h;
+            double[,] q = turns switch
+            {
+                1 => new double[,] { { 0, -1 }, { 1, 0 } },
+                2 => new double[,] { { -1, 0 }, { 0, -1 } },
+                3 => new double[,] { { 0, 1 }, { -1, 0 } },
+                _ => new double[,] { { 1, 0 }, { 0, 1 } },
+            };
+            var mapped = new float[planeWidth * planeHeight * 3];
+            for (int y = 0; y < planeHeight; y++)
+            {
+                for (int x = 0; x < planeWidth; x++)
+                {
+                    double dx = x + 0.5 - planeWidth / 2.0;
+                    double dy = y + 0.5 - planeHeight / 2.0;
+                    double mx = q[0, 0] * dx + q[0, 1] * dy;
+                    double my = q[1, 0] * dx + q[1, 1] * dy;
+                    double sx = w / 2.0 + (flip ? -mx : mx);
+                    double sy = h / 2.0 + my;
+                    int ix = Math.Clamp((int)Math.Floor(sx), 0, w - 1);
+                    int iy = Math.Clamp((int)Math.Floor(sy), 0, h - 1);
+                    int from = (iy * w + ix) * 3;
+                    int to = (y * planeWidth + x) * 3;
+                    mapped[to] = source.Pixels[from];
+                    mapped[to + 1] = source.Pixels[from + 1];
+                    mapped[to + 2] = source.Pixels[from + 2];
+                }
+            }
+            return mapped;
         }
 
         [Theory]

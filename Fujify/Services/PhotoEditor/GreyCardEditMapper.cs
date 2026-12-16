@@ -84,6 +84,34 @@ namespace Fujify.Services.PhotoEditor
 
         public sealed record Mapped(RawEditParameters Edit, float BaseLiftEv);
 
+        /// <summary>
+        /// Fujify applies its quarter turns clockwise, then the two
+        /// flips; GreyCard mirrors the source before its counter-clockwise
+        /// quarter turns. Both produce six of the eight dihedral
+        /// symmetries plus two half turns, so one canonical GreyCard
+        /// facing covers every Fujify combination.
+        /// </summary>
+        internal static (int Turns, bool Flip) ToGreyCardFacing(
+            int rotationSteps, bool flipHorizontal, bool flipVertical)
+        {
+            int steps = ((rotationSteps % 4) + 4) % 4;
+            bool flip = flipHorizontal ^ flipVertical;
+            int turns = flip
+                ? (steps + (flipVertical ? 2 : 0)) % 4
+                : ((4 - steps) % 4 + (flipVertical ? 2 : 0)) % 4;
+            return (turns, flip);
+        }
+
+        /// <summary>The Fujify-facing canonical edit for GreyCard's
+        /// turns and single mirror.</summary>
+        internal static (int Rotation90Steps, bool FlipHorizontal) FromGreyCardFacing(
+            int turns, bool flip)
+        {
+            int t = ((turns % 4) + 4) % 4;
+            int steps = flip ? t : (4 - t) % 4;
+            return (steps, flip);
+        }
+
         public static string ToJson(
             RawEditParameters edit,
             float baseLiftEv = 0f,
@@ -443,21 +471,8 @@ namespace Fujify.Services.PhotoEditor
         private static void WriteGeometry(Utf8JsonWriter writer, RawEditParameters edit, float frameAspect)
         {
             int steps = ((edit.Rotation90Steps % 4) + 4) % 4;
-            int turns = (4 - steps) % 4;
-            bool flip = edit.FlipHorizontal;
-            if (edit.FlipVertical)
-            {
-                // A vertical mirror is a horizontal one after a half turn.
-                if (flip)
-                {
-                    flip = false;
-                }
-                else
-                {
-                    flip = true;
-                }
-                turns = (turns + 2) % 4;
-            }
+            var (turns, flip) = ToGreyCardFacing(
+                edit.Rotation90Steps, edit.FlipHorizontal, edit.FlipVertical);
             writer.WriteNumber("turns", turns);
             writer.WriteBoolean("flip", flip);
 
@@ -1328,14 +1343,13 @@ namespace Fujify.Services.PhotoEditor
         private static void ReadGeometry(JsonElement geometry, RawEditParameters edit, float frameAspect)
         {
             int turns = (int)ReadFloat(geometry, "turns", 0f);
-            int steps = (4 - ((turns % 4) + 4) % 4) % 4;
-            edit.Rotation90Steps = steps;
-            // The canonical decomposition: a horizontal mirror, then the
-            // quarter turns. Every combination of Fujify's two flips has
-            // one of these, and the JSON keeps the transform, not which
-            // slider set it.
-            edit.FlipHorizontal = geometry.TryGetProperty("flip", out JsonElement f) &&
+            bool flip = geometry.TryGetProperty("flip", out JsonElement f) &&
                 f.ValueKind == JsonValueKind.True;
+            var (steps, flipHorizontal) = FromGreyCardFacing(turns, flip);
+            edit.Rotation90Steps = steps;
+            // The JSON keeps the transform, not which slider set it, so a
+            // vertical mirror comes back as the canonical horizontal one.
+            edit.FlipHorizontal = flipHorizontal;
             edit.FlipVertical = false;
 
             edit.StraightenAngleDeg = Clamp(

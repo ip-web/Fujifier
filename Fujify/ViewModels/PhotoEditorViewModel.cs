@@ -5501,9 +5501,12 @@ namespace Fujify.ViewModels
                         frame = await _renderEngineSeam.RenderPreviewAsync(
                             seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct)
                             .ConfigureAwait(false);
-                        if (attempt.Warming && attempt.WarmRequest != null)
+                        if (attempt.Warming && attempt.WarmRequest != null &&
+                            attempt.Host != null && !ct.IsCancellationRequested &&
+                            Interlocked.Read(ref _renderGeneration) == gen &&
+                            ReferenceEquals(_viewportHost, attempt.Host))
                         {
-                            WarmViewportInBackground(_viewportHost!, attempt.WarmRequest);
+                            WarmViewportInBackground(attempt.Host, attempt.WarmRequest);
                         }
                     }
                 }
@@ -5717,9 +5720,12 @@ namespace Fujify.ViewModels
                         frame = await _renderEngineSeam.RenderPreviewAsync(
                             seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct)
                             .ConfigureAwait(false);
-                        if (attempt.Warming && attempt.WarmRequest != null)
+                        if (attempt.Warming && attempt.WarmRequest != null &&
+                            attempt.Host != null && !ct.IsCancellationRequested &&
+                            Interlocked.Read(ref _renderGeneration) == gen &&
+                            ReferenceEquals(_viewportHost, attempt.Host))
                         {
-                            WarmViewportInBackground(_viewportHost!, attempt.WarmRequest);
+                            WarmViewportInBackground(attempt.Host, attempt.WarmRequest);
                         }
                     }
                 }

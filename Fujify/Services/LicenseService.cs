@@ -1215,7 +1215,7 @@ namespace Fujify.Services
             }
         }
 
-        public bool VerifyLicenseKey(string licenseKey, out string? email, out string? error)
+        public bool IsLicenseKeyFormatValid(string licenseKey, out string? email, out string? error)
         {
             email = null;
             error = null;

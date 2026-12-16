@@ -251,6 +251,13 @@ namespace Fujify.Common
                 Debug.WriteLine($"[FileTrashHelper] Linux gio trash error: {ex.Message}");
             }
 
+            // gio may have moved the file even when the wait timed out or the exit
+            // code was not observed: never move on to the portable path in that case.
+            if (!File.Exists(filePath))
+            {
+                return true;
+            }
+
             return SendToTrashPortable(filePath);
         }
 
@@ -260,22 +267,45 @@ namespace Fujify.Common
         /// </summary>
         private static bool SendToTrashPortable(string filePath)
         {
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (string.IsNullOrWhiteSpace(home)) return false;
+
+            string trashRoot = Path.Combine(home, ".local", "share", "Trash");
+            return SendToTrashPortable(filePath, trashRoot, File.Move);
+        }
+
+        /// <summary>
+        /// Test seam: <paramref name="trashRoot"/> points the XDG fallback at a temporary
+        /// trash root and <paramref name="publishDescriptor"/> lets a test force the
+        /// descriptor publish to fail. Production passes the home trash root and File.Move.
+        /// </summary>
+        internal static bool SendToTrashPortable(
+            string filePath, string trashRoot, Action<string, string> publishDescriptor)
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            {
+                return false;
+            }
+
+            string? stagedInfoPath = null;
+            string? target = null;
+            string? infoPath = null;
+            bool moved = false;
+
             try
             {
-                string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-                if (string.IsNullOrWhiteSpace(home)) return false;
-
-                string trashRoot = Path.Combine(home, ".local", "share", "Trash");
+                string fullPath = Path.GetFullPath(filePath);
                 string filesDir = Path.Combine(trashRoot, "files");
                 string infoDir = Path.Combine(trashRoot, "info");
                 Directory.CreateDirectory(filesDir);
                 Directory.CreateDirectory(infoDir);
 
-                string fileName = Path.GetFileName(filePath);
-                string target = Path.Combine(filesDir, fileName);
-                string infoPath = Path.Combine(infoDir, fileName + ".trashinfo");
+                string fileName = Path.GetFileName(fullPath);
+                target = Path.Combine(filesDir, fileName);
+                infoPath = Path.Combine(infoDir, fileName + ".trashinfo");
                 int counter = 1;
-                while (File.Exists(target) || File.Exists(infoPath))
+                while (File.Exists(target) || File.Exists(infoPath)
+                       || Directory.Exists(target) || Directory.Exists(infoPath))
                 {
                     string nameOnly = Path.GetFileNameWithoutExtension(fileName);
                     string ext = Path.GetExtension(fileName);
@@ -284,18 +314,79 @@ namespace Fujify.Common
                     counter++;
                 }
 
-                File.Move(filePath, target);
-
                 string info = "[Trash Info]\n"
-                    + $"Path={Uri.EscapeDataString(Path.GetFullPath(filePath))}\n"
+                    + $"Path={Uri.EscapeDataString(fullPath)}\n"
                     + $"DeletionDate={DateTime.Now:yyyy-MM-ddTHH:mm:ss}\n";
-                File.WriteAllText(infoPath, info);
+
+                // Stage the descriptor first so a failed write never leaves the file
+                // in the trash without its metadata. The temp name lives in info/ so
+                // the publish below is an atomic same-directory rename.
+                stagedInfoPath = Path.Combine(
+                    infoDir, $".{fileName}.{Guid.NewGuid():N}.trashinfo.tmp");
+                File.WriteAllText(stagedInfoPath, info);
+
+                File.Move(filePath, target);
+                moved = true;
+
+                publishDescriptor(stagedInfoPath, infoPath);
+                stagedInfoPath = null;
                 return true;
             }
             catch (Exception ex)
             {
                 Debug.WriteLine($"[FileTrashHelper] Portable trash error: {ex.Message}");
+                if (moved && target != null)
+                {
+                    try
+                    {
+                        if (File.Exists(target) && !File.Exists(filePath))
+                        {
+                            File.Move(target, filePath);
+                        }
+                    }
+                    catch (Exception rollbackEx)
+                    {
+                        Debug.WriteLine(
+                            $"[FileTrashHelper] Portable trash rollback error: {rollbackEx.Message}");
+                    }
+
+                    // If the original could not be put back, finish the trash entry so
+                    // the file is still recoverable with its descriptor.
+                    if (File.Exists(target) && !File.Exists(filePath) && infoPath != null)
+                    {
+                        try
+                        {
+                            if (stagedInfoPath != null)
+                            {
+                                publishDescriptor(stagedInfoPath, infoPath);
+                                stagedInfoPath = null;
+                                return true;
+                            }
+                        }
+                        catch (Exception publishEx)
+                        {
+                            Debug.WriteLine(
+                                $"[FileTrashHelper] Portable trash descriptor retry error: {publishEx.Message}");
+                        }
+                    }
+                }
+
                 return false;
+            }
+            finally
+            {
+                if (stagedInfoPath != null)
+                {
+                    try
+                    {
+                        if (File.Exists(stagedInfoPath)) File.Delete(stagedInfoPath);
+                    }
+                    catch (Exception cleanupEx)
+                    {
+                        Debug.WriteLine(
+                            $"[FileTrashHelper] Portable trash descriptor cleanup error: {cleanupEx.Message}");
+                    }
+                }
             }
         }
     }

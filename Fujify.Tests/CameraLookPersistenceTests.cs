@@ -280,7 +280,10 @@ namespace Fujify.Tests
             try
             {
                 Assert.True(vm.IsFotufilmEngine);
-                Assert.Equal("portra400", vm.FotufilmStock);
+                if (FotufilmNative.IsAvailable)
+                {
+                    Assert.Equal("portra400", vm.FotufilmStock);
+                }
                 Assert.Equal("{\"push\":1}", vm.FotufilmDocument);
                 Assert.Equal("kodak_portra_400", vm.SelectedSpektrafilmFilm);
                 Assert.Equal("kodak_2383", vm.SelectedSpektrafilmPaper);
@@ -379,7 +382,10 @@ namespace Fujify.Tests
             try
             {
                 Assert.Equal(RenderingEngine.Fotufilm, third.RenderingEngine);
-                Assert.Equal("portra400", third.FotufilmStock);
+                if (FotufilmNative.IsAvailable)
+                {
+                    Assert.Equal("portra400", third.FotufilmStock);
+                }
             }
             finally
             {

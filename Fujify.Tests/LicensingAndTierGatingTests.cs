@@ -304,11 +304,11 @@ namespace Fujify.Tests
             var settings = new MockSettingsService();
             var service = new LicenseService(settings);
 
-            bool isValid = service.VerifyLicenseKey("FUJI-A1B2-C3D4-E5F6", out _, out var error);
+            bool isValid = service.IsLicenseKeyFormatValid("FUJI-A1B2-C3D4-E5F6", out _, out var error);
             Assert.True(isValid);
             Assert.Null(error);
 
-            bool isInvalid = service.VerifyLicenseKey("INVALID-KEY", out _, out var err2);
+            bool isInvalid = service.IsLicenseKeyFormatValid("INVALID-KEY", out _, out var err2);
             Assert.False(isInvalid);
             Assert.NotNull(err2);
         }

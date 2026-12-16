@@ -188,6 +188,13 @@ namespace Fujify.Tests
             _output.WriteLine(
                 "zero-patch fit: max {0:F4} mean {1:F4} over {2}x{3}",
                 diff.Max, diff.Mean, fitW, fitH);
+            // Zero patches deliberately keep the reduced/binned preview path: commit
+            // c253a81 and docs/engine-swap/S40_RETOUCH.md ("Parity rule and tolerance")
+            // record that its gap to the full downscale is the inherent binned-decode
+            // difference (max ~145, mean ~5.25), not a retouch regression.
+            Assert.True(diff.Max > 2.0f,
+                $"the zero-patch reduced preview no longer shows the documented binned-decode gap: max {diff.Max:F4}");
+            Assert.InRange(diff.Mean, 4.0f, 6.5f);
         }
 
         private static RawEditParameters CreateRetouchEdit()

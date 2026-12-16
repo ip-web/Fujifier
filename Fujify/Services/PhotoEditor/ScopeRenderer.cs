@@ -160,8 +160,8 @@ namespace Fujify.Services.PhotoEditor
                     float g = bgra[s + 1];
                     float r = bgra[s + 2];
                     float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-                    float cb = (b - luma) * 0.5389f;
-                    float cr = (r - luma) * 0.6350f;
+                    float cb = (b - luma) * 0.5389f / 255f;
+                    float cr = (r - luma) * 0.6350f / 255f;
                     int px = (int)MathF.Round(center + cb * radius * 2f);
                     int py = (int)MathF.Round(center - cr * radius * 2f);
                     if (px < 0 || px >= size || py < 0 || py >= size)

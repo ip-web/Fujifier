@@ -133,7 +133,7 @@ Supported RAW formats:
         public static List<string> CollectFiles(IEnumerable<string> inputs)
         {
             var collected = new List<string>();
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seen = new HashSet<string>(PathUtil.PathComparer);
 
             foreach (var input in inputs)
             {
@@ -310,7 +310,7 @@ Supported RAW formats:
             int completedCount = 0;
             var stopwatch = Stopwatch.StartNew();
             var rafConverter = new RafConverterService();
-            var reservedOutputPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var reservedOutputPaths = new HashSet<string>(PathUtil.PathComparer);
             var consoleLock = new object();
             int maxConcurrency = DrivePerformanceHelper.GetOptimalConversionConcurrency(
                 files[0],
@@ -337,8 +337,8 @@ Supported RAW formats:
                         bool isOriginallyDng = file.EndsWith(".dng", StringComparison.OrdinalIgnoreCase);
                         string inputDir = Path.GetDirectoryName(file) ?? string.Empty;
                         string outputDir = Path.GetDirectoryName(initialTarget) ?? string.Empty;
-                        bool isSameFolder = string.Equals(Path.GetFullPath(inputDir), Path.GetFullPath(outputDir), StringComparison.OrdinalIgnoreCase);
-                        bool isExactSame = isOriginallyDng && string.Equals(Path.GetFullPath(file), Path.GetFullPath(initialTarget), StringComparison.OrdinalIgnoreCase);
+                        bool isSameFolder = PathUtil.PathEquals(inputDir, outputDir);
+                        bool isExactSame = isOriginallyDng && PathUtil.PathEquals(file, initialTarget);
 
                         lock (reservedOutputPaths)
                         {
