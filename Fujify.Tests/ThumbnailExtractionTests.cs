@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text;
+using System.Threading.Tasks;
 using Fujify.Services;
 using SkiaSharp;
 using Xunit;
@@ -258,6 +259,59 @@ namespace Fujify.Tests
             Assert.NotNull(bmp);
             Assert.Equal(120, bmp.Width);
             Assert.Equal(80, bmp.Height);
+        }
+
+        [Fact]
+        public async Task ScannerFallback_PathologicalNoEoiBuffer_CompletesQuickly()
+        {
+            string rawPath = Path.Combine(_testDir, "pathological_no_eoi.raw");
+
+            using (var fs = new FileStream(rawPath, FileMode.Create, FileAccess.Write))
+            {
+                // Repeated SOI markers with no EOI anywhere: the old scanner restarted an
+                // end-of-buffer search for every candidate, which is quadratic (~10^12 byte
+                // checks for this size) and never returned.
+                byte[] block = { 0xFF, 0xD8, 0xFF, 0xE0 };
+                byte[] chunk = new byte[block.Length * 4096];
+                for (int i = 0; i < chunk.Length; i += block.Length)
+                {
+                    Buffer.BlockCopy(block, 0, chunk, i, block.Length);
+                }
+                for (int i = 0; i < 128; i++) // 2 MB
+                {
+                    fs.Write(chunk, 0, chunk.Length);
+                }
+            }
+
+            var scan = Task.Run(() => ThumbnailService.TryExtractEmbeddedJpeg(rawPath));
+            var finished = await Task.WhenAny(scan, Task.Delay(TimeSpan.FromSeconds(15)));
+            Assert.Same(scan, finished);
+            Assert.Null(await scan);
+        }
+
+        [Fact]
+        public void LargeNonRawFile_FallsBackToStreamDecode()
+        {
+            AvaloniaTestHost.EnsureInitialized();
+            string pngPath = Path.Combine(_testDir, "large_fallback.png");
+
+            using (var bitmap = new SKBitmap(1600, 1200))
+            {
+                byte[] noise = new byte[bitmap.RowBytes * bitmap.Height];
+                new Random(42).NextBytes(noise);
+                System.Runtime.InteropServices.Marshal.Copy(noise, 0, bitmap.GetPixels(), noise.Length);
+
+                using var image = SKImage.FromBitmap(bitmap);
+                using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+                Assert.NotNull(data);
+                using var fs = File.Create(pngPath);
+                data.SaveTo(fs);
+            }
+
+            var service = new ThumbnailService();
+            using var thumb = service.GenerateThumbnail(pngPath);
+            Assert.NotNull(thumb);
+            Assert.True(Math.Max(thumb!.PixelSize.Width, thumb.PixelSize.Height) <= 320);
         }
 
         [Fact]
