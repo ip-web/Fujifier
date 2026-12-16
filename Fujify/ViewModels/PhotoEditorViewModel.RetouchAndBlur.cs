@@ -359,6 +359,12 @@ namespace Fujify.ViewModels
             catch (OperationCanceledException)
             {
             }
+            catch (Exception ex)
+            {
+                // The command is async and nobody awaits its task; surface
+                // the failure in the editor instead of leaving it unobserved.
+                StatusMessage = $"Spot detection failed: {ex.Message}";
+            }
             finally
             {
                 IsRendering = wasRendering;
