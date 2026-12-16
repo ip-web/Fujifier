@@ -22,6 +22,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Fujify.Services.Camera.Fotufilm;
 using Fujify.Services.PhotoEditor;
 using Fujify.ViewModels;
@@ -313,7 +314,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void CameraPanelLoadsEditsAndResetsOnAStockChange()
+        public async Task CameraPanelLoadsEditsAndResetsOnAStockChange()
         {
             if (!FotufilmNative.IsAvailable)
             {
@@ -331,9 +332,8 @@ namespace Fujify.Tests
                     lutService: new OfficialLutService(tempDir));
                 vm.SelectRenderingEngine(RenderingEngine.Fotufilm);
                 vm.SelectFotufilmStock("portra400");
-                Assert.True(
-                    SpinWait.SpinUntil(() => vm.HasFotufilmControls, TimeSpan.FromSeconds(20)),
-                    "the Fotufilm control panel did not load");
+                await vm.FotufilmControlsLoadTask.WaitAsync(TimeSpan.FromSeconds(20));
+                Assert.True(vm.HasFotufilmControls, "the Fotufilm control panel did not load");
 
                 // A stock change starts from the engine defaults.
                 Assert.Null(vm.FotufilmDocument);
@@ -360,7 +360,8 @@ namespace Fujify.Tests
                 // Another stock loads its own default document again.
                 vm.SelectFotufilmStock("velvia50");
                 Assert.Null(vm.FotufilmDocument);
-                Assert.True(SpinWait.SpinUntil(() => vm.HasFotufilmControls, TimeSpan.FromSeconds(20)));
+                await vm.FotufilmControlsLoadTask.WaitAsync(TimeSpan.FromSeconds(20));
+                Assert.True(vm.HasFotufilmControls, "the next stock's Fotufilm control panel did not load");
             }
             finally
             {
@@ -410,7 +411,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void DiscreteChoicePaintsTheClickedPillBeforeTheRebuild()
+        public async Task DiscreteChoicePaintsTheClickedPillBeforeTheRebuild()
         {
             if (!FotufilmNative.IsAvailable)
             {
@@ -428,9 +429,8 @@ namespace Fujify.Tests
                     lutService: new OfficialLutService(tempDir));
                 vm.SelectRenderingEngine(RenderingEngine.Fotufilm);
                 vm.SelectFotufilmStock("portra400");
-                Assert.True(
-                    SpinWait.SpinUntil(() => vm.HasFotufilmControls, TimeSpan.FromSeconds(20)),
-                    "the Fotufilm control panel did not load");
+                await vm.FotufilmControlsLoadTask.WaitAsync(TimeSpan.FromSeconds(20));
+                Assert.True(vm.HasFotufilmControls, "the Fotufilm control panel did not load");
 
                 // Menu pill: the clicked item repaints itself in the click, before the owner rebuild.
                 FotufilmControlItem paper = vm.FotufilmControlGroups

@@ -42,6 +42,11 @@ namespace Fujify.ViewModels
         private CancellationTokenSource? _fotufilmPreviewDebounce;
         private int _fotufilmControlsGeneration;
         private bool _hasFotufilmControls;
+        private Task _fotufilmControlsLoad = Task.CompletedTask;
+
+        /// <summary>Test hook: the latest catalogue load started by
+        /// <see cref="RefreshFotufilmControls"/>; completed before any load started.</summary>
+        internal Task FotufilmControlsLoadTask => _fotufilmControlsLoad;
 
         public ObservableCollection<FotufilmControlGroup> FotufilmControlGroups { get; } = new();
 
@@ -90,7 +95,7 @@ namespace Fujify.ViewModels
                 HasFotufilmControls = false;
             }
 
-            _ = Task.Run(() =>
+            _fotufilmControlsLoad = Task.Run(() =>
             {
                 var controller = new FotufilmRecipeController(
                     stock, documentJson, json => FotufilmService.Instance.Catalogue(stock, json));
@@ -118,6 +123,7 @@ namespace Fujify.ViewModels
         {
             _fotufilmControlsGeneration++;
             _fotufilmRecipe = null;
+            _fotufilmControlsLoad = Task.CompletedTask;
             FotufilmControlGroups.Clear();
             HasFotufilmControls = false;
         }
