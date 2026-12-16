@@ -20,11 +20,11 @@ namespace Fujify.Tests
 
             string? path = method.Invoke(null, null) as string;
 
-            // In our build environment, libs/osx-arm64/dnglab was bundled, or system path exists
-            if (path != null)
-            {
-                Assert.True(File.Exists(path), $"Resolved path '{path}' must exist.");
-            }
+            // Only macOS ships a bundled dnglab CLI; Windows uses the in-process FFI.
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) return;
+
+            Assert.False(string.IsNullOrWhiteSpace(path), "macOS must resolve its bundled or system dnglab CLI.");
+            Assert.True(File.Exists(path), $"Resolved path '{path}' must exist.");
         }
 
         [Fact]
@@ -88,4 +88,3 @@ namespace Fujify.Tests
         }
     }
 }
-

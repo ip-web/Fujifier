@@ -163,7 +163,7 @@ namespace Fujify.Tests
             string expectedBackupPath = Path.Combine(_testDir, "DSC_0001ORIG.DNG");
 
             string origBaseName = Path.GetFileNameWithoutExtension(dngPath);
-            string backupPath = Path.Combine(Path.GetDirectoryName(dngPath) ?? string.Empty, $"{origBaseName}ORIG.DNG");
+            string backupPath = ConversionPipelineHelper.GetBackupPath(_testDir, origBaseName, ".DNG");
 
             Assert.Equal(expectedBackupPath, backupPath);
         }

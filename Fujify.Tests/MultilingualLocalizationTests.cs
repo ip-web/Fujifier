@@ -401,10 +401,25 @@ namespace Fujify.Tests
                     "TrashFailedOriginalKept"
                 };
 
+                // Tr() falls back to English, so a missing translation would still
+                // return a non-empty value. Assert the key exists in the selected
+                // language dictionary itself.
+                var translationsField = typeof(LocalizationManager).GetField(
+                    "_translations",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                Assert.NotNull(translationsField);
+                var translations =
+                    (Dictionary<string, Dictionary<string, string>>)translationsField!.GetValue(LocalizationManager.Instance)!;
+                Assert.True(translations.TryGetValue(langCode, out var languageDictionary),
+                    $"Language '{langCode}' has no translation dictionary.");
+
                 foreach (var key in criticalKeys)
                 {
                     string val = LocalizationManager.Tr(key);
                     Assert.False(string.IsNullOrWhiteSpace(val), $"Key '{key}' was empty in language '{langCode}'");
+                    Assert.True(languageDictionary!.TryGetValue(key, out string? translated) &&
+                                !string.IsNullOrWhiteSpace(translated),
+                        $"Key '{key}' is missing from language '{langCode}' (English fallback is not a translation).");
                 }
             }
             finally

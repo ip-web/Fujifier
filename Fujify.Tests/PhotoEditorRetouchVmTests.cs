@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -247,7 +247,7 @@ namespace Fujify.Tests
         }
 
         // S54: the heal brush slider is a 0..100 position with a quadratic
-        // mapping onto 2..150 image pixels, so dust-spot radii are easy to
+        // mapping onto 2..500 image pixels, so dust-spot radii are easy to
         // hit at the small end.
         [Fact]
         public void SpotSizeSlider_MapsQuadraticallyOntoTwoToFiveHundredPixels()
@@ -258,7 +258,6 @@ namespace Fujify.Tests
             Assert.Equal(BrushSizeMapping.MaxPixels, BrushSizeMapping.SliderToPixels(100f), 3);
             Assert.Equal(BrushSizeMapping.DefaultPixels, vm.SpotSize, 3);
             Assert.Equal(BrushSizeMapping.DefaultPixels, BrushSizeMapping.SliderToPixels(vm.SpotSizeSlider), 3);
-            Assert.Equal(BrushSizeMapping.MaxPixels * 2f, BrushSizeMapping.SliderToPixels(100f) * 2f, 3);
             Assert.Equal(vm.SpotSize * 2f, vm.SpotBrushWidthPx, 3);
 
             float quarter = BrushSizeMapping.SliderToPixels(25f);

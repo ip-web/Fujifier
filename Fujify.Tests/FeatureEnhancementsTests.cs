@@ -19,6 +19,8 @@
 
 using System;
 using System.IO;
+using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
 using Fujify.Common;
@@ -138,7 +140,7 @@ namespace Fujify.Tests
         {
             // For standard paths (or null), concurrency is clamped to [2, 8]
             int concurrency = DrivePerformanceHelper.GetOptimalIngestionConcurrency(null);
-            Assert.InRange(concurrency, 2, 8);
+            Assert.Equal(Math.Clamp(Environment.ProcessorCount, 2, 8), concurrency);
         }
 
         [Fact]
@@ -167,8 +169,18 @@ namespace Fujify.Tests
         [Fact]
         public void GetStorageDescription_ReturnsMeaningfulString()
         {
-            string desc = DrivePerformanceHelper.GetStorageDescription("C:\\test\\file.dng");
-            Assert.False(string.IsNullOrWhiteSpace(desc));
+            Assert.Equal("Standard Storage", DrivePerformanceHelper.GetStorageDescription(null));
+
+            string desc = DrivePerformanceHelper.GetStorageDescription(
+                Path.Combine(Path.GetTempPath(), "file.dng"));
+            Assert.Contains(desc, new[]
+            {
+                "SD Card / Removable Media",
+                "Network Share (NAS)",
+                "Mechanical Hard Drive (HDD)",
+                "Rotational Hard Drive (HDD)",
+                "High-Speed SSD / NVMe"
+            });
         }
 
         #endregion
@@ -178,6 +190,7 @@ namespace Fujify.Tests
         [Fact]
         public void ShowBatchSummaryModal_AllSuccess_FormatsDurationSpeedAndVolume()
         {
+            using var culture = new CultureScope("en-US");
             var vm = new MainViewModel();
 
             TimeSpan duration = TimeSpan.FromSeconds(5.0);
@@ -198,6 +211,7 @@ namespace Fujify.Tests
         [Fact]
         public void ShowBatchSummaryModal_WithErrors_ShowsWarningBadge()
         {
+            using var culture = new CultureScope("en-US");
             var vm = new MainViewModel();
 
             TimeSpan duration = TimeSpan.FromSeconds(75.0); // 1m 15s
@@ -591,6 +605,10 @@ namespace Fujify.Tests
             // Set IsProcessing via reflection
             var isProcessingProp = typeof(MainViewModel).GetProperty("IsProcessing");
             isProcessingProp?.SetValue(vm, true);
+            using var processingCts = new CancellationTokenSource();
+            typeof(MainViewModel)
+                .GetField("_processingCts", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(vm, processingCts);
 
             Assert.True(vm.IsProcessing);
             Assert.Equal("Stop", vm.ProcessButtonContent);
@@ -600,6 +618,7 @@ namespace Fujify.Tests
             // Execute stop
             vm.ExecuteStop();
 
+            Assert.True(processingCts.IsCancellationRequested, "Stop must cancel the active processing token.");
             Assert.Equal("Stopping...", vm.ProcessButtonContent);
             Assert.False(vm.CanProcessOrStop);
         }
