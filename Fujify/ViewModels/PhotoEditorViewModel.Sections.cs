@@ -293,6 +293,7 @@ namespace Fujify.ViewModels
                     foreach (var k in FullEditorAccordionKeys) _expandedSections.Add(k);
                     _expandedSections.Add(SectionKeys.RecipeWhiteBalance);
                     _expandedSections.Add(SectionKeys.RecipeToneEffects);
+                    IsRecipesSectionExpanded = true;
                 }
                 PersistAndRaiseSections();
             });

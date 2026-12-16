@@ -1003,8 +1003,8 @@ namespace Fujify.ViewModels
             }, ct);
         }
 
-        private volatile bool _maskDragRenderRunning;
-        private volatile bool _maskDragRenderDirty;
+        private int _maskDragRenderRunning;
+        private int _maskDragRenderDirty;
 
         /// <summary>
         /// Coalescing, non-cancelling proxy render for smooth live overlay/adjustment feedback
@@ -1017,110 +1017,156 @@ namespace Fujify.ViewModels
                 return;
             }
 
-            _maskDragRenderDirty = true;
-            if (_maskDragRenderRunning)
+            Volatile.Write(ref _maskDragRenderDirty, 1);
+            if (Interlocked.CompareExchange(ref _maskDragRenderRunning, 1, 0) != 0)
             {
                 return;
             }
 
-            _maskDragRenderRunning = true;
             _ = Task.Run(RunMaskDragPreviewLoop);
         }
 
         private void RunMaskDragPreviewLoop()
         {
+            bool ownsRunning = true;
             try
             {
-                while (_maskDragRenderDirty)
+                while (true)
                 {
-                    _maskDragRenderDirty = false;
-
-                    var raw = _activePreviewRaw ?? _activeDecodedRaw;
-                    var photo = SelectedPhoto;
-                    if (_suppressRender || raw == null || photo == null ||
-                        !string.Equals(_activeDecodedPath, photo.FilePath, StringComparison.OrdinalIgnoreCase))
+                    Volatile.Write(ref _maskDragRenderDirty, 0);
+                    bool keepGoing;
+                    try
                     {
+                        keepGoing = RenderMaskDragPreviewFrameOnce();
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine(
+                            $"[PhotoEditor] mask drag preview failed: {ex}");
+                        keepGoing = true;
+                    }
+
+                    if (!keepGoing)
+                    {
+                        Volatile.Write(ref _maskDragRenderDirty, 0);
                         break;
                     }
 
-                    long gen = Volatile.Read(ref _renderGeneration);
-                    var snapshot = photo.EditParameters.Clone();
-                    bool compare = IsComparingOriginal;
-                    string? overlayMaskId = !compare ? GetActiveMaskOverlayId() : null;
-                    float baseLift = photo.BaseLiftEv;
-                    float asShotK = photo.AsShotKelvin;
-                    float asShotTint = photo.AsShotTint;
-                    bool applyCrop = !IsCropMode;
+                    if (Volatile.Read(ref _maskDragRenderDirty) != 0) continue;
 
-                    // Mask components are stored in the framed (post-crop/rotate)
-                    // canvas, so the geometry has to be applied before the mask
-                    // proxy is built. The render itself still goes through the seam.
-                    var effectivePreview = compare
-                        ? ImageGeometryTransform.ApplyTransform(raw, snapshot, applyCrop, CancellationToken.None)
-                        : GetOrComputeTransformedRaw(photo, raw, snapshot, isFull: false, applyCrop: applyCrop);
-                    var fastMaskRaw = GetOrBuildMaskInteractiveRaw(effectivePreview);
-
-                    // The GreyCard engine only renders the image it opened, so
-                    // the proxy keeps that image and asks for a proxy-sized
-                    // target; handing it pixels threw and killed the live frame.
-                    IOpenImage proxyImage = _activeSeamDisplayImage
-                        ?? MemoryOpenImage.Wrap(fastMaskRaw, fastMaskRaw, hasFullResolution: false, sourcePath: null);
-                    bool proxyTargetSize = proxyImage is GreyCardOpenImage;
-
-                    var maskFrame = _renderEngineSeam.RenderPreviewAsync(
-                        proxyImage,
-                        snapshot, baseLift, asShotK, asShotTint,
-                        ApplyPreviewCapabilities(new RenderPreviewRequest(
-                            TargetWidth: proxyTargetSize ? fastMaskRaw.Width : 0,
-                            TargetHeight: proxyTargetSize ? fastMaskRaw.Height : 0,
-                            ForceNeutralCompare: compare,
-                            IsCroppedCanvas: applyCrop,
-                            OverlayMaskId: overlayMaskId,
-                            OverlayStyle: MaskOverlayStyleMode,
-                            ApplyStraighten: false,
-                            ApplyLensCorrection: false,
-                            ImageAlreadyTransformed: true)),
-                        CancellationToken.None).GetAwaiter().GetResult();
-                    var rendered = maskFrame.ToRenderedPhotoResult();
-
-                    if (Volatile.Read(ref _renderGeneration) != gen)
-                    {
-                        break;
-                    }
-
-                    var histL = BuildHistogramPolygon(rendered.HistLuma);
-                    var histR = BuildHistogramPolygon(rendered.HistR);
-                    var histG = BuildHistogramPolygon(rendered.HistG);
-                    var histB = BuildHistogramPolygon(rendered.HistB);
-
-                    UiDispatch.Post(() =>
-                    {
-                        if (!IsMaskMode || Volatile.Read(ref _renderGeneration) != gen || SelectedPhoto != photo) return;
-
-                        var wb = CreateWriteableBitmap(rendered);
-                        PreviewBitmap = wb;
-                        RoiPreviewBitmap = null;
-                        // Keep ReferencePixelWidth/Height untouched during low-res mask proxy frames
-                        // so Stretch="Fill" maintains exact zoom & handle alignment without jumping.
-                        if (ReferencePixelWidth <= 0 || ReferencePixelHeight <= 0)
-                        {
-                            ReferencePixelWidth = rendered.Width;
-                            ReferencePixelHeight = rendered.Height;
-                        }
-                        HistLumaPoints = histL;
-                        HistRedPoints = histR;
-                        HistGreenPoints = histG;
-                        HistBluePoints = histB;
-                    });
+                    // Clear running before the final check so a producer
+                    // that set dirty after the loop test cannot see
+                    // running=1 and be dropped.
+                    Interlocked.Exchange(ref _maskDragRenderRunning, 0);
+                    ownsRunning = false;
+                    if (Volatile.Read(ref _maskDragRenderDirty) == 0) break;
+                    if (Interlocked.CompareExchange(ref _maskDragRenderRunning, 1, 0) != 0) break;
+                    ownsRunning = true;
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                System.Diagnostics.Debug.WriteLine(
+                    $"[PhotoEditor] mask drag preview loop failed: {ex}");
             }
             finally
             {
-                _maskDragRenderRunning = false;
+                if (ownsRunning)
+                {
+                    Interlocked.Exchange(ref _maskDragRenderRunning, 0);
+                }
+                // A request that arrived while running was being cleared
+                // returned early; re-arm so the last frame is not lost.
+                if (Volatile.Read(ref _maskDragRenderDirty) != 0 &&
+                    !_suppressRender &&
+                    (_activePreviewRaw != null || _activeDecodedRaw != null) &&
+                    SelectedPhoto != null)
+                {
+                    ScheduleMaskDragPreviewRender();
+                }
             }
+        }
+
+        private bool RenderMaskDragPreviewFrameOnce()
+        {
+            var raw = _activePreviewRaw ?? _activeDecodedRaw;
+            var photo = SelectedPhoto;
+            if (_suppressRender || raw == null || photo == null ||
+                !string.Equals(_activeDecodedPath, photo.FilePath, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            long gen = Volatile.Read(ref _renderGeneration);
+            var snapshot = photo.EditParameters.Clone();
+            bool compare = IsComparingOriginal;
+            string? overlayMaskId = !compare ? GetActiveMaskOverlayId() : null;
+            float baseLift = photo.BaseLiftEv;
+            float asShotK = photo.AsShotKelvin;
+            float asShotTint = photo.AsShotTint;
+            bool applyCrop = !IsCropMode;
+
+            // Mask components are stored in the framed (post-crop/rotate)
+            // canvas, so the geometry has to be applied before the mask
+            // proxy is built. The render itself still goes through the seam.
+            var effectivePreview = compare
+                ? ImageGeometryTransform.ApplyTransform(raw, snapshot, applyCrop, CancellationToken.None)
+                : GetOrComputeTransformedRaw(photo, raw, snapshot, isFull: false, applyCrop: applyCrop);
+            var fastMaskRaw = GetOrBuildMaskInteractiveRaw(effectivePreview);
+
+            // The GreyCard engine only renders the image it opened, so
+            // the proxy keeps that image and asks for a proxy-sized
+            // target; handing it pixels threw and killed the live frame.
+            IOpenImage proxyImage = _activeSeamDisplayImage
+                ?? MemoryOpenImage.Wrap(fastMaskRaw, fastMaskRaw, hasFullResolution: false, sourcePath: null);
+            bool proxyTargetSize = proxyImage is GreyCardOpenImage;
+
+            var maskFrame = _renderEngineSeam.RenderPreviewAsync(
+                proxyImage,
+                snapshot, baseLift, asShotK, asShotTint,
+                ApplyPreviewCapabilities(new RenderPreviewRequest(
+                    TargetWidth: proxyTargetSize ? fastMaskRaw.Width : 0,
+                    TargetHeight: proxyTargetSize ? fastMaskRaw.Height : 0,
+                    ForceNeutralCompare: compare,
+                    IsCroppedCanvas: applyCrop,
+                    OverlayMaskId: overlayMaskId,
+                    OverlayStyle: MaskOverlayStyleMode,
+                    ApplyStraighten: false,
+                    ApplyLensCorrection: false,
+                    ImageAlreadyTransformed: true)),
+                CancellationToken.None).GetAwaiter().GetResult();
+            var rendered = maskFrame.ToRenderedPhotoResult();
+
+            if (Volatile.Read(ref _renderGeneration) != gen)
+            {
+                return false;
+            }
+
+            var histL = BuildHistogramPolygon(rendered.HistLuma);
+            var histR = BuildHistogramPolygon(rendered.HistR);
+            var histG = BuildHistogramPolygon(rendered.HistG);
+            var histB = BuildHistogramPolygon(rendered.HistB);
+
+            UiDispatch.Post(() =>
+            {
+                if (!IsMaskMode || Volatile.Read(ref _renderGeneration) != gen || SelectedPhoto != photo) return;
+
+                var wb = CreateWriteableBitmap(rendered);
+                PreviewBitmap = wb;
+                RoiPreviewBitmap = null;
+                // Keep ReferencePixelWidth/Height untouched during low-res mask proxy frames
+                // so Stretch="Fill" maintains exact zoom & handle alignment without jumping.
+                if (ReferencePixelWidth <= 0 || ReferencePixelHeight <= 0)
+                {
+                    ReferencePixelWidth = rendered.Width;
+                    ReferencePixelHeight = rendered.Height;
+                }
+                HistLumaPoints = histL;
+                HistRedPoints = histR;
+                HistGreenPoints = histG;
+                HistBluePoints = histB;
+            });
+            return true;
         }
 
         public void BeginMaskInteraction()
@@ -1146,13 +1192,21 @@ namespace Fujify.ViewModels
 
         public (double ScaleX, double ScaleY) GetMaskUncropDisplayScale()
         {
-            if (!IsCropMode && CurrentEdit.HasCrop)
-            {
-                return (
-                    1.0 / MathF.Max(0.01f, CurrentEdit.CropWidth),
-                    1.0 / MathF.Max(0.01f, CurrentEdit.CropHeight));
-            }
-            return (1.0, 1.0);
+            if (IsCropMode) return (1.0, 1.0);
+            int sourceWidth = SpotSourcePixelWidth;
+            int sourceHeight = SpotSourcePixelHeight;
+            if (sourceWidth <= 0 || sourceHeight <= 0) return (1.0, 1.0);
+
+            // The overlay centre goes through PlaneToDisplayed, which uses the
+            // frame the engine actually develops (crop plus the straighten /
+            // keystone largest fit). Radii must use the same plane-to-frame
+            // scale, not just the crop fraction.
+            var (planeWidth, planeHeight) =
+                SpotCoordinateMapper.PlaneSize(CurrentEdit, sourceWidth, sourceHeight);
+            var frame = SpotCoordinateMapper.FramePixels(CurrentEdit, sourceWidth, sourceHeight);
+            return (
+                planeWidth / Math.Max(1.0, frame.Width),
+                planeHeight / Math.Max(1.0, frame.Height));
         }
 
         public (float Ux, float Uy) DisplayedNormalizedToUncropped(float dx, float dy) =>
@@ -1381,6 +1435,16 @@ namespace Fujify.ViewModels
 
             _selectedMask = null;
             SelectedMask = nextSelected;
+
+            if (nextSelected == null)
+            {
+                // SetProperty sees null == null and skips the SelectedMask
+                // setter's refresh. A deleted last mask must still drop its
+                // component list, component selection and panel bindings.
+                RefreshActiveMaskComponents();
+                RaiseSelectedMaskBindings();
+                MaskOverlayInvalidated?.Invoke();
+            }
 
             if (nextSelected != null && targetCompId != null)
             {
