@@ -1522,6 +1522,42 @@ namespace Fujify.Tests
             }
         }
 
+        /// <summary>
+        /// Subscribes before adding the folder so a fast scan cannot finish
+        /// between AddFolderPath and the wait, then waits for IsScanning to
+        /// clear with all expected photos visible.
+        /// </summary>
+        private static async Task<bool> AddFolderAndWaitForScanAsync(
+            LibraryViewModel lib, string folder, int expectedCount)
+        {
+            var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+            {
+                if (e.PropertyName == nameof(LibraryViewModel.IsScanning) &&
+                    !lib.IsScanning && lib.FilteredPhotos.Count >= expectedCount)
+                {
+                    completed.TrySetResult();
+                }
+            }
+
+            lib.PropertyChanged += OnPropertyChanged;
+            try
+            {
+                bool added = lib.AddFolderPath(folder);
+                if (!added) return false;
+                if (!lib.IsScanning && lib.FilteredPhotos.Count >= expectedCount)
+                {
+                    completed.TrySetResult();
+                }
+                await completed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                return true;
+            }
+            finally
+            {
+                lib.PropertyChanged -= OnPropertyChanged;
+            }
+        }
+
         private sealed class TestMobileCameraService : Fujify.Services.Camera.IMobileCameraService
         {
             private readonly string _dir;
@@ -1819,14 +1855,9 @@ namespace Fujify.Tests
                 };
 
                 Assert.False(lib.HasCatalogFolders);
-                Assert.True(lib.AddFolderPath(tempDir));
+                Assert.True(await AddFolderAndWaitForScanAsync(lib, tempDir, expectedCount: 3));
                 Assert.True(lib.HasCatalogFolders);
                 Assert.Single(settingsSvc.Settings.LibraryFolders);
-
-                for (int i = 0; i < 40 && lib.FilteredPhotos.Count < 3; i++)
-                {
-                    await Task.Delay(25);
-                }
 
                 Assert.Equal(3, lib.FilteredPhotos.Count);
                 Assert.True(lib.FilteredPhotos.First(p => p.FilePath == f2).HasCatalogEdits);
@@ -2330,21 +2361,14 @@ namespace Fujify.Tests
                     UiDispatch = static action => action()
                 };
 
-                Assert.True(lib.AddFolderPath(virtualRoot));
-
-                for (int i = 0; i < 40 && lib.FilteredPhotos.Count < 2; i++)
-                {
-                    await Task.Delay(25);
-                }
+                Assert.True(await AddFolderAndWaitForScanAsync(lib, virtualRoot, expectedCount: 2));
 
                 Assert.Equal(2, lib.FilteredPhotos.Count);
                 Assert.Contains(lib.FilteredPhotos, p => p.FileName == "IMG_001.DNG");
                 Assert.Contains(lib.FilteredPhotos, p => p.FileName == "IMG_002.dng");
 
                 lib.OpenSelectedInEditorCommand.Execute(null);
-                var sent = await Task.WhenAny(tcsEdited.Task, Task.Delay(2000));
-                Assert.Same(tcsEdited.Task, sent);
-                var resultPaths = await tcsEdited.Task;
+                var resultPaths = await tcsEdited.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Equal(2, resultPaths.Count);
                 Assert.All(resultPaths, p => Assert.Equal(stagedTmp, p));
             }
