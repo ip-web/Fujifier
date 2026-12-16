@@ -19,9 +19,11 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Fujify.Services.PhotoEditor;
 using Xunit;
 
@@ -218,11 +220,42 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void AbiVersionIsNine()
+        public void AbiVersionIsTen()
         {
-            Assert.Equal(9u, GreyCardNative.AbiVersion);
+            Assert.Equal(10u, GreyCardNative.AbiVersion);
             if (!GreyCardNative.IsAvailable) return;
-            Assert.Equal(9u, GreyCardNative.gc_abi_version());
+            Assert.Equal(10u, GreyCardNative.gc_abi_version());
+        }
+
+        [Fact]
+        public void TheAbiConstantMatchesTheRustSource()
+        {
+            string? root = TestPaths.FindRepoRoot();
+            if (root == null) return;
+            string source = File.ReadAllText(Path.Combine(root, "native", "greycard_ffi", "src", "lib.rs"));
+            var match = Regex.Match(source, @"GC_ABI_VERSION: u32 = (\d+);");
+            Assert.True(match.Success, "GC_ABI_VERSION not found in greycard_ffi's lib.rs");
+            Assert.Equal(GreyCardNative.AbiVersion, uint.Parse(match.Groups[1].Value));
+        }
+
+        [Fact]
+        public void AnOldAbiVersionIsRejected()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            var options = new GreyCardNative.GcEngineOptions
+            {
+                StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcEngineOptions>(),
+                AbiVersion = GreyCardNative.AbiVersion - 1
+            };
+            byte[] error = new byte[4096];
+            int code = GreyCardNative.gc_engine_create(
+                ref options, out IntPtr engine, error, (UIntPtr)error.Length);
+            Assert.Equal(GreyCardNative.ErrAbi, code);
+            if (code == GreyCardNative.Ok && engine != IntPtr.Zero)
+            {
+                GreyCardNative.gc_engine_destroy(engine);
+            }
+            Assert.False(string.IsNullOrWhiteSpace(GreyCardNative.ErrorText(error)));
         }
 
         private static string AssertRejected(IntPtr engine, string json)

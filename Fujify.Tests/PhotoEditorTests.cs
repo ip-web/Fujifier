@@ -419,7 +419,7 @@ namespace Fujify.Tests
                 LensConstrainCrop = true
             };
 
-            var corrected = RenderSupport.ApplyOpticalLensCorrectionIfEnabled(raw, edit);
+            var corrected = RenderSupport.ApplyOpticalLensCorrectionIfEnabled(raw, edit, out _);
             Assert.Equal(w, corrected.Width);
             Assert.Equal(h, corrected.Height);
             Assert.NotSame(raw.Pixels, corrected.Pixels);
@@ -446,9 +446,40 @@ namespace Fujify.Tests
                 LensFixVignetting = true,
                 LensConstrainCrop = true
             };
-            var autoCorrected = RenderSupport.ApplyOpticalLensCorrectionIfEnabled(raw, autoEdit);
+            var autoCorrected = RenderSupport.ApplyOpticalLensCorrectionIfEnabled(raw, autoEdit, out _);
             Assert.Equal(w, autoCorrected.Width);
             Assert.Equal(h, autoCorrected.Height);
+        }
+
+        [Fact]
+        public void LensfunNative_UnknownLens_LeavesPixelsAndWarns()
+        {
+            if (!DngLabNative.IsAvailable) return;
+            const int w = 32, h = 24;
+            var pixels = new float[w * h * 3];
+            Array.Fill(pixels, 0.2f);
+            var raw = new DecodedLinearRaw(
+                pixels, w, h,
+                [1f, 1f, 1f, 1f],
+                [1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f],
+                0f, 1, false);
+            var edit = new RawEditParameters
+            {
+                LensCorrectionMode = LensCorrectionMode.Auto,
+                LensProfileMaker = "No Such Maker",
+                LensProfileModel = "Definitely Not A Lens 999mm",
+                LensCropFactor = 1.0f,
+                LensFocalLengthMm = 35f,
+                LensAperture = 2.8f,
+                LensFixDistortion = true,
+                LensFixChromaticAberration = true,
+                LensFixVignetting = true
+            };
+
+            var corrected = RenderSupport.ApplyOpticalLensCorrectionIfEnabled(raw, edit, out string? warning);
+
+            Assert.Same(raw, corrected);
+            Assert.False(string.IsNullOrWhiteSpace(warning));
         }
 
         [Fact]

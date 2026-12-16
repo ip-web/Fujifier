@@ -142,8 +142,10 @@ namespace Fujify.Services.PhotoEditor
             return Math.Clamp((float)Math.Round(targetEv * 20.0) / 20f, -2.5f, 2.5f);
         }
 
-        public static DecodedLinearRaw ApplyOpticalLensCorrectionIfEnabled(DecodedLinearRaw raw, RawEditParameters p)
+        public static DecodedLinearRaw ApplyOpticalLensCorrectionIfEnabled(
+            DecodedLinearRaw raw, RawEditParameters p, out string? warning)
         {
+            warning = null;
             if (p.LensCorrectionMode == LensCorrectionMode.Off)
             {
                 return raw;
@@ -180,7 +182,8 @@ namespace Fujify.Services.PhotoEditor
                 manualCaRed: p.LensCorrectionMode == LensCorrectionMode.Manual ? p.LensManualCaRed : 0f,
                 manualCaBlue: p.LensCorrectionMode == LensCorrectionMode.Manual ? p.LensManualCaBlue : 0f,
                 manualVignette: p.LensCorrectionMode == LensCorrectionMode.Manual ? p.LensManualVignette : 0f,
-                constrainCrop: p.LensConstrainCrop);
+                p.LensConstrainCrop,
+                out warning);
         }
         public static float[] BuildToneCurveLut1D(IReadOnlyList<ToneCurvePoint>? points)
         {

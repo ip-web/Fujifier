@@ -388,7 +388,7 @@ jobs:
           set -e
           cat selftest-macos.log
           test "$CODE" -eq 0
-          grep -q "FUJIFY_SELFTEST abi=9 fingerprint=$FP engine=GreyCard" selftest-macos.log
+          grep -q "FUJIFY_SELFTEST abi=10 fingerprint=$FP engine=GreyCard" selftest-macos.log
 
       # The iOS head is built unsigned here: it proves the native packaging
       # and the static GreyCard link, not a signed app bundle.
@@ -475,11 +475,11 @@ jobs:
           fi
           set -e
 
-          if grep -q "FUJIFY_SELFTEST abi=9 fingerprint=$FP engine=GreyCard" launch.log; then
+          if grep -q "FUJIFY_SELFTEST abi=10 fingerprint=$FP engine=GreyCard" launch.log; then
             echo "self-test line found on stdout"
             exit 0
           fi
-          if [ -n "$CONTAINER_FILE" ] && grep -q "FUJIFY_SELFTEST abi=9 fingerprint=$FP engine=GreyCard" "$CONTAINER_FILE"; then
+          if [ -n "$CONTAINER_FILE" ] && grep -q "FUJIFY_SELFTEST abi=10 fingerprint=$FP engine=GreyCard" "$CONTAINER_FILE"; then
             echo "self-test line found in the container file"
             exit 0
           fi
@@ -555,7 +555,7 @@ jobs:
           set -e
           cat selftest-linux.log
           test "$CODE" -eq 0
-          grep -qx "FUJIFY_SELFTEST abi=9 fingerprint=$FP engine=GreyCard" selftest-linux.log
+          grep -qx "FUJIFY_SELFTEST abi=10 fingerprint=$FP engine=GreyCard" selftest-linux.log
 
   heads-windows:
     name: .NET Windows x64 head self-test (optional, non-required)
@@ -598,7 +598,7 @@ jobs:
           set -e
           tr -d '\r' < selftest-win.log
           test "$CODE" -eq 0
-          tr -d '\r' < selftest-win.log | grep -qx "FUJIFY_SELFTEST abi=9 fingerprint=$FP engine=GreyCard"
+          tr -d '\r' < selftest-win.log | grep -qx "FUJIFY_SELFTEST abi=10 fingerprint=$FP engine=GreyCard"
 
   heads-windows-arm64:
     name: .NET Windows ARM64 head self-test (optional, non-required)
@@ -641,4 +641,4 @@ jobs:
           set -e
           tr -d '\r' < selftest-win-arm64.log
           test "$CODE" -eq 0
-          tr -d '\r' < selftest-win-arm64.log | grep -qx "FUJIFY_SELFTEST abi=9 fingerprint=$FP engine=GreyCard"
+          tr -d '\r' < selftest-win-arm64.log | grep -qx "FUJIFY_SELFTEST abi=10 fingerprint=$FP engine=GreyCard"

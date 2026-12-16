@@ -12,6 +12,11 @@ Extends root. Different language/build from the C# core. Two crates live here; `
 - Strings = `*const c_char` (C# `LPUTF8Str`); errors via caller `[Out] byte[]` + len; return `int` 0=ok or `IntPtr`. Never panic/unwind across the boundary; catch and write errBuf.
 - Free native buffers with the matching `*_free_*` export; C# owns marshaled copies.
 
+## ABI versioning
+- `greycard_ffi` exports `GC_ABI_VERSION` (`src/lib.rs`) and `gc_abi_version()`; descriptors carry `abi_version` and the equality handshake rejects a mismatch with `GC_ERR_ABI`. The C# mirror is `GreyCardNative.AbiVersion` (`Fujify/Services/PhotoEditor/GreyCardNative.cs`) — bump both together and update the self-test greps, `scripts/ci/verify-greycard-library.py`, `patch_regression.rs` and the docs that quote the version.
+- Structs are `#[repr(C)]` with `struct_size`; the Rust side rejects a smaller struct (`GC_ERR_ABI`), so an older caller fails cleanly instead of reading past its struct.
+- `dnglab_ffi` has no ABI constant or version guard: its contract is the exported signatures plus the C# P/Invoke declarations. Additive exports are safe; changing an existing signature is not. Committed binaries under `Fujify/libs/` and `Fujify.Android/libs/` must be rebuilt when its exports change.
+
 ## Build & placement
 - Linux: `cargo build --release` → copy `target/release/libdnglab_ffi.so` to `Fujify/libs/linux-x64/`.
 - macOS: `rustup target add aarch64-apple-darwin x86_64-apple-darwin`; `cargo build --release --target <triple>`; `package_macos.sh` lipo's a universal dylib into `Fujify/libs/osx-*`.

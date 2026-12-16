@@ -4,6 +4,7 @@
 use std::ffi::CStr;
 use std::fs::File;
 use std::io::BufWriter;
+use std::io::Write;
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -35,11 +36,37 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 static INIT_HOOK: Once = Once::new();
 
+/// The panic payload as one line, whatever type the panicking code used.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "non-string panic payload".to_string()
+    }
+}
+
+/// One concise line per panic: the default hook's multi-thread dump is
+/// what the original empty hook suppressed, but suppressing everything
+/// also hid the panic from a console or CI log. The message is still
+/// caught by catch_unwind and returned in error_msg_buf.
+fn panic_notice(info: &std::panic::PanicHookInfo<'_>) -> String {
+    match info.location() {
+        Some(loc) => format!(
+            "dnglab_ffi: panic at {}:{}: {}",
+            loc.file(),
+            loc.line(),
+            panic_message(info.payload())
+        ),
+        None => format!("dnglab_ffi: panic: {}", panic_message(info.payload())),
+    }
+}
+
 fn ensure_panic_hook_installed() {
     INIT_HOOK.call_once(|| {
-        std::panic::set_hook(Box::new(|_info| {
-            // Suppress default multi-thread stderr dumping.
-            // The panic message is safely caught by catch_unwind and returned in error_msg_buf.
+        std::panic::set_hook(Box::new(|info| {
+            eprintln!("{}", panic_notice(info));
         }));
     });
 }
@@ -167,7 +194,22 @@ pub unsafe extern "C" fn dnglab_convert_file_with_options(
         params.software = "Fujifier / DNGLab Native".into();
 
         match convert_raw_file(&in_path, &mut writer, &params) {
-            Ok(_) => 0,
+            // D1-003: BufWriter's drop ignores a failed write, so the
+            // buffered bytes are flushed and the file synced before the
+            // conversion is called a success.
+            Ok(_) => match finish_output(&mut writer) {
+                Ok(()) => 0,
+                Err(e) => {
+                    set_error(
+                        error_msg_buf,
+                        error_msg_buf_len,
+                        &format!("Failed to flush destination file {}: {e}", out_path.display()),
+                    );
+                    drop(writer);
+                    let _ = std::fs::remove_file(&out_path);
+                    -7
+                }
+            },
             Err(e) => {
                 let err_str = e.to_string();
                 if err_str.contains("Unknown camera") || err_str.contains("Couldn't find a decoder") {
@@ -178,6 +220,7 @@ pub unsafe extern "C" fn dnglab_convert_file_with_options(
                             let file = File::create(&out_path).map_err(|e| e.to_string())?;
                             let mut retry_writer = BufWriter::new(file);
                             convert_raw_file(&norm.path, &mut retry_writer, &params).map_err(|e| e.to_string())?;
+                            finish_output(&mut retry_writer).map_err(|e| e.to_string())?;
                             Ok(())
                         })();
                         let _ = std::fs::remove_file(&norm.path);
@@ -187,6 +230,8 @@ pub unsafe extern "C" fn dnglab_convert_file_with_options(
                             }
                             return 0;
                         }
+                        // The retry may have left a partial DNG behind.
+                        let _ = std::fs::remove_file(&out_path);
                     }
                 } else {
                     drop(writer);
@@ -270,6 +315,20 @@ fn set_error(buf: *mut c_char, len: usize, msg: &str) {
         std::ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, buf, copy_len);
         *buf.add(copy_len) = 0;
     }
+}
+
+/// D1-003: flushes the buffered writes and syncs the file, so neither a
+/// failed write nor a failed sync is lost with the writer.
+fn finish_output(writer: &mut BufWriter<File>) -> std::io::Result<()> {
+    checked_finish(writer, |w| w.get_ref().sync_all())
+}
+
+fn checked_finish<W: Write>(
+    writer: &mut W,
+    sync: impl FnOnce(&mut W) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    writer.flush()?;
+    sync(writer)
 }
 
 struct NormalizedCamera {
@@ -1195,37 +1254,58 @@ pub unsafe extern "C" fn dnglab_lensfun_apply_correction(
         let mut lf_tca_mod: Option<LensfunModifier> = None;
         let mut lf_vig_mod: Option<LensfunModifier> = None;
 
+        // IE-007: why the automatic profile contributed nothing, as an
+        // additive negative code (0 = applied, or nothing requested). The
+        // no-op branch below is the only place that returns it, so manual
+        // corrections still apply.
+        let mut lens_status = 0i32;
         if !lens_model.is_empty() && (enable_distortion || enable_tca || enable_vignetting) {
-            if let Ok(db) = get_lensfun_db() {
-                let exact_lens = db
-                    .lenses
-                    .iter()
-                    .find(|l| {
-                        (lens_maker.is_empty() || l.maker.eq_ignore_ascii_case(lens_maker))
-                            && l.model.eq_ignore_ascii_case(lens_model)
-                    })
-                    .or_else(|| db.find_lenses(None, lens_model).into_iter().next());
+            let wants_dist = enable_distortion && distortion_amount.abs() > 1e-4;
+            let wants_tca = enable_tca;
+            let wants_vig = enable_vignetting && vignette_amount.abs() > 1e-4;
+            match get_lensfun_db() {
+                Ok(db) => {
+                    let exact_lens = db
+                        .lenses
+                        .iter()
+                        .find(|l| {
+                            (lens_maker.is_empty() || l.maker.eq_ignore_ascii_case(lens_maker))
+                                && l.model.eq_ignore_ascii_case(lens_model)
+                        })
+                        .or_else(|| db.find_lenses(None, lens_model).into_iter().next());
 
-                if let Some(lens) = exact_lens {
-                    if enable_distortion && distortion_amount.abs() > 1e-4 {
-                        let mut m = LensfunModifier::new(lens, focal, crop, width, height, false);
-                        if m.enable_distortion_correction(lens) {
-                            lf_dist_mod = Some(m);
+                    match exact_lens {
+                        Some(lens) => {
+                            let mut applied = false;
+                            if wants_dist {
+                                let mut m = LensfunModifier::new(lens, focal, crop, width, height, false);
+                                if m.enable_distortion_correction(lens) {
+                                    lf_dist_mod = Some(m);
+                                    applied = true;
+                                }
+                            }
+                            if wants_tca {
+                                let mut m = LensfunModifier::new(lens, focal, crop, width, height, false);
+                                if m.enable_tca_correction(lens) {
+                                    lf_tca_mod = Some(m);
+                                    applied = true;
+                                }
+                            }
+                            if wants_vig {
+                                let mut m = LensfunModifier::new(lens, focal, crop, width, height, false);
+                                if m.enable_vignetting_correction(lens, f_stop, 10.0) {
+                                    lf_vig_mod = Some(m);
+                                    applied = true;
+                                }
+                            }
+                            if !applied && (wants_dist || wants_tca || wants_vig) {
+                                lens_status = -4;
+                            }
                         }
-                    }
-                    if enable_tca {
-                        let mut m = LensfunModifier::new(lens, focal, crop, width, height, false);
-                        if m.enable_tca_correction(lens) {
-                            lf_tca_mod = Some(m);
-                        }
-                    }
-                    if enable_vignetting && vignette_amount.abs() > 1e-4 {
-                        let mut m = LensfunModifier::new(lens, focal, crop, width, height, false);
-                        if m.enable_vignetting_correction(lens, f_stop, 10.0) {
-                            lf_vig_mod = Some(m);
-                        }
+                        None => lens_status = -3,
                     }
                 }
+                Err(_) => lens_status = -2,
             }
         }
 
@@ -1300,6 +1380,21 @@ pub unsafe extern "C" fn dnglab_lensfun_apply_correction(
 
         if !needs_geom && lf_vig_mod.is_none() && !has_manual_vig {
             dst.copy_from_slice(src);
+            if lens_status != 0 {
+                let wanted = if lens_maker.is_empty() {
+                    lens_model.to_string()
+                } else {
+                    format!("{lens_maker} {lens_model}")
+                };
+                let message = match lens_status {
+                    -2 => "Lensfun database is unavailable; automatic lens correction was skipped.".to_string(),
+                    -3 => format!("No lensfun profile matched '{wanted}'; automatic lens correction was skipped."),
+                    -4 => format!("Lensfun profile '{lens_model}' has no calibration for the requested corrections; automatic lens correction was skipped."),
+                    _ => String::new(),
+                };
+                set_error(error_msg_buf, error_msg_buf_len, &message);
+                return lens_status;
+            }
             return 0;
         }
 
@@ -1433,5 +1528,43 @@ pub unsafe extern "C" fn dnglab_lensfun_apply_correction(
             set_error(error_msg_buf, error_msg_buf_len, "Lens correction failed (panic)");
             -99
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FailingWrite;
+
+    impl Write for FailingWrite {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("disk full"))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::other("disk full"))
+        }
+    }
+
+    #[test]
+    fn a_failed_flush_is_not_lost() {
+        let mut writer = FailingWrite;
+        let error = checked_finish(&mut writer, |_| Ok(())).unwrap_err();
+        assert!(error.to_string().contains("disk full"));
+    }
+
+    #[test]
+    fn a_failed_sync_is_not_lost() {
+        let mut sink: Vec<u8> = Vec::new();
+        let error = checked_finish(&mut sink, |_| Err(std::io::Error::other("sync failed")))
+            .unwrap_err();
+        assert!(error.to_string().contains("sync failed"));
+    }
+
+    #[test]
+    fn a_panic_payload_becomes_a_message() {
+        let payload = catch_unwind(|| panic!("boom")).unwrap_err();
+        assert_eq!(panic_message(payload.as_ref()), "boom");
     }
 }
