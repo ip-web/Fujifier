@@ -35,6 +35,9 @@
 | 5 | N9-observability | **merged** 12:56 | SubQ Savant max impl; SubQ Savant max diff review | merge `fb8af25` (--no-ff), tag `overnight/batch-5`; source 6ee83ba | PASS: build 0 warnings; 19 related classes exit 0; SMOKE 129/129 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | IE-001, IE-004, IE-005 partly, IE-008, IE-009, IE-014, IE-015, IE-016, IE-017, E1-028, E1-030 fixed; 8 skipped needs-owner. 23 files +1138/-78. |
 | 4 | N2-mask-geometry | **merged** 15:10 | SubQ Savant max impl; SubQ Savant max diff review | merge `0228074` (--no-ff), tag `overnight/batch-4`; source 34601a3 | PASS after one review-fix round: build 0 warnings; 15 related classes exit 0; SMOKE 132/132 exit 0; Native TRX 43 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | C4-002..C4-009 fixed; C4-001 already W1 + rotated-ellipse test; none skipped. 17 files +1421/-155. |
 | 19 | R1-dead-code (safe subset) | **merged** 16:07 (parallel with 11/14) | SubQ Savant max impl; SubQ Savant max diff review | merge `32326af` (--no-ff), tag `overnight/batch-19`; source 0d180c1 | PASS: build 0 warnings; 9 related classes exit 0; SMOKE 133/133 exit 0; Native TRX 43 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | IC-001/002/003/005/006/010/011/016, B2-012 fixed; 12 rows deferred. 13 files +104/-756. |
+| 11 | N10-performance | **merged** 17:27 | SubQ Savant max impl; SubQ Savant max diff review | merge `1821030` (--no-ff), tag `overnight/batch-11`; source 5bbdec1 | PASS after one review-fix round: build 0 warnings; 12 related classes exit 0; SMOKE 133/133 exit 0; Native TRX 43 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | IP-001, IP-003, IP-007 partly, IP-008, IP-009 remainder, E1-010, E1-013, E1-014, E1-024, E1-027 fixed; 5 skipped needs-owner/native. 15 files +1178/-122. |
+| 14 | N5-raw-writers | **merged** 17:28 | SubQ Savant max impl; SubQ Savant max diff review | merge `bb0c4ca` (--no-ff), tag `overnight/batch-14`; source 6fb8fd9 | PASS: build 0 warnings; 11 related classes exit 0; SMOKE 133/133 exit 0; Native TRX 43 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | all 9 rows fixed. 5 files +870/-226. |
+| 3 | N1a-native-lifetime | **merged** 19:02 | SubQ Savant max impl; SubQ Savant max diff review | merge `ef42f3e` (--no-ff), tag `overnight/batch-3`; source eaec07e | PASS after follow-up fix: build 0 warnings; 17 related classes exit 0; SMOKE 135/135 exit 0; Native TRX 44 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | C1-002/003/004/007/008/009/010/011, IR-001 fixed; C1-001 already W1; 5 skipped needs-owner. 9 files +887/-261. |
 
 ## Gate log: W1 (1154c28..63dac41)
 
@@ -191,6 +194,15 @@
 - Fixed: IS-003/E1-032 (RAF CFA meta length ulong + 32 MiB cap), IS-006 (CIFF range + 64 KiB cap), E1-007 (JPEG Exif tiffBase reader), E1-008 (refuse IFD0 rewrite on failed read), E1-009 (temp-copy + Flush(flushToDisk:true) + atomic move), E1-015/IS-008 (APP1-bounded RAF writer), E1-029 (RafConversionResult.Warning + AppLog; Success stays true per review recommendation).
 - Review comments (non-blocking): DNG read-modify-write no longer holds FileShare.None, concurrent writers can race; atomic replace loses attributes/hardlinks and needs free space; Warning not shown in UI; E1-009 old appended data still grows (no truncation); some non-cited uint patterns remain; IS-008 no ASCII cap inside app1 (app1 bound covers allocations/writes); crafted test thresholds heuristic. MetadataService fallback was not touched (batch-11 carve-out).
 - Merge `bb0c4ca8bd3833a96ddf725bc7833824158ae1b5` (--no-ff), tag `overnight/batch-14` -> `93a7b005db125e037c06930da24137bafbfb2c78`. Dry-check exit 0, tree `aa0b66518b3084b730700e0569d51f7ebd5aabc1`.
+
+
+## Gate log: Batch 3 (937c48e..eaec07e)
+
+- SubQ Savant max impl and review. 4 commits, 9 files +887/-261; no Rust/secret. First review PASS WITH COMMENTS flagged 2 should-fix issues: cancellation serialised behind _nativeGate (regression: a cancelled export could block and still write), and RebuildSeamImages immediately disposed objects ReplaceActiveImages deferred. Follow-up eaec07e switched cancel to a lifecycle pin/lease outside the gate, added ExportAsync(ct) cancellation test, and routed seam disposal through RetireOpenImage. Re-review PASS WITH COMMENTS; both resolved.
+- Debug win-x64 build 0 warnings / 0 errors; 17 related classes exit 0 (117.1 s after fix; 126.6 s before); SMOKE 135/135 exit 0 after fix (291.4 s; 286.1 s before); Native TRX 44/44 passed, 0 skipped; byte identity 6/6.
+- Fixed: C1-002, C1-003, C1-004, C1-007, C1-008, C1-009, C1-010, C1-011, IR-001. C1-001 already fixed by W1. Skipped needs-owner: C1-005, C1-006, IR-003, IR-004, IR-005.
+- Review residuals: overlapping export generation still can be clobbered; ReleaseRetouchSourceForImage gated sync can block UI; Capabilities/NativeHandle gate-block; viewport-host NativeHandle escape not lease-protected; ProbeSize temp image released outside gate; some tests now use TrackingOpenImage changing retention branch.
+- Merge `ef42f3e8fbdf2231f95367356e2920c4ac9acb10` (--no-ff), tag `overnight/batch-3` -> `1aebdb37005fb9d79868e7d02ff23863f02cf2c4`. Dry-check exit 0, tree `bc8b4fb2cc23dbbc0ee69081118433b7175e5679`.
 ## Decisions applied (provisional)
 
 - W1/H1-003: NoPatches parity bound is invalid; assert documented reduced-path gap. X-T4 seam is real (NEW-XT4-SEAM); the newly added X-T4 bound was removed, all other H1-003 assertions kept. (Owner decision, review docs 72.)
@@ -225,14 +237,15 @@
 - **Batch 11 skipped needs-owner**: IP-002 (virtualization decision, 60 Q8 open), IP-004 (duplicate A1-013; needs owner), IP-005 (needs ownership/render redesign), IP-010 (mask revision redesign), IP-006 (Rust/native). E1-027 fixed after review fix.
 - Batch 11 review comments (non-blocking): XMP cache overflow clear-all/same-tick miss; 5000-file cap silent to user; WaitAsync ODE window narrowed; export byte-exactness lacks asserting test; no symlink-file retention test.
 - Batch 14 review comments (non-blocking): DNG concurrent writers can race (no exclusive lock); atomic replace loses file attributes/hardlinks; RafConversionResult.Warning not shown in UI; no truncation of old appended DNG data; some non-cited uint patterns remain; IS-008 app1-bounded writes but no ASCII cap; test thresholds heuristic; MetadataService ExifTool fallback untouched (Batch 11 carve-out).
+- **Batch 3 skipped needs-owner**: C1-005 (honour request flags vs document/remove), C1-006 (preview cancellation; Rust + design), IR-003 / IR-004 (bitmap retirement strategy), IR-005 (VM teardown ownership / IAsyncDisposable).
+- Batch 3 review comments (non-blocking): overlapping export generation clobber; ReleaseRetouchSourceForImage gated sync; Capabilities/NativeHandle gate-block; viewport-host NativeHandle escape not lease-protected; ProbeSize temp image outside gate; test fidelity changes.
 ## Budget notes
 
 - Start: 02:38 local. Stop starting new batches with <45 min left (after 10:53 local).
 
-## Checkpoint after batch 14 (17:28 local, user-extended parallel run)
+## Checkpoint after batch 3 (19:02 local, user-extended run)
 
-- After review, merged 19 safe subset (16:07), 11 (17:27, after one review-fix round), and 14 (17:28, clean auto-merge after 11). User authorised safe parallelisation: preverify for 13/7 ran in parallel; batch 19 impl and batch 14 impl ran alongside batch 11; gates/reviews serialized.
-- Combined post-merge gate at integration after 11+14: Debug win-x64 build 0 warnings; SMOKE 135/135 exit 0 (559.0 s); Release Native TRX 43/43 passed, 0 skipped.
-- Remaining queue: 3, 7. (Batch 19 safe subset merged; its 12 deferred rows remain.)
-- Integration tip after merges `bb0c4ca`; current tip is docs commit after this block.
+- Merged batches 11, 14 and 3 sequentially after safe parallel implementation; batch 3 included one review follow-up round. Remaining queue: 7.
+- Integration tip after merge `ef42f3e`; current tip is docs commit after this block.
+- Last gates: batch 3 build 0 warnings; SMOKE 135/135; Native TRX 44/44; byte identity 6/6; final dry-check after docs exit 0.
 - Cleanup: test_files/native DLL copies removed from completed worktrees after gates; main tree tracked clean; master 1154c28 untouched.
