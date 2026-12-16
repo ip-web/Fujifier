@@ -50,6 +50,10 @@ namespace Fujify.ViewModels
         private readonly IUpdateService _updateService;
         private readonly IAdService _adService;
         private readonly IFileIntegrityService _fileIntegrityService;
+        private readonly EventHandler<LicenseStatus> _licenseChangedHandler;
+        private readonly EventHandler<LicenseStatus> _anyLicenseChangedHandler;
+        private readonly EventHandler _languageChangedHandler;
+        private bool _eventsAttached;
 
         public bool IsPro => _licenseService.IsPro;
         public ILicenseService LicenseService => _licenseService;
@@ -279,8 +283,8 @@ namespace Fujify.ViewModels
                 });
             }
 
-            _licenseService.LicenseChanged += (s, status) => OnLicenseUpdated(status);
-            Services.LicenseService.AnyLicenseChanged += (s, status) => OnLicenseUpdated(status);
+            _licenseChangedHandler = (s, status) => OnLicenseUpdated(status);
+            _anyLicenseChangedHandler = (s, status) => OnLicenseUpdated(status);
 
             ProcessCommand = new AsyncRelayCommand(
                 ExecuteProcessOrStopAsync,
@@ -466,7 +470,7 @@ namespace Fujify.ViewModels
                 }
             });
 
-            LocalizationManager.Instance.LanguageChanged += (s, e) =>
+            _languageChangedHandler = (s, e) =>
             {
                 OnPropertyChanged(nameof(Loc));
                 OnPropertyChanged(nameof(OverallStatusText));
@@ -485,7 +489,6 @@ namespace Fujify.ViewModels
                     file.NotifyLanguageChanged();
                 }
             };
-
             OpenInLightroomCommand = new RelayCommand(() =>
             {
                 CloseModal();
@@ -512,6 +515,31 @@ namespace Fujify.ViewModels
                 PendingInitialFiles.Clear();
                 Dispatcher.UIThread.Post(async () => await AddFilesAsync(pending));
             }
+
+            AttachEvents();
+        }
+
+        /// <summary>
+        /// Subscribes to the app-lifetime license and localization events. Kept separate from the
+        /// constructor so the view can detach a view model when it leaves the visual tree (and
+        /// re-attach it if the same view model is shown again).
+        /// </summary>
+        public void AttachEvents()
+        {
+            if (_eventsAttached) return;
+            _eventsAttached = true;
+            _licenseService.LicenseChanged += _licenseChangedHandler;
+            Services.LicenseService.AnyLicenseChanged += _anyLicenseChangedHandler;
+            LocalizationManager.Instance.LanguageChanged += _languageChangedHandler;
+        }
+
+        public void DetachEvents()
+        {
+            if (!_eventsAttached) return;
+            _eventsAttached = false;
+            _licenseService.LicenseChanged -= _licenseChangedHandler;
+            Services.LicenseService.AnyLicenseChanged -= _anyLicenseChangedHandler;
+            LocalizationManager.Instance.LanguageChanged -= _languageChangedHandler;
         }
 
         public PhotoEditorViewModel PhotoEditor { get; }

@@ -632,6 +632,37 @@ namespace Fujify.Tests
             Assert.False(vm.CanProcessOrStop);
         }
 
+        [Fact]
+        public void MainViewModel_DetachEvents_StopsListeningAndAttachEventsResumes()
+        {
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
+            try
+            {
+                int locNotifications = 0;
+                vm.PropertyChanged += (s, e) =>
+                {
+                    if (e.PropertyName == nameof(MainViewModel.Loc)) locNotifications++;
+                };
+
+                Localization.LocalizationManager.Instance.SetLanguage("fr");
+                int whileAttached = locNotifications;
+                Assert.True(whileAttached > 0);
+
+                vm.DetachEvents();
+                int beforeDetached = locNotifications;
+                Localization.LocalizationManager.Instance.SetLanguage("de");
+                Assert.Equal(beforeDetached, locNotifications);
+
+                vm.AttachEvents();
+                Localization.LocalizationManager.Instance.SetLanguage("es");
+                Assert.True(locNotifications > beforeDetached);
+            }
+            finally
+            {
+                Localization.LocalizationManager.Instance.SetLanguage("en");
+            }
+        }
+
         #endregion
 
         private class MockSettingsService : ISettingsService
