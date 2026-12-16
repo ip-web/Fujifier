@@ -310,6 +310,72 @@ namespace Fujify.ViewModels
         private Points? _cachedGradedHistB;
         private string? _cachedGradedTimingText;
 
+        // IR-003/IR-004: replaced bitmaps are released one UI turn later, and
+        // only when no live owner below still references them.
+        private readonly BitmapRetiree _bitmapRetiree;
+
+        private bool IsBitmapStillReferenced(WriteableBitmap? bitmap)
+        {
+            if (bitmap == null)
+            {
+                return false;
+            }
+            if (ReferenceEquals(bitmap, _previewBitmap) ||
+                ReferenceEquals(bitmap, _roiPreviewBitmap) ||
+                ReferenceEquals(bitmap, _cachedCompareBitmap) ||
+                ReferenceEquals(bitmap, _cachedGradedBitmap) ||
+                ReferenceEquals(bitmap, _scopeBitmap) ||
+                ReferenceEquals(bitmap, _beforePreviewBitmap) ||
+                ReferenceEquals(bitmap, _compareCandidateBitmap) ||
+                ReferenceEquals(bitmap, _referenceBitmap) ||
+                ReferenceEquals(bitmap, _retouchSource?.Bitmap))
+            {
+                return true;
+            }
+            foreach (WriteableBitmap? slot in _scopeSlots)
+            {
+                if (ReferenceEquals(bitmap, slot))
+                {
+                    return true;
+                }
+            }
+            foreach (WriteableBitmap? slot in _dragWbPool)
+            {
+                if (ReferenceEquals(bitmap, slot))
+                {
+                    return true;
+                }
+            }
+            foreach (EditorFilmOption option in FilmOptions)
+            {
+                if (ReferenceEquals(bitmap, option.ThumbnailPreview))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void SetCachedCompareBitmap(WriteableBitmap? value)
+        {
+            WriteableBitmap? old = _cachedCompareBitmap;
+            _cachedCompareBitmap = value;
+            if (!ReferenceEquals(old, value))
+            {
+                _bitmapRetiree.RetireIfUnreferenced(old);
+            }
+        }
+
+        private void SetCachedGradedBitmap(WriteableBitmap? value)
+        {
+            WriteableBitmap? old = _cachedGradedBitmap;
+            _cachedGradedBitmap = value;
+            if (!ReferenceEquals(old, value))
+            {
+                _bitmapRetiree.RetireIfUnreferenced(old);
+            }
+        }
+
         private readonly object _lensCacheLock = new();
         private DecodedLinearRaw? _cachedLensPreviewRaw;
         private string? _cachedLensPreviewKey;
@@ -339,6 +405,7 @@ namespace Fujify.ViewModels
             ISettingsService? settingsService = null,
             PhotoCatalogService? catalogService = null)
         {
+            _bitmapRetiree = new BitmapRetiree(IsBitmapStillReferenced);
             _dialogService = dialogService;
             _thumbnailService = thumbnailService;
             _metadataService = metadataService;
@@ -1083,9 +1150,11 @@ namespace Fujify.ViewModels
             get => _previewBitmap;
             private set
             {
+                WriteableBitmap? old = _previewBitmap;
                 if (SetProperty(ref _previewBitmap, value))
                 {
                     OnPropertyChanged(nameof(HasPreviewErrorBanner));
+                    _bitmapRetiree.RetireIfUnreferenced(old);
                 }
             }
         }
@@ -1096,9 +1165,11 @@ namespace Fujify.ViewModels
             get => _roiPreviewBitmap;
             private set
             {
+                WriteableBitmap? old = _roiPreviewBitmap;
                 if (SetProperty(ref _roiPreviewBitmap, value))
                 {
                     OnPropertyChanged(nameof(HasRoiPreview));
+                    _bitmapRetiree.RetireIfUnreferenced(old);
                 }
             }
         }
@@ -2118,7 +2189,16 @@ namespace Fujify.ViewModels
         public WriteableBitmap? ScopeBitmap
         {
             get => _scopeBitmap;
-            private set => SetProperty(ref _scopeBitmap, value);
+            private set
+            {
+                WriteableBitmap? old = _scopeBitmap;
+                if (SetProperty(ref _scopeBitmap, value))
+                {
+                    // The double-buffer slot usually still owns it; it is
+                    // released when the slot is resized.
+                    _bitmapRetiree.RetireIfUnreferenced(old);
+                }
+            }
         }
 
         private readonly WriteableBitmap?[] _scopeSlots = new WriteableBitmap?[2];
@@ -2216,12 +2296,14 @@ namespace Fujify.ViewModels
             WriteableBitmap? slot = _scopeSlots[slotIndex];
             if (slot == null || slot.PixelSize.Width != data.Width || slot.PixelSize.Height != data.Height)
             {
+                WriteableBitmap? old = slot;
                 slot = new WriteableBitmap(
                     new PixelSize(data.Width, data.Height),
                     new Vector(96, 96),
                     PixelFormat.Bgra8888,
                     AlphaFormat.Opaque);
                 _scopeSlots[slotIndex] = slot;
+                _bitmapRetiree.RetireIfUnreferenced(old);
             }
 
             using (var fb = slot.Lock())
@@ -4407,9 +4489,9 @@ namespace Fujify.ViewModels
                 RebuildSeamImages();
                 _activeDecodedPath = item.FilePath;
                 RoiPreviewBitmap = null;
-                _cachedCompareBitmap = null;
+                SetCachedCompareBitmap(null);
                 _cachedCompareKey = null;
-                _cachedGradedBitmap = null;
+                SetCachedGradedBitmap(null);
                 RefreshFilteredLensProfiles();
 
                 // Reset view zoom to Fit only when loading a photo (never on edit changes)
@@ -4788,7 +4870,7 @@ namespace Fujify.ViewModels
             // Snapshot current graded preview so toggling Compare OFF is instantaneous
             if (!HasRoiPreview && PreviewBitmap != null)
             {
-                _cachedGradedBitmap = PreviewBitmap;
+                SetCachedGradedBitmap(PreviewBitmap);
                 _cachedGradedHistL = HistLumaPoints;
                 _cachedGradedHistR = HistRedPoints;
                 _cachedGradedHistG = HistGreenPoints;
@@ -4820,7 +4902,7 @@ namespace Fujify.ViewModels
                     !IsComparingOriginal || !ReferenceEquals(SelectedPhoto, photo)) return;
                 if (cachedBitmap != null)
                 {
-                    _cachedCompareBitmap = cachedBitmap;
+                    SetCachedCompareBitmap(cachedBitmap);
                     _cachedCompareKey = key;
                     PreviewBitmap = cachedBitmap;
                     RoiPreviewBitmap = null;
@@ -4882,7 +4964,7 @@ namespace Fujify.ViewModels
             photo.CachedCompareHistG = histG;
             photo.CachedCompareHistB = histB;
 
-            _cachedCompareBitmap = wb;
+            SetCachedCompareBitmap(wb);
             _cachedCompareKey = key;
 
             if (IsComparingOriginal && ReferenceEquals(SelectedPhoto, photo))
@@ -5029,12 +5111,14 @@ namespace Fujify.ViewModels
             var existing = _dragWbPool[idx];
             if (existing == null || existing.PixelSize.Width != rendered.Width || existing.PixelSize.Height != rendered.Height)
             {
+                WriteableBitmap? old = existing;
                 existing = new WriteableBitmap(
                     new PixelSize(rendered.Width, rendered.Height),
                     new Vector(96, 96),
                     PixelFormat.Bgra8888,
                     AlphaFormat.Opaque);
                 _dragWbPool[idx] = existing;
+                _bitmapRetiree.RetireIfUnreferenced(old);
             }
 
             using var fb = existing.Lock();
@@ -5375,7 +5459,7 @@ namespace Fujify.ViewModels
 
             if (!IsComparingOriginal)
             {
-                _cachedGradedBitmap = null;
+                SetCachedGradedBitmap(null);
             }
 
             var photo = SelectedPhoto;
@@ -5451,7 +5535,9 @@ namespace Fujify.ViewModels
 
             foreach (var opt in FilmOptions)
             {
+                WriteableBitmap? old = opt.ThumbnailPreview;
                 opt.ThumbnailPreview = null;
+                _bitmapRetiree.RetireIfUnreferenced(old);
             }
         }
 
@@ -5552,6 +5638,8 @@ namespace Fujify.ViewModels
             snapshot.GrainAmount = 0f;
 
             IOpenImage? opened = null;
+            var updates = new List<(EditorFilmOption opt, WriteableBitmap wb)>(options.Count);
+            bool posted = false;
             try
             {
                 opened = await _renderEngineSeam.OpenAsync(
@@ -5571,7 +5659,6 @@ namespace Fujify.ViewModels
                     tw = Math.Max(1, (int)Math.Round((double)th * opened.Width / Math.Max(1, opened.Height)));
                 }
 
-                var updates = new List<(EditorFilmOption opt, WriteableBitmap wb)>(options.Count);
                 foreach (var opt in options)
                 {
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _thumbGeneration) != gen) return;
@@ -5592,17 +5679,53 @@ namespace Fujify.ViewModels
 
                 UiDispatch.Post(() =>
                 {
-                    if (ct.IsCancellationRequested || Interlocked.Read(ref _thumbGeneration) != gen) return;
-                    foreach (var (opt, wb) in updates)
-                    {
-                        opt.ThumbnailPreview = wb;
-                    }
-                    _lastRenderedThumbParamsKey = paramsKey;
+                    ApplyFilmThumbnailUpdates(updates, paramsKey, gen, ct);
                 });
+                posted = true;
             }
             finally
             {
+                // A refresh that stopped before queueing its apply still owns
+                // every bitmap it created; release them on the UI thread.
+                if (!posted && updates.Count > 0)
+                {
+                    UiDispatch.Post(() => DiscardFilmThumbnailUpdates(updates));
+                }
                 opened?.Dispose();
+            }
+        }
+
+        /// <summary>Assigns a finished thumbnail batch, or releases every
+        /// created bitmap when the refresh was cancelled or superseded.</summary>
+        internal void ApplyFilmThumbnailUpdates(
+            List<(EditorFilmOption opt, WriteableBitmap wb)> updates,
+            string paramsKey, long gen, CancellationToken ct)
+        {
+            bool valid = !ct.IsCancellationRequested &&
+                         Interlocked.Read(ref _thumbGeneration) == gen;
+            foreach (var (opt, wb) in updates)
+            {
+                if (!valid)
+                {
+                    _bitmapRetiree.RetireIfUnreferenced(wb);
+                    continue;
+                }
+                WriteableBitmap? old = opt.ThumbnailPreview;
+                opt.ThumbnailPreview = wb;
+                _bitmapRetiree.RetireIfUnreferenced(old);
+            }
+            if (valid)
+            {
+                _lastRenderedThumbParamsKey = paramsKey;
+            }
+        }
+
+        private void DiscardFilmThumbnailUpdates(
+            List<(EditorFilmOption opt, WriteableBitmap wb)> updates)
+        {
+            foreach (var (_, wb) in updates)
+            {
+                _bitmapRetiree.RetireIfUnreferenced(wb);
             }
         }
 
