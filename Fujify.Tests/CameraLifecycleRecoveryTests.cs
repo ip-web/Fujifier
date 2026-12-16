@@ -141,7 +141,8 @@ public sealed class CameraLifecycleRecoveryTests : IDisposable
 
         Assert.Contains("Camera lost", fixture.Vm.ToastMessage, StringComparison.Ordinal);
         Assert.Equal(expectedStarts, fixture.Fake.StartCalls);
-        Assert.Equal(PhotoCameraViewModel.SessionRecoveryMaxAttempts, fixture.Fake.StopCalls);
+        // Each attempt pre-stops the lost session and the failed open stops again so the service is left closed.
+        Assert.Equal(PhotoCameraViewModel.SessionRecoveryMaxAttempts * 2, fixture.Fake.StopCalls);
         Assert.Contains("Camera lost", fixture.Vm.StatusMessage, StringComparison.Ordinal);
     }
 
@@ -160,6 +161,24 @@ public sealed class CameraLifecycleRecoveryTests : IDisposable
         Assert.Equal(1, fixture.Fake.StartCalls);
         Assert.Equal(1, fixture.Fake.StopCalls);
         Assert.False(fixture.Fake.IsRunning);
+    }
+
+    [Fact]
+    public async Task FailedInitialOpen_AllowsRetryInSameSession()
+    {
+        using var fixture = new Fixture();
+        fixture.Fake.UnavailableStartsRemaining = 1;
+
+        await fixture.Vm.StartCameraSessionAsync();
+
+        Assert.Equal(1, fixture.Fake.StartCalls);
+        Assert.Equal(1, fixture.Fake.StopCalls);
+        Assert.False(fixture.Fake.IsRunning);
+
+        await fixture.Vm.StartCameraSessionAsync();
+
+        Assert.Equal(2, fixture.Fake.StartCalls);
+        Assert.True(fixture.Fake.IsRunning);
     }
 
     private sealed class Fixture : IDisposable

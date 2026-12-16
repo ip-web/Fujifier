@@ -1955,7 +1955,14 @@ namespace Fujify.ViewModels
 
                 try
                 {
-                    await OpenSessionAsync(applyPersistedDefaults: true, _sessionCts.Token);
+                    bool opened = await OpenSessionAsync(applyPersistedDefaults: true, _sessionCts.Token);
+                    if (!opened)
+                    {
+                        // Do not keep believing the session is running after a failed initial open:
+                        // the _isRunning guard would otherwise ignore a retry in the same session.
+                        // Recovery paths keep the flag set on purpose so they can retry.
+                        _isRunning = false;
+                    }
                 }
                 finally
                 {
@@ -2012,11 +2019,17 @@ namespace Fujify.ViewModels
                 }
 
                 ApplyBurstStatus(ApplyStartedState);
-                return caps.IsAvailable;
+                if (!caps.IsAvailable)
+                {
+                    try { await _cameraService.StopAsync(); } catch { }
+                    return false;
+                }
+                return true;
             }
             catch (OperationCanceledException)
             {
                 ApplyBurstStatus(() => StatusMessage = "Camera cancelled.");
+                try { await _cameraService.StopAsync(); } catch { }
                 return false;
             }
             catch (Exception ex)
@@ -2026,6 +2039,7 @@ namespace Fujify.ViewModels
                     StatusMessage = $"Camera unavailable: {ex.Message}";
                     ShowToast(StatusMessage);
                 });
+                try { await _cameraService.StopAsync(); } catch { }
                 return false;
             }
         }
