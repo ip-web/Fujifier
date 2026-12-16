@@ -2256,7 +2256,14 @@ namespace Fujify.ViewModels
         public bool IsRecipesSectionExpanded
         {
             get => _isRecipesSectionExpanded;
-            set => SetProperty(ref _isRecipesSectionExpanded, value);
+            set
+            {
+                if (SetProperty(ref _isRecipesSectionExpanded, value))
+                {
+                    OnPropertyChanged(nameof(HasAnySectionExpanded));
+                    OnPropertyChanged(nameof(FoldAllButtonLabel));
+                }
+            }
         }
 
         private bool _isSaveRecipePromptOpen;

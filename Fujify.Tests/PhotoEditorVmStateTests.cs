@@ -129,5 +129,49 @@ namespace Fujify.Tests
                 try { Directory.Delete(tempDir, true); } catch { }
             }
         }
+
+        [Fact]
+        public void RecipesSectionToggle_RefreshesFoldAllState_AndExpandAllReopensIt()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_sections_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = NewVm(tempDir);
+                vm.ToggleFoldAllSectionsCommand.Execute(null);
+                Assert.False(vm.HasAnySectionExpanded);
+                Assert.Equal("Expand", vm.FoldAllButtonLabel);
+
+                var changed = new System.Collections.Generic.List<string>();
+                vm.PropertyChanged += (_, e) =>
+                {
+                    if (e.PropertyName is nameof(PhotoEditorViewModel.HasAnySectionExpanded)
+                        or nameof(PhotoEditorViewModel.FoldAllButtonLabel))
+                    {
+                        changed.Add(e.PropertyName);
+                    }
+                };
+
+                vm.ToggleRecipesSectionCommand.Execute(null);
+                Assert.True(vm.IsRecipesSectionExpanded);
+                Assert.True(vm.HasAnySectionExpanded);
+                Assert.Equal("Fold All", vm.FoldAllButtonLabel);
+                Assert.Contains(nameof(PhotoEditorViewModel.HasAnySectionExpanded), changed);
+                Assert.Contains(nameof(PhotoEditorViewModel.FoldAllButtonLabel), changed);
+
+                vm.ToggleRecipesSectionCommand.Execute(null);
+                Assert.False(vm.HasAnySectionExpanded);
+                Assert.Equal("Expand", vm.FoldAllButtonLabel);
+
+                // Fold All -> Expand must reopen the recipes section too.
+                vm.ToggleFoldAllSectionsCommand.Execute(null);
+                Assert.True(vm.IsRecipesSectionExpanded);
+                Assert.True(vm.HasAnySectionExpanded);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
     }
 }
