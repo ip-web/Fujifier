@@ -78,6 +78,32 @@ public sealed class CameraBurstUiTests
     }
 
     [Fact]
+    public async Task StartBurst_Finally_DoesNotClearOrDisposeA_CtsOwnedByANewerBurst()
+    {
+        using var fixture = new BurstFixture(
+            frames: new[] { MakeUniformFrame(16, 12, 128, 128, 128) }, maxBurstFrames: 8);
+        await fixture.Vm.StartCameraSessionAsync();
+        fixture.Vm.SelectFilmProfile(FilmProfileId.Neutral);
+
+        var gate = new TaskCompletionSource<IReadOnlyList<CameraBurstFrame>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Fake.NextBurstGate = gate;
+
+        var startTask = fixture.Vm.StartBurstAsync();
+
+        var burstCtsField = typeof(PhotoCameraViewModel).GetField(
+            "_burstCts", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        using var newerBurstCts = new CancellationTokenSource();
+        burstCtsField.SetValue(fixture.Vm, newerBurstCts);
+
+        gate.SetResult(Array.Empty<CameraBurstFrame>());
+        await startTask;
+
+        Assert.Same(newerBurstCts, burstCtsField.GetValue(fixture.Vm));
+        fixture.Vm.StopBurst();
+        Assert.True(newerBurstCts.IsCancellationRequested);
+    }
+
+    [Fact]
     public async Task BurstFrameCount_ClampsToCapabilityAndHardCap()
     {
         using var fixture = new BurstFixture(frames: new[] { MakeUniformFrame(16, 12, 128, 128, 128) }, maxBurstFrames: 3);
@@ -277,6 +303,7 @@ public sealed class CameraBurstUiTests
         public int CapturePhotoCalls { get; private set; }
         public int LastBurstRequestedCount { get; private set; }
         public Action? OnBurstCapturing { get; set; }
+        public TaskCompletionSource<IReadOnlyList<CameraBurstFrame>>? NextBurstGate { get; set; }
 
         public BurstFakeCameraService(CameraBurstFrame[] frames, int maxBurstFrames, string tempDir)
         {
@@ -326,6 +353,12 @@ public sealed class CameraBurstUiTests
             LastBurstRequestedCount = frameCount;
             OnBurstCapturing?.Invoke();
             ct.ThrowIfCancellationRequested();
+            if (NextBurstGate != null)
+            {
+                var gate = NextBurstGate;
+                NextBurstGate = null;
+                return gate.Task;
+            }
             IReadOnlyList<CameraBurstFrame> selected = _frames.Take(Math.Min(frameCount, _frames.Length)).ToList();
             return Task.FromResult(selected);
         }

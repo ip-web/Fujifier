@@ -433,6 +433,68 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task ManualWhiteBalanceKelvin_PushesToCameraAndPersists()
+        {
+            var settings = new SettingsService(SettingsPath);
+            var camera = new StubCameraService();
+            using var vm = CreateVm(settings, camera);
+            await vm.StartCameraSessionAsync();
+            try
+            {
+                vm.IsAutoWhiteBalance = false;
+                vm.TemperatureKelvin = 7000f;
+
+                Assert.Equal(7000f, camera.LastAppliedWhiteBalanceKelvin ?? 0f, 0);
+                Assert.Equal(7000f, new SettingsService(SettingsPath).Settings.Camera.WhiteBalanceKelvin, 0);
+
+                // Reset must put the recipe's WB back into the hardware settings as well.
+                vm.ResetRecipeCommand.Execute(null);
+                Assert.Equal(5500f, camera.LastAppliedWhiteBalanceKelvin ?? 0f, 0);
+                Assert.Equal(5500f, new SettingsService(SettingsPath).Settings.Camera.WhiteBalanceKelvin, 0);
+            }
+            finally
+            {
+                await vm.StopCameraSessionAsync();
+            }
+        }
+
+        [Fact]
+        public async Task CameraStart_RestoresManualWhiteBalanceKelvinWithoutLosingTheSavedLook()
+        {
+            var settings = new SettingsService(SettingsPath);
+            var camera = settings.Settings.Camera;
+            camera.WhiteBalanceAuto = false;
+            camera.WhiteBalanceKelvin = 7000f;
+            camera.FilmProfile = "ClassicChrome";
+            camera.LutStrength = 42.5f;
+            camera.DynamicRange = 200;
+            camera.WbShiftR = -4;
+            camera.WbShiftB = 6;
+            camera.Tint = 12.5f;
+            settings.Save();
+
+            var stub = new StubCameraService();
+            using var vm = CreateVm(new SettingsService(SettingsPath), stub);
+            await vm.StartCameraSessionAsync();
+            try
+            {
+                Assert.False(vm.IsAutoWhiteBalance);
+                Assert.Equal(7000f, vm.TemperatureKelvin, 0);
+                Assert.Equal(7000f, stub.LastAppliedWhiteBalanceKelvin ?? 0f, 0);
+                Assert.Equal(FilmProfileId.ClassicChrome, vm.FilmProfile);
+                Assert.Equal(42.5f, vm.LutStrength, 2);
+                Assert.Equal(200, vm.DynamicRange);
+                Assert.Equal(-4, vm.WbShiftRed);
+                Assert.Equal(6, vm.WbShiftBlue);
+                Assert.Equal(12.5f, vm.Tint, 2);
+            }
+            finally
+            {
+                await vm.StopCameraSessionAsync();
+            }
+        }
+
+        [Fact]
         public void SpektrafilmTuningEdit_PersistsTheOptionsDocument()
         {
             using var vm = CreateVm(new SettingsService(SettingsPath));
@@ -494,6 +556,8 @@ namespace Fujify.Tests
 
         private sealed class StubCameraService : IMobileCameraService
         {
+            public float? LastAppliedWhiteBalanceKelvin { get; private set; }
+
             public event Action<byte[], int, int>? PreviewFrameReceived { add { } remove { } }
             public event Action<MobileCameraCapabilities>? CapabilitiesChanged { add { } remove { } }
             public event Action<double>? LevelAngleChanged { add { } remove { } }
@@ -511,7 +575,10 @@ namespace Fujify.Tests
             public Task<MobileCameraCapabilities> SwitchLensAsync(
                 string lensId, CancellationToken ct = default) => Task.FromResult(Capabilities());
 
-            public void ApplySettings(MobileCameraSettings settings) { }
+            public void ApplySettings(MobileCameraSettings settings)
+            {
+                LastAppliedWhiteBalanceKelvin = settings.WhiteBalanceKelvin;
+            }
 
             public Task<CameraCaptureResult> CapturePhotoAsync(
                 bool captureRaw, CancellationToken ct = default) =>

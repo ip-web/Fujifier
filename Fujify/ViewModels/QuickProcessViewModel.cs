@@ -426,8 +426,17 @@ namespace Fujify.ViewModels
                     _reservedOutputPaths.Clear();
                 }
                 _started = false;
-                _isCompleted = false;
-                _isProcessing = true;
+                // Go through the setters so the window's Cancel/Done bindings actually update.
+                IsCompleted = false;
+                IsProcessing = true;
+                IsProgressIndeterminate = true;
+                ProgressValue = 0;
+                ProgressDetailText = string.Empty;
+                ProgressPercentageText = "0%";
+                CanOpenFolder = false;
+                Title = "Processing with Fujifier";
+                StatusIcon = "⚡";
+                StatusIconColor = "#01D701";
                 _ = StartAsync();
             }
         }

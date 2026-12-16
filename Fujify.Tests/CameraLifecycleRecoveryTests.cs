@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
@@ -141,7 +142,8 @@ public sealed class CameraLifecycleRecoveryTests : IDisposable
 
         Assert.Contains("Camera lost", fixture.Vm.ToastMessage, StringComparison.Ordinal);
         Assert.Equal(expectedStarts, fixture.Fake.StartCalls);
-        Assert.Equal(PhotoCameraViewModel.SessionRecoveryMaxAttempts, fixture.Fake.StopCalls);
+        // Each attempt pre-stops the lost session and the failed open stops again so the service is left closed.
+        Assert.Equal(PhotoCameraViewModel.SessionRecoveryMaxAttempts * 2, fixture.Fake.StopCalls);
         Assert.Contains("Camera lost", fixture.Vm.StatusMessage, StringComparison.Ordinal);
     }
 
@@ -160,6 +162,103 @@ public sealed class CameraLifecycleRecoveryTests : IDisposable
         Assert.Equal(1, fixture.Fake.StartCalls);
         Assert.Equal(1, fixture.Fake.StopCalls);
         Assert.False(fixture.Fake.IsRunning);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_StopsSessionThenDisposesService_AndIsIdempotent()
+    {
+        using var fixture = new Fixture();
+        await fixture.Vm.StartCameraSessionAsync();
+
+        await fixture.Vm.DisposeAsync();
+
+        Assert.False(fixture.Fake.IsRunning);
+        Assert.Equal(1, fixture.Fake.StopCalls);
+        Assert.Equal(1, fixture.Fake.DisposeCalls);
+        var calls = fixture.Fake.Calls.ToArray();
+        int lastStop = Array.LastIndexOf(calls, "stop");
+        int dispose = Array.IndexOf(calls, "dispose");
+        Assert.True(lastStop >= 0 && dispose > lastStop, "the session must be stopped before the service is disposed");
+
+        await fixture.Vm.DisposeAsync();
+        await fixture.Vm.DisposeAsync();
+        Assert.Equal(1, fixture.Fake.DisposeCalls);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_DrainsQueuedCaptureWorkBeforeDisposingTheService()
+    {
+        using var fixture = new Fixture();
+        await fixture.Vm.StartCameraSessionAsync();
+
+        var queue = (CaptureProcessingQueue)typeof(PhotoCameraViewModel)
+            .GetField("_captureQueue", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(fixture.Vm)!;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        queue.Enqueue(async () =>
+        {
+            started.TrySetResult();
+            await release.Task;
+            fixture.Fake.Calls.Enqueue("job-done");
+        });
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        ValueTask dispose = fixture.Vm.DisposeAsync();
+
+        Assert.False(dispose.IsCompleted);
+        Assert.Equal(0, fixture.Fake.DisposeCalls);
+
+        release.TrySetResult();
+        await dispose.AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(1, fixture.Fake.DisposeCalls);
+        var calls = fixture.Fake.Calls.ToArray();
+        Assert.True(
+            Array.IndexOf(calls, "job-done") >= 0 &&
+            Array.IndexOf(calls, "job-done") < Array.IndexOf(calls, "dispose"),
+            "queued work must finish before the service is disposed");
+    }
+
+    [Fact]
+    public async Task Startup_DisablesShutterAndBlocksCaptureUntilOpenCompletes()
+    {
+        using var fixture = new Fixture();
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Fake.StartGate = gate;
+
+        var startTask = fixture.Vm.StartCameraSessionAsync();
+
+        Assert.True(fixture.Vm.IsStarting);
+        Assert.False(fixture.Vm.PrimaryShutterCommand.CanExecute(null));
+
+        await fixture.Vm.CapturePhotoAsync();
+        Assert.Equal(0, fixture.Fake.CaptureCalls);
+
+        gate.TrySetResult(true);
+        await startTask;
+
+        Assert.False(fixture.Vm.IsStarting);
+        Assert.True(fixture.Vm.PrimaryShutterCommand.CanExecute(null));
+        Assert.True(fixture.Fake.IsRunning);
+    }
+
+    [Fact]
+    public async Task FailedInitialOpen_AllowsRetryInSameSession()
+    {
+        using var fixture = new Fixture();
+        fixture.Fake.UnavailableStartsRemaining = 1;
+
+        await fixture.Vm.StartCameraSessionAsync();
+
+        Assert.Equal(1, fixture.Fake.StartCalls);
+        Assert.Equal(1, fixture.Fake.StopCalls);
+        Assert.False(fixture.Fake.IsRunning);
+
+        await fixture.Vm.StartCameraSessionAsync();
+
+        Assert.Equal(2, fixture.Fake.StartCalls);
+        Assert.True(fixture.Fake.IsRunning);
     }
 
     private sealed class Fixture : IDisposable
@@ -206,17 +305,24 @@ public sealed class CameraLifecycleRecoveryTests : IDisposable
         public string? LastRequestedLensId { get; private set; }
         public MobileCameraSettings? LastSettings { get; private set; }
         public bool IsRunning { get; private set; }
+        public ConcurrentQueue<string> Calls { get; } = new();
+        public int DisposeCalls { get; private set; }
+        public TaskCompletionSource<bool>? StartGate { get; set; }
+        public int CaptureCalls { get; private set; }
 
         /// <summary>When positive, that many upcoming <see cref="StartAsync"/> calls report an unusable camera.</summary>
         public int UnavailableStartsRemaining { get; set; }
 
         public void RaiseSessionLost(string reason) => SessionLost?.Invoke(reason);
 
-        public Task<MobileCameraCapabilities> StartAsync(string? preferredLensId = null, CancellationToken ct = default)
+        public async Task<MobileCameraCapabilities> StartAsync(string? preferredLensId = null, CancellationToken ct = default)
         {
+            if (StartGate != null) await StartGate.Task;
+
             lock (_sync)
             {
                 StartCalls++;
+                Calls.Enqueue("start");
                 LastRequestedLensId = preferredLensId;
 
                 bool available = UnavailableStartsRemaining <= 0;
@@ -226,9 +332,9 @@ public sealed class CameraLifecycleRecoveryTests : IDisposable
                 }
 
                 IsRunning = available;
-                return Task.FromResult(available
+                return available
                     ? BuildCapabilities(1.0f)
-                    : new MobileCameraCapabilities { IsAvailable = false });
+                    : new MobileCameraCapabilities { IsAvailable = false };
             }
         }
 
@@ -237,6 +343,7 @@ public sealed class CameraLifecycleRecoveryTests : IDisposable
             lock (_sync)
             {
                 StopCalls++;
+                Calls.Enqueue("stop");
                 IsRunning = false;
             }
             return Task.CompletedTask;
@@ -260,7 +367,10 @@ public sealed class CameraLifecycleRecoveryTests : IDisposable
         public void UpdatePreviewShader(float[] rgbCube17, OpticalShaderParams optical) { }
 
         public Task<CameraCaptureResult> CapturePhotoAsync(bool captureRaw, CancellationToken ct = default)
-            => Task.FromResult(new CameraCaptureResult(false, ErrorMessage: "not needed for lifecycle tests"));
+        {
+            lock (_sync) { CaptureCalls++; }
+            return Task.FromResult(new CameraCaptureResult(false, ErrorMessage: "not needed for lifecycle tests"));
+        }
 
         public Task<IReadOnlyList<CameraRawFrame>> CaptureRawBurstAsync(int frameCount, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<CameraRawFrame>>(Array.Empty<CameraRawFrame>());
@@ -271,7 +381,14 @@ public sealed class CameraLifecycleRecoveryTests : IDisposable
         public Task<string?> StopVideoRecordingAsync(CancellationToken ct = default)
             => Task.FromResult<string?>(null);
 
-        public void Dispose() { }
+        public void Dispose()
+        {
+            lock (_sync)
+            {
+                DisposeCalls++;
+                Calls.Enqueue("dispose");
+            }
+        }
 
         private static MobileCameraCapabilities BuildCapabilities(float zoomRatio) => new()
         {

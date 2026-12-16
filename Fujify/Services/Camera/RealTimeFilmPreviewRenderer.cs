@@ -97,6 +97,10 @@ namespace Fujify.Services.Camera
         private CameraGpuPipelinePayload _gpuPayload = new();
         public bool UseDirectLinearSensorInput { get; set; }
 
+        /// <summary>Test hook: runs after a bake publishes its cube (used to interleave a live
+        /// preview bake between a capture's snapshot bake and its apply step).</summary>
+        internal static Action<RealTimeFilmPreviewRenderer>? OnCompositeCubePublishedForTests { get; set; }
+
         public RealTimeFilmPreviewRenderer(OfficialLutService? lutService = null)
         {
             _lutService = lutService ?? new OfficialLutService();
@@ -411,6 +415,8 @@ namespace Fujify.Services.Camera
                 _bakedParams = p;
                 _gpuPayload = payload;
             }
+
+            OnCompositeCubePublishedForTests?.Invoke(this);
         }
 
         public CameraGpuPipelinePayload GetGpuPipelinePayload()

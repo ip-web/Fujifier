@@ -106,6 +106,10 @@ namespace Fujify.ViewModels
         private readonly PhotoCatalogService _catalogService;
         private readonly ISettingsService? _settingsService;
         private readonly RealTimeFilmPreviewRenderer _previewRenderer;
+        /// <summary>Private baker/grades for the capture queue. Live preview bakes (slider drags,
+        /// queued Task.Run bakes) replace the preview renderer's cube, so a queued capture must
+        /// grade with its own snapshot recipe instead of reading that shared mutable cube.</summary>
+        private readonly RealTimeFilmPreviewRenderer _capturePreviewRenderer;
         private readonly FotufilmPreviewRenderer _fotufilmPreviewRenderer = new();
         private readonly EngineCaptureRenderer _engineCaptureRenderer = new();
         private readonly FotufilmPreviewLutTracker _fotufilmPreviewLut = new();
@@ -196,6 +200,7 @@ namespace Fujify.ViewModels
             _catalogService = catalogService ?? new PhotoCatalogService();
             _settingsService = settingsService;
             _previewRenderer = new RealTimeFilmPreviewRenderer(_lutService);
+            _capturePreviewRenderer = new RealTimeFilmPreviewRenderer(_lutService);
             _burstProcessor = new CameraBurstProcessor(_lutService);
             _cameraService = cameraService;
             _openInEditorCallback = openInEditorCallback;
@@ -507,6 +512,8 @@ namespace Fujify.ViewModels
                 if (SetProperty(ref _isStarting, value))
                 {
                     (CapturePhotoCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+                    (PrimaryShutterCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+                    (StartBurstCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
                 }
             }
         }
@@ -1206,6 +1213,7 @@ namespace Fujify.ViewModels
                 camera.WbShiftR = _recipe.WbShiftRed;
                 camera.WbShiftB = _recipe.WbShiftBlue;
                 camera.Tint = _recipe.Tint;
+                camera.WhiteBalanceKelvin = _recipe.TemperatureKelvin;
             });
         }
 
@@ -1648,6 +1656,8 @@ namespace Fujify.ViewModels
                     _hwSettings.WhiteBalanceKelvin = c;
                     OnPropertyChanged();
                     BakeRecipe();
+                    PushHardwareSettings();
+                    PersistCameraLook();
                     NotifyWhiteBalancePresetFlags();
                 }
             }
@@ -1952,7 +1962,14 @@ namespace Fujify.ViewModels
 
                 try
                 {
-                    await OpenSessionAsync(applyPersistedDefaults: true, _sessionCts.Token);
+                    bool opened = await OpenSessionAsync(applyPersistedDefaults: true, _sessionCts.Token);
+                    if (!opened)
+                    {
+                        // Do not keep believing the session is running after a failed initial open:
+                        // the _isRunning guard would otherwise ignore a retry in the same session.
+                        // Recovery paths keep the flag set on purpose so they can retry.
+                        _isRunning = false;
+                    }
                 }
                 finally
                 {
@@ -2009,11 +2026,17 @@ namespace Fujify.ViewModels
                 }
 
                 ApplyBurstStatus(ApplyStartedState);
-                return caps.IsAvailable;
+                if (!caps.IsAvailable)
+                {
+                    try { await _cameraService.StopAsync(); } catch { }
+                    return false;
+                }
+                return true;
             }
             catch (OperationCanceledException)
             {
                 ApplyBurstStatus(() => StatusMessage = "Camera cancelled.");
+                try { await _cameraService.StopAsync(); } catch { }
                 return false;
             }
             catch (Exception ex)
@@ -2023,6 +2046,7 @@ namespace Fujify.ViewModels
                     StatusMessage = $"Camera unavailable: {ex.Message}";
                     ShowToast(StatusMessage);
                 });
+                try { await _cameraService.StopAsync(); } catch { }
                 return false;
             }
         }
@@ -2773,7 +2797,7 @@ namespace Fujify.ViewModels
 
         public async Task CapturePhotoAsync(bool deferProcessing)
         {
-            if (_cameraService == null || IsCapturing || IsBurstCapturing) return;
+            if (_cameraService == null || IsStarting || IsCapturing || IsBurstCapturing) return;
 
             IsCapturing = true;
             ShutterFlashActive = true;
@@ -2861,7 +2885,7 @@ namespace Fujify.ViewModels
                             }
                             if (!engineGraded)
                             {
-                                await _previewRenderer.ApplyRecipeToJpegFileAsync(
+                                await _capturePreviewRenderer.ApplyRecipeToJpegFileAsync(
                                     capture.JpegPath, outJpg, recipeSnapshot, jpegQuality: jpegQuality, exportUltraHdr: wantUltraHdr, mirrorHorizontal: mirrorFront, aspectRatio: aspectCrop);
                             }
                             try { File.Delete(capture.JpegPath); } catch { }
@@ -2973,8 +2997,9 @@ namespace Fujify.ViewModels
             });
 
             _burstCts?.Dispose();
-            _burstCts = new CancellationTokenSource();
-            var ct = _burstCts.Token;
+            var burstCts = new CancellationTokenSource();
+            _burstCts = burstCts;
+            var ct = burstCts.Token;
 
             IReadOnlyList<CameraBurstFrame>? frames;
             try
@@ -2999,9 +3024,17 @@ namespace Fujify.ViewModels
             }
             finally
             {
-                IsBurstCapturing = false;
-                _burstCts?.Dispose();
-                _burstCts = null;
+                // The capture await resumes on a pool thread (ConfigureAwait(false)); marshal the
+                // observable state change and only clear the CTS this run owns.
+                ApplyBurstStatus(() =>
+                {
+                    IsBurstCapturing = false;
+                    if (ReferenceEquals(_burstCts, burstCts))
+                    {
+                        _burstCts = null;
+                    }
+                });
+                burstCts.Dispose();
             }
 
             if (frames == null || frames.Count == 0)
@@ -3243,6 +3276,8 @@ namespace Fujify.ViewModels
             RefreshSpektrafilmControls();
             RequestSpektrafilmPreviewLut();
             BakeRecipe();
+            _hwSettings.WhiteBalanceKelvin = _recipe.TemperatureKelvin;
+            PushHardwareSettings();
             StatusMessage = $"Applied recipe: {item.Name}";
             PersistCameraLook();
         }
@@ -3302,6 +3337,8 @@ namespace Fujify.ViewModels
             RefreshSpektrafilmControls(resetTuning: engine == RenderingEngine.Spektrafilm);
             RequestSpektrafilmPreviewLut();
             BakeRecipe();
+            _hwSettings.WhiteBalanceKelvin = _recipe.TemperatureKelvin;
+            PushHardwareSettings();
             PersistCameraLook();
         }
 
@@ -3532,11 +3569,6 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(EvDisplayText));
             IsAutoWhiteBalance = camera.WhiteBalanceAuto;
             _hwSettings.WhiteBalanceKelvin = camera.WhiteBalanceKelvin;
-            if (!camera.WhiteBalanceAuto)
-            {
-                // Manual WB restores the persisted Kelvin on the film recipe too.
-                TemperatureKelvin = camera.WhiteBalanceKelvin;
-            }
             NotifyWhiteBalancePresetFlags();
             _hwSettings.Iso = camera.Iso;
             OnPropertyChanged(nameof(Iso));
@@ -3544,6 +3576,13 @@ namespace Fujify.ViewModels
             _hwSettings.ShutterSeconds = camera.ShutterSeconds;
 
             ApplyPersistedCameraLook(camera);
+            if (!camera.WhiteBalanceAuto)
+            {
+                // Manual WB restores the persisted Kelvin on the film recipe too. Do this after
+                // ApplyPersistedCameraLook so the setter's look persistence cannot overwrite the
+                // look fields before they have been read back from settings.
+                TemperatureKelvin = camera.WhiteBalanceKelvin;
+            }
             // Persist the validated/clamped look so a rejected stock/film id does not linger.
             PersistCameraLook();
 
@@ -4167,19 +4206,85 @@ namespace Fujify.ViewModels
             }
         }
 
+        private readonly object _disposeLock = new();
+        private Task? _disposeTask;
+
+        /// <summary>
+        /// Synchronous entry point for existing owners (using var in tests and hosts that cannot
+        /// await). Teardown is ordered and runs once: cancel synchronously, stop the session,
+        /// drain queued capture jobs, then dispose the platform service and shared resources.
+        /// Callers that can await should use <see cref="DisposeAsync"/> so they can observe it.
+        /// </summary>
         public void Dispose()
         {
+            _ = DisposeAsyncCore();
+        }
+
+        public ValueTask DisposeAsync() => new(DisposeAsyncCore());
+
+        private Task DisposeAsyncCore()
+        {
+            lock (_disposeLock)
+            {
+                _disposeTask ??= TeardownAsync();
+                return _disposeTask;
+            }
+        }
+
+        private async Task TeardownAsync()
+        {
+            // Cancel everything synchronously first so nothing can hand new work to services
+            // that are about to be disposed.
+            _sessionWanted = false;
+            Interlocked.Increment(ref _lifecycleGeneration);
+            CancelSessionRecovery();
+            CancelSelfTimer();
+            try { _sessionCts?.Cancel(); } catch (ObjectDisposedException) { }
+            try { _burstCts?.Cancel(); } catch (ObjectDisposedException) { }
+            try { _recordingTimerCts?.Cancel(); } catch (ObjectDisposedException) { }
             DisposeFotufilmControls();
             DisposeSpektrafilmControls();
-            CancelSelfTimer();
-            _selfTimerCts?.Dispose();
-            _recordingTimerCts?.Cancel();
-            _recordingTimerCts?.Dispose();
-            try { _burstCts?.Cancel(); } catch (ObjectDisposedException) { }
-            _burstCts?.Dispose();
+
+            try
+            {
+                // The session stop must finish before the service is disposed, and queued capture
+                // jobs must finish (their awaiters released) before the queue and service go away.
+                await StopCameraSessionAsync().ConfigureAwait(false);
+                await _captureQueue.DrainAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[PhotoCamera] Dispose teardown failed: {ex}");
+            }
+
+            try
+            {
+                ApplyBurstStatus(() =>
+                {
+                    ViewfinderBitmap = null;
+                    for (int i = 0; i < _viewfinderPool.Length; i++)
+                    {
+                        _viewfinderPool[i]?.Dispose();
+                        _viewfinderPool[i] = null;
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[PhotoCamera] Viewfinder disposal failed: {ex}");
+            }
+
             _captureQueue.Dispose();
-            _ = StopCameraSessionAsync();
             _cameraService?.Dispose();
+            _sessionCts?.Dispose();
+            _sessionCts = null;
+            _burstCts?.Dispose();
+            _burstCts = null;
+            _selfTimerCts?.Dispose();
+            _selfTimerCts = null;
+            _recordingTimerCts?.Dispose();
+            _recordingTimerCts = null;
+            try { _sessionGate.Dispose(); } catch (ObjectDisposedException) { }
         }
     }
 }

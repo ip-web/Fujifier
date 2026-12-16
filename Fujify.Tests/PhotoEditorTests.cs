@@ -1976,6 +1976,207 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task LibraryCatalog_CancellingScanByRemovingFolder_ResetsIsScanning()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_libscan_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string f1 = Path.Combine(tempDir, "A_001.RAF");
+                File.WriteAllBytes(f1, [1, 2, 3]);
+
+                var settingsSvc = new TestSettingsService();
+                var catalogSvc = new PhotoCatalogService(Path.Combine(tempDir, "cat.json"), persistToDisk: false);
+                var lib = new LibraryViewModel(
+                    new TestDialogService(),
+                    new ThumbnailService(),
+                    settingsSvc,
+                    catalogSvc,
+                    new[] { ".raf" },
+                    ownerResolver: () => null,
+                    openInConvert: _ => { },
+                    openInEditor: _ => { });
+
+                var scanFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                lib.UiDispatch = action =>
+                {
+                    action();
+                    scanFinished.TrySetResult();
+                };
+
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var release = new System.Threading.ManualResetEventSlim(false);
+                var previousEnumerator = DialogService.PlatformDirectoryEnumerator;
+                DialogService.PlatformDirectoryEnumerator = _ =>
+                {
+                    entered.TrySetResult();
+                    release.Wait(TimeSpan.FromSeconds(30));
+                    return null; // keep the real filesystem walk after the gate opens
+                };
+                try
+                {
+                    Assert.True(lib.AddFolderPath(tempDir));
+                    await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                    Assert.True(lib.IsScanning);
+
+                    var rootNode = lib.FolderRoots.First(r => r.IsRoot);
+                    lib.RemoveFolder(rootNode);
+
+                    // The cancelled scan must not leave the scanning state behind.
+                    Assert.False(lib.IsScanning);
+                    release.Set();
+                    await scanFinished.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                    Assert.False(lib.IsScanning);
+                }
+                finally
+                {
+                    release.Set();
+                    DialogService.PlatformDirectoryEnumerator = previousEnumerator;
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task LibrarySearch_DebouncesAndFiltersWithSingleResetNotification()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_libsearch_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                File.WriteAllBytes(Path.Combine(tempDir, "Alpha.RAF"), [1, 2, 3]);
+                File.WriteAllBytes(Path.Combine(tempDir, "Beta.RAF"), [1, 2, 3]);
+
+                var settingsSvc = new TestSettingsService();
+                var catalogSvc = new PhotoCatalogService(Path.Combine(tempDir, "cat.json"), persistToDisk: false);
+                var lib = new LibraryViewModel(
+                    new TestDialogService(),
+                    new ThumbnailService(),
+                    settingsSvc,
+                    catalogSvc,
+                    new[] { ".raf" },
+                    ownerResolver: () => null,
+                    openInConvert: _ => { },
+                    openInEditor: _ => { })
+                {
+                    UiDispatch = static action => action()
+                };
+
+                Assert.True(await AddFolderAndWaitForScanAsync(lib, tempDir, expectedCount: 2));
+
+                int resets = 0;
+                int perItemChanges = 0;
+                var filtered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void OnCollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+                {
+                    if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset) resets++;
+                    else perItemChanges++;
+                    filtered.TrySetResult();
+                }
+
+                lib.FilteredPhotos.CollectionChanged += OnCollectionChanged;
+                try
+                {
+                    // The list is not rebuilt synchronously on the keystroke; it updates after the debounce.
+                    lib.SearchText = "Alpha";
+                    Assert.Equal(2, lib.FilteredPhotos.Count);
+
+                    await filtered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    Assert.Single(lib.FilteredPhotos);
+                    Assert.Equal("Alpha.RAF", lib.FilteredPhotos[0].FileName);
+                    Assert.Equal(1, resets);
+                    Assert.Equal(0, perItemChanges);
+
+                    // A burst of edits only applies the latest query.
+                    filtered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    lib.SearchText = "Alpha";
+                    lib.SearchText = "Beta";
+                    await filtered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    Assert.Single(lib.FilteredPhotos);
+                    Assert.Equal("Beta.RAF", lib.FilteredPhotos[0].FileName);
+                    Assert.Equal(2, resets);
+                    Assert.Equal(0, perItemChanges);
+                }
+                finally
+                {
+                    lib.FilteredPhotos.CollectionChanged -= OnCollectionChanged;
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task LibraryFolderOpenCommand_EnumeratesOffTheCallingThread_AndDispatchesPaths()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_libopen_{Guid.NewGuid():N}");
+            string subDir = Path.Combine(tempDir, "Day1");
+            Directory.CreateDirectory(subDir);
+            try
+            {
+                string f1 = Path.Combine(tempDir, "A_001.RAF");
+                string f2 = Path.Combine(subDir, "B_002.NEF");
+                File.WriteAllBytes(f1, [1, 2, 3]);
+                File.WriteAllBytes(f2, [1, 2, 3]);
+
+                var settingsSvc = new TestSettingsService();
+                var catalogSvc = new PhotoCatalogService(Path.Combine(tempDir, "cat.json"), persistToDisk: false);
+                IReadOnlyList<string>? convertedPaths = null;
+                var lib = new LibraryViewModel(
+                    new TestDialogService(),
+                    new ThumbnailService(),
+                    settingsSvc,
+                    catalogSvc,
+                    new[] { ".raf", ".nef" },
+                    ownerResolver: () => null,
+                    openInConvert: p => convertedPaths = p,
+                    openInEditor: _ => { })
+                {
+                    UiDispatch = static action => action()
+                };
+
+                Assert.True(await AddFolderAndWaitForScanAsync(lib, tempDir, expectedCount: 2));
+                var rootNode = lib.FolderRoots.First(r => r.IsRoot);
+
+                int callingThread = Environment.CurrentManagedThreadId;
+                int? enumerationThread = null;
+                var previousEnumerator = DialogService.PlatformDirectoryEnumerator;
+                // Returning null keeps the real filesystem walk but records the thread it runs on.
+                DialogService.PlatformDirectoryEnumerator = _ =>
+                {
+                    enumerationThread ??= Environment.CurrentManagedThreadId;
+                    return null;
+                };
+                try
+                {
+                    var command = Assert.IsAssignableFrom<CommunityToolkit.Mvvm.Input.IAsyncRelayCommand>(
+                        lib.OpenFolderInConvertCommand);
+                    await command.ExecuteAsync(rootNode);
+                }
+                finally
+                {
+                    DialogService.PlatformDirectoryEnumerator = previousEnumerator;
+                }
+
+                Assert.NotNull(convertedPaths);
+                Assert.Equal(
+                    new[] { f1, f2 }.OrderBy(p => p, StringComparer.OrdinalIgnoreCase),
+                    convertedPaths!.OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
+                Assert.NotNull(enumerationThread);
+                Assert.NotEqual(callingThread, enumerationThread);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
         public void FujifilmRecipeParser_ParsesStandardOnlineRecipeFormat()
         {
             const string recipe = """

@@ -907,10 +907,18 @@ namespace Fujify.Services
                     targetOwner.WindowState = WindowState.Normal;
                 }
                 targetOwner.Activate();
-                await dialog.ShowDialog(targetOwner);
+                try
+                {
+                    await dialog.ShowDialog(targetOwner);
+                }
+                finally
+                {
+                    vm.Dispose();
+                }
             }
             else
             {
+                dialog.Closed += (_, _) => vm.Dispose();
                 dialog.Show();
             }
         }

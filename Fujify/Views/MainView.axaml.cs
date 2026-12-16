@@ -75,6 +75,10 @@ namespace Fujify.Views
         {
             base.OnAttachedToVisualTree(e);
             DetachTrackedHandlers();
+            if (DataContext is MainViewModel vmShell)
+            {
+                vmShell.AttachEvents();
+            }
 
             _prefPanel = this.FindControl<Grid>("PreferencesSlidePanel");
             _aboutPanel = this.FindControl<Grid>("AboutSlidePanel");
@@ -199,6 +203,11 @@ namespace Fujify.Views
 
         private void DetachTrackedHandlers()
         {
+            if (DataContext is MainViewModel vmShell)
+            {
+                vmShell.DetachEvents();
+            }
+
             if (_attachedInsetsManager != null && _safeAreaChangedHandler != null)
             {
                 _attachedInsetsManager.SafeAreaChanged -= _safeAreaChangedHandler;
