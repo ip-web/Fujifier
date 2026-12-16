@@ -24,6 +24,7 @@
 | pre | signing-key rotation | already on master | lead | 1154c28 | build + license tests | old key retired; no migration needed |
 | W1 | finish E1-003 + small confirmed fixes + Part C | **merged** 03:09 | DeepSeek 4.1 Flash medium impl; SubQ Savant max diff review | merge `98841cf` (--no-ff), tag `overnight/batch-W1`; source 63dac41 | PASS: build 0 warnings; 20 targeted classes exit 0; SMOKE 119/119 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | E1-003 finish, C1-001, C3-001, C4-001, C2-001, C2-006, H1-002, H1-003; Part C FileTrashHelper ordering + VerifyLicenseKey rename. NEW-XT4-SEAM open. |
 | 2 | N4-untrusted-input | **merged** 04:08 | DeepSeek 4.1 Flash medium impl; SubQ Savant max diff review | merge `7fb417ab` (--no-ff), tag `overnight/batch-2`; source 8d49d46 | PASS: build 0 warnings; 19 targeted classes exit 0; SMOKE 120/120 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | 11 of 13 rows fixed; E1-019+IS-010 skipped (needs owner: installer trust anchor); IS-009/IS-013 completed after N3 partial. |
+| 16 | N8a-test-hygiene-native | **merged** 05:17 | DeepSeek 4.1 Flash high impl; SubQ Savant max diff review | merge `5a4a10a` (--no-ff), tag `overnight/batch-16`; source 6bec4a5 | PASS: build 0 warnings; 21 Fast/Native/Slow touched classes + Multilingual + ByteIdentity exit 0; 7 touched Study classes exit 0; SMOKE 120/120 exit 0; Native TRX 42 passed/0 skipped; byte identity 6/6; independent review PASS WITH COMMENTS | H1-001,005,006,007,008,010,011,012,013,014,015,016,017 fixed; H1-009 partly; H1-004 skipped needs owner CI policy; H1-002/H1-003 done in W1. 43 files +1368/-2153. |
 
 ## Gate log: W1 (1154c28..63dac41)
 
@@ -46,6 +47,18 @@
 - Findings: E1-001, IS-002, IS-004, IS-005+E1-011, E1-012, IS-007, IS-009, IS-011, IS-012, IS-013 fixed; E1-019 and IS-010 (exact duplicate) skipped needs-owner. Re-verified all 13 as reproduced/partly on base.
 - Implementation defaults applied (provisional): XMP grid cap 65 + inflated-payload cap + 64MB SerializeCube guard; .lrtemplate depth 32; XMP depth 256 (embedded falls back to default XMP, sidecar ignored); ProcessRunner sync timeout default 5 min configurable + process-tree kill; Android backup whitelist editor-catalog.json and exclude settings.json; Unix staging dir 0700/file 0600.
 
+## Gate log: Batch 16 (cf6bef1..6bec4a5)
+
+- Debug win-x64 `Fujify` build 0 warnings / 0 errors; test build (Debug+Release) 0 warnings.
+- Touched classes: 13 Fast + 2 Native + 4 Slow = 19, plus MultilingualLocalizationTests + GreyCardByteIdentityTests -> 21 class runs exit 0 (90.8 s, `TestResults/overnight-b16-targeted.csv`); the 7 touched Study classes separately exit 0 (27.5 s, `overnight-b16-study.csv`); all 28 changed-class runs exit 0. Byte identity 6/6 unchanged.
+- SMOKE `-Category Fast,Native -NoBuild`: 120 class runs, 0 non-zero, 272.0 s (`overnight-b16-smoke.csv`).
+- Native-category TRX: 42/42 passed, 0 skipped (`TestResults/trx-b16-native/b16-native.trx`).
+- Independent diff review: SubQ Savant max, PASS WITH COMMENTS; explicit no-tests-weakened confirmation (0 Fact/Theory/InlineData removed; 2 new Facts; all removed asserts accounted for). Production changes are minimal internal test seams only: `Fujify/Common/UiDispatch.cs` (default identical to Dispatcher.UIThread), task properties on PhotoCameraViewModel, RafConverterService container-dir override.
+- Comments (non-blocking): GreyCardCropDevelopTests:227 skip text still says X-T4 while fixture is D60; crop test lowered open 6240->1600 while seam thresholds unchanged; schema snapshot built from 3 samples is a drift alarm not complete; GreyCardS15Preview buffer sizing; viewport NotNull(intended) could be hardware-sensitive; CaptureOne reprocess now hard-fails on bad local fixture (intended); global static hooks rely on tests being serial.
+- Merge `5a4a10a0a8a80e573b08ce7e4b2833ee98799231` (--no-ff), tag `overnight/batch-16` -> `a4a9b00b0b92f4d9c54cabb8192e0f6c5ef07880`. Dry-check exit 0, tree `81d4bb3bcc238e1dde02a126a43ca4839b86218c`.
+- Findings fixed: H1-001, H1-005, H1-006, H1-007, H1-008, H1-010, H1-011, H1-012, H1-013, H1-014, H1-015, H1-016, H1-017; H1-009 partly (export-metadata opens left: ABI requires full-res). H1-004 skipped needs owner (CI policy for loud skip). H1-002/H1-003 done in W1.
+- Decisions applied (provisional): H1-001 uses repo X-T4 RAF donor for injection; Bayer-only containers come from optional FUJIFY_TEST_RAF_CONTAINER_DIR/test_files/containers and loud skip; H1-009 masked geometry now 6MP D60 MaxEdge 1600; H1-014 denoise assertion after<before*0.95; H1-017 8 canonical forms. New static test hooks (UiDispatch, recovery/load task, container-dir override) restored by tests.
+
 ## Decisions applied (provisional)
 
 - W1/H1-003: NoPatches parity bound is invalid; assert documented reduced-path gap. X-T4 seam is real (NEW-XT4-SEAM); the newly added X-T4 bound was removed, all other H1-003 assertions kept. (Owner decision, review docs 72.)
@@ -56,6 +69,8 @@
 - W1 diff-review non-blocking comments above (mostly test quality; may fold into test-hygiene batch).
 - **E1-019 / IS-010** (Batch 2, skipped, duplicate pair): downloaded update installer is launched with `UseShellExecute=true` after optional SHA-256 (digest not mandatory), no Authenticode/publisher check. Needs an owner decision on the trust anchor (pinned publisher certificate + mandatory digest, macOS notarization policy). Not implemented.
 - Batch 2 diff-review residual risks (non-blocking, follow-up): IS-012 FileProvider share of a path outside Documents; ProcessRunner pipe drain after direct exit unbounded; SerializeCube char-vs-byte cap; staging permissions when /tmp dir is foreign-owned + TOCTOU; other same-class interpolations (CrossPlatformLauncher ShowFileProperties/OpenFolder, ImageExportEncoders magick args).
+- **H1-004** (Batch 16, skipped): silent native-deferral returns across the test suite; needs owner CI policy (loud counted skip helper / FUJIFY_REQUIRE_NATIVE strict mode). Not implemented.
+- **H1-009 remainder**: GreyCardExportMetadataTests still opens full resolution (native gc_export / Ultra HDR require it); only the masked-geometry crop open was lowered to 6MP D60 at MaxEdge 1600. Batch 16 diff review residual risks noted above (schema snapshot, D60 skip-text, static hooks rely on serial tests).
 
 ## Budget notes
 
