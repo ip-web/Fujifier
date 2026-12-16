@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Reflection;
 using System.IO;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
@@ -49,6 +50,14 @@ namespace Fujify.Tests
             string path = Path.Combine(tempDir, name);
             File.WriteAllBytes(path, Array.Empty<byte>());
             return path;
+        }
+
+        private static void SelectWithoutDecode(PhotoEditorViewModel vm, EditorPhotoItem item)
+        {
+            vm.Photos.Add(item);
+            typeof(PhotoEditorViewModel)
+                .GetField("_selectedPhoto", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(vm, item);
         }
 
         [Fact]
@@ -167,6 +176,38 @@ namespace Fujify.Tests
                 vm.ToggleFoldAllSectionsCommand.Execute(null);
                 Assert.True(vm.IsRecipesSectionExpanded);
                 Assert.True(vm.HasAnySectionExpanded);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void CaptureSharpenAutoSwitches_RaiseTheRowsTheyReveal()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_capture_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = NewVm(tempDir);
+                SelectWithoutDecode(vm, new EditorPhotoItem(WriteEmptyFile(tempDir, "a.NEF")));
+                Assert.False(vm.ShowGreyCardCaptureSharpenRadius);
+                Assert.False(vm.ShowGreyCardCaptureSharpenThreshold);
+
+                var changed = new System.Collections.Generic.List<string>();
+                vm.PropertyChanged += (_, e) =>
+                {
+                    if (e.PropertyName != null) changed.Add(e.PropertyName);
+                };
+
+                vm.GreyCardCaptureSharpenAutoRadius = false;
+                Assert.True(vm.ShowGreyCardCaptureSharpenRadius);
+                Assert.Contains(nameof(PhotoEditorViewModel.ShowGreyCardCaptureSharpenRadius), changed);
+
+                vm.GreyCardCaptureSharpenAutoThreshold = false;
+                Assert.True(vm.ShowGreyCardCaptureSharpenThreshold);
+                Assert.Contains(nameof(PhotoEditorViewModel.ShowGreyCardCaptureSharpenThreshold), changed);
             }
             finally
             {

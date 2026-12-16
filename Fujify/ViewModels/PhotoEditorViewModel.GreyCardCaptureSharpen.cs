@@ -45,6 +45,7 @@ namespace Fujify.ViewModels
                     p => p.GreyCardCaptureSharpenAutoRadius = value,
                     nameof(GreyCardCaptureSharpenAutoRadius));
                 OnPropertyChanged(nameof(ShowGreyCardCaptureSharpenAdvanced));
+                OnPropertyChanged(nameof(ShowGreyCardCaptureSharpenRadius));
             }
         }
 
@@ -73,6 +74,7 @@ namespace Fujify.ViewModels
                     p => p.GreyCardCaptureSharpenAutoThreshold = value,
                     nameof(GreyCardCaptureSharpenAutoThreshold));
                 OnPropertyChanged(nameof(ShowGreyCardCaptureSharpenAdvanced));
+                OnPropertyChanged(nameof(ShowGreyCardCaptureSharpenThreshold));
             }
         }
 
