@@ -48,7 +48,8 @@ is allocated. The host's rules:
 2. the plan can run → **single pass** (`create.mode = 1`), which is the
    default and the measured choice;
 3. `EditorViewportHostTwoPass` (developer) → **two pass** (`mode = 2`)
-   only when the plan offers it; otherwise single pass;
+   only when the plan offers it; otherwise **CPU preview** (the force is
+   strict: a plan that recommends single pass is not upgraded);
 4. a create/render refusal, a missing LUT or any other error → **CPU
    preview** for that frame; a device-level failure disables the host
    for the rest of the image; a missing-LUT/edit refusal is retried on

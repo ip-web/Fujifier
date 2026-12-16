@@ -186,6 +186,20 @@ namespace Fujify.Tests
                 ReadTicks += Stopwatch.GetTimestamp() - t;
                 return rgb;
             }
+
+            public ViewportFrameOutcome RenderViewportFrame(
+                IGreyCardViewportApi api, IntPtr viewport,
+                RawEditParameters edit, float baseLiftEv, float frameAspect,
+                int targetWidth, int targetHeight, float zoom, float centerX, float centerY,
+                byte[] rgba, long readbackBytes)
+            {
+                long t = Stopwatch.GetTimestamp();
+                ViewportFrameOutcome outcome = _inner.RenderViewportFrame(
+                    api, viewport, edit, baseLiftEv, frameAspect,
+                    targetWidth, targetHeight, zoom, centerX, centerY, rgba, readbackBytes);
+                PrepareTicks += Stopwatch.GetTimestamp() - t;
+                return outcome;
+            }
         }
 
         private readonly record struct HostTransition(

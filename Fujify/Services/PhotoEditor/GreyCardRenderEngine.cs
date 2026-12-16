@@ -531,6 +531,40 @@ namespace Fujify.Services.PhotoEditor
             RawEditParameters edit, float baseLiftEv, float frameAspect) =>
             WithNative(() => SyncEdit(edit, baseLiftEv, frameAspect));
 
+        /// <summary>V4: one viewport frame as a single native transaction.
+        /// The edit upload, the view change and the render all read the same
+        /// engine state, so they run under <c>_nativeGate</c>: a CPU
+        /// preview/export cannot interleave with them and the frame is drawn
+        /// for exactly the edit that was uploaded. The viewport handle is
+        /// owned by the caller (the host holds its own render lock).</summary>
+        internal ViewportFrameOutcome RenderViewportFrame(
+            IGreyCardViewportApi api, IntPtr viewport,
+            RawEditParameters edit, float baseLiftEv, float frameAspect,
+            int targetWidth, int targetHeight, float zoom, float centerX, float centerY,
+            byte[] rgba, long readbackBytes)
+        {
+            int code = GreyCardNative.Ok, width = 0, height = 0;
+            string error = string.Empty;
+            bool viewRefused = false;
+            WithNative(() =>
+            {
+                SyncEdit(edit, baseLiftEv, frameAspect);
+                if (!api.SetView(
+                        viewport, targetWidth, targetHeight, zoom, centerX, centerY,
+                        out string viewError))
+                {
+                    viewRefused = true;
+                    error = viewError;
+                    return;
+                }
+                code = api.Render(
+                    viewport, _engine, rgba, out width, out height, readbackBytes,
+                    out string renderError);
+                error = renderError;
+            });
+            return new ViewportFrameOutcome(code, width, height, error, viewRefused);
+        }
+
         /// <summary>V3: the developed linear working picture the viewport
         /// source is (the same picture `gc_preview` finishes), at the
         /// open image's size. ABI 7 has no dedicated export for it; this

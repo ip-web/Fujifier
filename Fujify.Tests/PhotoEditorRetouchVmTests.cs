@@ -19,6 +19,7 @@
 
 using System.Reflection;
 using Avalonia.Controls;
+using CommunityToolkit.Mvvm.Input;
 using Fujify.Models;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
@@ -343,6 +344,74 @@ namespace Fujify.Tests
 
             vm.BrushSize = session.DragTo(5000, zoom: 1.0, 4f, 100f);
             Assert.Equal(100f, vm.BrushSize);
+        }
+
+        [Fact]
+        public async Task FindDustSpots_RunsAsync_AndCancellationDiscardsTheResult()
+        {
+            var vm = CreateVm(out RecordingFakeSeam seam, PathWithExtension());
+            seam.LinearPending = new TaskCompletionSource<LinearPreviewFrame?>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            seam.LinearEntered = new ManualResetEventSlim(false);
+
+            var command = Assert.IsAssignableFrom<IAsyncRelayCommand>(vm.FindDustSpotsCommand);
+            Task run = command.ExecuteAsync(null);
+            Assert.True(seam.LinearEntered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.False(run.IsCompleted, "the UI thread must not wait for the render");
+            Assert.True(vm.IsRendering);
+            Assert.True(seam.LastLinearToken.CanBeCanceled);
+
+            command.Cancel();
+            await run;
+
+            Assert.Equal(0, vm.SpotsCount);
+            Assert.False(vm.IsRendering);
+        }
+
+        [Fact]
+        public async Task FindDustSpots_AppliesDetectedSpots_UnlessTheGenerationMoved()
+        {
+            var vm = CreateVm(out RecordingFakeSeam seam, PathWithExtension());
+            seam.LinearFrame = DustFrame();
+            await ((IAsyncRelayCommand)vm.FindDustSpotsCommand).ExecuteAsync(null);
+            Assert.True(vm.SpotsCount > 0);
+            Assert.Contains("auto-detected", vm.StatusMessage);
+
+            vm.ClearAllSpotsCommand.Execute(null);
+            Assert.Equal(0, vm.SpotsCount);
+            seam.LinearPending = new TaskCompletionSource<LinearPreviewFrame?>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            seam.LinearEntered = new ManualResetEventSlim(false);
+            Task run = ((IAsyncRelayCommand)vm.FindDustSpotsCommand).ExecuteAsync(null);
+            Assert.True(seam.LinearEntered.Wait(TimeSpan.FromSeconds(5)));
+
+            // An edit or photo switch while the render runs is a newer
+            // generation: the detection must be discarded.
+            SetField(vm, "_renderGeneration", 1234L);
+            seam.LinearPending.SetResult(DustFrame());
+            await run;
+
+            Assert.Equal(0, vm.SpotsCount);
+        }
+
+        private static LinearPreviewFrame DustFrame()
+        {
+            const int size = 64;
+            var rgb = new float[size * size * 3];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = x - size / 2f;
+                    float dy = y - size / 2f;
+                    float value = dx * dx + dy * dy <= 16f ? 0.08f : 0.55f;
+                    int i = (y * size + x) * 3;
+                    rgb[i] = value;
+                    rgb[i + 1] = value;
+                    rgb[i + 2] = value;
+                }
+            }
+            return new LinearPreviewFrame(rgb, size, size);
         }
 
         private static string PathWithExtension() => Path.Combine(Path.GetTempPath(), $"fujify_retouch_{Guid.NewGuid():N}.RAF");

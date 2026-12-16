@@ -228,8 +228,28 @@ namespace Fujify.Tests
         public Task<(int Width, int Height)> GetPreviewSizeAsync(IOpenImage image, RawEditParameters edit, bool useFullResolution, bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
             Task.FromResult((64, 64));
 
-        public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(IOpenImage image, RawEditParameters edit, float baseLiftEv, float asShotKelvin, float asShotTint, RenderPreviewRequest request, CancellationToken ct = default) =>
-            Task.FromResult<LinearPreviewFrame?>(null);
+        /// <summary>Optional linear frame for the spot-detection path: a
+        /// pending source keeps the render incomplete until the test (or a
+        /// cancellation) completes it.</summary>
+        public LinearPreviewFrame? LinearFrame;
+        public TaskCompletionSource<LinearPreviewFrame?>? LinearPending;
+        public ManualResetEventSlim? LinearEntered;
+        public CancellationToken LastLinearToken;
+
+        public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(IOpenImage image, RawEditParameters edit, float baseLiftEv, float asShotKelvin, float asShotTint, RenderPreviewRequest request, CancellationToken ct = default)
+        {
+            LastLinearToken = ct;
+            LinearEntered?.Set();
+            if (LinearPending != null)
+            {
+                if (ct.CanBeCanceled)
+                {
+                    ct.Register(() => LinearPending.TrySetCanceled(ct));
+                }
+                return LinearPending.Task;
+            }
+            return Task.FromResult(LinearFrame);
+        }
 
         public Task ExportAsync(
             string rawPath, string outputPath, RawEditParameters edit, PhotoExportSettings settings,

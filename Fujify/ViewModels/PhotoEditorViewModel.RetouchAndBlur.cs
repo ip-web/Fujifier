@@ -21,6 +21,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Input;
 using CommunityToolkit.Mvvm.Input;
 using Fujify.Services.PhotoEditor;
@@ -208,8 +209,12 @@ namespace Fujify.ViewModels
                 if (Enum.TryParse<SpotMode>(val, true, out var mode)) ActiveSpotMode = mode;
             });
 
-            FindDustSpotsCommand = new RelayCommand(() => ExecuteAutoSpotDetection(detectBlemishes: false), () => SelectedPhoto != null && _activeDecodedRaw != null);
-            FindBlemishesCommand = new RelayCommand(() => ExecuteAutoSpotDetection(detectBlemishes: true), () => SelectedPhoto != null && _activeDecodedRaw != null);
+            FindDustSpotsCommand = new AsyncRelayCommand(
+                ct => ExecuteAutoSpotDetectionAsync(detectBlemishes: false, ct),
+                () => SelectedPhoto != null && _activeDecodedRaw != null);
+            FindBlemishesCommand = new AsyncRelayCommand(
+                ct => ExecuteAutoSpotDetectionAsync(detectBlemishes: true, ct),
+                () => SelectedPhoto != null && _activeDecodedRaw != null);
             UndoLastSpotCommand = new RelayCommand(() =>
             {
                 if (SelectedPhoto == null || CurrentEdit.Spots.Count == 0) return;
@@ -292,9 +297,14 @@ namespace Fujify.ViewModels
             ScheduleRender(immediate: false, skipDebounce: true);
         }
 
-        public void ExecuteAutoSpotDetection(bool detectBlemishes)
+        /// <summary>Runs the preview render and the pixel scan off the UI
+        /// thread; the command's token cancels both, and a newer generation
+        /// (an edit or photo switch while it ran) discards the result.</summary>
+        public async Task ExecuteAutoSpotDetectionAsync(
+            bool detectBlemishes, CancellationToken ct)
         {
             if (SelectedPhoto == null || (_activePreviewRaw ?? _activeDecodedRaw) == null) return;
+            var photo = SelectedPhoto;
             var raw = _activePreviewRaw ?? _activeDecodedRaw!;
             var snapshot = CurrentEdit.Clone();
             var image = _activeSeamDisplayImage
@@ -303,32 +313,62 @@ namespace Fujify.ViewModels
                 IsCroppedCanvas: !IsCropMode,
                 ApplyStraighten: true,
                 ApplyLensCorrection: false));
-            var linear = _renderEngineSeam.RenderDisplayLinearAsync(
-                image, snapshot, SelectedPhoto.BaseLiftEv, SelectedPhoto.AsShotKelvin,
-                SelectedPhoto.AsShotTint, request, CancellationToken.None).GetAwaiter().GetResult();
-            if (linear == null) return;
-            float[] srgb = linear.Rgb;
-
-            // The linear preview is the canvas (the crop and the upright
-            // fit applied); the detected blobs are mapped back to the
-            // plane the spots are stored in.
-            var detected = detectBlemishes
-                ? SpotDetection.DetectBlemishes(
-                    srgb, linear.Width, linear.Height, 60f, snapshot, raw.Width, raw.Height)
-                : SpotDetection.DetectDustSpots(
-                    srgb, linear.Width, linear.Height, 60f, snapshot, raw.Width, raw.Height);
-
-            if (detected.Count == 0)
+            // Any edit or photo switch schedules a render and bumps this;
+            // the detection must not land on a newer edit.
+            long generation = Volatile.Read(ref _renderGeneration);
+            bool wasRendering = IsRendering;
+            IsRendering = true;
+            try
             {
-                StatusMessage = detectBlemishes ? "No blemishes detected." : "No sensor dust spots detected.";
-                return;
-            }
+                var linear = await _renderEngineSeam.RenderDisplayLinearAsync(
+                    image, snapshot, photo.BaseLiftEv, photo.AsShotKelvin,
+                    photo.AsShotTint, request, ct);
+                if (linear == null || ct.IsCancellationRequested) return;
+                float[] srgb = linear.Rgb;
+                int width = linear.Width;
+                int height = linear.Height;
 
-            RecordUndoBeforeMutation(detectBlemishes ? "FindBlemishes" : "FindDustSpots", discrete: true);
-            CurrentEdit.Spots.AddRange(detected);
-            RaiseRetouchAndBlurBindings();
-            ScheduleRender(immediate: false, skipDebounce: true);
-            StatusMessage = $"Added {detected.Count} auto-detected {(detectBlemishes ? "blemish" : "dust")} spot(s).";
+                // The linear preview is the canvas (the crop and the upright
+                // fit applied); the detected blobs are mapped back to the
+                // plane the spots are stored in. The scan is CPU work over
+                // every pixel, so it runs on the pool with the same token.
+                var detected = await Task.Run(() => detectBlemishes
+                    ? SpotDetection.DetectBlemishes(
+                        srgb, width, height, 60f, snapshot, raw.Width, raw.Height)
+                    : SpotDetection.DetectDustSpots(
+                        srgb, width, height, 60f, snapshot, raw.Width, raw.Height), ct);
+
+                if (ct.IsCancellationRequested || SelectedPhoto != photo ||
+                    Volatile.Read(ref _renderGeneration) != generation)
+                {
+                    return;
+                }
+
+                if (detected.Count == 0)
+                {
+                    StatusMessage = detectBlemishes ? "No blemishes detected." : "No sensor dust spots detected.";
+                    return;
+                }
+
+                RecordUndoBeforeMutation(detectBlemishes ? "FindBlemishes" : "FindDustSpots", discrete: true);
+                CurrentEdit.Spots.AddRange(detected);
+                RaiseRetouchAndBlurBindings();
+                ScheduleRender(immediate: false, skipDebounce: true);
+                StatusMessage = $"Added {detected.Count} auto-detected {(detectBlemishes ? "blemish" : "dust")} spot(s).";
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                // The command is async and nobody awaits its task; surface
+                // the failure in the editor instead of leaving it unobserved.
+                StatusMessage = $"Spot detection failed: {ex.Message}";
+            }
+            finally
+            {
+                IsRendering = wasRendering;
+            }
         }
 
         private void RaiseRetouchAndBlurBindings()
@@ -345,8 +385,8 @@ namespace Fujify.ViewModels
         {
             (ToggleSpotModeCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (ToggleRedEyeModeCommand as RelayCommand)?.NotifyCanExecuteChanged();
-            (FindDustSpotsCommand as RelayCommand)?.NotifyCanExecuteChanged();
-            (FindBlemishesCommand as RelayCommand)?.NotifyCanExecuteChanged();
+            (FindDustSpotsCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+            (FindBlemishesCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
             (UndoLastSpotCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (ClearAllSpotsCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (UndoLastRedEyeCommand as RelayCommand)?.NotifyCanExecuteChanged();
