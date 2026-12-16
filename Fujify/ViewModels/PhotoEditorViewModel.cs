@@ -1246,6 +1246,8 @@ namespace Fujify.ViewModels
             return false;
         }
 
+        private string? _lastLinearProxyError;
+
         /// <summary>
         /// Stage 1a: the engine-neutral linear decode behind a preview-only
         /// engine (GreyCard). DngLabNative returns unclipped, oriented linear
@@ -1259,14 +1261,18 @@ namespace Fujify.ViewModels
             int displayEdge,
             CancellationToken ct)
         {
+            _lastLinearProxyError = null;
             try
             {
                 bool decodeFull = full || maxEdge <= 0;
                 int decodeEdge = decodeFull ? 0 : maxEdge;
-                var (ok, decoded, _) = await DngLabNative.DecodeLinearRgbAsync(path, decodeEdge, ct)
+                var (ok, decoded, error) = await DngLabNative.DecodeLinearRgbAsync(path, decodeEdge, ct)
                     .ConfigureAwait(false);
                 if (!ok || decoded is null)
                 {
+                    string reason = string.IsNullOrWhiteSpace(error) ? "unknown native error" : error;
+                    _lastLinearProxyError = $"Could not decode the RAW: {reason}";
+                    AppLog.Warn("PhotoEditor", $"Linear proxy decode failed for '{path}': {reason}");
                     return null;
                 }
 
@@ -1286,8 +1292,10 @@ namespace Fujify.ViewModels
             {
                 throw;
             }
-            catch
+            catch (Exception ex)
             {
+                _lastLinearProxyError = $"Could not decode the RAW: {ex.Message}";
+                AppLog.Warn("PhotoEditor", $"Linear proxy decode failed for '{path}'", ex);
                 return null;
             }
         }
@@ -4192,7 +4200,8 @@ namespace Fujify.ViewModels
                     if (proxy == null)
                     {
                         openImage.Dispose();
-                        StatusMessage = "The selected render engine cannot provide linear pixels yet.";
+                        StatusMessage = _lastLinearProxyError
+                            ?? "The selected render engine cannot provide linear pixels yet.";
                         _activeDecodedRaw = null;
                         _activePreviewRaw = null;
                         _activeDisplayRaw = null;
@@ -4476,7 +4485,8 @@ namespace Fujify.ViewModels
                     {
                         if (!ct.IsCancellationRequested && SelectedPhoto == item)
                         {
-                            StatusMessage = "The selected render engine cannot provide full-resolution linear pixels yet.";
+                            StatusMessage = _lastLinearProxyError
+                                ?? "The selected render engine cannot provide full-resolution linear pixels yet.";
                         }
                     });
                     return;
@@ -6944,6 +6954,7 @@ namespace Fujify.ViewModels
             int failed = 0;
             string? lastError = null;
             var exportedPaths = new List<string>(total);
+            var exportFailures = new List<(string FileName, string Error)>(total);
 
             try
             {
@@ -6986,6 +6997,8 @@ namespace Fujify.ViewModels
                     {
                         lastError = ex.Message;
                         failed++;
+                        exportFailures.Add((photo.FileName, ex.Message));
+                        AppLog.Warn("Export", $"Batch export failed for '{photo.FilePath}'", ex);
                     }
                 }
                 sw.Stop();
@@ -7024,7 +7037,7 @@ namespace Fujify.ViewModels
                             "Export Complete",
                             total == 1
                                 ? $"Successfully exported full-resolution photo:\n{exportedPaths[0]}"
-                                : StatusMessage,
+                                : StatusMessage + FormatBatchExportFailureDetails(exportFailures),
                             isSuccess: failed == 0);
                     }
                 }
@@ -7040,9 +7053,29 @@ namespace Fujify.ViewModels
             }
         }
 
+        // Kept pure so the completion dialog's failure text is unit-testable.
+        internal static string FormatBatchExportFailureDetails(
+            IReadOnlyList<(string FileName, string Error)> failures, int maxShown = 3)
+        {
+            if (failures.Count == 0) return string.Empty;
+
+            var lines = new List<string> { "Failed photos:" };
+            int shown = Math.Min(Math.Max(0, maxShown), failures.Count);
+            for (int i = 0; i < shown; i++)
+            {
+                lines.Add($" - {failures[i].FileName}: {failures[i].Error}");
+            }
+            if (failures.Count > shown)
+            {
+                lines.Add($" - ... and {failures.Count - shown} more (all failures were written to the log).");
+            }
+            return Environment.NewLine + Environment.NewLine + string.Join(Environment.NewLine, lines);
+        }
+
         private async Task ExecuteExportCurrentAsync()
         {
             if (SelectedPhoto == null) return;
+
             var owner = OwnerWindowResolver?.Invoke();
             string filmSlug = SelectedPhoto.EditParameters.FilmProfile.ToString().ToLowerInvariant();
             string ext = GetExportExtension(ExportFormat);
