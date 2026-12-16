@@ -101,8 +101,8 @@ namespace Fujify.Tests
         {
             const int outSize = 120;
             const int center = outSize / 2;
-            // 255 samples keep the density inverse at 1, isolating the
-            // Cb/Cr mapping from the separate dense-bin mean issue.
+            // 255 samples all land in the centre bin, so the density term is 1
+            // and the bin mean is the grey value itself.
             byte[] grey = Solid(15, 17, 128, 128, 128);
             byte[]? greyScope = ScopeRenderer.Render(
                 grey, 15, 17, ScopeKind.Vectorscope, outSize, outSize);
@@ -127,6 +127,26 @@ namespace Fujify.Tests
                 (x - center) * (x - center) + (y - center) * (y - center));
             Assert.True(distance > outSize * 0.25,
                 $"the red sample landed {distance:F1}px from the centre");
+        }
+
+        [Fact]
+        public void Vectorscope_DenseBinKeepsTheMeanColourInsteadOfTurningBlack()
+        {
+            const int outSize = 120;
+            const int w = 64, h = 64; // 4096 samples land in the one red bin
+            byte[] source = Solid(w, h, 0, 0, 220);
+            byte[]? pixels = ScopeRenderer.Render(source, w, h, ScopeKind.Vectorscope, outSize, outSize);
+
+            Assert.NotNull(pixels);
+            int red = 0;
+            for (int i = 0; i < pixels!.Length; i += 4)
+            {
+                if (pixels[i + 2] > 100 && pixels[i + 1] < 60 && pixels[i] < 60)
+                {
+                    red++;
+                }
+            }
+            Assert.True(red > 0, "a bin with more than 255 identical red samples must not be rendered black");
         }
 
         private static int ColouredPixelCount(byte[] bgra)
@@ -171,6 +191,21 @@ namespace Fujify.Tests
         {
             Assert.Null(ScopeRenderer.Render(Array.Empty<byte>(), 0, 10, ScopeKind.Waveform, 100, 60));
             Assert.Null(ScopeRenderer.Render(new byte[4], 1, 1, ScopeKind.Histogram, 100, 60));
+        }
+
+        [Fact]
+        public void Render_RejectsABufferShorterThanWidthTimesHeightTimesFour()
+        {
+            const int w = 8, h = 8;
+            byte[] shortBuffer = new byte[w * h * 4 - 4];
+            foreach (ScopeKind kind in new[] { ScopeKind.Waveform, ScopeKind.Parade, ScopeKind.Vectorscope })
+            {
+                Assert.Null(ScopeRenderer.Render(shortBuffer, w, h, kind, 60, 60));
+            }
+
+            // width * height * 4 overflows to a negative int here; the guard must use
+            // a long multiply so an under-sized buffer is still rejected.
+            Assert.Null(ScopeRenderer.Render(new byte[w * h * 4], int.MaxValue, 2, ScopeKind.Waveform, 60, 60));
         }
     }
 }

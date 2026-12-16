@@ -104,14 +104,25 @@ namespace Fujify.Services.PhotoEditor
             return AssembleUltraHdrJpeg(primarySdrJpegBytes, gainmapJpeg, minLog2, maxLog2);
         }
 
+        /// <summary>
+        /// Builds an Ultra HDR JPEG from a packed 8-bit SDR buffer. The channel order is
+        /// stated explicitly: <paramref name="sdrIsBgra"/> is true for the camera capture
+        /// buffer (BGRA8888) and false for the editor export buffer (RGBA8888).
+        /// </summary>
         public static byte[] EncodeFromSdrBytes(
             byte[] primarySdrJpegBytes,
-            byte[] sdrBgraBytes,
+            byte[] sdrBytes,
             int width,
             int height,
+            bool sdrIsBgra,
             float highlightBoostEv = 2.2f,
             int gainmapQuality = 88)
         {
+            if (sdrBytes == null || width <= 0 || height <= 0 ||
+                sdrBytes.Length < (long)width * height * 4)
+            {
+                throw new ArgumentException("SDR buffer dimensions do not match.", nameof(sdrBytes));
+            }
             float[] sdrRgb = new float[width * height * 3];
             float[] pseudoHdr = new float[width * height * 3];
             float boostScale = MathF.Pow(2f, Math.Clamp(highlightBoostEv, 0.5f, 4.0f));
@@ -120,9 +131,9 @@ namespace Fujify.Services.PhotoEditor
             {
                 int bIdx = i * 4;
                 int fIdx = i * 3;
-                float r = sdrBgraBytes[bIdx + 2] / 255f;
-                float g = sdrBgraBytes[bIdx + 1] / 255f;
-                float b = sdrBgraBytes[bIdx] / 255f;
+                float r = sdrBytes[sdrIsBgra ? bIdx + 2 : bIdx] / 255f;
+                float g = sdrBytes[bIdx + 1] / 255f;
+                float b = sdrBytes[sdrIsBgra ? bIdx : bIdx + 2] / 255f;
                 sdrRgb[fIdx] = r;
                 sdrRgb[fIdx + 1] = g;
                 sdrRgb[fIdx + 2] = b;

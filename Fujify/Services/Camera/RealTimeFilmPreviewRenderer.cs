@@ -1106,7 +1106,7 @@ namespace Fujify.Services.Camera
             byte[] jpegBytes = data.ToArray();
             if (exportUltraHdr)
             {
-                jpegBytes = UltraHdrJpegEncoder.EncodeFromSdrBytes(jpegBytes, bgra, w, h);
+                jpegBytes = UltraHdrJpegEncoder.EncodeFromSdrBytes(jpegBytes, bgra, w, h, sdrIsBgra: true);
             }
             string? dir = Path.GetDirectoryName(outputJpegPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);

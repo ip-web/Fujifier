@@ -1429,7 +1429,7 @@ namespace Fujify.Services.PhotoEditor
                     {
                         jpeg = await Task.Run(
                             () => UltraHdrJpegEncoder.EncodeFromSdrBytes(
-                                jpeg, rgba, width, height, 2.2f, Math.Clamp(quality - 5, 78, 95)), ct)
+                                jpeg, rgba, width, height, sdrIsBgra: false, 2.2f, Math.Clamp(quality - 5, 78, 95)), ct)
                             .ConfigureAwait(false);
                     }
                     await File.WriteAllBytesAsync(temp, jpeg, ct).ConfigureAwait(false);

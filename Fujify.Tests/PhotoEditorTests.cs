@@ -911,6 +911,94 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void ImageExportEncoders_WicHeicQuality_ChangesTheEncodedSize()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return;
+            }
+
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_wicq_test_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                const int w = 128, h = 128;
+                byte[] rgba = new byte[w * h * 4];
+                uint seed = 12345;
+                for (int i = 0; i < w * h; i++)
+                {
+                    seed = seed * 1664525u + 1013904223u;
+                    rgba[i * 4] = (byte)(seed >> 24);
+                    rgba[i * 4 + 1] = (byte)(seed >> 16);
+                    rgba[i * 4 + 2] = (byte)(seed >> 8);
+                    rgba[i * 4 + 3] = 255;
+                }
+
+                string low = Path.Combine(tempDir, "q50.heic");
+                string high = Path.Combine(tempDir, "q100.heic");
+                ImageExportEncoders.WicHeifHelper.EncodeRgbaToHeic(rgba, w, h, 50, low);
+                ImageExportEncoders.WicHeifHelper.EncodeRgbaToHeic(rgba, w, h, 100, high);
+
+                long lowSize = new FileInfo(low).Length;
+                long highSize = new FileInfo(high).Length;
+                Assert.True(lowSize > 0 && highSize > 0);
+                Assert.True(highSize > lowSize,
+                    $"quality 100 ({highSize} bytes) should be larger than quality 50 ({lowSize} bytes)");
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void ImageExportEncoders_ExternalHeicToolWithLargeStderr_DoesNotHang()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_heic_pipe_test_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string script = Path.Combine(tempDir, OperatingSystem.IsWindows() ? "fake-heic.ps1" : "fake-heic.sh");
+                string outputPath = Path.Combine(tempDir, "out.heic");
+                const int stderrBytes = 1024 * 1024;
+                if (OperatingSystem.IsWindows())
+                {
+                    File.WriteAllText(script,
+                        "param([string]$Tmp, [string]$Out)\n" +
+                        $"[Console]::Error.Write(('w' * {stderrBytes}))\n" +
+                        "[Console]::Error.Flush()\n" +
+                        "Copy-Item -LiteralPath $Tmp -Destination $Out\n");
+                }
+                else
+                {
+                    File.WriteAllText(script,
+                        "#!/bin/sh\n" +
+                        $"head -c {stderrBytes} /dev/zero | tr '\\0' w >&2\n" +
+                        "cp \"$1\" \"$2\"\n");
+                }
+
+                byte[] rgba = new byte[8 * 8 * 4];
+                Array.Fill(rgba, (byte)200);
+                string tool = OperatingSystem.IsWindows() ? "powershell" : "/bin/sh";
+                Func<string, string, string> args = OperatingSystem.IsWindows()
+                    ? (tmp, output) => $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Tmp \"{tmp}\" -Out \"{output}\""
+                    : (tmp, output) => $"\"{script}\" \"{tmp}\" \"{output}\"";
+
+                // A short timeout turns a blocked pipe into a fast, clear failure.
+                var runner = new ProcessRunner(TimeSpan.FromSeconds(30));
+                ImageExportEncoders.EncodeViaTempPngAndTool(
+                    rgba, 8, 8, outputPath, tool, args, runner);
+
+                Assert.True(File.Exists(outputPath), "the fake tool should have written its output after logging");
+                Assert.True(new FileInfo(outputPath).Length > 0);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
         public void EditorExportSettings_PersistInPreferences_AndSyncToPhotoEditorModal()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_expset_test_{Guid.NewGuid():N}");
@@ -2447,7 +2535,7 @@ namespace Fujify.Tests
                 primaryJpg = data.ToArray();
             }
 
-            byte[] ultraHdr = UltraHdrJpegEncoder.EncodeFromSdrBytes(primaryJpg, sdrBgra, 32, 32, highlightBoostEv: 2.5f);
+            byte[] ultraHdr = UltraHdrJpegEncoder.EncodeFromSdrBytes(primaryJpg, sdrBgra, 32, 32, sdrIsBgra: true, highlightBoostEv: 2.5f);
             Assert.True(ultraHdr.Length > primaryJpg.Length + 100);
             Assert.Equal((byte)0xFF, ultraHdr[0]);
             Assert.Equal((byte)0xD8, ultraHdr[1]);
@@ -2458,6 +2546,102 @@ namespace Fujify.Tests
             Assert.Contains("hdrgm:Version=\"1.0\"", ascii);
             Assert.Contains("Item:Semantic=\"GainMap\"", ascii);
             Assert.Contains("MPF\0", ascii);
+        }
+
+        [Fact]
+        public void UltraHdrJpegEncoder_GainMapDistinguishesRedFromBlueInBothChannelOrders()
+        {
+            const int size = 32;
+            // Left half pure red, right half pure blue. The editor hands this over as
+            // RGBA; the camera hands over the equivalent pixels in BGRA order.
+            byte[] mixedRgba = new byte[size * size * 4];
+            byte[] mixedBgra = new byte[size * size * 4];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    int i = (y * size + x) * 4;
+                    bool red = x < size / 2;
+                    mixedRgba[i] = red ? (byte)255 : (byte)0;
+                    mixedRgba[i + 1] = 0;
+                    mixedRgba[i + 2] = red ? (byte)0 : (byte)255;
+                    mixedRgba[i + 3] = 255;
+                    mixedBgra[i] = mixedRgba[i + 2];
+                    mixedBgra[i + 1] = mixedRgba[i + 1];
+                    mixedBgra[i + 2] = mixedRgba[i];
+                    mixedBgra[i + 3] = 255;
+                }
+            }
+            byte[] primary = EncodeRgbaJpeg(mixedRgba, size, size);
+
+            var rgba = GainMapHalves(UltraHdrJpegEncoder.EncodeFromSdrBytes(
+                primary, mixedRgba, size, size, sdrIsBgra: false));
+            var bgra = GainMapHalves(UltraHdrJpegEncoder.EncodeFromSdrBytes(
+                primary, mixedBgra, size, size, sdrIsBgra: true));
+
+            // The encoder's highlight-boosted pseudo HDR values the blue half higher
+            // than the red half. Reading RGBA as BGRA swaps the halves and flips this.
+            Assert.True(rgba.BlueHalf > rgba.RedHalf + 20,
+                $"RGBA: red half {rgba.RedHalf:F1}, blue half {rgba.BlueHalf:F1}");
+            Assert.True(bgra.BlueHalf > bgra.RedHalf + 20,
+                $"BGRA: red half {bgra.RedHalf:F1}, blue half {bgra.BlueHalf:F1}");
+            Assert.InRange(Math.Abs(rgba.RedHalf - bgra.RedHalf), 0, 3);
+            Assert.InRange(Math.Abs(rgba.BlueHalf - bgra.BlueHalf), 0, 3);
+        }
+
+        private static (double RedHalf, double BlueHalf) GainMapHalves(byte[] ultraHdr)
+        {
+            byte[] gainmap = ParseGainMap(ultraHdr);
+            using var decoded = SKBitmap.Decode(gainmap);
+            Assert.NotNull(decoded);
+            Assert.Equal(32, decoded!.Width);
+            Assert.Equal(32, decoded.Height);
+            double red = 0, blue = 0;
+            int redCount = 0, blueCount = 0;
+            for (int y = 0; y < decoded.Height; y++)
+            {
+                for (int x = 0; x < decoded.Width; x++)
+                {
+                    double value = decoded.GetPixel(x, y).Red;
+                    if (x < 8)
+                    {
+                        red += value;
+                        redCount++;
+                    }
+                    else if (x >= 24)
+                    {
+                        blue += value;
+                        blueCount++;
+                    }
+                }
+            }
+            return (red / redCount, blue / blueCount);
+        }
+
+        private static byte[] ParseGainMap(byte[] ultraHdr)
+        {
+            const string marker = "Item:Semantic=\"GainMap\" Item:Length=\"";
+            string ascii = Encoding.ASCII.GetString(ultraHdr);
+            int at = ascii.IndexOf(marker, StringComparison.Ordinal);
+            Assert.True(at >= 0, "the XMP should declare the gain map length");
+            int start = at + marker.Length;
+            int end = ascii.IndexOf('"', start);
+            Assert.True(end > start, "the gain map length should be a number");
+            int length = int.Parse(ascii.Substring(start, end - start));
+            Assert.InRange(length, 4, ultraHdr.Length);
+            byte[] gainmap = ultraHdr.AsSpan(ultraHdr.Length - length).ToArray();
+            Assert.Equal((byte)0xFF, gainmap[0]);
+            Assert.Equal((byte)0xD8, gainmap[1]);
+            return gainmap;
+        }
+
+        private static byte[] EncodeRgbaJpeg(byte[] rgba, int width, int height)
+        {
+            var info = new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque, SKColorSpace.CreateSrgb());
+            using var data = SKData.CreateCopy(rgba);
+            using var image = SKImage.FromPixels(info, data, width * 4);
+            using var encoded = image.Encode(SKEncodedImageFormat.Jpeg, 92);
+            return encoded.ToArray();
         }
 
         [Fact]
