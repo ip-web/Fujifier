@@ -95,8 +95,9 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void TwelveGeometriesAreAllEightCanonicalSymmetries()
+        public void SixteenGeometriesCollapseToEightCanonicalJsonForms()
         {
+            var canonical = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
             for (int steps = 0; steps < 4; steps++)
             foreach (bool h in new[] { false, true })
             foreach (bool v in new[] { false, true })
@@ -112,7 +113,9 @@ namespace Fujify.Tests
                 Assert.NotNull(back);
                 string twice = GreyCardEditMapper.ToJson(back!.Edit);
                 Assert.Equal(once, twice);
+                canonical.Add(once);
             }
+            Assert.Equal(8, canonical.Count);
         }
 
         [Fact]
