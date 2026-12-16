@@ -182,7 +182,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void CancelTakesTheNativeGateAndIsSafeAfterDispose()
+        public void CancelRunsWhileANativePassHoldsTheGateAndIsSafeAfterDispose()
         {
             if (!GreyCardNative.IsAvailable) return;
             var engine = new GreyCardRenderEngine();
@@ -199,25 +199,64 @@ namespace Fujify.Tests
 
             lock (gate)
             {
+                // gc_cancel is concurrent-safe by design: cancellation must
+                // not queue behind the export it targets.
                 thread.Start();
-                var watch = System.Diagnostics.Stopwatch.StartNew();
-                while ((thread.ThreadState & ThreadState.WaitSleepJoin) == 0 &&
-                       watch.ElapsedMilliseconds < 10_000)
-                {
-                    Thread.Yield();
-                }
-                Assert.True((thread.ThreadState & ThreadState.WaitSleepJoin) != 0,
-                    $"Cancel thread is {thread.ThreadState}, not blocked on the gate.");
-                Assert.False(finished.IsSet, "Cancel ran without the native gate.");
+                Assert.True(finished.Wait(TimeSpan.FromSeconds(10)),
+                    "Cancel blocked on the exclusive native gate.");
             }
-
-            Assert.True(finished.Wait(TimeSpan.FromSeconds(30)));
             thread.Join();
 
             engine.Dispose();
             // After dispose Cancel must degrade to a no-op, not touch the
             // freed engine.
             engine.Cancel();
+        }
+
+        [Fact]
+        public async Task ExportAsync_CancelledThroughTheToken_LeavesNoFile()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            string? root = FindRepoRoot();
+            if (root == null) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!File.Exists(raw)) return;
+
+            string dir = Path.Combine(Path.GetTempPath(), $"gc_ct_cancel_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(dir);
+            using var engine = new GreyCardRenderEngine();
+            try
+            {
+                string output = Path.Combine(dir, "cancelled.jpg");
+                using var cts = new CancellationTokenSource();
+                // Cancel from the export's own progress callback: no timer,
+                // and the cancellation registration is exercised while the
+                // export holds the gate.
+                var progress = new CallbackProgress<RenderProgress>(_ => cts.Cancel());
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => engine.ExportAsync(
+                    raw, output,
+                    new RawEditParameters
+                    {
+                        FilmProfile = FilmProfileId.Neutral,
+                        WhiteBalance = WhiteBalancePreset.AsShot
+                    },
+                    new PhotoExportSettings
+                    {
+                        Format = PhotoExportFormat.Jpeg,
+                        Quality = 90,
+                        LongEdge = 512,
+                        ColorSpace = ExportColorSpace.Srgb,
+                        OutputSharpening = OutputSharpeningLevel.Off
+                    },
+                    100, overrideBaseLiftEv: 0f, progress: progress, ct: cts.Token));
+
+                Assert.False(File.Exists(output));
+                Assert.Equal(0, engine.ActiveExportGenerationForTests);
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch { }
+            }
         }
 
         [Fact]
@@ -740,6 +779,15 @@ namespace Fujify.Tests
                 dir = dir.Parent;
             }
             return null;
+        }
+
+        private sealed class CallbackProgress<T> : IProgress<T>
+        {
+            private readonly Action<T> _callback;
+
+            public CallbackProgress(Action<T> callback) => _callback = callback;
+
+            public void Report(T value) => _callback(value);
         }
     }
 }

@@ -146,10 +146,17 @@ namespace Fujify.Services.PhotoEditor
         private int _maskCount;
         private string? _lastMaskHash;
         private IntPtr _engine;
-        // Written only under _nativeGate by Dispose; every other native use
-        // reads it under the same gate (or through WithNative), so the
-        // pointer can never be freed between a check and a call.
+        // Written by Dispose under both _nativeGate and _lifecycleLock.
+        // Native passes read it under _nativeGate; the pinned cancellation
+        // path reads it under _lifecycleLock; either way the pointer can
+        // never be freed between a check and a call.
         private bool _disposed;
+        // Cancellation must run while an export holds _nativeGate (gc_cancel
+        // is designed for that), so it pins the engine through a refcount
+        // instead: Dispose takes the gate, then waits for the pins to drain
+        // before it destroys the engine.
+        private readonly object _lifecycleLock = new();
+        private int _nativeLeases;
         private readonly string? _initError;
         private readonly long _interactiveDetailBudgetBytes;
         private long _exportGeneration;
@@ -664,6 +671,8 @@ namespace Fujify.Services.PhotoEditor
 
         private (int Width, int Height) ProbeSize(string path, byte[] error)
         {
+            // Called from OpenAsync before its own native call; the open
+            // reads engine state, so it runs as one gated pass like any other.
             var open = new GreyCardNative.GcOpenOptions
             {
                 StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcOpenOptions>(),
@@ -1628,7 +1637,7 @@ namespace Fujify.Services.PhotoEditor
             long active = Interlocked.Read(ref _activeExportGeneration);
             CancelExportGeneration(active > 0 ? (ulong)active : 0);
             // Only clear the generation this call cancelled: a new export may
-            // have started while this one waited for the gate.
+            // have started while this call ran.
             if (active > 0)
             {
                 Interlocked.CompareExchange(ref _activeExportGeneration, 0, active);
@@ -1639,12 +1648,21 @@ namespace Fujify.Services.PhotoEditor
         {
             lock (_nativeGate)
             {
-                if (_disposed) return;
-                _disposed = true;
-                if (_engine != IntPtr.Zero)
+                lock (_lifecycleLock)
                 {
-                    GreyCardNative.gc_engine_destroy(_engine);
-                    _engine = IntPtr.Zero;
+                    if (_disposed) return;
+                    _disposed = true;
+                    // A cancellation may be inside gc_cancel right now; let it
+                    // finish before the engine it reads is freed.
+                    while (_nativeLeases > 0)
+                    {
+                        Monitor.Wait(_lifecycleLock);
+                    }
+                    if (_engine != IntPtr.Zero)
+                    {
+                        GreyCardNative.gc_engine_destroy(_engine);
+                        _engine = IntPtr.Zero;
+                    }
                 }
             }
         }
@@ -1994,24 +2012,55 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        /// <summary>Cancels one export generation under the gate, so it
-        /// cannot race <see cref="Dispose"/>. A missing engine is a no-op.
-        /// The Monitor is reentrant, so a cancel that fires synchronously on
-        /// the export thread is safe.</summary>
+        /// <summary>Cancels one export generation without the exclusive
+        /// gate, so it runs while the export it targets holds it: gc_cancel
+        /// only raises a watermark the export checks at stage boundaries.
+        /// The engine is pinned for the call and Dispose waits for the pin,
+        /// so the pointer cannot be freed under it. A missing engine is a
+        /// no-op.</summary>
         private void CancelExportGeneration(ulong generation)
         {
-            lock (_nativeGate)
+            if (!TryPinEngine(out IntPtr engine))
+            {
+                return;
+            }
+            try
+            {
+                GreyCardNative.gc_cancel(engine, generation);
+            }
+            catch
+            {
+            }
+            finally
+            {
+                UnpinEngine();
+            }
+        }
+
+        /// <summary>Pins the native engine for a short call that must not
+        /// take the exclusive gate. False when the engine is gone.</summary>
+        private bool TryPinEngine(out IntPtr engine)
+        {
+            lock (_lifecycleLock)
             {
                 if (_disposed || _engine == IntPtr.Zero)
                 {
-                    return;
+                    engine = IntPtr.Zero;
+                    return false;
                 }
-                try
+                _nativeLeases++;
+                engine = _engine;
+                return true;
+            }
+        }
+
+        private void UnpinEngine()
+        {
+            lock (_lifecycleLock)
+            {
+                if (_nativeLeases > 0 && --_nativeLeases == 0)
                 {
-                    GreyCardNative.gc_cancel(_engine, generation);
-                }
-                catch
-                {
+                    Monitor.PulseAll(_lifecycleLock);
                 }
             }
         }

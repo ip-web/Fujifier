@@ -1396,7 +1396,7 @@ namespace Fujify.ViewModels
                 !ReferenceEquals(oldDisplay, _activePreviewOpenImage) &&
                 !ReferenceEquals(oldDisplay, _activeFullOpenImage))
             {
-                oldDisplay.Dispose();
+                RetireOpenImage(oldDisplay);
             }
             if (oldFull != null &&
                 !ReferenceEquals(oldFull, _activeSeamFullImage) &&
@@ -1404,7 +1404,7 @@ namespace Fujify.ViewModels
                 !ReferenceEquals(oldFull, _activeFullOpenImage))
             {
                 ReleaseRetouchSourceForImage(oldFull);
-                oldFull.Dispose();
+                RetireOpenImage(oldFull);
             }
         }
 
