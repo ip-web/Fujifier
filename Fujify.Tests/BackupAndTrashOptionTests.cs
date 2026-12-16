@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Fujify.Common;
@@ -133,6 +134,26 @@ namespace Fujify.Tests
             bool result = FileTrashHelper.SendToTrash(testFile);
             Assert.True(result);
             Assert.False(File.Exists(testFile));
+        }
+
+        [Fact]
+        public void FileTrashHelper_MacTrashArguments_KeepHostilePathOutOfScriptSource()
+        {
+            string hostilePath = "/tmp/a\\\" & (do shell script \"id\") & \"\nnext.ARW";
+
+            var arguments = Fujify.Common.FileTrashHelper.BuildMacTrashArguments(hostilePath);
+
+            Assert.Equal(hostilePath, arguments[^1]);
+            Assert.Equal("--", arguments[^2]);
+            Assert.Contains("on run argv", arguments);
+            Assert.Contains(
+                "tell application \"Finder\" to delete POSIX file (item 1 of argv)",
+                arguments);
+
+            // Only the argv operand may contain the path; the AppleScript source stays constant.
+            Assert.All(arguments.Take(arguments.Count - 2),
+                argument => Assert.DoesNotContain(hostilePath, argument, StringComparison.Ordinal));
+            Assert.DoesNotContain("\\\"", string.Join("\n", arguments.Take(arguments.Count - 2)));
         }
 
         [Fact]
