@@ -25,6 +25,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
+using Fujify.Common;
 
 namespace Fujify.Services
 {
@@ -302,7 +303,7 @@ namespace Fujify.Services
             }
 
             bool useOutputPath = (!string.IsNullOrEmpty(outputFolder) || !string.IsNullOrEmpty(customOutputFilePath))
-                && !string.Equals(dngFilePath, customOutputFilePath, StringComparison.OrdinalIgnoreCase);
+                && !PathUtil.PathEquals(dngFilePath, customOutputFilePath);
             string targetFilePath;
 
             if (useOutputPath)
@@ -319,7 +320,7 @@ namespace Fujify.Services
                         Directory.CreateDirectory(dir);
                     }
 
-                    if (!string.Equals(dngFilePath, targetFilePath, StringComparison.OrdinalIgnoreCase))
+                    if (!PathUtil.PathEquals(dngFilePath, targetFilePath))
                     {
                         File.Copy(dngFilePath, targetFilePath, overwrite: true);
                     }
@@ -465,7 +466,7 @@ namespace Fujify.Services
                 try
                 {
                     string targetSidecar = Path.ChangeExtension(targetFilePath, ".xmp");
-                    if (!string.Equals(Path.GetFullPath(sidecarPath), Path.GetFullPath(targetSidecar), StringComparison.OrdinalIgnoreCase))
+                    if (!PathUtil.PathEquals(sidecarPath, targetSidecar))
                     {
                         File.Copy(sidecarPath, targetSidecar, overwrite: true);
                     }
@@ -474,7 +475,7 @@ namespace Fujify.Services
             }
 
             // Cleanup intermediate DNG if it was converted from another RAW format and output path was used
-            if (useOutputPath && !isOriginallyDng && !string.Equals(dngFilePath, targetFilePath, StringComparison.OrdinalIgnoreCase))
+            if (useOutputPath && !isOriginallyDng && !PathUtil.PathEquals(dngFilePath, targetFilePath))
             {
                 try
                 {

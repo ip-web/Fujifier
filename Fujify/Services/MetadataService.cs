@@ -24,6 +24,7 @@ using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Fujify.Common;
 
 namespace Fujify.Services
 {
@@ -51,6 +52,13 @@ namespace Fujify.Services
         {
             _processRunner = processRunner ?? new ProcessRunner();
         }
+
+        internal static bool UsesSeparateOutputPath(
+            string? outputFolder,
+            string? customOutputFilePath,
+            string dngFilePath) =>
+            (!string.IsNullOrEmpty(outputFolder) || !string.IsNullOrEmpty(customOutputFilePath))
+            && !PathUtil.PathEquals(dngFilePath, customOutputFilePath);
 
         public string GetCameraMakeAndModel(string filePath)
         {
@@ -309,8 +317,8 @@ namespace Fujify.Services
             string targetUniqueCameraModel)
         {
             string baseArguments = BuildExifToolProfileArgs(targetUniqueCameraModel);
-            bool useOutputPath = (!string.IsNullOrEmpty(outputFolder) || !string.IsNullOrEmpty(customOutputFilePath))
-                && !string.Equals(dngFilePath, customOutputFilePath, StringComparison.OrdinalIgnoreCase);
+            bool useOutputPath = UsesSeparateOutputPath(
+                outputFolder, customOutputFilePath, dngFilePath);
             string? outputFilePath = null;
 
             if (useOutputPath)
@@ -369,7 +377,7 @@ namespace Fujify.Services
                                 try
                                 {
                                     string? targetSidecar = Path.ChangeExtension(outputFilePath, ".xmp");
-                                    if (!string.IsNullOrEmpty(targetSidecar) && !string.Equals(Path.GetFullPath(sidecar), Path.GetFullPath(targetSidecar), StringComparison.OrdinalIgnoreCase))
+                                    if (!string.IsNullOrEmpty(targetSidecar) && !PathUtil.PathEquals(sidecar, targetSidecar))
                                     {
                                         File.Copy(sidecar, targetSidecar, overwrite: true);
                                     }
@@ -406,8 +414,8 @@ namespace Fujify.Services
             CancellationToken cancellationToken)
         {
             string baseArguments = BuildExifToolProfileArgs(targetUniqueCameraModel);
-            bool useOutputPath = (!string.IsNullOrEmpty(outputFolder) || !string.IsNullOrEmpty(customOutputFilePath))
-                && !string.Equals(dngFilePath, customOutputFilePath, StringComparison.OrdinalIgnoreCase);
+            bool useOutputPath = UsesSeparateOutputPath(
+                outputFolder, customOutputFilePath, dngFilePath);
             string? outputFilePath = null;
 
             if (useOutputPath)
@@ -466,7 +474,7 @@ namespace Fujify.Services
                                 try
                                 {
                                     string? targetSidecar = Path.ChangeExtension(outputFilePath, ".xmp");
-                                    if (!string.IsNullOrEmpty(targetSidecar) && !string.Equals(Path.GetFullPath(sidecar), Path.GetFullPath(targetSidecar), StringComparison.OrdinalIgnoreCase))
+                                    if (!string.IsNullOrEmpty(targetSidecar) && !PathUtil.PathEquals(sidecar, targetSidecar))
                                     {
                                         File.Copy(sidecar, targetSidecar, overwrite: true);
                                     }

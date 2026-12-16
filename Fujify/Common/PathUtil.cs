@@ -40,6 +40,10 @@ namespace Fujify.Common
         public static StringComparison PathComparison =>
             IsCaseSensitiveFileSystem ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 
+        /// <summary>The same identity for sets and dictionaries of paths.</summary>
+        public static StringComparer PathComparer =>
+            IsCaseSensitiveFileSystem ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+
         /// <summary>
         /// True when both paths name the same file on this platform. Empty and
         /// relative inputs fall back to a plain comparison so a missing output

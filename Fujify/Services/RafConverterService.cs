@@ -25,6 +25,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Fujify.Common;
 
 namespace Fujify.Services
 {
@@ -594,7 +595,7 @@ namespace Fujify.Services
                     Directory.CreateDirectory(outDir);
                 }
 
-                if (!string.Equals(Path.GetFullPath(inputRafPath), Path.GetFullPath(outputRafPath), StringComparison.OrdinalIgnoreCase))
+                if (!PathUtil.PathEquals(inputRafPath, outputRafPath))
                 {
                     File.Copy(inputRafPath, outputRafPath, overwrite: true);
                 }
@@ -614,4 +615,3 @@ namespace Fujify.Services
         }
     }
 }
-
