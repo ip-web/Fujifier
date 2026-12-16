@@ -37,8 +37,16 @@ namespace Fujify.Services
 
     public static class ConversionLogService
     {
+        /// <summary>Test-only override so tests never touch the developer's latest failure log.</summary>
+        internal static string? LatestFailureLogPathOverride { get; set; }
+
         public static string GetLatestFailureLogPath()
         {
+            if (!string.IsNullOrWhiteSpace(LatestFailureLogPathOverride))
+            {
+                return LatestFailureLogPathOverride!;
+            }
+
             string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             return Path.Combine(appData, "Fujifier", "logs", "latest_failures.log");
         }
@@ -152,4 +160,3 @@ namespace Fujify.Services
         }
     }
 }
-

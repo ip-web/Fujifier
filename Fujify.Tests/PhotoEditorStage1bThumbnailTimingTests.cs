@@ -87,6 +87,8 @@ namespace Fujify.Tests
                 _output.WriteLine(
                     $"{name}: {profiles.Count} profiles, {sw.Elapsed.TotalMilliseconds:F0} ms total, " +
                     $"{image.Width}x{image.Height}");
+                Assert.True(sw.Elapsed < TimeSpan.FromSeconds(30),
+                    $"{name}: {profiles.Count} prepared film thumbnails took {sw.Elapsed.TotalSeconds:F1}s (budget 30s).");
                 Assert.NotEmpty(profiles);
                 if (seen.Count >= 2)
                 {

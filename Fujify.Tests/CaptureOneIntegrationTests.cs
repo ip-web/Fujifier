@@ -1657,7 +1657,7 @@ namespace Fujify.Tests
         [Fact]
         public void ShowFileErrorCommand_OpensMessageModal_WithErrorMessage()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             var fileItem = new Fujify.Models.FileItem
             {
                 FilePath = @"C:\test\sample.arw",

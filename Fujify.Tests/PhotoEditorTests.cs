@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -386,6 +386,7 @@ namespace Fujify.Tests
         [Fact]
         public void LensfunNative_SearchMatchAndManualCorrection_TransformsPixelsCleanly()
         {
+            if (!DngLabNative.IsAvailable) return;
             var profiles = DngLabNative.SearchLensfunProfiles("35mm", "Sony");
             Assert.NotEmpty(profiles);
 
@@ -1521,10 +1522,55 @@ namespace Fujify.Tests
             }
         }
 
+        /// <summary>
+        /// Subscribes before adding the folder so a fast scan cannot finish
+        /// between AddFolderPath and the wait, then waits for IsScanning to
+        /// clear with all expected photos visible.
+        /// </summary>
+        private static async Task<bool> AddFolderAndWaitForScanAsync(
+            LibraryViewModel lib, string folder, int expectedCount)
+        {
+            var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+            {
+                if (e.PropertyName == nameof(LibraryViewModel.IsScanning) &&
+                    !lib.IsScanning && lib.FilteredPhotos.Count >= expectedCount)
+                {
+                    completed.TrySetResult();
+                }
+            }
+
+            lib.PropertyChanged += OnPropertyChanged;
+            try
+            {
+                bool added = lib.AddFolderPath(folder);
+                if (!added) return false;
+                if (!lib.IsScanning && lib.FilteredPhotos.Count >= expectedCount)
+                {
+                    completed.TrySetResult();
+                }
+                await completed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                return true;
+            }
+            finally
+            {
+                lib.PropertyChanged -= OnPropertyChanged;
+            }
+        }
+
         private sealed class TestMobileCameraService : Fujify.Services.Camera.IMobileCameraService
         {
             private readonly string _dir;
+            private readonly object _opticalSync = new();
+            private readonly List<Fujify.Services.Camera.OpticalShaderParams> _opticalUpdates = new();
             public Fujify.Services.Camera.MobileCameraSettings LastAppliedSettings { get; private set; } = new();
+            public (float BleachBypass, float HighlightDiffusion, float Halation, float Fade)? ExpectedOptical { get; set; }
+            public TaskCompletionSource OpticalMatched { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public Fujify.Services.Camera.OpticalShaderParams[] OpticalUpdates
+            {
+                get { lock (_opticalSync) { return _opticalUpdates.ToArray(); } }
+            }
             public event Action<byte[], int, int>? PreviewFrameReceived;
             public event Action<Fujify.Services.Camera.MobileCameraCapabilities>? CapabilitiesChanged;
             public event Action<double>? LevelAngleChanged;
@@ -1533,7 +1579,21 @@ namespace Fujify.Tests
             public TestMobileCameraService(string dir) => _dir = dir;
 
             public void SetViewfinderHost(Fujify.Services.Camera.ICameraViewfinderHost? host) { }
-            public void UpdatePreviewShader(float[] rgbCube17, Fujify.Services.Camera.OpticalShaderParams optical) { }
+            public void UpdatePreviewShader(float[] rgbCube17, Fujify.Services.Camera.OpticalShaderParams optical)
+            {
+                lock (_opticalSync)
+                {
+                    _opticalUpdates.Add(optical);
+                    if (ExpectedOptical is { } expected &&
+                        optical.BleachBypass == expected.BleachBypass &&
+                        optical.HighlightDiffusion == expected.HighlightDiffusion &&
+                        optical.Halation == expected.Halation &&
+                        optical.Fade == expected.Fade)
+                    {
+                        OpticalMatched.TrySetResult();
+                    }
+                }
+            }
             public void RaiseLevel(double angle) => LevelAngleChanged?.Invoke(angle);
 
             public Task<Fujify.Services.Camera.MobileCameraCapabilities> StartAsync(string? preferredLensId = null, CancellationToken ct = default)
@@ -1795,14 +1855,9 @@ namespace Fujify.Tests
                 };
 
                 Assert.False(lib.HasCatalogFolders);
-                Assert.True(lib.AddFolderPath(tempDir));
+                Assert.True(await AddFolderAndWaitForScanAsync(lib, tempDir, expectedCount: 3));
                 Assert.True(lib.HasCatalogFolders);
                 Assert.Single(settingsSvc.Settings.LibraryFolders);
-
-                for (int i = 0; i < 40 && lib.FilteredPhotos.Count < 3; i++)
-                {
-                    await Task.Delay(25);
-                }
 
                 Assert.Equal(3, lib.FilteredPhotos.Count);
                 Assert.True(lib.FilteredPhotos.First(p => p.FilePath == f2).HasCatalogEdits);
@@ -2306,21 +2361,14 @@ namespace Fujify.Tests
                     UiDispatch = static action => action()
                 };
 
-                Assert.True(lib.AddFolderPath(virtualRoot));
-
-                for (int i = 0; i < 40 && lib.FilteredPhotos.Count < 2; i++)
-                {
-                    await Task.Delay(25);
-                }
+                Assert.True(await AddFolderAndWaitForScanAsync(lib, virtualRoot, expectedCount: 2));
 
                 Assert.Equal(2, lib.FilteredPhotos.Count);
                 Assert.Contains(lib.FilteredPhotos, p => p.FileName == "IMG_001.DNG");
                 Assert.Contains(lib.FilteredPhotos, p => p.FileName == "IMG_002.dng");
 
                 lib.OpenSelectedInEditorCommand.Execute(null);
-                var sent = await Task.WhenAny(tcsEdited.Task, Task.Delay(2000));
-                Assert.Same(tcsEdited.Task, sent);
-                var resultPaths = await tcsEdited.Task;
+                var resultPaths = await tcsEdited.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Equal(2, resultPaths.Count);
                 Assert.All(resultPaths, p => Assert.Equal(stagedTmp, p));
             }
@@ -2502,11 +2550,22 @@ namespace Fujify.Tests
                 Assert.Equal(RawBurstStackMode.SuperRes2x, vm.RawBurstMode);
 
                 // Optical shader recipe parameters
+                mockCam.ExpectedOptical = (0.4f, 0.35f, 0.25f, 0.2f);
                 vm.BleachBypass = 40f;
                 vm.HighlightDiffusion = 35f;
                 vm.Halation = 25f;
                 vm.Fade = 20f;
-                await Task.Delay(50);
+                await mockCam.OpticalMatched.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                Assert.Equal(40f, vm.BleachBypass);
+                Assert.Equal(35f, vm.HighlightDiffusion);
+                Assert.Equal(25f, vm.Halation);
+                Assert.Equal(20f, vm.Fade);
+                Assert.Contains(mockCam.OpticalUpdates, o =>
+                    o.BleachBypass == 0.4f &&
+                    o.HighlightDiffusion == 0.35f &&
+                    o.Halation == 0.25f &&
+                    o.Fade == 0.2f);
 
                 var renderer = new Fujify.Services.Camera.RealTimeFilmPreviewRenderer();
                 renderer.RebuildCompositeLut(new RawEditParameters

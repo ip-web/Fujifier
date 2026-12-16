@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -60,13 +60,13 @@ namespace Fujify.Tests
                 _output.WriteLine("Nikon-Z6.NEF missing; skipped.");
                 return;
             }
-            EnsureAvalonia();
+            AvaloniaTestHost.EnsureInitialized();
 
             var grey = new GreyCardSeam();
             var vm = new PhotoEditorViewModel(
                 new NoopDialogService(),
                 new ThumbnailService(),
-                new NoopMetadataService(),
+                new NoopMetadataService("Nikon Z6"),
 grey);
             vm.IsFullResolutionPreview = false;
 
@@ -74,10 +74,11 @@ grey);
             vm.Photos.Add(item);
             vm.SelectedPhoto = item;
 
-            PumpUntil(
+            DispatcherTestPump.WaitUntil(
                 () => GetField(vm, "_activeDecodedRaw") != null ||
                       (vm.StatusMessage?.StartsWith("Decode error") ?? false),
-                TimeSpan.FromSeconds(90));
+                TimeSpan.FromSeconds(90),
+                "GreyCardOpenNikonZ6 linear decode");
 
             object? decoded = GetField(vm, "_activeDecodedRaw");
             _output.WriteLine($"status={vm.StatusMessage}");
@@ -103,13 +104,13 @@ grey);
                 _output.WriteLine("Canon-EOS-D60.CRW missing; skipped.");
                 return;
             }
-            EnsureAvalonia();
+            AvaloniaTestHost.EnsureInitialized();
 
             var grey = new GreyCardSeam();
             var vm = new PhotoEditorViewModel(
                 new NoopDialogService(),
                 new ThumbnailService(),
-                new NoopMetadataService(),
+                new NoopMetadataService("Nikon Z6"),
 grey);
             vm.IsFullResolutionPreview = true;
 
@@ -117,10 +118,11 @@ grey);
             vm.Photos.Add(item);
             vm.SelectedPhoto = item;
 
-            PumpUntil(
+            DispatcherTestPump.WaitUntil(
                 () => GetField(vm, "_activeFullRaw") != null ||
                       (vm.StatusMessage?.StartsWith("Decode error") ?? false),
-                TimeSpan.FromSeconds(90));
+                TimeSpan.FromSeconds(90),
+                "GreyCardFullResolution Canon CRW decode");
 
             object? full = GetField(vm, "_activeFullRaw");
             _output.WriteLine($"status={vm.StatusMessage}");
@@ -135,26 +137,6 @@ grey);
                 name, BindingFlags.Instance | BindingFlags.NonPublic);
             if (field == null) throw new MissingFieldException(name);
             return field.GetValue(target);
-        }
-
-        private static void PumpUntil(Func<bool> condition, TimeSpan timeout)
-        {
-            var sw = Stopwatch.StartNew();
-            while (!condition() && sw.Elapsed < timeout)
-            {
-                try { Dispatcher.UIThread.RunJobs(); } catch { }
-                Thread.Yield();
-            }
-            try { Dispatcher.UIThread.RunJobs(); } catch { }
-        }
-
-        private static bool _avaloniaReady;
-
-        private static void EnsureAvalonia()
-        {
-            if (_avaloniaReady) return;
-            _avaloniaReady = true;
-            try { Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
         }
 
         private static string? RawPath(string name)
@@ -266,44 +248,6 @@ grey);
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
 
-        private sealed class NoopMetadataService : IMetadataService
-        {
-            public string GetCameraMakeAndModel(string filePath) => "Nikon Z6";
-            public int GetOrientation(string filePath) => 1;
-            public ExifData? GetExifData(string filePath) => null;
-            public MetadataResult InjectFujifilmMetadata(
-                string dngFilePath, string? outputFolder, bool createBackup, bool isOriginallyDng,
-                string? customOutputFilePath = null, string targetUniqueCameraModel = "Fujifilm X-T5",
-                string? sourceRawFilePath = null) => throw new NotSupportedException();
-            public Task<MetadataResult> InjectFujifilmMetadataAsync(
-                string dngFilePath, string? outputFolder, bool createBackup, bool isOriginallyDng,
-                string? customOutputFilePath = null, string targetUniqueCameraModel = "Fujifilm X-T5",
-                string? sourceRawFilePath = null, CancellationToken cancellationToken = default) =>
-                throw new NotSupportedException();
-            public void CleanupTemporaryFiles(
-                string dngFilePath, bool useOutputPath, bool createBackup, bool isOriginallyDng) { }
-        }
 
-        private sealed class NoopDialogService : IDialogService
-        {
-            public Task ShowMessageAsync(Window? owner, string title, string message, bool isSuccess = true) =>
-                Task.CompletedTask;
-            public Task<bool> ShowConfirmationAsync(
-                Window? owner, string title, string message, string? confirmText = null,
-                string? cancelText = null) => Task.FromResult(false);
-            public Task<FileConflictResolution> PromptFileConflictAsync(
-                Window? owner, string destinationFilePath) =>
-                Task.FromResult(new FileConflictResolution(ConflictChoice.Skip));
-            public Task<IReadOnlyList<string>> ShowOpenFileDialogAsync(
-                Window? owner, string title, bool allowMultiple = true) =>
-                Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
-            public Task<IReadOnlyList<string>> ShowOpenFolderFilesDialogAsync(
-                Window? owner, string title, IReadOnlyCollection<string>? supportedExtensions) =>
-                Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
-            public Task<string?> ShowFolderBrowserDialogAsync(Window? owner, string title) =>
-                Task.FromResult<string?>(null);
-            public Task ShowPreferencesDialogAsync(Window? owner) => Task.CompletedTask;
-            public Task ShowAboutDialogAsync(Window? owner) => Task.CompletedTask;
-        }
     }
 }

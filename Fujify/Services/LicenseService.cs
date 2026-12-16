@@ -108,6 +108,12 @@ namespace Fujify.Services
         internal static bool AllowDevOverrideKeys { get; set; } = false;
 #endif
 
+        /// <summary>
+        /// Test-only switch that stops <see cref="Initialize"/> from scheduling a
+        /// fire-and-forget network verification after construction.
+        /// </summary>
+        internal static bool DisableBackgroundVerificationForTests { get; set; }
+
         private string? _pendingCodeVerifier;
         private string? _pendingExpectedState;
         internal string? PendingExpectedState
@@ -192,15 +198,18 @@ namespace Fujify.Services
                     offlineExpiry);
 
                 // Run background verification to refresh token if network is available
-                _ = Task.Run(async () =>
+                if (!DisableBackgroundVerificationForTests)
                 {
-                    try
+                    _ = Task.Run(async () =>
                     {
-                        await Task.Delay(3000);
-                        await VerifyCurrentLicenseAsync(forceNetwork: true);
-                    }
-                    catch { }
-                });
+                        try
+                        {
+                            await Task.Delay(3000);
+                            await VerifyCurrentLicenseAsync(forceNetwork: true);
+                        }
+                        catch { }
+                    });
+                }
                 return;
             }
 
@@ -208,14 +217,17 @@ namespace Fujify.Services
             if (!string.IsNullOrWhiteSpace(storedKey))
             {
                 SetProState(storedKey, storedEmail, LicenseSource.LicenseKey, _settingsService.Settings.UsedActivations, _settingsService.Settings.MaxActivations);
-                _ = Task.Run(async () =>
+                if (!DisableBackgroundVerificationForTests)
                 {
-                    try
+                    _ = Task.Run(async () =>
                     {
-                        await VerifyCurrentLicenseAsync(forceNetwork: true);
-                    }
-                    catch { }
-                });
+                        try
+                        {
+                            await VerifyCurrentLicenseAsync(forceNetwork: true);
+                        }
+                        catch { }
+                    });
+                }
                 return;
             }
 

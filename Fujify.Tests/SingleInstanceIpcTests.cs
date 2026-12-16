@@ -65,8 +65,7 @@ namespace Fujify.Tests
                 await Task.WhenAll(sendTasks);
 
                 // Wait up to 5 seconds for debounced delivery
-                var completedTask = await Task.WhenAny(receivedTcs.Task, Task.Delay(5000));
-                Assert.Equal(receivedTcs.Task, completedTask);
+                await receivedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
                 for (int i = 0; i < totalClients; i++)
                 {

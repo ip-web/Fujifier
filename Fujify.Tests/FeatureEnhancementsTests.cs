@@ -19,6 +19,8 @@
 
 using System;
 using System.IO;
+using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
 using Fujify.Common;
@@ -138,7 +140,7 @@ namespace Fujify.Tests
         {
             // For standard paths (or null), concurrency is clamped to [2, 8]
             int concurrency = DrivePerformanceHelper.GetOptimalIngestionConcurrency(null);
-            Assert.InRange(concurrency, 2, 8);
+            Assert.Equal(Math.Clamp(Environment.ProcessorCount, 2, 8), concurrency);
         }
 
         [Fact]
@@ -167,8 +169,18 @@ namespace Fujify.Tests
         [Fact]
         public void GetStorageDescription_ReturnsMeaningfulString()
         {
-            string desc = DrivePerformanceHelper.GetStorageDescription("C:\\test\\file.dng");
-            Assert.False(string.IsNullOrWhiteSpace(desc));
+            Assert.Equal("Standard Storage", DrivePerformanceHelper.GetStorageDescription(null));
+
+            string desc = DrivePerformanceHelper.GetStorageDescription(
+                Path.Combine(Path.GetTempPath(), "file.dng"));
+            Assert.Contains(desc, new[]
+            {
+                "SD Card / Removable Media",
+                "Network Share (NAS)",
+                "Mechanical Hard Drive (HDD)",
+                "Rotational Hard Drive (HDD)",
+                "High-Speed SSD / NVMe"
+            });
         }
 
         #endregion
@@ -178,7 +190,8 @@ namespace Fujify.Tests
         [Fact]
         public void ShowBatchSummaryModal_AllSuccess_FormatsDurationSpeedAndVolume()
         {
-            var vm = new MainViewModel();
+            using var culture = new CultureScope("en-US");
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
 
             TimeSpan duration = TimeSpan.FromSeconds(5.0);
             long bytes = 100 * 1024 * 1024; // 100 MB
@@ -198,7 +211,8 @@ namespace Fujify.Tests
         [Fact]
         public void ShowBatchSummaryModal_WithErrors_ShowsWarningBadge()
         {
-            var vm = new MainViewModel();
+            using var culture = new CultureScope("en-US");
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
 
             TimeSpan duration = TimeSpan.FromSeconds(75.0); // 1m 15s
             long bytes = 2L * 1024 * 1024 * 1024; // 2 GB
@@ -216,7 +230,7 @@ namespace Fujify.Tests
         [Fact]
         public void ShowBatchSummaryModal_WithSkippedFiles_ShowsSkippedCount()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
 
             TimeSpan duration = TimeSpan.FromSeconds(10.0);
             long bytes = 50 * 1024 * 1024; // 50 MB
@@ -233,7 +247,7 @@ namespace Fujify.Tests
         [Fact]
         public void ShowBatchSummaryModal_AllSkipped_ShowsAllSkippedMessageAndBadge()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
 
             TimeSpan duration = TimeSpan.FromSeconds(2.0);
             long bytes = 10 * 1024 * 1024;
@@ -251,7 +265,7 @@ namespace Fujify.Tests
         [Fact]
         public void ShowBatchSummaryModal_WithSkippedAndErrors_ShowsBothCounts()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
 
             TimeSpan duration = TimeSpan.FromSeconds(30.0);
             long bytes = 100 * 1024 * 1024;
@@ -287,7 +301,7 @@ namespace Fujify.Tests
         [Fact]
         public void ClearQueueAndCloseModal_ClosesModalAndClearsQueue()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
 
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\img.dng" });
             vm.ShowBatchSummaryModal(totalCount: 1, successCount: 1, duration: TimeSpan.FromSeconds(1), totalBytes: 1024, hasErrors: false);
@@ -310,7 +324,7 @@ namespace Fujify.Tests
         [Fact]
         public void MultiSelectionMode_FullWorkflowTests()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             var item1 = new FileItem { FilePath = "C:\\test\\photo1.dng" };
             var item2 = new FileItem { FilePath = "C:\\test\\photo2.dng" };
             var item3 = new FileItem { FilePath = "C:\\test\\photo3.dng" };
@@ -356,7 +370,7 @@ namespace Fujify.Tests
         [Fact]
         public void MultiSelectionMode_Exit_RestoresSingleSelection()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             var item1 = new FileItem { FilePath = "C:\\test\\photo1.dng" };
             var item2 = new FileItem { FilePath = "C:\\test\\photo2.dng" };
             vm.Files.Add(item1);
@@ -381,7 +395,7 @@ namespace Fujify.Tests
         [Fact]
         public void OverallStatusText_WhenAllPhotosSucceed_DisplaysAllConvertedSuccessfully()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo1.dng", Status = "✔" });
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo2.dng", Status = "✔" });
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo3.dng", Status = "✔" });
@@ -394,7 +408,7 @@ namespace Fujify.Tests
         [Fact]
         public void OverallStatusText_WhenSomePhotosFail_DisplaysActualSuccessAndFailureCount()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo1.dng", Status = "✔" });
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo2.dng", Status = "✔" });
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo3.dng", Status = "Error: Invalid header" });
@@ -407,7 +421,7 @@ namespace Fujify.Tests
         [Fact]
         public void OverallStatusText_WhenAllPhotosFail_DisplaysAllFailed()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo1.dng", Status = "Error: Timeout" });
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo2.dng", Status = "Error: Corrupted" });
 
@@ -461,6 +475,8 @@ namespace Fujify.Tests
         {
             string tempDir = Path.Combine(Path.GetTempPath(), "FujifyLogTest_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
+            string? previousLogOverride = ConversionLogService.LatestFailureLogPathOverride;
+            ConversionLogService.LatestFailureLogPathOverride = Path.Combine(tempDir, "latest_failures.log");
             try
             {
                 var failures = new System.Collections.Generic.List<FailedConversionEntry>
@@ -495,11 +511,18 @@ namespace Fujify.Tests
 
                 // Latest log in app data should also exist
                 Assert.True(ConversionLogService.HasLatestFailureLog());
+                string latestPath = ConversionLogService.GetLatestFailureLogPath();
+                Assert.Equal(Path.Combine(tempDir, "latest_failures.log"), latestPath);
+                Assert.True(File.Exists(latestPath));
+                Assert.Contains("sample.nef", File.ReadAllText(latestPath));
+
+                ConversionLogService.ClearLatestFailureLog();
+                Assert.False(ConversionLogService.HasLatestFailureLog());
             }
             finally
             {
+                ConversionLogService.LatestFailureLogPathOverride = previousLogOverride;
                 try { Directory.Delete(tempDir, true); } catch { }
-                ConversionLogService.ClearLatestFailureLog();
             }
         }
 
@@ -591,6 +614,10 @@ namespace Fujify.Tests
             // Set IsProcessing via reflection
             var isProcessingProp = typeof(MainViewModel).GetProperty("IsProcessing");
             isProcessingProp?.SetValue(vm, true);
+            using var processingCts = new CancellationTokenSource();
+            typeof(MainViewModel)
+                .GetField("_processingCts", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(vm, processingCts);
 
             Assert.True(vm.IsProcessing);
             Assert.Equal("Stop", vm.ProcessButtonContent);
@@ -600,6 +627,7 @@ namespace Fujify.Tests
             // Execute stop
             vm.ExecuteStop();
 
+            Assert.True(processingCts.IsCancellationRequested, "Stop must cancel the active processing token.");
             Assert.Equal("Stopping...", vm.ProcessButtonContent);
             Assert.False(vm.CanProcessOrStop);
         }

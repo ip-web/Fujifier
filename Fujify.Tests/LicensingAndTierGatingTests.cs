@@ -15,8 +15,12 @@ namespace Fujify.Tests
 {
     [Collection("Registry")]
     [Trait("Category", "Fast")]
-    public class LicensingAndTierGatingTests
+    public class LicensingAndTierGatingTests : IDisposable
     {
+        private readonly ILicenseService? _previousInstance;
+        private readonly bool _previousAllowDevOverrideKeys;
+        private readonly bool _previousDisableBackgroundVerification;
+
         private class MockSettingsService : ISettingsService
         {
             public AppSettings Settings { get; } = new();
@@ -26,7 +30,18 @@ namespace Fujify.Tests
 
         public LicensingAndTierGatingTests()
         {
+            _previousInstance = LicenseService.Instance;
+            _previousAllowDevOverrideKeys = LicenseService.AllowDevOverrideKeys;
+            _previousDisableBackgroundVerification = LicenseService.DisableBackgroundVerificationForTests;
             LicenseService.AllowDevOverrideKeys = true;
+            LicenseService.DisableBackgroundVerificationForTests = true;
+        }
+
+        public void Dispose()
+        {
+            LicenseService.Instance = _previousInstance;
+            LicenseService.AllowDevOverrideKeys = _previousAllowDevOverrideKeys;
+            LicenseService.DisableBackgroundVerificationForTests = _previousDisableBackgroundVerification;
         }
 
         [Fact]
@@ -971,9 +986,7 @@ namespace Fujify.Tests
             var vm = new PreferencesViewModel(settings, service, updateService, lightroomPresetService: presetService);
 
             vm.AccountEmailInput = "";
-            vm.ForgotPasswordCommand.Execute(null);
-
-            await Task.Delay(50);
+            await ((CommunityToolkit.Mvvm.Input.IAsyncRelayCommand)vm.ForgotPasswordCommand).ExecuteAsync(null);
 
             Assert.True(vm.HasLicenseMessage);
             Assert.Contains("Please enter your account email", vm.LicenseMessageText);
@@ -1002,9 +1015,7 @@ namespace Fujify.Tests
             var vm = new PreferencesViewModel(settings, service, updateService, lightroomPresetService: presetService);
 
             vm.AccountEmailInput = "user@test.com";
-            vm.ForgotPasswordCommand.Execute(null);
-
-            await Task.Delay(50);
+            await ((CommunityToolkit.Mvvm.Input.IAsyncRelayCommand)vm.ForgotPasswordCommand).ExecuteAsync(null);
 
             Assert.True(vm.HasLicenseMessage);
             Assert.Contains("Password reset link sent", vm.LicenseMessageText);
@@ -1029,9 +1040,7 @@ namespace Fujify.Tests
             var vm = new PreferencesViewModel(settings, service, updateService, lightroomPresetService: presetService);
 
             vm.AccountEmailInput = "unknown@test.com";
-            vm.ForgotPasswordCommand.Execute(null);
-
-            await Task.Delay(50);
+            await ((CommunityToolkit.Mvvm.Input.IAsyncRelayCommand)vm.ForgotPasswordCommand).ExecuteAsync(null);
 
             Assert.True(vm.HasLicenseMessage);
             Assert.Contains("No account found", vm.LicenseMessageText);
