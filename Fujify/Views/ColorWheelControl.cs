@@ -89,26 +89,29 @@ namespace Fujify.Views
 
         private void EnsureWheelBitmap(int sidePx)
         {
-            if (_wheelBitmap != null && _wheelPixelSide == sidePx) return;
+            int side = Math.Max(32, sidePx);
+            if (_wheelBitmap != null && _wheelPixelSide == side) return;
             _wheelBitmap?.Dispose();
-            _wheelPixelSide = Math.Max(32, sidePx);
-            _wheelBitmap = new WriteableBitmap(
-                new PixelSize(_wheelPixelSide, _wheelPixelSide),
+            _wheelBitmap = null;
+            _wheelPixelSide = 0;
+
+            var bitmap = new WriteableBitmap(
+                new PixelSize(side, side),
                 new Vector(96, 96),
                 Avalonia.Platform.PixelFormat.Bgra8888,
                 Avalonia.Platform.AlphaFormat.Premul);
 
-            using var fb = _wheelBitmap.Lock();
+            using var fb = bitmap.Lock();
             int stride = fb.RowBytes;
-            byte[] buf = new byte[stride * _wheelPixelSide];
-            float half = (_wheelPixelSide - 1) * 0.5f;
+            byte[] buf = new byte[stride * side];
+            float half = (side - 1) * 0.5f;
             float rad = MathF.Max(1f, half - 1.5f);
 
-            for (int y = 0; y < _wheelPixelSide; y++)
+            for (int y = 0; y < side; y++)
             {
                 float dy = -(y - half) / rad;
                 int rowOff = y * stride;
-                for (int x = 0; x < _wheelPixelSide; x++)
+                for (int x = 0; x < side; x++)
                 {
                     float dx = (x - half) / rad;
                     float dist = MathF.Sqrt(dx * dx + dy * dy);
@@ -132,6 +135,8 @@ namespace Fujify.Views
                 }
             }
             Marshal.Copy(buf, 0, fb.Address, buf.Length);
+            _wheelBitmap = bitmap;
+            _wheelPixelSide = side;
         }
 
         public override void Render(DrawingContext context)
@@ -251,6 +256,15 @@ namespace Fujify.Views
         {
             base.OnPointerCaptureLost(e);
             _dragging = false;
+        }
+
+        protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+        {
+            base.OnDetachedFromVisualTree(e);
+            _dragging = false;
+            _wheelBitmap?.Dispose();
+            _wheelBitmap = null;
+            _wheelPixelSide = 0;
         }
 
         private void ApplyPointerDrag(Point pos, KeyModifiers mods, bool initialClick)
