@@ -439,6 +439,20 @@ namespace Fujify.Services.PhotoEditor
         /// native <c>MASK_SET_VERSION</c>.</summary>
         public const int CurrentVersion = 1;
 
+        /// <summary>The longest document accepted; a real mask set is far
+        /// under it and it bounds what a corrupt one can allocate.</summary>
+        public const int MaxDocumentLength = 16 * 1024 * 1024;
+        public const int MaxMasks = 256;
+        public const int MaxComponentsPerMask = 128;
+        public const int MaxStrokesPerBrush = 8192;
+        public const int MaxPointsPerStroke = 200_000;
+
+        /// <summary>The farthest a shape coordinate may be from the frame.
+        /// The masks are frame-relative (0..1); this leaves generous room
+        /// for a brush that runs off the edge while refusing values that
+        /// make the native rasterizer crawl.</summary>
+        private const double MaxShapeCoordinate = 16.0;
+
         private static readonly JsonSerializerOptions JsonOptions = new()
         {
             PropertyNamingPolicy = null,
@@ -456,12 +470,31 @@ namespace Fujify.Services.PhotoEditor
         public string ToJson() => JsonSerializer.Serialize(this, JsonOptions);
 
         /// <summary>
-        /// Parse a serialized mask set. Invalid JSON, a version this
-        /// build does not speak and an unknown shape kind are errors.
+        /// Parse a serialized mask set. Invalid JSON, a missing or unsupported
+        /// version, an unknown shape kind, a null collection and a value out
+        /// of range are errors: the ABI never guesses, and a document that
+        /// parses here must not throw in its first consumer.
         /// </summary>
         public static GreyCardMaskSet FromJson(string json)
         {
             ArgumentNullException.ThrowIfNull(json);
+            if (json.Length > MaxDocumentLength)
+            {
+                throw new JsonException(
+                    $"The mask set document is {json.Length} characters; the limit is {MaxDocumentLength}.");
+            }
+            // Version is read before the model parse: the property has a
+            // default for writing, which would silently make an absent
+            // version mean 1.
+            using (JsonDocument document = ParseDocument(json))
+            {
+                if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                    !document.RootElement.TryGetProperty("version", out JsonElement version) ||
+                    version.ValueKind != JsonValueKind.Number)
+                {
+                    throw new JsonException("The mask set document has no version.");
+                }
+            }
             GreyCardMaskSet? set = JsonSerializer.Deserialize<GreyCardMaskSet>(json, JsonOptions);
             if (set == null)
             {
@@ -472,7 +505,203 @@ namespace Fujify.Services.PhotoEditor
                 throw new JsonException(
                     $"Unsupported mask set version {set.Version}; this build speaks version {CurrentVersion}.");
             }
+            Validate(set);
             return set;
+        }
+
+        /// <summary>The raw document, with a reader failure reported as the
+        /// plain <see cref="JsonException"/> the parser contract names.</summary>
+        private static JsonDocument ParseDocument(string json)
+        {
+            try
+            {
+                return JsonDocument.Parse(json);
+            }
+            catch (JsonException ex) when (ex.GetType() != typeof(JsonException))
+            {
+                throw new JsonException(ex.Message, ex);
+            }
+        }
+
+        private static void Validate(GreyCardMaskSet set)
+        {
+            RequireList(set.Masks, "masks", MaxMasks);
+            for (int i = 0; i < set.Masks.Count; i++)
+            {
+                GreyCardMaskEntry entry = set.Masks[i]
+                    ?? throw new JsonException($"masks[{i}] is null.");
+                string path = $"masks[{i}]";
+                if (entry.Name == null)
+                {
+                    throw new JsonException($"{path}.name is null.");
+                }
+                RequireRange(entry.Opacity, 0.0, 1.0, path + ".opacity");
+                if (entry.Mask == null)
+                {
+                    throw new JsonException($"{path}.mask is null.");
+                }
+                if (entry.Look == null)
+                {
+                    throw new JsonException($"{path}.look is null.");
+                }
+                RequireRange(entry.Mask.Refine, 0.0, 1.0, path + ".mask.refine");
+                RequireList(entry.Mask.Components, path + ".mask.components", MaxComponentsPerMask);
+                for (int c = 0; c < entry.Mask.Components.Count; c++)
+                {
+                    GreyCardMaskComponent component = entry.Mask.Components[c]
+                        ?? throw new JsonException($"{path}.mask.components[{c}] is null.");
+                    ValidateShape(component.Shape, $"{path}.mask.components[{c}].shape");
+                }
+                ValidateLook(entry.Look, path + ".look");
+            }
+        }
+
+        private static void ValidateShape(GreyCardMaskShape? shape, string path)
+        {
+            switch (shape)
+            {
+                case null:
+                    throw new JsonException($"{path} is null.");
+                case GreyCardLinearMaskShape line:
+                    RequirePoint(line.From, path + ".from");
+                    RequirePoint(line.To, path + ".to");
+                    break;
+                case GreyCardRadialMaskShape radial:
+                    RequirePoint(radial.Center, path + ".center");
+                    RequirePositive(radial.Radius.U, path + ".radius.u");
+                    RequirePositive(radial.Radius.V, path + ".radius.v");
+                    RequireFinite(radial.Angle, path + ".angle");
+                    RequireRange(radial.Feather, 0.0, 1.0, path + ".feather");
+                    break;
+                case GreyCardBrushMaskShape brush:
+                    RequireList(brush.Strokes, path + ".strokes", MaxStrokesPerBrush);
+                    for (int s = 0; s < brush.Strokes.Count; s++)
+                    {
+                        GreyCardMaskStroke stroke = brush.Strokes[s]
+                            ?? throw new JsonException($"{path}.strokes[{s}] is null.");
+                        string strokePath = $"{path}.strokes[{s}]";
+                        RequireList(stroke.Points, strokePath + ".points", MaxPointsPerStroke);
+                        for (int p = 0; p < stroke.Points.Count; p++)
+                        {
+                            RequirePoint(stroke.Points[p], $"{strokePath}.points[{p}]");
+                        }
+                        RequirePositive(stroke.Radius, strokePath + ".radius");
+                        RequireRange(stroke.Feather, 0.0, 1.0, strokePath + ".feather");
+                        RequireRange(stroke.Flow, 0.0, 1.0, strokePath + ".flow");
+                        if (stroke.Density is double density)
+                        {
+                            RequireRange(density, 0.0, 1.0, strokePath + ".density");
+                        }
+                        if (stroke.Pressures != null)
+                        {
+                            if (stroke.Pressures.Count != stroke.Points.Count)
+                            {
+                                throw new JsonException(
+                                    $"{strokePath}.pressures has {stroke.Pressures.Count} values for {stroke.Points.Count} points.");
+                            }
+                            for (int p = 0; p < stroke.Pressures.Count; p++)
+                            {
+                                RequireRange(stroke.Pressures[p], 0.0, 1.0, $"{strokePath}.pressures[{p}]");
+                            }
+                        }
+                    }
+                    break;
+                case GreyCardLuminanceMaskShape luminance:
+                    RequireRange(luminance.Low, 0.0, 1.0, path + ".low");
+                    RequireRange(luminance.High, 0.0, 1.0, path + ".high");
+                    RequireRange(luminance.LowFeather, 0.0, 1.0, path + ".low_feather");
+                    RequireRange(luminance.HighFeather, 0.0, 1.0, path + ".high_feather");
+                    break;
+                case GreyCardColorMaskShape color:
+                    RequireRange(color.Hue, 0.0, 360.0, path + ".hue");
+                    RequireRange(color.Width, 0.0, 360.0, path + ".width");
+                    RequireRange(color.HueFeather, 0.0, 360.0, path + ".hue_feather");
+                    RequireRange(color.Chroma, 0.0, 1.0, path + ".chroma");
+                    RequireRange(color.ChromaFeather, 0.0, 1.0, path + ".chroma_feather");
+                    break;
+                default:
+                    throw new JsonException($"{path} is an unknown shape.");
+            }
+        }
+
+        private static void ValidateLook(GreyCardMaskLook look, string path)
+        {
+            (string Name, double? Value)[] fields =
+            {
+                ("exposure", look.Exposure),
+                ("contrast", look.Contrast),
+                ("highlights", look.Highlights),
+                ("shadows", look.Shadows),
+                ("whites", look.Whites),
+                ("blacks", look.Blacks),
+                ("temperature", look.Temperature),
+                ("tint", look.Tint),
+                ("saturation", look.Saturation),
+                ("vibrance", look.Vibrance),
+                ("hue_shift", look.HueShift),
+                ("colorize_hue", look.ColorizeHue),
+                ("colorize_amount", look.ColorizeAmount),
+                ("texture", look.Texture),
+                ("clarity", look.Clarity),
+                ("structure", look.Structure),
+                ("dehaze", look.Dehaze),
+                ("defringe", look.Defringe),
+                ("noise", look.Noise),
+                ("sharpen", look.Sharpen),
+                ("sharpen_radius", look.SharpenRadius),
+                ("sharpen_threshold", look.SharpenThreshold)
+            };
+            foreach (var (name, value) in fields)
+            {
+                if (value is double number)
+                {
+                    RequireFinite(number, path + "." + name);
+                }
+            }
+        }
+
+        private static void RequireList<T>(List<T>? list, string path, int max)
+        {
+            if (list == null)
+            {
+                throw new JsonException($"{path} is null.");
+            }
+            if (list.Count > max)
+            {
+                throw new JsonException($"{path} has {list.Count} entries; the limit is {max}.");
+            }
+        }
+
+        private static void RequirePoint(GreyCardMaskPoint point, string path)
+        {
+            RequireRange(point.U, -MaxShapeCoordinate, MaxShapeCoordinate, path + ".u");
+            RequireRange(point.V, -MaxShapeCoordinate, MaxShapeCoordinate, path + ".v");
+        }
+
+        private static void RequirePositive(double value, string path)
+        {
+            if (!double.IsFinite(value) || value <= 0.0 || value > MaxShapeCoordinate)
+            {
+                throw new JsonException(
+                    $"{path} is {value}; it must be a finite number in 0..{MaxShapeCoordinate}, above 0.");
+            }
+        }
+
+        private static void RequireFinite(double value, string path)
+        {
+            if (!double.IsFinite(value))
+            {
+                throw new JsonException($"{path} is not a finite number.");
+            }
+        }
+
+        private static void RequireRange(double value, double min, double max, string path)
+        {
+            if (!double.IsFinite(value) || value < min || value > max)
+            {
+                throw new JsonException(
+                    $"{path} is {value}; it must be a finite number in {min}..{max}.");
+            }
         }
     }
 }

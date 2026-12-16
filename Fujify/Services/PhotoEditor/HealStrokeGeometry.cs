@@ -32,6 +32,10 @@ namespace Fujify.Services.PhotoEditor
     {
         public readonly record struct Point(double X, double Y);
 
+        /// <summary>Below this the offset lines meet so far away (a turn
+        /// past ~151 degrees) that the arc is the better inner edge.</summary>
+        private const double MinMiterDenominator = 0.25;
+
         /// <summary>
         /// Builds the closed contour of the stroke's covered area, in the
         /// same pixel space as the input points. Outer corners are round
@@ -106,10 +110,11 @@ namespace Fujify.Services.PhotoEditor
         /// <summary>
         /// The left edge of the capsule chain, from the first point's left
         /// offset to the last point's left offset. Every stroke point carries
-        /// a round brush disc, so at a vertex both edges connect through an
-        /// arc of that disc: the sweep follows the turn direction, which
-        /// keeps each edge exactly <c>radius</c> from the polyline (no mitre
-        /// spike, no inner line intersection outside the union).
+        /// a round brush disc, so on the outer side of a turn both edges
+        /// connect through an arc of that disc, exactly <c>radius</c> from
+        /// the polyline. On the inner side the union's boundary is the sharp
+        /// meeting of the two offset lines, which the arc would cut inside
+        /// of, so the intersection is emitted there instead.
         /// </summary>
         private static void AppendForwardSide(
             List<Point> dst, IReadOnlyList<Point> pts, double r,
@@ -129,13 +134,26 @@ namespace Fujify.Services.PhotoEditor
                 Point n0 = Normal(d0);
                 Point n1 = Normal(d1);
                 double cross = d0.X * d1.Y - d0.Y * d1.X;
+                double dot = d0.X * d1.X + d0.Y * d1.Y;
 
                 if (Math.Abs(cross) < 1e-9)
                 {
                     dst.Add(new Point(pts[i].X + n0.X * r, pts[i].Y + n0.Y * r));
                 }
+                else if (cross > 0 && 1.0 + dot > MinMiterDenominator)
+                {
+                    // A left turn bends the left side inward: the two
+                    // offset lines meet at p + r (n0 + n1) / (1 + d0.d1),
+                    // exactly radius from both segments.
+                    double scale = r / (1.0 + dot);
+                    dst.Add(new Point(
+                        pts[i].X + (n0.X + n1.X) * scale,
+                        pts[i].Y + (n0.Y + n1.Y) * scale));
+                }
                 else
                 {
+                    // Outer side, or a near-reversal whose intersection
+                    // runs away: the disc arc stays inside the union.
                     AppendArc(dst, pts[i], r,
                         Math.Atan2(n0.Y, n0.X), Math.Atan2(n1.Y, n1.X),
                         ccw: cross > 0, arcSegments, includeStart: true);

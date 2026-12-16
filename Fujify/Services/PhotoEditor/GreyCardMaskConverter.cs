@@ -72,12 +72,13 @@ namespace Fujify.Services.PhotoEditor
                 // opacity; below 100% that is the opacity itself, since
                 // both clamps sit at the same ends.
                 double amount = Math.Clamp(mask.Adjustments.Amount / 100.0, 0.0, 2.0);
+                double weight = Math.Clamp(opacity * Math.Min(amount, 1.0), 0.0, 1.0);
                 var entry = new GreyCardMaskEntry
                 {
                     Id = StableId(mask.Id),
                     Name = mask.Name,
                     Enabled = true,
-                    Opacity = Math.Clamp(opacity * Math.Min(amount, 1.0), 0.0, 1.0),
+                    Opacity = weight,
                     Mask = new GreyCardMask
                     {
                         Invert = mask.IsInverted,
@@ -119,7 +120,12 @@ namespace Fujify.Services.PhotoEditor
                 }
 
                 entry.Look = ToLook(mask.Adjustments, unsupported, mask.Id);
-                if (entry.Mask.Components.Count > 0)
+                // A mask at zero effective weight changes nothing in the
+                // native finish (it filters strength() > 0), so it must
+                // not count as a live mask either: HasMasks turns the GPU
+                // viewport host and the retouch region rail off. The panel
+                // still lists it, from RawEditParameters.Masks.
+                if (entry.Mask.Components.Count > 0 && entry.Opacity > 0.0)
                 {
                     set.Masks.Add(entry);
                 }
@@ -302,7 +308,10 @@ namespace Fujify.Services.PhotoEditor
             if (Math.Abs(adj.TemperatureShift) > 0.05f || Math.Abs(adj.TintShift) > 0.05f)
             {
                 look.Temperature = Math.Clamp(5500.0 + adj.TemperatureShift * 10.0, 2000.0, 10000.0);
-                look.Tint = adj.TintShift / 100.0 * TintDuvScale;
+                // GreyCard's tint is Duv, positive toward green, and
+                // Fujify's slider is positive toward magenta: the sign
+                // flips exactly as the global mapper's does.
+                look.Tint = -adj.TintShift / 100.0 * TintDuvScale;
                 unsupported.Add(new UnsupportedMask(
                     maskId, "adjustments.temperature/tint",
                     "Fujify's shift is relative and GreyCard's temperature is absolute Kelvin; the offset is approximate."));

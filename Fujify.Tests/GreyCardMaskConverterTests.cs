@@ -17,8 +17,10 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using Fujify.Services.PhotoEditor;
 using Xunit;
 
@@ -233,6 +235,98 @@ namespace Fujify.Tests
                 new List<ImageMask> { mask }, frameAspect: 1f);
             Assert.Equal(0.6, Assert.Single(refined.Masks).Mask.Refine, 6);
             Assert.Contains("\"refine\":0.6", refined.ToJson(), System.StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void ARotatedRadialKeepsItsShapeInWidthUnits()
+        {
+            var mask = new ImageMask { Id = "rotated" };
+            var component = new MaskComponent
+            {
+                Type = MaskComponentType.RadialGradient,
+                CenterX = 0.4f,
+                CenterY = 0.55f,
+                RadiusX = 0.3f,
+                RadiusY = 0.12f,
+                AngleDeg = 30f,
+                Feather = 40f
+            };
+            mask.Components.Add(component);
+
+            const float frameAspect = 1.5f;
+            var (set, _) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect);
+            var shape = Assert.IsType<GreyCardRadialMaskShape>(
+                Assert.Single(Assert.Single(set.Masks).Mask.Components).Shape);
+            Assert.Equal(0.4, shape.Center.U, 6);
+            Assert.Equal(0.55 / frameAspect, shape.Center.V, 6);
+
+            // The plane ellipse and the native one are the same set of
+            // points: both weights agree where the same position is read.
+            for (int i = 0; i < 32; i++)
+            {
+                float px = 0.1f + 0.8f * (i % 8) / 7f;
+                float py = 0.1f + 0.8f * (i / 8) / 3f;
+                float plane = MaskEvaluator.EvaluateRadialGradient(component, px, py);
+                float native = NativeRadial(shape, px, py / frameAspect);
+                Assert.Equal(plane, native, 4);
+            }
+        }
+
+        private static float NativeRadial(
+            GreyCardRadialMaskShape shape, float u, float v)
+        {
+            double rad = shape.Angle * (Math.PI / 180.0);
+            double c = Math.Cos(rad), s = Math.Sin(rad);
+            double dx = u - shape.Center.U, dy = v - shape.Center.V;
+            double x = (c * dx + s * dy) / shape.Radius.U;
+            double y = (-s * dx + c * dy) / shape.Radius.V;
+            double e = Math.Sqrt(x * x + y * y);
+            double feather = Math.Clamp(shape.Feather, 0.0, 1.0);
+            double t = Math.Clamp(
+                (e - (1.0 - feather)) / Math.Max(1e-9, feather), 0.0, 1.0);
+            return (float)(1.0 - t * t * (3.0 - 2.0 * t));
+        }
+
+        [Fact]
+        public void AZeroOpacityMaskIsNotALiveMask()
+        {
+            var mask = Mask(opacity: 0f);
+            var (set, _) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1.5f);
+            Assert.Empty(set.Masks);
+
+            // Amount scales the weight too, so 0% is the same no-op.
+            mask.Opacity = 100f;
+            mask.Adjustments.Amount = 0f;
+            var (zeroAmount, _) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1.5f);
+            Assert.Empty(zeroAmount.Masks);
+        }
+
+        [Fact]
+        public void LocalTintFollowsTheGlobalTintDirection()
+        {
+            var mask = Mask();
+            mask.Adjustments.TintShift = 40f;
+
+            var (set, _) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1.5f);
+            GreyCardMaskLook look = Assert.Single(set.Masks).Look;
+            Assert.Equal(-0.4 * 0.05, look.Tint, 6);
+
+            var edit = new RawEditParameters
+            {
+                WhiteBalance = WhiteBalancePreset.Custom,
+                Tint = 40f
+            };
+            using JsonDocument doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(edit));
+            double globalTint = doc.RootElement
+                .GetProperty("white_balance").GetProperty("tint").GetDouble();
+            Assert.Equal(-0.02, globalTint, 6);
+            Assert.Equal(globalTint, look.Tint, 6);
+            Assert.True(look.Tint < 0,
+                "a positive Fujify tint must move the mask toward magenta (negative Duv), as the global slider does");
         }
 
         [Fact]

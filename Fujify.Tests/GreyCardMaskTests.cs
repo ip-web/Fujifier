@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -47,12 +48,85 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void AZeroOpacityMaskLeavesTheEngineWithoutMasks()
+        {
+            if (!GreyCardNative.IsAvailable) return;
+            using var engine = new GreyCardRenderEngine();
+            var mask = new ImageMask { Id = "faded", Opacity = 0f };
+            mask.Components.Add(new MaskComponent
+            {
+                Type = MaskComponentType.LinearGradient,
+                StartX = 0f,
+                StartY = 0f,
+                EndX = 1f,
+                EndY = 1f
+            });
+            var (set, _) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, frameAspect: 1.5f);
+            Assert.Empty(set.Masks);
+
+            engine.SetMasks(set);
+            Assert.False(engine.HasMasks);
+        }
+
+        [Fact]
         public void ModelRoundTripPreservesEveryShapeAndValue()
         {
             GreyCardMaskSet expected = SampleSet();
             GreyCardMaskSet actual = GreyCardMaskSet.FromJson(expected.ToJson());
 
             AssertSameSet(expected, actual);
+        }
+
+        [Fact]
+        public void FromJsonRejectsNullCollectionsAndAMissingVersion()
+        {
+            // Every non-nullable collection can be written as JSON null,
+            // which System.Text.Json stores as null.
+            Assert.Throws<JsonException>(() =>
+                GreyCardMaskSet.FromJson("{\"version\":1,\"masks\":null}"));
+            Assert.Throws<JsonException>(() => GreyCardMaskSet.FromJson(
+                "{\"version\":1,\"masks\":[{\"id\":1,\"name\":\"a\",\"mask\":null,\"look\":{}}]}"));
+            Assert.Throws<JsonException>(() => GreyCardMaskSet.FromJson(
+                "{\"version\":1,\"masks\":[{\"id\":1,\"name\":\"a\",\"mask\":{\"components\":null},\"look\":{}}]}"));
+            Assert.Throws<JsonException>(() => GreyCardMaskSet.FromJson(
+                "{\"version\":1,\"masks\":[{\"id\":1,\"name\":\"a\",\"mask\":{\"components\":[{\"shape\":{\"kind\":\"brush\",\"strokes\":null}}]},\"look\":{}}]}"));
+            Assert.Throws<JsonException>(() => GreyCardMaskSet.FromJson(
+                "{\"version\":1,\"masks\":[{\"id\":1,\"name\":\"a\",\"mask\":{\"components\":[{\"shape\":{\"kind\":\"brush\",\"strokes\":[{\"points\":null}]}}]},\"look\":{}}]}"));
+
+            // An absent version must not silently mean 1.
+            Assert.Throws<JsonException>(() => GreyCardMaskSet.FromJson("{\"masks\":[]}"));
+        }
+
+        [Fact]
+        public void FromJsonCapsCollectionsAndRanges()
+        {
+            GreyCardMaskSet many = SampleSet();
+            while (many.Masks.Count <= GreyCardMaskSet.MaxMasks)
+            {
+                many.Masks.Add(new GreyCardMaskEntry { Id = (ulong)many.Masks.Count + 1 });
+            }
+            Assert.Throws<JsonException>(() => GreyCardMaskSet.FromJson(many.ToJson()));
+
+            var far = SampleSet();
+            var brush = (GreyCardBrushMaskShape)far.Masks[0].Mask.Components[2].Shape;
+            brush.Strokes.Add(new GreyCardMaskStroke(
+                GreyCardMaskStrokeOp.Add,
+                new[] { new GreyCardMaskPoint(500.0, 0.0) },
+                0.05));
+            Assert.Throws<JsonException>(() => GreyCardMaskSet.FromJson(far.ToJson()));
+
+            var mismatched = SampleSet();
+            var stroke = new GreyCardMaskStroke(
+                GreyCardMaskStrokeOp.Add,
+                new[] { new GreyCardMaskPoint(0.1, 0.1), new GreyCardMaskPoint(0.2, 0.2) },
+                0.05)
+            {
+                Pressures = new List<double> { 1.0 }
+            };
+            ((GreyCardBrushMaskShape)mismatched.Masks[0].Mask.Components[2].Shape)
+                .Strokes.Add(stroke);
+            Assert.Throws<JsonException>(() => GreyCardMaskSet.FromJson(mismatched.ToJson()));
         }
 
         [Fact]
