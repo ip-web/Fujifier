@@ -231,22 +231,10 @@ namespace Fujify.Services
 
         public MetadataResult InjectFujifilmMetadata(string dngFilePath, string? outputFolder, bool createBackup, bool isOriginallyDng, string? customOutputFilePath = null, string targetUniqueCameraModel = "Fujifilm X-T5", string? sourceRawFilePath = null)
         {
-            // 1. On Linux: Prefer system-installed ExifTool dependency first to leverage the latest installed version
-            if (OperatingSystem.IsLinux())
-            {
-                var runner = FindExifToolRunner();
-                if (runner != null)
-                {
-                    var exifToolResult = InjectMetadataWithExifTool(runner.Value, dngFilePath, outputFolder, createBackup, isOriginallyDng, customOutputFilePath, targetUniqueCameraModel);
-                    if (exifToolResult.Success)
-                    {
-                        return exifToolResult;
-                    }
-                    // If ExifTool failed, continue to fallback to integrated code
-                }
-            }
-
-            // 2. Direct in-memory TIFF/DNG IFD0 rewriting (<2ms, 0 external processes)
+            // 1. Direct in-memory TIFF/DNG IFD0 rewriting (<2ms, 0 external processes).
+            // This is the primary editor on every platform; ExifTool is a legacy fallback
+            // only (see AGENTS.md). Preferring it on Linux made output differ by OS and
+            // rewrote the whole file when the in-process editor preserves its tags.
             var nativeResult = DngMetadataEditor.InjectFujifilmMetadata(
                 dngFilePath,
                 outputFolder,
@@ -261,14 +249,11 @@ namespace Fujify.Services
                 return nativeResult;
             }
 
-            // 3. Fallback to ExifTool CLI on non-Linux if native editor encountered an issue
-            if (!OperatingSystem.IsLinux())
+            // 2. Fallback to the ExifTool CLI only if the in-process editor failed.
+            var runner = FindExifToolRunner();
+            if (runner != null)
             {
-                var runner = FindExifToolRunner();
-                if (runner != null)
-                {
-                    return InjectMetadataWithExifTool(runner.Value, dngFilePath, outputFolder, createBackup, isOriginallyDng, customOutputFilePath, targetUniqueCameraModel);
-                }
+                return InjectMetadataWithExifTool(runner.Value, dngFilePath, outputFolder, createBackup, isOriginallyDng, customOutputFilePath, targetUniqueCameraModel);
             }
 
             return nativeResult;
@@ -276,22 +261,8 @@ namespace Fujify.Services
 
         public async Task<MetadataResult> InjectFujifilmMetadataAsync(string dngFilePath, string? outputFolder, bool createBackup, bool isOriginallyDng, string? customOutputFilePath = null, string targetUniqueCameraModel = "Fujifilm X-T5", string? sourceRawFilePath = null, CancellationToken cancellationToken = default)
         {
-            // 1. On Linux: Prefer system-installed ExifTool dependency first to leverage the latest installed version
-            if (OperatingSystem.IsLinux())
-            {
-                var runner = FindExifToolRunner();
-                if (runner != null)
-                {
-                    var exifToolResult = await InjectMetadataWithExifToolAsync(runner.Value, dngFilePath, outputFolder, createBackup, isOriginallyDng, customOutputFilePath, targetUniqueCameraModel, cancellationToken);
-                    if (exifToolResult.Success)
-                    {
-                        return exifToolResult;
-                    }
-                    // If ExifTool failed, continue to fallback to integrated code
-                }
-            }
-
-            // 2. Direct in-memory TIFF/DNG IFD0 rewriting (<2ms, 0 external processes)
+            // 1. Direct in-memory TIFF/DNG IFD0 rewriting (<2ms, 0 external processes).
+            // ExifTool is a legacy fallback only on every platform (see AGENTS.md).
             var nativeResult = await DngMetadataEditor.InjectFujifilmMetadataAsync(
                 dngFilePath,
                 outputFolder,
@@ -307,14 +278,11 @@ namespace Fujify.Services
                 return nativeResult;
             }
 
-            // 3. Fallback to ExifTool CLI on non-Linux if native editor encountered an issue
-            if (!OperatingSystem.IsLinux())
+            // 2. Fallback to the ExifTool CLI only if the in-process editor failed.
+            var runner = FindExifToolRunner();
+            if (runner != null)
             {
-                var runner = FindExifToolRunner();
-                if (runner != null)
-                {
-                    return await InjectMetadataWithExifToolAsync(runner.Value, dngFilePath, outputFolder, createBackup, isOriginallyDng, customOutputFilePath, targetUniqueCameraModel, cancellationToken);
-                }
+                return await InjectMetadataWithExifToolAsync(runner.Value, dngFilePath, outputFolder, createBackup, isOriginallyDng, customOutputFilePath, targetUniqueCameraModel, cancellationToken);
             }
 
             return nativeResult;
