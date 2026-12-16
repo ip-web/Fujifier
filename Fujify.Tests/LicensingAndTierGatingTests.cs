@@ -461,6 +461,57 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task LicenseService_Verify_BareForbiddenOrNotFound_KeepsStoredLicense()
+        {
+            foreach (HttpStatusCode status in new[] { HttpStatusCode.Forbidden, HttpStatusCode.NotFound })
+            {
+                var settings = new MockSettingsService();
+                settings.Settings.LicenseKey = "FUJI-KEEP-KEY-0001";
+                settings.Settings.OfflineToken = "signed.offline.jwt";
+                settings.Settings.OfflineTokenExpires = DateTime.UtcNow.AddDays(5);
+                var handler = new MockHttpMessageHandler(req => new HttpResponseMessage(status)
+                {
+                    Content = new StringContent("<html>blocked</html>")
+                });
+                var service = new LicenseService(settings, new HttpClient(handler));
+
+                var result = await service.VerifyCurrentLicenseAsync(forceNetwork: true);
+
+                Assert.False(result.Success);
+                Assert.Equal("FUJI-KEEP-KEY-0001", settings.Settings.LicenseKey);
+                Assert.Equal("signed.offline.jwt", settings.Settings.OfflineToken);
+                Assert.NotNull(settings.Settings.OfflineTokenExpires);
+                Assert.NotNull(result.ErrorMessage);
+            }
+        }
+
+        [Theory]
+        [InlineData(HttpStatusCode.Forbidden, "license_inactive")]
+        [InlineData(HttpStatusCode.Forbidden, "license_expired")]
+        [InlineData(HttpStatusCode.Forbidden, "invalid_license_key")]
+        [InlineData(HttpStatusCode.OK, "license_expired")]
+        public async Task LicenseService_Verify_ExplicitRejectionCode_ClearsStoredLicense(HttpStatusCode status, string code)
+        {
+            var settings = new MockSettingsService();
+            settings.Settings.LicenseKey = "FUJI-REVOKED-KEY-0001";
+            settings.Settings.OfflineToken = "signed.offline.jwt";
+            settings.Settings.OfflineTokenExpires = DateTime.UtcNow.AddDays(5);
+            string body = "{\"valid\":false,\"code\":\"" + code + "\",\"message\":\"rejected\"}";
+            var handler = new MockHttpMessageHandler(req => new HttpResponseMessage(status)
+            {
+                Content = new StringContent(body)
+            });
+            var service = new LicenseService(settings, new HttpClient(handler));
+
+            var result = await service.VerifyCurrentLicenseAsync(forceNetwork: true);
+
+            Assert.False(result.Success);
+            Assert.Null(settings.Settings.LicenseKey);
+            Assert.Null(settings.Settings.OfflineToken);
+            Assert.False(service.IsPro);
+        }
+
+        [Fact]
         public async Task LicenseService_MockHttp_ActivationSuccess_ActivatesAndSetsSlots()
         {
             var settings = new MockSettingsService();

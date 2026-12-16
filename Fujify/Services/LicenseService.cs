@@ -1196,16 +1196,31 @@ namespace Fujify.Services
                     }
                 }
 
-                // If server explicitly returned 403 / 404 (e.g. license revoked or expired)
-                if (response.StatusCode == System.Net.HttpStatusCode.Forbidden ||
-                    response.StatusCode == System.Net.HttpStatusCode.NotFound)
+                // Only an explicit error code from the licensing API proves the key is dead.
+                // A bare 403 can come from a WAF/CDN and a bare 404 from a moved/misconfigured
+                // endpoint; those must not erase a license the user paid for.
+                string? errorCode = TryGetApiErrorCode(responseJson);
+                if (IsDefinitiveLicenseRejection(errorCode))
                 {
                     SetFreeState();
                     _settingsService.Settings.LicenseKey = null;
                     _settingsService.Settings.OfflineToken = null;
                     _settingsService.Save();
                     NotifyLicenseChanged();
-                    return new LicenseActivationResult(false, "License is no longer active on the server.");
+                    return new LicenseActivationResult(
+                        false,
+                        ParseApiErrorMessage(responseJson) ?? "License is no longer active on the server.");
+                }
+
+                if (response.StatusCode == System.Net.HttpStatusCode.Forbidden ||
+                    response.StatusCode == System.Net.HttpStatusCode.NotFound)
+                {
+                    // Keep the stored key and offline token; the session stays unverified
+                    // until a later verification gets a real API answer.
+                    return new LicenseActivationResult(
+                        false,
+                        $"License verification was inconclusive (HTTP {(int)response.StatusCode}); the stored license was kept.",
+                        _currentStatus);
                 }
 
                 if (offlineExpiry.HasValue && offlineExpiry.Value > DateTime.UtcNow)
@@ -1499,6 +1514,44 @@ namespace Fujify.Services
             catch { }
 
             return null;
+        }
+
+        /// <summary>Returns the API's machine-readable "code" field, if present.</summary>
+        internal static string? TryGetApiErrorCode(string? json)
+        {
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return null;
+            }
+
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    return null;
+                }
+
+                foreach (JsonProperty property in doc.RootElement.EnumerateObject())
+                {
+                    if (property.Name.Equals("code", StringComparison.OrdinalIgnoreCase) &&
+                        property.Value.ValueKind == JsonValueKind.String)
+                    {
+                        return property.Value.GetString();
+                    }
+                }
+            }
+            catch { }
+
+            return null;
+        }
+
+        /// <summary>Error codes that mean the server has definitively rejected this license.</summary>
+        internal static bool IsDefinitiveLicenseRejection(string? errorCode)
+        {
+            return string.Equals(errorCode, "license_inactive", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(errorCode, "license_expired", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(errorCode, "invalid_license_key", StringComparison.OrdinalIgnoreCase);
         }
 
         }
