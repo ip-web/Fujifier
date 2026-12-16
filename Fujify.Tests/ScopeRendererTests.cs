@@ -99,25 +99,71 @@ namespace Fujify.Tests
         [Fact]
         public void Vectorscope_GreySitsAtTheCentreAndColourLeavesIt()
         {
-            const int size = 64;
-            byte[] grey = Solid(size, size, 128, 128, 128);
-            byte[]? greyScope = ScopeRenderer.Render(grey, size, size, ScopeKind.Vectorscope, 120, 120);
+            const int outSize = 120;
+            const int center = outSize / 2;
+            // 255 samples keep the density inverse at 1, isolating the
+            // Cb/Cr mapping from the separate dense-bin mean issue.
+            byte[] grey = Solid(15, 17, 128, 128, 128);
+            byte[]? greyScope = ScopeRenderer.Render(
+                grey, 15, 17, ScopeKind.Vectorscope, outSize, outSize);
             Assert.NotNull(greyScope);
-            Assert.Equal(120 * 120 * 4, greyScope!.Length);
+            Assert.Equal(outSize * outSize * 4, greyScope!.Length);
 
-            byte[] colour = Solid(size, size, 220, 40, 40);
-            byte[]? colourScope = ScopeRenderer.Render(colour, size, size, ScopeKind.Vectorscope, 120, 120);
+            int centerIndex = (center * outSize + center) * 4;
+            Assert.True(greyScope[centerIndex] > 60,
+                "the neutral sample must light the centre bin");
+            Assert.Equal(greyScope[centerIndex], greyScope[centerIndex + 1]);
+            Assert.Equal(greyScope[centerIndex], greyScope[centerIndex + 2]);
+            Assert.Equal(0, ColouredPixelCount(greyScope));
+
+            byte[] colour = Solid(15, 17, 0, 0, 220);
+            byte[]? colourScope = ScopeRenderer.Render(
+                colour, 15, 17, ScopeKind.Vectorscope, outSize, outSize);
             Assert.NotNull(colourScope);
 
-            long greyTotal = 0;
-            long colourTotal = 0;
-            for (int i = 0; i < greyScope.Length; i += 4)
+            (double x, double y, int count) = ColouredCentroid(colourScope!);
+            Assert.True(count > 0, "a saturated red sample must reach the vectorscope");
+            double distance = Math.Sqrt(
+                (x - center) * (x - center) + (y - center) * (y - center));
+            Assert.True(distance > outSize * 0.25,
+                $"the red sample landed {distance:F1}px from the centre");
+        }
+
+        private static int ColouredPixelCount(byte[] bgra)
+        {
+            int count = 0;
+            for (int i = 0; i < bgra.Length; i += 4)
             {
-                greyTotal += greyScope[i] + greyScope[i + 1] + greyScope[i + 2];
-                colourTotal += colourScope![i] + colourScope[i + 1] + colourScope[i + 2];
+                byte b = bgra[i];
+                byte g = bgra[i + 1];
+                byte r = bgra[i + 2];
+                if (r > 20 && r > g + 10 && r > b + 10) count++;
             }
-            Assert.True(greyTotal > 0);
-            Assert.True(colourTotal > 0);
+            return count;
+        }
+
+        private static (double X, double Y, int Count) ColouredCentroid(byte[] bgra)
+        {
+            const int size = 120;
+            double sumX = 0, sumY = 0;
+            int count = 0;
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    int i = (y * size + x) * 4;
+                    byte b = bgra[i];
+                    byte g = bgra[i + 1];
+                    byte r = bgra[i + 2];
+                    if (r > 20 && r > g + 10 && r > b + 10)
+                    {
+                        sumX += x;
+                        sumY += y;
+                        count++;
+                    }
+                }
+            }
+            return count == 0 ? (0, 0, 0) : (sumX / count, sumY / count, count);
         }
 
         [Fact]
