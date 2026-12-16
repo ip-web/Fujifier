@@ -19,9 +19,11 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Fujify.Common;
 using Fujify.Services;
@@ -131,6 +133,95 @@ namespace Fujify.Tests
             Assert.Equal(
                 new[] { '"', 'a', '\\', '\\', '"' },
                 CrossPlatformLauncher.QuoteWindowsArgument("a\\").ToCharArray());
+        }
+
+        [Fact]
+        public async Task ProcessRunner_SyncRun_TimeoutKillsTheProcessTreeAndReturnsFailure()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "fujify_timeout_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            int[] pids = Array.Empty<int>();
+            try
+            {
+                string childScript = Path.Combine(dir, "wait-child.ps1");
+                File.WriteAllText(childScript, string.Join("\n", new[]
+                {
+                    "$neverSet = [System.Threading.ManualResetEventSlim]::new($false)",
+                    "$neverSet.Wait()"
+                }));
+
+                string parentScript = Path.Combine(dir, "wait-parent.ps1");
+                File.WriteAllText(parentScript, string.Join("\n", new[]
+                {
+                    "param([string]$PidFile, [string]$ChildScript)",
+                    "$child = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile','-NonInteractive','-File',$ChildScript) -PassThru",
+                    "[System.IO.File]::WriteAllText($PidFile, \"$PID`n$($child.Id)\")",
+                    "$neverSet = [System.Threading.ManualResetEventSlim]::new($false)",
+                    "$neverSet.Wait()"
+                }));
+
+                string pidFile = Path.Combine(dir, "pids.txt");
+                var runner = new ProcessRunner(TimeSpan.FromSeconds(5));
+                Task<(int ExitCode, string Output, string Error)> runTask = Task.Run(() => runner.Run(
+                    "pwsh",
+                    new[] { "-NoProfile", "-NonInteractive", "-File", parentScript, pidFile, childScript }));
+
+                Assert.True(SpinWait.SpinUntil(() => File.Exists(pidFile), 15000),
+                    "The long-lived child handshake file was not written.");
+                pids = File.ReadAllLines(pidFile).Select(int.Parse).ToArray();
+                Assert.Equal(2, pids.Length);
+                Assert.All(pids, pid => Assert.True(IsProcessAlive(pid), $"PID {pid} should be alive before the timeout."));
+
+                var result = await runTask;
+
+                Assert.Equal(-1, result.ExitCode);
+                Assert.Contains("timed out", result.Error, StringComparison.OrdinalIgnoreCase);
+                Assert.All(pids, pid => Assert.True(
+                    SpinWait.SpinUntil(() => !IsProcessAlive(pid), 5000),
+                    $"PID {pid} was still alive after the timeout kill."));
+            }
+            finally
+            {
+                foreach (int pid in pids)
+                {
+                    try
+                    {
+                        using var leftover = Process.GetProcessById(pid);
+                        if (!leftover.HasExited) leftover.Kill(entireProcessTree: true);
+                    }
+                    catch { }
+                }
+                try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void ProcessRunner_Timeout_IsFiniteAndConfigurable()
+        {
+            Assert.True(ProcessRunner.DefaultTimeout > TimeSpan.Zero);
+            Assert.Equal(ProcessRunner.DefaultTimeout, new ProcessRunner().Timeout);
+            Assert.Throws<ArgumentOutOfRangeException>(() => new ProcessRunner(TimeSpan.Zero));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new ProcessRunner(TimeSpan.FromSeconds(-1)));
+
+            var configured = new ProcessRunner(TimeSpan.FromMilliseconds(250));
+            Assert.Equal(TimeSpan.FromMilliseconds(250), configured.Timeout);
+        }
+
+        private static bool IsProcessAlive(int pid)
+        {
+            try
+            {
+                using var process = Process.GetProcessById(pid);
+                return !process.HasExited;
+            }
+            catch (ArgumentException)
+            {
+                return false;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
         }
     }
 }
