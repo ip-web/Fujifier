@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -93,12 +94,16 @@ namespace Fujify.Services.PhotoEditor
                 if (runner == null) return;
 
                 var procRunner = new ProcessRunner();
-                string esc = author.Replace("\"", "\\\"");
-                string rawArgs = $"-Artist=\"{esc}\" -Creator=\"{esc}\" -overwrite_original \"{targetPath}\"";
-                string args = !string.IsNullOrEmpty(runner.Value.PrefixArgs)
-                    ? $"{runner.Value.PrefixArgs} {rawArgs}"
-                    : rawArgs;
-                procRunner.Run(runner.Value.Command, args);
+                var arguments = new List<string>();
+                if (runner.Value.PrefixArgs is { Length: > 0 })
+                {
+                    arguments.AddRange(runner.Value.PrefixArgs);
+                }
+                arguments.Add("-Artist=" + author);
+                arguments.Add("-Creator=" + author);
+                arguments.Add("-overwrite_original");
+                arguments.Add(targetPath);
+                procRunner.Run(runner.Value.Command, arguments);
             }
             catch
             {

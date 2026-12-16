@@ -143,13 +143,7 @@ namespace Fujify.Services
         {
             try
             {
-                string arguments = "convert --override";
-                if (!embedOriginalRaw)
-                {
-                    arguments += " --embed-raw false";
-                }
-                arguments += losslessCompression ? " --compression lossless" : " --compression uncompressed";
-                arguments += $" \"{filePath}\" \"{dngFilePath}\"";
+                var arguments = BuildConvertArguments(filePath, dngFilePath, embedOriginalRaw, losslessCompression);
 
                 var (exitCode, output, error) = _processRunner.Run(dngLabPath, arguments);
 
@@ -182,13 +176,7 @@ namespace Fujify.Services
         {
             try
             {
-                string arguments = "convert --override";
-                if (!embedOriginalRaw)
-                {
-                    arguments += " --embed-raw false";
-                }
-                arguments += losslessCompression ? " --compression lossless" : " --compression uncompressed";
-                arguments += $" \"{filePath}\" \"{dngFilePath}\"";
+                var arguments = BuildConvertArguments(filePath, dngFilePath, embedOriginalRaw, losslessCompression);
 
                 var (exitCode, output, error) = await _processRunner.RunAsync(dngLabPath, arguments, cancellationToken);
 
@@ -219,6 +207,22 @@ namespace Fujify.Services
                 }
                 return new ConversionResult(false, null, $"Exception during conversion: {msg}");
             }
+        }
+
+        internal static List<string> BuildConvertArguments(
+            string filePath, string dngFilePath, bool embedOriginalRaw, bool losslessCompression)
+        {
+            var arguments = new List<string> { "convert", "--override" };
+            if (!embedOriginalRaw)
+            {
+                arguments.Add("--embed-raw");
+                arguments.Add("false");
+            }
+            arguments.Add("--compression");
+            arguments.Add(losslessCompression ? "lossless" : "uncompressed");
+            arguments.Add(filePath);
+            arguments.Add(dngFilePath);
+            return arguments;
         }
 
         private static string GetMissingDngLabErrorMessage()

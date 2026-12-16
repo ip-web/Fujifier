@@ -18,7 +18,13 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using Fujify.Common;
+using Fujify.Services;
 using Fujify.Services.PhotoEditor;
 using Xunit;
 
@@ -43,6 +49,88 @@ namespace Fujify.Tests
             Assert.Null(result.Recipe);
             Assert.Contains(result.Warnings,
                 warning => warning.Contains("nesting", StringComparison.OrdinalIgnoreCase));
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ProcessRunner_ArgumentList_RoundTripsQuoteBackslashAndNewlineArguments(bool useAsync)
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "fujify_argv_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                string scriptPath = Path.Combine(dir, "echo-args.ps1");
+                File.WriteAllText(scriptPath, string.Join("\n", new[]
+                {
+                    "param([string]$OutFile)",
+                    "$lines = [System.Collections.Generic.List[string]]::new()",
+                    "foreach ($a in $args) { $lines.Add([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes([string]$a))) }",
+                    "[System.IO.File]::WriteAllLines($OutFile, $lines, [System.Text.UTF8Encoding]::new($false))"
+                }));
+
+                string outputFile = Path.Combine(dir, "argv.txt");
+                string hostileName = "photo\" -if \"system('id')\\\\tail\nnext.NEF";
+                string hostilePath = Path.Combine(dir, hostileName);
+                string trailingBackslash = Path.Combine(dir, "trailing\\");
+                if (!OperatingSystem.IsWindows())
+                {
+                    // On Unix this is a real file name; Windows forbids quotes in file names
+                    // but the argv transport still has to preserve the exact string.
+                    File.WriteAllText(hostilePath, "x");
+                }
+
+                string[] expected = { hostilePath, trailingBackslash, "plain value" };
+                var arguments = new List<string>
+                {
+                    "-NoProfile", "-NonInteractive", "-File", scriptPath, outputFile
+                };
+                arguments.AddRange(expected);
+
+                var runner = new ProcessRunner();
+                var result = useAsync
+                    ? await runner.RunAsync("pwsh", arguments)
+                    : runner.Run("pwsh", arguments);
+
+                Assert.Equal(0, result.ExitCode);
+                Assert.True(File.Exists(outputFile), result.Error);
+                string[] actual = File.ReadAllLines(outputFile)
+                    .Select(line => Encoding.UTF8.GetString(Convert.FromBase64String(line)))
+                    .ToArray();
+                Assert.Equal(expected, actual);
+            }
+            finally
+            {
+                try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void RawConverter_ArgumentList_KeepsHostilePathsAsSingleTokens()
+        {
+            const string hostileInput = "photo\" -if \"system('id')\\\\tail.NEF";
+            const string hostileOutput = "output\" -o \"elsewhere\\\\tail.dng";
+
+            List<string> arguments = RawConverterService.BuildConvertArguments(
+                hostileInput, hostileOutput, embedOriginalRaw: true, losslessCompression: true);
+
+            Assert.Equal(new[]
+            {
+                "convert", "--override", "--compression", "lossless", hostileInput, hostileOutput
+            }, arguments);
+        }
+
+        [Fact]
+        public void QuoteWindowsArgument_EscapesEmbeddedQuoteAndTrailingBackslashes()
+        {
+            // CommandLineToArgvW rules: a quote is escaped by an odd number of preceding
+            // backslashes, and backslashes before the closing quote must be doubled.
+            Assert.Equal(
+                new[] { '"', 'a', '\\', '\\', '\\', '"', 'b', '"' },
+                CrossPlatformLauncher.QuoteWindowsArgument("a\\\"b").ToCharArray());
+            Assert.Equal(
+                new[] { '"', 'a', '\\', '\\', '"' },
+                CrossPlatformLauncher.QuoteWindowsArgument("a\\").ToCharArray());
         }
     }
 }

@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,11 +28,22 @@ namespace Fujify.Services
     public class ProcessRunner : IProcessRunner
     {
         public (int ExitCode, string Output, string Error) Run(string fileName, string arguments)
+            => RunCore(CreateStartInfo(fileName, arguments, null));
+
+        public (int ExitCode, string Output, string Error) Run(string fileName, IReadOnlyList<string> arguments)
+            => RunCore(CreateStartInfo(fileName, null, arguments));
+
+        public Task<(int ExitCode, string Output, string Error)> RunAsync(string fileName, string arguments, CancellationToken cancellationToken = default)
+            => RunAsyncCore(CreateStartInfo(fileName, arguments, null), cancellationToken);
+
+        public Task<(int ExitCode, string Output, string Error)> RunAsync(string fileName, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
+            => RunAsyncCore(CreateStartInfo(fileName, null, arguments), cancellationToken);
+
+        private static ProcessStartInfo CreateStartInfo(string fileName, string? arguments, IReadOnlyList<string>? argumentList)
         {
             var processInfo = new ProcessStartInfo
             {
                 FileName = fileName,
-                Arguments = arguments,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
@@ -39,6 +51,23 @@ namespace Fujify.Services
                 WindowStyle = ProcessWindowStyle.Hidden
             };
 
+            if (argumentList != null)
+            {
+                foreach (string argument in argumentList)
+                {
+                    processInfo.ArgumentList.Add(argument);
+                }
+            }
+            else
+            {
+                processInfo.Arguments = arguments ?? string.Empty;
+            }
+
+            return processInfo;
+        }
+
+        private static (int ExitCode, string Output, string Error) RunCore(ProcessStartInfo processInfo)
+        {
             try
             {
                 using var process = Process.Start(processInfo);
@@ -61,19 +90,8 @@ namespace Fujify.Services
             }
         }
 
-        public async Task<(int ExitCode, string Output, string Error)> RunAsync(string fileName, string arguments, CancellationToken cancellationToken = default)
+        private static async Task<(int ExitCode, string Output, string Error)> RunAsyncCore(ProcessStartInfo processInfo, CancellationToken cancellationToken)
         {
-            var processInfo = new ProcessStartInfo
-            {
-                FileName = fileName,
-                Arguments = arguments,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden
-            };
-
             try
             {
                 using var process = Process.Start(processInfo);

@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -30,7 +31,7 @@ namespace Fujify.Services
 {
     public class MetadataService : IMetadataService
     {
-        private static string BuildExifToolProfileArgs(string targetUniqueCameraModel)
+        private static List<string> BuildExifToolProfileArgs(string targetUniqueCameraModel)
         {
             string uniqueModel = string.IsNullOrWhiteSpace(targetUniqueCameraModel) ? "Fujifilm X-T5" : targetUniqueCameraModel.Trim();
             string model = uniqueModel.StartsWith("Fujifilm ", StringComparison.OrdinalIgnoreCase)
@@ -43,7 +44,25 @@ namespace Fujify.Services
 
             string safeModel = model.Replace("\"", string.Empty);
             string safeUniqueModel = uniqueModel.Replace("\"", string.Empty);
-            return $"-CameraProfilesMake=\"FUJIFILM\" -CameraProfilesModel=\"{safeModel}\" -CameraProfilesUniqueCameraModel=\"{safeUniqueModel}\" -CameraProfilesCameraRawProfile=\"True\" -UniqueCameraModel=\"{safeUniqueModel}\"";
+            return new List<string>
+            {
+                "-CameraProfilesMake=FUJIFILM",
+                "-CameraProfilesModel=" + safeModel,
+                "-CameraProfilesUniqueCameraModel=" + safeUniqueModel,
+                "-CameraProfilesCameraRawProfile=True",
+                "-UniqueCameraModel=" + safeUniqueModel
+            };
+        }
+
+        private static List<string> WithPrefixArgs(string[]? prefixArgs, params string[] arguments)
+        {
+            var result = new List<string>();
+            if (prefixArgs is { Length: > 0 })
+            {
+                result.AddRange(prefixArgs);
+            }
+            result.AddRange(arguments);
+            return result;
         }
 
         private readonly IProcessRunner _processRunner;
@@ -79,10 +98,7 @@ namespace Fujify.Services
 
             try
             {
-                string rawArgs = $"-Make -Model \"{filePath}\"";
-                string arguments = !string.IsNullOrEmpty(runner.Value.PrefixArgs)
-                    ? $"{runner.Value.PrefixArgs} {rawArgs}"
-                    : rawArgs;
+                var arguments = WithPrefixArgs(runner.Value.PrefixArgs, "-Make", "-Model", filePath);
 
                 var (exitCode, output, error) = _processRunner.Run(runner.Value.Command, arguments);
 
@@ -118,10 +134,8 @@ namespace Fujify.Services
             {
                 try
                 {
-                    string rawArgs = $"-Orientation# -n -s3 \"{filePath}\"";
-                    string arguments = !string.IsNullOrEmpty(runner.Value.PrefixArgs)
-                        ? $"{runner.Value.PrefixArgs} {rawArgs}"
-                        : rawArgs;
+                    var arguments = WithPrefixArgs(
+                        runner.Value.PrefixArgs, "-Orientation#", "-n", "-s3", filePath);
 
                     var (exitCode, output, _) = _processRunner.Run(runner.Value.Command, arguments);
                     if (exitCode == 0 && int.TryParse(output.Trim(), out int exifOrient) && exifOrient >= 1 && exifOrient <= 8)
@@ -151,10 +165,9 @@ namespace Fujify.Services
 
             try
             {
-                string rawArgs = $"-LensModel -Lens -FNumber -Aperture -ExposureTime -ShutterSpeed -ISO -FocalLength -DateTimeOriginal -CreateDate -Orientation \"{filePath}\"";
-                string arguments = !string.IsNullOrEmpty(runner.Value.PrefixArgs)
-                    ? $"{runner.Value.PrefixArgs} {rawArgs}"
-                    : rawArgs;
+                var arguments = WithPrefixArgs(runner.Value.PrefixArgs,
+                    "-LensModel", "-Lens", "-FNumber", "-Aperture", "-ExposureTime", "-ShutterSpeed",
+                    "-ISO", "-FocalLength", "-DateTimeOriginal", "-CreateDate", "-Orientation", filePath);
 
                 var (exitCode, output, error) = _processRunner.Run(runner.Value.Command, arguments);
                 if (exitCode == 0 && !string.IsNullOrWhiteSpace(output))
@@ -308,7 +321,7 @@ namespace Fujify.Services
         }
 
         private MetadataResult InjectMetadataWithExifTool(
-            (string Command, string? PrefixArgs) runner,
+            (string Command, string[]? PrefixArgs) runner,
             string dngFilePath,
             string? outputFolder,
             bool createBackup,
@@ -316,7 +329,12 @@ namespace Fujify.Services
             string? customOutputFilePath,
             string targetUniqueCameraModel)
         {
-            string baseArguments = BuildExifToolProfileArgs(targetUniqueCameraModel);
+            var arguments = new List<string>();
+            if (runner.PrefixArgs is { Length: > 0 })
+            {
+                arguments.AddRange(runner.PrefixArgs);
+            }
+            arguments.AddRange(BuildExifToolProfileArgs(targetUniqueCameraModel));
             bool useOutputPath = UsesSeparateOutputPath(
                 outputFolder, customOutputFilePath, dngFilePath);
             string? outputFilePath = null;
@@ -339,7 +357,8 @@ namespace Fujify.Services
                     }
                 }
 
-                baseArguments += $" -o \"{outputFilePath}\"";
+                arguments.Add("-o");
+                arguments.Add(outputFilePath);
             }
             else
             {
@@ -347,19 +366,16 @@ namespace Fujify.Services
                 {
                     if (!createBackup)
                     {
-                        baseArguments += " -overwrite_original_in_place";
+                        arguments.Add("-overwrite_original_in_place");
                     }
                 }
                 else
                 {
-                    baseArguments += " -overwrite_original";
+                    arguments.Add("-overwrite_original");
                 }
             }
 
-            string rawArgs = $"{baseArguments} \"{dngFilePath}\"";
-            string arguments = !string.IsNullOrEmpty(runner.PrefixArgs)
-                ? $"{runner.PrefixArgs} {rawArgs}"
-                : rawArgs;
+            arguments.Add(dngFilePath);
 
             try
             {
@@ -404,7 +420,7 @@ namespace Fujify.Services
         }
 
         private async Task<MetadataResult> InjectMetadataWithExifToolAsync(
-            (string Command, string? PrefixArgs) runner,
+            (string Command, string[]? PrefixArgs) runner,
             string dngFilePath,
             string? outputFolder,
             bool createBackup,
@@ -413,7 +429,12 @@ namespace Fujify.Services
             string targetUniqueCameraModel,
             CancellationToken cancellationToken)
         {
-            string baseArguments = BuildExifToolProfileArgs(targetUniqueCameraModel);
+            var arguments = new List<string>();
+            if (runner.PrefixArgs is { Length: > 0 })
+            {
+                arguments.AddRange(runner.PrefixArgs);
+            }
+            arguments.AddRange(BuildExifToolProfileArgs(targetUniqueCameraModel));
             bool useOutputPath = UsesSeparateOutputPath(
                 outputFolder, customOutputFilePath, dngFilePath);
             string? outputFilePath = null;
@@ -436,7 +457,8 @@ namespace Fujify.Services
                     }
                 }
 
-                baseArguments += $" -o \"{outputFilePath}\"";
+                arguments.Add("-o");
+                arguments.Add(outputFilePath);
             }
             else
             {
@@ -444,19 +466,16 @@ namespace Fujify.Services
                 {
                     if (!createBackup)
                     {
-                        baseArguments += " -overwrite_original_in_place";
+                        arguments.Add("-overwrite_original_in_place");
                     }
                 }
                 else
                 {
-                    baseArguments += " -overwrite_original";
+                    arguments.Add("-overwrite_original");
                 }
             }
 
-            string rawArgs = $"{baseArguments} \"{dngFilePath}\"";
-            string arguments = !string.IsNullOrEmpty(runner.PrefixArgs)
-                ? $"{runner.PrefixArgs} {rawArgs}"
-                : rawArgs;
+            arguments.Add(dngFilePath);
 
             try
             {
@@ -543,7 +562,7 @@ namespace Fujify.Services
             }
         }
 
-        public static (string Command, string? PrefixArgs)? FindExifToolRunner()
+        public static (string Command, string[]? PrefixArgs)? FindExifToolRunner()
         {
             string binaryName = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "exiftool.exe" : "exiftool";
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -607,7 +626,7 @@ namespace Fujify.Services
 
             foreach (var candidate in candidates)
             {
-                if (File.Exists(candidate)) return (candidate, (string?)null);
+                if (File.Exists(candidate)) return (candidate, (string[]?)null);
             }
 
             // On Windows: check system PATH as fallback
