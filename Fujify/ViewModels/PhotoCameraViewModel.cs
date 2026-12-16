@@ -4206,19 +4206,85 @@ namespace Fujify.ViewModels
             }
         }
 
+        private readonly object _disposeLock = new();
+        private Task? _disposeTask;
+
+        /// <summary>
+        /// Synchronous entry point for existing owners (using var in tests and hosts that cannot
+        /// await). Teardown is ordered and runs once: cancel synchronously, stop the session,
+        /// drain queued capture jobs, then dispose the platform service and shared resources.
+        /// Callers that can await should use <see cref="DisposeAsync"/> so they can observe it.
+        /// </summary>
         public void Dispose()
         {
+            _ = DisposeAsyncCore();
+        }
+
+        public ValueTask DisposeAsync() => new(DisposeAsyncCore());
+
+        private Task DisposeAsyncCore()
+        {
+            lock (_disposeLock)
+            {
+                _disposeTask ??= TeardownAsync();
+                return _disposeTask;
+            }
+        }
+
+        private async Task TeardownAsync()
+        {
+            // Cancel everything synchronously first so nothing can hand new work to services
+            // that are about to be disposed.
+            _sessionWanted = false;
+            Interlocked.Increment(ref _lifecycleGeneration);
+            CancelSessionRecovery();
+            CancelSelfTimer();
+            try { _sessionCts?.Cancel(); } catch (ObjectDisposedException) { }
+            try { _burstCts?.Cancel(); } catch (ObjectDisposedException) { }
+            try { _recordingTimerCts?.Cancel(); } catch (ObjectDisposedException) { }
             DisposeFotufilmControls();
             DisposeSpektrafilmControls();
-            CancelSelfTimer();
-            _selfTimerCts?.Dispose();
-            _recordingTimerCts?.Cancel();
-            _recordingTimerCts?.Dispose();
-            try { _burstCts?.Cancel(); } catch (ObjectDisposedException) { }
-            _burstCts?.Dispose();
+
+            try
+            {
+                // The session stop must finish before the service is disposed, and queued capture
+                // jobs must finish (their awaiters released) before the queue and service go away.
+                await StopCameraSessionAsync().ConfigureAwait(false);
+                await _captureQueue.DrainAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[PhotoCamera] Dispose teardown failed: {ex}");
+            }
+
+            try
+            {
+                ApplyBurstStatus(() =>
+                {
+                    ViewfinderBitmap = null;
+                    for (int i = 0; i < _viewfinderPool.Length; i++)
+                    {
+                        _viewfinderPool[i]?.Dispose();
+                        _viewfinderPool[i] = null;
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[PhotoCamera] Viewfinder disposal failed: {ex}");
+            }
+
             _captureQueue.Dispose();
-            _ = StopCameraSessionAsync();
             _cameraService?.Dispose();
+            _sessionCts?.Dispose();
+            _sessionCts = null;
+            _burstCts?.Dispose();
+            _burstCts = null;
+            _selfTimerCts?.Dispose();
+            _selfTimerCts = null;
+            _recordingTimerCts?.Dispose();
+            _recordingTimerCts = null;
+            try { _sessionGate.Dispose(); } catch (ObjectDisposedException) { }
         }
     }
 }

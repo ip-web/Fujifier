@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
@@ -164,6 +165,62 @@ public sealed class CameraLifecycleRecoveryTests : IDisposable
     }
 
     [Fact]
+    public async Task DisposeAsync_StopsSessionThenDisposesService_AndIsIdempotent()
+    {
+        using var fixture = new Fixture();
+        await fixture.Vm.StartCameraSessionAsync();
+
+        await fixture.Vm.DisposeAsync();
+
+        Assert.False(fixture.Fake.IsRunning);
+        Assert.Equal(1, fixture.Fake.StopCalls);
+        Assert.Equal(1, fixture.Fake.DisposeCalls);
+        var calls = fixture.Fake.Calls.ToArray();
+        int lastStop = Array.LastIndexOf(calls, "stop");
+        int dispose = Array.IndexOf(calls, "dispose");
+        Assert.True(lastStop >= 0 && dispose > lastStop, "the session must be stopped before the service is disposed");
+
+        await fixture.Vm.DisposeAsync();
+        await fixture.Vm.DisposeAsync();
+        Assert.Equal(1, fixture.Fake.DisposeCalls);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_DrainsQueuedCaptureWorkBeforeDisposingTheService()
+    {
+        using var fixture = new Fixture();
+        await fixture.Vm.StartCameraSessionAsync();
+
+        var queue = (CaptureProcessingQueue)typeof(PhotoCameraViewModel)
+            .GetField("_captureQueue", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(fixture.Vm)!;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        queue.Enqueue(async () =>
+        {
+            started.TrySetResult();
+            await release.Task;
+            fixture.Fake.Calls.Enqueue("job-done");
+        });
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        ValueTask dispose = fixture.Vm.DisposeAsync();
+
+        Assert.False(dispose.IsCompleted);
+        Assert.Equal(0, fixture.Fake.DisposeCalls);
+
+        release.TrySetResult();
+        await dispose.AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(1, fixture.Fake.DisposeCalls);
+        var calls = fixture.Fake.Calls.ToArray();
+        Assert.True(
+            Array.IndexOf(calls, "job-done") >= 0 &&
+            Array.IndexOf(calls, "job-done") < Array.IndexOf(calls, "dispose"),
+            "queued work must finish before the service is disposed");
+    }
+
+    [Fact]
     public async Task Startup_DisablesShutterAndBlocksCaptureUntilOpenCompletes()
     {
         using var fixture = new Fixture();
@@ -248,6 +305,8 @@ public sealed class CameraLifecycleRecoveryTests : IDisposable
         public string? LastRequestedLensId { get; private set; }
         public MobileCameraSettings? LastSettings { get; private set; }
         public bool IsRunning { get; private set; }
+        public ConcurrentQueue<string> Calls { get; } = new();
+        public int DisposeCalls { get; private set; }
         public TaskCompletionSource<bool>? StartGate { get; set; }
         public int CaptureCalls { get; private set; }
 
@@ -263,6 +322,7 @@ public sealed class CameraLifecycleRecoveryTests : IDisposable
             lock (_sync)
             {
                 StartCalls++;
+                Calls.Enqueue("start");
                 LastRequestedLensId = preferredLensId;
 
                 bool available = UnavailableStartsRemaining <= 0;
@@ -283,6 +343,7 @@ public sealed class CameraLifecycleRecoveryTests : IDisposable
             lock (_sync)
             {
                 StopCalls++;
+                Calls.Enqueue("stop");
                 IsRunning = false;
             }
             return Task.CompletedTask;
@@ -320,7 +381,14 @@ public sealed class CameraLifecycleRecoveryTests : IDisposable
         public Task<string?> StopVideoRecordingAsync(CancellationToken ct = default)
             => Task.FromResult<string?>(null);
 
-        public void Dispose() { }
+        public void Dispose()
+        {
+            lock (_sync)
+            {
+                DisposeCalls++;
+                Calls.Enqueue("dispose");
+            }
+        }
 
         private static MobileCameraCapabilities BuildCapabilities(float zoomRatio) => new()
         {
