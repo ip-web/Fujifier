@@ -146,3 +146,9 @@ The user accepted all owner-choice recommendations on 2026-12-16 and authorised 
 - Source `50daf9b`, merge `b5a4409`, tag `owner/lifetime-l2` -> `7c3326c`; dry-check exit 0, tree `7c04591b...`. 5 files, 3 commits.
 - Gate: Debug 0 warnings, 15 changed/related classes exit 0 (49.4 s), SMOKE 136/136 exit 0 (338.6 s), Native TRX 44/44, byte identity 6/6; independent review PASS WITH COMMENTS.
 - Comments: retouch source background reader race; missed `_cachedGradedBitmap = null` retire; custom LUT thumbnails clear unretired; DisposeAll requires owners cleared; presentation guarantee approximate; test gaps.
+### Additive ABI v10 (accepted decisions) — merged 00:06 (17 Dec)
+
+- **IE-013** cancel by hook flag, not text; **IE-007** lensfun -2/-3/-4 skip statuses + C# StatusMessage warning; **IE-011/D1-005** concise panic notice; **D1-003** checked flush/sync_all with partial-file cleanup; **D1-002** `gc_debug_finish` byte lengths. **ABI 9→10** lockstep incl. C#, tests/source pins, CI script + workflow greps, docs, fingerprint/snapshot. Guard tests added. IE-012/D1-001/D1-006 not in accepted scope.
+- Source `253ad7c`, merge `e012024`, tag `owner/abi-v10` -> `b1d64d4`; dry-check exit 0, tree `daaaa2f4...`. 22 files, 2 commits; four rebuilt tracked dnglab_ffi binaries included; greycard dll local only, fingerprint fc4c0037.
+- Gate: cargo tests (dnglab 3; greycard 99 + patch 27), verify fingerprint PASS, snapshot 742 files, Debug 0 warnings, 12 targeted classes exit 0, branch SMOKE 135/135, post-merge integration SMOKE 136/136 exit 0 (306.4 s), Native TRX 44/44, byte identity 6/6; independent review PASS WITH COMMENTS.
+- Comments: panic unhook stderr write could panic; win-arm64 DLL unstripped (12.24 MB); retry flush error masked; cosmetic warning text; zero-amount -3 warning; sync_all failure deletes otherwise valid DNG on unsupported FS.
