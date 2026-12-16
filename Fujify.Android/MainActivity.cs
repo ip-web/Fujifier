@@ -135,10 +135,16 @@ public class MainActivity : AvaloniaMainActivity
         {
             var ex = args.Exception;
             global::Android.Util.Log.Error("FujifierCrash", $"[Fujifier Crash Interceptor]: {ex}");
+            AppLog.Fatal("Android", "Unhandled exception", ex);
             try
             {
                 string logPath = Path.Combine(CacheDir?.AbsolutePath ?? "", "crash.log");
-                File.WriteAllText(logPath, ex.ToString());
+                var info = new FileInfo(logPath);
+                if (info.Exists && info.Length > 1024 * 1024)
+                {
+                    File.Move(logPath, logPath + ".old", overwrite: true);
+                }
+                File.AppendAllText(logPath, $"[{DateTime.UtcNow:O}] {ex}\n\n");
             }
             catch { }
         };
@@ -147,6 +153,7 @@ public class MainActivity : AvaloniaMainActivity
         {
             var ex = args.ExceptionObject as Exception;
             global::Android.Util.Log.Error("FujifierCrash", $"[Fujifier AppDomain Interceptor]: {ex}");
+            AppLog.Fatal("Android", "Unhandled exception", ex);
         };
 
         // Process any incoming share or view intent
