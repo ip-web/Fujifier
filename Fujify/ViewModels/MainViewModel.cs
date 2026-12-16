@@ -3602,6 +3602,25 @@ namespace Fujify.ViewModels
 
             bool destinationConflict = !isExactSameFilePath && !(isOriginallyTarget && isSameFolder && createBackup) && fileAlreadyExists;
             string finalDestFilePath = initialDestFilePath;
+            bool reservationHeld = false;
+
+            // Claim the destination and record the in-flight reservation in one lock scope so two
+            // concurrent jobs can never both write the same file. A path already claimed by another
+            // job falls back to a unique name, including when the user chose Overwrite for a
+            // pre-existing file - overwrite must never target a file another job is writing.
+            string ClaimDestination(string candidate)
+            {
+                lock (reservedOutputPaths)
+                {
+                    if (reservedOutputPaths.Contains(candidate))
+                    {
+                        return GetUniqueFilePath(candidate, reservedOutputPaths);
+                    }
+
+                    reservedOutputPaths.Add(candidate);
+                    return candidate;
+                }
+            }
 
             // Check for file conflict in the destination prior to conversion
             if (destinationConflict)
@@ -3654,21 +3673,18 @@ namespace Fujify.ViewModels
                     {
                         finalDestFilePath = GetUniqueFilePath(initialDestFilePath, reservedOutputPaths);
                     }
+                    reservationHeld = true;
                 }
                 else // Overwrite
                 {
-                    lock (reservedOutputPaths)
-                    {
-                        reservedOutputPaths.Add(initialDestFilePath);
-                    }
+                    finalDestFilePath = ClaimDestination(initialDestFilePath);
+                    reservationHeld = true;
                 }
             }
             else
             {
-                lock (reservedOutputPaths)
-                {
-                    reservedOutputPaths.Add(initialDestFilePath);
-                }
+                finalDestFilePath = ClaimDestination(initialDestFilePath);
+                reservationHeld = true;
             }
 
             try
@@ -3711,6 +3727,16 @@ namespace Fujify.ViewModels
             {
                 UpdateFileStatus(filePath, ex.Message, state: FileProcessingState.Error);
                 throw;
+            }
+            finally
+            {
+                if (reservationHeld)
+                {
+                    lock (reservedOutputPaths)
+                    {
+                        reservedOutputPaths.Remove(finalDestFilePath);
+                    }
+                }
             }
         }
 
