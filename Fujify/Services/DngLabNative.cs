@@ -821,8 +821,10 @@ namespace Fujify.Services
             float manualCaRed,
             float manualCaBlue,
             float manualVignette,
-            bool constrainCrop)
+            bool constrainCrop,
+            out string? warning)
         {
+            warning = null;
             if (!IsAvailable || src.Width < 4 || src.Height < 4)
             {
                 return src;
@@ -857,6 +859,13 @@ namespace Fujify.Services
 
                 if (rc != 0)
                 {
+                    if (rc < 0)
+                    {
+                        string text = Encoding.UTF8.GetString(errBuf).TrimEnd('\0', ' ', '\r', '\n');
+                        warning = string.IsNullOrWhiteSpace(text)
+                            ? $"Lens correction was skipped (native code {rc})."
+                            : text;
+                    }
                     return src;
                 }
 
@@ -872,6 +881,7 @@ namespace Fujify.Services
             }
             catch (EntryPointNotFoundException)
             {
+                warning = "Lens correction is not available in this native build.";
                 return src;
             }
             catch

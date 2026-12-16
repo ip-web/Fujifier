@@ -3776,7 +3776,13 @@ namespace Fujify.ViewModels
                 }
             }
 
-            DecodedLinearRaw corrected = RenderSupport.ApplyOpticalLensCorrectionIfEnabled(source, p);
+            DecodedLinearRaw corrected = RenderSupport.ApplyOpticalLensCorrectionIfEnabled(
+                source, p, out string? lensWarning);
+            if (!string.IsNullOrWhiteSpace(lensWarning))
+            {
+                string text = lensWarning!;
+                UiDispatch.Post(() => StatusMessage = text);
+            }
             lock (_lensCacheLock)
             {
                 if (isFull)
