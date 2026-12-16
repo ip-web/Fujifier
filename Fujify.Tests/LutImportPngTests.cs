@@ -19,6 +19,7 @@
 
 using System;
 using System.IO;
+using System.IO.Compression;
 using System.Text;
 using Fujify.Services.PhotoEditor;
 using SkiaSharp;
@@ -158,6 +159,85 @@ namespace Fujify.Tests
                 byte[] stored = File.ReadAllBytes(
                     Path.Combine(service.GetCustomLutDirectory(), spec.FileName));
                 Assert.Equal(source, stored);
+            }
+            finally
+            {
+                try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void Import_CubeFile_SizeLimitAccepts32MbAndRejectsOneByteMore()
+        {
+            string dir = TempDir();
+            try
+            {
+                const long limit = 32L * 1024 * 1024;
+                string atLimit = Path.Combine(dir, "AtLimit.cube");
+                string overLimit = Path.Combine(dir, "OverLimit.cube");
+                byte[] validCube = Encoding.UTF8.GetBytes(
+                    "LUT_3D_SIZE 2\n" +
+                    "0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n");
+                using (var fs = new FileStream(atLimit, FileMode.Create, FileAccess.Write))
+                {
+                    fs.Write(validCube);
+                    fs.SetLength(limit);
+                }
+                using (var fs = new FileStream(overLimit, FileMode.Create, FileAccess.Write))
+                {
+                    fs.SetLength(limit + 1);
+                }
+
+                var service = new OfficialLutService(dir);
+                CustomLutSpec spec = service.ImportCustomLutFile(atLimit);
+                Assert.Equal(2, spec.GridSize);
+
+                var ex = Assert.Throws<InvalidDataException>(
+                    () => service.ImportCustomLutFile(overLimit));
+                Assert.Equal("LUT file 'OverLimit.cube' exceeds 32 MB limit.", ex.Message);
+                Assert.DoesNotContain(service.GetCustomLuts(), s => s.Id == "OverLimit");
+            }
+            finally
+            {
+                try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void ParseAnyCube_GridSize256PassesTheSizeLimitButMustBeComplete()
+        {
+            var ex = Assert.Throws<InvalidDataException>(
+                () => OfficialLutService.ParseAnyCube(
+                    Encoding.UTF8.GetBytes("LUT_3D_SIZE 256\n"), out _));
+
+            Assert.Equal("Expected 256^3 (16777216) LUT entries, got 0.", ex.Message);
+        }
+
+        [Fact]
+        public void InstallFromZip_EntryOver16MbLimit_IsRejectedBeforeVerification()
+        {
+            string dir = TempDir();
+            try
+            {
+                Assert.NotEmpty(OfficialLutService.OfficialSpecs);
+                string entryPath = OfficialLutService.OfficialSpecs[0].ArchiveEntryPath;
+                string entryName = Path.GetFileName(entryPath);
+                string zipPath = Path.Combine(dir, "oversize.zip");
+                using (var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create))
+                {
+                    var entry = archive.CreateEntry(entryPath, CompressionLevel.NoCompression);
+                    using var stream = entry.Open();
+                    byte[] chunk = new byte[1024 * 1024];
+                    for (int i = 0; i < 17; i++)
+                    {
+                        stream.Write(chunk, 0, chunk.Length);
+                    }
+                }
+
+                var service = new OfficialLutService(Path.Combine(dir, "installed"));
+                var ex = Assert.Throws<InvalidDataException>(
+                    () => service.InstallFromZipOrFolder(zipPath));
+                Assert.Equal($"LUT entry '{entryName}' exceeds maximum allowed size.", ex.Message);
             }
             finally
             {
