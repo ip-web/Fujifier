@@ -20,6 +20,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -165,7 +166,7 @@ namespace Fujify.Services
         {
             string? storedKey = _settingsService.Settings.LicenseKey;
             string? storedEmail = _settingsService.Settings.LicenseeEmail ?? _settingsService.Settings.AccountEmail;
-            var offlineExpiry = _settingsService.Settings.OfflineTokenExpires;
+            var offlineExpiry = NormalizeUtc(_settingsService.Settings.OfflineTokenExpires);
 
             // 1. Check local / dev override key
             if (!string.IsNullOrWhiteSpace(storedKey))
@@ -306,7 +307,7 @@ namespace Fujify.Services
                 }
 
                 DateTime? offlineExpiry = null;
-                if (!string.IsNullOrWhiteSpace(res.OfflineExpires) && DateTime.TryParse(res.OfflineExpires, out var dt))
+                if (TryParseServerTimestampUtc(res.OfflineExpires, out var dt))
                 {
                     offlineExpiry = dt;
                 }
@@ -1141,7 +1142,7 @@ namespace Fujify.Services
             }
 
             // Check if offline entitlement token is valid
-            var offlineExpiry = _settingsService.Settings.OfflineTokenExpires;
+            var offlineExpiry = NormalizeUtc(_settingsService.Settings.OfflineTokenExpires);
             if (!forceNetwork && offlineExpiry.HasValue && offlineExpiry.Value > DateTime.UtcNow)
             {
                 return new LicenseActivationResult(true, null, _currentStatus);
@@ -1184,7 +1185,7 @@ namespace Fujify.Services
                             _settingsService.Settings.MaxActivations = verRes.MaxActivations;
                         }
 
-                        if (!string.IsNullOrWhiteSpace(verRes.OfflineExpires) && DateTime.TryParse(verRes.OfflineExpires, out var newExpiry))
+                        if (TryParseServerTimestampUtc(verRes.OfflineExpires, out var newExpiry))
                         {
                             _settingsService.Settings.OfflineToken = verRes.OfflineToken ?? _settingsService.Settings.OfflineToken;
                             _settingsService.Settings.OfflineTokenExpires = newExpiry;
@@ -1195,16 +1196,31 @@ namespace Fujify.Services
                     }
                 }
 
-                // If server explicitly returned 403 / 404 (e.g. license revoked or expired)
-                if (response.StatusCode == System.Net.HttpStatusCode.Forbidden ||
-                    response.StatusCode == System.Net.HttpStatusCode.NotFound)
+                // Only an explicit error code from the licensing API proves the key is dead.
+                // A bare 403 can come from a WAF/CDN and a bare 404 from a moved/misconfigured
+                // endpoint; those must not erase a license the user paid for.
+                string? errorCode = TryGetApiErrorCode(responseJson);
+                if (IsDefinitiveLicenseRejection(errorCode))
                 {
                     SetFreeState();
                     _settingsService.Settings.LicenseKey = null;
                     _settingsService.Settings.OfflineToken = null;
                     _settingsService.Save();
                     NotifyLicenseChanged();
-                    return new LicenseActivationResult(false, "License is no longer active on the server.");
+                    return new LicenseActivationResult(
+                        false,
+                        ParseApiErrorMessage(responseJson) ?? "License is no longer active on the server.");
+                }
+
+                if (response.StatusCode == System.Net.HttpStatusCode.Forbidden ||
+                    response.StatusCode == System.Net.HttpStatusCode.NotFound)
+                {
+                    // Keep the stored key and offline token; the session stays unverified
+                    // until a later verification gets a real API answer.
+                    return new LicenseActivationResult(
+                        false,
+                        $"License verification was inconclusive (HTTP {(int)response.StatusCode}); the stored license was kept.",
+                        _currentStatus);
                 }
 
                 if (offlineExpiry.HasValue && offlineExpiry.Value > DateTime.UtcNow)
@@ -1382,7 +1398,7 @@ namespace Fujify.Services
             }
             if (offlineExpiry.HasValue)
             {
-                _settingsService.Settings.OfflineTokenExpires = offlineExpiry.Value;
+                _settingsService.Settings.OfflineTokenExpires = NormalizeUtc(offlineExpiry.Value)!.Value;
             }
             _settingsService.Settings.LosslessCompression = true;
             _settingsService.Settings.MaxConcurrentConversions = Common.DrivePerformanceHelper.GetOptimalConversionConcurrency(null, 0, true);
@@ -1415,6 +1431,53 @@ namespace Fujify.Services
                 url = "https://fujifier.cc/wp-json/fujifier/v1";
             }
             return url.TrimEnd('/');
+        }
+
+        /// <summary>
+        /// Parses a license-server timestamp as an absolute UTC instant. Server timestamps are
+        /// ISO-8601 with a zone designator ("Z" or an offset); parsing them with the current
+        /// culture could swap day/month, and a plain <see cref="DateTime.TryParse(string, out DateTime)"/>
+        /// turns "Z" into local wall-clock time whose ticks then get compared against UtcNow.
+        /// </summary>
+        internal static bool TryParseServerTimestampUtc(string? value, out DateTime utc)
+        {
+            utc = default;
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return false;
+            }
+
+            if (!DateTimeOffset.TryParse(
+                    value,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.AllowWhiteSpaces | DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                    out var parsed))
+            {
+                return false;
+            }
+
+            utc = parsed.UtcDateTime;
+            return true;
+        }
+
+        /// <summary>
+        /// Normalizes a value that may have been persisted by an older build as local or
+        /// unspecified kind so every comparison against <see cref="DateTime.UtcNow"/> is
+        /// a UTC-to-UTC tick comparison.
+        /// </summary>
+        internal static DateTime? NormalizeUtc(DateTime? value)
+        {
+            if (!value.HasValue)
+            {
+                return null;
+            }
+
+            return value.Value.Kind switch
+            {
+                DateTimeKind.Utc => value.Value,
+                DateTimeKind.Local => value.Value.ToUniversalTime(),
+                _ => DateTime.SpecifyKind(value.Value, DateTimeKind.Utc)
+            };
         }
 
         private static string? ParseApiErrorMessage(string json)
@@ -1451,6 +1514,44 @@ namespace Fujify.Services
             catch { }
 
             return null;
+        }
+
+        /// <summary>Returns the API's machine-readable "code" field, if present.</summary>
+        internal static string? TryGetApiErrorCode(string? json)
+        {
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return null;
+            }
+
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    return null;
+                }
+
+                foreach (JsonProperty property in doc.RootElement.EnumerateObject())
+                {
+                    if (property.Name.Equals("code", StringComparison.OrdinalIgnoreCase) &&
+                        property.Value.ValueKind == JsonValueKind.String)
+                    {
+                        return property.Value.GetString();
+                    }
+                }
+            }
+            catch { }
+
+            return null;
+        }
+
+        /// <summary>Error codes that mean the server has definitively rejected this license.</summary>
+        internal static bool IsDefinitiveLicenseRejection(string? errorCode)
+        {
+            return string.Equals(errorCode, "license_inactive", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(errorCode, "license_expired", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(errorCode, "invalid_license_key", StringComparison.OrdinalIgnoreCase);
         }
 
         }

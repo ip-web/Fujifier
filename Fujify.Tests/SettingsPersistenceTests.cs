@@ -52,6 +52,30 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void SettingsService_Save_LeavesNoTempFileAndWritesUtf8WithoutBom()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"settings_test_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+
+            try
+            {
+                var service = new SettingsService(settingsFile);
+                service.Settings.Language = "fr";
+                service.Save();
+
+                Assert.False(File.Exists(settingsFile + ".tmp"));
+                byte[] bytes = File.ReadAllBytes(settingsFile);
+                Assert.False(bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF);
+                Assert.Equal("fr", new SettingsService(settingsFile).Settings.Language);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
         public void SettingsService_Load_RecoversFromBak_WhenPrimaryMissing()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"settings_test_{Guid.NewGuid():N}");
@@ -261,6 +285,74 @@ namespace Fujify.Tests
                 vm.SelectGeneralTabCommand.Execute(null);
                 Assert.Equal(PreferencesTab.General, vm.SelectedTab);
                 Assert.True(vm.IsGeneralTabSelected);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
+        public void SettingsService_Load_UnknownEnumValue_KeepsOtherSettingsAndFallsBackToDefault()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"settings_tolerant_enum_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+
+            try
+            {
+                File.WriteAllText(settingsFile, """
+                    {
+                        "Language": "ja",
+                        "LicenseKey": "FUJI-KEEP-THIS-KEY",
+                        "WindowWidth": 1280,
+                        "ViewportRendering": "Gpu2"
+                    }
+                    """);
+
+                var service = new SettingsService(settingsFile);
+
+                Assert.Null(service.Settings.ViewportRendering);
+                Assert.Equal("ja", service.Settings.Language);
+                Assert.Equal("FUJI-KEEP-THIS-KEY", service.Settings.LicenseKey);
+                Assert.Equal(1280, service.Settings.WindowWidth);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
+        public void SettingsService_Load_OneBadProperty_KeepsKnownGoodSettings()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"settings_tolerant_field_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+
+            try
+            {
+                File.WriteAllText(settingsFile, """
+                    {
+                        "Language": "de",
+                        "LicenseKey": "FUJI-KEEP-THIS-KEY",
+                        "WindowWidth": "wide",
+                        "WindowHeight": 900,
+                        "LibraryFolders": ["D:\\Photo Library"],
+                        "BackupOriginalFile": false
+                    }
+                    """);
+
+                var service = new SettingsService(settingsFile);
+
+                Assert.Equal("de", service.Settings.Language);
+                Assert.Equal("FUJI-KEEP-THIS-KEY", service.Settings.LicenseKey);
+                Assert.Equal(900, service.Settings.WindowHeight);
+                Assert.Equal(new[] { "D:\\Photo Library" }, service.Settings.LibraryFolders);
+                Assert.False(service.Settings.BackupOriginalFile);
+                // The bad property alone falls back to its default.
+                Assert.Equal(1180, service.Settings.WindowWidth);
+                Assert.Empty(Directory.GetFiles(tempDir, "settings.json.corrupt_*"));
             }
             finally
             {

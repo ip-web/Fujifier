@@ -462,7 +462,9 @@ namespace Fujify.Services
 
         public async Task<bool> ShowConfirmationAsync(Window? owner, string title, string message, string? confirmText = null, string? cancelText = null)
         {
-            if (Application.Current == null) return true;
+            // Without a UI there is nobody to consent. Destructive callers must not treat
+            // a headless/quick-process context as "yes" (the conflict prompt already skips).
+            if (Application.Current == null) return false;
 
             if (!Dispatcher.UIThread.CheckAccess())
             {
@@ -475,7 +477,7 @@ namespace Fujify.Services
 
             if (targetOwner == null && singleViewLifetime?.MainView == null)
             {
-                return true;
+                return false;
             }
 
             if (IsMobileOrSingleView || targetOwner == null)

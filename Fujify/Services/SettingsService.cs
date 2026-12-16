@@ -21,6 +21,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -35,8 +37,73 @@ namespace Fujify.Services
             AllowTrailingCommas = true,
             ReadCommentHandling = JsonCommentHandling.Skip,
             NumberHandling = JsonNumberHandling.AllowReadingFromString,
-            Converters = { new JsonStringEnumConverter<ViewportRenderingPreference>() }
+            Converters = { new TolerantNullableEnumConverter<ViewportRenderingPreference>() }
         };
+
+        /// <summary>
+        /// Reads a nullable enum from a string (or number) and returns null for values this
+        /// build does not know. A settings file written by a newer release, or edited by
+        /// hand, must not make the whole document unreadable.
+        /// </summary>
+        private sealed class TolerantNullableEnumConverter<TEnum> : JsonConverter<TEnum?> where TEnum : struct, Enum
+        {
+            public override TEnum? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+            {
+                switch (reader.TokenType)
+                {
+                    case JsonTokenType.Null:
+                        return null;
+                    case JsonTokenType.String:
+                        string? text = reader.GetString();
+                        if (!string.IsNullOrWhiteSpace(text) &&
+                            Enum.TryParse<TEnum>(text, ignoreCase: true, out var value) &&
+                            Enum.IsDefined(value))
+                        {
+                            return value;
+                        }
+                        return null;
+                    case JsonTokenType.Number:
+                        if (reader.TryGetInt32(out int number) &&
+                            Enum.IsDefined(typeof(TEnum), number))
+                        {
+                            return (TEnum)Enum.ToObject(typeof(TEnum), number);
+                        }
+                        return null;
+                    default:
+                        reader.Skip();
+                        return null;
+                }
+            }
+
+            public override void Write(Utf8JsonWriter writer, TEnum? value, JsonSerializerOptions options)
+            {
+                if (value.HasValue)
+                {
+                    writer.WriteStringValue(value.Value.ToString());
+                }
+                else
+                {
+                    writer.WriteNullValue();
+                }
+            }
+        }
+
+        private static readonly Dictionary<string, PropertyInfo> SettingsProperties = CreateSettingsPropertyMap();
+
+        private static Dictionary<string, PropertyInfo> CreateSettingsPropertyMap()
+        {
+            var map = new Dictionary<string, PropertyInfo>(StringComparer.OrdinalIgnoreCase);
+            foreach (PropertyInfo property in typeof(AppSettings).GetProperties(BindingFlags.Public | BindingFlags.Instance))
+            {
+                var ignore = property.GetCustomAttribute<JsonIgnoreAttribute>();
+                if (ignore != null && ignore.Condition == JsonIgnoreCondition.Always)
+                {
+                    continue;
+                }
+                map[property.Name] = property;
+            }
+            return map;
+        }
 
         private readonly object _ioLock = new();
         private readonly string _settingsFilePath;
@@ -201,7 +268,7 @@ namespace Fujify.Services
                         continue;
                     }
 
-                    var parsed = JsonSerializer.Deserialize<AppSettings>(json, SerializerOptions);
+                    var parsed = DeserializeSettingsTolerant(json);
                     if (parsed != null)
                     {
                         MigrateLegacyViewportRendering(json, parsed);
@@ -250,6 +317,54 @@ namespace Fujify.Services
 
                 _settings = new AppSettings();
             }
+        }
+
+        /// <summary>
+        /// Deserializes the settings object one top-level property at a time. A wrong-typed
+        /// property (for example <c>"WindowWidth": "wide"</c>) or an unknown enum value only
+        /// falls back to the default for that property; every other valid setting, including
+        /// license state and library folders, is kept. Malformed JSON still throws so the
+        /// existing backup/corrupt-file recovery in <see cref="LoadInternal"/> can run.
+        /// </summary>
+        private static AppSettings DeserializeSettingsTolerant(string json)
+        {
+            using JsonDocument document = JsonDocument.Parse(json, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip
+            });
+
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                throw new JsonException("Settings JSON root must be an object.");
+            }
+
+            var settings = new AppSettings();
+            foreach (JsonProperty property in document.RootElement.EnumerateObject())
+            {
+                if (!SettingsProperties.TryGetValue(property.Name, out PropertyInfo? target))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    string singleJson = "{" + JsonSerializer.Serialize(property.Name) + ":" +
+                                        property.Value.GetRawText() + "}";
+                    AppSettings? partial = JsonSerializer.Deserialize<AppSettings>(singleJson, SerializerOptions);
+                    if (partial != null)
+                    {
+                        target.SetValue(settings, target.GetValue(partial));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine(
+                        $"[SettingsService] Ignoring invalid value for '{property.Name}': {ex.Message}");
+                }
+            }
+
+            return settings;
         }
 
         private static void MigrateLegacyViewportRendering(string json, AppSettings settings)
@@ -385,8 +500,10 @@ namespace Fujify.Services
 
                 string bakPath = _settingsFilePath + ".bak";
 
-                // 1. Atomic write to temporary file
-                File.WriteAllText(tempPath, json);
+                // 1. Write to temporary file and flush the data to disk before the rename.
+                // Without the flush a power loss can leave the renamed file zero-length or
+                // truncated even though the directory entry for the new name survived.
+                WriteAllTextDurable(tempPath, json);
 
                 // 2. Backup previous valid settings file
                 if (File.Exists(_settingsFilePath))
@@ -424,7 +541,7 @@ namespace Fujify.Services
                             string localDir = Path.Combine(localApp, "Fujifier");
                             Directory.CreateDirectory(localDir);
                             string localPath = Path.Combine(localDir, "settings.json");
-                            File.WriteAllText(localPath, mirrorJson);
+                            WriteMirrorAtomically(localPath, mirrorJson);
                             RestrictFilePermissionsIfUnix(localPath);
                         }
                     }
@@ -439,7 +556,7 @@ namespace Fujify.Services
                             string userDir = Path.Combine(userProfile, ".fujifier");
                             Directory.CreateDirectory(userDir);
                             string userPath = Path.Combine(userDir, "settings.json");
-                            File.WriteAllText(userPath, mirrorJson);
+                            WriteMirrorAtomically(userPath, mirrorJson);
                             RestrictFilePermissionsIfUnix(userPath);
                         }
                     }
@@ -468,6 +585,40 @@ namespace Fujify.Services
             }
             catch { }
             return json;
+        }
+
+        /// <summary>
+        /// Writes UTF-8 (no BOM) contents and forces them to disk before returning. Mirrors
+        /// and the primary settings file use this so a rename never commits data that the
+        /// OS still holds only in its write cache.
+        /// </summary>
+        private static void WriteAllTextDurable(string path, string contents)
+        {
+            byte[] bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(contents);
+            using var stream = new FileStream(path, new FileStreamOptions
+            {
+                Mode = FileMode.Create,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                Options = FileOptions.WriteThrough
+            });
+            stream.Write(bytes, 0, bytes.Length);
+            stream.Flush(flushToDisk: true);
+        }
+
+        private static void WriteMirrorAtomically(string path, string contents)
+        {
+            string tempPath = path + ".tmp";
+            try
+            {
+                WriteAllTextDurable(tempPath, contents);
+                File.Move(tempPath, path, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                throw;
+            }
         }
 
         private static void RestrictFilePermissionsIfUnix(string filePath)
