@@ -263,3 +263,14 @@
 - Final full gate on integration: Debug win-x64 build 0 warnings; SMOKE 135/135 exit 0 (291.3 s, `TestResults/overnight-final-smoke.csv`); Native TRX 44/44 passed, 0 skipped (`trx-final-native/final-native.trx`); six byte-identity hashes unchanged; dry-check exit 0, tree `3733985ea1440bd20ded093bfee83e4906da7dd9`.
 - Tags present: overnight/batch-W1, 2, 16, 17, 8, 9, 10, 12, 13, 6, 5, 4, 19, 11, 14, 3, 7.
 - Master still 1154c28, tracked-clean; all work only on overnight/integration; nothing pushed. Cleanup: test_files/native DLL copies removed from completed worktrees after the final gate; worktrees/branches/tags kept.
+## Owner-decision phase — accepted decisions (started 2026-12-16 21:29)
+
+The user accepted all owner-choice recommendations and said "ok start the work": implement **lifetime and ABI batches → UX batch → CI/release → flagged follow-ups**.
+
+### Lifetime L3 — accepted decisions, merged 22:55
+
+- Decisions applied: **C2-003 / IA-002** (non-blocking viewport Dispose: cancel/detach, deferred handle release via TeardownTask), **C2-005** (single oversized viewport slot stays as sole resident; logged once), **C1-005** (remove unused request flags and document). **C1-006** remains deferred per decision; no code change.
+- Source 7cf4910a4fbea6a37b8ae60967a101f2ad18f7f2, 1 commit, 28 files +362/-107; worked in its own branch from e237448. Implementation and diff review both SubQ Savant max.
+- Gate: Debug build 0 warnings, Release test build 0; 18 changed Fast/Native/Slow classes exit 0 (184.9 s) plus changed Study class GreyCardViewportTransitionStudyTests exit 0 (43.5 s); SMOKE 135/135 exit 0 (283.9 s); Native TRX 44/44 passed, 0 skipped; byte identity 6/6.
+- Review: PASS WITH COMMENTS. Comments: TeardownTask read before first Dispose can return completed() / concurrent second Dispose doesn't join; teardown TCS completed in finally even if Destroy throws; view-detach discards teardown task (lifecycle gate still blocks); resident guard redundant; class summary stale; AppLog.Warn sync I/O under render lock; test sync context not restored; LENS_MAINTENANCE/stale flag docs.
+- Merge `1667f942e8a56c702cf10a38c25dedaa535034dd` (--no-ff), tag `owner/lifetime-l3` -> `dca97391ca5d7fd25e8e4dd57d7c56fb3ecbc26d`. Dry-check exit 0, tree `139799da74755a1ecb4e4bf255192892f2b7dfea`.

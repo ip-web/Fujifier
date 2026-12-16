@@ -1,6 +1,6 @@
 # Overnight fix report - FujifyNET code-review plan
 
-Status: **COMPLETE - review queue exhausted** at 2026-12-16 20:13 Europe/Paris. The original 9h window ended 11:38 after batch 6; the user said "continue from Batch 5" and authorised "as much parallelisation as possible as long as safe". All planned queue batches were processed; the only outstanding items are the explicitly recorded needs-owner / Rust / deferred rows below. Current integration tip: `overnight/integration` after the final docs commit (see git log -1).
+Status: **review queue complete; owner-decision implementation in progress** at 2026-12-16 22:55 Europe/Paris. All planned queue batches were processed (see below). The user then accepted all owner-choice recommendations and said "ok start the work": implementing lifetime and ABI batches -> UX -> CI/release -> flagged follow-ups. Lifetime L3 is merged; remaining accepted decisions are pending. Current integration tip: `overnight/integration` after docs commits (see git log -1).
 
 Master was **not** modified (still `1154c28`); nothing was pushed. `overnight/integration` branches from `master` @ `1154c28` and every merged batch is a `--no-ff` merge tagged `overnight/batch-<id>`.
 
@@ -128,3 +128,14 @@ Batch 13 review comments: MainView lifecycle coverage is static after the thread
  Batch 5 review comments: AppLog.Redact lacks RegexOptions.CultureInvariant (tr-TR misses API_KEY/AUTHORIZATION/BASIC); cookie/session/URL-userinfo redaction gaps; multi-instance append loss and racy length check; prune failure swallowed; HttpClient timeout now OCE; shared error-field race; eager native version loads; failure details hidden in some post-export modes; Hijri regex test weakness; log file permissions; several fixed rows lack dedicated tests; mobile edits unverified.
  Batch 4 review comments: projective mask maps are first-order (Jacobian at center/one brush radius; exact for affine quarter turns); native-backed tests early-return without native/test RAW; LocalMaskEnhancements allocation assert can flake; overlay clamp and MaxMasks=16 applied.
  Batch 19 review comments: TESTING.md disk arithmetic mismatch; stale pixel-format comment; trailing whitespace; stale OkLabColorMath summary; dead render_gpu binaries remain committed; AppInfo uses AssemblyVersion; 12 rows deferred. Batch 11 comments: XMP cache overflow clear-all/same-tick miss; 5000-file cap silent to user; WaitAsync ODE window; no export byte-exact assertion; no symlink-file retention test. Batch 14 comments as above. Batch 3 review comments: overlapping export generation clobber; ReleaseRetouchSourceForImage gated sync; Capabilities/NativeHandle gate-block; viewport NativeHandle escape not lease-protected; ProbeSize release outside gate; test fidelity changes. Batch 7 review comments: IA-004 IsRendering save/restore race; concurrent detection commands; generation read order; catch scope around SetView/Render; Fail waits for render lock and gate-held render can block UI; scratch pool retention; Study timing includes render; coverage gaps.
+
+## Owner-decision implementation phase
+
+The user accepted all owner-choice recommendations on 2026-12-16 and authorised starting the work in the order: **lifetime and ABI batches → UX → CI/release → flagged follow-ups**.
+
+### Lifetime L3 (accepted decisions) — merged 22:55
+
+- **C2-003 / IA-002** non-blocking viewport Dispose (cancel/detach, deferred handle release via TeardownTask; ReplaceActiveImages chains it); **C2-005** single oversized viewport slot allowed as sole resident (logged once); **C1-005** unused request flags removed and documented. C1-006 deferred.
+- Source `7cf4910`, merge `1667f94`, tag `owner/lifetime-l3` -> `dca9739`; dry-check exit 0, tree `139799da...`. 28 files +362/-107.
+- Gate: Debug 0 warnings, 18 changed Fast/Native/Slow classes exit 0 (184.9 s) + changed Study class exit 0 (43.5 s), SMOKE 135/135 exit 0 (283.9 s), Native TRX 44/44, byte identity 6/6; independent review PASS WITH COMMENTS.
+- Review comments: TeardownTask/concurrent-Dispose edge cases; teardown TCS in finally even if Destroy throws; detach discards teardown task; stale comments; AppLog.Warn under render lock; test sync context not restored; LENS_MAINTENANCE leftover flag references.
