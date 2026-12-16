@@ -562,6 +562,18 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void PhotoEditorView_UndoRedoShortcutGuard_LeavesTextInputAndModalsAlone()
+        {
+            Assert.True(Views.PhotoEditorView.ShouldHandleUndoRedo(isTextInputSource: false, isEditorModalOpen: false));
+            Assert.False(Views.PhotoEditorView.ShouldHandleUndoRedo(isTextInputSource: true, isEditorModalOpen: false));
+            Assert.False(Views.PhotoEditorView.ShouldHandleUndoRedo(isTextInputSource: false, isEditorModalOpen: true));
+            Assert.False(Views.PhotoEditorView.ShouldHandleUndoRedo(isTextInputSource: true, isEditorModalOpen: true));
+
+            Assert.False(Views.PhotoEditorView.IsTextInputSource(null));
+            Assert.False(Views.PhotoEditorView.IsTextInputSource("not a visual"));
+        }
+
+        [Fact]
         public void FilmSimulationDropdownAndMiniatureBrowser_DownsamplesAndSyncsSelection()
         {
             const int srcW = 320, srcH = 200;

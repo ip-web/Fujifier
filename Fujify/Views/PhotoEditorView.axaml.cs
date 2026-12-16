@@ -223,6 +223,28 @@ namespace Fujify.Views
             return 0.0;
         }
 
+        internal static bool ShouldHandleUndoRedo(bool isTextInputSource, bool isEditorModalOpen)
+            => !isTextInputSource && !isEditorModalOpen;
+
+        internal static bool IsTextInputSource(object? source)
+        {
+            if (source is TextBox or NumericUpDown) return true;
+            if (source is Visual visual)
+            {
+                return visual.FindAncestorOfType<TextBox>(includeSelf: true) != null
+                    || visual.FindAncestorOfType<NumericUpDown>(includeSelf: true) != null;
+            }
+            return false;
+        }
+
+        private bool IsEditorModalOpen =>
+            _boundVm != null && (
+                _boundVm.IsExportModalOpen ||
+                _boundVm.IsLutSetupOpen ||
+                _boundVm.IsCopySettingsModalOpen ||
+                _boundVm.IsImportTextRecipeModalOpen ||
+                _boundVm.IsSaveRecipePromptOpen);
+
         private void InspectorSlider_PointerPressed(object? sender, PointerPressedEventArgs e)
         {
             if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
@@ -509,9 +531,11 @@ namespace Fujify.Views
             if (!IsEffectivelyVisible || !IsHitTestVisible || Opacity < 0.5 || _boundVm == null || !_boundVm.HasSelectedPhoto) return;
 
             bool ctrlOrCmd = (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Meta)) != 0;
+            bool isTextInput = IsTextInputSource(e.Source);
+            bool isModalOpen = IsEditorModalOpen;
             if (!ctrlOrCmd)
             {
-                if (_boundVm.IsMaskMode && e.Source is not TextBox)
+                if (_boundVm.IsMaskMode && !isTextInput && !isModalOpen)
                 {
                     if (e.Key == Key.O)
                     {
@@ -531,6 +555,8 @@ namespace Fujify.Views
                 }
                 return;
             }
+
+            if (!ShouldHandleUndoRedo(isTextInput, isModalOpen)) return;
 
             bool shift = (e.KeyModifiers & KeyModifiers.Shift) != 0;
             if (e.Key == Key.Z && !shift)
