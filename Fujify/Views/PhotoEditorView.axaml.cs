@@ -76,6 +76,8 @@ namespace Fujify.Views
         private double _appliedScale = 1.0;
         private int _lastRefWidth;
         private int _lastRefHeight;
+        private bool _isPinching;
+        private double _pinchStartDipScale;
 
         private Fujify.Controls.TouchSliderScrollGuard? _sliderScrollGuard;
         private readonly System.Collections.Generic.List<(Control Control, double Opacity, bool IsHitTestVisible)> _soloHiddenVisuals = new();
@@ -235,6 +237,11 @@ namespace Fujify.Views
             _cropHandleR = this.FindControl<Border>("CropHandleR");
             if (_viewportHost != null)
             {
+                // B1-005: pinch-to-zoom on touch devices. Scale is cumulative for
+                // the gesture, so the scale captured at its first event is the base.
+                _viewportHost.GestureRecognizers.Add(new PinchGestureRecognizer());
+                _viewportHost.Pinch += Viewport_Pinch;
+                _viewportHost.PinchEnded += Viewport_PinchEnded;
                 _viewportHost.SizeChanged += (_, _) =>
                 {
                     SyncViewportTransform(anchorToCenterOnZoomChange: false);
@@ -791,6 +798,39 @@ namespace Fujify.Views
             return (anchorX - imgX * newScale, anchorY - imgY * newScale);
         }
 
+        /// <summary>
+        /// B1-003: 100% zoom means one image pixel per device pixel, so the DIP
+        /// transform scale is the user-facing zoom divided by the render scaling.
+        /// </summary>
+        internal static double ComputeDipScale(double zoomLevel, double dpiScale)
+        {
+            double scale = double.IsFinite(dpiScale) && dpiScale > 0.1 ? dpiScale : 1.0;
+            return zoomLevel / scale;
+        }
+
+        /// <summary>Inverse of <see cref="ComputeDipScale"/>: DIP scale to user-facing zoom.</summary>
+        internal static double ComputeZoomLevel(double dipScale, double dpiScale)
+        {
+            double scale = double.IsFinite(dpiScale) && dpiScale > 0.1 ? dpiScale : 1.0;
+            return dipScale * scale;
+        }
+
+        /// <summary>
+        /// B1-005: PinchEventArgs.Scale is cumulative since the gesture started, so
+        /// the DIP scale to apply is the gesture-start scale times that cumulative value.
+        /// </summary>
+        internal static double ComputePinchDipScale(double startDipScale, double cumulativeScale)
+        {
+            if (!double.IsFinite(cumulativeScale) || cumulativeScale <= 0) return startDipScale;
+            return startDipScale * cumulativeScale;
+        }
+
+        private double GetRenderScaling()
+        {
+            double dpiScale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
+            return double.IsFinite(dpiScale) && dpiScale > 0.1 ? dpiScale : 1.0;
+        }
+
         private void SyncViewportTransform(bool anchorToCenterOnZoomChange)
         {
             if (_boundVm == null || _viewportHost == null || _previewImage == null || _imageStageCanvas == null) return;
@@ -809,8 +849,8 @@ namespace Fujify.Views
 
             double vpW = Math.Max(100.0, _viewportHost.Bounds.Width);
             double vpH = Math.Max(100.0, _viewportHost.Bounds.Height);
-            double dpiScale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
-            if (!double.IsFinite(dpiScale) || dpiScale <= 0.1) dpiScale = 1.0;
+            double dpiScale = GetRenderScaling();
+            _boundVm.SetDevicePixelScale(dpiScale);
             _boundVm.SetViewportPhysicalSize(
                 Math.Max(100, (int)Math.Ceiling(vpW * dpiScale)),
                 Math.Max(100, (int)Math.Ceiling(vpH * dpiScale)));
@@ -849,7 +889,9 @@ namespace Fujify.Views
                 return;
             }
 
-            double targetScale = _boundVm.ZoomLevel;
+            // B1-003: ZoomLevel is user-facing (100% = one image pixel per device
+            // pixel); the matrix transform works in DIPs.
+            double targetScale = ComputeDipScale(_boundVm.ZoomLevel, dpiScale);
             if (anchorToCenterOnZoomChange && Math.Abs(targetScale - _appliedScale) > 1e-6 && _appliedScale > 0)
             {
                 var anchored = ComputeAnchoredZoomPan(
@@ -1300,17 +1342,23 @@ namespace Fujify.Views
             }
         }
 
-        private void ZoomAtPoint(double newScale, Point focalPoint)
+        private void ZoomAtPoint(double zoomLevel, Point focalPoint)
         {
             if (_boundVm == null || _viewportHost == null || _imageStageCanvas == null) return;
             int refW = _boundVm.ReferencePixelWidth;
             int refH = _boundVm.ReferencePixelHeight;
             if (refW <= 0 || refH <= 0) return;
 
+            double dpiScale = GetRenderScaling();
             double vpW = Math.Max(100.0, _viewportHost.Bounds.Width);
             double vpH = Math.Max(100.0, _viewportHost.Bounds.Height);
-            double oldScale = _appliedScale > 0 ? _appliedScale : _boundVm.EffectiveZoomScale;
-            double clampedScale = Math.Clamp(newScale, 0.05, 6.0);
+            double oldScale = _appliedScale > 0
+                ? _appliedScale
+                : ComputeDipScale(_boundVm.EffectiveZoomScale, dpiScale);
+            // Clamp in the user-facing space, then derive the DIP scale the matrix
+            // applies, so ZoomLevel and the transform never disagree.
+            double clampedZoom = Math.Clamp(zoomLevel, 0.05, 6.0);
+            double clampedScale = ComputeDipScale(clampedZoom, dpiScale);
 
             var anchored = ComputeAnchoredZoomPan(
                 focalPoint.X, focalPoint.Y, _panX, _panY, oldScale, clampedScale);
@@ -1321,8 +1369,30 @@ namespace Fujify.Views
 
             // Apply MatrixTransform immediately in the exact same UI pass, then sync VM zoom state before ROI check
             ApplyMatrix(clampedScale, _panX, _panY);
-            _boundVm.SetCustomZoom(clampedScale);
+            _boundVm.SetCustomZoom(clampedZoom);
             NotifyViewportRoi(vpW, vpH, refW, refH, clampedScale);
+        }
+
+        private void Viewport_Pinch(object? sender, PinchEventArgs e)
+        {
+            if (_boundVm == null || _viewportHost == null) return;
+            if (!_isPinching)
+            {
+                _isPinching = true;
+                _pinchStartDipScale = _appliedScale > 0
+                    ? _appliedScale
+                    : ComputeDipScale(_boundVm.EffectiveZoomScale, GetRenderScaling());
+            }
+            double dpiScale = GetRenderScaling();
+            double dipScale = ComputePinchDipScale(_pinchStartDipScale, e.Scale);
+            ZoomAtPoint(ComputeZoomLevel(dipScale, dpiScale), e.ScaleOrigin);
+            e.Handled = true;
+        }
+
+        private void Viewport_PinchEnded(object? sender, PinchEndedEventArgs e)
+        {
+            _isPinching = false;
+            e.Handled = true;
         }
 
         private void OnViewSizeChanged(object? sender, SizeChangedEventArgs e)
@@ -1543,8 +1613,9 @@ namespace Fujify.Views
             double delta = Math.Abs(e.Delta.Y) > 1e-4 ? e.Delta.Y : e.Delta.X;
             if (Math.Abs(delta) > 1e-4)
             {
-                double newScale = _appliedScale * Math.Pow(1.15, delta);
-                ZoomAtPoint(newScale, e.GetPosition(_viewportHost));
+                double dpiScale = GetRenderScaling();
+                double newZoom = ComputeZoomLevel(_appliedScale, dpiScale) * Math.Pow(1.15, delta);
+                ZoomAtPoint(newZoom, e.GetPosition(_viewportHost));
             }
 
             e.Handled = true;
@@ -1616,6 +1687,8 @@ namespace Fujify.Views
         private void Viewport_PointerPressed(object? sender, PointerPressedEventArgs e)
         {
             if (_viewportHost == null || _boundVm == null || !_boundVm.HasSelectedPhoto) return;
+            // A pinch owns the contacts: pan, mask, crop and brush handling stay out.
+            if (_isPinching) return;
             if (TryBeginBrushResize(e)) return;
             var props = e.GetCurrentPoint(_viewportHost).Properties;
             if (!props.IsLeftButtonPressed) return;
@@ -1714,6 +1787,7 @@ namespace Fujify.Views
         private void Viewport_PointerMoved(object? sender, PointerEventArgs e)
         {
             if (_viewportHost == null || _boundVm == null) return;
+            if (_isPinching) return;
 
             if (_panGesture.IsPointerDown)
             {

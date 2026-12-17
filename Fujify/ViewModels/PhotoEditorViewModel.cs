@@ -1704,7 +1704,27 @@ namespace Fujify.ViewModels
         }
 
         private double _measuredFitScale = 1.0;
-        public double EffectiveZoomScale => IsFitZoom ? _measuredFitScale : ZoomLevel;
+        private double _devicePixelScale = 1.0;
+
+        /// <summary>
+        /// B1-003: device pixels per DIP as reported by the view. 100% zoom means
+        /// one image pixel per device pixel, so the DIP transform scale is
+        /// <see cref="ZoomLevel"/> divided by this value.
+        /// </summary>
+        public double DevicePixelScale => _devicePixelScale;
+
+        public void SetDevicePixelScale(double scale)
+        {
+            double normalized = double.IsFinite(scale) && scale > 0.1 ? scale : 1.0;
+            if (Math.Abs(_devicePixelScale - normalized) < 1e-6) return;
+            _devicePixelScale = normalized;
+            if (IsFitZoom)
+            {
+                OnPropertyChanged(nameof(EffectiveZoomScale));
+            }
+        }
+
+        public double EffectiveZoomScale => IsFitZoom ? _measuredFitScale * _devicePixelScale : ZoomLevel;
 
         public void SetMeasuredFitScale(double fitScale)
         {
