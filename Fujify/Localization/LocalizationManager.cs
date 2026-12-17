@@ -202,6 +202,7 @@ namespace Fujify.Localization
                 ["Language"] = "Language",
                 ["SelectLanguage"] = "Language",
                 ["LanguageHint"] = "Select the display language for Fujifier interface.",
+                ["LanguageMachineReviewPending"] = "Machine translated - human review pending",
                 ["AddFiles"] = "Add Files",
                 ["AddFolder"] = "Add Folder",
                 ["ClearQueue"] = "Clear Queue",
@@ -1404,7 +1405,7 @@ namespace Fujify.Localization
             fr["EditorViewportRenderingCpu"] = "CPU";
             fr["EditorViewportRenderingCpuDefault"] = "CPU (par défaut)";
             // >>> machine-translated entries (pending human review) >>>
-            // 217 entries machine translated on 2026-12-17; review status is tracked in
+            // 218 entries machine translated on 2026-12-17; review status is tracked in
             // Localization/translation-review.json. Move an entry to the reviewed dictionaries
             // (and flip it in the manifest) once a human has checked it.
             fr["SharePrepareFailed"] = "Impossible de partager une ou plusieurs photos. Elles restent enregistrées dans l'application.";
@@ -1624,6 +1625,7 @@ namespace Fujify.Localization
             fr["SettingsCustomLutsTitle"] = "LUTs 3D personnalisées (.cube)";
             fr["SettingsCustomLutsDesc"] = "Importez n'importe quelle LUT 3D .cube tierce (grille 17/33/65). Les LUTs importées apparaissent séparément dans le menu Simulation de film et dans l'appareil photo en direct.";
             fr["SettingsImportCubeBtn"] = "Importer des LUTs .cube...";
+            fr["LanguageMachineReviewPending"] = "Traduction automatique - révision humaine en attente";
             // <<< machine-translated entries (pending human review) <<<
             _translations["fr"] = fr;
 
@@ -2131,7 +2133,7 @@ namespace Fujify.Localization
             es["EditorViewportRenderingCpu"] = "CPU";
             es["EditorViewportRenderingCpuDefault"] = "CPU (predeterminado)";
             // >>> machine-translated entries (pending human review) >>>
-            // 217 entries machine translated on 2026-12-17; review status is tracked in
+            // 218 entries machine translated on 2026-12-17; review status is tracked in
             // Localization/translation-review.json. Move an entry to the reviewed dictionaries
             // (and flip it in the manifest) once a human has checked it.
             es["SharePrepareFailed"] = "No se pudieron compartir una o varias fotos. Siguen guardadas en la aplicación.";
@@ -2351,6 +2353,7 @@ namespace Fujify.Localization
             es["SettingsCustomLutsTitle"] = "LUTs 3D personalizadas (.cube)";
             es["SettingsCustomLutsDesc"] = "Importa cualquier LUT 3D .cube de terceros (rejilla 17/33/65). Las LUTs importadas aparecen separadas en el menú de simulación de película y en la cámara en vivo.";
             es["SettingsImportCubeBtn"] = "Importar LUT(s) .cube...";
+            es["LanguageMachineReviewPending"] = "Traducido automáticamente - revisión humana pendiente";
             // <<< machine-translated entries (pending human review) <<<
             _translations["es"] = es;
 
@@ -2858,7 +2861,7 @@ namespace Fujify.Localization
             de["EditorViewportRenderingCpu"] = "CPU";
             de["EditorViewportRenderingCpuDefault"] = "CPU (Standard)";
             // >>> machine-translated entries (pending human review) >>>
-            // 217 entries machine translated on 2026-12-17; review status is tracked in
+            // 218 entries machine translated on 2026-12-17; review status is tracked in
             // Localization/translation-review.json. Move an entry to the reviewed dictionaries
             // (and flip it in the manifest) once a human has checked it.
             de["SharePrepareFailed"] = "Eine oder mehrere Fotos konnten nicht geteilt werden. Sie bleiben in der App gespeichert.";
@@ -3078,6 +3081,7 @@ namespace Fujify.Localization
             de["SettingsCustomLutsTitle"] = "Eigene 3D-LUTs (.cube)";
             de["SettingsCustomLutsDesc"] = "Importiere beliebige 3D-.cube-LUTs von Drittanbietern (17/33/65-Raster). Importierte LUTs erscheinen getrennt im Filmsimulationsmenü und in der Live-Kamera.";
             de["SettingsImportCubeBtn"] = ".cube-LUT(s) importieren...";
+            de["LanguageMachineReviewPending"] = "Maschinell übersetzt - menschliche Prüfung ausstehend";
             // <<< machine-translated entries (pending human review) <<<
             _translations["de"] = de;
 

@@ -2318,7 +2318,7 @@
                                                     <Border IsVisible="{Binding IsMachineTranslated}"
                                                             Background="{DynamicResource AppAccentSoftBrush}"
                                                             CornerRadius="4" Padding="4,1" VerticalAlignment="Center"
-                                                            ToolTip.Tip="Machine translated - human review pending">
+                                                            ToolTip.Tip="{loc:Loc LanguageMachineReviewPending}">
                                                         <TextBlock Text="MT" FontSize="9" FontWeight="Bold"
                                                                    Foreground="{DynamicResource AppAccentLightBrush}"/>
                                                     </Border>

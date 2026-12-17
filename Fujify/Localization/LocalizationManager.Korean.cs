@@ -549,7 +549,7 @@ namespace Fujify.Localization
             dict["EditorViewportRenderingCpu"] = "CPU";
             dict["EditorViewportRenderingCpuDefault"] = "CPU (기본값)";
             // >>> machine-translated entries (pending human review) >>>
-            // 196 entries machine translated on 2026-12-17; review status is tracked in
+            // 197 entries machine translated on 2026-12-17; review status is tracked in
             // Localization/translation-review.json. Move an entry to the reviewed dictionaries
             // (and flip it in the manifest) once a human has checked it.
             dict["SharePrepareFailed"] = "사진 한 장 이상을 공유하지 못했습니다. 사진은 앱에 그대로 저장되어 있습니다.";
@@ -748,6 +748,7 @@ namespace Fujify.Localization
             dict["SettingsCustomLutsTitle"] = "사용자 지정 3D LUT (.cube)";
             dict["SettingsCustomLutsDesc"] = "타사 3D .cube LUT(17/33/65 그리드)를 가져옵니다. 가져온 LUT는 필름 시뮬레이션 메뉴와 라이브 카메라에 별도로 표시됩니다.";
             dict["SettingsImportCubeBtn"] = ".cube LUT 가져오기...";
+            dict["LanguageMachineReviewPending"] = "기계 번역 - 사람의 검토 대기 중";
             // <<< machine-translated entries (pending human review) <<<
             _translations["ko"] = dict;
         }

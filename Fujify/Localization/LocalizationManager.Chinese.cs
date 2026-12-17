@@ -549,14 +549,14 @@ namespace Fujify.Localization
             dict["EditorViewportRenderingCpu"] = "CPU";
             dict["EditorViewportRenderingCpuDefault"] = "CPU（默认）";
             // >>> machine-translated entries (pending human review) >>>
-            // 196 entries machine translated on 2026-12-17; review status is tracked in
+            // 197 entries machine translated on 2026-12-17; review status is tracked in
             // Localization/translation-review.json. Move an entry to the reviewed dictionaries
             // (and flip it in the manifest) once a human has checked it.
             dict["SharePrepareFailed"] = "无法分享一张或多张照片。它们仍保存在应用中。";
             dict["NavBatch"] = "转换";
             dict["NavEditor"] = "编辑器";
             dict["OpenInPhotoEditor"] = "在照片编辑器中打开";
-            dict["EditorSubtitle"] = "将任意 RAW 显影为 F-Log2，并应用富士 GFX ETERNA 55 官方胶片 LUT。";
+            dict["EditorSubtitle"] = "将任意 RAW 显影为 F-Log2，并应用Fujifilm GFX ETERNA 55 官方胶片 LUT。";
             dict["EditorOpenRaw"] = "打开 RAW";
             dict["EditorCompare"] = "比较";
             dict["EditorCompareTooltip"] = "在显影后的 F-Log2 LUT 效果与中性线性参考之间切换";
@@ -564,16 +564,16 @@ namespace Fujify.Localization
             dict["EditorFullResPreviewTooltip"] = "按传感器全分辨率解码并渲染预览，而不是 1600px 代理图";
             dict["EditorZoom100Tooltip"] = "缩放至 100%（1:1 像素）";
             dict["EditorComparingBadge"] = "比较中：中性线性参考";
-            dict["EditorEmptyTitle"] = "富士 F-Log2 胶片实验室";
+            dict["EditorEmptyTitle"] = "Fujifilm F-Log2 胶片实验室";
             dict["EditorEmptySubtitle"] = "打开任意相机 RAW（ARW、CR2、CR3、NEF、RAF、DNG、ORF、RW2 等），匹配 F-Log2/F-Gamut 并应用官方 GFX ETERNA 55 胶片模拟，然后直接导出为 JPG。";
             dict["EditorInstallLutsBtn"] = "安装官方 LUT";
-            dict["EditorLutSetupTooltip"] = "安装或验证富士 GFX ETERNA 55 v1.10 官方 LUT";
+            dict["EditorLutSetupTooltip"] = "安装或验证Fujifilm GFX ETERNA 55 v1.10 官方 LUT";
             dict["EditorLutsMissingTitle"] = "未安装 GFX ETERNA 55 官方 LUT";
-            dict["EditorLutsMissingDesc"] = "下载富士免费的 GFX ETERNA 55 v1.10 LUT 包，并选择 ZIP 或文件夹以解锁全部 10 种胶片模拟。";
-            dict["EditorLutSetupTitle"] = "安装富士官方 LUT";
-            dict["EditorLutSetupBody"] = "Fujifier 使用富士 GFX ETERNA 55 v1.10 包中未经修改的 65 网格 F-Log2 LUT。由于富士禁止再分发 LUT 文件，请直接从富士下载官方压缩包，并在下方选择 ZIP 或解压后的文件夹。";
-            dict["EditorDownloadOfficialZip"] = "从富士下载 GFX ETERNA 55 v1.10 ZIP ↗";
-            dict["EditorOpenFujifilmPage"] = "打开富士 LUT 下载页面 ↗";
+            dict["EditorLutsMissingDesc"] = "下载Fujifilm免费的 GFX ETERNA 55 v1.10 LUT 包，并选择 ZIP 或文件夹以解锁全部 10 种胶片模拟。";
+            dict["EditorLutSetupTitle"] = "安装Fujifilm官方 LUT";
+            dict["EditorLutSetupBody"] = "Fujifier 使用Fujifilm GFX ETERNA 55 v1.10 包中未经修改的 65 网格 F-Log2 LUT。由于Fujifilm禁止再分发 LUT 文件，请直接从Fujifilm下载官方压缩包，并在下方选择 ZIP 或解压后的文件夹。";
+            dict["EditorDownloadOfficialZip"] = "从Fujifilm下载 GFX ETERNA 55 v1.10 ZIP ↗";
+            dict["EditorOpenFujifilmPage"] = "打开Fujifilm LUT 下载页面 ↗";
             dict["EditorSelectLutZip"] = "选择已下载的 ZIP...";
             dict["EditorSelectLutFolder"] = "选择已解压的文件夹...";
             dict["EditorHistogram"] = "直方图";
@@ -743,11 +743,12 @@ namespace Fujify.Localization
             dict["CamAperture"] = "光圈";
             dict["CamEvComp"] = "曝光补偿";
             dict["EditorImportCustomLutBtn"] = "+ 导入 LUT";
-            dict["EditorFujiSectionHeader"] = "富士胶片模拟";
+            dict["EditorFujiSectionHeader"] = "Fujifilm胶片模拟";
             dict["EditorCustomSectionHeader"] = "自定义 LUT";
             dict["SettingsCustomLutsTitle"] = "自定义 3D LUT (.cube)";
             dict["SettingsCustomLutsDesc"] = "导入任意第三方 3D .cube LUT（17/33/65 网格）。导入的 LUT 会分别显示在胶片模拟菜单和实时相机中。";
             dict["SettingsImportCubeBtn"] = "导入 .cube LUT...";
+            dict["LanguageMachineReviewPending"] = "机器翻译 - 等待人工审核";
             // <<< machine-translated entries (pending human review) <<<
             _translations["zh"] = dict;
         }

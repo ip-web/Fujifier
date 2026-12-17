@@ -549,7 +549,7 @@ namespace Fujify.Localization
             dict["EditorViewportRenderingCpu"] = "ЦП";
             dict["EditorViewportRenderingCpuDefault"] = "ЦП (по умолчанию)";
             // >>> machine-translated entries (pending human review) >>>
-            // 196 entries machine translated on 2026-12-17; review status is tracked in
+            // 197 entries machine translated on 2026-12-17; review status is tracked in
             // Localization/translation-review.json. Move an entry to the reviewed dictionaries
             // (and flip it in the manifest) once a human has checked it.
             dict["SharePrepareFailed"] = "Не удалось поделиться одной или несколькими фотографиями. Они остаются сохранёнными в приложении.";
@@ -748,6 +748,7 @@ namespace Fujify.Localization
             dict["SettingsCustomLutsTitle"] = "Пользовательские 3D LUT (.cube)";
             dict["SettingsCustomLutsDesc"] = "Импортируйте любые сторонние 3D .cube LUT (сетка 17/33/65). Импортированные LUT отображаются отдельно в меню плёночных симуляций и в живой камере.";
             dict["SettingsImportCubeBtn"] = "Импорт .cube LUT...";
+            dict["LanguageMachineReviewPending"] = "Машинный перевод - ожидает проверки человеком";
             // <<< machine-translated entries (pending human review) <<<
             _translations["ru"] = dict;
         }

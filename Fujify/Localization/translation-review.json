@@ -37,7 +37,7 @@
       "GPU",
       "CPU"
     ],
-    "notes": "Camera and film-stock names, file formats and acronyms stay untranslated. Photo-editing terms follow the usual Lightroom/Fujifilm wording of each language."
+    "notes": "Terms are preserved where each language's UI convention keeps them. Camera and film-stock names, file formats and acronyms are generally untranslated; the Fujifilm brand is written as Fujifilm in every language. Some terms are localized by convention (for example Chinese writes WB as 白平衡), so the list is a guide for reviewers, not a hard rule."
   },
   "notes": [
     "fr, es and de live inline in LocalizationManager.cs; the other eight languages live in their LocalizationManager.<Language>.cs partial files.",
@@ -599,6 +599,7 @@
         "CamSpektrafilmChoiceGamutJzazbz"
       ],
       "machine": [
+        "LanguageMachineReviewPending",
         "SharePrepareFailed",
         "NavBatch",
         "NavEditor",
@@ -1371,6 +1372,7 @@
         "CamSpektrafilmChoiceGamutJzazbz"
       ],
       "machine": [
+        "LanguageMachineReviewPending",
         "SharePrepareFailed",
         "NavBatch",
         "NavEditor",
@@ -2143,6 +2145,7 @@
         "CamSpektrafilmChoiceGamutJzazbz"
       ],
       "machine": [
+        "LanguageMachineReviewPending",
         "SharePrepareFailed",
         "NavBatch",
         "NavEditor",
@@ -2936,6 +2939,7 @@
         "CamSpektrafilmChoiceGamutJzazbz"
       ],
       "machine": [
+        "LanguageMachineReviewPending",
         "SharePrepareFailed",
         "NavBatch",
         "NavEditor",
@@ -3708,6 +3712,7 @@
         "CamSpektrafilmChoiceGamutJzazbz"
       ],
       "machine": [
+        "LanguageMachineReviewPending",
         "SharePrepareFailed",
         "NavBatch",
         "NavEditor",
@@ -4480,6 +4485,7 @@
         "CamSpektrafilmChoiceGamutJzazbz"
       ],
       "machine": [
+        "LanguageMachineReviewPending",
         "SharePrepareFailed",
         "NavBatch",
         "NavEditor",
@@ -5252,6 +5258,7 @@
         "CamSpektrafilmChoiceGamutJzazbz"
       ],
       "machine": [
+        "LanguageMachineReviewPending",
         "SharePrepareFailed",
         "NavBatch",
         "NavEditor",
@@ -6024,6 +6031,7 @@
         "CamSpektrafilmChoiceGamutJzazbz"
       ],
       "machine": [
+        "LanguageMachineReviewPending",
         "SharePrepareFailed",
         "NavBatch",
         "NavEditor",
@@ -6796,6 +6804,7 @@
         "CamSpektrafilmChoiceGamutJzazbz"
       ],
       "machine": [
+        "LanguageMachineReviewPending",
         "SharePrepareFailed",
         "NavBatch",
         "NavEditor",
@@ -7568,6 +7577,7 @@
         "CamSpektrafilmChoiceGamutJzazbz"
       ],
       "machine": [
+        "LanguageMachineReviewPending",
         "SharePrepareFailed",
         "NavBatch",
         "NavEditor",
@@ -8340,6 +8350,7 @@
         "CamSpektrafilmChoiceGamutJzazbz"
       ],
       "machine": [
+        "LanguageMachineReviewPending",
         "SharePrepareFailed",
         "NavBatch",
         "NavEditor",
