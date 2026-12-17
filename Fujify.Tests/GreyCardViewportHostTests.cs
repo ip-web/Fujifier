@@ -75,6 +75,9 @@ namespace Fujify.Tests
 
             public int AdapterCalls;
             public int PlanCalls;
+            public uint LastPlanSourceWidth;
+            public uint LastPlanSourceHeight;
+            public uint LastPlanMaxEdge;
             public int CreateCalls;
             public int DestroyCalls;
             public int SetSourceCalls;
@@ -113,6 +116,9 @@ namespace Fujify.Tests
                 uint sourceWidth, uint sourceHeight, uint maxEdge, uint flags)
             {
                 PlanCalls++;
+                LastPlanSourceWidth = sourceWidth;
+                LastPlanSourceHeight = sourceHeight;
+                LastPlanMaxEdge = maxEdge;
                 return Plan(sourceWidth, sourceHeight, maxEdge);
             }
 
@@ -210,6 +216,11 @@ namespace Fujify.Tests
             public int PrepareCalls;
             public int ReadCalls;
             public int FrameCalls;
+            /// <summary>Keeps the fake's float source small for the large-source
+            /// routing tests: the developed picture is scaled down to at most
+            /// this many pixels, as the real preview develop reduces. 0 keeps
+            /// the requested display size.</summary>
+            public long MaxDevelopPixels;
             public readonly object FrameGate = new();
             public Action<float[]>? OnDeveloped;
             public Exception? PrepareException;
@@ -229,10 +240,18 @@ namespace Fujify.Tests
                 ReadCalls++;
                 ReadEntered?.Set();
                 ReadGate?.Wait(5000);
-                width = displayWidth;
-                height = displayHeight;
+                int w = Math.Max(1, displayWidth);
+                int h = Math.Max(1, displayHeight);
+                if (MaxDevelopPixels > 0 && (long)w * h > MaxDevelopPixels)
+                {
+                    double scale = Math.Sqrt(MaxDevelopPixels / ((double)w * h));
+                    w = Math.Max(1, (int)Math.Round(w * scale));
+                    h = Math.Max(1, (int)Math.Round(h * scale));
+                }
+                width = w;
+                height = h;
                 error = null;
-                var rgb = new float[displayWidth * displayHeight * 3];
+                var rgb = new float[w * h * 3];
                 for (int i = 0; i < rgb.Length; i++) rgb[i] = 0.25f;
                 OnDeveloped?.Invoke(rgb);
                 return rgb;
@@ -463,56 +482,114 @@ namespace Fujify.Tests
             finally { host.Dispose(); }
         }
 
+        /// <summary>
+        /// Part 2: a 9504-wide source (the 61 MP Sony ILCE-7RM4) reaches the
+        /// GPU on a healthy desktop adapter whatever its 2D texture side
+        /// reports. The old source guard refused the whole source when its
+        /// long edge was past the adapter's texture side, though the viewport
+        /// already reduces an over-side upload by the least whole factor that
+        /// fits. The full source must still reach the plan, which owns the
+        /// decision.
+        /// </summary>
+        [Theory]
+        [InlineData(2, 8192)]   // discrete, the wgpu default device limit
+        [InlineData(2, 16384)]  // discrete, a D3D12-class adapter
+        [InlineData(1, 8192)]   // integrated, the wgpu default device limit
+        [InlineData(1, 16384)]  // integrated, an Apple/Vulkan-class adapter
+        public async Task A9504WideSourceStaysOnTheGpu(int typeCode, int maxTexture)
+        {
+            var (host, api, engine) = Create(preference: ViewportRenderingPreference.Gpu);
+            api.Adapter = api.Adapter! with
+            {
+                Type = (GreyCardNative.GreyCardViewportAdapterType)typeCode,
+                MaxTexture2d = (uint)maxTexture
+            };
+            engine.MaxDevelopPixels = 64 * 1024;
+            try
+            {
+                ViewportHostResult result = await WarmRenderAsync(host,
+                    Request(sourceWidth: 9504, sourceHeight: 6336), CancellationToken.None);
+
+                Assert.NotNull(result.Frame);
+                Assert.Null(result.FallbackReason);
+                Assert.Null(host.FailedReason);
+                // The whole source is planned; nothing refuses it first.
+                Assert.Equal(1, api.PlanCalls);
+                Assert.Equal(9504u, api.LastPlanSourceWidth);
+                Assert.Equal(6336u, api.LastPlanSourceHeight);
+                Assert.Equal(1, api.CreateCalls);
+                Assert.Equal(1, api.SetSourceCalls);
+                Assert.Equal(1, engine.ReadCalls);
+                Assert.Equal(1, api.RenderCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
         [Fact]
-        public async Task AnIntegratedSourcePast26MegapixelsIsRejectedBeforeDevelop()
+        public async Task AnIntegratedAdapterIsNotCappedAt26Megapixels()
         {
             var (host, api, engine) = Create(preference: ViewportRenderingPreference.Gpu);
             api.Adapter = api.Adapter! with
             {
                 Type = GreyCardNative.GreyCardViewportAdapterType.Integrated
             };
+            engine.MaxDevelopPixels = 64 * 1024;
             try
             {
+                // 30 MP is past the old 26 MP integrated cap.
                 ViewportHostResult result = await WarmRenderAsync(host,
                     Request(sourceWidth: 6000, sourceHeight: 5000), CancellationToken.None);
-                Assert.Null(result.Frame);
-                Assert.Contains("26 MP", result.FallbackReason);
-                Assert.Equal(0, api.PlanCalls);
-                Assert.Equal(0, engine.ReadCalls);
-                Assert.Equal(0, api.CreateCalls);
+
+                Assert.NotNull(result.Frame);
+                Assert.Null(result.FallbackReason);
+                Assert.Null(host.FailedReason);
+                Assert.Equal(1, api.PlanCalls);
+                Assert.Equal(1, api.CreateCalls);
+                Assert.Equal(1, engine.ReadCalls);
             }
             finally { host.Dispose(); }
         }
 
         [Fact]
-        public async Task EveryOtherAdapterIsCappedAt80MegapixelsBeforeDevelop()
+        public async Task ADesktopAdapterIsNotCappedAt80Megapixels()
         {
             var (host, api, engine) = Create(preference: ViewportRenderingPreference.Gpu);
+            engine.MaxDevelopPixels = 64 * 1024;
             try
             {
+                // 81 MP is past the old 80 MP general cap.
                 ViewportHostResult result = await WarmRenderAsync(host,
                     Request(sourceWidth: 9000, sourceHeight: 9000), CancellationToken.None);
-                Assert.Null(result.Frame);
-                Assert.Contains("80 MP", result.FallbackReason);
-                Assert.Equal(0, engine.ReadCalls);
-                Assert.Equal(0, api.CreateCalls);
+
+                Assert.NotNull(result.Frame);
+                Assert.Null(result.FallbackReason);
+                Assert.Null(host.FailedReason);
+                Assert.Equal(1, api.PlanCalls);
+                Assert.Equal(1, api.CreateCalls);
+                Assert.Equal(1, engine.ReadCalls);
             }
             finally { host.Dispose(); }
         }
 
         [Fact]
-        public async Task AFullSourceLongerThanTheAdapterTextureSideIsRejectedBeforeDevelop()
+        public async Task ASourceLongerThanTheAdapterTextureSideStaysOnGpu()
         {
+            // The device is below the source: the viewport reduces the upload
+            // instead of the host answering CPU.
             var (host, api, engine) = Create(preference: ViewportRenderingPreference.Gpu);
-            api.Adapter = api.Adapter! with { MaxTexture2d = 8192 };
+            api.Adapter = api.Adapter! with { MaxTexture2d = 4096 };
+            engine.MaxDevelopPixels = 64 * 1024;
             try
             {
                 ViewportHostResult result = await WarmRenderAsync(host,
-                    Request(sourceWidth: 9000, sourceHeight: 1000), CancellationToken.None);
-                Assert.Null(result.Frame);
-                Assert.Contains("8192", result.FallbackReason);
-                Assert.Equal(0, engine.ReadCalls);
-                Assert.Equal(0, api.CreateCalls);
+                    Request(sourceWidth: 9504, sourceHeight: 6336), CancellationToken.None);
+
+                Assert.NotNull(result.Frame);
+                Assert.Null(result.FallbackReason);
+                Assert.Null(host.FailedReason);
+                Assert.Equal(1, api.PlanCalls);
+                Assert.Equal(1, api.SetSourceCalls);
+                Assert.Equal(1, api.RenderCalls);
             }
             finally { host.Dispose(); }
         }
@@ -1574,6 +1651,33 @@ namespace Fujify.Tests
             Assert.False(oversizedHost.IsViewportWarm(ViewportHostRole.Fit));
             Assert.True(oversizedHost.IsViewportWarm(ViewportHostRole.Roi));
             Assert.Contains("LRU fit", oversizedHost.LastEvictionNote);
+        }
+
+        /// <summary>
+        /// Part 2: the default resident budget is the remaining safety net now
+        /// that the source caps are gone, so it must cover a 61 MP source on a
+        /// desktop GPU (at least 3 GiB discrete) and still be useful on an
+        /// integrated adapter (at least 1.5 GiB).
+        /// </summary>
+        [Theory]
+        [InlineData(2, 3221225472L)] // discrete: 3 GiB
+        [InlineData(1, 1610612736L)] // integrated: 1.5 GiB
+        public async Task TheDefaultMemoryBudgetCoversTheLargeSource(
+            int typeCode, long atLeastBytes)
+        {
+            var (host, api, _) = Create(preference: ViewportRenderingPreference.Gpu);
+            api.Adapter = api.Adapter! with
+            {
+                Type = (GreyCardNative.GreyCardViewportAdapterType)typeCode
+            };
+            try
+            {
+                Assert.NotNull((await WarmRenderAsync(host, Request())).Frame);
+                Assert.True(host.MemoryBudgetBytes >= atLeastBytes,
+                    $"the adapter type {typeCode} resolved a {host.MemoryBudgetBytes} byte budget, " +
+                    $"expected at least {atLeastBytes}");
+            }
+            finally { host.Dispose(); }
         }
     }
 }

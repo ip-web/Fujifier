@@ -48,7 +48,7 @@ Push-Location $crate
 try {
     $cargoArgs = @("ndk")
     foreach ($t in $Targets) { $cargoArgs += @("-t", $t) }
-    $cargoArgs += @("-P", "$ApiLevel", "-o", $outDir, "build", "--release")
+    $cargoArgs += @("-P", "$ApiLevel", "-o", $outDir, "build", "--release", "--locked")
     & cargo @cargoArgs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }

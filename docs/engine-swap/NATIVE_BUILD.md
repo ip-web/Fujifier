@@ -43,12 +43,46 @@ The script resolves `ANDROID_NDK_HOME` from the default SDK path when unset,
 then runs:
 
 ```text
-cargo ndk -t arm64-v8a -P 26 -o ../../Fujify.Android/libs build --release
+cargo ndk -t arm64-v8a -P 26 -o ../../Fujify.Android/libs build --release --locked
 ```
 
 producing `Fujify.Android/libs/arm64-v8a/libgreycard_ffi.so`, which the
 Android head packages like the other natives. Pass `-Targets arm64-v8a,x86_64`
 for the emulator ABI too.
+
+### Android CI job
+
+The `greycard-android` job in `.github/workflows/multiplatform.yml` builds the
+same library on `ubuntu-24.04`, for release tags and `workflow_dispatch` only
+(normal pushes skip it and the APK job keeps its warning-only check). It:
+
+- installs Rust 1.99.1 with the `aarch64-linux-android` target
+  (`x86_64-linux-android` too when the dispatch input asks for it),
+- pins `ANDROID_NDK_HOME`/`ANDROID_NDK_ROOT` to the runner's NDK `27.*`
+  directory, because the images rotate their default NDK,
+- installs `cargo-ndk` 4.1.2 through a cached binary install (not compiled on
+  every run), caches the Rust build with `Swatinem/rust-cache`, and runs the
+  same `cargo ndk -t arm64-v8a -P 26 -o Fujify.Android/libs build --release
+  --locked` as the local script,
+- verifies the result with `scripts/ci/verify-greycard-android.py` (ELF
+  machine, every `gc_*` entry point declared in `GreyCardNative.cs`, the
+  embedded fingerprint and the `gc_abi_version` immediate, ABI 10) using the
+  NDK's `llvm-nm`/`llvm-objdump`,
+- uploads `greycard-ffi-android-arm64` (and `-x86_64` when requested) with
+  7-day retention. The APK job downloads the arm64 artifact into
+  `Fujify.Android/libs/arm64-v8a/`, the path `Fujify.Android.csproj` globs, and
+  still fails closed on tag builds when the APK lacks the library.
+
+Run it manually once the workflow is on the default branch:
+
+```bash
+gh workflow run multiplatform.yml --ref master -f android_x86_64=false
+```
+
+A cold run takes roughly 10 minutes (the first cargo-ndk install plus the full
+GreyCard build); a warm `rust-cache` run takes about 3-5 minutes. GitHub
+Actions cannot be exercised locally, so the first manual dispatch is the real
+test.
 
 ## macOS, Linux, win-arm64, iOS — CI builds
 

@@ -323,6 +323,7 @@ namespace Fujify.ViewModels
             }
             if (ReferenceEquals(bitmap, _previewBitmap) ||
                 ReferenceEquals(bitmap, _roiPreviewBitmap) ||
+                ReferenceEquals(bitmap, _fitFrameBitmap) ||
                 ReferenceEquals(bitmap, _cachedCompareBitmap) ||
                 ReferenceEquals(bitmap, _cachedGradedBitmap) ||
                 ReferenceEquals(bitmap, _scopeBitmap) ||
@@ -341,6 +342,13 @@ namespace Fujify.ViewModels
                 }
             }
             foreach (WriteableBitmap? slot in _dragWbPool)
+            {
+                if (ReferenceEquals(bitmap, slot))
+                {
+                    return true;
+                }
+            }
+            foreach (WriteableBitmap? slot in _settleWbPool)
             {
                 if (ReferenceEquals(bitmap, slot))
                 {
@@ -842,6 +850,11 @@ namespace Fujify.ViewModels
                     Interlocked.Increment(ref _secondaryRenderGeneration);
                     CancelInteractiveDraftRender();
                     _interactiveDraftDirty = false;
+                    // Speculative warm and the fit frame belong to the
+                    // previous photo's state.
+                    CancelIdleWarm(abortHostWarm: true);
+                    InvalidateFitFrame();
+                    _lastRoiFrameRect = null;
                     ClearActivePresetState();
                     if (prev != null)
                     {
@@ -1165,6 +1178,13 @@ namespace Fujify.ViewModels
             {
                 ScheduleZoomedRegionRefreshIfNeeded();
             }
+            if (changed)
+            {
+                // A pan or zoom is activity: the idle warm waits for it to
+                // stop, but the warm in flight is the source that makes this
+                // interaction fast and is left alone.
+                NoteIdleWarmActivity(abortHostWarm: false);
+            }
         }
 
         public void SetViewportPhysicalSize(int widthPx, int heightPx)
@@ -1182,6 +1202,9 @@ namespace Fujify.ViewModels
                 grewSignificantly = prevLong > 0 && nextLong > prevLong * 1.15;
             }
             ScheduleFitPreviewForViewportChange(prevLong, nextLong);
+            // The fit frame key carries the viewport size: a resize makes the
+            // cached frame stale and restarts the quiet period.
+            NoteIdleWarmActivity(abortHostWarm: false);
 
             if (grewSignificantly && IsFullResolutionPreview && _activeFullRaw != null && IsFitZoom && SelectedPhoto != null &&
                 !_isExplicitSliderDrag && !IsGreyCardPreviewActive)
@@ -1653,11 +1676,21 @@ namespace Fujify.ViewModels
                     if (value)
                     {
                         RoiPreviewBitmap = null;
+                        _lastRoiFrameRect = null;
+                        // Zoom-out is instant when the idle warm already
+                        // drew this exact state; otherwise render the fit
+                        // view now instead of showing the pre-zoom frame
+                        // until the next edit.
+                        if (!ApplyCachedFitFrameIfValid())
+                        {
+                            ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
+                        }
                     }
                     else
                     {
                         ScheduleZoomedRegionRefreshIfNeeded();
                     }
+                    NoteIdleWarmActivity(abortHostWarm: false);
                 }
             }
         }
@@ -1867,6 +1900,29 @@ namespace Fujify.ViewModels
             {
                 RecomputeScope();
             }
+        }
+
+        internal const int InteractiveScopeIntervalMs = 100;
+        private long _lastInteractiveScopeTicks;
+
+        /// <summary>Drag frames update the scopes at a capped rate: the scope
+        /// pass reads the whole frame and must not run for every slider tick.
+        /// The settle frame after the drag updates them exactly.</summary>
+        internal void UpdateScopeSourceThrottled(RenderedPhotoResult rendered, bool interactive)
+        {
+            if (!interactive)
+            {
+                UpdateScopeSource(rendered);
+                return;
+            }
+            long now = Environment.TickCount64;
+            long previous = Interlocked.Read(ref _lastInteractiveScopeTicks);
+            if (previous != 0 && now - previous < InteractiveScopeIntervalMs)
+            {
+                return;
+            }
+            Interlocked.Exchange(ref _lastInteractiveScopeTicks, now);
+            UpdateScopeSource(rendered);
         }
 
         private CancellationTokenSource? _scopeCts;
@@ -4697,17 +4753,29 @@ namespace Fujify.ViewModels
         private Task? _interactiveDraftTask;
         private CancellationTokenSource? _settleRefineCts;
         private CancellationTokenSource? _zoomRoiRefreshCts;
+        private volatile bool _roiRefreshInFlight;
+        private volatile bool _roiRefreshPending;
+        private (int X, int Y, int Width, int Height)? _lastRoiFrameRect;
+        internal (int X, int Y, int Width, int Height)? LastRoiFrameRectForTests =>
+            _lastRoiFrameRect;
         private float _interactiveDraftScale = 1.0f;
         private int _interactiveSlowStreak;
         private volatile bool _interactiveNeedsFullSettle;
         private readonly WriteableBitmap?[] _dragWbPool = new WriteableBitmap?[2];
         private int _dragWbIdx;
+        private readonly WriteableBitmap?[] _settleWbPool = new WriteableBitmap?[2];
+        private int _settleWbIdx;
 
         public void BeginInteractiveEdit()
         {
             _isExplicitSliderDrag = true;
             _interactiveDraftScale = 1.0f;
             _interactiveSlowStreak = 0;
+            BeginHostDragTracking();
+            // The user took over: no speculative warm may start or keep
+            // holding the engine while the drag frames are drawn.
+            MarkInteraction();
+            CancelIdleWarm(abortHostWarm: true);
             var prevSettle = Interlocked.Exchange(ref _settleRefineCts, null);
             try { prevSettle?.Cancel(); } catch { }
         }
@@ -4716,33 +4784,74 @@ namespace Fujify.ViewModels
         {
             if (!_isExplicitSliderDrag) return;
             _isExplicitSliderDrag = false;
+            bool hostDragUsed = _hostDragUsed;
+            EndHostDragTracking();
             if (SelectedPhoto != null)
             {
                 _catalogService.UpsertEntry(SelectedPhoto.FilePath, SelectedPhoto.EditParameters, persistImmediately: false);
-                ScheduleDebouncedFullSettle(delayMs: 45);
+                // A host drag left the last frame's histogram capped and the
+                // last edit possibly unrendered: always settle it once. The
+                // CPU draft path already asks for its own settle.
+                ScheduleDebouncedFullSettle(delayMs: 45, force: hostDragUsed);
                 if (IsFilmBrowserExpanded)
                 {
                     ScheduleFilmThumbnailsRefresh(skipDebounce: false);
                 }
+                NoteIdleWarmActivity(abortHostWarm: false);
             }
         }
 
+        /// <summary>
+        /// Part 4b: one coalesced region refresh for a pan/zoom view change.
+        ///
+        /// With a warm host the frame is exact for the new view, so a refresh
+        /// runs as soon as one is not already in flight: a continuous pan then
+        /// draws a frame every render time instead of cancelling each one. If
+        /// the host is gated or warming, the last frame stays on screen
+        /// (transformed by the view matrix) and is refined when the warm
+        /// completes.
+        ///
+        /// On the CPU path a frame is rendered with overscan. While the view
+        /// stays inside that rendered rectangle the bitmap is simply
+        /// translated, so a refresh is deferred to a trailing settle instead
+        /// of re-rendering on every pointer move.
+        /// </summary>
         private void ScheduleZoomedRegionRefreshIfNeeded()
         {
             if (_suppressRender || IsFitZoom || IsCropMode || _activeFullRaw == null || !IsFullResolutionPreview || SelectedPhoto == null || _isExplicitSliderDrag)
             {
                 return;
             }
-            var photo = SelectedPhoto;
+            EditorPhotoItem photo = SelectedPhoto;
+            bool hostCanDraw = CanDrawCurrentViewThroughHost(photo);
+            bool covered = !hostCanDraw && IsCurrentRoiCoveredByLastFrame();
+            if (hostCanDraw)
+            {
+                if (_roiRefreshInFlight)
+                {
+                    _roiRefreshPending = true;
+                    return;
+                }
+                _roiRefreshInFlight = true;
+            }
+
             var nextCts = new CancellationTokenSource();
             var prev = Interlocked.Exchange(ref _zoomRoiRefreshCts, nextCts);
             try { prev?.Cancel(); } catch { }
             var ct = nextCts.Token;
+            int delayMs = hostCanDraw ? 0 : covered ? 300 : 75;
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    await Task.Delay(75, ct).ConfigureAwait(false);
+                    if (delayMs > 0)
+                    {
+                        await Task.Delay(delayMs, ct).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await Task.Yield();
+                    }
                     if (ct.IsCancellationRequested || IsFitZoom || IsCropMode || _isExplicitSliderDrag ||
                         !IsFullResolutionPreview || _activeFullRaw == null)
                     {
@@ -4756,10 +4865,46 @@ namespace Fujify.ViewModels
                     if (rw <= 8 || rh <= 8) return;
                     CancelInteractiveDraftRender();
                     long gen = Interlocked.Increment(ref _renderGeneration);
-                    await RenderRegionPreviewAsync(gen, rx, ry, rw, rh).ConfigureAwait(false);
+                    // Inside the overscan the bitmap already covers the view;
+                    // the trailing render is the crisp exact one.
+                    await RenderRegionPreviewAsync(
+                        gen, rx, ry, rw, rh, viewOnly: true,
+                        allowOverscan: !covered).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) { }
+                finally
+                {
+                    if (hostCanDraw)
+                    {
+                        bool again = _roiRefreshPending && !ct.IsCancellationRequested;
+                        _roiRefreshPending = false;
+                        _roiRefreshInFlight = false;
+                        if (again)
+                        {
+                            ScheduleZoomedRegionRefreshIfNeeded();
+                        }
+                    }
+                }
             }, ct);
+        }
+
+        /// <summary>True while the visible ROI lies inside the rectangle the
+        /// last CPU-rendered zoom frame covers. The overlay is placed at that
+        /// rectangle, so the frame is still correct for the new view (it is
+        /// translated by the view matrix, not re-rendered).</summary>
+        private bool IsCurrentRoiCoveredByLastFrame()
+        {
+            if (_lastRoiFrameRect is not { } rect)
+            {
+                return false;
+            }
+            int rx, ry, rw, rh;
+            lock (_ctsLock)
+            {
+                rx = _roiPxX; ry = _roiPxY; rw = _roiPxW; rh = _roiPxH;
+            }
+            return ViewportOverscan.Contains(
+                rect.X, rect.Y, rect.Width, rect.Height, rx, ry, rw, rh);
         }
 
         private WriteableBitmap GetOrCreateDragWriteableBitmap(RenderedPhotoResult rendered)
@@ -4835,6 +4980,10 @@ namespace Fujify.ViewModels
                     {
                         break;
                     }
+                    // The CPU draft is drawing this drag frame: say so instead
+                    // of leaving the previous GPU settle's status on screen.
+                    SetViewportHostStatus(GreyCardViewportHost.CpuStatus(
+                        _interactiveCpuReason ?? "interactive draft"));
 
                     var srcRaw = GetEffectiveDisplayRaw();
                     if (srcRaw == null) break;
@@ -4911,7 +5060,7 @@ namespace Fujify.ViewModels
                             RoiLeft = x0; RoiTop = y0; RoiWidth = cw; RoiHeight = ch;
                             RoiPreviewBitmap = CreateWriteableBitmap(rendered);
                             HistLumaPoints = histL; HistRedPoints = histR; HistGreenPoints = histG; HistBluePoints = histB;
-                            UpdateScopeSource(rendered);
+                            UpdateScopeSourceThrottled(rendered, interactive: true);
                             RenderTimingText = $"{ActiveFilmName} (ROI) • {sw.ElapsedMilliseconds} ms";
                         });
                     }
@@ -4979,7 +5128,7 @@ namespace Fujify.ViewModels
                                 ReferencePixelHeight = rendered.Height;
                             }
                             HistLumaPoints = histL; HistRedPoints = histR; HistGreenPoints = histG; HistBluePoints = histB;
-                            UpdateScopeSource(rendered);
+                            UpdateScopeSourceThrottled(rendered, interactive: true);
                             RenderTimingText = compare ? $"Original Reference • {ms} ms" : $"{ActiveFilmName} • {ms} ms";
                         });
                     }
@@ -5019,7 +5168,7 @@ namespace Fujify.ViewModels
             return _cachedHistRaw;
         }
 
-        private void ScheduleDebouncedFullSettle(int delayMs)
+        private void ScheduleDebouncedFullSettle(int delayMs, bool force = false)
         {
             var nextCts = new CancellationTokenSource();
             var prev = Interlocked.Exchange(ref _settleRefineCts, nextCts);
@@ -5032,6 +5181,24 @@ namespace Fujify.ViewModels
                 {
                     await Task.Delay(delayMs, ct).ConfigureAwait(false);
                     if (ct.IsCancellationRequested || _isExplicitSliderDrag) return;
+                    // A host drag frame may still be in flight and would
+                    // supersede this settle request; let its loop stop first.
+                    Task? hostDrag = _hostDragTask;
+                    if (hostDrag is { IsCompleted: false })
+                    {
+                        try
+                        {
+                            await hostDrag.WaitAsync(ct).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            return;
+                        }
+                        catch
+                        {
+                        }
+                    }
+                    if (ct.IsCancellationRequested) return;
                     var photo = SelectedPhoto;
                     if (!IsFitZoom && _activeFullRaw != null && IsFullResolutionPreview && !IsCropMode)
                     {
@@ -5045,7 +5212,7 @@ namespace Fujify.ViewModels
                             return;
                         }
                     }
-                    if (!_interactiveNeedsFullSettle) return;
+                    if (!force && !_interactiveNeedsFullSettle) return;
                     CancelInteractiveDraftRender();
                     long gen = Interlocked.Increment(ref _renderGeneration);
                     await RenderActivePreviewAsync(gen, useFullRes: false).ConfigureAwait(false);
@@ -5107,6 +5274,14 @@ namespace Fujify.ViewModels
             {
                 return;
             }
+            // Any edit or view change makes the rectangle the last CPU zoom
+            // frame covered stale.
+            _lastRoiFrameRect = null;
+            // Every edit restarts the idle quiet period; outside a drag it
+            // also makes the warm in flight obsolete (its source is for the
+            // previous edit). A drag tick does not abort: the drag's own warm
+            // is what keeps its frames fast.
+            NoteIdleWarmActivity(abortHostWarm: !_isExplicitSliderDrag);
             // S43: a new edit supersedes the idle whole-frame settle an
             // incremental spot update scheduled.
             CancellationTokenSource? retouchSettle = Interlocked.Exchange(ref _retouchSettleCts, null);
@@ -5133,7 +5308,16 @@ namespace Fujify.ViewModels
             if (interactiveDrag)
             {
                 Interlocked.Increment(ref _renderGeneration);
-                ScheduleInteractiveDraftRender();
+                // A finish-only change on an explicit slider drag is drawn by
+                // the warm GPU viewport; anything else keeps the CPU draft.
+                if (_isExplicitSliderDrag && TryScheduleHostDragFrame())
+                {
+                    CancelInteractiveDraftRender();
+                }
+                else
+                {
+                    ScheduleInteractiveDraftRender();
+                }
                 ScheduleDebouncedFullSettle(delayMs: _isExplicitSliderDrag ? 200 : 120);
                 return;
             }
@@ -5392,11 +5576,16 @@ namespace Fujify.ViewModels
         }
 
         private async Task RenderRegionPreviewAsync(
-            long gen, int roiX, int roiY, int roiW, int roiH, bool forceRetouchFull = false)
+            long gen, int roiX, int roiY, int roiW, int roiH,
+            bool forceRetouchFull = false, bool viewOnly = false,
+            bool allowOverscan = true)
         {
             if (await TryRenderRetouchRegionPreviewAsync(
                     gen, roiX, roiY, roiW, roiH, forceRetouchFull).ConfigureAwait(false))
             {
+                // The retouch path draws its own exact crop; the overscan
+                // rectangle no longer describes what is on screen.
+                _lastRoiFrameRect = null;
                 return;
             }
             var raw = _activeFullRaw;
@@ -5447,24 +5636,15 @@ namespace Fujify.ViewModels
                 }
                 var seamImage = _activeSeamFullImage
                     ?? MemoryOpenImage.Wrap(raw, raw, hasFullResolution: false, sourcePath: null);
-                var request = ApplyPreviewCapabilities(new RenderPreviewRequest(
-                    RoiX: x0,
-                    RoiY: y0,
-                    RoiW: wOut,
-                    RoiH: hOut,
-                    ForceNeutralCompare: compare,
-                    OverlayMaskId: overlayMaskId,
-                    VisualizePointColor: visualizePointColor,
-                    OverlayStyle: MaskOverlayStyleMode,
-                    VisualizeSpots: false,
-                    IsInteractiveDraft: false,
-                    ViewportWidth: vpW,
-                    ViewportHeight: vpH,
-                    Generation: (ulong)gen));
 
                 EnsureViewportHost();
                 PreviewFrame frame;
                 bool hosted = false;
+                // The rect the posted bitmap covers. It is the visible ROI for
+                // a host frame and the (larger) overscan rect for a CPU frame.
+                int overlayX = x0, overlayY = y0;
+                int overlayWidth = wOut, overlayHeight = hOut;
+                bool overscanned = false;
                 string? hostCpuReason = ViewportHostCpuReason(
                     seamImage, snapshot, compare, overlayMaskId, visualizePointColor, false);
                 GreyCardOpenImage? greyImage = seamImage as GreyCardOpenImage;
@@ -5490,23 +5670,54 @@ namespace Fujify.ViewModels
                     }
                     else
                     {
-                        frame = await _renderEngineSeam.RenderPreviewAsync(
-                            seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct)
-                            .ConfigureAwait(false);
                         if (attempt.Warming && attempt.WarmRequest != null &&
                             attempt.Host != null && !ct.IsCancellationRequested &&
                             Interlocked.Read(ref _renderGeneration) == gen &&
                             ReferenceEquals(_viewportHost, attempt.Host))
                         {
-                            WarmViewportInBackground(attempt.Host, attempt.WarmRequest);
+                            WarmViewportInBackground(
+                                attempt.Host, attempt.WarmRequest, refineViewOnly: viewOnly);
+                            if (viewOnly)
+                            {
+                                // The host is warming exactly this source: keep
+                                // the last frame on screen and refine when it is
+                                // ready instead of running a slow CPU draft for
+                                // a view change.
+                                return;
+                            }
                         }
+                        (overlayX, overlayY, overlayWidth, overlayHeight, overscanned) =
+                            allowOverscan
+                                ? ChooseOverscanRoi(
+                                    x0, y0, wOut, hOut, vpW, vpH, snapshot, compare,
+                                    overlayMaskId, visualizePointColor)
+                                : (x0, y0, wOut, hOut, false);
+                        frame = await _renderEngineSeam.RenderPreviewAsync(
+                            seamImage, snapshot, baseLift, asShotK, asShotTint,
+                            BuildRegionRequest(
+                                compare, overlayMaskId, visualizePointColor,
+                                overlayX, overlayY, overlayWidth, overlayHeight,
+                                vpW, vpH, gen),
+                            ct)
+                            .ConfigureAwait(false);
                     }
                 }
                 else
                 {
                     SetViewportHostStatus(GreyCardViewportHost.CpuStatus(hostCpuReason!));
+                    (overlayX, overlayY, overlayWidth, overlayHeight, overscanned) =
+                        allowOverscan
+                            ? ChooseOverscanRoi(
+                                x0, y0, wOut, hOut, vpW, vpH, snapshot, compare,
+                                overlayMaskId, visualizePointColor)
+                            : (x0, y0, wOut, hOut, false);
                     frame = await _renderEngineSeam.RenderPreviewAsync(
-                        seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct)
+                        seamImage, snapshot, baseLift, asShotK, asShotTint,
+                        BuildRegionRequest(
+                            compare, overlayMaskId, visualizePointColor,
+                            overlayX, overlayY, overlayWidth, overlayHeight,
+                            vpW, vpH, gen),
+                        ct)
                         .ConfigureAwait(false);
                 }
                 var rendered = frame.ToRenderedPhotoResult();
@@ -5523,11 +5734,16 @@ namespace Fujify.ViewModels
                 {
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen) return;
 
-                    var wb = CreateWriteableBitmap(rendered);
-                    RoiLeft = x0;
-                    RoiTop = y0;
-                    RoiWidth = wOut;
-                    RoiHeight = hOut;
+                    var wb = GetOrCreateSettleWriteableBitmap(rendered);
+                    RoiLeft = overlayX;
+                    RoiTop = overlayY;
+                    RoiWidth = overlayWidth;
+                    RoiHeight = overlayHeight;
+                    // The pan path may reuse this frame while the view stays
+                    // inside it; an exact host frame covers only itself.
+                    _lastRoiFrameRect = overscanned
+                        ? (overlayX, overlayY, overlayWidth, overlayHeight)
+                        : null;
                     RoiPreviewBitmap = wb;
                     HistLumaPoints = histL;
                     HistRedPoints = histR;
@@ -5595,6 +5811,116 @@ namespace Fujify.ViewModels
 
             return wb;
         }
+
+        private RenderPreviewRequest BuildRegionRequest(
+            bool compare,
+            string? overlayMaskId,
+            PointColorTarget? visualizePointColor,
+            int x, int y, int width, int height,
+            int viewportWidth, int viewportHeight, long generation) =>
+            ApplyPreviewCapabilities(new RenderPreviewRequest(
+                RoiX: x,
+                RoiY: y,
+                RoiW: width,
+                RoiH: height,
+                ForceNeutralCompare: compare,
+                OverlayMaskId: overlayMaskId,
+                VisualizePointColor: visualizePointColor,
+                OverlayStyle: MaskOverlayStyleMode,
+                VisualizeSpots: false,
+                IsInteractiveDraft: false,
+                ViewportWidth: viewportWidth,
+                ViewportHeight: viewportHeight,
+                Generation: (ulong)generation));
+
+        /// <summary>
+        /// Part 4b: the source rect a CPU-rendered zoom frame covers. When the
+        /// visible ROI is viewport-sized, growing it by
+        /// <see cref="ViewportOverscan.Factor"/> lets a pan translate the
+        /// already drawn bitmap instead of re-rendering on every move. Mask
+        /// overlays, point-colour previews, retouch and lens blur keep their
+        /// exact ROI: they map coordinates into the frame and must not see
+        /// more of the image than the view asked for.
+        /// </summary>
+        private (int X, int Y, int Width, int Height, bool Expanded) ChooseOverscanRoi(
+            int x, int y, int width, int height,
+            int viewportWidth, int viewportHeight,
+            RawEditParameters edit,
+            bool compare,
+            string? overlayMaskId,
+            PointColorTarget? visualizePointColor)
+        {
+            if (compare || overlayMaskId != null || visualizePointColor != null ||
+                edit.HasAnyMaskModifications || edit.HasRetouchOrLensBlurModifications ||
+                _activeFullRaw == null ||
+                !ViewportOverscan.ShouldExpand(width, height, viewportWidth, viewportHeight))
+            {
+                return (x, y, width, height, false);
+            }
+            var expanded = ViewportOverscan.Expand(
+                x, y, width, height, _activeFullRaw.Width, _activeFullRaw.Height);
+            if (expanded.Width <= width && expanded.Height <= height)
+            {
+                return (x, y, width, height, false);
+            }
+            return (expanded.X, expanded.Y, expanded.Width, expanded.Height, true);
+        }
+
+        /// <summary>A settle frame reuses one of two bitmap slots: a viewport
+        /// frame is megabytes, and allocating a new bitmap per settle is pure
+        /// garbage. A slot some other owner still references (the compare
+        /// cache aliases the preview) is never reused; a fresh bitmap takes
+        /// its place and the old one is retired when its owners let go.</summary>
+        private WriteableBitmap GetOrCreateSettleWriteableBitmap(RenderedPhotoResult rendered)
+        {
+            int index = _settleWbIdx;
+            _settleWbIdx ^= 1;
+            WriteableBitmap? existing = _settleWbPool[index];
+            bool reusable = existing != null &&
+                existing.PixelSize.Width == rendered.Width &&
+                existing.PixelSize.Height == rendered.Height &&
+                !IsSettleBitmapAliasedElsewhere(existing);
+            if (!reusable)
+            {
+                WriteableBitmap? old = existing;
+                existing = new WriteableBitmap(
+                    new PixelSize(rendered.Width, rendered.Height),
+                    new Vector(96, 96),
+                    PixelFormat.Bgra8888,
+                    AlphaFormat.Opaque);
+                _settleWbPool[index] = existing;
+                _bitmapRetiree.RetireIfUnreferenced(old);
+            }
+
+            using var fb = existing!.Lock();
+            int stride = fb.RowBytes;
+            int rowBytes = rendered.Width * 4;
+            if (stride == rowBytes)
+            {
+                Marshal.Copy(rendered.BgraBytes, 0, fb.Address, rendered.BgraBytes.Length);
+            }
+            else
+            {
+                for (int y = 0; y < rendered.Height; y++)
+                {
+                    Marshal.Copy(
+                        rendered.BgraBytes, y * rowBytes, fb.Address + y * stride, rowBytes);
+                }
+            }
+            return existing;
+        }
+
+        private bool IsSettleBitmapAliasedElsewhere(WriteableBitmap bitmap) =>
+            ReferenceEquals(bitmap, _previewBitmap) ||
+            ReferenceEquals(bitmap, _roiPreviewBitmap) ||
+            ReferenceEquals(bitmap, _fitFrameBitmap) ||
+            ReferenceEquals(bitmap, _cachedCompareBitmap) ||
+            ReferenceEquals(bitmap, _cachedGradedBitmap) ||
+            ReferenceEquals(bitmap, _scopeBitmap) ||
+            ReferenceEquals(bitmap, _beforePreviewBitmap) ||
+            ReferenceEquals(bitmap, _compareCandidateBitmap) ||
+            ReferenceEquals(bitmap, _referenceBitmap) ||
+            ReferenceEquals(bitmap, _retouchSource?.Bitmap);
 
         private async Task RenderActivePreviewAsync(
             long gen, bool useFullRes, bool forceRetouchFull = false)
@@ -5732,15 +6058,31 @@ namespace Fujify.ViewModels
                 var histR = BuildHistogramPolygon(rendered.HistR);
                 var histG = BuildHistogramPolygon(rendered.HistG);
                 var histB = BuildHistogramPolygon(rendered.HistB);
+                // The fit frame is what a zoom-out shows: keep it (and the
+                // exact state it was drawn for) so leaving 100 % needs no
+                // render. The key carries the whole edit, finish-only fields
+                // included, and the display state that also changes the bitmap
+                // (mask overlay, point colour, compare, before/after, crop).
+                string? fitCacheKey = !compare
+                    ? ViewportWarmPolicy.FitFrameKey(
+                        photo.FilePath, snapshot, baseLift, fitVpW, fitVpH,
+                        ViewportWarmPolicy.DisplayStateKey(
+                            compare, overlayMaskId, visualizePointColor,
+                            MaskOverlayStyleMode, IsBeforeAfterActive, IsCropMode))
+                    : null;
 
                 UiDispatch.Post(() =>
                 {
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen) return;
 
-                    var wb = CreateWriteableBitmap(rendered);
+                    var wb = GetOrCreateSettleWriteableBitmap(rendered);
 
                     PreviewBitmap = wb;
                     RoiPreviewBitmap = null;
+                    if (fitCacheKey != null)
+                    {
+                        StoreFitFrame(wb, fitCacheKey, histL, histR, histG, histB);
+                    }
                     if (IsBeforeAfterActive && BeforePreviewBitmap == null && !compare)
                     {
                         _ = EnsureBeforeBitmapAsync();

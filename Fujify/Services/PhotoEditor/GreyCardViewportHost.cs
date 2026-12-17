@@ -209,7 +209,12 @@ namespace Fujify.Services.PhotoEditor
         float CenterY,
         ulong Generation,
         ViewportHostRole Role = ViewportHostRole.Fit,
-        string? ImageKey = null);
+        string? ImageKey = null,
+        /// <summary>A frame drawn while a slider moves: the caller wants it
+        /// as fast as possible and accepts a capped histogram rate. The
+        /// settle request that follows the drag is not interactive and gets
+        /// the exact histogram.</summary>
+        bool Interactive = false);
 
     /// <summary>V4: the two lazily created viewports an image keeps. The
     /// reduced fit source and the full-resolution ROI source have
@@ -593,6 +598,12 @@ namespace Fujify.Services.PhotoEditor
         private readonly Dictionary<int, WarmFailure> _warmFailures = new();
         private Task? _warmTask;
         private bool _warmRunning;
+        private ViewportHostRequest? _warmInFlight;
+        // Bumped by CancelWarm. A warm work item carries the epoch it was
+        // started with and stops at the next checkpoint (before the develop,
+        // after it, before the upload) when the epoch moved: idle warm must
+        // never delay a frame or keep a source the user already left.
+        private int _warmEpoch;
         private long _lastUsed;
         private long _evictions;
         private string? _lastEvictionNote;
@@ -612,11 +623,22 @@ namespace Fujify.Services.PhotoEditor
         private bool _retryTwoPassForSinglePlan;
         private GreyCardViewportMode _lastMode;
 
-        // Size-keyed RGBA read-back scratch, used only under _renderLock.
-        // The BGRA frame and the histogram are handed to the caller, so
-        // they cannot be pooled without an ownership contract.
+        // Size-keyed RGBA read-back scratch. A buffer is checked out for the
+        // native render and the channel swap, then returned: the render lock
+        // is not held while the BGRA copy and the histogram run. The BGRA
+        // frame and the histogram are handed to the caller, so they cannot
+        // be pooled without an ownership contract.
         private readonly Dictionary<int, byte[]> _frameScratch = new();
+        private readonly List<int> _frameScratchOrder = new();
+        private readonly object _frameScratchLock = new();
         private const int FrameScratchLimit = 4;
+
+        // An interactive frame reuses the last histogram while it is younger
+        // than the cap; the settle request after the drag computes it exactly.
+        internal const int InteractiveHistogramIntervalMs = 100;
+        private readonly object _histogramLock = new();
+        private HistogramData? _lastInteractiveHistogram;
+        private long _lastInteractiveHistogramTicks;
 
         private long _submitted;
         private long _rendered;
@@ -627,8 +649,8 @@ namespace Fujify.Services.PhotoEditor
 
         internal const ulong IntegratedSourceCapPixels = 26_000_000;
         internal const ulong GeneralSourceCapPixels = 80_000_000;
-        internal const long IntegratedMemoryBudgetBytes = 600L * 1024 * 1024;
-        internal const long DiscreteMemoryBudgetBytes = 1536L * 1024 * 1024;
+        internal const long IntegratedMemoryBudgetBytes = 1536L * 1024 * 1024;
+        internal const long DiscreteMemoryBudgetBytes = 3L * 1024 * 1024 * 1024;
 
         internal static string CpuStatus(string reason) => $"CPU: {reason}";
 
@@ -703,6 +725,17 @@ namespace Fujify.Services.PhotoEditor
         internal static string? SourceLimitRejection(
             int sourceWidth, int sourceHeight, GreyCardViewportAdapter adapter)
         {
+            // The desktop viewport takes the full-resolution source however
+            // large it is: the native renderer reduces what the device's
+            // texture side cannot hold, so a long edge past that side is
+            // drawn (possibly reduced), never handed to the CPU finish for
+            // this reason. The measured mobile caps stay only on the mobile
+            // platforms the host can run on.
+            if (ViewportPlatformDefaults.CurrentOs() is not (
+                ViewportPlatformOs.Android or ViewportPlatformOs.IOS))
+            {
+                return null;
+            }
             ulong pixels = (ulong)Math.Max(0, sourceWidth) * (ulong)Math.Max(0, sourceHeight);
             ulong cap = adapter.Type == GreyCardViewportAdapterType.Integrated
                 ? IntegratedSourceCapPixels
@@ -710,11 +743,6 @@ namespace Fujify.Services.PhotoEditor
             if (pixels > cap)
             {
                 return $"source {sourceWidth}x{sourceHeight} is past the {cap / 1_000_000} MP adapter source cap";
-            }
-            uint longEdge = (uint)Math.Max(sourceWidth, sourceHeight);
-            if (adapter.MaxTexture2d > 0 && longEdge > adapter.MaxTexture2d)
-            {
-                return $"source long edge {longEdge} is past the adapter's {adapter.MaxTexture2d} texture side";
             }
             return null;
         }
@@ -926,11 +954,45 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
+        /// <summary>Drop every queued warm and stop the in-flight one at its
+        /// next checkpoint. Called on user interaction, a new edit, a
+        /// selection change, suspend and dispose: warm is speculative work
+        /// and must yield to anything the user asked for. The native develop
+        /// already running cannot be interrupted, but it will not upload its
+        /// source or start another role once the epoch moved.</summary>
+        public void CancelWarm()
+        {
+            lock (_warmStateLock)
+            {
+                _warmQueue.Clear();
+                _warmEpoch++;
+            }
+        }
+
+        /// <summary>The current warm epoch; a test can hold it to prove a warm
+        /// stopped at a checkpoint.</summary>
+        internal int WarmEpoch => Volatile.Read(ref _warmEpoch);
+
+        /// <summary>True while a warm item is queued or the warm loop runs.
+        /// Awaiting <see cref="WaitForWarmAsync"/> is how a test synchronizes
+        /// without a sleep.</summary>
+        internal bool IsWarmActive
+        {
+            get
+            {
+                lock (_warmStateLock)
+                {
+                    return _warmRunning || _warmQueue.Count > 0;
+                }
+            }
+        }
+
         private void WarmLoop()
         {
             while (true)
             {
                 WarmWork? work = null;
+                int epoch;
                 lock (_warmStateLock)
                 {
                     if (_disposed || _failedReason != null || _suspended || _session.IsTripped)
@@ -952,6 +1014,8 @@ namespace Fujify.Services.PhotoEditor
                         _warmTask = null;
                         return;
                     }
+                    epoch = _warmEpoch;
+                    _warmInFlight = work.Request;
                 }
 
                 bool stop = false;
@@ -959,7 +1023,7 @@ namespace Fujify.Services.PhotoEditor
                 {
                     try
                     {
-                        WarmLocked(work.Request);
+                        WarmLocked(work.Request, epoch);
                     }
                     catch (Exception ex)
                     {
@@ -968,6 +1032,13 @@ namespace Fujify.Services.PhotoEditor
                     }
                     finally
                     {
+                        lock (_warmStateLock)
+                        {
+                            if (ReferenceEquals(_warmInFlight, work.Request))
+                            {
+                                _warmInFlight = null;
+                            }
+                        }
                         // Dispose could not take the lock while this warm held
                         // it. The slots belong to the lock, so this is the
                         // last place that can destroy them before the image
@@ -980,10 +1051,61 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        private void WarmLocked(ViewportHostRequest request)
+        /// <summary>
+        /// Whether the warm in flight or queued for this request's role is
+        /// developing exactly the source the request needs. Such a warm is
+        /// the frame's own warm-up: cancelling it would only repeat the
+        /// develop, so a frame waits for it instead.
+        /// </summary>
+        private bool IsWarmMatching(ViewportHostRequest request)
+        {
+            ViewportHostRole role = NormalizeRole(request.Role);
+            lock (_warmStateLock)
+            {
+                ViewportHostRequest? candidate =
+                    _warmQueue.TryGetValue((int)role, out WarmWork? queued)
+                        ? queued.Request
+                        : _warmInFlight;
+                return candidate != null && SameSource(candidate, request);
+            }
+        }
+
+        /// <summary>Whether two requests need the same developed source: the
+        /// same role, image, source size, base lift and development. The view
+        /// is deliberately not part of it (a warm only uploads the source).</summary>
+        private static bool SameSource(ViewportHostRequest a, ViewportHostRequest b) =>
+            NormalizeRole(a.Role) == NormalizeRole(b.Role) &&
+            string.Equals(ImageKeyOf(a), ImageKeyOf(b), StringComparison.Ordinal) &&
+            string.Equals(a.SourceIdentity, b.SourceIdentity, StringComparison.Ordinal) &&
+            a.SourceWidth == b.SourceWidth &&
+            a.SourceHeight == b.SourceHeight &&
+            a.BaseLiftEv == b.BaseLiftEv &&
+            string.Equals(DevelopKey(a), DevelopKey(b), StringComparison.Ordinal);
+
+        /// <summary>True when the warm that started at
+        /// <paramref name="epoch"/> was cancelled meanwhile: an interaction,
+        /// a new edit or a newer warm request for the same role superseded
+        /// it.</summary>
+        private bool IsWarmSuperseded(int epoch, ViewportHostRequest current)
+        {
+            if (Volatile.Read(ref _warmEpoch) != epoch) return true;
+            lock (_warmStateLock)
+            {
+                // A different warm request for this role is queued; do not
+                // upload this slower source, the loop will do the newer one.
+                // An identical one is left to finish: aborting would repeat
+                // the same develop.
+                return _warmQueue.TryGetValue(
+                        (int)NormalizeRole(current.Role), out WarmWork? queued) &&
+                    !SameSource(queued.Request, current);
+            }
+        }
+
+        private void WarmLocked(ViewportHostRequest request, int epoch)
         {
             if (_disposed || _failedReason != null || _suspended || _session.IsTripped) return;
             if (_engine.HasMasks) return;
+            if (IsWarmSuperseded(epoch, request)) return;
             if (_engine.Handle == IntPtr.Zero)
             {
                 RecordWarmFailure(request, "the GreyCard engine is not initialized");
@@ -1077,17 +1199,14 @@ namespace Fujify.Services.PhotoEditor
                     $"the viewport source could not be developed: {developError ?? "empty picture"}");
                 return;
             }
+            // The develop is the long native step and cannot be interrupted,
+            // but its result is not uploaded once the warm was cancelled.
+            if (IsWarmSuperseded(epoch, request)) return;
             string? actualSourceLimit = SourceLimitRejection(sourceW, sourceH, adapter!);
             if (actualSourceLimit != null)
             {
                 Fail(actualSourceLimit);
                 return;
-            }
-            lock (_warmStateLock)
-            {
-                // A newer warm request for this role is queued; do not
-                // upload this slower source, the loop will do the newer one.
-                if (_warmQueue.ContainsKey((int)role)) return;
             }
             if (_disposed) return;
 
@@ -1220,6 +1339,18 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
+        /// <summary>One read-back frame whose native draw is done: the RGBA
+        /// buffer is owned by the caller until the channel swap returns it.</summary>
+        private readonly record struct FrameWork(
+            byte[] Rgba,
+            int Width,
+            int Height,
+            GreyCardViewportMode Mode,
+            GreyCardViewportBackend Backend,
+            string? AdapterName,
+            ulong Generation,
+            bool Interactive);
+
         private ViewportHostResult RenderCore(ViewportHostRequest request)
         {
             if (_session.IsTripped)
@@ -1249,48 +1380,70 @@ namespace Fujify.Services.PhotoEditor
             // now instead of waiting behind its develop.
             if (!Monitor.TryEnter(_renderLock))
             {
-                return ViewportHostResult.WarmingResult;
+                // A frame outranks speculative warm, unless that warm is
+                // developing exactly this frame's source: then it is the
+                // frame's own warm-up and cancelling it would repeat the
+                // develop. Either way the wait stays bounded: the native
+                // develop already running cannot be interrupted, so the
+                // caller still falls back to its last frame.
+                if (!IsWarmMatching(request))
+                {
+                    CancelWarm();
+                }
+                if (!Monitor.TryEnter(_renderLock, 50))
+                {
+                    return ViewportHostResult.WarmingResult;
+                }
             }
+            ViewportHostResult? early;
+            FrameWork? work;
             try
             {
-                ViewportHostResult result = RenderCoreLocked(request);
+                (early, work) = RenderNativeLocked(request);
                 if (_disposed || _dropRequested)
                 {
                     DropAllSlotsAndCompleteTeardownLocked();
                 }
-                return result;
             }
             finally
             {
                 Monitor.Exit(_renderLock);
             }
+            // The channel swap and the histogram are CPU work on a frame that
+            // is already drawn: they run after the lock so a warm or the next
+            // request is never queued behind them.
+            return early ?? CompleteFrame(work!.Value);
         }
 
-        private ViewportHostResult RenderCoreLocked(ViewportHostRequest request)
+        /// <summary>Draws one native frame while holding the render lock.
+        /// Returns either a result to hand back as is, or the read-back work
+        /// the caller finishes after the lock is released.</summary>
+        private (ViewportHostResult? Early, FrameWork? Work) RenderNativeLocked(
+            ViewportHostRequest request)
         {
             if (_disposed || _failedReason != null)
             {
-                return ViewportHostResult.Skipped(
-                    _disposed ? "the viewport host is disposed" : _failedReason!);
+                return (ViewportHostResult.Skipped(
+                    _disposed ? "the viewport host is disposed" : _failedReason!), null);
             }
             if (_session.IsTripped)
             {
-                return Fail(ViewportSessionSafety.CpuReason);
+                return (Fail(ViewportSessionSafety.CpuReason), null);
             }
             if (_engine.HasMasks)
             {
-                return ViewportHostResult.Fallback(
-                    "masks are active; the CPU preview renders them");
+                return (ViewportHostResult.Fallback(
+                    "masks are active; the CPU preview renders them"), null);
             }
             if (!TryGetAdapter(out GreyCardViewportAdapter? adapter, out string? adapterReason))
             {
-                return Fail(adapterReason ?? "no GPU adapter");
+                return (Fail(adapterReason ?? "no GPU adapter"), null);
             }
             string? sourceLimit = SourceLimitRejection(
                 request.SourceWidth, request.SourceHeight, adapter!);
             if (sourceLimit != null)
             {
-                return Fail(sourceLimit);
+                return (Fail(sourceLimit), null);
             }
 
             uint maxEdge = (uint)Math.Max(request.TargetWidth, request.TargetHeight);
@@ -1298,7 +1451,7 @@ namespace Fujify.Services.PhotoEditor
                 (uint)request.SourceWidth, (uint)request.SourceHeight, maxEdge);
             if (planned.Choice == null || !planned.Choice.CanRun)
             {
-                return Fail(planned.Choice?.Reason ?? planned.Failure ?? "the viewport plan refused");
+                return (Fail(planned.Choice?.Reason ?? planned.Failure ?? "the viewport plan refused"), null);
             }
             GreyCardViewportMode wantedMode = planned.Choice.Mode;
             if (_retryTwoPassForSinglePlan &&
@@ -1330,15 +1483,15 @@ namespace Fujify.Services.PhotoEditor
                         failure.Matches(request, imageKey, developKey))
                     {
                         _warmFailures.Remove((int)role);
-                        return ViewportHostResult.Fallback(failure.Reason);
+                        return (ViewportHostResult.Fallback(failure.Reason), null);
                     }
                 }
-                return ViewportHostResult.WarmingResult;
+                return (ViewportHostResult.WarmingResult, null);
             }
 
             int pixels = checked(request.TargetWidth * request.TargetHeight);
             int bytes = checked(pixels * 4);
-            byte[] rgba = FrameScratch(bytes);
+            byte[] rgba = CheckoutFrameScratch(bytes);
             // The warm check above proved the slot exists; nothing else can
             // drop it while this pass holds the render lock.
             slot = _slots[(int)role]!;
@@ -1356,13 +1509,15 @@ namespace Fujify.Services.PhotoEditor
             }
             catch (Exception ex)
             {
-                return ViewportHostResult.Fallback(
-                    $"the viewport edit could not be applied: {ex.Message}");
+                ReturnFrameScratch(bytes, rgba);
+                return (ViewportHostResult.Fallback(
+                    $"the viewport edit could not be applied: {ex.Message}"), null);
             }
             if (frame.ViewRefused)
             {
                 DropSlotLocked(role);
-                return Fail($"the viewport view was refused: {frame.Error}");
+                ReturnFrameScratch(bytes, rgba);
+                return (Fail($"the viewport view was refused: {frame.Error}"), null);
             }
             int code = frame.Code;
             int width = frame.Width;
@@ -1371,6 +1526,7 @@ namespace Fujify.Services.PhotoEditor
             if (code != GreyCardNative.Ok)
             {
                 DropSlotLocked(role);
+                ReturnFrameScratch(bytes, rgba);
                 string status = GreyCardNative.ViewportFailureText(code);
                 ViewportFailureKind kind = code switch
                 {
@@ -1378,17 +1534,18 @@ namespace Fujify.Services.PhotoEditor
                     GreyCardNative.ErrViewportTimeout => ViewportFailureKind.ReadbackTimeout,
                     _ => ViewportFailureKind.None
                 };
-                return Fail(
+                return (Fail(
                     status.Length > 0
                         ? $"the viewport stopped: {status}; {renderError}"
                         : $"the viewport render failed: {renderError}",
-                    request, kind);
+                    request, kind), null);
             }
             if (width <= 0 || height <= 0 || width != request.TargetWidth ||
                 height != request.TargetHeight)
             {
                 DropSlotLocked(role);
-                return Fail("the viewport returned a frame of an unexpected size");
+                ReturnFrameScratch(bytes, rgba);
+                return (Fail("the viewport returned a frame of an unexpected size"), null);
             }
 
             slot.LastUsed = ++_lastUsed;
@@ -1397,34 +1554,95 @@ namespace Fujify.Services.PhotoEditor
             _lastMode = slot.Mode;
             EnforceBudgetLocked();
 
-            byte[] bgra = new byte[bytes];
-            for (int i = 0; i < bytes; i += 4)
-            {
-                bgra[i] = rgba[i + 2];
-                bgra[i + 1] = rgba[i + 1];
-                bgra[i + 2] = rgba[i];
-                bgra[i + 3] = 255;
-            }
+            return (null, new FrameWork(
+                rgba, width, height, slot.Mode,
+                adapter?.Backend ?? GreyCardViewportBackend.Unknown, adapter?.Name,
+                request.Generation, request.Interactive));
+        }
 
+        /// <summary>The post-render work, outside the render lock: swap the
+        /// channels for the UI, compute the histogram and hand the frame
+        /// over. The RGBA read-back is returned to the scratch pool as soon
+        /// as it has been swapped.</summary>
+        private ViewportHostResult CompleteFrame(FrameWork work)
+        {
+            int bytes = checked(work.Width * work.Height * 4);
+            byte[] bgra = new byte[bytes];
+            try
+            {
+                PixelFormatConvert.RgbaToBgra(work.Rgba.AsSpan(0, bytes), bgra);
+            }
+            finally
+            {
+                ReturnFrameScratch(bytes, work.Rgba);
+            }
+            HistogramData histogram = NextHistogram(bgra, work.Interactive);
             Interlocked.Increment(ref _frames);
             return new ViewportHostResult(
                 new PreviewFrame(
-                    bgra, width, height, width * 4, 0, 0, width, height, 1.0,
-                    GreyCardRenderEngine.BuildHistogram(bgra), null, request.Generation),
-                slot.Mode, bytes, false, null,
-                adapter?.Backend ?? GreyCardViewportBackend.Unknown, adapter?.Name);
+                    bgra, work.Width, work.Height, work.Width * 4, 0, 0,
+                    work.Width, work.Height, 1.0, histogram, null, work.Generation),
+                work.Mode, bytes, false, null, work.Backend, work.AdapterName);
         }
 
-        /// <summary>Reuses the read-back buffer for a repeated target size
-        /// (fit/ROI alternation or a resize back to an earlier size); the
-        /// pool is capped so a resize drag cannot retain every size.</summary>
-        private byte[] FrameScratch(int bytes)
+        /// <summary>A settle frame gets the exact histogram; an interactive
+        /// frame reuses the last one while it is younger than the cap, so a
+        /// slider drag spends a bounded share of its frames on it.</summary>
+        private HistogramData NextHistogram(byte[] bgra, bool interactive)
         {
-            if (_frameScratch.TryGetValue(bytes, out byte[]? buffer)) return buffer;
-            if (_frameScratch.Count >= FrameScratchLimit) _frameScratch.Clear();
-            buffer = new byte[bytes];
-            _frameScratch[bytes] = buffer;
-            return buffer;
+            if (!interactive)
+            {
+                return GreyCardRenderEngine.BuildHistogram(bgra);
+            }
+            long now = Environment.TickCount64;
+            lock (_histogramLock)
+            {
+                if (_lastInteractiveHistogram != null &&
+                    now - _lastInteractiveHistogramTicks < InteractiveHistogramIntervalMs)
+                {
+                    return _lastInteractiveHistogram;
+                }
+                HistogramData histogram = GreyCardRenderEngine.BuildHistogram(bgra);
+                _lastInteractiveHistogram = histogram;
+                _lastInteractiveHistogramTicks = now;
+                return histogram;
+            }
+        }
+
+        /// <summary>Checks a read-back buffer out for one frame. It stays out
+        /// of the pool until the channel swap returns it, so a concurrent
+        /// request can never overwrite a frame that is still being read.</summary>
+        private byte[] CheckoutFrameScratch(int bytes)
+        {
+            lock (_frameScratchLock)
+            {
+                if (_frameScratch.TryGetValue(bytes, out byte[]? buffer))
+                {
+                    _frameScratch.Remove(bytes);
+                    _frameScratchOrder.Remove(bytes);
+                    return buffer;
+                }
+                return new byte[bytes];
+            }
+        }
+
+        /// <summary>Returns a read-back buffer to the size-keyed pool. The
+        /// least recently used size is evicted first, so alternating fit/ROI
+        /// frames keep both buffers instead of dropping the whole pool.</summary>
+        private void ReturnFrameScratch(int bytes, byte[] buffer)
+        {
+            lock (_frameScratchLock)
+            {
+                if (_frameScratch.ContainsKey(bytes)) return;
+                while (_frameScratchOrder.Count >= FrameScratchLimit)
+                {
+                    int oldest = _frameScratchOrder[0];
+                    _frameScratchOrder.RemoveAt(0);
+                    _frameScratch.Remove(oldest);
+                }
+                _frameScratch[bytes] = buffer;
+                _frameScratchOrder.Add(bytes);
+            }
         }
 
         private void ReconcileSlotsLocked(
@@ -1605,6 +1823,13 @@ namespace Fujify.Services.PhotoEditor
                 return _memoryBudgetBytes;
             }
             if (_budgetResolved) return _memoryBudgetBytes;
+            // A full-resolution source keeps its CPU floats and its GPU
+            // texture resident: 20 bytes a pixel (12 for the developed
+            // float RGB, 8 for the RGBA16F upload), plus the two-pass
+            // intermediate. The desktop budgets hold a 60 MP source on
+            // either adapter kind; the adapter query reports per-allocation
+            // limits, not memory size, so these stay fixed defaults and the
+            // LRU eviction below is the safety net for a tight device.
             _memoryBudgetBytes = _adapter?.Type == GreyCardViewportAdapterType.Integrated
                 ? IntegratedMemoryBudgetBytes
                 : DiscreteMemoryBudgetBytes;
@@ -1743,41 +1968,8 @@ namespace Fujify.Services.PhotoEditor
         /// stages `develop_working` runs, capture sharpening, noise,
         /// lens correction, geometry and the retouch that acts on it.
         /// Finish-only changes keep the uploaded source.</summary>
-        internal static string DevelopKey(ViewportHostRequest request)
-        {
-            RawEditParameters e = request.Edit;
-            return string.Create(CultureInfo.InvariantCulture,
-                $"{e.WhiteBalance}|{e.TemperatureKelvin:F2}|{e.Tint:F2}|{e.WbShiftRed}|{e.WbShiftBlue}|" +
-                $"{e.MonoFilter}|" +
-                $"{e.Clarity:F2}|{e.Texture:F2}|{e.Structure:F2}|{e.Dehaze:F2}|{e.Defringe:F2}|" +
-                $"{e.NoiseReduction:F2}|{e.NoiseReductionDetail:F2}|{e.NoiseReductionContrast:F2}|" +
-                $"{e.ColorNoiseReduction:F2}|{e.ColorNoiseReductionDetail:F2}|{e.ColorNoiseReductionSmoothness:F2}|" +
-                $"{e.GreyCardNoiseEnabled}|{e.GreyCardNoiseStrength:F3}|" +
-                $"{e.RemoveHotPixels}|{e.Sharpness:F2}|" +
-                $"{e.GreyCardSharpenAmount:F2}|{e.GreyCardSharpenRadius:F2}|{e.GreyCardSharpenThreshold:F2}|" +
-                $"{e.GreyCardCaptureSharpenEnabled}|{e.GreyCardCaptureSharpenAutoRadius}|" +
-                $"{e.GreyCardCaptureSharpenRadius:F2}|{e.GreyCardCaptureSharpenIterations}|" +
-                $"{e.GreyCardCaptureSharpenAutoThreshold}|{e.GreyCardCaptureSharpenThreshold:F2}|" +
-                $"{e.LensCorrectionMode}|{e.LensProfileMaker}|{e.LensProfileModel}|{e.LensLcpFile}|" +
-                $"{e.LensCropFactor:F3}|{e.LensFocalLengthMm:F2}|{e.LensAperture:F2}|" +
-                $"{e.LensFixDistortion}|{e.LensFixChromaticAberration}|{e.LensFixVignetting}|" +
-                $"{e.LensDistortionAmount:F2}|{e.LensVignetteAmount:F2}|" +
-                $"{e.LensManualDistortion:F2}|{e.LensManualCaRed:F2}|{e.LensManualCaBlue:F2}|{e.LensManualVignette:F2}|" +
-                $"{e.LensConstrainCrop}|" +
-                $"{e.Rotation90Steps}|{e.FlipHorizontal}|{e.FlipVertical}|{e.StraightenAngleDeg:F3}|" +
-                $"{e.PerspectiveVertical:F2}|{e.PerspectiveHorizontal:F2}|{e.PerspectiveRotate:F2}|" +
-                $"{e.PerspectiveAspect:F2}|{e.PerspectiveScale:F2}|{e.PerspectiveOffsetX:F2}|" +
-                $"{e.PerspectiveOffsetY:F2}|{e.CropLeft:F4}|{e.CropTop:F4}|{e.CropWidth:F4}|{e.CropHeight:F4}|" +
-                $"{e.LensBlur.Enabled}|{e.LensBlur.Amount:F2}|{e.LensBlur.Boost:F2}|{e.LensBlur.Transition:F2}|" +
-                $"{e.LensBlur.Shape}|{e.LensBlur.FocusX:F3}|{e.LensBlur.FocusY:F3}|{e.LensBlur.FocusRadius:F3}|" +
-                $"{e.LensBlur.FocusMaskId}|{e.LensBlur.FocusStrokes.Count}|{e.LensBlur.BlurStrokes.Count}|" +
-                $"{ListKey(e.Spots)}|{ListKey(e.RedEyes)}");
-        }
-
-        private static string ListKey<T>(System.Collections.Generic.IReadOnlyList<T>? list) =>
-            list == null || list.Count == 0
-                ? "0"
-                : System.Text.Json.JsonSerializer.Serialize(list);
+        internal static string DevelopKey(ViewportHostRequest request) =>
+            ViewportEditKeys.DevelopKey(request.Edit);
 
         /// <summary>The host refuses a geometry-bearing edit: the source
         /// is baked by the FFI's develop, and the host's view reports the

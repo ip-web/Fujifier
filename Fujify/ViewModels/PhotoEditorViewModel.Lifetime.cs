@@ -94,6 +94,7 @@ namespace Fujify.ViewModels
             // The prewarm task only reads the token, and a cancelled source
             // keeps reporting cancellation after dispose.
             lutPrewarm?.Dispose();
+            CancelIdleWarm(abortHostWarm: true);
 
             // 2. The viewport device reads the engine and the open image:
             // tear it down and chain its teardown task instead of blocking.
@@ -221,6 +222,8 @@ namespace Fujify.ViewModels
 
             Retire(ref _previewBitmap);
             Retire(ref _roiPreviewBitmap);
+            Retire(ref _fitFrameBitmap);
+            _fitFrameKey = null;
             Retire(ref _scopeBitmap);
             Retire(ref _beforePreviewBitmap);
             Retire(ref _compareCandidateBitmap);

@@ -18,9 +18,11 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -216,6 +218,20 @@ namespace Fujify.Tests
             return sorted[sorted.Length / 2];
         }
 
+        /// <summary>Nearest-rank percentile (p in 0..1): no interpolation,
+        /// so one slow frame is reported as the slow frame it was.</summary>
+        private static double Percentile(double[] values, double p)
+        {
+            var sorted = values.OrderBy(v => v).ToArray();
+            int rank = (int)Math.Ceiling(p * sorted.Length) - 1;
+            return sorted[Math.Clamp(rank, 0, sorted.Length - 1)];
+        }
+
+        private static void SetVmField(object target, string name, object? value) =>
+            target.GetType()
+                .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(target, value);
+
         private static string? FindRepoRoot()
         {
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
@@ -323,6 +339,9 @@ namespace Fujify.Tests
                 adapter.Name, adapter.Type, adapter.Backend,
                 Environment.Version, Process.GetCurrentProcess().ProcessName);
 
+            // The brief's targets are asserted below; collect every miss so one
+            // slow metric does not hide the others and each is reported by name.
+            var targetMisses = new List<string>();
             foreach (string rawName in new[] { "Nikon-Z6.NEF", "Canon-EOS-D60.CRW" })
             {
                 string raw = Path.Combine(root, "test_files", rawName);
@@ -495,6 +514,65 @@ namespace Fujify.Tests
                         rawName, host.MemoryBudgetBytes / (1024.0 * 1024.0),
                         host.ResidentBytes / (1024.0 * 1024.0), host.Evictions);
 
+                    // Part 4 targets: a finish-only edit change (Contrast) is
+                    // drawn from the warm source at both roles. Record the
+                    // per-frame time against the brief's targets
+                    // (fit <= 16 ms median / <= 25 ms p95, 100 % <= 16 ms
+                    // median). Study is opt-in and not a gate, so this is the
+                    // designated place for the timing assertions; the numbers
+                    // are real measurements, never adjusted to pass.
+                    const int finishFrames = 7;
+                    var finishFit = new double[finishFrames];
+                    var finishZoom = new double[finishFrames];
+                    for (int i = 0; i < finishFrames; i++)
+                    {
+                        RawEditParameters fitEdit = edit.Clone();
+                        fitEdit.Contrast = 4f * (i + 1);
+                        HostTransition fitFinish = await MeasureHostAsync(
+                            host, fitRequest with { Edit = fitEdit, Generation = (ulong)(60 + i) },
+                            timingApi, timingEngine);
+                        Assert.True(fitFinish.Frame);
+                        Assert.False(fitFinish.Warming);
+                        Assert.Equal(0, fitFinish.CreateCalls);
+                        Assert.Equal(0, fitFinish.SetSourceCalls);
+                        finishFit[i] = fitFinish.TotalMs;
+
+                        RawEditParameters zoomEdit = edit.Clone();
+                        zoomEdit.Contrast = 4f * (i + 1);
+                        HostTransition zoomFinish = await MeasureHostAsync(
+                            host, zoomRequest with { Edit = zoomEdit, Generation = (ulong)(70 + i) },
+                            timingApi, timingEngine);
+                        Assert.True(zoomFinish.Frame);
+                        Assert.False(zoomFinish.Warming);
+                        Assert.Equal(0, zoomFinish.CreateCalls);
+                        Assert.Equal(0, zoomFinish.SetSourceCalls);
+                        finishZoom[i] = zoomFinish.TotalMs;
+                    }
+                    double fitFinishMedian = Median(finishFit);
+                    double fitFinishP95 = Percentile(finishFit, 0.95);
+                    double zoomFinishMedian = Median(finishZoom);
+                    _output.WriteLine(
+                        "{0} finish-only slider frames: fit median {1:F1} ms (target <=16: {2}), " +
+                        "p95 {3:F1} ms (target <=25: {4}) | 100% median {5:F1} ms (target <=16: {6})",
+                        rawName, fitFinishMedian, fitFinishMedian <= 16.0 ? "PASS" : "MISS",
+                        fitFinishP95, fitFinishP95 <= 25.0 ? "PASS" : "MISS",
+                        zoomFinishMedian, zoomFinishMedian <= 16.0 ? "PASS" : "MISS");
+                    if (fitFinishMedian > 16.0)
+                    {
+                        targetMisses.Add(
+                            $"{rawName} finish-only fit median {fitFinishMedian:F1} ms > 16 ms");
+                    }
+                    if (fitFinishP95 > 25.0)
+                    {
+                        targetMisses.Add(
+                            $"{rawName} finish-only fit p95 {fitFinishP95:F1} ms > 25 ms");
+                    }
+                    if (zoomFinishMedian > 16.0)
+                    {
+                        targetMisses.Add(
+                            $"{rawName} finish-only 100% median {zoomFinishMedian:F1} ms > 16 ms");
+                    }
+
                     Assert.True(zoomMedian < 500.0, $"steady fit->zoom {zoomMedian:F1} ms is not under 500 ms");
                     Assert.True(fitMedian < 500.0, $"steady zoom->fit {fitMedian:F1} ms is not under 500 ms");
                     Assert.True(zoomMedian <= cpuZoomMedian,
@@ -507,6 +585,164 @@ namespace Fujify.Tests
                     host.Dispose();
                     Assert.Equal(2, host.DestroyedViewports);
                 }
+            }
+            Assert.True(
+                targetMisses.Count == 0,
+                "Part 4 target miss(es): " + string.Join("; ", targetMisses));
+        }
+
+        /// <summary>
+        /// Part 4: the idle warm through the view model on the real engine.
+        /// Records how long warming both slots and caching the fit frame takes,
+        /// the first zoom after it (it must not wait on a warm-up), the cached
+        /// zoom-out (target: one frame, &lt;= 16 ms), and the one regeneration
+        /// after a finish-only edit. Study only: the numbers are the report and
+        /// the brief's targets are asserted here, not in Fast/Native.
+        /// </summary>
+        [Fact]
+        public async Task MeasureIdleWarmFirstZoomAndCachedZoomOutOnNikon()
+        {
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            GreyCardNative.GreyCardViewportAdapter? adapter = GreyCardNative.QueryViewportAdapter();
+            if (adapter == null || !TestRequirements.Gpu(_output, "usable viewport adapter", adapter.Present && adapter.ShaderCompiled)) return;
+            string? root = FindRepoRoot();
+            if (!TestRequirements.RepoRoot(_output, root)) return;
+            string raw = Path.Combine(root, "test_files", "Nikon-Z6.NEF");
+            if (!TestRequirements.Fixture(_output, raw, "Nikon-Z6.NEF")) return;
+            try { Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
+            SynchronizationContext.SetSynchronizationContext(null);
+            using var inline = new InlineUiDispatch();
+
+            string directory = Path.Combine(
+                Path.GetTempPath(), $"fujify_idle_study_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(directory);
+            try
+            {
+                await using var engine = new GreyCardRenderEngine();
+                using var preview = (GreyCardOpenImage)await engine.OpenAsync(
+                    raw, new RenderOpenOptions(MaxEdge: 1600));
+                using var full = (GreyCardOpenImage)await engine.OpenAsync(
+                    raw, new RenderOpenOptions(DecodeFullResolution: true, DisplayEdge: 1600));
+                _output.WriteLine(
+                    "Nikon-Z6.NEF: preview {0}x{1}, full {2}x{3}",
+                    preview.Metadata.DisplayWidth, preview.Metadata.DisplayHeight,
+                    full.Metadata.DisplayWidth, full.Metadata.DisplayHeight);
+
+                var edit = new RawEditParameters();
+                const int vpW = 1600;
+                const int vpH = 1000;
+                PhotoEditorViewModel.WholeHostView(
+                    preview.Metadata.DisplayWidth, preview.Metadata.DisplayHeight, vpW, vpH,
+                    out _, out _, out _);
+                int roiW = Math.Min(full.Metadata.DisplayWidth, vpW);
+                int roiH = Math.Max(1, (int)Math.Round(
+                    roiW * (double)full.Metadata.DisplayHeight / Math.Max(1, full.Metadata.DisplayWidth)));
+                int roiX = Math.Max(0, (full.Metadata.DisplayWidth - roiW) / 2);
+                int roiY = Math.Max(0, (full.Metadata.DisplayHeight - roiH) / 2);
+
+                var host = new GreyCardViewportHost(
+                    new GreyCardViewportApi(), new GreyCardViewportEngine(engine),
+                    preferTwoPass: false);
+                var vm = new PhotoEditorViewModel(
+                    new NoopDialogService(), new ThumbnailService(), new NoopMetadataService(),
+                    engine,
+                    catalogService: new PhotoCatalogService(
+                        Path.Combine(directory, "editor-catalog.json"), persistToDisk: false));
+                var item = new EditorPhotoItem(raw);
+                vm.Photos.Add(item);
+                SetVmField(vm, "_selectedPhoto", item);
+                SetVmField(vm, "_activeDecodedPath", raw);
+                SetVmField(vm, "_activeSeamDisplayImage", preview);
+                SetVmField(vm, "_activeSeamFullImage", full);
+                SetVmField(vm, "_activePreviewOpenImage", preview);
+                SetVmField(vm, "_activeFullOpenImage", full);
+                // The idle warm only reads the raw dimensions; the pixels are
+                // never touched on this path, so an empty buffer keeps the
+                // Study from allocating another 100 MB.
+                SetVmField(vm, "_activePreviewRaw", new DecodedLinearRaw(
+                    Array.Empty<float>(), preview.Metadata.DisplayWidth, preview.Metadata.DisplayHeight,
+                    new[] { 1f, 1f, 1f, 1f }, new[] { 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f }, 0f, 1, false));
+                SetVmField(vm, "_activeDisplayRaw", new DecodedLinearRaw(
+                    Array.Empty<float>(), preview.Metadata.DisplayWidth, preview.Metadata.DisplayHeight,
+                    new[] { 1f, 1f, 1f, 1f }, new[] { 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f }, 0f, 1, false));
+                SetVmField(vm, "_activeDecodedRaw", new DecodedLinearRaw(
+                    Array.Empty<float>(), preview.Metadata.DisplayWidth, preview.Metadata.DisplayHeight,
+                    new[] { 1f, 1f, 1f, 1f }, new[] { 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f }, 0f, 1, false));
+                SetVmField(vm, "_activeFullRaw", new DecodedLinearRaw(
+                    Array.Empty<float>(), full.Metadata.DisplayWidth, full.Metadata.DisplayHeight,
+                    new[] { 1f, 1f, 1f, 1f }, new[] { 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f }, 0f, 1, false));
+                SetVmField(vm, "_viewportPhysW", vpW);
+                SetVmField(vm, "_viewportPhysH", vpH);
+                SetVmField(vm, "_isFullResolutionPreview", true);
+                SetVmField(vm, "_isFitZoom", false);
+                SetVmField(vm, "_roiPxX", roiX);
+                SetVmField(vm, "_roiPxY", roiY);
+                SetVmField(vm, "_roiPxW", roiW);
+                SetVmField(vm, "_roiPxH", roiH);
+                SetVmField(vm, "_viewportHost", host);
+                SetVmField(vm, "_viewportHostResolved", true);
+
+                var idleWarm = Stopwatch.StartNew();
+                await vm.WarmViewportSlotsAtIdleForTestsAsync().WaitAsync(TimeSpan.FromSeconds(180));
+                idleWarm.Stop();
+                bool bothWarm = host.IsViewportWarm(ViewportHostRole.Fit) &&
+                    host.IsViewportWarm(ViewportHostRole.Roi);
+                _output.WriteLine(
+                    "idle warm (cold host, both slots, fit frame cached): {0:F1} ms; " +
+                    "both slots warm={1}, fit frame cached={2}",
+                    idleWarm.Elapsed.TotalMilliseconds, bothWarm, vm.IsFitFrameCacheValidForTests);
+                Assert.True(bothWarm, "the idle warm did not warm both viewport slots");
+                Assert.True(vm.IsFitFrameCacheValidForTests, "the idle warm did not cache the fit frame");
+
+                var zoomRequest = new ViewportHostRequest(
+                    full.Handle, $"{raw}|{full.Handle.ToInt64()}",
+                    full.Metadata.DisplayWidth, full.Metadata.DisplayHeight,
+                    edit, 0f, roiW, roiH, 1f,
+                    roiX + roiW / 2f, roiY + roiH / 2f,
+                    100, ViewportHostRole.Roi, raw);
+                var firstZoom = Stopwatch.StartNew();
+                ViewportHostResult zoomResult = await host.RenderAsync(
+                    zoomRequest, CancellationToken.None);
+                firstZoom.Stop();
+                _output.WriteLine(
+                    "first zoom after idle warm: {0:F1} ms, frame={1}, warming={2}",
+                    firstZoom.Elapsed.TotalMilliseconds, zoomResult.Frame != null, zoomResult.Warming);
+                Assert.NotNull(zoomResult.Frame);
+                Assert.False(zoomResult.Warming, "the first zoom still waited on a warm-up");
+
+                WriteableBitmap? cachedBitmap = vm.FitFrameBitmapForTests;
+                Assert.NotNull(cachedBitmap);
+                var zoomOut = Stopwatch.StartNew();
+                vm.ZoomFitCommand.Execute(null);
+                zoomOut.Stop();
+                double zoomOutMs = zoomOut.Elapsed.TotalMilliseconds;
+                _output.WriteLine(
+                    "cached zoom-out: {0:F3} ms (target <=16: {1})",
+                    zoomOutMs, zoomOutMs <= 16.0 ? "PASS" : "MISS");
+                Assert.Same(cachedBitmap, vm.PreviewBitmap);
+                Assert.True(zoomOutMs <= 16.0,
+                    $"cached zoom-out {zoomOutMs:F3} ms misses the 16 ms target");
+
+                // One finish-only edit invalidates the frame; the next idle
+                // warm regenerates it exactly once.
+                SetVmField(vm, "_isFitZoom", false);
+                item.EditParameters.Contrast = 12f;
+                Assert.False(vm.IsFitFrameCacheValidForTests);
+                var regenerated = Stopwatch.StartNew();
+                await vm.WarmViewportSlotsAtIdleForTestsAsync().WaitAsync(TimeSpan.FromSeconds(180));
+                regenerated.Stop();
+                _output.WriteLine(
+                    "idle warm after a finish-only edit: {0:F1} ms, cache valid={1}",
+                    regenerated.Elapsed.TotalMilliseconds, vm.IsFitFrameCacheValidForTests);
+                Assert.True(vm.IsFitFrameCacheValidForTests);
+
+                SetVmField(vm, "_viewportHost", null);
+                SetVmField(vm, "_suppressRender", true);
+                host.Dispose();
+            }
+            finally
+            {
+                try { Directory.Delete(directory, recursive: true); } catch { }
             }
         }
     }
