@@ -45,6 +45,7 @@ namespace Fujify.ViewModels
         private long _idleWarmActivityTicks;
         private int _idleWarmRuns;
         private int _idleWarmSkips;
+        private int _idleWarmRunning;
 
         // The last fit-view frame and the exact state it was drawn for. The
         // bitmap is an owner like the preview: the retiree never releases it
@@ -197,6 +198,29 @@ namespace Fujify.ViewModels
         /// thread, and stop at every checkpoint when the caller cancelled.</summary>
         private async Task WarmViewportSlotsAtIdleAsync(CancellationToken ct)
         {
+            // One warm at a time: a cancelled timer can leave a develop in
+            // flight while the next quiet period starts another.
+            if (Interlocked.CompareExchange(ref _idleWarmRunning, 1, 0) != 0)
+            {
+                Interlocked.Increment(ref _idleWarmSkips);
+                return;
+            }
+            try
+            {
+                await WarmViewportSlotsCoreAsync(ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                Volatile.Write(ref _idleWarmRunning, 0);
+            }
+        }
+
+        private async Task WarmViewportSlotsCoreAsync(CancellationToken ct)
+        {
+            long startedAtActivity = Volatile.Read(ref _idleWarmActivityTicks);
+            bool IsStale() =>
+                ct.IsCancellationRequested ||
+                Volatile.Read(ref _idleWarmActivityTicks) != startedAtActivity;
             GreyCardViewportHost? host = _viewportHost;
             EditorPhotoItem? photo = SelectedPhoto;
             if (host == null || photo == null ||
@@ -255,7 +279,7 @@ namespace Fujify.ViewModels
                     generation, ViewportHostRole.Fit, interactive: false);
                 host.WarmInBackground(fitRequest);
                 await host.WaitForWarmAsync().WaitAsync(ct).ConfigureAwait(false);
-                if (ct.IsCancellationRequested) return;
+                if (IsStale()) return;
 
                 // 2. Fit frame, cached for the zoom-out. At fit the settle
                 //    already drew it; while zoomed it is the base layer the
@@ -265,7 +289,7 @@ namespace Fujify.ViewModels
                     await RenderFitFrameForCacheAsync(
                         host, fitRequest, path, edit, baseLift,
                         viewportWidth, viewportHeight, ct).ConfigureAwait(false);
-                    if (ct.IsCancellationRequested) return;
+                    if (IsStale()) return;
                 }
 
                 // 3. ROI slot: the existing full open, developed at full
@@ -296,13 +320,13 @@ namespace Fujify.ViewModels
                     generation, ViewportHostRole.Roi, interactive: false);
                 host.WarmInBackground(roiRequest);
                 await host.WaitForWarmAsync().WaitAsync(ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception ex)
-            {
-                Debug.WriteLine($"[PhotoEditor] idle warm failed: {ex.Message}");
-            }
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[PhotoEditor] idle warm failed: {ex.Message}");
+        }
         }
 
         /// <summary>Renders the fit view through the host and stores it in the
