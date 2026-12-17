@@ -25,6 +25,7 @@ using System.Threading.Tasks;
 using Avalonia.Controls;
 using Fujify.Models;
 using Fujify.Services;
+using Fujify.ViewModels;
 using Fujify.Views;
 using Xunit;
 
@@ -64,6 +65,62 @@ public sealed class FreeTierDelayDialogTests
         Assert.True(continueButton.IsEnabled);
         Assert.Equal(Fujify.Localization.LocalizationManager.Tr("CooldownFinished"), status.Text);
         Assert.Equal(4, bar.Value);
+    }
+
+    [Fact]
+    public async Task BatchSummary_StaysModal_WhenFreeTierDelayIsRequested()
+    {
+        AvaloniaTestHost.EnsureInitialized();
+        var vm = new MainViewModel(settingsService: new InMemorySettingsService());
+        var license = new MockLicenseService { DelaySeconds = 15 };
+
+        vm.ShowBatchSummaryModal(totalCount: 2, successCount: 2, duration: TimeSpan.FromSeconds(1),
+            totalBytes: 1024, hasErrors: false);
+        Assert.True(vm.IsBatchSummaryModal);
+        Assert.Equal("BatchSummary", vm.ModalType);
+
+        Task<bool> delayTask = vm.ShowFreeTierDelayModalAsync(license);
+
+        Assert.True(vm.IsBatchSummaryModal, "The summary must stay modal while the cooldown waits in the queue.");
+        Assert.Equal("BatchSummary", vm.ModalType);
+        Assert.False(delayTask.IsCompleted);
+
+        vm.CloseModal();
+        Assert.True(vm.IsFreeTierDelayModal, "Dismissing the summary must reveal the queued cooldown.");
+        Assert.Equal("FreeTierDelay", vm.ModalType);
+
+        vm.DelayRemainingSeconds = 0;
+        vm.CanDismissModal = true;
+        vm.CloseModal();
+
+        Assert.True(delayTask.IsCompleted);
+        Assert.False(vm.IsModalOpen);
+    }
+
+    [Fact]
+    public async Task FreeTierDelay_SecondRequest_QueuesBehindVisibleOne_AndCompletesBoth()
+    {
+        AvaloniaTestHost.EnsureInitialized();
+        var vm = new MainViewModel(settingsService: new InMemorySettingsService());
+        var license = new MockLicenseService { DelaySeconds = 15 };
+
+        Task<bool> first = vm.ShowFreeTierDelayModalAsync(license);
+        Assert.True(vm.IsFreeTierDelayModal);
+
+        Task<bool> second = vm.ShowFreeTierDelayModalAsync(license);
+        Assert.True(vm.IsFreeTierDelayModal);
+        Assert.False(first.IsCompleted);
+        Assert.False(second.IsCompleted);
+
+        vm.DelayRemainingSeconds = 0;
+        vm.CanDismissModal = true;
+        vm.CloseModal();
+        Assert.True(first.IsCompleted);
+
+        vm.DelayRemainingSeconds = 0;
+        vm.CanDismissModal = true;
+        vm.CloseModal();
+        Assert.True(second.IsCompleted);
     }
 
     private sealed class MockLicenseService : ILicenseService

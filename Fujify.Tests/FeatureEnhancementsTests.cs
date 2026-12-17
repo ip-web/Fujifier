@@ -23,6 +23,7 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
+using CommunityToolkit.Mvvm.Input;
 using Fujify.Common;
 using Fujify.Models;
 using Fujify.Services;
@@ -609,27 +610,28 @@ namespace Fujify.Tests
             Assert.Equal("Process", vm.ProcessButtonContent);
             Assert.Equal(MainViewModel.SparkleIconData, vm.ProcessButtonIcon);
             Assert.False(vm.IsProcessing);
-            Assert.False(vm.CanProcessOrStop);
+            Assert.False(vm.CanProcess);
             Assert.NotNull(vm.ProcessCommand);
             Assert.NotNull(vm.StopCommand);
+            Assert.False(vm.StopCommand.CanExecute(null));
         }
 
         [Fact]
-        public void ProcessButton_WhenPendingFilesPresent_CanProcessOrStopIsTrue()
+        public void ProcessButton_WhenPendingFilesPresent_CanProcessIsTrue()
         {
             var mockSettings = new MockSettingsService();
             var vm = new MainViewModel(settingsService: mockSettings);
 
             vm.Files.Add(new FileItem { FilePath = "dummy.arw", Status = "Pending" });
 
-            Assert.True(vm.CanProcessOrStop);
+            Assert.True(vm.CanProcess);
             Assert.Equal("Process", vm.ProcessButtonContent);
             Assert.Equal(MainViewModel.SparkleIconData, vm.ProcessButtonIcon);
             Assert.Equal("Process batch with Fujifilm simulation profiles", vm.ProcessButtonTooltip);
         }
 
         [Fact]
-        public void ExecuteStop_SignalsCancellationAndTransformsButton()
+        public void ExecuteStop_SignalsCancellationAndShowsCancelState()
         {
             var mockSettings = new MockSettingsService();
             var vm = new MainViewModel(settingsService: mockSettings);
@@ -645,16 +647,42 @@ namespace Fujify.Tests
                 .SetValue(vm, processingCts);
 
             Assert.True(vm.IsProcessing);
-            Assert.Equal("Stop", vm.ProcessButtonContent);
-            Assert.Equal(MainViewModel.StopIconData, vm.ProcessButtonIcon);
-            Assert.Equal("Stop processing batch", vm.ProcessButtonTooltip);
+            // The process action stays start-only; the separate Cancel action carries the stop state.
+            Assert.Equal("Process", vm.ProcessButtonContent);
+            Assert.Equal(MainViewModel.SparkleIconData, vm.ProcessButtonIcon);
+            Assert.Equal("Process batch with Fujifilm simulation profiles", vm.ProcessButtonTooltip);
+            Assert.Equal("Cancel", vm.CancelButtonContent);
+            Assert.True(vm.StopCommand.CanExecute(null));
 
             // Execute stop
             vm.ExecuteStop();
 
             Assert.True(processingCts.IsCancellationRequested, "Stop must cancel the active processing token.");
-            Assert.Equal("Stopping...", vm.ProcessButtonContent);
-            Assert.False(vm.CanProcessOrStop);
+            Assert.Equal("Stopping...", vm.CancelButtonContent);
+            Assert.False(vm.StopCommand.CanExecute(null));
+            Assert.Equal("Process", vm.ProcessButtonContent);
+        }
+
+        [Fact]
+        public async Task ProcessCommand_SecondInvocationWhileProcessing_DoesNotCancel()
+        {
+            var mockSettings = new MockSettingsService();
+            var vm = new MainViewModel(settingsService: mockSettings);
+
+            typeof(MainViewModel).GetProperty("IsProcessing")?.SetValue(vm, true);
+            using var processingCts = new CancellationTokenSource();
+            typeof(MainViewModel)
+                .GetField("_processingCts", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(vm, processingCts);
+
+            var processCommand = (IAsyncRelayCommand)vm.ProcessCommand;
+            Assert.False(processCommand.CanExecute(null), "Process must be disabled while a batch runs.");
+
+            await processCommand.ExecuteAsync(null);
+
+            Assert.False(processingCts.IsCancellationRequested,
+                "A second Process invocation must not cancel the running batch.");
+            Assert.True(vm.IsProcessing);
         }
 
         [Fact]

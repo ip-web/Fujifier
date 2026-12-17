@@ -308,7 +308,6 @@ namespace Fujify.Tests
 
             // Conversion completed: 0 pending files, Process button should be disabled
             Assert.False(vm.CanProcess);
-            Assert.False(vm.CanProcessOrStop);
             Assert.False(vm.ProcessCommand.CanExecute(null));
 
             bool canExecuteChangedFired = false;
@@ -320,7 +319,6 @@ namespace Fujify.Tests
             Assert.Equal("Pending", file2.Status);
             Assert.Null(file2.ErrorMessage);
             Assert.True(vm.CanProcess, "CanProcess should become true after resetting file to Pending");
-            Assert.True(vm.CanProcessOrStop, "CanProcessOrStop should become true after resetting file to Pending");
             Assert.True(vm.ProcessCommand.CanExecute(null), "ProcessCommand.CanExecute must be true so user can start conversion again");
             Assert.True(canExecuteChangedFired, "ProcessCommand.CanExecuteChanged must fire to update UI button enabled state");
 
