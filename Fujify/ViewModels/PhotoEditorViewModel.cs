@@ -511,8 +511,8 @@ namespace Fujify.ViewModels
             });
             ToggleCompareCommand = new RelayCommand(() => IsComparingOriginal = !IsComparingOriginal, () => _activeDecodedRaw != null);
 
-            ZoomInCommand = new RelayCommand(() => SetCustomZoom(EffectiveZoomScale * 1.25));
-            ZoomOutCommand = new RelayCommand(() => SetCustomZoom(EffectiveZoomScale / 1.25));
+            ZoomInCommand = new RelayCommand(() => StepZoom(1.25));
+            ZoomOutCommand = new RelayCommand(() => StepZoom(1.0 / 1.25));
             ZoomFitCommand = new RelayCommand(() => IsFitZoom = true);
             Zoom100Command = new RelayCommand(() => SetCustomZoom(1.0));
 
@@ -1651,6 +1651,20 @@ namespace Fujify.ViewModels
                     // The zoom ROI is a full-resolution artifact; drop it and let
                     // the fit preview re-render from the effective display source.
                     RoiPreviewBitmap = null;
+                    // A region refresh queued for the full-resolution view must not
+                    // publish a stale ROI after the display source flipped to proxy.
+                    CancellationTokenSource? roiRefresh = Interlocked.Exchange(ref _zoomRoiRefreshCts, null);
+                    try { roiRefresh?.Cancel(); } catch { }
+                    // The retouch source is a full-resolution artifact too: stop
+                    // its render and release it so it cannot rebind the full canvas
+                    // over the proxy state.
+                    CancellationTokenSource? retouchCts;
+                    lock (_ctsLock)
+                    {
+                        retouchCts = _retouchPreviewCts;
+                    }
+                    try { retouchCts?.Cancel(); } catch { }
+                    ReleaseRetouchSource();
                     ScheduleRender(immediate: true, saveToCatalog: false);
                 }
             }
@@ -1767,6 +1781,24 @@ namespace Fujify.ViewModels
             if (wasFit || scaleChanged)
             {
                 ScheduleZoomedRegionRefreshIfNeeded();
+            }
+        }
+
+        /// <summary>
+        /// Steps the user-facing zoom in one direction. The zoom range is clamped to
+        /// 0.05..6.0, so a fit scale above the ceiling would otherwise make "zoom in"
+        /// clamp down to 6.0 and move the wrong way; in that case the step is a no-op.
+        /// </summary>
+        private void StepZoom(double factor)
+        {
+            double current = EffectiveZoomScale;
+            double target = Math.Clamp(current * factor, 0.05, 6.0);
+            bool movesInRequestedDirection = factor > 1.0
+                ? target > current + 1e-6
+                : target < current - 1e-6;
+            if (movesInRequestedDirection)
+            {
+                SetCustomZoom(target);
             }
         }
 
@@ -2010,16 +2042,22 @@ namespace Fujify.ViewModels
         public bool IsOutputSharpeningStandard => _exportOutputSharpening == OutputSharpeningLevel.Standard;
         public bool IsOutputSharpeningHigh => _exportOutputSharpening == OutputSharpeningLevel.High;
 
-        private PhotoExportSettings BuildExportSettings() => new()
+        private PhotoExportSettings BuildExportSettings()
         {
-            Format = _exportFormat,
-            Quality = _exportJpegQuality,
-            LongEdge = _exportLongEdge,
-            ColorSpace = _selectedExportColorSpace,
-            OutputSharpening = _exportOutputSharpening,
-            Author = _exportAuthor?.Trim(),
-            UltraHdr = IsUltraHdrEffective
-        };
+            bool ultraHdr = IsUltraHdrEffective;
+            return new PhotoExportSettings
+            {
+                Format = _exportFormat,
+                Quality = _exportJpegQuality,
+                // Ultra HDR requires full-resolution sRGB. The user's own size and
+                // color-space properties are preserved for when it is disabled.
+                LongEdge = ultraHdr ? 0 : _exportLongEdge,
+                ColorSpace = ultraHdr ? ExportColorSpace.Srgb : _selectedExportColorSpace,
+                OutputSharpening = _exportOutputSharpening,
+                Author = _exportAuthor?.Trim(),
+                UltraHdr = ultraHdr
+            };
+        }
 
         private bool _isExportModalOpen;
         public bool IsExportModalOpen
@@ -5178,7 +5216,11 @@ namespace Fujify.ViewModels
                 try
                 {
                     await Task.Delay(75, ct).ConfigureAwait(false);
-                    if (ct.IsCancellationRequested || IsFitZoom || IsCropMode || _isExplicitSliderDrag) return;
+                    if (ct.IsCancellationRequested || IsFitZoom || IsCropMode || _isExplicitSliderDrag ||
+                        !IsFullResolutionPreview || _activeFullRaw == null)
+                    {
+                        return;
+                    }
                     int rx, ry, rw, rh;
                     lock (_ctsLock)
                     {
@@ -5286,7 +5328,7 @@ namespace Fujify.ViewModels
                         rx = _roiPxX; ry = _roiPxY; rw = _roiPxW; rh = _roiPxH;
                     }
 
-                    bool useFullRoi = !IsFitZoom && !IsCropMode && _activeFullRaw != null &&
+                    bool useFullRoi = !IsFitZoom && !IsCropMode && IsFullResolutionPreview && _activeFullRaw != null &&
                         rw > 8 && rh > 8 &&
                         ((double)rw * rh) < (_activeFullRaw.Width * (double)_activeFullRaw.Height * 0.72);
 

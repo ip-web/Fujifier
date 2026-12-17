@@ -240,6 +240,32 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void RetouchSingleSource_FollowsTheFullResolutionPreviewToggle()
+        {
+            PhotoEditorViewModel vm = CreateRetouchVm();
+            EditorPhotoItem item = vm.SelectedPhoto!;
+            item.EditParameters.Spots.Add(new SpotAdjustment
+            {
+                Mode = SpotMode.Heal,
+                Size = 0.02f,
+                Feather = 35f,
+                Opacity = 100f,
+                Points = [new MaskStrokePoint(0.3f, 0.3f)]
+            });
+            WriteableBitmap bitmap = CreateBitmap();
+            SetField(vm, "_previewBitmap", bitmap);
+            SetField(vm, "_retouchSource", CreateRetouchSource(bitmap));
+
+            Assert.True((bool)Invoke(vm, "CanUseSingleSourceRetouch", item)!);
+
+            // A1-009: the proxy display must also retire the full-source rail.
+            vm.IsFullResolutionPreview = false;
+
+            Assert.False((bool)Invoke(vm, "CanUseSingleSourceRetouch", item)!);
+            Assert.Null(GetField(vm, "_retouchSource"));
+        }
+
+        [Fact]
         public void RetouchReplacement_ReleasesTheOldSourceOnlyAfterTheRebind()
         {
             PhotoEditorViewModel vm = CreateRetouchVm();

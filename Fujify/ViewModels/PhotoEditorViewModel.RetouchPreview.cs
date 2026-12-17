@@ -110,6 +110,12 @@ namespace Fujify.ViewModels
 
         private bool CanUseSingleSourceRetouch(EditorPhotoItem photo)
         {
+            // A1-009: with the full-resolution preview off the display pipeline
+            // renders the proxy, so the full-source retouch rail must stand down.
+            if (!IsFullResolutionPreview)
+            {
+                return false;
+            }
             if (!IsGreyCardPreviewActive || _activeFullRaw == null || _activeSeamFullImage == null)
             {
                 return false;
@@ -367,11 +373,21 @@ namespace Fujify.ViewModels
         /// is never written by the worker; it is retired after the rebind.
         /// </summary>
         private async Task PublishRetouchSourceBitmapAsync(
-            RetouchSourceFrame source, WriteableBitmap back)
+            RetouchSourceFrame source, WriteableBitmap back, long generation, CancellationToken ct)
         {
             var swapped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             UiDispatch.Post(() =>
             {
+                if (ct.IsCancellationRequested || IsDisposed ||
+                    Interlocked.Read(ref _renderGeneration) != generation ||
+                    !ReferenceEquals(_retouchSource, source))
+                {
+                    // A stale swap must not rebind after a photo switch or
+                    // teardown; the back buffer was never shown.
+                    _bitmapRetiree.Retire(back);
+                    swapped.TrySetCanceled(CancellationToken.None);
+                    return;
+                }
                 WriteableBitmap old = source.Bitmap;
                 source.Bitmap = back;
                 if (ReferenceEquals(PreviewBitmap, old))
@@ -385,7 +401,7 @@ namespace Fujify.ViewModels
                 _bitmapRetiree.RetireIfUnreferenced(old);
                 swapped.TrySetResult();
             });
-            await swapped.Task.ConfigureAwait(false);
+            await swapped.Task.WaitAsync(ct).ConfigureAwait(false);
         }
 
         /// <summary>S43: one low-priority whole-frame render once the
@@ -515,7 +531,9 @@ namespace Fujify.ViewModels
                         CopyBitmap(retouch.Bitmap, back);
                         CompositeRetouchRegion(
                             back, dirty.X, dirty.Y, dirty.W, dirty.H, region);
-                        await PublishRetouchSourceBitmapAsync(retouch, back).ConfigureAwait(false);
+                        await PublishRetouchSourceBitmapAsync(
+                            retouch, back, Interlocked.Read(ref _renderGeneration), ct)
+                            .ConfigureAwait(false);
                         LastRetouchDirtyRect = dirty;
                         retouch.Key = key;
                         retouch.Edit = snapshot.Clone();
@@ -633,7 +651,7 @@ namespace Fujify.ViewModels
             }
             if (!CanUseSingleSourceRetouch(photo))
             {
-                if (photo.EditParameters.Spots.Count == 0)
+                if (photo.EditParameters.Spots.Count == 0 || !IsFullResolutionPreview)
                 {
                     ReleaseRetouchSource();
                 }
@@ -689,7 +707,8 @@ namespace Fujify.ViewModels
                 var histB = BuildHistogramPolygon(source.Histogram.B);
                 UiDispatch.Post(() =>
                 {
-                    if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
+                    if (!IsFullResolutionPreview || ct.IsCancellationRequested ||
+                        Interlocked.Read(ref _renderGeneration) != gen)
                     {
                         _bitmapRetiree.RetireIfUnreferenced(replaced);
                         return;
@@ -813,7 +832,8 @@ namespace Fujify.ViewModels
                     var histB = BuildHistogramPolygon(source.Histogram.B);
                     UiDispatch.Post(() =>
                     {
-                        if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
+                        if (!IsFullResolutionPreview || ct.IsCancellationRequested ||
+                            Interlocked.Read(ref _renderGeneration) != gen)
                         {
                             _bitmapRetiree.RetireIfUnreferenced(replaced);
                             return;
@@ -850,7 +870,8 @@ namespace Fujify.ViewModels
                 var hB = BuildHistogramPolygon(crop.HistB);
                 UiDispatch.Post(() =>
                 {
-                    if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
+                    if (!IsFullResolutionPreview || ct.IsCancellationRequested ||
+                        Interlocked.Read(ref _renderGeneration) != gen)
                     {
                         _bitmapRetiree.RetireIfUnreferenced(replaced);
                         return;

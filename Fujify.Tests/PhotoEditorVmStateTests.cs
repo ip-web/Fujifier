@@ -24,7 +24,9 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia;
 using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using CommunityToolkit.Mvvm.Input;
 using Fujify.Models;
 using Fujify.Services;
@@ -95,6 +97,14 @@ namespace Fujify.Tests
             typeof(PhotoEditorViewModel)
                 .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!
                 .SetValue(vm, value);
+        }
+
+        private static object? Invoke(PhotoEditorViewModel vm, string name)
+        {
+            var method = typeof(PhotoEditorViewModel).GetMethod(
+                name, BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new MissingMethodException(name);
+            return method.Invoke(vm, null);
         }
 
         private static DecodedLinearRaw TinyRaw() =>
@@ -280,6 +290,41 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void BuildExportSettings_UltraHdrForcesFullResolutionSrgbWithoutLosingUserChoices()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_exporthdr_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = NewVm(tempDir);
+                vm.ExportFormat = PhotoExportFormat.Jpeg;
+                vm.ExportLongEdge = 2048;
+                vm.SelectedExportColorSpace = ExportColorSpace.DisplayP3;
+                vm.ExportUltraHdr = true;
+
+                // Ultra HDR is full-resolution sRGB only: the settings handed to
+                // the engine must satisfy that even though the controls are hidden.
+                var hdr = (PhotoExportSettings)Invoke(vm, "BuildExportSettings")!;
+                Assert.True(hdr.UltraHdr);
+                Assert.Equal(0, hdr.LongEdge);
+                Assert.Equal(ExportColorSpace.Srgb, hdr.ColorSpace);
+                // The user's preserved choices survive for after Ultra HDR.
+                Assert.Equal(2048, vm.ExportLongEdge);
+                Assert.Equal(ExportColorSpace.DisplayP3, vm.SelectedExportColorSpace);
+
+                vm.ExportUltraHdr = false;
+                var plain = (PhotoExportSettings)Invoke(vm, "BuildExportSettings")!;
+                Assert.False(plain.UltraHdr);
+                Assert.Equal(2048, plain.LongEdge);
+                Assert.Equal(ExportColorSpace.DisplayP3, plain.ColorSpace);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
         public void ExportUltraHdr_IsGatedByFormatAndKeepsSizeAndColorSpace()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_hdr_{Guid.NewGuid():N}");
@@ -419,6 +464,10 @@ namespace Fujify.Tests
                 SetField(vm, "_referencePixelWidth", 128);
                 SetField(vm, "_referencePixelHeight", 96);
                 SetField(vm, "_imageDimensionsText", "128×96 px");
+                SetField(vm, "_roiPreviewBitmap", new WriteableBitmap(
+                    new PixelSize(2, 2), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Opaque));
+                using var roiCts = new CancellationTokenSource();
+                SetField(vm, "_zoomRoiRefreshCts", roiCts);
 
                 // The full-resolution upgrade landed, then the user turns it off:
                 // the display source, reference canvas and dimensions become the proxy.
@@ -428,6 +477,9 @@ namespace Fujify.Tests
                 Assert.Equal(64, vm.ReferencePixelHeight);
                 Assert.Contains("(Proxy)", vm.ImageDimensionsText);
                 Assert.Null(vm.RoiPreviewBitmap);
+                // The queued full-resolution region refresh is cancelled, not just
+                // its bitmap cleared, so it cannot reappear after the toggle.
+                Assert.True(roiCts.IsCancellationRequested);
 
                 vm.IsFullResolutionPreview = true;
                 Assert.Same(full, InvokeGetEffectiveDisplayRaw(vm));
@@ -562,6 +614,41 @@ namespace Fujify.Tests
                 Assert.Equal("Mask A123", vm.SelectedMask!.Model.Name);
                 vm.UndoCommand.Execute(null);
                 Assert.Equal("Mask A", vm.SelectedMask!.Model.Name);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void RenamingTwoDifferentMasks_DoesNotCoalesceIntoOneUndoStep()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_rename2_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = NewVm(tempDir);
+                SelectWithoutDecode(vm, new EditorPhotoItem(WriteEmptyFile(tempDir, "a.NEF")));
+                vm.CreateMaskWithComponent(MaskComponentType.RadialGradient, MaskBooleanOp.Add, initializeDefaults: true);
+                vm.CreateMaskWithComponent(MaskComponentType.LinearGradient, MaskBooleanOp.Add, initializeDefaults: true);
+                MaskItemViewModel first = vm.Masks[0];
+                MaskItemViewModel second = vm.Masks[1];
+                first.Model.Name = "First";
+                second.Model.Name = "Second";
+                int undoBefore = vm.SelectedPhoto!.UndoHistory.Count;
+
+                // Rapid renames of different entities must each keep their own step.
+                vm.SelectMaskItemCommand.Execute(first);
+                vm.SelectedMaskName = "First renamed";
+                vm.SelectMaskItemCommand.Execute(second);
+                vm.SelectedMaskName = "Second renamed";
+                Assert.Equal(undoBefore + 2, vm.SelectedPhoto.UndoHistory.Count);
+
+                vm.UndoCommand.Execute(null);
+                Assert.Equal("Second", vm.Masks.Single(m => m.Id == second.Id).Model.Name);
+                vm.UndoCommand.Execute(null);
+                Assert.Equal("First", vm.Masks.Single(m => m.Id == first.Id).Model.Name);
             }
             finally
             {

@@ -436,7 +436,7 @@ namespace Fujify.ViewModels
                 if (SelectedMask.Model.Name != trimmed)
                 {
                     // Non-discrete: a typing burst coalesces into one undo step.
-                    RecordUndoBeforeMutation("MaskRename");
+                    RecordUndoBeforeMutation($"MaskRename_{SelectedMask.Id}");
                     SelectedMask.Model.Name = trimmed;
                     SelectedMask.RefreshSummary();
                     OnPropertyChanged();
@@ -455,7 +455,7 @@ namespace Fujify.ViewModels
                 if (SelectedMaskComponent.Model.Name != trimmed)
                 {
                     // Non-discrete: a typing burst coalesces into one undo step.
-                    RecordUndoBeforeMutation("MaskCompRename");
+                    RecordUndoBeforeMutation($"MaskCompRename_{SelectedMaskComponent.Id}");
                     SelectedMaskComponent.Model.Name = trimmed;
                     SelectedMaskComponent.RefreshLabels();
                     SelectedMask?.RefreshSummary();

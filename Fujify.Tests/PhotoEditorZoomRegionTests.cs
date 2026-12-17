@@ -98,6 +98,25 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void ZoomIn_FromAFitScaleAboveTheCeiling_DoesNotZoomOut()
+        {
+            var vm = CreateVm(out _, PathWithExtension(), out _);
+            vm.SetDevicePixelScale(2.0);
+            vm.SetMeasuredFitScale(6.0); // 1200% device zoom on a 2x display: above the 6.0 ceiling
+            Assert.True(vm.IsFitZoom);
+            Assert.Equal(12.0, vm.EffectiveZoomScale, 5);
+
+            vm.ZoomInCommand.Execute(null);
+            Assert.True(vm.IsFitZoom, "zoom-in above the ceiling must not jump down to 600%");
+            Assert.Equal(1.0, vm.ZoomLevel, 5);
+
+            vm.SetMeasuredFitScale(2.0); // 400% device: below the ceiling
+            vm.ZoomInCommand.Execute(null);
+            Assert.False(vm.IsFitZoom);
+            Assert.Equal(5.0, vm.ZoomLevel, 5);
+        }
+
+        [Fact]
         public async Task SetCustomZoom_SameScale_DoesNotRequestRedundantRegion()
         {
             var vm = CreateVm(out var seam, PathWithExtension(), out _);

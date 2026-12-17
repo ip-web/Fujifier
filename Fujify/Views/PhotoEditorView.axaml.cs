@@ -1379,6 +1379,10 @@ namespace Fujify.Views
             if (!_isPinching)
             {
                 _isPinching = true;
+                // Two contacts end whatever single-pointer gesture was in flight:
+                // a surviving pan origin or mask/crop drag would jump when the
+                // pinch ends and one finger is still down.
+                EndPan(null);
                 _pinchStartDipScale = _appliedScale > 0
                     ? _appliedScale
                     : ComputeDipScale(_boundVm.EffectiveZoomScale, GetRenderScaling());
@@ -1391,6 +1395,12 @@ namespace Fujify.Views
 
         private void Viewport_PinchEnded(object? sender, PinchEndedEventArgs e)
         {
+            if (_isPinching)
+            {
+                // PinchEnded fires when either finger lifts. Clear any gesture state
+                // so the remaining contact cannot resume from a stale origin.
+                EndPan(null);
+            }
             _isPinching = false;
             e.Handled = true;
         }
