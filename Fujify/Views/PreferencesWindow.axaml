@@ -240,7 +240,7 @@
                     <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,16">
                         <TextBlock Grid.Column="0" Text="{Binding CurrentSectionTitle}" FontWeight="SemiBold" FontSize="18"
                                    Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center"/>
-                        <Button Grid.Column="1" Command="{Binding CloseCommand}"
+                        <Button Grid.Column="1" Command="{Binding CloseCommand}" AutomationProperties.Name="{loc:Loc Close}"
                                 Width="30" Height="30" CornerRadius="15" Padding="0"
                                 Background="Transparent" Foreground="{DynamicResource AppTextSecondaryBrush}"
                                 BorderThickness="0" Cursor="Hand" ToolTip.Tip="{loc:Loc Close}"
@@ -565,7 +565,7 @@
                                                                         Classes="secondary" Height="26" Padding="8,0" CornerRadius="6" FontSize="10" Margin="0,0,6,0"
                                                                         Content="{Binding InputSpaceLabel}"
                                                                         ToolTip.Tip="Click to switch input color space (Rec.709/sRGB vs F-Log2)"/>
-                                                                <Button Grid.Column="3"
+                                                                <Button Grid.Column="3" AutomationProperties.Name="{loc:Loc Delete}"
                                                                         Command="{Binding $parent[Window].((vm:PreferencesViewModel)DataContext).DeleteCustomLutCommand}"
                                                                         CommandParameter="{Binding}"
                                                                         Classes="secondary" Width="26" Height="26" Padding="0" CornerRadius="6"
@@ -809,7 +809,7 @@
                                                                          MinHeight="26" Height="26" CornerRadius="6" Padding="6,2"
                                                                          VerticalContentAlignment="Center"/>
                                                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-                                                                    <Button Classes="secondary" Width="26" Height="26" Padding="0" CornerRadius="6"
+                                                                    <Button Classes="secondary" Width="26" Height="26" Padding="0" CornerRadius="6" AutomationProperties.Name="{loc:Loc CamSettingsRecipeRename}"
                                                                             Command="{Binding BeginRenameCommand}"
                                                                             IsVisible="{Binding IsNotRenaming}"
                                                                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
@@ -825,7 +825,7 @@
                                                                             IsVisible="{Binding IsRenaming}"
                                                                             Content="{loc:Loc Cancel}"/>
                                                                 </StackPanel>
-                                                                <Button Grid.Column="2" Classes="secondary" Width="26" Height="26" Padding="0" CornerRadius="6"
+                                                                <Button Grid.Column="2" Classes="secondary" Width="26" Height="26" Padding="0" CornerRadius="6" AutomationProperties.Name="{loc:Loc Delete}"
                                                                         Command="{Binding DeleteCommand}" Margin="6,0,0,0"
                                                                         HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                                                                         ToolTip.Tip="{loc:Loc Delete}">
@@ -1272,7 +1272,7 @@
                                                                                            VerticalAlignment="Center"
                                                                                            ToolTip.Tip="{Binding FilePath}"/>
 
-                                                                                <Button Grid.Column="2" Content="✕"
+                                                                                <Button Grid.Column="2" Content="✕" AutomationProperties.Name="Remove container"
                                                                                         Command="{Binding RemoveCommand}"
                                                                                         Background="Transparent" BorderThickness="0"
                                                                                         Foreground="{DynamicResource AppTextSecondaryBrush}"

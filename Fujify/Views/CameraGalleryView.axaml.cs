@@ -106,6 +106,8 @@ namespace Fujify.Views
 
             AttachViewerGestures();
             AttachGalleryGestures();
+            AddHandler(InputElement.KeyDownEvent, OnViewerKeyDown,
+                RoutingStrategies.Tunnel | RoutingStrategies.Bubble);
             SizeChanged += (_, _) => ApplyViewerTransform();
         }
 
@@ -327,6 +329,14 @@ namespace Fujify.Views
                 RoutingStrategies.Tunnel | RoutingStrategies.Bubble, handledEventsToo: true);
             _galleryItemsControl.AddHandler(InputElement.PointerCaptureLostEvent, OnGalleryPointerCaptureLost,
                 RoutingStrategies.Tunnel | RoutingStrategies.Bubble, handledEventsToo: true);
+        }
+
+        private void OnViewerKeyDown(object? sender, KeyEventArgs e)
+        {
+            if (_attachedVm?.HandleViewerKey(e.Key) == true)
+            {
+                e.Handled = true;
+            }
         }
 
         /// <summary>

@@ -333,7 +333,10 @@ namespace Fujify.ViewModels
             SetVideoModeCommand = new RelayCommand(SetVideoMode, () => !IsRecordingVideo);
             OpenGalleryCommand = new RelayCommand(OpenGallery);
             ToggleAudioRecordingCommand = new RelayCommand(() => RecordAudioEnabled = !RecordAudioEnabled);
-            PrimaryShutterCommand = new AsyncRelayCommand(ExecutePrimaryShutterAsync, () => (!IsCapturing && !IsStarting && !IsBurstCapturing) || IsVideoMode);
+            // Concurrent executions are required so a second shutter tap can cancel the running
+            // self-timer countdown; the capture path keeps its own synchronous IsCapturing guard.
+            PrimaryShutterCommand = new AsyncRelayCommand(ExecutePrimaryShutterAsync, () => (!IsCapturing && !IsStarting && !IsBurstCapturing) || IsVideoMode,
+                AsyncRelayCommandOptions.AllowConcurrentExecutions);
             StartBurstCommand = new AsyncRelayCommand(StartBurstAsync, () =>
                 SupportsJpegBurst && _cameraService != null && !IsCapturing && !IsStarting && !IsBurstCapturing && !IsVideoMode);
             StopBurstCommand = new RelayCommand(StopBurst);
@@ -2113,6 +2116,8 @@ namespace Fujify.ViewModels
 
         public async Task StopCameraSessionAsync()
         {
+            // A pending self-timer capture must not fire after the session is gone.
+            CancelSelfTimer();
             _settingsService?.FlushPendingSave();
             // Cleared before the gate so a disconnect observed while the user closes the camera
             // cannot start a recovery that would immediately reopen it.
@@ -2154,6 +2159,8 @@ namespace Fujify.ViewModels
         /// </summary>
         public async Task HandleAppPausedAsync()
         {
+            // Backgrounding the app also cancels a pending self-timer capture.
+            CancelSelfTimer();
             _settingsService?.FlushPendingSave();
             _catalogService.FlushSave();
             int generation = Interlocked.Increment(ref _lifecycleGeneration);

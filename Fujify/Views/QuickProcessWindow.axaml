@@ -143,7 +143,7 @@
                                                        TextTrimming="CharacterEllipsis" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center"/>
                                         </Grid>
                                     </Button>
-                                    <Button Grid.Column="1" Content="✕" Command="{Binding ClearOutputFolderCommand}"
+                                    <Button Grid.Column="1" Content="✕" Command="{Binding ClearOutputFolderCommand}" AutomationProperties.Name="{loc:Loc ResetToSourceFolder}"
                                             IsVisible="{Binding HasCustomOutputFolder}"
                                             Width="22" Height="22" Padding="0" Margin="4,0,0,0"
                                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"

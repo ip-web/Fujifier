@@ -57,7 +57,8 @@
     <Grid x:Name="GalleryHeaderRow" Grid.Row="0" ColumnDefinitions="Auto,*,Auto" Margin="12,14,12,8"
           IsVisible="{Binding !IsSelectionMode}">
       <Button Grid.Column="0" Classes="gallery-icon" Command="{Binding CloseCommand}"
-              ToolTip.Tip="{loc:Loc CameraGalleryClose}">
+              ToolTip.Tip="{loc:Loc CameraGalleryClose}"
+              AutomationProperties.Name="{loc:Loc CameraGalleryClose}">
         <PathIcon Width="15" Height="15"
                   Data="M 15 4 L 13.59 2.59 L 6 10.17 L 13.59 17.76 L 15 16.35 L 8.83 10.17 Z"/>
       </Button>
@@ -68,7 +69,8 @@
       </StackPanel>
 
       <Button Grid.Column="2" Classes="gallery-icon" Command="{Binding RefreshCommand}"
-              ToolTip.Tip="{loc:Loc CameraGalleryRefresh}">
+              ToolTip.Tip="{loc:Loc CameraGalleryRefresh}"
+              AutomationProperties.Name="{loc:Loc CameraGalleryRefresh}">
         <PathIcon Width="16" Height="16"
                   Data="M 12 5 V 1 L 17 6 L 12 11 V 7 C 8.69 7 6 9.69 6 13 C 6 16.31 8.69 19 12 19 C 14.97 19 17.44 16.84 17.88 14 H 19.95 C 19.48 17.95 16.08 21 12 21 C 7.58 21 4 17.42 4 13 C 4 8.58 7.58 5 12 5 Z"/>
       </Button>
@@ -207,7 +209,8 @@
                                       TopRimBrush="{DynamicResource AppBorderGlassTopBrush}"/>
           <Grid ColumnDefinitions="Auto,*,Auto" Margin="10,8">
             <Button Grid.Column="0" Classes="gallery-icon" Command="{Binding CloseDetailCommand}"
-                    VerticalAlignment="Top" ToolTip.Tip="{loc:Loc CameraGalleryBackToGrid}">
+                    VerticalAlignment="Top" ToolTip.Tip="{loc:Loc CameraGalleryBackToGrid}"
+                    AutomationProperties.Name="{loc:Loc CameraGalleryBackToGrid}">
               <PathIcon Width="15" Height="15"
                         Data="M 15 4 L 13.59 2.59 L 6 10.17 L 13.59 17.76 L 15 16.35 L 8.83 10.17 Z"/>
             </Button>
@@ -216,8 +219,24 @@
                          Foreground="#FFFFFFFF" TextWrapping="Wrap"/>
               <TextBlock Text="{Binding SelectedItem.TimestampLabel}" FontSize="10.5" Foreground="#CCFFFFFF"/>
             </StackPanel>
-            <TextBlock Grid.Column="2" Text="{Binding PositionLabel}" FontSize="11" FontWeight="SemiBold"
-                       Foreground="#E6FFFFFF" VerticalAlignment="Center"/>
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+              <Button Classes="gallery-icon" Width="32" Height="32" CornerRadius="16"
+                      Command="{Binding PreviousCommand}" IsEnabled="{Binding CanGoPrevious}"
+                      ToolTip.Tip="{loc:Loc CameraGalleryPrevious}"
+                      AutomationProperties.Name="{loc:Loc CameraGalleryPrevious}">
+                <PathIcon Width="12" Height="12"
+                          Data="M 15 4 L 13.59 2.59 L 6 10.17 L 13.59 17.76 L 15 16.35 L 8.83 10.17 Z"/>
+              </Button>
+              <TextBlock Text="{Binding PositionLabel}" FontSize="11" FontWeight="SemiBold"
+                         Foreground="#E6FFFFFF" VerticalAlignment="Center" Margin="4,0"/>
+              <Button Classes="gallery-icon" Width="32" Height="32" CornerRadius="16"
+                      Command="{Binding NextCommand}" IsEnabled="{Binding CanGoNext}"
+                      ToolTip.Tip="{loc:Loc CameraGalleryNext}"
+                      AutomationProperties.Name="{loc:Loc CameraGalleryNext}">
+                <PathIcon Width="12" Height="12"
+                          Data="M 9 4 L 10.41 2.59 L 18 10.17 L 10.41 17.76 L 9 16.35 L 15.17 10.17 Z"/>
+              </Button>
+            </StackPanel>
           </Grid>
         </Panel>
       </Border>
@@ -277,7 +296,8 @@
                          Foreground="#FFFFFFFF" VerticalAlignment="Center"/>
               <Button Grid.Column="1" Classes="gallery-icon" Width="32" Height="32" CornerRadius="16"
                       Command="{Binding CloseInfoCommand}"
-                      ToolTip.Tip="{loc:Loc CameraGalleryClose}">
+                      ToolTip.Tip="{loc:Loc CameraGalleryClose}"
+                      AutomationProperties.Name="{loc:Loc CameraGalleryClose}">
                 <PathIcon Width="12" Height="12"
                           Data="M 18.3 5.71 L 16.89 4.3 L 12 9.17 L 7.11 4.3 L 5.7 5.71 L 10.59 10.59 L 5.7 15.48 L 7.11 16.89 L 12 12 L 16.89 16.89 L 18.3 15.48 L 13.41 10.59 Z"/>
               </Button>

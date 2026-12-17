@@ -582,7 +582,7 @@
                                 </StackPanel>
                             </Button>
 
-                            <Button Classes="secondary" Command="{Binding OpenFolderCommand}" Height="30" Padding="10,0" CornerRadius="15" ToolTip.Tip="{loc:Loc ChooseFolder}">
+                            <Button Classes="secondary" Command="{Binding OpenFolderCommand}" Height="30" Padding="10,0" CornerRadius="15" ToolTip.Tip="{loc:Loc ChooseFolder}" AutomationProperties.Name="{loc:Loc ChooseFolder}">
                                 <PathIcon Data="M 3 7 V 5 h 7 l 2 3 h 9 v 12 H 3 Z" Width="12" Height="12" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                             </Button>
 
@@ -645,7 +645,7 @@
 
                             <Border Background="#12131A" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="1" CornerRadius="14" Padding="3,2">
                                 <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                                    <Button Command="{Binding ZoomOutCommand}" Background="Transparent" BorderThickness="0" Width="22" Height="22" Padding="0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+                                    <Button Command="{Binding ZoomOutCommand}" Background="Transparent" BorderThickness="0" Width="22" Height="22" Padding="0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" AutomationProperties.Name="Zoom out">
                                         <TextBlock Text="−" FontSize="12" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                     </Button>
                                     <Button Command="{Binding ZoomFitCommand}" Background="Transparent" BorderThickness="0" Padding="6,0" Height="22" VerticalContentAlignment="Center" ToolTip.Tip="Fit to view">
@@ -654,7 +654,7 @@
                                     <Button Command="{Binding Zoom100Command}" Background="Transparent" BorderThickness="0" Padding="5,0" Height="22" VerticalContentAlignment="Center" ToolTip.Tip="{loc:Loc EditorZoom100Tooltip}">
                                         <TextBlock Text="1:1" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                     </Button>
-                                    <Button Command="{Binding ZoomInCommand}" Background="Transparent" BorderThickness="0" Width="22" Height="22" Padding="0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
+                                    <Button Command="{Binding ZoomInCommand}" Background="Transparent" BorderThickness="0" Width="22" Height="22" Padding="0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" AutomationProperties.Name="Zoom in">
                                         <TextBlock Text="+" FontSize="12" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                     </Button>
                                 </StackPanel>
@@ -680,7 +680,7 @@
                         <Panel Grid.Column="1"/>
 
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                            <Button Classes="obsidian-icon" Command="{Binding UndoCommand}" IsEnabled="{Binding HasSelectedPhoto}"
+                            <Button Classes="obsidian-icon" Command="{Binding UndoCommand}" IsEnabled="{Binding HasSelectedPhoto}" AutomationProperties.Name="{loc:Loc EditorUndoTooltip}"
                                     Height="34" Width="34" CornerRadius="17" FontSize="13" Content="↶"
                                     ToolTip.Tip="{loc:Loc EditorUndoTooltip}"/>
                             <Button Classes="obsidian-chip" Command="{Binding CycleBeforeAfterModeCommand}" IsEnabled="{Binding HasSelectedPhoto}"
@@ -930,7 +930,7 @@
                                             <Border Grid.Row="0" Background="Transparent" CornerRadius="6" ClipToBounds="True">
                                                 <Image Source="{Binding Thumbnail}" Stretch="Uniform"/>
                                             </Border>
-                                            <Button Grid.Row="0" Content="✕" Command="{Binding $parent[UserControl].((vm:PhotoEditorViewModel)DataContext).RemovePhotoCommand}"
+                                            <Button Grid.Row="0" Content="✕" Command="{Binding $parent[UserControl].((vm:PhotoEditorViewModel)DataContext).RemovePhotoCommand}" AutomationProperties.Name="{loc:Loc Delete}"
                                                     CommandParameter="{Binding}" HorizontalAlignment="Right" VerticalAlignment="Top" Width="22" Height="22" Padding="0" CornerRadius="11"
                                                     Background="#AA000000" Foreground="White" BorderThickness="0" FontSize="10"/>
                                             <TextBlock Grid.Row="1" Text="{Binding FileName}" FontSize="10.5" Margin="2,6,2,0" TextTrimming="CharacterEllipsis"/>
@@ -1084,7 +1084,7 @@
                                         Height="20" Padding="8,0" CornerRadius="10" FontSize="9" FontWeight="SemiBold"
                                         ToolTip.Tip="Export selected photos together"
                                         Content="Export"/>
-                                <Button Classes="secondary" Command="{Binding ClearFilmstripSelectionCommand}"
+                                <Button Classes="secondary" Command="{Binding ClearFilmstripSelectionCommand}" AutomationProperties.Name="Clear multi-selection"
                                         Width="20" Height="20" Padding="0" CornerRadius="10" FontSize="9"
                                         HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                                         ToolTip.Tip="Clear multi-selection"
@@ -1111,7 +1111,7 @@
                                             <Border Grid.Row="0" CornerRadius="6" ClipToBounds="True" Background="{DynamicResource AppSurfaceBrush}">
                                                 <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"/>
                                             </Border>
-                                            <Button Grid.Row="0" Content="✕"
+                                            <Button Grid.Row="0" Content="✕" AutomationProperties.Name="{loc:Loc Delete}"
                                                     Command="{Binding $parent[UserControl].((vm:PhotoEditorViewModel)DataContext).RemovePhotoCommand}"
                                                     CommandParameter="{Binding}"
                                                     HorizontalAlignment="Right" VerticalAlignment="Top" Margin="2"
@@ -1198,7 +1198,7 @@
                                     VerticalContentAlignment="Center" HorizontalContentAlignment="Center"
                                     ToolTip.Tip="Fold or expand all settings groups"
                                     Content="{Binding FoldAllButtonLabel}"/>
-                            <Button Grid.Column="2" Classes="secondary compact-action" Command="{Binding UndoCommand}"
+                            <Button Grid.Column="2" Classes="secondary compact-action" Command="{Binding UndoCommand}" AutomationProperties.Name="{loc:Loc EditorUndoTooltip}"
                                     Height="26" CornerRadius="9" Padding="9,0" FontSize="10"
                                     VerticalContentAlignment="Center" HorizontalContentAlignment="Center"
                                     ToolTip.Tip="{loc:Loc EditorUndoTooltip}"
@@ -1335,15 +1335,15 @@
 
                                 <!-- Orientation 90 deg Left / Right + Pixel Flip H / V + Flip Aspect + Straighten Tool / Auto / Overlay -->
                                 <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,*" VerticalAlignment="Center">
-                                    <Button Grid.Column="0" Classes="secondary compact-action" Command="{Binding RotateLeftCommand}"
+                                    <Button Grid.Column="0" Classes="secondary compact-action" Command="{Binding RotateLeftCommand}" AutomationProperties.Name="{loc:Loc EditorCropRotateLeftTooltip}"
                                             CornerRadius="8" Padding="7,0" Margin="0,0,3,0" ToolTip.Tip="{loc:Loc EditorCropRotateLeftTooltip}" Content="↺"/>
-                                    <Button Grid.Column="1" Classes="secondary compact-action" Command="{Binding RotateRightCommand}"
+                                    <Button Grid.Column="1" Classes="secondary compact-action" Command="{Binding RotateRightCommand}" AutomationProperties.Name="{loc:Loc EditorCropRotateRightTooltip}"
                                             CornerRadius="8" Padding="7,0" Margin="0,0,3,0" ToolTip.Tip="{loc:Loc EditorCropRotateRightTooltip}" Content="↻"/>
-                                    <Button Grid.Column="2" Classes="secondary compact-action" Command="{Binding FlipHorizontalPixelsCommand}"
+                                    <Button Grid.Column="2" Classes="secondary compact-action" Command="{Binding FlipHorizontalPixelsCommand}" AutomationProperties.Name="Flip Horizontal"
                                             CornerRadius="8" Padding="7,0" Margin="0,0,3,0" ToolTip.Tip="Flip Horizontal" Content="⇔"/>
-                                    <Button Grid.Column="3" Classes="secondary compact-action" Command="{Binding FlipVerticalPixelsCommand}"
+                                    <Button Grid.Column="3" Classes="secondary compact-action" Command="{Binding FlipVerticalPixelsCommand}" AutomationProperties.Name="Flip Vertical"
                                             CornerRadius="8" Padding="7,0" Margin="0,0,3,0" ToolTip.Tip="Flip Vertical" Content="⇕"/>
-                                    <Button Grid.Column="4" Classes="secondary compact-action" Command="{Binding FlipCropAspectCommand}"
+                                    <Button Grid.Column="4" Classes="secondary compact-action" Command="{Binding FlipCropAspectCommand}" AutomationProperties.Name="{loc:Loc EditorCropFlipTooltip}"
                                             CornerRadius="8" Padding="7,0" ToolTip.Tip="{loc:Loc EditorCropFlipTooltip}" Content="⇄"/>
                                     <TextBlock Grid.Column="5" Text="{Binding CropDimensionsDisplay}" FontSize="9.5"
                                                Foreground="{DynamicResource AppTextSecondaryBrush}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -1475,7 +1475,7 @@
                                                                     <TextBlock Text="{Binding SummaryText}" FontSize="8.5" Foreground="{DynamicResource AppTextSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
                                                                 </StackPanel>
                                                             </Button>
-                                                            <Button Grid.Column="2"
+                                                            <Button Grid.Column="2" AutomationProperties.Name="{loc:Loc Delete}"
                                                                     Command="{Binding $parent[UserControl].((vm:PhotoEditorViewModel)DataContext).DeleteMaskCommand}"
                                                                     CommandParameter="{Binding}"
                                                                     Background="Transparent" BorderThickness="0" Width="18" Height="18" Padding="0"
@@ -1529,7 +1529,7 @@
                                                                 CommandParameter="{Binding}"
                                                                 Background="Transparent" BorderThickness="0" Padding="4,0" FontSize="8.5" Content="Inv"
                                                                 ToolTip.Tip="Invert component"/>
-                                                        <Button Grid.Column="3"
+                                                        <Button Grid.Column="3" AutomationProperties.Name="{loc:Loc Delete}"
                                                                 Command="{Binding $parent[UserControl].((vm:PhotoEditorViewModel)DataContext).DeleteMaskComponentCommand}"
                                                                 CommandParameter="{Binding}"
                                                                 Background="Transparent" BorderThickness="0" Width="16" Height="16" Padding="0">
@@ -1896,7 +1896,7 @@
                                 </TextBox>
                                 <Button Grid.Column="1" Classes="primary" Command="{Binding ConfirmSaveRecipeCommand}"
                                         Content="{loc:Loc EditorSaveBtn}" Height="24" Padding="10,0" CornerRadius="8" FontSize="10" Margin="4,0,0,0"/>
-                                <Button Grid.Column="2" Classes="secondary" Command="{Binding CancelSaveRecipeCommand}"
+                                <Button Grid.Column="2" Classes="secondary" Command="{Binding CancelSaveRecipeCommand}" AutomationProperties.Name="{loc:Loc Cancel}"
                                         Content="✕" Width="24" Height="24" Padding="0" CornerRadius="8" FontSize="9.5" Margin="3,0,0,0"
                                         HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
                             </Grid>
@@ -1939,7 +1939,7 @@
                                                                                TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                                                                 </StackPanel>
                                                             </Button>
-                                                            <Button Grid.Column="1"
+                                                            <Button Grid.Column="1" AutomationProperties.Name="{loc:Loc Delete}"
                                                                     Command="{Binding $parent[UserControl].((vm:PhotoEditorViewModel)DataContext).DeleteSavedRecipeCommand}"
                                                                     CommandParameter="{Binding}"
                                                                     Background="Transparent" BorderThickness="0"
@@ -2000,7 +2000,7 @@
                                 </TextBox>
                                 <Button Grid.Column="1" Classes="primary" Command="{Binding ConfirmSaveRecipeCommand}"
                                         Content="{loc:Loc EditorSaveBtn}" Height="24" Padding="10,0" CornerRadius="8" FontSize="10" Margin="4,0,0,0"/>
-                                <Button Grid.Column="2" Classes="secondary" Command="{Binding CancelSaveRecipeCommand}"
+                                <Button Grid.Column="2" Classes="secondary" Command="{Binding CancelSaveRecipeCommand}" AutomationProperties.Name="{loc:Loc Cancel}"
                                         Content="✕" Width="24" Height="24" Padding="0" CornerRadius="8" FontSize="9.5" Margin="3,0,0,0"
                                         HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
                             </Grid>
@@ -2043,7 +2043,7 @@
                                                                                TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                                                                 </StackPanel>
                                                             </Button>
-                                                            <Button Grid.Column="1"
+                                                            <Button Grid.Column="1" AutomationProperties.Name="{loc:Loc Delete}"
                                                                     Command="{Binding $parent[UserControl].((vm:PhotoEditorViewModel)DataContext).DeleteSavedRecipeCommand}"
                                                                     CommandParameter="{Binding}"
                                                                     Background="Transparent" BorderThickness="0"
@@ -3672,7 +3672,7 @@
                             <TextBlock Text="{loc:Loc EditorExportModalTitle}" FontSize="16" FontWeight="Bold" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                             <TextBlock Text="{Binding SelectedPhoto.FileName, FallbackValue=''}" FontSize="11" Foreground="{DynamicResource AppAccentBrush}"/>
                         </StackPanel>
-                        <Button Grid.Column="1" Content="✕" Command="{Binding CloseExportModalCommand}"
+                        <Button Grid.Column="1" Content="✕" Command="{Binding CloseExportModalCommand}" AutomationProperties.Name="{loc:Loc Close}"
                                 Classes="secondary" Width="30" Height="30" Padding="0" CornerRadius="15"/>
                     </Grid>
 
@@ -3895,7 +3895,7 @@
                             <TextBlock Text="{loc:Loc EditorLutSetupTitle}" FontSize="16" FontWeight="Bold" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                             <TextBlock Text="FUJIFILM GFX ETERNA 55 v1.10 (65-Grid F-Log2)" FontSize="11" Foreground="{DynamicResource AppAccentBrush}"/>
                         </StackPanel>
-                        <Button Grid.Column="1" Content="✕" Command="{Binding CloseLutSetupCommand}"
+                        <Button Grid.Column="1" Content="✕" Command="{Binding CloseLutSetupCommand}" AutomationProperties.Name="{loc:Loc Close}"
                                 Classes="secondary" Width="30" Height="30" Padding="0" CornerRadius="15"/>
                     </Grid>
 
@@ -3934,7 +3934,7 @@
                 <StackPanel Spacing="12" Margin="20">
                     <Grid ColumnDefinitions="*,Auto">
                         <TextBlock Text="Copy Edit Settings" FontSize="16" FontWeight="Bold" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
-                        <Button Grid.Column="1" Content="✕" Command="{Binding CloseCopySettingsModalCommand}" Classes="secondary" Width="28" Height="28" Padding="0" CornerRadius="14"/>
+                        <Button Grid.Column="1" Content="✕" Command="{Binding CloseCopySettingsModalCommand}" Classes="secondary" Width="28" Height="28" Padding="0" CornerRadius="14" AutomationProperties.Name="{loc:Loc Close}"/>
                     </Grid>
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <Button Classes="secondary" Command="{Binding SelectAllCopyGroupsCommand}" Padding="10,4" CornerRadius="8" Content="Check All" FontSize="10.5"/>
@@ -3984,7 +3984,7 @@
                             <TextBlock Text="Paste plain-text recipes from blogs or notes. Format variations &amp; common typos are handled automatically."
                                        FontSize="10.5" Foreground="{DynamicResource AppTextSecondaryBrush}" TextWrapping="Wrap"/>
                         </StackPanel>
-                        <Button Grid.Column="1" Content="✕" Command="{Binding CloseImportTextRecipeModalCommand}"
+                        <Button Grid.Column="1" Content="✕" Command="{Binding CloseImportTextRecipeModalCommand}" AutomationProperties.Name="{loc:Loc Close}"
                                 Classes="secondary" Width="28" Height="28" Padding="0" CornerRadius="14"
                                 VerticalAlignment="Top" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
                     </Grid>
