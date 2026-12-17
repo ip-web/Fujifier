@@ -218,3 +218,9 @@ The user accepted all owner-choice recommendations on 2026-12-16 and authorised 
 - Review FAIL->fix PASS: Windows WinExe self-test & invocation did not wait and $LASTEXITCODE unset -> Start-Process -Wait -PassThru + guard; iOS artifact copies only .a; version guard excludes Directory.Packages.props.
 - Gate: 8 affected classes, SMOKE 143/143 branch (303.2 s), post-merge 144/144 (322.4 s), Native 44/44, byte 6/6, Debug 0.
 - Owner-blocked: branch protection/release publishing; no Android GreyCard CI build job (cargo-ndk owner decision), artifact retention 14d, heads continue-on-error, CI test job still bypasses run-tests-batched.
+### Accepted follow-on work — merged 08:57–09:36 (17 Dec)
+
+- **IX-001 first slice** (owner/refactor-export): Export moved to PhotoEditorViewModel.Export.cs; same partial, no behavior change. Source 85d5d72, merge 2cfcf7d, tag 2693b7d. Remaining: Sections/Retouch/Masking and class extraction.
+- **H2-004 registry isolation** (owner/registry-isolation): IRegistryProvider + Win32/InMemory providers; tests use fake; 56 accesses routed. Source 13c9c84, merge 7062261, tag 6d92701. PASS WITH COMMENTS.
+- **F-005/F-007 signing policy** (owner/signing-policy): Android secrets fail closed/named debug-signed/cert guard; macOS Developer ID inside-out signing + entitlements allow-jit + notary/stapler, no --deep, no || true; unsigned labeled; upload guards. Source b4bfb3d, merge 7664913, tag 5fd908f. PASS after entitlements HIGH fix. Owner-blocked: certificates/secrets.
+- **G-001/B2-008 translations** (owner/translations): 2230 machine entries across 11 locales, all keys resolved, review manifest + MT badges + localized tooltip, README pending-review wording; source de79042, merge a574915, tag 2dddbb0. PASS after tooltip/test fixes. Full gate to follow.
