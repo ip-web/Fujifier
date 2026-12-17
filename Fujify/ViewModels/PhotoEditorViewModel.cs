@@ -4209,6 +4209,10 @@ namespace Fujify.ViewModels
 
         public void OpenPaths(IEnumerable<string> paths, bool selectFirst = true)
         {
+            if (IsDisposed)
+            {
+                return;
+            }
             EditorPhotoItem? firstAdded = null;
             foreach (var p in paths)
             {
@@ -5454,6 +5458,10 @@ namespace Fujify.ViewModels
 
         private void ScheduleRender(bool immediate = false, bool skipDebounce = false, bool saveToCatalog = true)
         {
+            if (IsDisposed)
+            {
+                return;
+            }
             // S43: a new edit supersedes the idle whole-frame settle an
             // incremental spot update scheduled.
             CancellationTokenSource? retouchSettle = Interlocked.Exchange(ref _retouchSettleCts, null);

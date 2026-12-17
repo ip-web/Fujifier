@@ -528,7 +528,7 @@ namespace Fujify.ViewModels
         /// </summary>
         public void AttachEvents()
         {
-            if (_eventsAttached) return;
+            if (_eventsAttached || _disposeTask != null) return;
             _eventsAttached = true;
             _licenseService.LicenseChanged += _licenseChangedHandler;
             Services.LicenseService.AnyLicenseChanged += _anyLicenseChangedHandler;
