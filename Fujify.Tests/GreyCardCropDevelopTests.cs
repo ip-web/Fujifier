@@ -168,11 +168,19 @@ namespace Fujify.Tests
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw, new RenderOpenOptions(DecodeFullResolution: true));
             var image = Assert.IsType<GreyCardOpenImage>(opened);
-            engine.SetEdit(new RawEditParameters
+            var edit = new RawEditParameters
             {
                 FilmProfile = FilmProfileId.Neutral,
-                WhiteBalance = WhiteBalancePreset.AsShot
-            });
+                WhiteBalance = WhiteBalancePreset.AsShot,
+                // This measures the mosaic-crop develop seam. A lens
+                // profile resamples the whole frame, so the crop path is
+                // deliberately not taken when one acts; turn it off here.
+                LensCorrectionMode = LensCorrectionMode.Off
+            };
+            // The capability sanitizer resets the unsupported lens group
+            // to auto until L4 maps it; the native state is set directly
+            // here so this diagnostic measures the crop seam.
+            ApplyEditWithoutLens(engine, edit);
             // Isolate the crop border: no CA correction, no hot pixels.
             GreyCardNative.gc_debug_develop_stages(engine.HandleForTests, 0, 0, 0, 1);
 
@@ -188,15 +196,12 @@ namespace Fujify.Tests
             _output.WriteLine(
                 "{0} no CA/hot/highlights, dual pinned: dE00 mean {1:F4} p95 {2:F4} max {3:F3}",
                 name, metrics.Mean, metrics.P95, metrics.Max);
-            // NEW-XT4-SEAM: the X-T4 row is a real pre-existing bug (master 1154c28:
-            // dE00 mean 2.4734, p95 8.1714, max 30.646, against S27's documented 0.0084).
-            // It needs its own engine investigation and is out of scope for this wave;
-            // the diagnostics stay, but only the D60 row is held to the S27 seam bound.
-            if (name == "Canon-EOS-D60.CRW")
-            {
-                Assert.True(metrics.Mean < 0.5,
-                    $"seam mean {metrics.Mean:F4} p95 {metrics.P95:F4} max {metrics.Max:F3}");
-            }
+            // Both rows are held to the S27 seam bound. The earlier X-T4 mean of
+            // 2.4734 came from comparing a lens-corrected full develop with a crop
+            // that skipped the lens stage, not from an engine bug; with lens
+            // correction off both sides develop the same way.
+            Assert.True(metrics.Mean < 0.5,
+                $"{name}: seam mean {metrics.Mean:F4} p95 {metrics.P95:F4} max {metrics.Max:F3}");
         }
 
         /// <summary>
