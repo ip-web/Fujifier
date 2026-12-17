@@ -49,15 +49,11 @@ namespace Fujify.Tests
         [InlineData("test_files", "Nikon-Z6.NEF", "Z6")]
         public async Task AutoScaleFraming(string directory, string file, string label)
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string path = Path.Combine(root, directory, file);
-            if (!File.Exists(path))
-            {
-                _output.WriteLine($"{label}: {directory}/{file} not present; skipped");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, path)) return;
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(path);
             var image = Assert.IsType<GreyCardOpenImage>(opened);

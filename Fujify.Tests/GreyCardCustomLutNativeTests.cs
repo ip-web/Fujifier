@@ -51,7 +51,7 @@ namespace Fujify.Tests
             if (!TrySetup(out var fixture)) return;
             using var fixtureScope = fixture;
             await using var engine = fixture.Engine;
-            if (!engine.Capabilities.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard engine", engine.Capabilities.IsAvailable)) return;
 
             string id = ImportCube(fixture, "identity", IdentityCubeText(5));
             Assert.True(GreyCardCustomLutAdapter.TryBuildNativeCube(
@@ -120,7 +120,7 @@ namespace Fujify.Tests
             await using var engine = fixture.Engine;
             using var image = await engine.OpenAsync(
                 fixture.RawPath, new RenderOpenOptions(MaxEdge: 1600));
-            if (!engine.Capabilities.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard engine", engine.Capabilities.IsAvailable)) return;
 
             string? message = null;
             engine.CustomLutError += m => message = m;
@@ -150,7 +150,7 @@ namespace Fujify.Tests
             await using var engine = fixture.Engine;
             using var image = await engine.OpenAsync(
                 fixture.RawPath, new RenderOpenOptions(MaxEdge: 1600));
-            if (!engine.Capabilities.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard engine", engine.Capabilities.IsAvailable)) return;
 
             string id = ImportCube(fixture, "swap",
                 CubeText(5, (r, g, b) => (g, b, r)));
@@ -181,7 +181,7 @@ namespace Fujify.Tests
             await using var engine = fixture.Engine;
             using var image = await engine.OpenAsync(
                 fixture.RawPath, new RenderOpenOptions(MaxEdge: 1600));
-            if (!engine.Capabilities.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard engine", engine.Capabilities.IsAvailable)) return;
 
             string id = ImportCube(fixture, "swap_roi",
                 CubeText(5, (r, g, b) => (g, b, r)));
@@ -218,7 +218,7 @@ namespace Fujify.Tests
             await using var engine = fixture.Engine;
             using var image = await engine.OpenAsync(
                 fixture.RawPath, new RenderOpenOptions(MaxEdge: 1600));
-            if (!engine.Capabilities.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard engine", engine.Capabilities.IsAvailable)) return;
 
             string id = ImportCube(fixture, "swap_compare",
                 CubeText(5, (r, g, b) => (g, b, r)));
@@ -271,11 +271,11 @@ namespace Fujify.Tests
         private bool TrySetup(out Fixture fixture)
         {
             fixture = null!;
-            if (!GreyCardNative.IsAvailable) return false;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return false;
             string? root = Environment.GetEnvironmentVariable("FUJIFY_TEST_RAW_ROOT") ?? FindRepoRoot();
-            if (root == null) return false;
+            if (!TestRequirements.RepoRoot(_output, root)) return false;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return false;
+            if (!TestRequirements.Fixture(_output, raw)) return false;
 
             string temp = Path.Combine(Path.GetTempPath(),
                 "fujify_gc_customlut_native_" + Guid.NewGuid().ToString("N"));
@@ -286,6 +286,7 @@ namespace Fujify.Tests
             {
                 engine.Dispose();
                 try { Directory.Delete(temp, true); } catch { }
+                TestRequirements.Native(_output, "GreyCard engine handle", available: false);
                 return false;
             }
 

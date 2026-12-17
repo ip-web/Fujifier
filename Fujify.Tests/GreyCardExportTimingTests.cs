@@ -48,7 +48,7 @@ namespace Fujify.Tests
         public void TimeAndPeakWorkingSet()
         {
             if (Environment.GetEnvironmentVariable("FUJIFY_S26_TIMING") != "1") return;
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             var sizes = new (string Name, int W, int H)[]
             {

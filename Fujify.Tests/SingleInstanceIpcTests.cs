@@ -24,7 +24,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task SingleInstanceService_ConcurrentPayloads_DeliversAllFilesWithoutLoss()
         {
-            if (!OperatingSystem.IsWindows()) return;
+            if (!TestRequirements.Platform(null, "Windows", OperatingSystem.IsWindows())) return;
 
             string channel = $"test_{Guid.NewGuid():N}";
             SingleInstanceService.Release(channel);

@@ -51,12 +51,7 @@ namespace Fujify.Tests
         [Fact]
         public void GenerateFilmAndPrintTablesRoundTrip()
         {
-            if (!SpektrafilmNative.IsAvailable)
-            {
-                _output.WriteLine("SKIPPED: spektrafilm_ffi is unavailable (" +
-                                  (SpektrafilmNative.LoadError ?? "no load path") + ").");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "Spektrafilm", SpektrafilmNative.IsAvailable, SpektrafilmNative.LoadError)) return;
             Assert.Equal(2, SpektrafilmNative.NativeAbi);
             Assert.Equal(SpektrafilmNative.FilmCount, SpektrafilmNative.NativeFilmCount);
 
@@ -82,12 +77,7 @@ namespace Fujify.Tests
         [Fact]
         public void GenerateIsDeterministicAcrossRuns()
         {
-            if (!SpektrafilmNative.IsAvailable)
-            {
-                _output.WriteLine("SKIPPED: spektrafilm_ffi is unavailable (" +
-                                  (SpektrafilmNative.LoadError ?? "no load path") + ").");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "Spektrafilm", SpektrafilmNative.IsAvailable, SpektrafilmNative.LoadError)) return;
             Assert.True(SpektrafilmAssets.TryLoadManifest(out SpektrafilmManifest? manifest, out string? error), error);
             Assert.NotNull(manifest);
             Assert.True(manifest!.Films.TryGetValue(Film, out SpektrafilmFilmEntry? film), "missing vendored film");
@@ -120,12 +110,7 @@ namespace Fujify.Tests
         [Fact]
         public void GenerateSpatialGraphRoundTrip()
         {
-            if (!SpektrafilmNative.IsAvailable)
-            {
-                _output.WriteLine("SKIPPED: spektrafilm_ffi is unavailable (" +
-                                  (SpektrafilmNative.LoadError ?? "no load path") + ").");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "Spektrafilm", SpektrafilmNative.IsAvailable, SpektrafilmNative.LoadError)) return;
             var service = SpektrafilmService.Instance;
             Assert.True(
                 service.TryGenerate(

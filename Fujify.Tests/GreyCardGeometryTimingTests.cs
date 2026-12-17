@@ -44,7 +44,7 @@ namespace Fujify.Tests
         public void GeometryStage_At12And24And45Megapixels()
         {
             if (Environment.GetEnvironmentVariable("FUJIFY_S32_GEOMETRY_TIMING") != "1") return;
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             foreach (var (name, width, height) in GreyCardStageTimingSupport.Sizes)
             {

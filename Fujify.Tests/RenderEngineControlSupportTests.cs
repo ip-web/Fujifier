@@ -28,6 +28,7 @@ using Fujify.Models;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
 using Fujify.ViewModels;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -42,6 +43,13 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class RenderEngineControlSupportTests
     {
+        private readonly ITestOutputHelper _output;
+
+        public RenderEngineControlSupportTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         // Camera-engine-only recipe fields: never sent to an editor render
         // engine (see RecipeSchemaNoOpTests), so they are outside the editor
         // control catalog.
@@ -105,7 +113,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task GreyCardReportsOnlyItsMappedGroups()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             await using var engine = new GreyCardRenderEngine();
             RenderEngineControls controls = engine.Capabilities.Controls;
 
@@ -293,7 +301,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task ViewModel_DisablesUnsupportedControlsAndReportsUnappliedValues()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string dir = Path.Combine(Path.GetTempPath(), $"fujify_s18_{Guid.NewGuid():N}");
             Directory.CreateDirectory(dir);
             try

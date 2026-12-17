@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -56,11 +56,11 @@ namespace Fujify.Tests
         [InlineData("Nikon-Z6.NEF")]
         public async Task FileFormats_CarrySourceMetadataAndIcc(string fileName)
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", fileName);
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
             string dir = Path.Combine(Path.GetTempPath(), $"gc_s28_meta_{Guid.NewGuid():N}");
             Directory.CreateDirectory(dir);
@@ -146,11 +146,11 @@ namespace Fujify.Tests
         [Fact]
         public async Task UltraHdrAndHeic_CarrySourceMetadata()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             string dir = Path.Combine(Path.GetTempPath(), $"gc_s28_pixels_{Guid.NewGuid():N}");
             Directory.CreateDirectory(dir);
@@ -185,10 +185,7 @@ namespace Fujify.Tests
                 Assert.Contains("D60", Normalize(ultraTags.Get("Model")), StringComparison.Ordinal);
                 Assert.True(HasXmp(File.ReadAllBytes(ultra), "hdrgm"));
 
-                if (!OperatingSystem.IsWindows())
-                {
-                    return;
-                }
+                if (!TestRequirements.Platform(_output, "Windows", OperatingSystem.IsWindows())) return;
 
                 string heic = Path.Combine(dir, "out.heic");
                 await engine.ExportAsync(

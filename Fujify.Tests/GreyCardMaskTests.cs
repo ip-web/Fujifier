@@ -25,6 +25,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Fujify.Services.PhotoEditor;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -37,10 +38,17 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class GreyCardMaskTests
     {
+        private readonly ITestOutputHelper _output;
+
+        public GreyCardMaskTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         [Fact]
         public void WrapperSendsAndClearsOnAConstructedEngine()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             using var engine = new GreyCardRenderEngine();
             Assert.False(engine.HasMasks);
             engine.SetMasks(SampleSet());
@@ -52,7 +60,7 @@ namespace Fujify.Tests
         [Fact]
         public void AZeroOpacityMaskLeavesTheEngineWithoutMasks()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             using var engine = new GreyCardRenderEngine();
             var mask = new ImageMask { Id = "faded", Opacity = 0f };
             mask.Components.Add(new MaskComponent
@@ -157,7 +165,7 @@ namespace Fujify.Tests
         [Fact]
         public void AbiAcceptsAValidSetAndClears()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             IntPtr engine = CreateEngine();
             try
             {
@@ -178,7 +186,7 @@ namespace Fujify.Tests
         [Fact]
         public void AbiRejectsInvalidJsonWithAMessage()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             IntPtr engine = CreateEngine();
             try
             {
@@ -223,7 +231,7 @@ namespace Fujify.Tests
         public void AbiVersionIsTen()
         {
             Assert.Equal(10u, GreyCardNative.AbiVersion);
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             Assert.Equal(10u, GreyCardNative.gc_abi_version());
         }
 
@@ -231,7 +239,7 @@ namespace Fujify.Tests
         public void TheAbiConstantMatchesTheRustSource()
         {
             string? root = TestPaths.FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string source = File.ReadAllText(Path.Combine(root, "native", "greycard_ffi", "src", "lib.rs"));
             var match = Regex.Match(source, @"GC_ABI_VERSION: u32 = (\d+);");
             Assert.True(match.Success, "GC_ABI_VERSION not found in greycard_ffi's lib.rs");
@@ -241,7 +249,7 @@ namespace Fujify.Tests
         [Fact]
         public void AnOldAbiVersionIsRejected()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             var options = new GreyCardNative.GcEngineOptions
             {
                 StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcEngineOptions>(),

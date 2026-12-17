@@ -45,17 +45,11 @@ namespace Fujify.Tests
         public async Task GreyCardDngExportWritesAValidContainer()
         {
             string? root = Environment.GetEnvironmentVariable("FUJIFY_TEST_RAW_ROOT") ?? FindRepoRoot();
-            if (!GreyCardNative.IsAvailable || !DngLabNative.IsAvailable || root == null)
-            {
-                _output.WriteLine("Skipped: needs the GreyCard DLL, dnglab and the repo RAW.");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Fujifilm-X-T4.RAF");
-            if (!File.Exists(raw))
-            {
-                _output.WriteLine($"Skipped: {raw} is not present.");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, raw, "Fujifilm-X-T4.RAF")) return;
 
             string dir = Path.Combine(Path.GetTempPath(), $"fujify_dng_native_{Guid.NewGuid():N}");
             Directory.CreateDirectory(dir);

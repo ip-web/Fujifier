@@ -51,7 +51,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task Capabilities_ReportExportFormatsAndDngFallback()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             using var engine = new GreyCardRenderEngine();
             Assert.True(engine.Capabilities.SupportsExport);
             var formats = engine.Capabilities.ExportFormats;
@@ -72,7 +72,7 @@ namespace Fujify.Tests
         public void Icc_TagContentIsIndependentForEverySpaceAndFormat(
             ExportColorSpace space, string description)
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string tempDir = Path.Combine(Path.GetTempPath(), $"gc_s26_icc_{Guid.NewGuid():N}");
             Directory.CreateDirectory(tempDir);
             try
@@ -109,7 +109,7 @@ namespace Fujify.Tests
         [Fact]
         public void Dither_IsDeterministicAndOnlyForEightBitJpegAtNinetyFive()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             float[] ramp = NeutralRamp(64, 64);
 
             byte[] pngOn = DebugExportToBytes(ramp, 64, 64, GreyCardNative.ExportPng,
@@ -146,7 +146,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task UltraHdr_RequiresFullSizeSrgb()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             using var engine = new GreyCardRenderEngine();
             var settings = new PhotoExportSettings
             {
@@ -170,7 +170,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task FailedOpenLeavesNoActiveExportGeneration()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             using var engine = new GreyCardRenderEngine();
 
             await Assert.ThrowsAsync<InvalidOperationException>(() => engine.ExportAsync(
@@ -184,7 +184,7 @@ namespace Fujify.Tests
         [Fact]
         public void CancelRunsWhileANativePassHoldsTheGateAndIsSafeAfterDispose()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             var engine = new GreyCardRenderEngine();
             object gate = engine.NativeGateForTests;
             var finished = new ManualResetEventSlim();
@@ -216,11 +216,11 @@ namespace Fujify.Tests
         [Fact]
         public async Task ExportAsync_CancelledThroughTheToken_LeavesNoFile()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             string dir = Path.Combine(Path.GetTempPath(), $"gc_ct_cancel_{Guid.NewGuid():N}");
             Directory.CreateDirectory(dir);
@@ -262,11 +262,11 @@ namespace Fujify.Tests
         [Fact]
         public async Task ConcurrentPreviewCannotChangeAnExport()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             string dir = Path.Combine(Path.GetTempPath(), $"gc_s26_race_{Guid.NewGuid():N}");
             Directory.CreateDirectory(dir);
@@ -342,7 +342,7 @@ namespace Fujify.Tests
         [Fact]
         public void Cancellation_ByGenerationLeavesNoFileBehind()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string tempDir = Path.Combine(Path.GetTempPath(), $"gc_s26_cancel_{Guid.NewGuid():N}");
             Directory.CreateDirectory(tempDir);
             using var engine = new GreyCardRenderEngine();
@@ -374,7 +374,7 @@ namespace Fujify.Tests
         [InlineData("encode")]
         public void Cancellation_MidExportAtEachStageLeavesNoFile(string stage)
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string dir = Path.Combine(Path.GetTempPath(), $"gc_s26_stage_{Guid.NewGuid():N}");
             Directory.CreateDirectory(dir);
             using var engine = new GreyCardRenderEngine();

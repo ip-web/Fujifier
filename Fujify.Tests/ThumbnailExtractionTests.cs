@@ -4,6 +4,7 @@ using System.Text;
 using System.Threading.Tasks;
 using Fujify.Services;
 using SkiaSharp;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -12,9 +13,11 @@ namespace Fujify.Tests
     public class ThumbnailExtractionTests : IDisposable
     {
         private readonly string _testDir;
+        private readonly ITestOutputHelper _output;
 
-        public ThumbnailExtractionTests()
+        public ThumbnailExtractionTests(ITestOutputHelper output)
         {
+            _output = output;
             _testDir = Path.Combine(Path.GetTempPath(), $"fujify_thumb_test_{Guid.NewGuid():N}");
             Directory.CreateDirectory(_testDir);
         }
@@ -45,7 +48,7 @@ namespace Fujify.Tests
         public void RealNikonNef_ShouldExtractEmbeddedThumbnail()
         {
             string? rawPath = TestPaths.TestFile("Nikon-Z6.NEF");
-            if (rawPath == null) return;
+            if (!TestRequirements.Fixture(_output, rawPath, "Nikon-Z6.NEF")) return;
 
             var jpegBytes = ThumbnailService.TryExtractEmbeddedJpeg(rawPath);
             Assert.NotNull(jpegBytes);
@@ -318,7 +321,7 @@ namespace Fujify.Tests
         public void RealCanonD60_ShouldExtractEmbeddedJpegPreview()
         {
             string? d60Path = TestPaths.TestFile("Canon-EOS-D60.CRW");
-            if (d60Path == null) return;
+            if (!TestRequirements.Fixture(_output, d60Path, "Canon-EOS-D60.CRW")) return;
 
             var jpegBytes = ThumbnailService.TryExtractEmbeddedJpeg(d60Path);
             Assert.NotNull(jpegBytes);

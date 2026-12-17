@@ -28,6 +28,7 @@ using Fujify.Models;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
 using Fujify.ViewModels;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -41,10 +42,17 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class GreyCardFitPreviewTests
     {
+        private readonly ITestOutputHelper _output;
+
+        public GreyCardFitPreviewTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         [Fact]
         public async Task SliderTick_RendersTheFitPreviewFromTheReducedOpen()
         {
-            if (!DngLabNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
             using var dispatch = new InlineUiDispatch();
             EnsureAvalonia();
             var seam = new GreyCardSeam();
@@ -57,7 +65,7 @@ seam);
             vm.SetViewportPhysicalSize(1600, 1000);
 
             var path = PathWithExtension();
-            if (path == null) return;
+            if (!TestRequirements.Fixture(_output, path)) return;
             var item = new EditorPhotoItem(path);
             vm.Photos.Add(item);
             vm.SelectedPhoto = item;
@@ -87,7 +95,7 @@ seam);
         [Fact]
         public async Task TogglingFullResolutionOff_RendersTheFitPreviewFromTheReducedOpen()
         {
-            if (!DngLabNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
             using var dispatch = new InlineUiDispatch();
             EnsureAvalonia();
             var seam = new GreyCardSeam();
@@ -99,7 +107,7 @@ seam);
             vm.SetViewportPhysicalSize(1600, 1000);
 
             var path = PathWithExtension();
-            if (path == null) return;
+            if (!TestRequirements.Fixture(_output, path)) return;
             var item = new EditorPhotoItem(path);
             vm.Photos.Add(item);
             vm.SelectedPhoto = item;

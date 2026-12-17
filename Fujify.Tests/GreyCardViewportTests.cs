@@ -80,7 +80,7 @@ namespace Fujify.Tests
         [Fact]
         public void CapabilityIsHonestAndTheCpuPathSurvives()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             // Pinned exact versions break on every ABI bump; these assert the actual contract.
             Assert.Equal(GreyCardNative.AbiVersion, GreyCardNative.gc_abi_version());
             Assert.True(GreyCardNative.gc_abi_version() >= 8u);
@@ -136,7 +136,7 @@ namespace Fujify.Tests
         [Fact]
         public void TheAdapterAndThePlanChooseThePathBeforeAnyViewport()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             // Pinned exact versions break on every ABI bump; these assert the actual contract.
             Assert.Equal(GreyCardNative.AbiVersion, GreyCardNative.gc_abi_version());
             Assert.True(GreyCardNative.gc_abi_version() >= 8u);
@@ -258,22 +258,18 @@ namespace Fujify.Tests
         [Fact]
         public async Task TheViewportIsTheCpuFinishAndTheReleaseFrameIsIdentical()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             var caps = Capability(0);
-            if (caps.AdapterPresent == 0 || caps.ShaderCompiled == 0)
-            {
-                _output.WriteLine("SKIPPED: no usable viewport adapter");
-                return;
-            }
+            if (!TestRequirements.Gpu(_output, "usable viewport adapter", caps.AdapterPresent != 0 && caps.ShaderCompiled != 0)) return;
             string? root = Environment.GetEnvironmentVariable("FUJIFY_ASSET_ROOT");
             if (string.IsNullOrWhiteSpace(root) ||
                 !Directory.Exists(Path.Combine(root, "test_files")))
             {
                 root = FindRepoRoot();
             }
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Fujifilm-X-T4.RAF");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Fujifilm-X-T4.RAF")) return;
             // The official LUT is local-only: the user's installed copy,
             // or the corpus one this workstation keeps for the probe.
             string? lutPath = Environment.GetEnvironmentVariable("FUJIFY_LUT_PATH");
@@ -281,11 +277,7 @@ namespace Fujify.Tests
             {
                 lutPath = new OfficialLutService().ResolveLutFilePath(FilmProfileId.Provia);
             }
-            if (lutPath == null || !File.Exists(lutPath))
-            {
-                _output.WriteLine("SKIPPED: the official LUT is local-only and absent");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, lutPath, "official LUT")) return;
 
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(
@@ -456,38 +448,26 @@ namespace Fujify.Tests
         [Fact]
         public async Task TheTwoPassViewportMatchesTheSinglePassOverTheView()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             var caps = Capability(0);
-            if (caps.AdapterPresent == 0 || caps.ShaderCompiled == 0)
-            {
-                _output.WriteLine("SKIPPED: no usable viewport adapter");
-                return;
-            }
+            if (!TestRequirements.Gpu(_output, "usable viewport adapter", caps.AdapterPresent != 0 && caps.ShaderCompiled != 0)) return;
             var adapter = GreyCardNative.QueryViewportAdapter();
-            if (adapter == null || !adapter.Float16Renderable || !adapter.Float16Filterable)
-            {
-                _output.WriteLine("SKIPPED: no renderable, filterable 16-bit float intermediate");
-                return;
-            }
+            if (adapter == null || !TestRequirements.Gpu(_output, "renderable/filterable 16-bit float intermediate", adapter.Float16Renderable && adapter.Float16Filterable)) return;
             string? root = Environment.GetEnvironmentVariable("FUJIFY_ASSET_ROOT");
             if (string.IsNullOrWhiteSpace(root) ||
                 !Directory.Exists(Path.Combine(root, "test_files")))
             {
                 root = FindRepoRoot();
             }
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Fujifilm-X-T4.RAF");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Fujifilm-X-T4.RAF")) return;
             string? lutPath = Environment.GetEnvironmentVariable("FUJIFY_LUT_PATH");
             if (string.IsNullOrWhiteSpace(lutPath) || !File.Exists(lutPath))
             {
                 lutPath = new OfficialLutService().ResolveLutFilePath(FilmProfileId.Provia);
             }
-            if (lutPath == null || !File.Exists(lutPath))
-            {
-                _output.WriteLine("SKIPPED: the official LUT is local-only and absent");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, lutPath, "official LUT")) return;
 
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(

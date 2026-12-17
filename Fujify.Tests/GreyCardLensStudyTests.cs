@@ -44,7 +44,7 @@ namespace Fujify.Tests
         [Fact]
         public void DatabaseLoadTimeAndMemory()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? directory = LensfunDataService.EnsureInstalled();
             Assert.NotNull(directory);
             LensfunDataService.Snapshot? manifest = LensfunDataService.ReadManifest();

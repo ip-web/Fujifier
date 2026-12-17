@@ -153,11 +153,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task TheSoftwareAdapterPlansCpuAndTheHostFallsBack()
         {
-            if (!GreyCardNative.IsAvailable)
-            {
-                Skip("greycard_ffi native library is not available");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             var software = GreyCardNative.QueryViewportAdapter(GreyCardNative.ViewportForceSoftware);
             Assert.NotNull(software);
             GreyCardNative.GreyCardViewportPlan? plan = GreyCardNative.PlanViewport(
@@ -190,11 +186,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task TheRealAdapterQueryRejectsAnOversizedSourceBeforeAnyDevelop()
         {
-            if (!GreyCardNative.IsAvailable)
-            {
-                Skip("greycard_ffi native library is not available");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             var adapter = GreyCardNative.QueryViewportAdapter();
             var engine = new SyntheticEngine(64, 48) { Handle = (IntPtr)1 };
             using var host = new GreyCardViewportHost(
@@ -223,17 +215,9 @@ namespace Fujify.Tests
         [Fact]
         public async Task TheHardwareAdapterUsesThePlanRecommendedMode()
         {
-            if (!GreyCardNative.IsAvailable)
-            {
-                Skip("greycard_ffi native library is not available");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             var adapter = GreyCardNative.QueryViewportAdapter();
-            if (adapter == null || !adapter.Present || !adapter.ShaderCompiled)
-            {
-                Skip("no usable viewport adapter");
-                return;
-            }
+            if (adapter == null || !TestRequirements.Gpu(_output, "usable viewport adapter", adapter.Present && adapter.ShaderCompiled)) return;
             GreyCardNative.GreyCardViewportPlan? plan = GreyCardNative.PlanViewport(256, 192, 256);
             Assert.NotNull(plan);
             if (plan!.Mode == GreyCardNative.GreyCardViewportMode.Cpu)

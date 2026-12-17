@@ -50,11 +50,11 @@ namespace Fujify.Tests
         [InlineData("Canon-EOS-D60.CRW", true)]
         public async Task CropRegionMatchesTheFullDevelop(string name, bool detailEdit)
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", name);
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw, new RenderOpenOptions(DecodeFullResolution: true));
@@ -109,11 +109,11 @@ namespace Fujify.Tests
         [Fact]
         public async Task CropPathIsChosenForAnUncachedRoi()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw, new RenderOpenOptions(DecodeFullResolution: true));
@@ -159,11 +159,11 @@ namespace Fujify.Tests
         [InlineData("Fujifilm-X-T4.RAF")]
         public async Task Seam_WithoutGlobalStages(string name)
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", name);
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw, new RenderOpenOptions(DecodeFullResolution: true));
@@ -215,23 +215,11 @@ namespace Fujify.Tests
         [Fact]
         public async Task MaskedGeometryRoiMatchesTheWholeFrame()
         {
-            if (!GreyCardNative.IsAvailable)
-            {
-                _output.WriteLine("skipped: greycard_ffi is not available");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = Environment.GetEnvironmentVariable("FUJIFY_TEST_RAW_ROOT") ?? FindRepoRoot();
-            if (root == null)
-            {
-                _output.WriteLine("skipped: FUJIFY_TEST_RAW_ROOT is not set and no test_files/ root was found");
-                return;
-            }
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw))
-            {
-                _output.WriteLine("skipped: the X-T4 sample RAW is missing at " + raw);
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));

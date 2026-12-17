@@ -55,17 +55,10 @@ namespace Fujify.Tests
         [Fact]
         public async Task MaskCommands_OnTheRealGreyCardSeam_AddSelectAdjustRemove()
         {
-            if (!GreyCardNative.IsAvailable || !DngLabNative.IsAvailable)
-            {
-                _output.WriteLine("GreyCard/DngLab native unavailable; skipped.");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
             string? raw = RawPath("Nikon-Z6.NEF");
-            if (raw == null)
-            {
-                _output.WriteLine("Nikon-Z6.NEF missing; skipped.");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, raw, "Nikon-Z6.NEF")) return;
             var real = new GreyCardRenderEngine();
             await using var seam = new RecordingEngine(real);
             var vm = new PhotoEditorViewModel(
@@ -298,17 +291,10 @@ namespace Fujify.Tests
         [Fact]
         public async Task HealCommands_OnTheRealGreyCardSeam_AddUndoAndPreviewChanges()
         {
-            if (!GreyCardNative.IsAvailable || !DngLabNative.IsAvailable)
-            {
-                _output.WriteLine("GreyCard/DngLab native unavailable; skipped.");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
             string? raw = RawPath("Nikon-Z6.NEF");
-            if (raw == null)
-            {
-                _output.WriteLine("Nikon-Z6.NEF missing; skipped.");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, raw, "Nikon-Z6.NEF")) return;
             var real = new GreyCardRenderEngine();
             await using var seam = new RecordingEngine(real);
             var vm = new PhotoEditorViewModel(

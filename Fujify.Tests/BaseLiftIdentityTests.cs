@@ -23,6 +23,7 @@ using System.IO;
 using System.Threading.Tasks;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -36,6 +37,13 @@ namespace Fujify.Tests
     [Trait("Category", "Native")]
     public class BaseLiftIdentityTests : IClassFixture<GcAfterClassFixture>
     {
+        private readonly ITestOutputHelper _output;
+
+        public BaseLiftIdentityTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         [Theory]
         [InlineData("Canon-EOS-D60.CRW", 1056964608)]
         [InlineData("Fujifilm-X-T4.RAF", 1065772646)]
@@ -43,9 +51,9 @@ namespace Fujify.Tests
         public async Task SupportAndEngineReturnThePreMoveBits(string name, int goldenBits)
         {
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", name);
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
             var (ok, decoded, error) = await DngLabNative.DecodeLinearRgbAsync(raw, 1600);
             if (!ok || decoded == null)

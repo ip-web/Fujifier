@@ -309,28 +309,12 @@ namespace Fujify.Tests
         [Fact]
         public async Task MeasureReleaseTransitionsAndAssertAcceptanceOnNikonAndCanon()
         {
-            if (!GreyCardNative.IsAvailable)
-            {
-                _output.WriteLine("SKIPPED: greycard_ffi is not available");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             GreyCardNative.GreyCardViewportAdapter? adapter = GreyCardNative.QueryViewportAdapter();
-            if (adapter == null || !adapter.Present || !adapter.ShaderCompiled)
-            {
-                _output.WriteLine("SKIPPED: no usable viewport adapter");
-                return;
-            }
+            if (adapter == null || !TestRequirements.Gpu(_output, "usable viewport adapter", adapter.Present && adapter.ShaderCompiled)) return;
             string? root = FindRepoRoot();
-            if (root == null)
-            {
-                _output.WriteLine("SKIPPED: no test_files root");
-                return;
-            }
-            if (new OfficialLutService().ResolveLutFilePath(FilmProfileId.Provia) == null)
-            {
-                _output.WriteLine("SKIPPED: no PROVIA LUT (set FUJIFIER_LUT_DIR)");
-                return;
-            }
+            if (!TestRequirements.RepoRoot(_output, root)) return;
+            if (!TestRequirements.Fixture(_output, new OfficialLutService().ResolveLutFilePath(FilmProfileId.Provia), "official PROVIA LUT")) return;
             try { Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
             SynchronizationContext.SetSynchronizationContext(null);
 

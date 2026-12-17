@@ -231,10 +231,7 @@ namespace Fujify.Tests
         [Fact]
         public void DngLabNative_OnWindowsX64_ExposesConvertWithOptionsSymbol()
         {
-            if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
-            {
-                return;
-            }
+            if (!TestRequirements.Platform(null, "Windows x64", OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture == Architecture.X64)) return;
 
             Assert.True(DngLabNative.IsAvailable);
             string dllPath = Path.Combine(AppContext.BaseDirectory, "libs", "win-x64", "dnglab_ffi.dll");

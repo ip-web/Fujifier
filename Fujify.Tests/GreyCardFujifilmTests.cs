@@ -39,7 +39,7 @@ namespace Fujify.Tests
         [Fact]
         public void Flog2GridMatchesCSharpOracle()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             var values = new List<float>
             {
@@ -67,17 +67,17 @@ namespace Fujify.Tests
         [Fact]
         public async System.Threading.Tasks.Task OfficialLutAgreesWithCSharpOracle()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             var service = new OfficialLutService();
             string? path = service.ResolveLutFilePath(FilmProfileId.Provia);
-            if (path == null || !File.Exists(path)) return; // local-only: official LUTs are never committed
+            if (!TestRequirements.Fixture(_output, path, "official PROVIA LUT")) return; // local-only: official LUTs are never committed
 
             var lut = service.LoadLut(FilmProfileId.Provia);
             byte[] bytes = File.ReadAllBytes(path);
 
             await using var engine = new GreyCardRenderEngine();
-            if (engine.HandleForTests == IntPtr.Zero) return;
+            if (!TestRequirements.Native(_output, "GreyCard engine handle", engine.HandleForTests != IntPtr.Zero)) return;
             Assert.True(GreyCardFujifilmStage.SetLut(engine.HandleForTests, FilmProfileId.Provia, bytes, out string? setError), setError);
 
             float[] grid = { -0.5f, 0f, 0.02f, 0.18f, 0.5f, 0.9f, 1f, 2f, 10f };
@@ -146,7 +146,7 @@ namespace Fujify.Tests
         [Fact]
         public void Flog2MiddleGreyAnchorNumbers()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             float[] input = { 0.18f, 0.18f * MathF.Pow(2f, 0.8f) };
             float[] rust = (float[])input.Clone();
@@ -198,10 +198,10 @@ namespace Fujify.Tests
         [Fact]
         public async System.Threading.Tasks.Task ColorChromeNativeMatchesTheReferenceOnAStage()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             await using var engine = new GreyCardRenderEngine();
-            if (engine.HandleForTests == IntPtr.Zero) return;
+            if (!TestRequirements.Native(_output, "GreyCard engine handle", engine.HandleForTests != IntPtr.Zero)) return;
 
             // An identity 2-grid cube; strength 0 never samples it, so the
             // stage's neutral output is the input sRGB-encoded value.

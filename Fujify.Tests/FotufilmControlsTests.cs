@@ -277,12 +277,7 @@ namespace Fujify.Tests
         [Fact]
         public void RealCatalogueExposesTheStockControls()
         {
-            if (!FotufilmNative.IsAvailable)
-            {
-                _output.WriteLine("SKIPPED: fotufilm_ffi is unavailable (" +
-                                  (FotufilmNative.LoadError ?? "no load path") + ").");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "Fotufilm", FotufilmNative.IsAvailable, FotufilmNative.LoadError)) return;
 
             var controller = new FotufilmRecipeController(
                 "portra400", null,
@@ -316,12 +311,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task CameraPanelLoadsEditsAndResetsOnAStockChange()
         {
-            if (!FotufilmNative.IsAvailable)
-            {
-                _output.WriteLine("SKIPPED: fotufilm_ffi is unavailable (" +
-                                  (FotufilmNative.LoadError ?? "no load path") + ").");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "Fotufilm", FotufilmNative.IsAvailable, FotufilmNative.LoadError)) return;
 
             string tempDir = Path.Combine(Path.GetTempPath(), $"ff_panel_{Guid.NewGuid():N}");
             Directory.CreateDirectory(tempDir);
@@ -372,12 +362,7 @@ namespace Fujify.Tests
         [Fact]
         public void EditingPushRecomposesADifferentPreviewLut()
         {
-            if (!FotufilmNative.IsAvailable)
-            {
-                _output.WriteLine("SKIPPED: fotufilm_ffi is unavailable (" +
-                                  (FotufilmNative.LoadError ?? "no load path") + ").");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "Fotufilm", FotufilmNative.IsAvailable, FotufilmNative.LoadError)) return;
 
             var service = new FotufilmService();
             Assert.True(service.TryComposePreviewLut(
@@ -413,12 +398,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task DiscreteChoicePaintsTheClickedPillBeforeTheRebuild()
         {
-            if (!FotufilmNative.IsAvailable)
-            {
-                _output.WriteLine("SKIPPED: fotufilm_ffi is unavailable (" +
-                                  (FotufilmNative.LoadError ?? "no load path") + ").");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "Fotufilm", FotufilmNative.IsAvailable, FotufilmNative.LoadError)) return;
 
             string tempDir = Path.Combine(Path.GetTempPath(), $"ff_pill_{Guid.NewGuid():N}");
             Directory.CreateDirectory(tempDir);

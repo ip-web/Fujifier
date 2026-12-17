@@ -44,7 +44,7 @@ namespace Fujify.Tests
         public void SceneStages_At12And24And45Megapixels()
         {
             if (Environment.GetEnvironmentVariable("FUJIFY_S32_TIMING") != "1") return;
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             (string Name, uint Stage, float Amount)[] stages =
             {

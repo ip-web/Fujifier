@@ -45,11 +45,11 @@ namespace Fujify.Tests
         [Fact]
         public async Task EverySpotEditUpdatesOnlyItsDirtyRegion()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             using var cacheEngine = new GreyCardRenderEngine();
             using IOpenImage cacheImage = await cacheEngine.OpenAsync(
@@ -105,11 +105,11 @@ namespace Fujify.Tests
         [Fact]
         public async Task TheRegionRailRefusesEachFallbackCase()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             using var engine = new GreyCardRenderEngine();
             using IOpenImage image = await engine.OpenAsync(
@@ -148,11 +148,11 @@ namespace Fujify.Tests
         [Fact]
         public async Task ARedEyeEditServesItsRegionAndMasksRefuseIt()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             using var engine = new GreyCardRenderEngine();
             using IOpenImage image = await engine.OpenAsync(
@@ -196,11 +196,11 @@ namespace Fujify.Tests
         [Fact]
         public async Task AFillSpotServesItsRegionAtTheCentreAndAnEdge()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             using var engine = new GreyCardRenderEngine();
             using IOpenImage image = await engine.OpenAsync(
