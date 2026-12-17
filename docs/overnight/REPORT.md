@@ -256,3 +256,4 @@ Post-merge strict gate after Sections controller: 161/161 classes exit 0, 27 fix
 ### IX-001 Masking controller extraction — merged 16:46 (17 Dec)
 
 - EditorMaskController 1087 lines (19-member host) owns mask editing state/commands; Masking.cs 1166→540 forwarders/host/geometry; main 6789; MaskingRender 264 untouched. 3 files +1294/-831; source 8f89975, merge 4b60d4b, tag owner/masking-controller -> 499912e. Review PASS WITH COMMENTS. Targeted 14 classes exit0; byte6. With Export/Sections/Retouch/Masking controllers all present, the four named IX-001 class-level slices are complete.
+Final strict gate after Masking controller: 161/161 classes exit 0, 27 fixture/platform/GPU skips, no native skips; Native TRX 44/44; byte 6/6; dry-check exit 0.
