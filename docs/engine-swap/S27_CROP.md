@@ -81,9 +81,12 @@ Measured, Release, one run. The detail edit's p95 (0.56) and the X-T4
 maximum (4.63) are a few pixels; the means are far under the 0.5 target.
 The residual is the demosaic's border inside the 32-px halo and, for the
 detail edit, the denoiser's own noise model measured on the crop. With
-every global stage turned off and the dual threshold pinned, the same
-comparison is 0.0000 mean (D60) and 0.0084 (X-T4), so the margin and the
-demosaic carry no seam of their own.
+every global stage turned off, the dual threshold pinned and lens
+correction off, the same comparison is 0.0463 mean (D60) and 0.0176
+(X-T4), so the margin and the demosaic carry no seam of their own. Lens
+correction must be off here: its resampling is whole-frame, so the crop
+develop cannot reproduce it and a lens-corrected full develop is not a
+seam measurement.
 
 ## First-ROI latency and peak
 
@@ -121,9 +124,11 @@ Estimated for 12 MP and 45 MP, scaling the measured per-pixel costs
 
 - `CropRegionMatchesTheFullDevelop` — the seam table, D60 neutral and
   detail, X-T4 neutral.
-- `Seam_WithoutGlobalStages` — the same comparison with CA, hot pixels
-  and highlight reconstruction off and the dual threshold pinned, to
-  show the border itself carries no seam.
+- `Seam_WithoutGlobalStages` — the same comparison with CA, hot pixels,
+  highlight reconstruction and lens correction off and the dual
+  threshold pinned, to show the border itself carries no seam. Lens
+  correction stays out because it resamples the whole frame, which the
+  crop develop cannot reproduce.
 - `CropPathIsChosenForAnUncachedRoi` — an uncached ROI renders at the
   requested size, leaves the full develop cache empty (detail cache 0
   bytes, 0 hits, 0 misses) and the image holds the prepared mosaic.
