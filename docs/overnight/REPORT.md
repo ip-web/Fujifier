@@ -1,6 +1,6 @@
 # Overnight fix report - FujifyNET code-review plan
 
-Status: **review queue complete; owner-decision implementation in progress** at 2026-12-17 08:11 Europe/Paris. Merged: lifetime L3/L2/L1, ABI v10, UX1–UX4, vendor D6, X-T4 follow-up, installer trust, FileProvider follow-up, release pipeline. Remaining accepted CI/test/localization, signing configuration and refactor work. Current tip: overnight/integration after docs commits.
+Status: **owner-decision implementation — all accepted batches except further IX-001 slices are merged** at 2026-12-17 12:36 Europe/Paris. Current tip after docs. Accepted: lifetime L1-L3, ABI, UX1-UX4, vendor D6, X-T4, trust, release pipeline, signing config, registry, translations, loud skips, fixtures/native CI, FileProvider; IX-001 Export slice only.
 
 Master was **not** modified (still `1154c28`); nothing was pushed. `overnight/integration` branches from `master` @ `1154c28` and every merged batch is a `--no-ff` merge tagged `overnight/batch-<id>`.
 
@@ -227,3 +227,8 @@ The user accepted all owner-choice recommendations on 2026-12-16 and authorised 
 ### H1-004 loud skips — merged 10:54 (17 Dec)
 
 - TestRequirements helper + counted skip ledger; FUJIFY_REQUIRE_NATIVE=1 fails missing native (not skip); 355 guard sites converted; runner aggregate + SkipCount CSV; TestRequirementsTests 11. First review FAIL on bulk Path test_files regression, fixed 6344b4e; PASS. Source 6344b4e, merge c066ada, tag owner/loud-skips -> cf9fdd5; 78 files +1132/-755. Gate: 146 branch / 147 merged SMOKE all exit 0, 15 skip ledger checks on merged with local fixtures, Native 44/44. CI strict switch pending H2B-001 native build.
+
+### H2-005/H2-006/H2B-001 fixtures and native CI — merged 12:24 (17 Dec)
+
+- 3 CC0 RAW samples committed under test_files (D60 8.59MB, X-T4 26.97MB, Z6 25.99MB; hashes match raw.pixls.us CC0 rows), provenance README, binary gitattributes, provenance tests; skip ledger 77->27. Source af08f24, merge 1e8b1cb, tag owner/fixtures-ci -> 5c7b6c4. 8 commits, 11 files +256/-21 + 61.5MB.
+- CI test-and-desktop now builds Fotufilm+Spektrafilm (and existing GreyCard artifact), asserts native set, enables FUJIFY_REQUIRE_NATIVE=1, runs batched runner Fast,Native,Slow with 30-min timeout and per-class TRX upload. Strict runner now exits 1 if any native skip remains. Review PASS after follow-up. Gate: post-merge strict 161/161 exit0, 27 fixture/platform/GPU skips, no native skip; byte 6/6. CI itself not executed locally.
