@@ -235,3 +235,7 @@ The user accepted all owner-choice recommendations on 2026-12-16 and authorised 
 ### IX-001 further slices — merged 13:11 (17 Dec)
 
 - Sections split, Retouch split, mask item VMs/CopySettingsMask/MaskingRender own files, export notification cleanup. 6 commits, 12 files +1641/-1461; source a35c613, merge 0c62cd1, tag owner/refactor-slices -> 1d8d3f2. Review PASS WITH COMMENTS (cosmetic EOF braces, stale doc name). Affected 10 classes + byte identity green. Class-level extraction continues to be deferred; this remains incremental progress, not complete god-object dissolution.
+### Final gate after IX-001 slices — 13:36 (17 Dec)
+
+- Strict Fast+Native+Slow after merge: 161/161 classes exit 0, 27 fixture/platform/GPU skips, 0 native skips (owner-refactor2-final-strict.csv). Native TRX 44/44. Debug/Release 0 warnings; byte 6/6; dry-check exit 0; main clean at 1154c28.
+- Remaining accepted direction: class-level IX-001 extraction beyond mechanical slices (main partial 6795 lines, Masking 1166); all other accepted decisions merged, plus owner-blocked certificates/manifest/branch protection/Android GreyCard CI.

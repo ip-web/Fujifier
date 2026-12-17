@@ -404,3 +404,8 @@ The user accepted all owner-choice recommendations and said "ok start the work":
 - Review PASS WITH COMMENTS: pure moves verified; three new standalone-class files have over-indented EOF `}` (cosmetic); S52_CLEANUP doc stale `RetouchPreview.cs` name; class-level extraction still pending (main 6795, Masking 1166 etc).
 - Source a35c6139f3c8141e0d9176335b38badccc8e2f9a; merge `0c62cd18c88a064d5eeaaa59de95ff45eb9ca1ec`, tag `owner/refactor-slices` -> `1d8d3f2fcf97ad52ece94f86b421d6ea2b8454dc`; dry tree `aa0eaa5d75172424f87baff52061496b5b2caf34`.
 - Gate: Debug 0, releases 0, affected 10 classes exit0 44.3s (0 skips), byte identity 6/6. Final strict Fast+Native+Slow gate launched after merge (see below).
+
+### Final gate after IX-001 slices — 13:36 (17 Dec)
+
+- Integration tip (code before docs commit): 0c62cd1. Strict `run-tests-batched.ps1 -Category Fast,Native,Slow -RequireNative` after merge: **161/161 classes exit 0**, 27 ledger checks all fixture/platform/GPU, "Strict native mode: no native dependency was skipped." CSV owner-refactor2-final-strict.csv, per-class TRX directory owner-refactor2-final-trx. Native TRX separate: 44/44 passed, 0 skipped. Debug 0 warnings, Release 0; byte identity 6/6; dry-check exit 0, tree e1ba37a3584191161064ec7a4baf1f67aae06003; master 1154c28 clean; integration tracked-clean.
+- Remaining accepted direction: IX-001 class-level extraction beyond the merged mechanical slices (main 6795 lines; Masking 1166 etc.), plus optional static .Instance migration. All other accepted decisions are merged (owner-blocked certs/manifest/branch-protection/Android GreyCard CI remain).
