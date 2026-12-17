@@ -397,6 +397,59 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void FullResolutionPreviewToggleOff_SwitchesDisplayRawReferenceAndDimensions()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_fullres_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = NewVm(tempDir);
+                SelectWithoutDecode(vm, new EditorPhotoItem(WriteEmptyFile(tempDir, "a.NEF")));
+
+                var preview = TinyRaw(); // 64x64
+                var full = new DecodedLinearRaw(
+                    new float[128 * 96 * 3], 128, 96,
+                    new[] { 1f, 1f, 1f, 1f },
+                    new[] { 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f },
+                    0f, 1, false);
+                SetField(vm, "_activePreviewRaw", preview);
+                SetField(vm, "_activeDisplayRaw", full);
+                SetField(vm, "_activeFullRaw", full);
+                SetField(vm, "_activeDecodedRaw", full);
+                SetField(vm, "_referencePixelWidth", 128);
+                SetField(vm, "_referencePixelHeight", 96);
+                SetField(vm, "_imageDimensionsText", "128×96 px");
+
+                // The full-resolution upgrade landed, then the user turns it off:
+                // the display source, reference canvas and dimensions become the proxy.
+                vm.IsFullResolutionPreview = false;
+                Assert.Same(preview, InvokeGetEffectiveDisplayRaw(vm));
+                Assert.Equal(64, vm.ReferencePixelWidth);
+                Assert.Equal(64, vm.ReferencePixelHeight);
+                Assert.Contains("(Proxy)", vm.ImageDimensionsText);
+                Assert.Null(vm.RoiPreviewBitmap);
+
+                vm.IsFullResolutionPreview = true;
+                Assert.Same(full, InvokeGetEffectiveDisplayRaw(vm));
+                Assert.Equal(128, vm.ReferencePixelWidth);
+                Assert.Equal(96, vm.ReferencePixelHeight);
+                Assert.Equal("128×96 px", vm.ImageDimensionsText);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        private static object? InvokeGetEffectiveDisplayRaw(PhotoEditorViewModel vm)
+        {
+            var method = typeof(PhotoEditorViewModel).GetMethod(
+                "GetEffectiveDisplayRaw", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new MissingMethodException("GetEffectiveDisplayRaw");
+            return method.Invoke(vm, null);
+        }
+
+        [Fact]
         public void DeletingTheLastMask_ClearsComponentsAndSelection()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_mask_{Guid.NewGuid():N}");

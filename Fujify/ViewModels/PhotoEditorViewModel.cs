@@ -1225,7 +1225,7 @@ namespace Fujify.ViewModels
             }
             ScheduleFitPreviewForViewportChange(prevLong, nextLong);
 
-            if (grewSignificantly && _activeFullRaw != null && IsFitZoom && SelectedPhoto != null &&
+            if (grewSignificantly && IsFullResolutionPreview && _activeFullRaw != null && IsFitZoom && SelectedPhoto != null &&
                 !_isExplicitSliderDrag && !IsGreyCardPreviewActive)
             {
                 int target = GetDisplayTargetLongEdge();
@@ -1259,7 +1259,15 @@ namespace Fujify.ViewModels
             return Math.Clamp(vpLong > 100 ? vpLong : 1920, 1600, 3200);
         }
 
-        private DecodedLinearRaw? GetEffectiveDisplayRaw() => _activeDisplayRaw ?? _activePreviewRaw ?? _activeDecodedRaw;
+        /// <summary>
+        /// A1-009: the display pipeline follows the full-resolution preview toggle.
+        /// Full-resolution consumers (export, zoom ROI, retouch source) keep reading
+        /// <see cref="_activeFullRaw"/> directly.
+        /// </summary>
+        private DecodedLinearRaw? GetEffectiveDisplayRaw() =>
+            IsFullResolutionPreview
+                ? _activeDisplayRaw ?? _activePreviewRaw ?? _activeDecodedRaw
+                : _activePreviewRaw ?? _activeDisplayRaw ?? _activeDecodedRaw;
 
         /// <summary>GreyCard is the only engine and serves the open image
         /// itself.</summary>
@@ -1615,28 +1623,60 @@ namespace Fujify.ViewModels
             get => _isFullResolutionPreview;
             set
             {
-                if (SetProperty(ref _isFullResolutionPreview, value) && SelectedPhoto != null)
+                if (!SetProperty(ref _isFullResolutionPreview, value) || SelectedPhoto == null)
                 {
-                    if (value)
+                    return;
+                }
+
+                if (value)
+                {
+                    if (_activeFullRaw != null)
                     {
-                        if (_activeFullRaw != null)
-                        {
-                            _activeDecodedRaw = _activeFullRaw;
-                            ImageDimensionsText = $"{_activeFullRaw.Width}×{_activeFullRaw.Height} px";
-                            ScheduleRender(immediate: true, saveToCatalog: false);
-                        }
-                        else
-                        {
-                            _ = LoadFullResolutionUpgradeAsync(SelectedPhoto);
-                        }
-                    }
-                    else if (_activePreviewRaw != null)
-                    {
-                        _activeDecodedRaw = _activePreviewRaw;
-                        ImageDimensionsText = $"{_activePreviewRaw.Width}×{_activePreviewRaw.Height} px (Proxy)";
+                        _activeDecodedRaw = _activeFullRaw;
+                        UpdateReferenceForPreviewResolution(_activeFullRaw, isProxy: false);
                         ScheduleRender(immediate: true, saveToCatalog: false);
                     }
+                    else
+                    {
+                        _ = LoadFullResolutionUpgradeAsync(SelectedPhoto);
+                    }
                 }
+                else
+                {
+                    if (_activePreviewRaw != null)
+                    {
+                        _activeDecodedRaw = _activePreviewRaw;
+                        UpdateReferenceForPreviewResolution(_activePreviewRaw, isProxy: true);
+                    }
+                    // The zoom ROI is a full-resolution artifact; drop it and let
+                    // the fit preview re-render from the effective display source.
+                    RoiPreviewBitmap = null;
+                    ScheduleRender(immediate: true, saveToCatalog: false);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Keeps the dimensions text, the reference canvas and the ROI source in
+        /// step with the raw the display pipeline will actually render.
+        /// </summary>
+        private void UpdateReferenceForPreviewResolution(DecodedLinearRaw raw, bool isProxy)
+        {
+            ImageDimensionsText = isProxy
+                ? $"{raw.Width}×{raw.Height} px (Proxy)"
+                : $"{raw.Width}×{raw.Height} px";
+            if (!isProxy && IsGreyCardPreviewActive && SelectedPhoto != null &&
+                SelectedPhoto.EditParameters.Spots.Count > 0)
+            {
+                // With a retouch the reference frame is the full display canvas
+                // (crop and turn applied), not the sensor frame.
+                (ReferencePixelWidth, ReferencePixelHeight) = SpotCoordinateMapper.CanvasSize(
+                    SelectedPhoto.EditParameters, raw.Width, raw.Height);
+            }
+            else
+            {
+                ReferencePixelWidth = raw.Width;
+                ReferencePixelHeight = raw.Height;
             }
         }
 
@@ -6120,12 +6160,14 @@ namespace Fujify.ViewModels
                     // PreviewImage stretches cleanly across the canonical frame without zooming in/out mid-slider!
                     bool sameAspect = ReferencePixelWidth > 0 && ReferencePixelHeight > 0 &&
                         Math.Abs(((float)ReferencePixelWidth / ReferencePixelHeight) - ((float)rendered.Width / Math.Max(1, rendered.Height))) < 0.025f;
-                    bool keepCanonicalFullResDims = !useFullRes && !IsCropMode && sameAspect && ReferencePixelWidth > rendered.Width;
+                    bool keepCanonicalFullResDims = IsFullResolutionPreview && !useFullRes && !IsCropMode && sameAspect && ReferencePixelWidth > rendered.Width;
                     if (!keepCanonicalFullResDims)
                     {
                         if (ReferencePixelWidth != rendered.Width) ReferencePixelWidth = rendered.Width;
                         if (ReferencePixelHeight != rendered.Height) ReferencePixelHeight = rendered.Height;
-                        ImageDimensionsText = $"{rendered.Width}×{rendered.Height} px";
+                        ImageDimensionsText = IsFullResolutionPreview
+                            ? $"{rendered.Width}×{rendered.Height} px"
+                            : $"{rendered.Width}×{rendered.Height} px (Proxy)";
                     }
                     OnPropertyChanged(nameof(CropDimensionsDisplay));
                     HistLumaPoints = histL;
