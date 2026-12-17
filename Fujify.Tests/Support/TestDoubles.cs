@@ -261,6 +261,12 @@ namespace Fujify.Tests
             Task.FromResult<ScopeData?>(null);
 
         public void Cancel() { }
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+        public int DisposeCalls { get; private set; }
+        public ValueTask DisposeAsync()
+        {
+            DisposeCalls++;
+            return ValueTask.CompletedTask;
+        }
     }
 }
