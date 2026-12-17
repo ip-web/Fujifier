@@ -5,8 +5,9 @@
     <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
     <ApplicationId>com.ipweb.fujifier</ApplicationId>
     <ApplicationTitle>Fujifier</ApplicationTitle>
-    <ApplicationVersion Condition="'$(ApplicationVersion)' == ''">11</ApplicationVersion>
-    <ApplicationDisplayVersion Condition="'$(ApplicationDisplayVersion)' == ''">2.2.1</ApplicationDisplayVersion>
+    <!-- Version numbers come from Directory.Build.props; do not repeat them. -->
+    <ApplicationVersion>$(AndroidVersionCode)</ApplicationVersion>
+    <ApplicationDisplayVersion>$(Version)</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
     <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>

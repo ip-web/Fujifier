@@ -13,6 +13,7 @@ $repoRoot = $PSScriptRoot
 $releaseDir = Join-Path $repoRoot "release"
 $distDir = Join-Path $repoRoot "dist"
 $dotnet = "dotnet"
+$version = & (Join-Path $repoRoot "scripts/get-version.ps1")
 
 New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
@@ -50,12 +51,16 @@ if ($Architecture -eq "All" -or $Architecture -eq "x64") {
     Write-Host "==========================================================" -ForegroundColor Cyan
 
     $publishDirX64 = Join-Path $repoRoot "publish\win-x64"
-    $distDirX64 = Join-Path $distDir "Fujifier-v2.2.1-Windows-x64"
+    $distDirX64 = Join-Path $distDir "Fujifier-v$version-Windows-x64"
 
     New-Item -ItemType Directory -Force -Path $publishDirX64 | Out-Null
 
     Write-Host "Building GreyCard FFI (skipped when cargo is absent)..." -ForegroundColor Cyan
     & (Join-Path $repoRoot "scripts/build-greycard-ffi.ps1") -RuntimeIdentifier win-x64
+    $greycardX64 = Join-Path $repoRoot "Fujify\libs\win-x64\greycard_ffi.dll"
+    if (-not (Test-Path $greycardX64)) {
+        throw "GreyCard is the only editor engine, but $greycardX64 is missing. Build it with scripts/build-greycard-ffi.ps1 -RuntimeIdentifier win-x64."
+    }
 
     Write-Host "Publishing .NET application for win-x64..." -ForegroundColor Cyan
     & $dotnet publish "$repoRoot\Fujify\Fujify.csproj" -c $Configuration -f net10.0 -r win-x64 --self-contained true -o $publishDirX64
@@ -77,13 +82,13 @@ if ($Architecture -eq "All" -or $Architecture -eq "x64") {
 
     # Create Portable ZIP
     Write-Host "Creating Portable ZIP package for win-x64..." -ForegroundColor Cyan
-    $portableZipX64 = Join-Path $releaseDir "Fujifier-v2.2.1-Windows-x64-Portable.zip"
+    $portableZipX64 = Join-Path $releaseDir "Fujifier-v$version-Windows-x64-Portable.zip"
     if (Test-Path $portableZipX64) { Remove-Item -Force $portableZipX64 }
     if (Test-Path $distDirX64) { Remove-Item -Recurse -Force $distDirX64 }
 
     New-Item -ItemType Directory -Force -Path $distDirX64 | Out-Null
     Copy-Item -Path "$publishDirX64\*" -Destination $distDirX64 -Recurse -Force
-    & tar.exe -a -cf $portableZipX64 -C $distDir "Fujifier-v2.2.1-Windows-x64"
+    & tar.exe -a -cf $portableZipX64 -C $distDir "Fujifier-v$version-Windows-x64"
     Write-Host "-> Portable ZIP created: $portableZipX64" -ForegroundColor Green
 
     # Compile Inno Setup Installer
@@ -91,10 +96,11 @@ if ($Architecture -eq "All" -or $Architecture -eq "x64") {
         Write-Host "Compiling Inno Setup x64 installer..." -ForegroundColor Cyan
         & $iscc `
             /DMyAppSourceDir="publish\win-x64" `
-            /DMyOutputBaseFilename="Fujifier-v2.2.1-Setup" `
+            /DMyAppVersion="$version" `
+            /DMyOutputBaseFilename="Fujifier-v$version-Setup" `
             /DMyArchAllowed="x64compatible" `
             "$repoRoot\installer.iss"
-        Write-Host "-> Installer created: $(Join-Path $releaseDir 'Fujifier-v2.2.1-Setup.exe')" -ForegroundColor Green
+        Write-Host "-> Installer created: $(Join-Path $releaseDir "Fujifier-v$version-Setup.exe")" -ForegroundColor Green
     }
 }
 
@@ -107,9 +113,16 @@ if ($Architecture -eq "All" -or $Architecture -eq "arm64") {
     Write-Host "==========================================================" -ForegroundColor Cyan
 
     $publishDirArm64 = Join-Path $repoRoot "publish\win-arm64"
-    $distDirArm64 = Join-Path $distDir "Fujifier-v2.2.1-Windows-ARM64"
+    $distDirArm64 = Join-Path $distDir "Fujifier-v$version-Windows-ARM64"
 
     New-Item -ItemType Directory -Force -Path $publishDirArm64 | Out-Null
+
+    Write-Host "Building GreyCard FFI for win-arm64 (skipped when cargo is absent)..." -ForegroundColor Cyan
+    & (Join-Path $repoRoot "scripts/build-greycard-ffi.ps1") -RuntimeIdentifier win-arm64
+    $greycardArm64 = Join-Path $repoRoot "Fujify\libs\win-arm64\greycard_ffi.dll"
+    if (-not (Test-Path $greycardArm64)) {
+        throw "GreyCard is the only editor engine, but $greycardArm64 is missing. Build it with scripts/build-greycard-ffi.ps1 -RuntimeIdentifier win-arm64."
+    }
 
     Write-Host "Publishing .NET application for win-arm64..." -ForegroundColor Cyan
     & $dotnet publish "$repoRoot\Fujify\Fujify.csproj" -c $Configuration -f net10.0 -r win-arm64 --self-contained true -o $publishDirArm64
@@ -136,13 +149,13 @@ if ($Architecture -eq "All" -or $Architecture -eq "arm64") {
 
     # Create Portable ZIP
     Write-Host "Creating Portable ZIP package for win-arm64..." -ForegroundColor Cyan
-    $portableZipArm64 = Join-Path $releaseDir "Fujifier-v2.2.1-Windows-ARM64-Portable.zip"
+    $portableZipArm64 = Join-Path $releaseDir "Fujifier-v$version-Windows-ARM64-Portable.zip"
     if (Test-Path $portableZipArm64) { Remove-Item -Force $portableZipArm64 }
     if (Test-Path $distDirArm64) { Remove-Item -Recurse -Force $distDirArm64 }
 
     New-Item -ItemType Directory -Force -Path $distDirArm64 | Out-Null
     Copy-Item -Path "$publishDirArm64\*" -Destination $distDirArm64 -Recurse -Force
-    & tar.exe -a -cf $portableZipArm64 -C $distDir "Fujifier-v2.2.1-Windows-ARM64"
+    & tar.exe -a -cf $portableZipArm64 -C $distDir "Fujifier-v$version-Windows-ARM64"
     Write-Host "-> Portable ZIP created: $portableZipArm64" -ForegroundColor Green
 
     # Compile Inno Setup Installer
@@ -150,10 +163,11 @@ if ($Architecture -eq "All" -or $Architecture -eq "arm64") {
         Write-Host "Compiling Inno Setup ARM64 installer..." -ForegroundColor Cyan
         & $iscc `
             /DMyAppSourceDir="publish\win-arm64" `
-            /DMyOutputBaseFilename="Fujifier-v2.2.1-Windows-ARM64-Setup" `
+            /DMyAppVersion="$version" `
+            /DMyOutputBaseFilename="Fujifier-v$version-Windows-ARM64-Setup" `
             /DMyArchAllowed="arm64" `
             "$repoRoot\installer.iss"
-        Write-Host "-> Installer created: $(Join-Path $releaseDir 'Fujifier-v2.2.1-Windows-ARM64-Setup.exe')" -ForegroundColor Green
+        Write-Host "-> Installer created: $(Join-Path $releaseDir "Fujifier-v$version-Windows-ARM64-Setup.exe")" -ForegroundColor Green
     }
 }
 
@@ -161,4 +175,3 @@ Write-Host "`n==========================================================" -Foreg
 Write-Host " Windows build and packaging completed successfully!" -ForegroundColor Green
 Write-Host " Installers and archives located in: $releaseDir" -ForegroundColor Green
 Write-Host "==========================================================" -ForegroundColor Green
-

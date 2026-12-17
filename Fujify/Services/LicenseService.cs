@@ -135,7 +135,7 @@ namespace Fujify.Services
             if (_httpClient.DefaultRequestHeaders.UserAgent.Count == 0)
             {
                 _httpClient.DefaultRequestHeaders.UserAgent.Add(
-                    new ProductInfoHeaderValue("Fujifier-App", "2.2.1"));
+                    new ProductInfoHeaderValue("Fujifier-App", AppInfo.VersionString));
             }
 
             Initialize();
@@ -278,7 +278,7 @@ namespace Fujify.Services
                     DeviceId = deviceId,
                     DeviceName = deviceName,
                     Platform = platform,
-                    AppVersion = "2.2.1"
+                    AppVersion = AppInfo.VersionString
                 };
 
                 string url = $"{GetApiBaseUrl()}/license/activate";
@@ -1350,7 +1350,7 @@ namespace Fujify.Services
                     DeviceId = CurrentDeviceId,
                     DeviceName = _deviceIdentity.GetDeviceName(),
                     Platform = _deviceIdentity.GetPlatform(),
-                    AppVersion = "2.2.1",
+                    AppVersion = AppInfo.VersionString,
                     LastCheckIn = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss")
                 }
             });

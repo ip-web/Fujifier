@@ -5,6 +5,11 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PUBLISH_DIR="$REPO_ROOT/publish"
 DIST_DIR="$REPO_ROOT/dist"
 RELEASE_DIR="$REPO_ROOT/release"
+VERSION="$(dotnet msbuild "$REPO_ROOT/Fujify/Fujify.csproj" -getProperty:Version -nologo | tr -d '\r' | tail -n 1 | tr -d '[:space:]')"
+if [ -z "$VERSION" ]; then
+    echo "Could not read Version from Directory.Build.props (dotnet msbuild failed)." >&2
+    exit 1
+fi
 
 mkdir -p "$DIST_DIR" "$RELEASE_DIR" "$PUBLISH_DIR"
 
@@ -82,6 +87,15 @@ dotnet publish Fujify/Fujify.csproj -c Release -f net10.0 -r osx-arm64 --self-co
 
 echo "=== Publishing .NET for osx-x64 ==="
 dotnet publish Fujify/Fujify.csproj -c Release -f net10.0 -r osx-x64 --self-contained true -o "$PUBLISH_DIR/osx-x64"
+
+for RID in osx-arm64 osx-x64; do
+    GREYCARD="$PUBLISH_DIR/$RID/libs/$RID/libgreycard_ffi.dylib"
+    if [ ! -f "$GREYCARD" ]; then
+        echo "GreyCard is the only editor engine, but $GREYCARD is missing." >&2
+        echo "Fetch the CI artifact with scripts/fetch-greycard-ci-artifacts.ps1 or build native/greycard_ffi for $RID." >&2
+        exit 1
+    fi
+done
 
 # 3. Helper function to create .app bundle
 package_app() {
@@ -166,9 +180,9 @@ EOF
     <key>CFBundleIdentifier</key>
     <string>dev.ipweb.fujifier</string>
     <key>CFBundleVersion</key>
-    <string>2.2.1</string>
+    <string>__VERSION__</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.2.1</string>
+    <string>__VERSION__</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleSignature</key>
@@ -226,6 +240,7 @@ EOF
 </dict>
 </plist>
 EOF
+    sed -i '' "s/__VERSION__/$VERSION/g" "$APP_DIR/Contents/Info.plist"
 
     # Copy Icons
     cp "$REPO_ROOT/Fujify/Assets/images/logo.icns" "$APP_DIR/Contents/Resources/logo.icns"
@@ -254,7 +269,7 @@ EOF
     codesign --force --deep -s - "$APP_DIR" || true
 
     # Create Zip
-    local ZIP_PATH="$RELEASE_DIR/Fujifier-v2.2.1-macOS-$ARCH_NAME.zip"
+    local ZIP_PATH="$RELEASE_DIR/Fujifier-v$VERSION-macOS-$ARCH_NAME.zip"
     rm -f "$ZIP_PATH"
     (cd "$DIST_DIR" && zip -r -y "$ZIP_PATH" "$APP_NAME.app")
     echo "Created Archive: $ZIP_PATH"

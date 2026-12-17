@@ -5,8 +5,9 @@
     <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>
     <ApplicationTitle>Fujifier</ApplicationTitle>
     <ApplicationId>com.ipweb.fujifier</ApplicationId>
-    <ApplicationVersion>6</ApplicationVersion>
-    <ApplicationDisplayVersion>2.2.1</ApplicationDisplayVersion>
+    <!-- Version numbers come from Directory.Build.props; do not repeat them. -->
+    <ApplicationVersion>$(IosBuildNumber)</ApplicationVersion>
+    <ApplicationDisplayVersion>$(Version)</ApplicationDisplayVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <EnableCodeSigning>false</EnableCodeSigning>

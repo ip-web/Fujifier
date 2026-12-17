@@ -8,21 +8,250 @@ on:
     branches: [ master, main ]
   workflow_dispatch:
 
+# Least privilege: every job only reads the repository. Artifact upload and
+# download use the Actions token, not GITHUB_TOKEN scopes.
+permissions:
+  contents: read
+
 jobs:
+  # -------------------------------------------------------------
+  # 0. Release version (single source: Directory.Build.props)
+  # -------------------------------------------------------------
+  version:
+    name: Resolve release version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Read version from Directory.Build.props
+        id: version
+        shell: pwsh
+        run: |
+          $version = & ./scripts/get-version.ps1
+          if (-not $version) { throw "scripts/get-version.ps1 returned no version" }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Release version: $version"
+
+      - name: Check the tag matches the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          tag="${GITHUB_REF#refs/tags/v}"
+          version="${{ steps.version.outputs.version }}"
+          if [ "$tag" != "$version" ]; then
+            echo "Tag v$tag does not match the Directory.Build.props version $version" >&2
+            exit 1
+          fi
+
+  # -------------------------------------------------------------
+  # 0b. GreyCard native libraries. GreyCard is the only editor engine, so every
+  # packaging job below depends on these builds and consumes their artifacts.
+  # -------------------------------------------------------------
+  greycard-windows:
+    name: GreyCard native (Windows x64 + ARM64)
+    runs-on: windows-2025
+    timeout-minutes: 50
+    env:
+      # Same pinned Rust as greycard-ffi-platforms.yml; also selects the
+      # toolchain whose llvm-tools the verification script uses.
+      RUSTUP_TOOLCHAIN: "1.99.1"
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust, LLVM tools and Windows targets
+        shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component llvm-tools
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" \
+            x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+
+      - name: Cache cargo and greycard_ffi target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            native/greycard_ffi/target
+          key: ${{ runner.os }}-greycard-release-windows-${{ hashFiles('native/greycard_ffi/Cargo.lock', 'native/vendor/greycard/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-greycard-release-windows-
+
+      - name: Build greycard_ffi (win-x64)
+        shell: bash
+        run: |
+          python scripts/ci/build-greycard-target.py \
+            --target x86_64-pc-windows-msvc --rid win-x64 --family windows --stage stage
+
+      - name: Build greycard_ffi (win-arm64)
+        shell: bash
+        run: |
+          python scripts/ci/build-greycard-target.py \
+            --target aarch64-pc-windows-msvc --rid win-arm64 --family windows --stage stage
+
+      - name: Verify symbols, fingerprint and host load
+        shell: bash
+        run: |
+          python scripts/ci/verify-greycard-library.py --load stage/win-x64/greycard_ffi.dll
+          python scripts/ci/verify-greycard-library.py stage/win-arm64/greycard_ffi.dll
+
+      - name: Upload win-x64 artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: greycard-ffi-win-x64
+          path: stage/win-x64/
+          retention-days: 7
+
+      - name: Upload win-arm64 artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: greycard-ffi-win-arm64
+          path: stage/win-arm64/
+          retention-days: 7
+
+  greycard-linux:
+    name: GreyCard native (Linux x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      RUSTUP_TOOLCHAIN: "1.99.1"
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust, LLVM tools and native build headers
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component llvm-tools
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" x86_64-unknown-linux-gnu
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev
+
+      - name: Cache cargo and greycard_ffi target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            native/greycard_ffi/target
+          key: ${{ runner.os }}-greycard-release-linux-${{ hashFiles('native/greycard_ffi/Cargo.lock', 'native/vendor/greycard/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-greycard-release-linux-
+
+      - name: Build greycard_ffi (linux-x64)
+        run: |
+          python3 scripts/ci/build-greycard-target.py \
+            --target x86_64-unknown-linux-gnu --rid linux-x64 --family linux --stage stage
+
+      - name: Verify symbols, fingerprint and host load
+        run: |
+          python3 scripts/ci/verify-greycard-library.py --load stage/linux-x64/libgreycard_ffi.so
+
+      - name: Upload linux-x64 artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: greycard-ffi-linux-x64
+          path: stage/linux-x64/
+          retention-days: 7
+
+  greycard-apple:
+    name: GreyCard native (macOS arm64/x64 + iOS device)
+    runs-on: macos-26
+    timeout-minutes: 75
+    env:
+      RUSTUP_TOOLCHAIN: "1.99.1"
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust, LLVM tools and Apple targets
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component llvm-tools
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" \
+            aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios
+
+      - name: Cache cargo and greycard_ffi target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            native/greycard_ffi/target
+          key: ${{ runner.os }}-greycard-release-apple-${{ hashFiles('native/greycard_ffi/Cargo.lock', 'native/vendor/greycard/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-greycard-release-apple-
+
+      - name: Build macOS dylibs (arm64, x64)
+        run: |
+          python3 scripts/ci/build-greycard-target.py \
+            --target aarch64-apple-darwin --rid osx-arm64 --family apple --stage stage
+          python3 scripts/ci/build-greycard-target.py \
+            --target x86_64-apple-darwin --rid osx-x64 --family apple --stage stage
+
+      - name: Build iOS device static library
+        run: |
+          python3 scripts/ci/build-greycard-target.py \
+            --target aarch64-apple-ios --rid ios-arm64 --family apple --stage stage
+
+      - name: Verify symbols, fingerprints and host load
+        run: |
+          python3 scripts/ci/verify-greycard-library.py --load stage/osx-arm64/libgreycard_ffi.dylib
+          python3 scripts/ci/verify-greycard-library.py stage/osx-x64/libgreycard_ffi.dylib
+          python3 scripts/ci/verify-greycard-library.py stage/ios-arm64/libgreycard_ffi.a
+
+      - name: Upload macOS arm64 artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: greycard-ffi-osx-arm64
+          path: stage/osx-arm64/
+          retention-days: 7
+
+      - name: Upload macOS x64 artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: greycard-ffi-osx-x64
+          path: stage/osx-x64/
+          retention-days: 7
+
+      - name: Upload iOS device artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: greycard-ffi-ios-arm64
+          path: stage/ios-arm64/
+          retention-days: 7
+
   # -------------------------------------------------------------
   # 1. Desktop & Core Tests (Windows, Linux, macOS)
   # -------------------------------------------------------------
   test-and-desktop:
     name: Build & Test Core (Windows, Linux, macOS)
+    needs: [version, greycard-windows]
     runs-on: windows-latest
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: '10.0.x'
+
+      - name: Download GreyCard (win-x64)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: greycard-ffi-win-x64
+          path: Fujify/libs/win-x64
+
+      - name: Download GreyCard (win-arm64)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: greycard-ffi-win-arm64
+          path: Fujify/libs/win-arm64
 
       - name: Restore Dependencies
         run: |
@@ -36,7 +265,7 @@ jobs:
 
       - name: Upload Test Results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-test-results
           path: Fujify.Tests/TestResults/
@@ -49,8 +278,36 @@ jobs:
         run: |
           dotnet publish Fujify/Fujify.csproj -f net10.0 -c Release -r win-arm64 --self-contained true -o ./publish/win-arm64
 
+      - name: Assert GreyCard in the published Windows heads
+        shell: pwsh
+        run: |
+          foreach ($rid in @("win-x64", "win-arm64")) {
+            $library = "publish/$rid/libs/$rid/greycard_ffi.dll"
+            if (-not (Test-Path $library)) { throw "GreyCard native library missing from the published head: $library" }
+          }
+
+      - name: Windows x64 native self-test
+        shell: pwsh
+        run: |
+          $fingerprint = (Get-Content native/greycard_ffi/FINGERPRINT.txt -Raw).Trim()
+          $line = Join-Path $env:RUNNER_TEMP "selftest-win-x64.txt"
+          $env:FUJIFY_NATIVE_SELFTEST = "1"
+          $env:FUJIFY_NATIVE_SELFTEST_OUT = $line
+          # Fujifier.exe is a GUI-subsystem WinExe: the call operator returns
+          # immediately and leaves $LASTEXITCODE unset, so wait explicitly.
+          $process = Start-Process -FilePath "./publish/win-x64/Fujifier.exe" -Wait -PassThru
+          $code = $process.ExitCode
+          Remove-Item Env:FUJIFY_NATIVE_SELFTEST
+          Remove-Item Env:FUJIFY_NATIVE_SELFTEST_OUT
+          if ($code -ne 0) { throw "native self-test exited $code" }
+          $output = Get-Content $line -Raw
+          Write-Host $output
+          if ($output -notmatch "FUJIFY_SELFTEST abi=10 fingerprint=$fingerprint engine=GreyCard") {
+            throw "native self-test did not report the GreyCard engine with fingerprint $fingerprint"
+          }
+
       - name: Upload Desktop Artifacts (Windows)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fujify-desktop-builds
           path: ./publish/
@@ -60,18 +317,25 @@ jobs:
   # -------------------------------------------------------------
   build-linux:
     name: Build Linux Desktop (x64)
+    needs: [version, greycard-linux]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: '10.0.x'
 
+      - name: Download GreyCard (linux-x64)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: greycard-ffi-linux-x64
+          path: Fujify/libs/linux-x64
+
       - name: Cache Rust Linux Artifacts
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry/index/
@@ -105,8 +369,20 @@ jobs:
           dotnet publish Fujify/Fujify.csproj -f net10.0 -c Release -r linux-x64 --self-contained true --no-restore -o ./publish/linux-x64
           cp Fujify/libs/linux-x64/*.so ./publish/linux-x64/ 2>/dev/null || true
 
+      - name: Assert GreyCard in the published Linux head
+        run: |
+          test -f publish/linux-x64/libs/linux-x64/libgreycard_ffi.so
+
+      - name: Linux x64 native self-test
+        run: |
+          FP=$(tr -d '[:space:]' < native/greycard_ffi/FINGERPRINT.txt)
+          FUJIFY_NATIVE_SELFTEST=1 FUJIFY_NATIVE_SELFTEST_OUT=selftest-linux.txt \
+            ./publish/linux-x64/Fujifier
+          cat selftest-linux.txt
+          grep -qx "FUJIFY_SELFTEST abi=10 fingerprint=$FP engine=GreyCard" selftest-linux.txt
+
       - name: Upload Linux Desktop Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fujify-linux-build
           path: ./publish/linux-x64/
@@ -116,18 +392,32 @@ jobs:
   # -------------------------------------------------------------
   build-macos:
     name: Build macOS Desktop (Apple Silicon & Intel)
-    runs-on: macos-latest
+    needs: [version, greycard-apple]
+    # Apple Silicon, so the osx-arm64 head self-test can run natively.
+    runs-on: macos-26
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: '10.0.x'
 
+      - name: Download GreyCard (osx-arm64)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: greycard-ffi-osx-arm64
+          path: Fujify/libs/osx-arm64
+
+      - name: Download GreyCard (osx-x64)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: greycard-ffi-osx-x64
+          path: Fujify/libs/osx-x64
+
       - name: Cache Rust Toolchain & Target Artifacts
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/bin/
@@ -145,36 +435,53 @@ jobs:
           chmod +x ./package_macos.sh
           ./package_macos.sh
 
+      - name: Assert GreyCard in the macOS artifacts
+        run: |
+          for RID in osx-arm64 osx-x64; do
+            test -f "publish/$RID/libs/$RID/libgreycard_ffi.dylib"
+          done
+          test -f "dist/Fujifier.app/Contents/MacOS/libs/osx-arm64/libgreycard_ffi.dylib"
+          test -f "dist/Fujifier-Intel.app/Contents/MacOS/libs/osx-x64/libgreycard_ffi.dylib"
+
+      - name: macOS Apple Silicon native self-test
+        run: |
+          FP=$(tr -d '[:space:]' < native/greycard_ffi/FINGERPRINT.txt)
+          FUJIFY_NATIVE_SELFTEST=1 FUJIFY_NATIVE_SELFTEST_OUT=selftest-macos.txt \
+            ./publish/osx-arm64/Fujifier
+          cat selftest-macos.txt
+          grep -qx "FUJIFY_SELFTEST abi=10 fingerprint=$FP engine=GreyCard" selftest-macos.txt
+
       - name: Upload macOS Apple Silicon Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Fujifier-v2.2.1-macOS-AppleSilicon
-          path: release/Fujifier-v2.2.1-macOS-AppleSilicon.zip
+          name: Fujifier-v${{ needs.version.outputs.version }}-macOS-AppleSilicon
+          path: release/Fujifier-v${{ needs.version.outputs.version }}-macOS-AppleSilicon.zip
 
       - name: Upload macOS Intel Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Fujifier-v2.2.1-macOS-Intel
-          path: release/Fujifier-v2.2.1-macOS-Intel.zip
+          name: Fujifier-v${{ needs.version.outputs.version }}-macOS-Intel
+          path: release/Fujifier-v${{ needs.version.outputs.version }}-macOS-Intel.zip
 
   # -------------------------------------------------------------
   # 3. Android App (APK & AAB)
   # -------------------------------------------------------------
   build-android:
     name: Build Android App (APK)
+    needs: [version]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Java (JDK 17)
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: 'temurin'
           java-version: '17'
 
       - name: Setup .NET with Workloads
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: '10.0.x'
 
@@ -190,26 +497,42 @@ jobs:
           dotnet build Fujify.Android/Fujify.Android.csproj -c Release -r android-arm64 -p:AndroidPackageFormat=apk
           SIGNED_APK=$(find Fujify.Android/bin/Release -name "*Signed.apk" | head -n 1)
           if [ -n "$SIGNED_APK" ]; then
-            cp "$SIGNED_APK" ./publish-android/Fujify-v2.2.1-Android-arm64.apk
+            cp "$SIGNED_APK" ./publish-android/Fujify-v${{ needs.version.outputs.version }}-Android-arm64.apk
           else
-            cp $(find Fujify.Android/bin/Release -name "*.apk" | head -n 1) ./publish-android/Fujify-v2.2.1-Android-arm64.apk
+            cp $(find Fujify.Android/bin/Release -name "*.apk" | head -n 1) ./publish-android/Fujify-v${{ needs.version.outputs.version }}-Android-arm64.apk
+          fi
+
+      # GreyCard is the only editor engine. Building the Android native library
+      # in CI (cargo-ndk) is an owner-blocked decision, so a release tag fails
+      # closed instead of publishing an APK without it; normal runs warn.
+      - name: Assert GreyCard in the Android APK
+        run: |
+          APK=./publish-android/Fujify-v${{ needs.version.outputs.version }}-Android-arm64.apk
+          if unzip -l "$APK" | grep -q "lib/arm64-v8a/libgreycard_ffi.so"; then
+            echo "GreyCard native library is packaged in the APK."
+          elif [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            echo "GreyCard native library is missing from the Android APK; the Android CI build (cargo-ndk) is an owner-blocked decision." >&2
+            exit 1
+          else
+            echo "::warning::GreyCard native library is not in the Android APK (Android CI build is owner-blocked)."
           fi
 
       - name: Upload Android APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fujify-android-apk
-          path: ./publish-android/Fujify-v2.2.1-Android-arm64.apk
+          path: ./publish-android/Fujify-v${{ needs.version.outputs.version }}-Android-arm64.apk
 
   # -------------------------------------------------------------
   # 3. iOS App (iPhone & iPad)
   # -------------------------------------------------------------
   build-ios:
     name: Build iOS App & IPA (iPhone & iPad)
+    needs: [version, greycard-apple]
     runs-on: macos-15
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Remove global.json for iOS Job
         run: rm -f global.json
@@ -243,15 +566,26 @@ jobs:
           xcrun -find dsymutil
 
       - name: Setup .NET with Workloads
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: '10.0.x'
 
       - name: Install iOS Workload
         run: dotnet workload install ios
 
+      - name: Download GreyCard (ios-arm64)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: greycard-ffi-ios-arm64
+          path: artifacts/ios-arm64
+
+      - name: Place the GreyCard iOS archive
+        run: |
+          mkdir -p Fujify.iOS/Frameworks
+          cp artifacts/ios-arm64/libgreycard_ffi.a Fujify.iOS/Frameworks/
+
       - name: Cache Rust iOS Toolchain & Target Artifacts
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/bin/
@@ -303,6 +637,10 @@ jobs:
           echo "Frameworks contents:"
           ls -la Fujify.iOS/Frameworks/
 
+      - name: Assert the GreyCard iOS archive is present
+        run: |
+          test -s Fujify.iOS/Frameworks/libgreycard_ffi.a
+
       - name: Restore iOS Project
         run: dotnet restore Fujify.iOS/Fujify.iOS.csproj -r ios-arm64
 
@@ -316,6 +654,11 @@ jobs:
             echo "Error: No .app bundle found!"
             exit 1
           fi
+          # The GreyCard archive is statically linked; prove the engine symbols
+          # made it into the app binary before stripping the archives.
+          APP_BINARY="$APP_PATH/Fujify.iOS"
+          test -x "$APP_BINARY"
+          nm -gU "$APP_BINARY" | grep -q "_gc_abi_version"
           # Ensure static archives (.a) are removed from the .app bundle to prevent codesign / Sideloadly failures
           find "$APP_PATH" -name "*.a" -delete
           # Bundle native dynamic libraries into .app bundle root and Frameworks
@@ -335,11 +678,11 @@ jobs:
           ls -la ./publish/Payload/*.app/Frameworks/ || true
           file ./publish/Payload/*.app/Fujify.iOS || true
           cd ./publish
-          zip -r -y Fujify-v2.2.1-iOS.ipa Payload
+          zip -r -y Fujify-v${{ needs.version.outputs.version }}-iOS.ipa Payload
           cd ..
 
       - name: Upload iOS IPA Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fujify-ios-ipa
-          path: ./publish/Fujify-v2.2.1-iOS.ipa
+          path: ./publish/Fujify-v${{ needs.version.outputs.version }}-iOS.ipa

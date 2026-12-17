@@ -1,7 +1,12 @@
 ; Script generated for Inno Setup 6
 ; Fujifier Installer Script
 #define MyAppName "Fujifier"
-#define MyAppVersion "2.2.1"
+; Version and output name come from Directory.Build.props via the build
+; scripts (/DMyAppVersion=..., /DMyOutputBaseFilename=...). The fallbacks are
+; placeholders for a direct ISCC run, never a release value.
+#ifndef MyAppVersion
+#define MyAppVersion "0.0.0"
+#endif
 #define MyAppPublisher "Isidore Paulin"
 #define MyAppURL "https://fujifier.cc"
 #define MyAppExeName "Fujifier.exe"
@@ -11,7 +16,7 @@
 #endif
 
 #ifndef MyOutputBaseFilename
-#define MyOutputBaseFilename "Fujifier-v2.2.1-Setup"
+#define MyOutputBaseFilename "Fujifier-Setup"
 #endif
 
 #ifndef MyArchAllowed
