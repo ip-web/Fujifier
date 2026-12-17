@@ -76,7 +76,9 @@ manifest, no installer can be launched automatically.
 ## Generating a manifest
 
 `scripts/generate-update-manifest.ps1` hashes local release artifacts and emits
-the JSON; it never uploads or signs anything.
+the JSON; it never uploads or signs anything. Invoke it with `&` (the call
+operator) rather than `pwsh`: the `-Files` parameter takes an array, and a child
+`pwsh` process would flatten the array into separate positional arguments.
 
 ```powershell
 pwsh scripts/generate-update-manifest.ps1 `

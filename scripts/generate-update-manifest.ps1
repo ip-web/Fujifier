@@ -45,6 +45,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+if ($Version -and (Test-Path -LiteralPath $Version -PathType Leaf)) {
+    throw "The -Files array was flattened into positional arguments. Invoke with '& ./scripts/generate-update-manifest.ps1 ...' or pass -Files 'a.exe,b.zip'."
+}
+
 $MaxDownloadBytes = 2L * 1024 * 1024 * 1024
 
 function Get-NormalizedVersion([string]$value) {
