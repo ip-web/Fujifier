@@ -344,6 +344,13 @@ namespace Fujify.ViewModels
             {
                 return;
             }
+            // Never supersede a settle or a pan frame that is already in
+            // flight: the cache can wait for the next idle period, the user's
+            // frame cannot.
+            if (IsViewportRenderBusy())
+            {
+                return;
+            }
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 ViewportHostResult result = await host.RenderAsync(fitRequest, ct).ConfigureAwait(false);
@@ -386,6 +393,18 @@ namespace Fujify.ViewModels
                     }
                 }).ConfigureAwait(false);
                 return;
+            }
+        }
+
+        private bool IsViewportRenderBusy()
+        {
+            if (_roiRefreshInFlight)
+            {
+                return true;
+            }
+            lock (_ctsLock)
+            {
+                return _renderCts != null;
             }
         }
 

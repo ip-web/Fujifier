@@ -1059,8 +1059,6 @@ namespace Fujify.Services.PhotoEditor
         /// </summary>
         private bool IsWarmMatching(ViewportHostRequest request)
         {
-            string developKey = DevelopKey(request);
-            string imageKey = ImageKeyOf(request);
             ViewportHostRole role = NormalizeRole(request.Role);
             lock (_warmStateLock)
             {
@@ -1068,31 +1066,38 @@ namespace Fujify.Services.PhotoEditor
                     _warmQueue.TryGetValue((int)role, out WarmWork? queued)
                         ? queued.Request
                         : _warmInFlight;
-                if (candidate == null || NormalizeRole(candidate.Role) != role)
-                {
-                    return false;
-                }
-                return string.Equals(ImageKeyOf(candidate), imageKey, StringComparison.Ordinal) &&
-                    string.Equals(candidate.SourceIdentity, request.SourceIdentity, StringComparison.Ordinal) &&
-                    candidate.SourceWidth == request.SourceWidth &&
-                    candidate.SourceHeight == request.SourceHeight &&
-                    candidate.BaseLiftEv == request.BaseLiftEv &&
-                    string.Equals(DevelopKey(candidate), developKey, StringComparison.Ordinal);
+                return candidate != null && SameSource(candidate, request);
             }
         }
+
+        /// <summary>Whether two requests need the same developed source: the
+        /// same role, image, source size, base lift and development. The view
+        /// is deliberately not part of it (a warm only uploads the source).</summary>
+        private static bool SameSource(ViewportHostRequest a, ViewportHostRequest b) =>
+            NormalizeRole(a.Role) == NormalizeRole(b.Role) &&
+            string.Equals(ImageKeyOf(a), ImageKeyOf(b), StringComparison.Ordinal) &&
+            string.Equals(a.SourceIdentity, b.SourceIdentity, StringComparison.Ordinal) &&
+            a.SourceWidth == b.SourceWidth &&
+            a.SourceHeight == b.SourceHeight &&
+            a.BaseLiftEv == b.BaseLiftEv &&
+            string.Equals(DevelopKey(a), DevelopKey(b), StringComparison.Ordinal);
 
         /// <summary>True when the warm that started at
         /// <paramref name="epoch"/> was cancelled meanwhile: an interaction,
         /// a new edit or a newer warm request for the same role superseded
         /// it.</summary>
-        private bool IsWarmSuperseded(int epoch, ViewportHostRole role)
+        private bool IsWarmSuperseded(int epoch, ViewportHostRequest current)
         {
             if (Volatile.Read(ref _warmEpoch) != epoch) return true;
             lock (_warmStateLock)
             {
-                // A newer warm request for this role is queued; do not
+                // A different warm request for this role is queued; do not
                 // upload this slower source, the loop will do the newer one.
-                return _warmQueue.ContainsKey((int)role);
+                // An identical one is left to finish: aborting would repeat
+                // the same develop.
+                return _warmQueue.TryGetValue(
+                        (int)NormalizeRole(current.Role), out WarmWork? queued) &&
+                    !SameSource(queued.Request, current);
             }
         }
 
@@ -1100,7 +1105,7 @@ namespace Fujify.Services.PhotoEditor
         {
             if (_disposed || _failedReason != null || _suspended || _session.IsTripped) return;
             if (_engine.HasMasks) return;
-            if (IsWarmSuperseded(epoch, NormalizeRole(request.Role))) return;
+            if (IsWarmSuperseded(epoch, request)) return;
             if (_engine.Handle == IntPtr.Zero)
             {
                 RecordWarmFailure(request, "the GreyCard engine is not initialized");
@@ -1196,7 +1201,7 @@ namespace Fujify.Services.PhotoEditor
             }
             // The develop is the long native step and cannot be interrupted,
             // but its result is not uploaded once the warm was cancelled.
-            if (IsWarmSuperseded(epoch, role)) return;
+            if (IsWarmSuperseded(epoch, request)) return;
             string? actualSourceLimit = SourceLimitRejection(sourceW, sourceH, adapter!);
             if (actualSourceLimit != null)
             {

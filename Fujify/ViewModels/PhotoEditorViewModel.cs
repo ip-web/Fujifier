@@ -5583,6 +5583,9 @@ namespace Fujify.ViewModels
             if (await TryRenderRetouchRegionPreviewAsync(
                     gen, roiX, roiY, roiW, roiH, forceRetouchFull).ConfigureAwait(false))
             {
+                // The retouch path draws its own exact crop; the overscan
+                // rectangle no longer describes what is on screen.
+                _lastRoiFrameRect = null;
                 return;
             }
             var raw = _activeFullRaw;
