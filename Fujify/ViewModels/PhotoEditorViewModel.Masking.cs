@@ -431,11 +431,16 @@ namespace Fujify.ViewModels
             get => SelectedMask?.Model.Name ?? string.Empty;
             set
             {
-                if (SelectedMask != null && !string.IsNullOrWhiteSpace(value) && SelectedMask.Model.Name != value)
+                if (SelectedMask == null || string.IsNullOrWhiteSpace(value)) return;
+                string trimmed = value.Trim();
+                if (SelectedMask.Model.Name != trimmed)
                 {
-                    SelectedMask.Model.Name = value.Trim();
+                    // Non-discrete: a typing burst coalesces into one undo step.
+                    RecordUndoBeforeMutation("MaskRename");
+                    SelectedMask.Model.Name = trimmed;
                     SelectedMask.RefreshSummary();
                     OnPropertyChanged();
+                    PersistMaskRenameToCatalog();
                 }
             }
         }
@@ -445,13 +450,30 @@ namespace Fujify.ViewModels
             get => SelectedMaskComponent?.TypeLabel ?? string.Empty;
             set
             {
-                if (SelectedMaskComponent != null && SelectedMaskComponent.Model.Name != value)
+                if (SelectedMaskComponent == null) return;
+                string trimmed = value?.Trim() ?? string.Empty;
+                if (SelectedMaskComponent.Model.Name != trimmed)
                 {
-                    SelectedMaskComponent.Model.Name = value?.Trim() ?? string.Empty;
+                    // Non-discrete: a typing burst coalesces into one undo step.
+                    RecordUndoBeforeMutation("MaskCompRename");
+                    SelectedMaskComponent.Model.Name = trimmed;
                     SelectedMaskComponent.RefreshLabels();
                     SelectedMask?.RefreshSummary();
                     OnPropertyChanged();
+                    PersistMaskRenameToCatalog();
                 }
+            }
+        }
+
+        /// <summary>
+        /// Keeps the editor catalogue in step with a rename. The catalogue service
+        /// debounces the disk write, so typing does not hit the file per keystroke.
+        /// </summary>
+        private void PersistMaskRenameToCatalog()
+        {
+            if (SelectedPhoto != null)
+            {
+                _catalogService.UpsertEntry(SelectedPhoto.FilePath, SelectedPhoto.EditParameters, persistImmediately: false);
             }
         }
 

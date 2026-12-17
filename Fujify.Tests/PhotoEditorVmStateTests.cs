@@ -526,6 +526,50 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void RenamingMaskAndComponent_CoalescesTypingIntoOneUndoStep()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_rename_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = NewVm(tempDir);
+                string rawPath = WriteEmptyFile(tempDir, "a.NEF");
+                SelectWithoutDecode(vm, new EditorPhotoItem(rawPath));
+                vm.CreateMaskWithComponent(MaskComponentType.RadialGradient, MaskBooleanOp.Add, initializeDefaults: true);
+                vm.SelectedMask!.Model.Name = "Mask A";
+                vm.SelectedMaskComponent!.Model.Name = "Comp A";
+                vm.SelectedMask.RefreshSummary();
+                vm.SelectedMaskComponent.RefreshLabels();
+
+                int undoBefore = vm.SelectedPhoto!.UndoHistory.Count;
+
+                // One typing burst, one undo step.
+                vm.SelectedMaskName = "Mask A1";
+                vm.SelectedMaskName = "Mask A12";
+                vm.SelectedMaskName = "Mask A123";
+                Assert.Equal("Mask A123", vm.SelectedMask!.Model.Name);
+                Assert.Equal(undoBefore + 1, vm.SelectedPhoto.UndoHistory.Count);
+                Assert.True(vm.CatalogService.TryGetParameters(rawPath, out var cataloged));
+                Assert.Equal("Mask A123", cataloged!.Masks[0].Name);
+
+                vm.SelectedComponentName = "Comp A1";
+                vm.SelectedComponentName = "Comp A12";
+                Assert.Equal("Comp A12", vm.SelectedMaskComponent!.Model.Name);
+                Assert.Equal(undoBefore + 2, vm.SelectedPhoto.UndoHistory.Count);
+
+                vm.UndoCommand.Execute(null);
+                Assert.Equal("Comp A", vm.SelectedMaskComponent!.Model.Name);
+                Assert.Equal("Mask A123", vm.SelectedMask!.Model.Name);
+                vm.UndoCommand.Execute(null);
+                Assert.Equal("Mask A", vm.SelectedMask!.Model.Name);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
         public void MaskOverlayScale_FollowsTheStraightenFrameFit()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_scale_{Guid.NewGuid():N}");
