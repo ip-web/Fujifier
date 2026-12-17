@@ -241,19 +241,7 @@ namespace Fujify.Services
                 }
             }
 
-            string fallback = Path.Combine(directory, $"{stem}_{Guid.NewGuid():N}{extension}");
-            try
-            {
-                using var sourceStream = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, CopyBufferSize, FileOptions.SequentialScan);
-                using var destination = new FileStream(fallback, FileMode.CreateNew, FileAccess.Write, FileShare.None, CopyBufferSize, FileOptions.SequentialScan);
-                CopyStream(sourceStream, destination, cancellationToken);
-                return fallback;
-            }
-            catch
-            {
-                TryDelete(fallback);
-                throw;
-            }
+            throw new IOException($"Could not allocate a unique share copy name for '{source}'.");
         }
 
         /// <summary>
