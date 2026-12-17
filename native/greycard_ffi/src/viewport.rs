@@ -36,17 +36,20 @@ pub const GC_ERR_VIEWPORT_DEVICE_LOST: i32 = 9;
 /// How long a frame's work may take before it is a timeout.
 pub const GC_VIEWPORT_FRAME_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// The largest source an integrated adapter's two-pass plan reports,
-/// in pixels. Measured on the Adreno 730 (S22 Ultra, Vulkan,
+/// The largest source an integrated adapter's two-pass plan reports on
+/// mobile, in pixels. Measured on the Adreno 730 (S22 Ultra, Vulkan,
 /// integrated) at the 24 MP stage: 6000x4000 completes in 2.6 s with
 /// the develop tiled; the 10 s frame deadline leaves about 3.8x
-/// margin. Discrete desktop adapters are not capped.
+/// margin. Desktop adapters, integrated ones included, are not capped:
+/// the memory budget and the per-image failure latch cover them.
 pub const GC_VIEWPORT_SAFE_INTEGRATED_PIXELS: u64 = 26_000_000;
 
 /// The two-pass source cap for an adapter type, `None` where the plan
-/// keeps its limit-free answer (a discrete GPU).
+/// keeps its limit-free answer (a discrete GPU, or any adapter on a
+/// desktop OS).
 fn source_cap_for(adapter_type: u32) -> Option<u64> {
-    (adapter_type == GC_VIEWPORT_ADAPTER_INTEGRATED)
+    (adapter_type == GC_VIEWPORT_ADAPTER_INTEGRATED
+        && cfg!(any(target_os = "android", target_os = "ios")))
         .then_some(GC_VIEWPORT_SAFE_INTEGRATED_PIXELS)
 }
 
@@ -377,6 +380,21 @@ fn format_features(adapter: &gpu::Adapter, format: gpu::TextureFormat)
     (filterable, renderable)
 }
 
+/// The limits a viewport device is requested with: the WebGPU defaults,
+/// lowered where the adapter is below them, but with the adapter's own
+/// texture side and buffer size. A full-resolution source is uploaded
+/// whole (9504x6336 RGBA16F is 460 MiB, past the 8192 default texture
+/// side and the 256 MiB default buffer), and the renderer reduces only
+/// what the device it was made on cannot hold. A downlevel adapter keeps
+/// its own smaller values: the request never goes above what it reports.
+fn viewport_limits(adapter: &gpu::Adapter) -> gpu::Limits {
+    let supported = adapter.limits();
+    let mut limits = gpu::Limits::default().or_worse_values_from(&supported);
+    limits.max_texture_dimension_2d = supported.max_texture_dimension_2d;
+    limits.max_buffer_size = supported.max_buffer_size;
+    limits
+}
+
 /// Initialize an adapter and the renderer's pipelines without drawing:
 /// what the path choice and the C# host read before anything is
 /// allocated for a picture.
@@ -395,6 +413,7 @@ fn probe(force_fallback: bool) -> Result<Probe, String> {
         format_features(&adapter, gpu::TextureFormat::Rgba16Float);
     let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         label: Some("fujify viewport probe"),
+        required_limits: viewport_limits(&adapter),
         ..Default::default()
     }))
     .map_err(|e| format!("request device: {e:?}"))?;
@@ -410,6 +429,7 @@ fn probe(force_fallback: bool) -> Result<Probe, String> {
             drop(device);
             let (d2, q2) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
                 label: Some("fujify viewport probe two pass"),
+                required_limits: viewport_limits(&adapter),
                 ..Default::default()
             }))
             .map_err(|e| format!("request device: {e:?}"))?;
@@ -519,6 +539,7 @@ fn device_of(force_fallback: bool) -> Result<(gpu::Device, gpu::Queue, String, S
     let info = adapter.get_info();
     let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         label: Some("fujify viewport"),
+        required_limits: viewport_limits(&adapter),
         ..Default::default()
     }))
     .map_err(|e| format!("request device: {e:?}"))?;
@@ -1660,9 +1681,9 @@ mod tests {
             );
             assert_eq!((p.display_width, p.display_height), expect_display);
             assert!(p.display_width <= w.max(1) && p.display_height <= h.max(1));
-            // Mirror gc_viewport_plan's own gates, including the integrated
-            // adapter's source cap, so the expected mode follows the host
-            // (a discrete Windows GPU and an integrated Apple one differ).
+            // Mirror gc_viewport_plan's own gates, including the mobile
+            // integrated adapter's source cap, so the expected mode follows
+            // the host (a desktop GPU has no source cap).
             let source_past_cap = source_cap_for(info.adapter_type)
                 .is_some_and(|cap| w as u64 * h as u64 > cap);
             if info.adapter_present == 1
@@ -1892,11 +1913,15 @@ mod status_tests {
     use super::*;
 
     #[test]
-    fn the_integrated_source_cap_is_26_megapixels() {
-        assert_eq!(
-            source_cap_for(GC_VIEWPORT_ADAPTER_INTEGRATED),
-            Some(26_000_000)
-        );
+    fn the_integrated_source_cap_is_mobile_only() {
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            assert_eq!(
+                source_cap_for(GC_VIEWPORT_ADAPTER_INTEGRATED),
+                Some(GC_VIEWPORT_SAFE_INTEGRATED_PIXELS)
+            );
+        } else {
+            assert_eq!(source_cap_for(GC_VIEWPORT_ADAPTER_INTEGRATED), None);
+        }
         assert_eq!(source_cap_for(GC_VIEWPORT_ADAPTER_DISCRETE), None);
         assert_eq!(source_cap_for(GC_VIEWPORT_ADAPTER_CPU), None);
     }
