@@ -54,7 +54,10 @@ namespace Fujify.Models
 
         public UpdateAsset? MatchingAsset { get; set; }
 
-        public bool IsInstallerAvailable => MatchingAsset != null && !string.IsNullOrWhiteSpace(MatchingAsset.DownloadUrl);
+        public bool IsInstallerAvailable =>
+            MatchingAsset != null &&
+            !string.IsNullOrWhiteSpace(MatchingAsset.DownloadUrl) &&
+            !string.IsNullOrWhiteSpace(MatchingAsset.Sha256Digest);
     }
 
     public class UpdateCheckResult

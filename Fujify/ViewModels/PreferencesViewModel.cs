@@ -2147,7 +2147,7 @@ namespace Fujify.ViewModels
             CheckForUpdatesCommand = new AsyncRelayCommand(async () =>
             {
                 IsCheckingForUpdate = true;
-                UpdateStatusMessage = "Checking GitHub releases...";
+                UpdateStatusMessage = "Checking for updates...";
                 UpdateStatusColor = "#A0A0AC";
                 HasUpdateStatusMessage = true;
 

@@ -406,7 +406,9 @@ namespace Fujify.Tests
                     "Close", "Cancel", "Save", "Done", "GotIt", "GetPro", "BuyPro",
                     "NonWorkingCameras", "PartiallyWorkingCameras", "FreeTierDialogTitle",
                     "FileConflictTitle", "NewVersionAvailable", "Updates",
-                    "TrashFailedOriginalKept"
+                    "TrashFailedOriginalKept",
+                    "DownloadingUpdatePackage", "VerifyingUpdate", "UpdateVerificationFailed",
+                    "UpdateVerifiedReveal", "OpenDownloadFolder", "ViewReleasePage"
                 };
 
                 // Tr() falls back to English, so a missing translation would still

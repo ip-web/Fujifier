@@ -27,6 +27,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Fujify.Common;
+using Fujify.Localization;
 using Fujify.Models;
 using Fujify.Services;
 using Fujify.ViewModels;
@@ -40,6 +41,7 @@ namespace Fujify.Views
         private readonly ISettingsService _settingsService;
         private readonly CancellationTokenSource _cts = new();
         private bool _isDownloading = false;
+        private string? _downloadedInstallerPath;
 
         public UpdateDialog() : this(new UpdateInfo())
         {
@@ -65,9 +67,9 @@ namespace Fujify.Views
             }
             ReleaseNotesText.Text = notes;
 
-            if (_updateInfo.MatchingAsset != null)
+            if (_updateInfo.MatchingAsset is { } matchingAsset && _updateInfo.IsInstallerAvailable)
             {
-                DownloadStatusText.Text = $"Package: {_updateInfo.MatchingAsset.Name} ({_updateInfo.MatchingAsset.FormattedSize})";
+                DownloadStatusText.Text = $"Package: {matchingAsset.Name} ({matchingAsset.FormattedSize})";
                 InstallButton.Content = "Download & Install";
             }
             else
@@ -87,7 +89,7 @@ namespace Fujify.Views
 
         private async void Install_Click(object? sender, RoutedEventArgs e)
         {
-            if (_updateInfo.MatchingAsset == null || string.IsNullOrWhiteSpace(_updateInfo.MatchingAsset.DownloadUrl))
+            if (_updateInfo.MatchingAsset == null || !_updateInfo.IsInstallerAvailable)
             {
                 CrossPlatformLauncher.OpenUrl(_updateInfo.ReleaseUrl);
                 Close();
@@ -101,7 +103,8 @@ namespace Fujify.Views
                 DownloadProgressBar.IsVisible = true;
                 DownloadProgressBar.Value = 0;
                 DownloadErrorText.IsVisible = false;
-                DownloadStatusText.Text = "Downloading update package from GitHub...";
+                TrustActionsPanel.IsVisible = false;
+                DownloadStatusText.Text = LocalizationManager.Tr("DownloadingUpdatePackage");
 
                 var progress = new Progress<double>(ratio =>
                 {
@@ -113,13 +116,17 @@ namespace Fujify.Views
                 });
 
                 string downloadedFilePath = await _updateService.DownloadUpdateAsync(_updateInfo.MatchingAsset, progress, _cts.Token);
+                _downloadedInstallerPath = downloadedFilePath;
 
-                DownloadStatusText.Text = "Launching installer...";
+                DownloadStatusText.Text = LocalizationManager.Tr("VerifyingUpdate");
                 DownloadPercentText.Text = "100%";
 
-                bool launched = _updateService.LaunchInstallerAndExit(downloadedFilePath);
-                if (launched)
+                InstallerLaunchResult launch = await _updateService.LaunchVerifiedInstallerAsync(
+                    downloadedFilePath, _updateInfo.MatchingAsset, _cts.Token);
+
+                if (launch.Launched)
                 {
+                    DownloadStatusText.Text = "Launching installer...";
                     await Task.Delay(500);
                     if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
                     {
@@ -132,9 +139,15 @@ namespace Fujify.Views
                 }
                 else
                 {
-                    DownloadErrorText.Text = "Failed to launch installer automatically. The file has been downloaded to your temporary folder.";
+                    DownloadStatusText.Text = launch.Trust.IsVerified
+                        ? LocalizationManager.Tr("UpdateVerifiedReveal")
+                        : LocalizationManager.Tr("UpdateVerificationFailed");
+                    DownloadErrorText.Text = string.IsNullOrWhiteSpace(launch.Trust.Detail)
+                        ? DownloadStatusText.Text
+                        : $"{DownloadStatusText.Text}\n{launch.Trust.Detail}";
                     DownloadErrorText.IsVisible = true;
-                    InstallButton.IsEnabled = true;
+                    TrustActionsPanel.IsVisible = launch.CanReveal;
+                    InstallButton.IsEnabled = false;
                 }
             }
             catch (OperationCanceledException)
@@ -154,6 +167,19 @@ namespace Fujify.Views
             {
                 _isDownloading = false;
             }
+        }
+
+        private void Reveal_Click(object? sender, RoutedEventArgs e)
+        {
+            if (!string.IsNullOrWhiteSpace(_downloadedInstallerPath))
+            {
+                _updateService.RevealInstaller(_downloadedInstallerPath);
+            }
+        }
+
+        private void ReleasePage_Click(object? sender, RoutedEventArgs e)
+        {
+            CrossPlatformLauncher.OpenUrl(_updateInfo.ReleaseUrl);
         }
 
         private void SkipVersion_Click(object? sender, RoutedEventArgs e)

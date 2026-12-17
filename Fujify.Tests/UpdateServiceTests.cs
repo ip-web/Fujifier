@@ -60,7 +60,7 @@ namespace Fujify.Tests
 
             Assert.False(result.Success);
             Assert.False(result.IsUpdateAvailable);
-            Assert.Contains("Could not retrieve latest release information", result.ErrorMessage);
+            Assert.Contains("Could not retrieve the update manifest", result.ErrorMessage);
         }
 
         [Theory]
@@ -117,74 +117,28 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void ParseReleaseJson_ValidGitHubPayload_ParsesReleaseAndAssets()
+        public void UpdateInfo_IsInstallerAvailable_RequiresDigest()
         {
-            using var culture = new CultureScope("en-US");
-            string json = @"{
-                ""tag_name"": ""v2.2.0"",
-                ""name"": ""Fujifier 2.2.0 - Supercharged Performance"",
-                ""body"": ""### What's Changed\n* Added autoupdater\n* Improved DNG conversion speed"",
-                ""html_url"": ""https://github.com/ip-web/Fujifier/releases/tag/v2.2.0"",
-                ""published_at"": ""2026-10-24T12:00:00Z"",
-                ""draft"": false,
-                ""assets"": [
-                    {
-                        ""name"": ""Fujifier-v2.2.0-Setup.exe"",
-                        ""browser_download_url"": ""https://github.com/ip-web/Fujifier/releases/download/v2.2.0/Fujifier-v2.2.0-Setup.exe"",
-                        ""size"": 45000000,
-                        ""content_type"": ""application/vnd.microsoft.portable-executable""
-                    },
-                    {
-                        ""name"": ""Fujifier-v2.2.0-linux-x64.tar.gz"",
-                        ""browser_download_url"": ""https://github.com/ip-web/Fujifier/releases/download/v2.2.0/Fujifier-v2.2.0-linux-x64.tar.gz"",
-                        ""size"": 38000000,
-                        ""content_type"": ""application/gzip""
-                    }
-                ]
-            }";
-
-            var updateInfo = UpdateService.ParseReleaseJson(json);
-
-            Assert.NotNull(updateInfo);
-            Assert.Equal("v2.2.0", updateInfo.TagName);
-            Assert.Equal(new Version(2, 2, 0), updateInfo.Version);
-            Assert.Equal("2.2.0", updateInfo.VersionString);
-            Assert.Equal("Fujifier 2.2.0 - Supercharged Performance", updateInfo.Title);
-            Assert.Contains("Added autoupdater", updateInfo.ReleaseNotes);
-            Assert.Equal("https://github.com/ip-web/Fujifier/releases/tag/v2.2.0", updateInfo.ReleaseUrl);
-            Assert.NotNull(updateInfo.PublishedAt);
-            Assert.Equal(2, updateInfo.Assets.Count);
-
-            if (OperatingSystem.IsWindows())
+            var withoutDigest = new UpdateInfo
             {
-                Assert.NotNull(updateInfo.MatchingAsset);
-                Assert.Equal("Fujifier-v2.2.0-Setup.exe", updateInfo.MatchingAsset.Name);
-                Assert.True(updateInfo.IsInstallerAvailable);
-                Assert.Equal("42.9 MB", updateInfo.MatchingAsset.FormattedSize);
-            }
-        }
+                MatchingAsset = new UpdateAsset
+                {
+                    Name = "Fujifier-Setup.exe",
+                    DownloadUrl = "https://fujifier.cc/updates/Fujifier-Setup.exe"
+                }
+            };
+            Assert.False(withoutDigest.IsInstallerAvailable);
 
-        [Fact]
-        public void ParseReleaseJson_DraftRelease_IsIgnoredAndReturnsNull()
-        {
-            string draftJson = @"{
-                ""tag_name"": ""v2.2.0"",
-                ""draft"": true,
-                ""assets"": []
-            }";
-
-            var updateInfo = UpdateService.ParseReleaseJson(draftJson);
-            Assert.Null(updateInfo);
-        }
-
-        [Theory]
-        [InlineData("")]
-        [InlineData("   ")]
-        [InlineData("{ invalid json }")]
-        public void ParseReleaseJson_MalformedOrEmpty_ReturnsNull(string invalidJson)
-        {
-            var updateInfo = UpdateService.ParseReleaseJson(invalidJson);
-            Assert.Null(updateInfo);
+            var withDigest = new UpdateInfo
+            {
+                MatchingAsset = new UpdateAsset
+                {
+                    Name = "Fujifier-Setup.exe",
+                    DownloadUrl = "https://fujifier.cc/updates/Fujifier-Setup.exe",
+                    Sha256Digest = new string('a', 64)
+                }
+            };
+            Assert.True(withDigest.IsInstallerAvailable);
         }
 
         [Fact]
