@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:Fujify.ViewModels"
+        xmlns:controls="using:Fujify.Controls"
         xmlns:loc="using:Fujify.Localization"
         x:Class="Fujify.Views.PreferencesWindow"
         x:DataType="vm:PreferencesViewModel"
@@ -239,7 +240,7 @@
                     <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,16">
                         <TextBlock Grid.Column="0" Text="{Binding CurrentSectionTitle}" FontWeight="SemiBold" FontSize="18"
                                    Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center"/>
-                        <Button Grid.Column="1" Command="{Binding CancelCommand}"
+                        <Button Grid.Column="1" Command="{Binding CloseCommand}"
                                 Width="30" Height="30" CornerRadius="15" Padding="0"
                                 Background="Transparent" Foreground="{DynamicResource AppTextSecondaryBrush}"
                                 BorderThickness="0" Cursor="Hand" ToolTip.Tip="{loc:Loc Close}"
@@ -1541,7 +1542,7 @@
                     <!-- Footer Buttons -->
                     <Border Grid.Row="2" Margin="0,14,0,0" Padding="0,12,0,0" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,1,0,0">
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10">
-                            <Button Content="{loc:Loc Cancel}" Command="{Binding CancelCommand}" Classes="secondary" MinWidth="90" Height="36" Padding="18,0" CornerRadius="18"
+                            <Button Content="{loc:Loc Close}" Command="{Binding CloseCommand}" Classes="secondary" MinWidth="90" Height="36" Padding="18,0" CornerRadius="18"
                                     HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
                             <Button Content="{loc:Loc Done}" Command="{Binding SaveCommand}" Classes="primary" MinWidth="90" Height="36" Padding="18,0" CornerRadius="18"
                                     HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
@@ -1549,6 +1550,8 @@
                     </Border>
                 </Grid>
             </Grid>
+            <!-- Non-blocking save/metadata warnings. -->
+            <controls:WarningToastHost ZIndex="1000"/>
         </Panel>
     </Border>
 </Window>

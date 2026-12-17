@@ -52,6 +52,12 @@ namespace Fujify.Services.PhotoEditor
     /// </summary>
     public sealed class PhotoCatalogService
     {
+        /// <summary>
+        /// Background save debounce. Edit controls update the catalog on every tick, so the
+        /// document is written once after the user pauses; close/suspend call <see cref="FlushSave"/>.
+        /// </summary>
+        public static readonly TimeSpan DefaultSaveDebounceDelay = TimeSpan.FromMilliseconds(1500);
+
         private static readonly JsonSerializerOptions SerializerOptions = new()
         {
             WriteIndented = true,
@@ -134,14 +140,29 @@ namespace Fujify.Services.PhotoEditor
         private readonly string? _catalogFilePath;
         private readonly bool _persistToDisk;
         private readonly bool _isCustomPath;
+        private readonly TimeSpan _saveDebounceDelay;
         private PhotoCatalogDocument _document = new();
         private CatalogIndex _index = new();
         private CancellationTokenSource? _saveDebounceCts;
 
         public string? CatalogFilePath => _catalogFilePath;
 
-        public PhotoCatalogService(string? customCatalogPath = null, bool persistToDisk = true)
+        /// <summary>Raised when the catalog could not be written; the in-memory edits are kept.</summary>
+        public event Action? SaveFailed;
+
+        /// <summary>
+        /// Test seam for the debounce wait. Production uses <see cref="Task.Delay(TimeSpan, CancellationToken)"/>;
+        /// tests replace it with a wait they control so no test sleeps.
+        /// </summary>
+        internal Func<TimeSpan, CancellationToken, Task> SaveDelay { get; set; } =
+            static (delay, ct) => Task.Delay(delay, ct);
+
+        public PhotoCatalogService(
+            string? customCatalogPath = null,
+            bool persistToDisk = true,
+            TimeSpan? saveDebounceDelay = null)
         {
+            _saveDebounceDelay = saveDebounceDelay ?? DefaultSaveDebounceDelay;
             _persistToDisk = persistToDisk;
             if (!persistToDisk)
             {
@@ -468,7 +489,7 @@ namespace Fujify.Services.PhotoEditor
             {
                 try
                 {
-                    await Task.Delay(350, cts.Token).ConfigureAwait(false);
+                    await SaveDelay(_saveDebounceDelay, cts.Token).ConfigureAwait(false);
                     if (!cts.Token.IsCancellationRequested)
                     {
                         SaveInternal();
@@ -619,6 +640,8 @@ namespace Fujify.Services.PhotoEditor
             {
                 AppLog.Error("PhotoCatalog", "Failed saving the editor catalog", ex);
                 try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                try { SaveFailed?.Invoke(); } catch { }
+                UserAlerts.WarnOnce("AlertCatalogSaveFailed");
             }
         }
     }

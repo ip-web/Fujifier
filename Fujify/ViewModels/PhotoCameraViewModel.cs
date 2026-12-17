@@ -1088,6 +1088,7 @@ namespace Fujify.ViewModels
         {
             IsCameraOptionsOpen = false;
             CancelSelfTimer();
+            _settingsService?.FlushPendingSave();
             _closeCameraCallback?.Invoke();
         }
 
@@ -1184,7 +1185,7 @@ namespace Fujify.ViewModels
             try
             {
                 apply(settings.Camera);
-                _settingsService!.Save();
+                _settingsService!.SaveDebounced();
             }
             catch
             {
@@ -2107,6 +2108,7 @@ namespace Fujify.ViewModels
 
         public async Task StopCameraSessionAsync()
         {
+            _settingsService?.FlushPendingSave();
             // Cleared before the gate so a disconnect observed while the user closes the camera
             // cannot start a recovery that would immediately reopen it.
             _sessionWanted = false;
@@ -2147,6 +2149,8 @@ namespace Fujify.ViewModels
         /// </summary>
         public async Task HandleAppPausedAsync()
         {
+            _settingsService?.FlushPendingSave();
+            _catalogService.FlushSave();
             int generation = Interlocked.Increment(ref _lifecycleGeneration);
             CancelSessionRecovery();
 
@@ -2920,7 +2924,7 @@ namespace Fujify.ViewModels
                                 var merged = RawBurstStackerAndDngWriter.StackBurst(burstFrames, enableSuperResolution: sr);
                                 RawBurstStackerAndDngWriter.WriteDng(merged, outDng);
                             });
-                            _catalogService.UpsertEntry(outDng, recipeSnapshot.Clone(), persistImmediately: true);
+                            _catalogService.UpsertEntry(outDng, recipeSnapshot.Clone(), persistImmediately: false);
                             MobileCameraServiceRegistry.PlatformSaveToGalleryCallback?.Invoke(outDng);
                             preferredEditorPath = outDng;
                         }
@@ -2928,7 +2932,7 @@ namespace Fujify.ViewModels
                         {
                             string outDng = Path.Combine(stagingDir, $"FUJI_{stamp}_{filmSlug}.dng");
                             File.Move(capture.RawDngPath, outDng, overwrite: true);
-                            _catalogService.UpsertEntry(outDng, recipeSnapshot.Clone(), persistImmediately: true);
+                            _catalogService.UpsertEntry(outDng, recipeSnapshot.Clone(), persistImmediately: false);
                             MobileCameraServiceRegistry.PlatformSaveToGalleryCallback?.Invoke(outDng);
                             preferredEditorPath = outDng;
                         }
@@ -4248,6 +4252,7 @@ namespace Fujify.ViewModels
 
         private async Task TeardownAsync()
         {
+            _settingsService?.FlushPendingSave();
             // Cancel everything synchronously first so nothing can hand new work to services
             // that are about to be disposed.
             _sessionWanted = false;

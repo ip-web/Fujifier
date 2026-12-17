@@ -889,7 +889,7 @@ namespace Fujify.ViewModels
                         }
                         if (prev.UndoHistory.Count > 0 || prev.HasRestoredFromCatalog)
                         {
-                            _catalogService.UpsertEntry(prev.FilePath, prev.EditParameters, persistImmediately: true);
+                            _catalogService.UpsertEntry(prev.FilePath, prev.EditParameters, persistImmediately: false);
                         }
                     }
                     if (!_preserveMultiSelectionOnPrimaryChange)

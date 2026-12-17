@@ -41,7 +41,7 @@ namespace Fujify.Views
         private readonly CancellationTokenSource _cts = new();
         private bool _isDownloading = false;
 
-        public UpdateDialog() : this(new UpdateInfo(), new UpdateService(), new SettingsService())
+        public UpdateDialog() : this(new UpdateInfo())
         {
         }
 
@@ -50,7 +50,7 @@ namespace Fujify.Views
             InitializeComponent();
             NativeWindowHelper.ConfigureDialogWindow(this);
             _updateInfo = updateInfo;
-            _settingsService = settingsService ?? new SettingsService();
+            _settingsService = settingsService ?? SettingsService.Shared ?? new SettingsService();
             _updateService = updateService ?? new UpdateService(_settingsService);
 
             VersionBadgeText.Text = $"v{_updateInfo.VersionString}";

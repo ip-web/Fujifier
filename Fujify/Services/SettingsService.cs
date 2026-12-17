@@ -105,15 +105,53 @@ namespace Fujify.Services
         }
 
         private readonly object _ioLock = new();
+        private readonly object _saveLock = new();
         private readonly string _settingsFilePath;
+        private readonly TimeSpan _saveDebounceDelay;
         private AppSettings _settings;
+        private IDisposable? _pendingSaveHandle;
+        private int _saveGeneration;
+        private bool _savePending;
+        private static SettingsService? _shared;
+
+        /// <summary>
+        /// The one in-process instance wired by the application at startup. Secondary
+        /// call sites (dialogs, gallery) resolve it instead of constructing another
+        /// service that would load and save the same file behind its own lock. It stays
+        /// null in tests and hosts that never wire it, so isolated custom-path
+        /// instances keep their own state.
+        /// </summary>
+        public static SettingsService? Shared
+        {
+            get => _shared;
+            set => _shared = value;
+        }
 
         public AppSettings Settings => _settings;
 
         public string SettingsFilePath => _settingsFilePath;
 
-        public SettingsService(string? customPath = null)
+        /// <summary>
+        /// Test seam for the debounce timer. Production leaves this null and uses a
+        /// <see cref="Avalonia.Threading.DispatcherTimer"/> on the UI thread.
+        /// </summary>
+        internal Func<TimeSpan, Action, IDisposable>? SaveScheduler { get; set; }
+
+        /// <summary>True while a debounced save has been scheduled but not written yet.</summary>
+        internal bool HasPendingSave
         {
+            get
+            {
+                lock (_saveLock)
+                {
+                    return _savePending;
+                }
+            }
+        }
+
+        public SettingsService(string? customPath = null, TimeSpan? saveDebounceDelay = null)
+        {
+            _saveDebounceDelay = saveDebounceDelay ?? TimeSpan.FromMilliseconds(400);
             if (!string.IsNullOrEmpty(customPath))
             {
                 _settingsFilePath = customPath;
@@ -478,9 +516,141 @@ namespace Fujify.Services
 
         public void Save()
         {
+            CancelPendingSave();
+            SaveNow();
+        }
+
+        /// <summary>
+        /// Coalesces a burst of settings changes into one write after
+        /// <see cref="_saveDebounceDelay"/>. The timer needs a UI thread, so
+        /// background callers and plain (non-Avalonia) hosts keep the immediate
+        /// save they had before.
+        /// </summary>
+        public void SaveDebounced()
+        {
+            Func<TimeSpan, Action, IDisposable>? scheduler = SaveScheduler;
+            if (scheduler == null)
+            {
+                if (Avalonia.Application.Current == null ||
+                    !Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+                {
+                    Save();
+                    return;
+                }
+                scheduler = ScheduleOnDispatcher;
+            }
+
+            int generation;
+            lock (_saveLock)
+            {
+                _savePending = true;
+                generation = ++_saveGeneration;
+                _pendingSaveHandle?.Dispose();
+                _pendingSaveHandle = null;
+            }
+
+            IDisposable handle = scheduler(
+                _saveDebounceDelay,
+                () => CompleteDebouncedSave(generation));
+
+            lock (_saveLock)
+            {
+                if (generation != _saveGeneration || !_savePending)
+                {
+                    handle.Dispose();
+                    return;
+                }
+                _pendingSaveHandle = handle;
+            }
+        }
+
+        /// <summary>Writes a pending debounced save now; a no-op when nothing is pending.</summary>
+        public void FlushPendingSave()
+        {
+            bool pending;
+            IDisposable? handle;
+            lock (_saveLock)
+            {
+                _saveGeneration++;
+                pending = _savePending;
+                _savePending = false;
+                handle = _pendingSaveHandle;
+                _pendingSaveHandle = null;
+            }
+            handle?.Dispose();
+            if (pending)
+            {
+                SaveNow();
+            }
+        }
+
+        private void CompleteDebouncedSave(int generation)
+        {
+            lock (_saveLock)
+            {
+                if (!_savePending || generation != _saveGeneration)
+                {
+                    return;
+                }
+                _savePending = false;
+                _pendingSaveHandle?.Dispose();
+                _pendingSaveHandle = null;
+            }
+            SaveNow();
+        }
+
+        private void CancelPendingSave()
+        {
+            IDisposable? handle;
+            lock (_saveLock)
+            {
+                _saveGeneration++;
+                _savePending = false;
+                handle = _pendingSaveHandle;
+                _pendingSaveHandle = null;
+            }
+            handle?.Dispose();
+        }
+
+        private void SaveNow()
+        {
             lock (_ioLock)
             {
                 SaveInternal();
+            }
+        }
+
+        private static IDisposable ScheduleOnDispatcher(TimeSpan delay, Action callback)
+        {
+            var timer = new Avalonia.Threading.DispatcherTimer { Interval = delay };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                callback();
+            };
+            timer.Start();
+            return new DispatcherTimerHandle(timer);
+        }
+
+        private sealed class DispatcherTimerHandle : IDisposable
+        {
+            private readonly Avalonia.Threading.DispatcherTimer _timer;
+
+            public DispatcherTimerHandle(Avalonia.Threading.DispatcherTimer timer)
+            {
+                _timer = timer;
+            }
+
+            public void Dispose()
+            {
+                if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+                {
+                    _timer.Stop();
+                }
+                else
+                {
+                    Avalonia.Threading.Dispatcher.UIThread.Post(_timer.Stop);
+                }
             }
         }
 
@@ -565,6 +735,7 @@ namespace Fujify.Services
             {
                 AppLog.Error("Settings", "Failed to save settings", ex);
                 try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                UserAlerts.WarnOnce("AlertSettingsSaveFailed");
             }
         }
 

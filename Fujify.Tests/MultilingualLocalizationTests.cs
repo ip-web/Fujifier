@@ -288,7 +288,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void PreferencesViewModel_CancelRestoresOriginalLanguage()
+        public void PreferencesViewModel_CloseKeepsTheLiveLanguageAndPersistsIt()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), "FujifyTest_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
@@ -306,11 +306,19 @@ namespace Fujify.Tests
                 };
                 Assert.Equal("es", LocalizationManager.Instance.CurrentLanguage);
 
-                vm.CancelCommand.Execute(null);
-                Assert.Equal("en", LocalizationManager.Instance.CurrentLanguage);
+                bool? closedWithSavedChanges = null;
+                vm.CloseAction = saved => closedWithSavedChanges = saved;
+                vm.CloseCommand.Execute(null);
+
+                // B2-002: Close is not a revert. The live language stays and the
+                // staged edit is persisted so nothing is silently discarded.
+                Assert.Equal("es", LocalizationManager.Instance.CurrentLanguage);
+                Assert.Equal("es", new SettingsService(settingsFile).Settings.Language);
+                Assert.Equal(false, closedWithSavedChanges);
             }
             finally
             {
+                LocalizationManager.Instance.SetLanguage("en");
                 if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
             }
         }

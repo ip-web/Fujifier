@@ -1445,6 +1445,7 @@ namespace Fujify.Services.PhotoEditor
             if (code != GreyCardNative.ErrBufferTooSmall || (ulong)length == 0)
             {
                 AppLog.Warn("GreyCard", $"metadata packet unavailable: {GreyCardNative.ErrorText(error)}");
+                UserAlerts.WarnOnce("AlertExportMetadataFailed");
                 return Array.Empty<byte>();
             }
 
@@ -1464,6 +1465,7 @@ namespace Fujify.Services.PhotoEditor
             if (code != GreyCardNative.Ok)
             {
                 AppLog.Warn("GreyCard", $"metadata packet failed: {GreyCardNative.ErrorText(error)}");
+                UserAlerts.WarnOnce("AlertExportMetadataFailed");
                 return Array.Empty<byte>();
             }
             return packet;

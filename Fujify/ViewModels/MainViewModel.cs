@@ -194,7 +194,8 @@ namespace Fujify.ViewModels
                     // Closing the gallery returns to the live camera, not the editor/library.
                     IsCameraGalleryOpen = false;
                     IsCameraActive = true;
-                });
+                },
+                dialogService: _dialogService);
             OpenCameraGalleryCommand = new RelayCommand(() =>
             {
                 IsCameraActive = false;
@@ -662,6 +663,17 @@ namespace Fujify.ViewModels
         }
 
         public bool IsMobileCameraSupported => OperatingSystem.IsAndroid() || OperatingSystem.IsIOS();
+
+        /// <summary>
+        /// Flushes debounced persistence when the app is backgrounded or suspended.
+        /// Mobile heads call this from their pause/background hooks; desktop windows
+        /// flush from their Closing/Deactivated handlers.
+        /// </summary>
+        public void HandleAppSuspending()
+        {
+            _settingsService.FlushPendingSave();
+            PhotoEditor.CatalogService.FlushSave();
+        }
 
         private bool _isCameraActive;
         public bool IsCameraActive
@@ -1267,7 +1279,7 @@ namespace Fujify.ViewModels
                 if (_settingsService.Settings.Suffix != value)
                 {
                     _settingsService.Settings.Suffix = value;
-                    _settingsService.Save();
+                    _settingsService.SaveDebounced();
                     OnPropertyChanged();
                     OnPropertyChanged(nameof(SuffixPreview));
                     OnPropertyChanged(nameof(SuffixLabelContent));
@@ -1387,7 +1399,7 @@ namespace Fujify.ViewModels
                 if (_settingsService.Settings.SubfolderSuffix != value)
                 {
                     _settingsService.Settings.SubfolderSuffix = value;
-                    _settingsService.Save();
+                    _settingsService.SaveDebounced();
                     OnPropertyChanged();
                     OnPropertyChanged(nameof(SubfolderPreview));
                     OnPropertyChanged(nameof(QuickSettingsSummary));
@@ -1408,7 +1420,7 @@ namespace Fujify.ViewModels
                 if (_settingsService.Settings.SubfolderCustomName != value)
                 {
                     _settingsService.Settings.SubfolderCustomName = value;
-                    _settingsService.Save();
+                    _settingsService.SaveDebounced();
                     OnPropertyChanged();
                     OnPropertyChanged(nameof(SubfolderPreview));
                     OnPropertyChanged(nameof(QuickSettingsSummary));
@@ -2608,9 +2620,9 @@ namespace Fujify.ViewModels
             // 1. If Preferences modal (Settings) or About modal is open, close it and return to main screen
             if (IsPreferencesModal || IsAboutModal)
             {
-                if (IsPreferencesModal && Preferences?.CancelCommand.CanExecute(null) == true)
+                if (IsPreferencesModal && Preferences?.CloseCommand.CanExecute(null) == true)
                 {
-                    Preferences.CancelCommand.Execute(null);
+                    Preferences.CloseCommand.Execute(null);
                 }
                 else
                 {
@@ -3276,6 +3288,9 @@ namespace Fujify.ViewModels
 
         public async Task ProcessFilesAsync(List<string> files)
         {
+            // A pending debounced settings write must land before the conversion reads them.
+            _settingsService.FlushPendingSave();
+
             if (IsCaptureOneModeSelected)
             {
                 bool hasNonRafFiles = files.Any(f => !f.EndsWith(".raf", StringComparison.OrdinalIgnoreCase));
@@ -4102,11 +4117,11 @@ namespace Fujify.ViewModels
                 {
                     if (OwnerWindow != null)
                     {
-                        await UpdateDialog.ShowUpdateDialogAsync(OwnerWindow, result.UpdateInfo, _updateService);
+                        await UpdateDialog.ShowUpdateDialogAsync(OwnerWindow, result.UpdateInfo, _updateService, _settingsService);
                     }
                     else
                     {
-                        await UpdateDialog.ShowUpdateDialogAsync(null, result.UpdateInfo, _updateService);
+                        await UpdateDialog.ShowUpdateDialogAsync(null, result.UpdateInfo, _updateService, _settingsService);
                     }
                 }
                 else if (result.Success && !result.IsUpdateAvailable)

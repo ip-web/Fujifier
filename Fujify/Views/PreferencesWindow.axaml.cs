@@ -11,6 +11,8 @@ namespace Fujify.Views
         {
             InitializeComponent();
             Common.NativeWindowHelper.ConfigureDialogWindow(this);
+            Closed += (_, _) => (DataContext as PreferencesViewModel)?.FlushPendingSettings();
+            Deactivated += (_, _) => (DataContext as PreferencesViewModel)?.FlushPendingSettings();
         }
 
         public PreferencesWindow(PreferencesViewModel viewModel) : this()

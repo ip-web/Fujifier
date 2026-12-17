@@ -5,6 +5,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Fujify.Models;
 using Fujify.Services;
@@ -1147,6 +1148,48 @@ namespace Fujify.Tests
                 Assert.Equal(12f, updated!.ExposureEv);
                 Assert.True(reloaded.TryGetParameters(volPath, out var volAfterUpsert, 50));
                 Assert.Equal(6f, volAfterUpsert!.ExposureEv);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task PhotoCatalogService_DebouncesTheSaveUntilFlush()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_catalog_debounce_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string catalogPath = Path.Combine(tempDir, "editor-catalog.json");
+                string photoPath = Path.Combine(tempDir, "DSC0100.ARW");
+                File.WriteAllBytes(photoPath, new byte[64]);
+
+                var service = new PhotoCatalogService(catalogPath);
+                var delayStarted = new TaskCompletionSource<TimeSpan>(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                CancellationToken capturedToken = default;
+                service.SaveDelay = (delay, ct) =>
+                {
+                    capturedToken = ct;
+                    delayStarted.TrySetResult(delay);
+                    return Task.Delay(Timeout.Infinite, ct);
+                };
+
+                service.UpsertEntry(photoPath, new RawEditParameters { ExposureEv = 2f });
+
+                TimeSpan observed = await delayStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(TimeSpan.FromMilliseconds(1500), observed);
+                Assert.False(File.Exists(catalogPath));
+
+                service.FlushSave();
+
+                Assert.True(capturedToken.IsCancellationRequested);
+                Assert.True(File.Exists(catalogPath));
+                var reloaded = new PhotoCatalogService(catalogPath);
+                Assert.True(reloaded.TryGetParameters(photoPath, out var restored));
+                Assert.Equal(2f, restored!.ExposureEv);
             }
             finally
             {
