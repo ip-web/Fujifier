@@ -424,3 +424,8 @@ Post-merge strict gate after Export controller: 161/161 classes exit 0, 27 fixtu
 - Remaining class-level slices: Retouch, Masking. Source 1b7283d3a4a1885903d76eda2dbdc8ed18448e9e; merge `d37f858a70fa2316faeb7528023070628522dfea` (--no-ff), tag `owner/sections-controller` -> `cf7666f5d365a16a931d9e4e2b8292defb214b6f`; dry tree `5e50c78792c0bce80a987e16afacb13978963118`.
 
 Post-merge strict gate after Sections controller: 161/161 classes exit 0, 27 fixture/platform/GPU skips, no native skips; CSV owner-sections-final-strict.csv. Byte 6/6; Debug/Release 0.
+
+### IX-001 Retouch class-level extraction — EditorRetouchController + RetouchRegionMath, merged 16:06 (17 Dec)
+
+- New EditorRetouchController.cs 360 lines (17-member IEditorRetouchHost) owns heal/red-eye tool state, spot brush settings, counts, 9 commands, spot/red-eye add methods and notifications; new RetouchRegionMath.cs 248 pure VM-state region helpers. Retouch.cs 487→285, RetouchAndBlur 393→246; RetouchRender 474 unchanged (3 call-site renames); main 6787. 6 files +713/-452, commit 3cc67c6. Reflection fields/methods stay VM; double-buffer/settle pipeline untouched. Review PASS WITH COMMENTS (public host surface, RegionMath name, PropertyChanging not forwarded, no parity guard). Targeted 10 classes exit0 89.8s; byte6; Debug/Release 0.
+- Remaining class-level: Masking (in progress). Source 3cc67c606393fa573b739546d93a6dbb3bba4d5c; merge `478cc033d09246d2e68fca0866061417d4946c5a` (--no-ff), tag `owner/retouch-controller` -> `4f2e46248ca0478af88572c1150ab1ab1269fdef`; dry tree `2b0ce86a77a14a24953bd351979416d847ade1ec`.

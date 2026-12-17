@@ -248,3 +248,7 @@ Post-merge strict gate after Export controller: 161/161 classes exit 0, 27 fixtu
 
 - EditorSectionsController (764 lines, 18-member host interface) owns accordion/inspector/mobile layout/tab state, 11 commands and notification helpers; Sections.cs 344→232, MobileLayout 407→132 forwarders, main 6785. 4 files +947/-582; source 1b7283d, merge d37f858, tag owner/sections-controller -> cf7666f; review PASS WITH COMMENTS (surface/forwarder notes). Targeted 12 classes exit0; byte6. Remaining: Retouch, Masking.
 Post-merge strict gate after Sections controller: 161/161 classes exit 0, 27 fixture/platform/GPU skips, no native skips.
+
+### IX-001 Retouch controller extraction — merged 16:06 (17 Dec)
+
+- EditorRetouchController 360 lines (17-member host) owns heal/red-eye tool state/commands; RetouchRegionMath 248 pure region helpers; Retouch.cs 487→285, RetouchAndBlur 393→246; RetouchRender unchanged. 6 files +713/-452; source 3cc67c6, merge 478cc03, tag owner/retouch-controller -> 4f2e462. Review PASS WITH COMMENTS. 10 targeted classes exit0; byte6. Remaining: Masking.
