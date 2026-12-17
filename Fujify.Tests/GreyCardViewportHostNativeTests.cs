@@ -184,31 +184,106 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public async Task TheRealAdapterQueryRejectsAnOversizedSourceBeforeAnyDevelop()
+        public async Task AOversizedSourceIsDevelopedInsteadOfRejectedBeforeDevelop()
         {
             if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             var adapter = GreyCardNative.QueryViewportAdapter();
+            if (adapter == null || !TestRequirements.Gpu(_output, "usable viewport adapter", adapter.Present && adapter.ShaderCompiled)) return;
             var engine = new SyntheticEngine(64, 48) { Handle = (IntPtr)1 };
             using var host = new GreyCardViewportHost(
                 new GreyCardViewportApi(), engine, preferTwoPass: false,
                 ViewportRenderingPreference.Gpu);
+            // 90 MP, past the old 80 MP general cap, and its plan display
+            // fits the adapter: the host must warm it, not answer CPU.
             var request = new ViewportHostRequest(
                 (IntPtr)1, "oversized", 12000, 7500, new RawEditParameters(), 0f,
                 1600, 1000, 1600f / 12000, 6000f, 3750f, 1);
 
-            ViewportHostResult result = await host.RenderAsync(
+            ViewportHostResult first = await host.RenderAsync(
                 request, CancellationToken.None);
 
-            Assert.Null(result.Frame);
-            Assert.False(string.IsNullOrWhiteSpace(result.FallbackReason));
+            Assert.True(first.Warming, $"expected a warming frame, got '{first.Status}'");
+            Assert.Null(host.FailedReason);
             Assert.Equal(0, engine.ReadCalls);
-            if (adapter != null && adapter.Present)
+
+            host.WarmInBackground(request);
+            await host.WaitForWarmAsync();
+
+            Assert.Null(host.FailedReason);
+            Assert.Equal(1, engine.ReadCalls);
+            Assert.Equal(1, host.CreatedViewports);
+            host.Dispose();
+            Assert.Equal(1, host.DestroyedViewports);
+        }
+
+        private static GreyCardNative.GcViewportCaps Capability()
+        {
+            var request = new GreyCardNative.GcViewportCapsRequest
             {
-                Assert.Contains("MP", result.FallbackReason);
-            }
-            else
+                StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportCapsRequest>(),
+                AbiVersion = GreyCardNative.AbiVersion,
+                Flags = 0,
+                Reserved = 0
+            };
+            var caps = new GreyCardNative.GcViewportCaps
             {
-                Assert.Contains("adapter", result.FallbackReason);
+                StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportCaps>(),
+                AbiVersion = GreyCardNative.AbiVersion,
+                AdapterName = new byte[128],
+                Backend = new byte[32]
+            };
+            byte[] error = new byte[1024];
+            int code = GreyCardNative.gc_viewport_capability(
+                ref request, ref caps, error, (UIntPtr)error.Length);
+            Assert.Equal(GreyCardNative.Ok, code);
+            return caps;
+        }
+
+        /// <summary>
+        /// Part 2: the device the viewport creates must request the adapter's
+        /// texture limit, not the wgpu default (8192). Both device-creating
+        /// entry points (the capability query and the plan's probe) report the
+        /// same limit, and the plan then accepts a 9504-wide full-resolution
+        /// display on this machine instead of naming the texture side.
+        /// </summary>
+        [Fact]
+        public void TheViewportDeviceUsesTheAdapterTextureLimit()
+        {
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            var adapter = GreyCardNative.QueryViewportAdapter();
+            if (adapter == null || !TestRequirements.Gpu(_output, "usable viewport adapter", adapter.Present && adapter.ShaderCompiled)) return;
+            GreyCardNative.GcViewportCaps caps = Capability();
+            _output.WriteLine(
+                "adapter '{0}' {1}/{2}: 2D {3} 3D {4}; capability device 2D {5} 3D {6}",
+                adapter.Name, adapter.Backend, adapter.Type,
+                adapter.MaxTexture2d, adapter.MaxTexture3d,
+                caps.MaxTexture2d, caps.MaxTexture3d);
+
+            // The wgpu default device limit is 8192. A device made for the
+            // viewport has to ask for what this adapter offers.
+            Assert.True(adapter.MaxTexture2d > 8192,
+                $"the viewport device still reports the wgpu default 2D texture side ({adapter.MaxTexture2d})");
+            Assert.True(caps.MaxTexture2d > 8192,
+                $"the created viewport device reports {caps.MaxTexture2d} 2D texture side");
+            // The adapter query and the capability query make their own
+            // devices; the same adapter must give both the same limits.
+            Assert.Equal(adapter.MaxTexture2d, caps.MaxTexture2d);
+            Assert.Equal(adapter.MaxTexture3d, caps.MaxTexture3d);
+
+            GreyCardNative.GreyCardViewportPlan? planned =
+                GreyCardNative.PlanViewport(9504, 6336, 0);
+            Assert.NotNull(planned);
+            GreyCardNative.GreyCardViewportPlan plan = planned!;
+            _output.WriteLine(
+                "9504x6336 at full edge: mode {0}, display {1}x{2}, reason '{3}'",
+                plan.Mode, plan.DisplayWidth, plan.DisplayHeight, plan.Reason);
+            Assert.True(plan.DisplayWidth <= adapter.MaxTexture2d);
+            Assert.True(plan.DisplayHeight <= adapter.MaxTexture2d);
+            if (adapter.MaxTexture2d >= 9504)
+            {
+                Assert.NotEqual(GreyCardNative.GreyCardViewportMode.Cpu, plan.Mode);
+                Assert.Equal(9504u, plan.DisplayWidth);
+                Assert.Equal(6336u, plan.DisplayHeight);
             }
         }
 

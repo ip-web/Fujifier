@@ -627,8 +627,8 @@ namespace Fujify.Services.PhotoEditor
 
         internal const ulong IntegratedSourceCapPixels = 26_000_000;
         internal const ulong GeneralSourceCapPixels = 80_000_000;
-        internal const long IntegratedMemoryBudgetBytes = 600L * 1024 * 1024;
-        internal const long DiscreteMemoryBudgetBytes = 1536L * 1024 * 1024;
+        internal const long IntegratedMemoryBudgetBytes = 1536L * 1024 * 1024;
+        internal const long DiscreteMemoryBudgetBytes = 3L * 1024 * 1024 * 1024;
 
         internal static string CpuStatus(string reason) => $"CPU: {reason}";
 
@@ -703,6 +703,17 @@ namespace Fujify.Services.PhotoEditor
         internal static string? SourceLimitRejection(
             int sourceWidth, int sourceHeight, GreyCardViewportAdapter adapter)
         {
+            // The desktop viewport takes the full-resolution source however
+            // large it is: the native renderer reduces what the device's
+            // texture side cannot hold, so a long edge past that side is
+            // drawn (possibly reduced), never handed to the CPU finish for
+            // this reason. The measured mobile caps stay only on the mobile
+            // platforms the host can run on.
+            if (ViewportPlatformDefaults.CurrentOs() is not (
+                ViewportPlatformOs.Android or ViewportPlatformOs.IOS))
+            {
+                return null;
+            }
             ulong pixels = (ulong)Math.Max(0, sourceWidth) * (ulong)Math.Max(0, sourceHeight);
             ulong cap = adapter.Type == GreyCardViewportAdapterType.Integrated
                 ? IntegratedSourceCapPixels
@@ -710,11 +721,6 @@ namespace Fujify.Services.PhotoEditor
             if (pixels > cap)
             {
                 return $"source {sourceWidth}x{sourceHeight} is past the {cap / 1_000_000} MP adapter source cap";
-            }
-            uint longEdge = (uint)Math.Max(sourceWidth, sourceHeight);
-            if (adapter.MaxTexture2d > 0 && longEdge > adapter.MaxTexture2d)
-            {
-                return $"source long edge {longEdge} is past the adapter's {adapter.MaxTexture2d} texture side";
             }
             return null;
         }
@@ -1605,6 +1611,13 @@ namespace Fujify.Services.PhotoEditor
                 return _memoryBudgetBytes;
             }
             if (_budgetResolved) return _memoryBudgetBytes;
+            // A full-resolution source keeps its CPU floats and its GPU
+            // texture resident: 20 bytes a pixel (12 for the developed
+            // float RGB, 8 for the RGBA16F upload), plus the two-pass
+            // intermediate. The desktop budgets hold a 60 MP source on
+            // either adapter kind; the adapter query reports per-allocation
+            // limits, not memory size, so these stay fixed defaults and the
+            // LRU eviction below is the safety net for a tight device.
             _memoryBudgetBytes = _adapter?.Type == GreyCardViewportAdapterType.Integrated
                 ? IntegratedMemoryBudgetBytes
                 : DiscreteMemoryBudgetBytes;
