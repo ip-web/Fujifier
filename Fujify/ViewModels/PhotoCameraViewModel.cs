@@ -1215,7 +1215,12 @@ namespace Fujify.ViewModels
                 camera.WbShiftR = _recipe.WbShiftRed;
                 camera.WbShiftB = _recipe.WbShiftBlue;
                 camera.Tint = _recipe.Tint;
-                camera.WhiteBalanceKelvin = _recipe.TemperatureKelvin;
+                // Under Auto WB the recipe kelvin is not what the camera meters with:
+                // persisting it would overwrite the user's manual Kelvin with a stale value.
+                if (!IsAutoWhiteBalance)
+                {
+                    camera.WhiteBalanceKelvin = _recipe.TemperatureKelvin;
+                }
             });
         }
 

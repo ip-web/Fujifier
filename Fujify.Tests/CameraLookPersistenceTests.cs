@@ -447,6 +447,35 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task AutoWhiteBalance_DoesNotOverwriteTheSavedKelvin()
+        {
+            var settings = new SettingsService(SettingsPath);
+            var camera = settings.Settings.Camera;
+            camera.WhiteBalanceAuto = true;
+            camera.WhiteBalanceKelvin = 7000f;
+            settings.Save();
+
+            var stub = new StubCameraService();
+            using var vm = CreateVm(settings, stub);
+            await vm.StartCameraSessionAsync();
+            try
+            {
+                Assert.True(vm.IsAutoWhiteBalance);
+
+                // Changing the look under Auto WB must not persist the recipe's
+                // kelvin over the user's saved manual value.
+                vm.Tint = 10f;
+                settings.FlushPendingSave();
+
+                Assert.Equal(7000f, new SettingsService(SettingsPath).Settings.Camera.WhiteBalanceKelvin, 0);
+            }
+            finally
+            {
+                await vm.StopCameraSessionAsync();
+            }
+        }
+
+        [Fact]
         public async Task ManualWhiteBalanceKelvin_PushesToCameraAndPersists()
         {
             var settings = new SettingsService(SettingsPath);
