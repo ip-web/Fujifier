@@ -2819,8 +2819,22 @@ namespace Fujify.ViewModels
 
         public void OpenInLightroom(IReadOnlyList<string>? files = null)
         {
-            var targetFiles = files ?? GetAllBatchOutputFiles();
-            if (targetFiles == null || targetFiles.Count == 0) return;
+            IReadOnlyList<string> targetFiles;
+            if (files == null)
+            {
+                targetFiles = GetAllBatchOutputFiles();
+            }
+            else
+            {
+                // The platform callback keeps going on another thread after awaits, while the
+                // conversion batch keeps mutating the live list under this lock. Hand it a snapshot.
+                lock (_recentlyConvertedDngFiles)
+                {
+                    targetFiles = new List<string>(files);
+                }
+            }
+
+            if (targetFiles.Count == 0) return;
 
             if (PlatformOpenInLightroomCallback != null)
             {

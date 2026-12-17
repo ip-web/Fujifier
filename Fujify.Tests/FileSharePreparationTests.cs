@@ -21,6 +21,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Fujify.Services;
 using Xunit;
 
@@ -110,6 +111,30 @@ namespace Fujify.Tests
             Assert.True(FileSharePreparation.IsUnderServedRoot(
                 source,
                 new[] { documents + Path.DirectorySeparatorChar }));
+        }
+
+        [Fact]
+        public void IsUnderServedRoot_NormalizesDotSegments()
+        {
+            string documents = NewDir("cache/Documents");
+            string inside = Path.Combine(documents, "Sub", "..", "FUJI_0001.DNG");
+            string outside = Path.Combine(documents, "..", "DCIM", "IMG_0001.DNG");
+
+            Assert.True(FileSharePreparation.IsUnderServedRoot(inside, new[] { documents }));
+            Assert.False(FileSharePreparation.IsUnderServedRoot(outside, new[] { documents }));
+        }
+
+        [Fact]
+        public void IsUnderServedRoot_HandlesRootBoundaries()
+        {
+            string documents = NewDir("cache/Documents");
+            string trailing = documents + Path.DirectorySeparatorChar;
+
+            Assert.True(FileSharePreparation.IsUnderServedRoot(documents, new[] { documents }));
+            Assert.True(FileSharePreparation.IsUnderServedRoot(trailing, new[] { documents }));
+            Assert.True(FileSharePreparation.IsUnderServedRoot(Path.Combine(documents, "x.DNG"), new[] { trailing }));
+            Assert.False(FileSharePreparation.IsUnderServedRoot(documents + "x", new[] { documents }));
+            Assert.False(FileSharePreparation.IsPathInside(documents + "x", documents));
         }
 
         [Fact]
@@ -245,6 +270,27 @@ namespace Fujify.Tests
                 "A canceled copy must not leave a partial file behind.");
         }
 
+        [Fact]
+        public async Task CopyToShareDirectory_CanceledMidCopy_RemovesThePartialFile()
+        {
+            string documents = NewDir("cache/Documents");
+            string shareDirectory = Path.Combine(documents, "Fujifier_Share");
+            using var stream = new GatedReadStream();
+            using var cts = new CancellationTokenSource();
+
+            Task<string> copy = Task.Run(() =>
+                FileSharePreparation.CopyStreamToShareDirectory(stream, shareDirectory, "IMG_0001.DNG", cts.Token));
+
+            Assert.True(stream.SecondReadStarted.Wait(TimeSpan.FromSeconds(10)), "The copy did not start.");
+            cts.Cancel();
+            stream.ContinueSecondRead.Set();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => copy);
+            Assert.False(
+                Directory.Exists(shareDirectory) && Directory.EnumerateFiles(shareDirectory).Any(),
+                "A copy canceled after writing a chunk must delete the partial file.");
+        }
+
         // ---- bounded retention ----
 
         [Fact]
@@ -289,12 +335,93 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void CleanupShareDirectory_DoesNotEvictCopiesPreparedByTheCurrentBatchForSize()
+        {
+            string shareDirectory = NewDir("cache/Documents/Fujifier_Share");
+            string first = NewFile("cache/Documents/Fujifier_Share/a.DNG", new string('a', 40));
+            string second = NewFile("cache/Documents/Fujifier_Share/b.DNG", new string('b', 40));
+
+            var now = new DateTime(2026, 12, 17, 0, 0, 0, DateTimeKind.Utc);
+            // Both copies were just prepared for a share whose URIs have not launched yet.
+            File.SetLastWriteTimeUtc(first, now.AddMinutes(-1));
+            File.SetLastWriteTimeUtc(second, now.AddSeconds(-30));
+
+            int removed = FileSharePreparation.CleanupShareDirectory(
+                shareDirectory, now, TimeSpan.FromDays(1), maxTotalBytes: 10);
+
+            Assert.Equal(0, removed);
+            Assert.True(File.Exists(first), "The first copy of the batch was evicted before its URI was used.");
+            Assert.True(File.Exists(second));
+
+            // Without the freshness floor the same call evicts both, proving the floor is what saved them.
+            int removedWithoutFloor = FileSharePreparation.CleanupShareDirectory(
+                shareDirectory, now, TimeSpan.FromDays(1), maxTotalBytes: 10, minimumAgeBeforeSizeEviction: TimeSpan.Zero);
+            Assert.Equal(2, removedWithoutFloor);
+        }
+
+        [Fact]
         public void CleanupShareDirectory_MissingDirectory_IsANoOp()
         {
             int removed = FileSharePreparation.CleanupShareDirectory(
                 Path.Combine(_root, "does-not-exist"), DateTime.UtcNow, TimeSpan.FromDays(1), 1024);
 
             Assert.Equal(0, removed);
+        }
+
+        /// <summary>
+        /// Yields one chunk, then blocks on the second read until the test cancels and releases it.
+        /// This makes a mid-copy cancellation deterministic without copying a huge file.
+        /// </summary>
+        private sealed class GatedReadStream : Stream
+        {
+            private const int ChunkSize = 64 * 1024;
+            private readonly byte[] _chunk = new byte[ChunkSize];
+            private int _reads;
+
+            public ManualResetEventSlim SecondReadStarted { get; } = new(false);
+            public ManualResetEventSlim ContinueSecondRead { get; } = new(false);
+
+            public override bool CanRead => true;
+            public override bool CanSeek => false;
+            public override bool CanWrite => false;
+            public override long Length => throw new NotSupportedException();
+            public override long Position
+            {
+                get => throw new NotSupportedException();
+                set => throw new NotSupportedException();
+            }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                if (_reads++ == 0)
+                {
+                    int first = Math.Min(count, _chunk.Length);
+                    Array.Fill(buffer, (byte)'x', offset, first);
+                    return first;
+                }
+
+                SecondReadStarted.Set();
+                ContinueSecondRead.Wait();
+                int second = Math.Min(count, _chunk.Length);
+                Array.Fill(buffer, (byte)'y', offset, second);
+                return second;
+            }
+
+            public override void Flush() { }
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                {
+                    SecondReadStarted.Dispose();
+                    ContinueSecondRead.Dispose();
+                }
+
+                base.Dispose(disposing);
+            }
         }
     }
 }

@@ -40,6 +40,13 @@ namespace Fujify.Services
         /// <summary>Upper bound for the share directory; the oldest copies are evicted first.</summary>
         public const long DefaultShareMaxBytes = 512L * 1024 * 1024;
 
+        /// <summary>
+        /// Copies younger than this are never evicted for disk pressure. A share URI can still be
+        /// in flight (Lightroom importing, a share sheet open) while the next cleanup runs, so
+        /// recently written copies must survive even when they push the directory over its cap.
+        /// </summary>
+        public static readonly TimeSpan DefaultMinimumAgeBeforeSizeEviction = TimeSpan.FromMinutes(10);
+
         private const int CopyBufferSize = 81920;
         private const int MaxUniqueSuffixAttempts = 1000;
 
@@ -48,6 +55,12 @@ namespace Fujify.Services
         /// <paramref name="servedRoots"/>. The comparison is ordinal because Android's FileProvider
         /// matches canonical POSIX paths exactly; callers pass canonical roots.
         /// </summary>
+        /// <remarks>
+        /// This predicate is lexical: paths are normalized with <see cref="Path.GetFullPath(string)"/>,
+        /// but symbolic links and other filesystem aliases are not resolved. A provider that compares
+        /// canonical paths (Android's FileProvider does) must therefore pass canonicalized roots and
+        /// file paths, otherwise a file can be classified as outside and copied unnecessarily.
+        /// </remarks>
         public static bool IsUnderServedRoot(string? filePath, IEnumerable<string?>? servedRoots)
         {
             if (string.IsNullOrWhiteSpace(filePath) || servedRoots == null)
@@ -181,10 +194,36 @@ namespace Fujify.Services
             }
 
             string source = Path.GetFullPath(sourceFilePath);
+            using var sourceStream = new FileStream(
+                source,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                CopyBufferSize,
+                FileOptions.SequentialScan);
+            return CopyStreamToShareDirectory(sourceStream, shareDirectory, Path.GetFileName(source), cancellationToken);
+        }
+
+        /// <summary>
+        /// Stream-based core of <see cref="CopyToShareDirectory"/>. Exposed internally so tests can
+        /// observe cancellation in the middle of a copy. The destination is deleted when the copy
+        /// fails or is canceled.
+        /// </summary>
+        internal static string CopyStreamToShareDirectory(
+            Stream sourceStream,
+            string shareDirectory,
+            string? fileName,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(sourceStream);
+            if (string.IsNullOrWhiteSpace(shareDirectory))
+            {
+                throw new ArgumentException("A share directory is required.", nameof(shareDirectory));
+            }
+
             string directory = Path.GetFullPath(shareDirectory);
             Directory.CreateDirectory(directory);
 
-            string fileName = Path.GetFileName(source);
             if (string.IsNullOrWhiteSpace(fileName))
             {
                 fileName = $"shared_{Guid.NewGuid():N}";
@@ -221,13 +260,6 @@ namespace Fujify.Services
                 try
                 {
                     using (destination)
-                    using (var sourceStream = new FileStream(
-                        source,
-                        FileMode.Open,
-                        FileAccess.Read,
-                        FileShare.Read,
-                        CopyBufferSize,
-                        FileOptions.SequentialScan))
                     {
                         CopyStream(sourceStream, destination, cancellationToken);
                     }
@@ -241,7 +273,7 @@ namespace Fujify.Services
                 }
             }
 
-            throw new IOException($"Could not allocate a unique share copy name for '{source}'.");
+            throw new IOException($"Could not allocate a unique share copy name for '{fileName}'.");
         }
 
         /// <summary>
@@ -249,11 +281,18 @@ namespace Fujify.Services
         /// until the directory holds at most <paramref name="maxTotalBytes"/>. Bounded retention keeps
         /// the cache share directory from growing without limit. Returns the number of files removed.
         /// </summary>
+        /// <param name="minimumAgeBeforeSizeEviction">
+        /// Copies younger than this are skipped by the size pass, so a cleanup triggered by the next
+        /// share cannot delete a URI that is still being read. Defaults to
+        /// <see cref="DefaultMinimumAgeBeforeSizeEviction"/>. The cap can therefore be exceeded
+        /// temporarily by freshly written copies.
+        /// </param>
         public static int CleanupShareDirectory(
             string shareDirectory,
             DateTime utcNow,
             TimeSpan maxAge,
-            long maxTotalBytes)
+            long maxTotalBytes,
+            TimeSpan? minimumAgeBeforeSizeEviction = null)
         {
             if (string.IsNullOrWhiteSpace(shareDirectory) || !Directory.Exists(shareDirectory))
             {
@@ -264,6 +303,8 @@ namespace Fujify.Services
             {
                 maxAge = DefaultShareRetention;
             }
+
+            TimeSpan minimumAge = minimumAgeBeforeSizeEviction ?? DefaultMinimumAgeBeforeSizeEviction;
 
             int removed = 0;
             var retained = new List<FileInfo>();
@@ -314,6 +355,11 @@ namespace Fujify.Services
                 if (totalBytes <= maxTotalBytes)
                 {
                     break;
+                }
+
+                if (utcNow - info.LastWriteTimeUtc < minimumAge)
+                {
+                    continue;
                 }
 
                 try
