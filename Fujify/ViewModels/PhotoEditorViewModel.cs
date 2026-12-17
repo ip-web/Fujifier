@@ -430,11 +430,13 @@ namespace Fujify.ViewModels
                 _catalogService = new PhotoCatalogService(persistToDisk: false);
             }
             _isCompactView = _settingsService?.Settings.EditorCompactView ?? false;
-            LoadExportDefaultsFromSettings();
             _lutService = lutService ?? new OfficialLutService();
             // The seam is created once: a caller that supplies an engine
             // (tests, alternate hosts) must not leave a factory engine behind.
             _renderEngineSeam = renderEngineSeam ?? RenderEngineFactory.Create(_settingsService?.Settings);
+            _export = new EditorExportController(this);
+            _export.PropertyChanged += OnExportPropertyChanged;
+            _export.LoadExportDefaultsFromSettings();
             InitializeControlSupport(_renderEngineSeam);
             if (IsRenderEngineFallbackActive)
             {
@@ -533,7 +535,7 @@ namespace Fujify.ViewModels
             ResetActivePresetAmountCommand = new RelayCommand(() => ActivePresetAmount = 100.0, () => HasActiveSavedRecipe);
             LoadSavedRecipesFromSettings();
 
-            InitExportCommands();
+            _export.InitExportCommands();
             SetScopeModeCommand = new RelayCommand<string>(val =>
             {
                 if (Enum.TryParse<ScopeKind>(val, true, out var kind))
@@ -1549,7 +1551,7 @@ namespace Fujify.ViewModels
             if (_settingsService != null)
             {
                 IsCompactView = _settingsService.Settings.EditorCompactView;
-                LoadExportDefaultsFromSettings();
+                _export.LoadExportDefaultsFromSettings();
             }
             RefreshLutStatus();
         }
