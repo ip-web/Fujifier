@@ -102,6 +102,17 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void IsUnderServedRoot_AcceptsRootWithTrailingSeparator()
+        {
+            string documents = NewDir("cache/Documents");
+            string source = NewFile("cache/Documents/FUJI_0001.DNG");
+
+            Assert.True(FileSharePreparation.IsUnderServedRoot(
+                source,
+                new[] { documents + Path.DirectorySeparatorChar }));
+        }
+
+        [Fact]
         public void IsUnderServedRoot_RejectsPathsOutsideEveryRoot()
         {
             string documents = NewDir("cache/Documents");
