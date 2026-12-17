@@ -288,8 +288,15 @@ jobs:
           # above, so a missing one must fail the job instead of skipping.
           # Fixture/platform/GPU skips stay skips and remain in the ledger.
           FUJIFY_REQUIRE_NATIVE: 1
+        # One test class per test-host process: with the committed RAW fixtures a
+        # single dotnet test process leaks Avalonia/static state between classes
+        # (hangs and native crashes). The batched runner also passes
+        # --blame-hang and aggregates the TestRequirements skip ledger.
         # Study is the opt-in timing/research tier (docs/engine-swap/TESTING.md).
-        run: dotnet test Fujify.Tests/Fujify.Tests.csproj -c Release --no-restore --filter "Category!=Study" --logger "console;verbosity=normal" --logger "trx;LogFileName=test_results.trx" --blame-hang --blame-hang-timeout 2m
+        run: >-
+          pwsh scripts/run-tests-batched.ps1
+          -Category Fast,Native,Slow
+          -CsvPath Fujify.Tests/TestResults/batch-memory.csv
 
       - name: Upload Test Results
         if: always()
