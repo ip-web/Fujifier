@@ -69,3 +69,11 @@
 # harmless to the JSON decoder).
 ###############################################################################
 native/vendor/fotufilm/assets/rec2020-reflectance-prior.coeff -text
+
+###############################################################################
+# Committed RAW fixture samples (test_files/, see test_files/README.md) are
+# camera originals whose bytes are hashed by the tests; never normalize them.
+###############################################################################
+*.CRW binary
+*.RAF binary
+*.NEF binary
