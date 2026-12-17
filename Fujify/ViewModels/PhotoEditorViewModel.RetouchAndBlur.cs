@@ -18,284 +18,136 @@
  */
 
 using System;
-using System.Collections.Generic;
-using System.Linq;
+using System.ComponentModel;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
-using CommunityToolkit.Mvvm.Input;
 using Fujify.Services.PhotoEditor;
 
 namespace Fujify.ViewModels
 {
-    public sealed partial class PhotoEditorViewModel
+    /// <summary>
+    /// Thin forwarding surface for the retouch controller. Heal/red-eye tool
+    /// state, brush settings and their commands live in
+    /// <see cref="EditorRetouchController"/>; the members stay on the view model
+    /// so compiled AXAML bindings and tests keep their names. Spot detection
+    /// stays here because it is a render-pipeline operation, not tool state.
+    /// </summary>
+    public sealed partial class PhotoEditorViewModel : IEditorRetouchHost
     {
-        private bool _isSpotMode;
+        private readonly EditorRetouchController _retouch;
+
+        private void OnRetouchPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (!string.IsNullOrEmpty(e.PropertyName))
+            {
+                OnPropertyChanged(e.PropertyName);
+            }
+        }
+
+        private void InitRetouchAndBlurCommands() => _retouch.InitCommands();
+
+        private void RaiseRetouchAndBlurBindings() => _retouch.RaiseBindings();
+
+        private void NotifyRetouchAndBlurCommandStates() => _retouch.NotifyCommandStates();
+
         public bool IsSpotMode
         {
-            get => _isSpotMode;
-            set
-            {
-                if (value && !Controls.RetouchEnabled) return;
-                if (SetProperty(ref _isSpotMode, value))
-                {
-                    if (value)
-                    {
-                        if (IsCropMode) IsCropMode = false;
-                        if (IsMaskMode) IsMaskMode = false;
-                        if (IsRedEyeMode) IsRedEyeMode = false;
-                        if (IsFilmRecipeMode) SetEditorModeCommand.Execute("FullEditor");
-                        NotifyToolModeActivatedForMobile("Heal");
-                    }
-                    if (!value) RaiseMobileLayoutProperties();
-                    RaiseToolVisibilityProperties();
-                    ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
-                }
-            }
+            get => _retouch.IsSpotMode;
+            set => _retouch.IsSpotMode = value;
         }
 
-        private bool _isRedEyeMode;
         public bool IsRedEyeMode
         {
-            get => _isRedEyeMode;
-            set
-            {
-                if (value && (!Controls.RetouchEnabled || !SupportsRedEye)) return;
-                if (SetProperty(ref _isRedEyeMode, value))
-                {
-                    if (value)
-                    {
-                        if (IsCropMode) IsCropMode = false;
-                        if (IsMaskMode) IsMaskMode = false;
-                        if (IsSpotMode) IsSpotMode = false;
-                        if (IsFilmRecipeMode) SetEditorModeCommand.Execute("FullEditor");
-                        NotifyToolModeActivatedForMobile("Heal");
-                    }
-                    else
-                    {
-                        RaiseMobileLayoutProperties();
-                    }
-                    RaiseToolVisibilityProperties();
-                    ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
-                }
-            }
+            get => _retouch.IsRedEyeMode;
+            set => _retouch.IsRedEyeMode = value;
         }
 
-        private SpotMode _activeSpotMode = SpotMode.Remove;
         public SpotMode ActiveSpotMode
         {
-            get => _activeSpotMode;
-            set
-            {
-                if (SetProperty(ref _activeSpotMode, value))
-                {
-                    OnPropertyChanged(nameof(IsSpotRemove));
-                    OnPropertyChanged(nameof(IsSpotHeal));
-                    OnPropertyChanged(nameof(IsSpotClone));
-                    OnPropertyChanged(nameof(IsSpotFill));
-                }
-            }
+            get => _retouch.ActiveSpotMode;
+            set => _retouch.ActiveSpotMode = value;
         }
 
-        public bool IsSpotRemove => ActiveSpotMode == SpotMode.Remove;
-        public bool IsSpotHeal => ActiveSpotMode == SpotMode.Heal;
-        public bool IsSpotClone => ActiveSpotMode == SpotMode.Clone;
-        public bool IsSpotFill => ActiveSpotMode == SpotMode.Fill;
+        public bool IsSpotRemove => _retouch.IsSpotRemove;
+        public bool IsSpotHeal => _retouch.IsSpotHeal;
+        public bool IsSpotClone => _retouch.IsSpotClone;
+        public bool IsSpotFill => _retouch.IsSpotFill;
 
-        private float _spotSizeSlider = BrushSizeMapping.DefaultSlider;
-        /// <summary>The heal brush size slider: 0..100 with a quadratic
-        /// mapping onto a 2..500 image-pixel radius, i.e. up to a 1000 px
-        /// wide brush (BrushSizeMapping).</summary>
         public float SpotSizeSlider
         {
-            get => _spotSizeSlider;
-            set
-            {
-                float clamped = Math.Clamp(value, BrushSizeMapping.MinSlider, BrushSizeMapping.MaxSlider);
-                if (SetProperty(ref _spotSizeSlider, clamped))
-                {
-                    OnPropertyChanged(nameof(SpotSize));
-                    OnPropertyChanged(nameof(SpotBrushWidthPx));
-                    OnPropertyChanged(nameof(SpotRadiusNorm));
-                }
-            }
+            get => _retouch.SpotSizeSlider;
+            set => _retouch.SpotSizeSlider = value;
         }
 
-        /// <summary>The heal brush radius in image pixels.</summary>
-        public float SpotSize => BrushSizeMapping.SliderToPixels(_spotSizeSlider);
+        public float SpotSize => _retouch.SpotSize;
+        public float SpotBrushWidthPx => _retouch.SpotBrushWidthPx;
+        public float SpotRadiusNorm => _retouch.SpotRadiusNorm;
 
-        /// <summary>The brush width the panel shows: the diameter in
-        /// image pixels, up to 1000.</summary>
-        public float SpotBrushWidthPx => SpotSize * 2f;
-
-        /// <summary>The same radius as the plane fraction SpotCoordinateMapper
-        /// stores: the brush is always this many source pixels across.</summary>
-        public float SpotRadiusNorm
-        {
-            get
-            {
-                float longEdge = Math.Max(SpotSourcePixelWidth, SpotSourcePixelHeight);
-                return longEdge > 0f ? SpotSize / longEdge : SpotSize * 0.001f;
-            }
-        }
-
-        private float _spotFeather = 35f;
         public float SpotFeather
         {
-            get => _spotFeather;
-            set => SetProperty(ref _spotFeather, Math.Clamp(value, 0f, 100f));
+            get => _retouch.SpotFeather;
+            set => _retouch.SpotFeather = value;
         }
 
-        private float _spotOpacity = 100f;
         public float SpotOpacity
         {
-            get => _spotOpacity;
-            set => SetProperty(ref _spotOpacity, Math.Clamp(value, 1f, 100f));
+            get => _retouch.SpotOpacity;
+            set => _retouch.SpotOpacity = value;
         }
 
-        public int SpotsCount => CurrentEdit.Spots.Count;
-        public string SpotsCountLabel => SpotsCount == 0 ? "No spots" : $"{SpotsCount} spot{(SpotsCount == 1 ? "" : "s")}";
+        public int SpotsCount => _retouch.SpotsCount;
+        public string SpotsCountLabel => _retouch.SpotsCountLabel;
 
-        public bool SupportsRedEye => Controls.RetouchEnabled;
+        public bool SupportsRedEye => _retouch.SupportsRedEye;
 
-        // ---- Red-Eye / Pet-Eye Tool ----
-        private float _redEyePupilSize = 50f;
         public float RedEyePupilSize
         {
-            get => _redEyePupilSize;
-            set => SetProperty(ref _redEyePupilSize, Math.Clamp(value, 0f, 100f));
+            get => _retouch.RedEyePupilSize;
+            set => _retouch.RedEyePupilSize = value;
         }
 
-        private float _redEyeDarken = 55f;
         public float RedEyeDarken
         {
-            get => _redEyeDarken;
-            set => SetProperty(ref _redEyeDarken, Math.Clamp(value, 0f, 100f));
+            get => _retouch.RedEyeDarken;
+            set => _retouch.RedEyeDarken = value;
         }
 
-        private bool _isPetEyeMode;
         public bool IsPetEyeMode
         {
-            get => _isPetEyeMode;
-            set => SetProperty(ref _isPetEyeMode, value);
+            get => _retouch.IsPetEyeMode;
+            set => _retouch.IsPetEyeMode = value;
         }
 
-        private bool _petEyeCatchlight = true;
         public bool PetEyeCatchlight
         {
-            get => _petEyeCatchlight;
-            set => SetProperty(ref _petEyeCatchlight, value);
+            get => _retouch.PetEyeCatchlight;
+            set => _retouch.PetEyeCatchlight = value;
         }
 
-        public int RedEyesCount => CurrentEdit.RedEyes.Count;
-        public string RedEyesCountLabel => RedEyesCount == 0 ? "No eyes" : $"{RedEyesCount} eye{(RedEyesCount == 1 ? "" : "s")}";
+        public int RedEyesCount => _retouch.RedEyesCount;
+        public string RedEyesCountLabel => _retouch.RedEyesCountLabel;
 
-        public ICommand ToggleSpotModeCommand { get; private set; } = null!;
-        public ICommand ToggleRedEyeModeCommand { get; private set; } = null!;
-        public ICommand SelectSpotModeCommand { get; private set; } = null!;
-        public ICommand FindDustSpotsCommand { get; private set; } = null!;
-        public ICommand FindBlemishesCommand { get; private set; } = null!;
-        public ICommand UndoLastSpotCommand { get; private set; } = null!;
-        public ICommand ClearAllSpotsCommand { get; private set; } = null!;
-        public ICommand UndoLastRedEyeCommand { get; private set; } = null!;
-        public ICommand ClearAllRedEyesCommand { get; private set; } = null!;
+        public ICommand ToggleSpotModeCommand => _retouch.ToggleSpotModeCommand;
+        public ICommand ToggleRedEyeModeCommand => _retouch.ToggleRedEyeModeCommand;
+        public ICommand SelectSpotModeCommand => _retouch.SelectSpotModeCommand;
+        public ICommand FindDustSpotsCommand => _retouch.FindDustSpotsCommand;
+        public ICommand FindBlemishesCommand => _retouch.FindBlemishesCommand;
+        public ICommand UndoLastSpotCommand => _retouch.UndoLastSpotCommand;
+        public ICommand ClearAllSpotsCommand => _retouch.ClearAllSpotsCommand;
+        public ICommand UndoLastRedEyeCommand => _retouch.UndoLastRedEyeCommand;
+        public ICommand ClearAllRedEyesCommand => _retouch.ClearAllRedEyesCommand;
 
-        private void InitRetouchAndBlurCommands()
-        {
-            ToggleSpotModeCommand = new RelayCommand(() => IsSpotMode = !IsSpotMode, () => SelectedPhoto != null);
-            ToggleRedEyeModeCommand = new RelayCommand(() => IsRedEyeMode = !IsRedEyeMode, () => SelectedPhoto != null);
-            SelectSpotModeCommand = new RelayCommand<string>(val =>
-            {
-                if (Enum.TryParse<SpotMode>(val, true, out var mode)) ActiveSpotMode = mode;
-            });
+        public SpotAdjustment StartSpotAtNormalized(
+            float ux, float uy, float? sourceUx = null, float? sourceUy = null) =>
+            _retouch.StartSpotAtNormalized(ux, uy, sourceUx, sourceUy);
 
-            FindDustSpotsCommand = new AsyncRelayCommand(
-                ct => ExecuteAutoSpotDetectionAsync(detectBlemishes: false, ct),
-                () => SelectedPhoto != null && _activeDecodedRaw != null);
-            FindBlemishesCommand = new AsyncRelayCommand(
-                ct => ExecuteAutoSpotDetectionAsync(detectBlemishes: true, ct),
-                () => SelectedPhoto != null && _activeDecodedRaw != null);
-            UndoLastSpotCommand = new RelayCommand(() =>
-            {
-                if (SelectedPhoto == null || CurrentEdit.Spots.Count == 0) return;
-                RecordUndoBeforeMutation("UndoSpot", discrete: true);
-                CurrentEdit.Spots.RemoveAt(CurrentEdit.Spots.Count - 1);
-                RaiseRetouchAndBlurBindings();
-                ScheduleRender(immediate: false, skipDebounce: true);
-            }, () => SelectedPhoto != null && SpotsCount > 0);
-            ClearAllSpotsCommand = new RelayCommand(() =>
-            {
-                if (SelectedPhoto == null || CurrentEdit.Spots.Count == 0) return;
-                RecordUndoBeforeMutation("ClearSpots", discrete: true);
-                CurrentEdit.Spots.Clear();
-                RaiseRetouchAndBlurBindings();
-                ScheduleRender(immediate: false, skipDebounce: true);
-            }, () => SelectedPhoto != null && SpotsCount > 0);
+        public void AddRedEyeAtNormalized(float ux, float uy, float rx = 0.025f, float ry = 0.025f) =>
+            _retouch.AddRedEyeAtNormalized(ux, uy, rx, ry);
 
-            UndoLastRedEyeCommand = new RelayCommand(() =>
-            {
-                if (SelectedPhoto == null || CurrentEdit.RedEyes.Count == 0) return;
-                RecordUndoBeforeMutation("UndoRedEye", discrete: true);
-                CurrentEdit.RedEyes.RemoveAt(CurrentEdit.RedEyes.Count - 1);
-                RaiseRetouchAndBlurBindings();
-                ScheduleRender(immediate: false, skipDebounce: true);
-            }, () => SelectedPhoto != null && RedEyesCount > 0);
-            ClearAllRedEyesCommand = new RelayCommand(() =>
-            {
-                if (SelectedPhoto == null || CurrentEdit.RedEyes.Count == 0) return;
-                RecordUndoBeforeMutation("ClearRedEyes", discrete: true);
-                CurrentEdit.RedEyes.Clear();
-                RaiseRetouchAndBlurBindings();
-                ScheduleRender(immediate: false, skipDebounce: true);
-            }, () => SelectedPhoto != null && RedEyesCount > 0);
-        }
+        public void NotifyRetouchSourcePicked() => _retouch.NotifyRetouchSourcePicked();
 
-        public SpotAdjustment StartSpotAtNormalized(float ux, float uy, float? sourceUx = null, float? sourceUy = null)
-        {
-            RecordUndoBeforeMutation("AddSpot", discrete: true);
-            var spot = new SpotAdjustment
-            {
-                Mode = ActiveSpotMode,
-                Size = SpotRadiusNorm,
-                Feather = SpotFeather,
-                Opacity = SpotOpacity,
-                Points = [new MaskStrokePoint(Math.Clamp(ux, 0f, 1f), Math.Clamp(uy, 0f, 1f))],
-                SourceOffsetX = sourceUx.HasValue ? sourceUx.Value - ux : null,
-                SourceOffsetY = sourceUy.HasValue ? sourceUy.Value - uy : null
-            };
-            CurrentEdit.Spots.Add(spot);
-            RaiseRetouchAndBlurBindings();
-            return spot;
-        }
-
-        public void AddRedEyeAtNormalized(float ux, float uy, float rx = 0.025f, float ry = 0.025f)
-        {
-            if (SelectedPhoto == null || !SupportsRedEye) return;
-            RecordUndoBeforeMutation("AddRedEye", discrete: true);
-            CurrentEdit.RedEyes.Add(new RedEyeCorrection
-            {
-                CenterX = Math.Clamp(ux, 0f, 1f),
-                CenterY = Math.Clamp(uy, 0f, 1f),
-                RadiusX = Math.Clamp(rx, 0.005f, 0.25f),
-                RadiusY = Math.Clamp(ry, 0.005f, 0.25f),
-                PupilSize = RedEyePupilSize,
-                Darken = RedEyeDarken,
-                IsPetEye = IsPetEyeMode,
-                AddCatchlight = PetEyeCatchlight
-            });
-            RaiseRetouchAndBlurBindings();
-            ScheduleRender(immediate: false, skipDebounce: true);
-        }
-
-        public void NotifyRetouchSourcePicked()
-        {
-            StatusMessage = "Heal/Clone source point picked. Click destination spot to retouch.";
-        }
-
-        public void CommitRetouchInteraction()
-        {
-            ScheduleRender(immediate: false, skipDebounce: true);
-        }
+        public void CommitRetouchInteraction() => _retouch.CommitRetouchInteraction();
 
         /// <summary>Runs the preview render and the pixel scan off the UI
         /// thread; the command's token cancels both, and a newer generation
@@ -368,26 +220,27 @@ namespace Fujify.ViewModels
             }
         }
 
-        private void RaiseRetouchAndBlurBindings()
+        bool IEditorRetouchHost.CanDetectSpots => SelectedPhoto != null && _activeDecodedRaw != null;
+
+        RawEditParameters IEditorRetouchHost.CurrentEdit => CurrentEdit;
+
+        string IEditorRetouchHost.StatusMessage
         {
-            OnPropertyChanged(nameof(SpotsCount));
-            OnPropertyChanged(nameof(SpotsCountLabel));
-            OnPropertyChanged(nameof(SupportsRedEye));
-            OnPropertyChanged(nameof(RedEyesCount));
-            OnPropertyChanged(nameof(RedEyesCountLabel));
-            NotifyRetouchAndBlurCommandStates();
+            get => StatusMessage;
+            set => StatusMessage = value;
         }
 
-        private void NotifyRetouchAndBlurCommandStates()
-        {
-            (ToggleSpotModeCommand as RelayCommand)?.NotifyCanExecuteChanged();
-            (ToggleRedEyeModeCommand as RelayCommand)?.NotifyCanExecuteChanged();
-            (FindDustSpotsCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
-            (FindBlemishesCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
-            (UndoLastSpotCommand as RelayCommand)?.NotifyCanExecuteChanged();
-            (ClearAllSpotsCommand as RelayCommand)?.NotifyCanExecuteChanged();
-            (UndoLastRedEyeCommand as RelayCommand)?.NotifyCanExecuteChanged();
-            (ClearAllRedEyesCommand as RelayCommand)?.NotifyCanExecuteChanged();
-        }
+        void IEditorRetouchHost.NotifyToolModeActivatedForMobile(string tab) =>
+            NotifyToolModeActivatedForMobile(tab);
+
+        void IEditorRetouchHost.RaiseMobileLayoutProperties() => RaiseMobileLayoutProperties();
+
+        void IEditorRetouchHost.RaiseToolVisibilityProperties() => RaiseToolVisibilityProperties();
+
+        void IEditorRetouchHost.ScheduleRender(bool immediate, bool skipDebounce, bool saveToCatalog) =>
+            ScheduleRender(immediate, skipDebounce, saveToCatalog);
+
+        void IEditorRetouchHost.RecordUndoBeforeMutation(string groupKey, bool discrete) =>
+            RecordUndoBeforeMutation(groupKey, discrete);
     }
 }
