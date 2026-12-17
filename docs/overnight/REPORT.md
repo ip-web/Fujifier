@@ -1,6 +1,6 @@
 # Overnight fix report - FujifyNET code-review plan
 
-Status: **review queue complete; owner-decision implementation in progress** at 2026-12-16 23:54 Europe/Paris. All queue batches processed; user accepted all owner-choice recommendations and said start. Lifetime L3 and L2 are merged; ABI v10 is under review; UX/CI follow-up accepted decisions pending. Current tip: overnight/integration after docs commits.
+Status: **review queue complete; owner-decision implementation in progress** at 2026-12-17 01:25 Europe/Paris. All queue batches processed; user accepted all owner-choice recommendations. Lifetime L3, L2, L1 and ABI v10 are merged. Accepted UX, CI/release and flagged follow-up decisions remain. Current tip: overnight/integration after docs commits.
 
 Master was **not** modified (still `1154c28`); nothing was pushed. `overnight/integration` branches from `master` @ `1154c28` and every merged batch is a `--no-ff` merge tagged `overnight/batch-<id>`.
 
@@ -152,3 +152,10 @@ The user accepted all owner-choice recommendations on 2026-12-16 and authorised 
 - Source `253ad7c`, merge `e012024`, tag `owner/abi-v10` -> `b1d64d4`; dry-check exit 0, tree `daaaa2f4...`. 22 files, 2 commits; four rebuilt tracked dnglab_ffi binaries included; greycard dll local only, fingerprint fc4c0037.
 - Gate: cargo tests (dnglab 3; greycard 99 + patch 27), verify fingerprint PASS, snapshot 742 files, Debug 0 warnings, 12 targeted classes exit 0, branch SMOKE 135/135, post-merge integration SMOKE 136/136 exit 0 (306.4 s), Native TRX 44/44, byte identity 6/6; independent review PASS WITH COMMENTS.
 - Comments: panic unhook stderr write could panic; win-arm64 DLL unstripped (12.24 MB); retry flush error masked; cosmetic warning text; zero-amount -3 warning; sync_all failure deletes otherwise valid DNG on unsupported FS.
+
+### Lifetime L1 (accepted decisions) — merged 01:25 (17 Dec)
+
+- **H2-002 / H2B-002 / A1-014 / IR-005** view-model disposal: `PhotoEditorViewModel : IAsyncDisposable`, idempotent teardown chaining viewport teardown, draining tasks, releasing images/bitmaps, disposing the engine last; ctor seam no longer double-creates an engine; `MainViewModel : IAsyncDisposable` detaches events, disposes editor, clears Instance; MainWindow/Program shutdown wiring. ViewModelLifetimeTests 7 tests.
+- Source `1f59695`, merge `05f0b5b`, tag `owner/lifetime-l1` -> `4c22010`; dry-check exit 0, tree `e1b5882d...`. 8 files, 3 commits.
+- Gate: Debug 0 warnings, 36 changed/related classes exit 0, first smoke had only environmental missing native DLL (fixed by Release rebuild), rerun SMOKE 137/137 exit 0 (272.8 s), post-merge integration SMOKE 137/137 exit 0 (319.3 s), Native TRX 44/44, byte identity 6/6; independent review PASS WITH COMMENTS.
+- Comments: scope CTS not cancelled; untracked render can ensure viewport after dispose; import semaphore/processing task shutdown race; AttachEvents visibility; OSShutdown/MainWindow close edge cases; App static roots remain; existing 42/79 test VM sites still undisposed (H2-002 leak not fully closed); test robustness. Deviations: camera/semaphore gates not disposed, no mobile exit hook, no test-site migration.
