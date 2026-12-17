@@ -40,7 +40,7 @@
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="BorderThickness" Value="0"/>
       <Setter Property="Padding" Value="0"/>
-      <Setter Property="Margin" Value="4"/>
+      <Setter Property="Margin" Value="0"/>
     </Style>
     <Style Selector="Border.gallery-thumb-frame">
       <Setter Property="BorderBrush" Value="#22FFFFFF"/>
@@ -102,13 +102,13 @@
     <Panel Grid.Row="1">
       <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
         <StackPanel x:Name="GalleryContentStack" Spacing="8" Margin="10,4,10,28">
-          <ItemsControl x:Name="GalleryItemsControl" ItemsSource="{Binding Items}" IsVisible="{Binding HasItems}">
-            <ItemsControl.ItemsPanel>
-              <ItemsPanelTemplate>
-                <WrapPanel Orientation="Horizontal" HorizontalAlignment="Center"/>
-              </ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
-            <ItemsControl.ItemTemplate>
+          <ItemsRepeater x:Name="GalleryItemsControl" ItemsSource="{Binding Items}" IsVisible="{Binding HasItems}">
+            <ItemsRepeater.Layout>
+              <UniformGridLayout MinItemWidth="104" MinItemHeight="112"
+                                 MinColumnSpacing="8" MinRowSpacing="8"
+                                 ItemsJustification="Center" ItemsStretch="None"/>
+            </ItemsRepeater.Layout>
+            <ItemsRepeater.ItemTemplate>
               <DataTemplate x:DataType="vm:CameraGalleryItemViewModel">
                 <Button Classes="gallery-thumb" Width="104" MinHeight="112"
                         Click="OnGalleryTileClick">
@@ -151,8 +151,8 @@
                   </StackPanel>
                 </Button>
               </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
+            </ItemsRepeater.ItemTemplate>
+          </ItemsRepeater>
 
           <!-- Empty state -->
           <Border IsVisible="{Binding IsEmpty}" Margin="20,60,20,0" Padding="22"

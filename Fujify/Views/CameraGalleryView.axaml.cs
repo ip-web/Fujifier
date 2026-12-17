@@ -59,7 +59,7 @@ namespace Fujify.Views
         private Border? _viewerSurface;
         private Grid? _viewerContentGrid;
         private Grid? _viewerSlideLayer;
-        private ItemsControl? _galleryItemsControl;
+        private ItemsRepeater? _galleryItemsControl;
 
         private CameraGalleryViewModel? _attachedVm;
         private TransformGroup? _viewerTransform;
@@ -97,7 +97,7 @@ namespace Fujify.Views
             _viewerSurface = this.FindControl<Border>("ViewerSurface");
             _viewerContentGrid = this.FindControl<Grid>("ViewerContentGrid");
             _viewerSlideLayer = this.FindControl<Grid>("ViewerSlideLayer");
-            _galleryItemsControl = this.FindControl<ItemsControl>("GalleryItemsControl");
+            _galleryItemsControl = this.FindControl<ItemsRepeater>("GalleryItemsControl");
 
             if (_viewerSlideLayer != null)
             {
