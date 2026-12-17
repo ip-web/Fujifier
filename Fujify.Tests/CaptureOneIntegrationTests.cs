@@ -1386,6 +1386,28 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void OpenInLightroom_SnapshotsTheLiveRecentListBeforeThePlatformCallback()
+        {
+            var mockSettings = new MockSettingsService();
+            var vm = new MainViewModel(settingsService: mockSettings);
+            var live = new List<string> { "first.dng" };
+            IReadOnlyList<string>? received = null;
+            MainViewModel.PlatformOpenInLightroomCallback = files => received = files;
+            try
+            {
+                vm.OpenInLightroom(live);
+                live.Add("second.dng");
+
+                Assert.NotNull(received);
+                Assert.Equal(new[] { "first.dng" }, received);
+            }
+            finally
+            {
+                MainViewModel.PlatformOpenInLightroomCallback = null;
+            }
+        }
+
+        [Fact]
         public void MainViewModel_AutoOpenInCaptureOne_PersistsAndUpdatesSummary()
         {
             var mockSettings = new MockSettingsService();
