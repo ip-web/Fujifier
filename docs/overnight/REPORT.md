@@ -1,6 +1,6 @@
 # Overnight fix report - FujifyNET code-review plan
 
-Status: **review queue complete; owner-decision implementation in progress** at 2026-12-17 03:55 Europe/Paris. All queue batches processed; user accepted all owner-choice recommendations. Lifetime L3, L2, L1, ABI v10, UX1, vendored D6-002 and UX2 merged. Accepted UX U3–U4, CI/release and follow-up decisions remain. Current tip: overnight/integration after docs commits.
+Status: **review queue complete; owner-decision implementation in progress** at 2026-12-17 05:03 Europe/Paris. All queue batches processed; user accepted all owner-choice recommendations. Lifetime L3/L2/L1, ABI v10, UX1, vendored D6-002, UX2, X-T4 seam follow-up and UX3 merged. Accepted UX U4, CI/release and follow-up decisions remain. Current tip: overnight/integration after docs commits.
 
 Master was **not** modified (still `1154c28`); nothing was pushed. `overnight/integration` branches from `master` @ `1154c28` and every merged batch is a `--no-ff` merge tagged `overnight/batch-<id>`.
 
@@ -181,3 +181,14 @@ The user accepted all owner-choice recommendations on 2026-12-16 and authorised 
 - Source `4e64ee2`, merge `052df63`, tag `owner/ux2` -> `f060e06`; dry-check exit 0, tree `e3294326...`. 14 files, 10 commits, +833/-93.
 - Gate: Debug 0, 12 affected classes exit 0, SMOKE 138/138 exit 0 (317.3 s), post-merge integration SMOKE 138/138 (341.7 s) + Native TRX 44/44, byte identity 6/6.
 - Comments: S40 retouch path full raw vs Proxy label; ReleaseRetouchSource UI gate; in-flight retouch source reassign; pinch test manual only; Ultra HDR settings tested not export.
+
+### Follow-up NEW-XT4-SEAM — merged 04:56 (17 Dec)
+
+- Bisect showed the 0.0084 record predates lens mapping; test now uses lens-off ApplyEditWithoutLens with strict mean<0.5 for both rows; re-measured D60 0.0463 / X-T4 0.0176; S27_CROP.md corrected. Source `2d32e2c`, merge `720344c`, tag `owner/xt4-seam` -> `ba6f594`, dry tree `1179360d...`. 1 commit, 2 files. Gate: 2 classes + byte 6/6, review PASS WITH COMMENTS.
+
+### UX3 (accepted decisions) — merged 05:03 (17 Dec)
+
+- V1-006 start-only Process + Cancel button; V1B-006 self-timer cancellable on second tap/stop/pause; V1-007/V1-011/B2-009 modal queue; B3-003 tablet gallery; accessibility baseline (63 names on icon-only buttons, viewer prev/next + keyboard paging, static XAML test).
+- Source `163714b`, merge `18d3138`, tag `owner/ux3` -> `97bef595...`, dry tree `15d0bc06...`. 16 files, 3 commits +629/-141.
+- Gate: Debug 0, 13 affected classes, SMOKE 139/139 (305.1 s; post-merge 330.9 s), Native 44/44, byte 6/6; independent review PASS WITH COMMENTS.
+- Comments: queue advancement only CloseModal; posted-show race; CloseModal license instance; English-only a11y names; partial XAML test; CancelButtonContent language change; rapid third shutter; ad still between summary/cooldown. Deviations: six view files only, no new loc keys, queue only summary/cooldown.
