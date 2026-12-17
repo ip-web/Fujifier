@@ -94,6 +94,16 @@ pwsh build_mobile.ps1 -KeystorePath C:\path\fujifier-upload.keystore
 pwsh build_mobile.ps1 -AllowDebugSigning
 ```
 
+## Android GreyCard native library (release builds)
+
+A release-tag APK must contain `lib/arm64-v8a/libgreycard_ffi.so`. The
+`greycard-android` job in `.github/workflows/multiplatform.yml` builds and
+verifies it on tags and manual dispatches only (normal pushes skip it), and the
+APK job downloads the artifact into `Fujify.Android/libs/arm64-v8a/` before
+packaging. The existing APK guard still fails a tag build when the library is
+missing. See `docs/engine-swap/NATIVE_BUILD.md` for the manual dispatch command
+and the expected duration.
+
 ## macOS setup (owner)
 
 1. Enroll in the Apple Developer Program and create a **Developer ID

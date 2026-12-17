@@ -47,7 +47,7 @@ Run desktop via the built `Fujifier` executable (`.vscode/launch.json`). CLI: `F
 - Put the GPLv3 header block on every new `.cs` file (copy from an existing file).
 - `.editorconfig`: C# 4 spaces; XML/JSON/AXAML 2; CRLF; final newline; trim trailing whitespace (Markdown exempt). No lint/format script configured. TODO: verify `dotnet format` usage.
 - MVVM: `ViewModelBase : ObservableObject`; manual `SetProperty(ref _x, value)`; `ICommand` props via `new RelayCommand`/`AsyncRelayCommand` in ctor. NO `[ObservableProperty]`/`[RelayCommand]` generators. Split large VMs into partial classes by concern.
-- No DI container: manual ctor injection (optional params default to `new Service()`); static `Instance` singletons; platform services via static registry delegates set by the head.
+- No DI container: manual ctor injection (optional params default to `new Service()`); static `Instance` singletons; platform services via static registry delegates set by the head. The `.Instance` count is ratcheted by `Fujify.Tests/StaticInstanceRatchetTests.cs`: no new usages - pass dependencies explicitly - and lower the baseline when you remove references.
 - FFI: `[DllImport(LibraryName, Cdecl)]`; call `NativeLibraryResolver.EnsureRegistered()`; gate on `IsAvailable`/`LoadError`; return result tuples/records, never throw across C-ABI.
 - Errors: result objects for operations; swallow-and-log (`Debug.WriteLine("[Component] …")`) for IO/platform; rethrow `OperationCanceledException`.
 - Async: `Task.Run(…, ct)` for CPU; `Dispatcher.UIThread` with `CheckAccess()` guard; `ConfigureAwait(false)` in services; thread `CancellationToken`; `ArrayPool`/`Parallel.For` for pixels.

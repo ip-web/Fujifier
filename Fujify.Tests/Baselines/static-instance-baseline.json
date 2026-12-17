@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "types": {
+    "AdManager": {
+      "total": 6,
+      "files": {
+        "Fujify.Android/MainActivity.cs": 5,
+        "Fujify.iOS/AppDelegate.cs": 1
+      }
+    },
+    "AdService": {
+      "total": 15,
+      "files": {
+        "Fujify.Android/AdManager.cs": 7,
+        "Fujify.iOS/AdManager.cs": 7,
+        "Fujify/Views/MainView.axaml.cs": 1
+      }
+    },
+    "BindingFlags": {
+      "total": 3,
+      "files": {
+        "Fujify/Services/SettingsService.cs": 1,
+        "Fujify/Views/MainWindow.axaml.cs": 2
+      }
+    },
+    "FileNameSizeKeyComparer": {
+      "total": 1,
+      "files": {
+        "Fujify/Services/PhotoEditor/PhotoCatalogService.cs": 1
+      }
+    },
+    "FotufilmService": {
+      "total": 5,
+      "files": {
+        "Fujify/Services/Camera/Fotufilm/FotufilmCaptureRenderer.cs": 1,
+        "Fujify/ViewModels/PhotoCameraViewModel.FotufilmControls.cs": 1,
+        "Fujify/ViewModels/PhotoCameraViewModel.cs": 3
+      }
+    },
+    "LicenseService": {
+      "total": 9,
+      "files": {
+        "Fujify/App.axaml.cs": 1,
+        "Fujify/Services/DialogService.cs": 2,
+        "Fujify/Services/IAdService.cs": 1,
+        "Fujify/Services/LightroomPresetService.cs": 1,
+        "Fujify/ViewModels/MainViewModel.cs": 1,
+        "Fujify/ViewModels/PreferencesViewModel.cs": 1,
+        "Fujify/ViewModels/QuickProcessViewModel.cs": 1,
+        "Fujify/Views/FreeTierDelayDialog.axaml.cs": 1
+      }
+    },
+    "LightroomPresetService": {
+      "total": 1,
+      "files": {
+        "Fujify/ViewModels/PreferencesViewModel.cs": 1
+      }
+    },
+    "LocalizationManager": {
+      "total": 15,
+      "files": {
+        "Fujify/App.axaml.cs": 1,
+        "Fujify/Localization/LocExtension.cs": 1,
+        "Fujify/ViewModels/MainViewModel.cs": 4,
+        "Fujify/ViewModels/PreferencesViewModel.cs": 9
+      }
+    },
+    "MainViewModel": {
+      "total": 45,
+      "files": {
+        "Fujify.Android/MainActivity.cs": 9,
+        "Fujify.iOS/AppDelegate.cs": 3,
+        "Fujify/Services/DialogService.cs": 9,
+        "Fujify/ViewModels/PhotoCameraViewModel.cs": 2,
+        "Fujify/ViewModels/PhotoEditorViewModel.cs": 2,
+        "Fujify/ViewModels/PreferencesViewModel.cs": 12,
+        "Fujify/Views/FreeTierDelayDialog.axaml.cs": 2,
+        "Fujify/Views/LibrarySidebarControl.axaml.cs": 1,
+        "Fujify/Views/MainWindow.axaml.cs": 3,
+        "Fujify/Views/UpdateDialog.axaml.cs": 2
+      }
+    },
+    "SpektrafilmService": {
+      "total": 17,
+      "files": {
+        "Fujify/Services/Camera/EngineCaptureRenderer.cs": 4,
+        "Fujify/ViewModels/PhotoCameraViewModel.SpektrafilmControls.cs": 9,
+        "Fujify/ViewModels/PhotoCameraViewModel.cs": 4
+      }
+    },
+    "WakeFrameMessage": {
+      "total": 3,
+      "files": {
+        "Fujify/Controls/CameraGpuViewfinderHost.cs": 3
+      }
+    },
+    "Win32RegistryProvider": {
+      "total": 1,
+      "files": {
+        "Fujify/Services/WindowsContextMenuService.cs": 1
+      }
+    }
+  }
+}

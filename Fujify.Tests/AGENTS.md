@@ -17,6 +17,7 @@ Extends root. xUnit on net10.0; references `Fujify` as `Library` with `Internals
 - Optional dependencies must go through `TestRequirements` (`Native`, `Fixture`, `RepoRoot`, `DirectoryExists`, `Platform`, `Gpu`) instead of a silent `return;`. Each call records a reason in the process ledger and writes `SKIP: …` when the class has an `ITestOutputHelper`. xUnit 2 has no dynamic skip, so this is the only way to tell "passed" from "never ran"; real `[Fact(Skip=…)]` stays reserved for manual visual tests.
 - `SettingsService` has a custom-path ctor for isolated persistence tests. Use it; never write to the real `{AppData}/Fujifier`.
 - Add tests beside the relevant area (`PhotoEditorTests`, `MetadataAndConversionTests`, `CameraModeFixTests`, `SettingsPersistenceTests`, …). Match existing naming `Feature_ShouldExpectation`.
+- Static `.Instance` singletons are ratcheted: `StaticInstanceRatchetTests` counts `Type.Instance` references in the production sources against `Baselines/static-instance-baseline.json`. Do not add new `.Instance` usages - pass dependencies explicitly. When you remove references, regenerate the baseline with `FUJIFY_UPDATE_BASELINE=1 pwsh scripts/run-tests-batched.ps1 -Class StaticInstanceRatchetTests`; the test fails on growth and names the type, counts and files.
 - No `.runsettings`/`xunit.runner.json`; configuration is via the CLI args above.
 
 ## Boundaries

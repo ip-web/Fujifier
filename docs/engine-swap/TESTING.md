@@ -1229,7 +1229,13 @@ The workflow asserts that line against `native/greycard_ffi/FINGERPRINT.txt`.
 | iOS device | CI `apple` | built only: no iPhone on a hosted runner | static archive symbols, link | link/run on an iPhone |
 | iOS simulator | CI `apple` | not obtained: the app launches (pid reported) then exits ~13 s later with no managed stdout and no result file in its data container (runs `48720336436`, `49043629989`); startup failure not yet diagnosed | symbols, fingerprint, static link | simulator load; static link with the `-u` roots |
 | iOS xcframework | CI `apple` | packaged only | archive symbols | .NET iOS xcframework head packaging |
-| Android arm64-v8a / x86_64 | `build-greycard-ffi-android.ps1` | built only: this workflow has no Android device or emulator | symbols, fingerprint | load on an Android device with the new `.so` |
+| Android arm64-v8a / x86_64 | `build-greycard-ffi-android.ps1`; CI `greycard-android` (tags and `workflow_dispatch`) | built only: no Android device or emulator on the hosted runner | symbols, fingerprint, ABI immediate, APK packaging | load on an Android device with the new `.so` |
+
+The Android row is built in CI by the `greycard-android` job in
+`multiplatform.yml` on release tags and `workflow_dispatch` only (not on
+normal pushes), verified by `scripts/ci/verify-greycard-android.py` and
+embedded into the APK by the `build-android` job. Full details, the manual
+dispatch command and the expected duration are in `NATIVE_BUILD.md`.
 
 Risks per platform: wgpu viewport (Metal on Apple, Vulkan/GLES on Linux,
 DX12 on Windows ARM64 needs DXC at runtime); rayon/thread pools and
