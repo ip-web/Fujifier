@@ -1,0 +1,410 @@
+diff --git a/greycard-master/crates/greycard-lens/src/db.rs b/greycard-master/crates/greycard-lens/src/db.rs
+index b8fb76a..4249841 100644
+--- a/greycard-master/crates/greycard-lens/src/db.rs
++++ b/greycard-master/crates/greycard-lens/src/db.rs
+@@ -222,7 +222,21 @@ fn texts(node: &roxmltree::Node, tag: &str) -> Vec<String> {
+ }
+ 
+ fn number(node: &roxmltree::Node, name: &str) -> Option<f32> {
+-    node.attribute(name)?.trim().parse().ok()
++    node.attribute(name)?
++        .trim()
++        .parse()
++        .ok()
++        .filter(|v: &f32| v.is_finite())
++}
++
++/// A `<cropfactor>` child: a finite number in a plausible range. Zero,
++/// negative, infinite and NaN would divide a correction's radii to
++/// nothing, so an entry with one is refused whole.
++fn crop_factor(node: &roxmltree::Node) -> Option<f32> {
++    child_text(node, "cropfactor")?
++        .parse()
++        .ok()
++        .filter(|c: &f32| c.is_finite() && (0.1..=100.0).contains(c))
+ }
+ 
+ fn camera(node: &roxmltree::Node) -> Option<Camera> {
+@@ -236,7 +250,7 @@ fn camera(node: &roxmltree::Node) -> Option<Camera> {
+         maker_aliases,
+         models,
+         mount: child_text(node, "mount")?.to_string(),
+-        crop_factor: child_text(node, "cropfactor")?.parse().ok()?,
++        crop_factor: crop_factor(node)?,
+     })
+ }
+ 
+@@ -269,7 +283,7 @@ fn lens(node: &roxmltree::Node) -> Option<Lens> {
+             .filter_map(|n| n.text())
+             .map(|s| s.trim().to_string())
+             .collect(),
+-        crop_factor: child_text(node, "cropfactor")?.parse().ok()?,
++        crop_factor: crop_factor(node)?,
+         aspect_ratio,
+         kind,
+         distortion: Vec::new(),
+@@ -278,7 +292,7 @@ fn lens(node: &roxmltree::Node) -> Option<Lens> {
+     };
+     if let Some(cal) = node.children().find(|n| n.has_tag_name("calibration")) {
+         for c in cal.children().filter(|n| n.is_element()) {
+-            let Some(focal) = number(&c, "focal") else {
++            let Some(focal) = number(&c, "focal").filter(|f| *f > 0.0) else {
+                 continue;
+             };
+             match c.tag_name().name() {
+@@ -309,7 +323,7 @@ fn lens(node: &roxmltree::Node) -> Option<Lens> {
+                     };
+                     lens.distortion.push(DistortionCalibration {
+                         focal,
+-                        real_focal: number(&c, "real-focal"),
++                        real_focal: number(&c, "real-focal").filter(|f| *f > 0.0),
+                         model,
+                     });
+                 }
+@@ -373,12 +387,16 @@ fn lens(node: &roxmltree::Node) -> Option<Lens> {
+ 
+ /// "3:2" or "1.5".
+ fn parse_ratio(s: &str) -> Option<f32> {
+-    if let Some((w, h)) = s.split_once(':') {
++    let ratio = if let Some((w, h)) = s.split_once(':') {
+         let (w, h): (f32, f32) = (w.trim().parse().ok()?, h.trim().parse().ok()?);
+-        (h > 0.0).then(|| w / h)
++        if !(w > 0.0 && h > 0.0) {
++            return None;
++        }
++        w / h
+     } else {
+-        s.trim().parse().ok()
+-    }
++        s.trim().parse().ok()?
++    };
++    (ratio.is_finite() && ratio > 0.0).then_some(ratio)
+ }
+ 
+ impl Camera {
+@@ -563,4 +581,124 @@ mod tests {
+         assert_eq!(parse_ratio("4:3"), Some(4.0 / 3.0));
+         assert_eq!(parse_ratio("1.5"), Some(1.5));
+     }
++
++    #[test]
++    fn a_bad_crop_factor_or_focal_length_is_refused_and_the_good_entries_survive() {
++        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
++<lensdatabase version="2">
++    <camera>
++        <maker>Canon</maker>
++        <model>Canon EOS Zero</model>
++        <mount>Canon RF</mount>
++        <cropfactor>0</cropfactor>
++    </camera>
++    <camera>
++        <maker>Canon</maker>
++        <model>Canon EOS Minus</model>
++        <mount>Canon RF</mount>
++        <cropfactor>-1</cropfactor>
++    </camera>
++    <camera>
++        <maker>Canon</maker>
++        <model>Canon EOS Nan</model>
++        <mount>Canon RF</mount>
++        <cropfactor>NaN</cropfactor>
++    </camera>
++    <camera>
++        <maker>Canon</maker>
++        <model>Canon EOS Inf</model>
++        <mount>Canon RF</mount>
++        <cropfactor>inf</cropfactor>
++    </camera>
++    <camera>
++        <maker>Canon</maker>
++        <model>Canon EOS R6</model>
++        <mount>Canon RF</mount>
++        <cropfactor>1.0</cropfactor>
++    </camera>
++    <lens>
++        <maker>Canon</maker>
++        <model>Canon RF 50mm F1.8 STM</model>
++        <mount>Canon RF</mount>
++        <cropfactor>1.0</cropfactor>
++        <aspect-ratio>4:3</aspect-ratio>
++        <calibration>
++            <distortion model="poly3" focal="NaN" k1="-0.01"/>
++            <distortion model="poly3" focal="0" k1="-0.01"/>
++            <distortion model="poly3" focal="-50" k1="-0.01"/>
++            <distortion model="poly3" focal="50" k1="0.02"/>
++            <tca model="linear" focal="50" kr="NaN" kb="0.999"/>
++            <vignetting model="pa" focal="50" aperture="2" distance="10" k1="-0.3" k2="0.1" k3="0"/>
++        </calibration>
++    </lens>
++    <lens>
++        <maker>Canon</maker>
++        <model>Canon RF Zero</model>
++        <mount>Canon RF</mount>
++        <cropfactor>0</cropfactor>
++        <calibration>
++            <distortion model="poly3" focal="50" k1="-0.01"/>
++        </calibration>
++    </lens>
++</lensdatabase>"#;
++        let mut db = Database::default();
++        db.read_xml(xml).unwrap();
++        // The four impossible crop factors leave no body; the good one
++        // is kept.
++        assert_eq!(db.cameras.len(), 1);
++        assert_eq!(db.cameras[0].crop_factor, 1.0);
++        // The zero-crop lens is refused whole; the good lens keeps its
++        // good calibration and drops the impossible focal lengths.
++        assert_eq!(db.lenses.len(), 1);
++        let lens = &db.lenses[0];
++        assert_eq!(lens.aspect_ratio, 4.0 / 3.0);
++        assert_eq!(lens.distortion.len(), 1);
++        assert_eq!(lens.distortion[0].focal, 50.0);
++        // A non-finite coefficient is no number either: the linear
++        // TCA's red falls back to one, blue keeps its value.
++        assert_eq!(lens.tca[0].red, [1.0, 0.0, 0.0]);
++        assert_eq!(lens.tca[0].blue, [0.999, 0.0, 0.0]);
++    }
++
++    #[test]
++    fn a_ratio_is_a_finite_positive_number() {
++        assert_eq!(parse_ratio("4:3"), Some(4.0 / 3.0));
++        assert_eq!(parse_ratio(" 1.5 "), Some(1.5));
++        for bad in [
++            "0", "-1", "NaN", "inf", "0:3", "3:0", "NaN:2", "2:NaN", "-3:-2",
++        ] {
++            assert_eq!(parse_ratio(bad), None, "{bad:?}");
++        }
++    }
++
++    #[test]
++    fn a_directory_loads_only_the_entries_with_good_numbers() {
++        let dir = std::env::temp_dir().join(format!("greycard-lens-db-{}", std::process::id()));
++        greycard_core::testing::remove_dir_retry(&dir);
++        std::fs::create_dir_all(&dir).unwrap();
++        std::fs::write(
++            dir.join("lens.xml"),
++            r#"<?xml version="1.0" encoding="UTF-8"?>
++<lensdatabase version="2">
++    <camera>
++        <maker>Canon</maker>
++        <model>Canon EOS Bad</model>
++        <mount>Canon RF</mount>
++        <cropfactor>NaN</cropfactor>
++    </camera>
++    <camera>
++        <maker>Canon</maker>
++        <model>Canon EOS Good</model>
++        <mount>Canon RF</mount>
++        <cropfactor>1.5</cropfactor>
++    </camera>
++</lensdatabase>"#,
++        )
++        .unwrap();
++        let db = Database::load_dir(&dir).unwrap();
++        assert_eq!(db.cameras.len(), 1);
++        assert_eq!(db.cameras[0].models[0], "Canon EOS Good");
++        assert_eq!(db.cameras[0].crop_factor, 1.5);
++        greycard_core::testing::remove_dir_retry(&dir);
++    }
+ }
+diff --git a/greycard-master/crates/greycard-lens/src/lcp.rs b/greycard-master/crates/greycard-lens/src/lcp.rs
+index 2d901d7..bc79eb5 100644
+--- a/greycard-master/crates/greycard-lens/src/lcp.rs
++++ b/greycard-master/crates/greycard-lens/src/lcp.rs
+@@ -38,7 +38,7 @@ use greycard_core::develop::lens::{
+ };
+ use greycard_core::raw::Shot;
+ 
+-use crate::{DEFAULT_DISTANCE, Error, FULL_FRAME_DIAGONAL, Wanted, bracket};
++use crate::{DEFAULT_DISTANCE, Error, FULL_FRAME_DIAGONAL, Wanted, bracket, sane};
+ 
+ /// The file extension of a lens profile.
+ pub const EXTENSION: &str = "lcp";
+@@ -352,20 +352,21 @@ impl Lcp {
+         wanted: Wanted,
+     ) -> LensCorrection {
+         let (w, h) = (width as f32, height as f32);
+-        let aspect = w.max(h) / w.min(h).max(1.0);
+-        let crop = if crop_factor > 0.0 {
+-            crop_factor
+-        } else {
+-            self.crop_factor
+-        };
++        let aspect = sane(w.max(h) / w.min(h).max(1.0), 1.5);
++        let own = sane(self.crop_factor, 1.0);
++        let crop = sane(crop_factor, own);
++        let a = sane(self.aspect, 1.5);
+         self.say_off_center(w, h);
+-        let shorter =
+-            |crop: f32, aspect: f32| FULL_FRAME_DIAGONAL / crop / (1.0 + aspect * aspect).sqrt();
+-        let radius_scale = shorter(crop, aspect) / shorter(self.crop_factor, self.aspect);
++        let shorter = |crop: f32, aspect: f32| {
++            FULL_FRAME_DIAGONAL / sane(crop, 1.0) / (1.0 + aspect * aspect).sqrt()
++        };
++        let radius_scale = sane(shorter(crop, aspect) / shorter(own, a), 1.0);
+         let (lo, hi) = self.focal_range();
+-        let focal = shot.focal_length.unwrap_or((lo * hi).sqrt());
++        let focal = shot
++            .focal_length
++            .filter(|f| f.is_finite() && *f > 0.0)
++            .unwrap_or_else(|| sane((lo * hi).sqrt(), 50.0));
+         let distance = shot.focus_distance.unwrap_or(DEFAULT_DISTANCE);
+-        let a = self.aspect;
+         // Half the calibration's shorter side in focal lengths, for a
+         // focal length `fx` of the longer side.
+         let half_shorter = |fx: f32| 1.0 / (2.0 * a * fx);
+@@ -464,7 +465,7 @@ impl Lcp {
+             chromatic_aberration,
+             vignetting,
+             radius_scale,
+-            vignetting_scale: self.crop_factor / crop,
++            vignetting_scale: sane(own / crop, 1.0),
+             scale: Scale::Auto,
+         }
+     }
+@@ -1507,6 +1508,19 @@ mod tests {
+         ));
+     }
+ 
++    #[test]
++    fn a_bad_crop_factor_makes_finite_scales() {
++        let mut p = hand();
++        for crop in [0.0, -1.0, f32::NAN, f32::INFINITY] {
++            p.crop_factor = crop;
++            for body in [0.0, -1.0, f32::NAN, f32::INFINITY] {
++                let c = p.correction(6000, 4000, body, &shot(24.0, Some(4.0)), Wanted::ALL);
++                assert_eq!(c.radius_scale, 1.0, "profile {crop}, body {body}");
++                assert_eq!(c.vignetting_scale, 1.0, "profile {crop}, body {body}");
++            }
++        }
++    }
++
+     /// A portrait frame, the sensor turned a quarter clockwise before
+     /// the correction, is corrected as Adobe's model corrects the
+     /// sensor: the tangential terms turned with it.
+diff --git a/greycard-master/crates/greycard-lens/src/lib.rs b/greycard-master/crates/greycard-lens/src/lib.rs
+index 6b4c582..befdc16 100644
+--- a/greycard-master/crates/greycard-lens/src/lib.rs
++++ b/greycard-master/crates/greycard-lens/src/lib.rs
+@@ -67,6 +67,17 @@ pub enum Error {
+ /// against.
+ pub(crate) const FULL_FRAME_DIAGONAL: f32 = 43.266_6;
+ 
++/// `v` when it is a finite positive number, else `fallback`: a crop
++/// factor or shape read from a file that would make a radius scale
++/// infinite or NaN fails safe instead.
++pub(crate) fn sane(v: f32, fallback: f32) -> f32 {
++    if v.is_finite() && v > 0.0 {
++        v
++    } else {
++        fallback
++    }
++}
++
+ /// A lens found for a file, with the body when that was found too.
+ #[derive(Debug, Clone, Copy, PartialEq)]
+ pub struct Profile<'a> {
+@@ -258,14 +269,17 @@ impl Profile<'_> {
+     /// The crop factor of the sensor the picture was made on: the
+     /// body's, or the lens's own format when the body is unknown.
+     pub fn crop_factor(&self) -> f32 {
+-        self.camera.map_or(self.lens.crop_factor, |c| c.crop_factor)
++        sane(
++            self.camera.map_or(self.lens.crop_factor, |c| c.crop_factor),
++            1.0,
++        )
+     }
+ 
+     /// How far the picture's corner reaches in the calibration's half
+     /// diagonals: the vignetting's radius scale, one when the two
+     /// sensors are one size.
+     pub fn reach(&self) -> f32 {
+-        self.lens.crop_factor / self.crop_factor()
++        sane(self.lens.crop_factor / self.crop_factor(), 1.0)
+     }
+ 
+     /// Whether the calibration was made on a sensor smaller than the
+@@ -299,22 +313,30 @@ impl Profile<'_> {
+         wanted: Wanted,
+     ) -> LensCorrection {
+         let (w, h) = (width as f32, height as f32);
+-        let aspect = w.max(h) / w.min(h).max(1.0);
++        let aspect = sane(w.max(h) / w.min(h).max(1.0), 1.5);
+         let crop = self.crop_factor();
+         let lens = self.lens;
+         // The picture's radius in half shorter sides to the
+         // calibration's: the two sensors' shorter sides, from their
+         // crop factors and shapes.
+-        let shorter =
+-            |crop: f32, aspect: f32| FULL_FRAME_DIAGONAL / crop / (1.0 + aspect * aspect).sqrt();
+-        let radius_scale = shorter(crop, aspect) / shorter(lens.crop_factor, lens.aspect_ratio);
++        let shorter = |crop: f32, aspect: f32| {
++            FULL_FRAME_DIAGONAL / sane(crop, 1.0) / (1.0 + aspect * aspect).sqrt()
++        };
++        let radius_scale = sane(
++            shorter(crop, aspect) / shorter(lens.crop_factor, lens.aspect_ratio),
++            1.0,
++        );
+         // lensfun's `pa` radius is one at the calibration sensor's
+         // corner whatever its shape: the half diagonals, from the crop
+         // factors alone.
+         let vignetting_scale = self.reach();
+         let focal = shot
+             .focal_length
+-            .unwrap_or_else(|| lens.focal_range().map_or(50.0, |(lo, hi)| (lo + hi) / 2.0));
++            .filter(|f| f.is_finite() && *f > 0.0)
++            .unwrap_or_else(|| {
++                lens.focal_range()
++                    .map_or(50.0, |(lo, hi)| sane((lo + hi) / 2.0, 50.0))
++            });
+         let distortion = if wanted.distortion {
+             distortion_at(lens, focal).map(|(model, real_focal)| match model {
+                 DistortionModel::Poly3 { k1 } => Distortion::Poly3 { k1 },
+@@ -325,7 +347,10 @@ impl Profile<'_> {
+                     // Half the shorter side in millimeters over the
+                     // focal length, for a radius already taken to the
+                     // calibration's units.
+-                    focal_scale: shorter(crop, aspect) / 2.0 / real_focal / radius_scale,
++                    focal_scale: shorter(crop, aspect)
++                        / 2.0
++                        / sane(real_focal, focal)
++                        / radius_scale,
+                 },
+             })
+         } else {
+@@ -682,6 +707,35 @@ mod tests {
+         assert!(db.lookup(&f).camera.is_some());
+     }
+ 
++    #[test]
++    fn a_bad_crop_factor_makes_a_finite_correction() {
++        let db = db();
++        let f = frame("EOS R6", "RF50mm F1.8 STM", 50.0, 2.5);
++        let p = db.profile(&f).unwrap();
++        let mut camera = p.camera.unwrap().clone();
++        for crop in [0.0, -1.0, f32::NAN, f32::INFINITY] {
++            let mut lens = p.lens.clone();
++            lens.crop_factor = crop;
++            let q = Profile {
++                lens: &lens,
++                camera: None,
++                from_body: false,
++            };
++            let c = q.correction(6000, 4000, &f.shot, Wanted::ALL);
++            assert_eq!(c.radius_scale, 1.0, "lens crop {crop}");
++            assert_eq!(c.vignetting_scale, 1.0, "lens crop {crop}");
++            camera.crop_factor = crop;
++            let q = Profile {
++                lens: p.lens,
++                camera: Some(&camera),
++                from_body: false,
++            };
++            let c = q.correction(6000, 4000, &f.shot, Wanted::ALL);
++            assert_eq!(c.radius_scale, 1.0, "camera crop {crop}");
++            assert_eq!(c.vignetting_scale, 1.0, "camera crop {crop}");
++        }
++    }
++
+     /// Compacts as lensfun has them: each body on a mount of its own
+     /// that no `<mount>` entry defines, its lenses on that mount.
+     const COMPACTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>

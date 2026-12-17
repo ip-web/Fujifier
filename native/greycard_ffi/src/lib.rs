@@ -2990,6 +2990,59 @@ mod lens_tests {
         assert!(report.lens.is_some());
         assert!(preview::automatic_correction(&db, &id, (4608, 3456)).is_some());
     }
+
+    #[test]
+    fn bad_database_numbers_do_not_poison_the_correction() {
+        let mut db = Database::default();
+        db.read_xml(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<lensdatabase version="2">
+    <camera>
+        <maker>Canon</maker>
+        <model>Canon EOS R5</model>
+        <mount>Canon RF</mount>
+        <cropfactor>0</cropfactor>
+    </camera>
+    <camera>
+        <maker>Canon</maker>
+        <model>Canon EOS R6</model>
+        <mount>Canon RF</mount>
+        <cropfactor>1.6</cropfactor>
+    </camera>
+    <lens>
+        <maker>Canon</maker>
+        <model>Canon RF 85mm F2 MACRO IS STM</model>
+        <mount>Canon RF</mount>
+        <cropfactor>1.0</cropfactor>
+        <calibration>
+            <distortion model="poly3" focal="NaN" k1="-0.001"/>
+            <distortion model="poly3" focal="85" k1="-0.001"/>
+            <vignetting model="pa" focal="85" aperture="2" distance="10" k1="-0.3" k2="0.1" k3="0"/>
+        </calibration>
+    </lens>
+    <lens>
+        <maker>Sigma</maker>
+        <model>Sigma 35mm f/1.4 DG HSM | A</model>
+        <mount>Canon RF</mount>
+        <cropfactor>inf</cropfactor>
+        <calibration>
+            <distortion model="poly3" focal="35" k1="-0.01"/>
+        </calibration>
+    </lens>
+</lensdatabase>"#,
+        )
+        .unwrap();
+        // The impossible crop factors refuse their entries; the good
+        // ones stay.
+        assert_eq!(db.cameras.len(), 1);
+        assert_eq!(db.lenses.len(), 1);
+        let id = identity("EOS R6", Some("RF85mm F2 MACRO IS STM"), 85.0);
+        let c = preview::automatic_correction(&db, &id, (6000, 4000))
+            .expect("the good entries still correct");
+        for v in [c.radius_scale, c.vignetting_scale] {
+            assert!(v.is_finite() && v > 0.0, "{v}");
+        }
+    }
 }
 
 #[cfg(test)]

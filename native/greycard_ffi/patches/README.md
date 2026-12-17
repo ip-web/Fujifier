@@ -217,10 +217,20 @@ vendored tree is the copy's current state with these patches already applied.
   vignette shown. The FFI and the ABI are unchanged; the C# mapper
   writes the active swatches and the range preview composites on the
   C# preview.
+- `0027-lens-number-validation.patch` — D6-002. `greycard-lens`' database
+  reader takes a `<cropfactor>` only as a finite number in 0.1..=100 and
+  a calibration's focal length only as a finite positive number, so a bad
+  entry is refused whole instead of dividing a correction's radii to
+  infinity or NaN; every calibration attribute must be finite, and
+  `parse_ratio` returns only finite positive ratios. `Profile` and `Lcp`
+  corrections hold `radius_scale` and `vignetting_scale` at one when a
+  crop factor or shape is not finite and positive, which also keeps a
+  user's `.lcp` profile finite. Regression tests in `db.rs`, `lib.rs`,
+  `lcp.rs` and the FFI's lens tests.
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013, 0014, 0015,
-0016, 0017, 0018, 0019, 0020, 0021, 0022, 0023, 0024, 0025 or 0026 loses its marker on an upstream bump. 0003,
+0016, 0017, 0018, 0019, 0020, 0021, 0022, 0023, 0024, 0025, 0026 or 0027 loses its marker on an upstream bump. 0003,
 0007, 0008, 0009, 0011, 0012, 0015 and 0017 are the FFI itself and are
 covered by their exports and markers; 0013, 0014, 0018, 0019, 0020, 0021, 0022 and
 0023 carry both vendored-crate and FFI changes.

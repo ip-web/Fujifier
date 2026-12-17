@@ -590,3 +590,29 @@ fn patch_0026_point_color_markers_remain() {
     }
     assert!(patch("0026-point-color.patch").contains("PointColorPlan"));
 }
+
+#[test]
+fn patch_0027_lens_numbers_are_validated() {
+    let db = read("native/vendor/greycard/crates/greycard-lens/src/db.rs");
+    for marker in [
+        "fn crop_factor(node: &roxmltree::Node) -> Option<f32>",
+        "c.is_finite() && (0.1..=100.0).contains(c)",
+        "number(&c, \"focal\").filter(|f| *f > 0.0)",
+    ] {
+        assert!(db.contains(marker), "0027 lost: {marker}");
+    }
+    let lens = read("native/vendor/greycard/crates/greycard-lens/src/lib.rs");
+    for marker in [
+        "pub(crate) fn sane(",
+        "sane(self.lens.crop_factor / self.crop_factor(), 1.0)",
+        "let radius_scale = sane(",
+    ] {
+        assert!(lens.contains(marker), "0027 lost: {marker}");
+    }
+    assert!(
+        read("native/vendor/greycard/crates/greycard-lens/src/lcp.rs")
+            .contains("vignetting_scale: sane(own / crop, 1.0)"),
+        "0027 lost: the LCP scales fail safe"
+    );
+    assert!(patch("0027-lens-number-validation.patch").contains("fn crop_factor("));
+}

@@ -38,7 +38,7 @@ use greycard_core::develop::lens::{
 };
 use greycard_core::raw::Shot;
 
-use crate::{DEFAULT_DISTANCE, Error, FULL_FRAME_DIAGONAL, Wanted, bracket};
+use crate::{DEFAULT_DISTANCE, Error, FULL_FRAME_DIAGONAL, Wanted, bracket, sane};
 
 /// The file extension of a lens profile.
 pub const EXTENSION: &str = "lcp";
@@ -352,20 +352,21 @@ impl Lcp {
         wanted: Wanted,
     ) -> LensCorrection {
         let (w, h) = (width as f32, height as f32);
-        let aspect = w.max(h) / w.min(h).max(1.0);
-        let crop = if crop_factor > 0.0 {
-            crop_factor
-        } else {
-            self.crop_factor
-        };
+        let aspect = sane(w.max(h) / w.min(h).max(1.0), 1.5);
+        let own = sane(self.crop_factor, 1.0);
+        let crop = sane(crop_factor, own);
+        let a = sane(self.aspect, 1.5);
         self.say_off_center(w, h);
-        let shorter =
-            |crop: f32, aspect: f32| FULL_FRAME_DIAGONAL / crop / (1.0 + aspect * aspect).sqrt();
-        let radius_scale = shorter(crop, aspect) / shorter(self.crop_factor, self.aspect);
+        let shorter = |crop: f32, aspect: f32| {
+            FULL_FRAME_DIAGONAL / sane(crop, 1.0) / (1.0 + aspect * aspect).sqrt()
+        };
+        let radius_scale = sane(shorter(crop, aspect) / shorter(own, a), 1.0);
         let (lo, hi) = self.focal_range();
-        let focal = shot.focal_length.unwrap_or((lo * hi).sqrt());
+        let focal = shot
+            .focal_length
+            .filter(|f| f.is_finite() && *f > 0.0)
+            .unwrap_or_else(|| sane((lo * hi).sqrt(), 50.0));
         let distance = shot.focus_distance.unwrap_or(DEFAULT_DISTANCE);
-        let a = self.aspect;
         // Half the calibration's shorter side in focal lengths, for a
         // focal length `fx` of the longer side.
         let half_shorter = |fx: f32| 1.0 / (2.0 * a * fx);
@@ -464,7 +465,7 @@ impl Lcp {
             chromatic_aberration,
             vignetting,
             radius_scale,
-            vignetting_scale: self.crop_factor / crop,
+            vignetting_scale: sane(own / crop, 1.0),
             scale: Scale::Auto,
         }
     }
@@ -1505,6 +1506,19 @@ mod tests {
             full.gain_at(inner.0, inner.1, w, h),
             1e-4
         ));
+    }
+
+    #[test]
+    fn a_bad_crop_factor_makes_finite_scales() {
+        let mut p = hand();
+        for crop in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            p.crop_factor = crop;
+            for body in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+                let c = p.correction(6000, 4000, body, &shot(24.0, Some(4.0)), Wanted::ALL);
+                assert_eq!(c.radius_scale, 1.0, "profile {crop}, body {body}");
+                assert_eq!(c.vignetting_scale, 1.0, "profile {crop}, body {body}");
+            }
+        }
     }
 
     /// A portrait frame, the sensor turned a quarter clockwise before
