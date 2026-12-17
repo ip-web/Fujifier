@@ -1,6 +1,6 @@
 # Overnight fix report - FujifyNET code-review plan
 
-Status: **owner-decision implementation — all accepted batches except further IX-001 slices are merged** at 2026-12-17 12:36 Europe/Paris. Current tip after docs. Accepted: lifetime L1-L3, ABI, UX1-UX4, vendor D6, X-T4, trust, release pipeline, signing config, registry, translations, loud skips, fixtures/native CI, FileProvider; IX-001 Export slice only.
+Status: **owner-decision implementation complete** at 2026-12-17 16:46 Europe/Paris. All accepted batches and all four named IX-001 class-level slices (Export, Sections, Retouch, Masking) are merged. Owner-blocked certificates/manifest/branch protection/Android GreyCard CI remain as documented. Current tip: overnight/integration after docs commits.
 
 Master was **not** modified (still `1154c28`); nothing was pushed. `overnight/integration` branches from `master` @ `1154c28` and every merged batch is a `--no-ff` merge tagged `overnight/batch-<id>`.
 
@@ -252,3 +252,7 @@ Post-merge strict gate after Sections controller: 161/161 classes exit 0, 27 fix
 ### IX-001 Retouch controller extraction — merged 16:06 (17 Dec)
 
 - EditorRetouchController 360 lines (17-member host) owns heal/red-eye tool state/commands; RetouchRegionMath 248 pure region helpers; Retouch.cs 487→285, RetouchAndBlur 393→246; RetouchRender unchanged. 6 files +713/-452; source 3cc67c6, merge 478cc03, tag owner/retouch-controller -> 4f2e462. Review PASS WITH COMMENTS. 10 targeted classes exit0; byte6. Remaining: Masking.
+
+### IX-001 Masking controller extraction — merged 16:46 (17 Dec)
+
+- EditorMaskController 1087 lines (19-member host) owns mask editing state/commands; Masking.cs 1166→540 forwarders/host/geometry; main 6789; MaskingRender 264 untouched. 3 files +1294/-831; source 8f89975, merge 4b60d4b, tag owner/masking-controller -> 499912e. Review PASS WITH COMMENTS. Targeted 14 classes exit0; byte6. With Export/Sections/Retouch/Masking controllers all present, the four named IX-001 class-level slices are complete.
