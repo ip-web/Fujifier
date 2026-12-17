@@ -243,3 +243,7 @@ The user accepted all owner-choice recommendations on 2026-12-16 and authorised 
 
 - First class-level split: EditorExportController (927 lines, 13-member host interface) owns export state/settings/commands/operations; VM export partial is 257 lines of forwarders; main 6797. 3 files +1061/-769; source 541cc8b, merge 1870cdb, tag owner/export-controller -> f678d3d; review PASS. 7 export classes exit0; byte6. Remaining Sections/Retouch/Masking class-level extraction.
 Post-merge strict gate after Export controller: 161/161 classes exit 0, 27 fixture/platform/GPU skips, no native skips.
+
+### IX-001 Sections controller extraction — merged 15:19 (17 Dec)
+
+- EditorSectionsController (764 lines, 18-member host interface) owns accordion/inspector/mobile layout/tab state, 11 commands and notification helpers; Sections.cs 344→232, MobileLayout 407→132 forwarders, main 6785. 4 files +947/-582; source 1b7283d, merge d37f858, tag owner/sections-controller -> cf7666f; review PASS WITH COMMENTS (surface/forwarder notes). Targeted 12 classes exit0; byte6. Remaining: Retouch, Masking.

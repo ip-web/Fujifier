@@ -417,3 +417,8 @@ The user accepted all owner-choice recommendations and said "ok start the work":
 - Source 541cc8b5939d00d57bca1a71c702b9f94ee0a4ef; merge `1870cdbf3e92bf98f7cb7b9e0421288923904bcc` (--no-ff), tag `owner/export-controller` -> `f678d3d4ec631b48bfabeb506459e95caf912d94`; dry tree `802ac0ef8ac73c939925883ba001c23b8957f8b6`.
 
 Post-merge strict gate after Export controller: 161/161 classes exit 0, 27 fixture/platform/GPU skips, no native skips; CSV owner-exportctrl-final-strict.csv. Byte 6/6; Debug/Release 0.
+
+### IX-001 Sections class-level extraction — EditorSectionsController, merged 15:19 (17 Dec)
+
+- New EditorSectionsController.cs 764 lines owns accordion/inspector/mobile layout/tab state, 11 commands, tool activation routing and notification helpers. Sections.cs 344→232, MobileLayout.cs 407→132 (forwarders), main 6797→6785; 4 files +947/-582, commit 1b7283d. IEditorSectionsHost 18 members explicit; all original names preserved via forwarders; SectionKeys/width constants remain nested; one PropertyChanged subscription re-raises; all 120 identifiers/103 declarations present. Review PASS WITH COMMENTS (narrow public surface InitSectionCommands; no compile guard for forwarder names; no unsubscribe). Targeted 12 classes exit0 92.5s; Debug/Release 0; byte6.
+- Remaining class-level slices: Retouch, Masking. Source 1b7283d3a4a1885903d76eda2dbdc8ed18448e9e; merge `d37f858a70fa2316faeb7528023070628522dfea` (--no-ff), tag `owner/sections-controller` -> `cf7666f5d365a16a931d9e4e2b8292defb214b6f`; dry tree `5e50c78792c0bce80a987e16afacb13978963118`.
