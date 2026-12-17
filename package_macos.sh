@@ -5,11 +5,29 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PUBLISH_DIR="$REPO_ROOT/publish"
 DIST_DIR="$REPO_ROOT/dist"
 RELEASE_DIR="$REPO_ROOT/release"
-VERSION="$(dotnet msbuild "$REPO_ROOT/Fujify/Fujify.csproj" -getProperty:Version -nologo | tr -d '\r' | tail -n 1 | tr -d '[:space:]')"
-if [ -z "$VERSION" ]; then
-    echo "Could not read Version from Directory.Build.props (dotnet msbuild failed)." >&2
-    exit 1
+ENTITLEMENTS_FILE="$REPO_ROOT/scripts/macos/Fujifier.entitlements"
+
+# Directory.Build.props is the single version source; reuse the shared helper
+# instead of a second dotnet-msbuild query. A Mac without PowerShell falls back
+# to reading the same property.
+VERSION=""
+if command -v pwsh >/dev/null 2>&1; then
+    if ! VERSION="$(pwsh -NoProfile -File "$REPO_ROOT/scripts/get-version.ps1" | tr -d '[:space:]')"; then
+        VERSION=""
+    fi
 fi
+if [ -z "$VERSION" ]; then
+    VERSION_LINE=""
+    if ! VERSION_LINE="$(grep -m1 '<Version>' "$REPO_ROOT/Directory.Build.props")"; then
+        VERSION_LINE=""
+    fi
+    VERSION="$(printf '%s\n' "$VERSION_LINE" | sed -n 's:.*<Version>\([^<]*\)</Version>.*:\1:p' | tr -d '[:space:]')"
+    if [ -z "$VERSION" ]; then
+        echo "Could not read Version from Directory.Build.props." >&2
+        exit 1
+    fi
+fi
+echo "=== Fujifier version: $VERSION ==="
 
 mkdir -p "$DIST_DIR" "$RELEASE_DIR" "$PUBLISH_DIR"
 
@@ -150,9 +168,17 @@ done
 sign_nested_code() {
     local APP_DIR="$1"
     local IDENTITY="$2"
+    # package_app always writes CFBundleExecutable=Fujifier.
+    local MAIN_EXECUTABLE="$APP_DIR/Contents/MacOS/Fujifier"
     local BINARY
+    local FILE_TYPE
     while IFS= read -r -d '' BINARY; do
-        if file "$BINARY" | grep -q "Mach-O"; then
+        FILE_TYPE="$(file -b "$BINARY")"
+        if [[ "$FILE_TYPE" == *Mach-O* ]]; then
+            if [ "$BINARY" = "$MAIN_EXECUTABLE" ]; then
+                codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS_FILE" --sign "$IDENTITY" "$BINARY"
+                continue
+            fi
             codesign --force --options runtime --timestamp --sign "$IDENTITY" "$BINARY"
         fi
     done < <(find "$APP_DIR/Contents" -type f -print0)
@@ -163,10 +189,29 @@ sign_and_notarize() {
     local APP_NAME="$2"
     local NOTARIZE_ZIP="$DIST_DIR/$APP_NAME-notarize.zip"
     local NOTARY_OUTPUT
+    local ENTITLEMENTS_OUTPUT
+    local TARGET
 
+    if [ ! -f "$ENTITLEMENTS_FILE" ]; then
+        echo "Missing entitlements file: $ENTITLEMENTS_FILE" >&2
+        exit 1
+    fi
     sign_nested_code "$APP_DIR" "$SIGNING_IDENTITY"
-    codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$APP_DIR"
+    codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS_FILE" --sign "$SIGNING_IDENTITY" "$APP_DIR"
     codesign --verify --strict --verbose=2 "$APP_DIR"
+
+    # The hardened runtime plus a JITting .NET runtime requires allow-jit.
+    for TARGET in "$APP_DIR" "$APP_DIR/Contents/MacOS/Fujifier"; do
+        ENTITLEMENTS_OUTPUT=""
+        if ! ENTITLEMENTS_OUTPUT="$(codesign -d --entitlements :- "$TARGET" 2>/dev/null)"; then
+            echo "Could not read the code signature entitlements from $TARGET." >&2
+            exit 1
+        fi
+        if ! printf '%s' "$ENTITLEMENTS_OUTPUT" | grep -q "com.apple.security.cs.allow-jit"; then
+            echo "The signed code at $TARGET is missing com.apple.security.cs.allow-jit." >&2
+            exit 1
+        fi
+    done
 
     rm -f "$NOTARIZE_ZIP"
     ( cd "$DIST_DIR" && ditto -c -k --keepParent "$APP_NAME.app" "$NOTARIZE_ZIP" )
@@ -200,8 +245,10 @@ sign_and_notarize() {
 sign_adhoc() {
     local APP_DIR="$1"
     local BINARY
+    local FILE_TYPE
     while IFS= read -r -d '' BINARY; do
-        if file "$BINARY" | grep -q "Mach-O"; then
+        FILE_TYPE="$(file -b "$BINARY")"
+        if [[ "$FILE_TYPE" == *Mach-O* ]]; then
             codesign --force --sign - "$BINARY"
         fi
     done < <(find "$APP_DIR/Contents" -type f -print0)

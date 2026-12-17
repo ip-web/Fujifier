@@ -9,6 +9,10 @@ $distDir = Join-Path $repoRoot "dist"
 $releaseDir = Join-Path $repoRoot "release"
 $dotnet = "dotnet"
 $version = & (Join-Path $repoRoot "scripts/get-version.ps1")
+# The macOS bundles built here are not code-signed or notarized; name them so
+# they cannot be mistaken for release artifacts. See docs/RELEASE_SIGNING.md.
+$macUnsignedSuffix = "-unsigned"
+Write-Warning "package_multiplatform.ps1 does not sign or notarize the macOS bundles; archives will be named '$macUnsignedSuffix'."
 
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
@@ -169,7 +173,7 @@ Copy-Item -Path "$repoRoot\Fujify\Assets\images\logo.ico" -Destination (Join-Pat
 Copy-Item -Path "$repoRoot\Fujify\Assets\images\logos.png" -Destination (Join-Path $resourcesDir "logo.png") -Force
 
 # Archive macOS Apple Silicon
-$macArmArchive = Join-Path $releaseDir "Fujifier-v$version-macOS-AppleSilicon.zip"
+$macArmArchive = Join-Path $releaseDir "Fujifier-v$version-macOS-AppleSilicon$macUnsignedSuffix.zip"
 if (Test-Path $macArmArchive) { Remove-Item -Force $macArmArchive }
 & tar -a -cf $macArmArchive -C $distDir "Fujifier.app"
 Write-Host " Created macOS Apple Silicon Archive: $macArmArchive" -ForegroundColor Green
@@ -250,7 +254,7 @@ Copy-Item -Path "$repoRoot\Fujify\Assets\images\logo.ico" -Destination (Join-Pat
 Copy-Item -Path "$repoRoot\Fujify\Assets\images\logos.png" -Destination (Join-Path $intelResourcesDir "logo.png") -Force
 
 # Archive macOS Intel
-$macIntelArchive = Join-Path $releaseDir "Fujifier-v$version-macOS-Intel.zip"
+$macIntelArchive = Join-Path $releaseDir "Fujifier-v$version-macOS-Intel$macUnsignedSuffix.zip"
 if (Test-Path $macIntelArchive) { Remove-Item -Force $macIntelArchive }
 & tar -a -cf $macIntelArchive -C $distDir "Fujifier-Intel.app"
 Write-Host " Created macOS Intel Archive: $macIntelArchive" -ForegroundColor Green

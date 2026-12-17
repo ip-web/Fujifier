@@ -151,6 +151,16 @@ namespace Fujify.Tests
             Assert.Contains("spctl --assess", signed);
             Assert.DoesNotContain("--sign -", signed);
 
+            // Hardened runtime needs the .NET JIT entitlement, and it must be
+            // applied to both the main executable and the bundle.
+            string entitlements = Read("scripts", "macos", "Fujifier.entitlements");
+            Assert.Contains("com.apple.security.cs.allow-jit", entitlements);
+            Assert.Contains("ENTITLEMENTS_FILE=\"$REPO_ROOT/scripts/macos/Fujifier.entitlements\"", script);
+            Assert.True(
+                Regex.Matches(script, @"--entitlements ""\$ENTITLEMENTS_FILE""").Count >= 2,
+                "the main executable and the app bundle must both be signed with entitlements");
+            Assert.Contains("codesign -d --entitlements :-", signed);
+
             // Hardened-runtime signing is inside-out: nested code first, bundle last.
             int nested = signed.IndexOf("sign_nested_code", StringComparison.Ordinal);
             int bundle = signed.IndexOf("--sign \"$SIGNING_IDENTITY\" \"$APP_DIR\"", StringComparison.Ordinal);
@@ -178,6 +188,72 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void MacOsVersionComesFromTheSharedVersionSource()
+        {
+            string script = Read("package_macos.sh");
+            Assert.Contains("get-version.ps1", script);
+            Assert.DoesNotContain("dotnet msbuild", script);
+        }
+
+        [Fact]
+        public void WorkflowArtifactUploadsFailWhenNoFilesAreFound()
+        {
+            string yaml = Read(".github", "workflows", "multiplatform.yml");
+            foreach (string jobName in new[] { "build-macos", "build-android", "build-ios" })
+            {
+                string job = JobBlock(yaml, jobName);
+                int uploads = Regex.Matches(job, @"uses:\s*actions/upload-artifact@").Count;
+                int guards = Regex.Matches(job, @"(?m)^\s*if-no-files-found:\s*error\s*$").Count;
+                Assert.True(uploads > 0, $"no artifact upload in {jobName}");
+                Assert.Equal(uploads, guards);
+            }
+        }
+
+        [Fact]
+        public void UnsignedPackagingScriptsDoNotUseReleaseNames()
+        {
+            foreach (string file in new[] { "build_macos.ps1", "package_multiplatform.ps1" })
+            {
+                string script = Read(file);
+                Assert.Contains("-unsigned", script);
+                Assert.DoesNotContain("Fujifier-v$version-macOS-AppleSilicon.zip", script);
+                Assert.DoesNotContain("Fujifier-v$version-macOS-Intel.zip", script);
+            }
+        }
+
+        [Fact]
+        public void AndroidSignatureGuardCanPinTheUploadCertificate()
+        {
+            string job = JobBlock(Read(".github", "workflows", "multiplatform.yml"), "build-android");
+            Assert.Contains("ANDROID_SIGNING_CERT_SHA256", job);
+            Assert.Contains("Signer #1 certificate SHA-256 digest", job);
+
+            string mobile = Read("build_mobile.ps1");
+            Assert.Contains("ANDROID_SIGNING_CERT_SHA256", mobile);
+            Assert.Contains("Signer #1 certificate SHA-256 digest", mobile);
+            Assert.Contains("LOCALAPPDATA", mobile);
+            Assert.Contains("Sort-Object Version -Descending", mobile);
+        }
+
+        [Fact]
+        public void ReleaseDetectionUsesTheTagRefRegardlessOfEvent()
+        {
+            string job = JobBlock(Read(".github", "workflows", "multiplatform.yml"), "build-android");
+            Assert.DoesNotContain("github.event_name", job);
+            Assert.Contains("refs/tags/v*", job);
+        }
+
+        [Fact]
+        public void GitIgnoreCoversSigningMaterial()
+        {
+            string ignore = Read(".gitignore");
+            foreach (string pattern in new[] { "*.keystore", "*.jks", "*.p12", "*.mobileprovision" })
+            {
+                Assert.Contains(pattern, ignore);
+            }
+        }
+
+        [Fact]
         public void AndroidPackagingScriptsNeverPassTheKeystorePasswordOnTheCommandLine()
         {
             foreach (string file in new[] { "build_mobile.ps1", Path.Combine("scripts", "build_universal_bundle.ps1") })
@@ -201,7 +277,7 @@ namespace Fujify.Tests
             string job = JobBlock(Read(".github", "workflows", "multiplatform.yml"), "build-ios");
             Assert.Contains("-iOS-unsigned.ipa", job);
             Assert.Contains("fujify-ios-ipa-unsigned", job);
-            Assert.DoesNotContain("Fujify-v${{ needs.version.outputs.version }}-iOS.ipa", job);
+            Assert.DoesNotContain("Fujifier-v${{ needs.version.outputs.version }}-iOS.ipa", job);
 
             string mobile = Read("build_mobile.ps1");
             Assert.Contains("-iOS-unsigned.ipa", mobile);

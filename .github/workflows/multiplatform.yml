@@ -477,12 +477,14 @@ jobs:
         with:
           name: Fujifier-v${{ needs.version.outputs.version }}-macOS-AppleSilicon${{ steps.mac_signing.outputs.suffix }}
           path: release/Fujifier-v${{ needs.version.outputs.version }}-macOS-AppleSilicon${{ steps.mac_signing.outputs.suffix }}.zip
+          if-no-files-found: error
 
       - name: Upload macOS Intel Artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Fujifier-v${{ needs.version.outputs.version }}-macOS-Intel${{ steps.mac_signing.outputs.suffix }}
           path: release/Fujifier-v${{ needs.version.outputs.version }}-macOS-Intel${{ steps.mac_signing.outputs.suffix }}.zip
+          if-no-files-found: error
 
   # -------------------------------------------------------------
   # 3. Android App (APK & AAB)
@@ -500,6 +502,9 @@ jobs:
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      # Optional SHA-256 of the upload certificate; when set, the built APK's
+      # signer must match it exactly.
+      ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -527,7 +532,7 @@ jobs:
         run: |
           set -euo pipefail
           is_release=false
-          if [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             is_release=true
           fi
           echo "is_release=$is_release" >> "$GITHUB_OUTPUT"
@@ -577,7 +582,7 @@ jobs:
             echo "::error::The Android build produced no signed APK."
             exit 1
           fi
-          APK="./publish-android/Fujify-v${{ needs.version.outputs.version }}-Android-arm64${{ steps.signing.outputs.suffix }}.apk"
+          APK="./publish-android/Fujifier-v${{ needs.version.outputs.version }}-Android-arm64${{ steps.signing.outputs.suffix }}.apk"
           cp "$SIGNED_APK" "$APK"
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
 
@@ -587,6 +592,7 @@ jobs:
           SIGNED: ${{ steps.signing.outputs.signed }}
           IS_RELEASE: ${{ steps.signing.outputs.is_release }}
           APK: ${{ steps.build.outputs.apk }}
+          EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
         run: |
           set -euo pipefail
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
@@ -611,6 +617,15 @@ jobs:
             echo "::warning::apksigner could not verify $APK; the APK is not release-signed."
             exit 0
           fi
+          ACTUAL_CERT_SHA256=$(awk '/^Signer #1 certificate SHA-256 digest:/{print $NF; exit}' "$CERTS" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+          EXPECTED_CERT_SHA256_NORMALIZED=$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d ' :' | tr '[:upper:]' '[:lower:]')
+          if [ -n "$EXPECTED_CERT_SHA256_NORMALIZED" ]; then
+            if [ -z "$ACTUAL_CERT_SHA256" ] || [ "$ACTUAL_CERT_SHA256" != "$EXPECTED_CERT_SHA256_NORMALIZED" ]; then
+              echo "::error::APK signer certificate SHA-256 ($ACTUAL_CERT_SHA256) does not match the configured upload certificate."
+              exit 1
+            fi
+            echo "APK signer certificate matches the configured upload certificate."
+          fi
           if grep -q "CN=Android Debug" "$CERTS"; then
             if [ "$IS_RELEASE" = "true" ] || [ "$SIGNED" = "true" ]; then
               echo "::error::$APK is signed with the Android debug key (androiddebugkey); refusing a release-signed artifact."
@@ -629,7 +644,7 @@ jobs:
           APK="${{ steps.build.outputs.apk }}"
           if unzip -l "$APK" | grep -q "lib/arm64-v8a/libgreycard_ffi.so"; then
             echo "GreyCard native library is packaged in the APK."
-          elif [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             echo "GreyCard native library is missing from the Android APK; the Android CI build (cargo-ndk) is an owner-blocked decision." >&2
             exit 1
           else
@@ -641,6 +656,7 @@ jobs:
         with:
           name: fujify-android-apk${{ steps.signing.outputs.suffix }}
           path: ${{ steps.build.outputs.apk }}
+          if-no-files-found: error
 
   # -------------------------------------------------------------
   # 3. iOS App (iPhone & iPad)
@@ -799,7 +815,7 @@ jobs:
           cd ./publish
           # The IPA is unsigned (EnableCodeSigning=false): name it so it can
           # never be mistaken for a release artifact.
-          zip -r -y Fujify-v${{ needs.version.outputs.version }}-iOS-unsigned.ipa Payload
+          zip -r -y Fujifier-v${{ needs.version.outputs.version }}-iOS-unsigned.ipa Payload
           cd ..
 
       - name: Note the unsigned iOS artifact
@@ -809,4 +825,5 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fujify-ios-ipa-unsigned
-          path: ./publish/Fujify-v${{ needs.version.outputs.version }}-iOS-unsigned.ipa
+          path: ./publish/Fujifier-v${{ needs.version.outputs.version }}-iOS-unsigned.ipa
+          if-no-files-found: error

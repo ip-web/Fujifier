@@ -21,13 +21,30 @@ $dotnet = "dotnet"
 $version = & (Join-Path $repoRoot "scripts/get-version.ps1")
 
 function Get-ApkSignerPath {
-    $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } elseif ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { $null }
-    if (-not $sdk) { return $null }
-    $buildTools = Join-Path $sdk "build-tools"
-    if (-not (Test-Path $buildTools)) { return $null }
-    $candidate = Get-ChildItem -Path $buildTools -Filter "apksigner.bat" -Recurse -ErrorAction SilentlyContinue |
-        Sort-Object FullName -Descending | Select-Object -First 1
-    if ($candidate) { return $candidate.FullName }
+    $localAppDataSdk = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Android\Sdk" } else { $null }
+    $sdkCandidates = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, $localAppDataSdk) |
+        Where-Object { $_ -and (Test-Path $_) } |
+        Select-Object -Unique
+
+    $candidates = @()
+    foreach ($sdk in $sdkCandidates) {
+        $buildTools = Join-Path $sdk "build-tools"
+        if (-not (Test-Path $buildTools)) { continue }
+        foreach ($directory in Get-ChildItem -Path $buildTools -Directory -ErrorAction SilentlyContinue) {
+            foreach ($fileName in @("apksigner.bat", "apksigner")) {
+                $executable = Join-Path $directory.FullName $fileName
+                if (-not (Test-Path $executable)) { continue }
+                # build-tools directories are versioned (36.0.0, 35.0.0, ...).
+                $versionText = ($directory.Name -split '-')[0]
+                $parsedVersion = [version]::new(0, 0)
+                $version = if ([version]::TryParse($versionText, [ref]$parsedVersion)) { $parsedVersion } else { [version]::new(0, 0) }
+                $candidates += [pscustomobject]@{ Path = $executable; Version = $version }
+            }
+        }
+    }
+
+    $best = $candidates | Sort-Object Version -Descending | Select-Object -First 1
+    if ($best) { return $best.Path }
     return $null
 }
 
@@ -36,7 +53,8 @@ function Get-ApkSignerPath {
 function Assert-ApkSignature {
     param(
         [Parameter(Mandatory = $true)][string]$ApkPath,
-        [Parameter(Mandatory = $true)][bool]$RequireReleaseKey
+        [Parameter(Mandatory = $true)][bool]$RequireReleaseKey,
+        [string]$ExpectedCertificateSha256 = ""
     )
     $apksigner = Get-ApkSignerPath
     if (-not $apksigner) {
@@ -53,6 +71,19 @@ function Assert-ApkSignature {
         return
     }
     $isDebugKey = ($certInfo -join "`n") -match "CN=Android Debug"
+
+    # When the owner configured the upload certificate digest, the APK signer
+    # must match it exactly (not merely differ from the debug key).
+    if (-not $ExpectedCertificateSha256) { $ExpectedCertificateSha256 = $env:ANDROID_SIGNING_CERT_SHA256 }
+    $expectedSha256 = ($ExpectedCertificateSha256 -replace '[^0-9A-Fa-f]', '').ToLowerInvariant()
+    if ($expectedSha256) {
+        $digestMatch = [regex]::Match(($certInfo -join "`n"), "Signer #1 certificate SHA-256 digest:\s*([0-9A-Fa-f]+)")
+        $actualSha256 = if ($digestMatch.Success) { $digestMatch.Groups[1].Value.ToLowerInvariant() } else { "" }
+        if (-not $actualSha256 -or $actualSha256 -ne $expectedSha256) {
+            throw "$ApkPath signer certificate SHA-256 ('$actualSha256') does not match the configured upload certificate."
+        }
+    }
+
     if ($isDebugKey -and $RequireReleaseKey) {
         throw "$ApkPath is signed with the Android debug key (androiddebugkey); refusing to ship it as a release artifact."
     }

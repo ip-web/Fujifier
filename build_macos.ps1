@@ -9,6 +9,11 @@ $distDir = Join-Path $repoRoot "dist"
 $releaseDir = Join-Path $repoRoot "release"
 $dotnet = "dotnet"
 $version = & (Join-Path $repoRoot "scripts/get-version.ps1")
+# This script never code-signs or notarizes, so its archives must never carry a
+# release-looking name. Use package_macos.sh (Developer ID + notarization) for
+# release artifacts. See docs/RELEASE_SIGNING.md.
+$unsignedSuffix = "-unsigned"
+Write-Warning "build_macos.ps1 does not sign or notarize; archives will be named '$unsignedSuffix'."
 
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
@@ -166,7 +171,7 @@ if ($repoQuickActions) {
 }
 
 # Archive macOS Apple Silicon
-$macArmArchive = Join-Path $releaseDir "Fujifier-v$version-macOS-AppleSilicon.zip"
+$macArmArchive = Join-Path $releaseDir "Fujifier-v$version-macOS-AppleSilicon$unsignedSuffix.zip"
 if (Test-Path $macArmArchive) { Remove-Item -Force $macArmArchive }
 & tar -a -cf $macArmArchive -C $distDir "Fujifier.app"
 Write-Host " Created macOS Apple Silicon Archive: $macArmArchive" -ForegroundColor Green
@@ -258,7 +263,7 @@ if ($repoQuickActions) {
 }
 
 # Archive macOS Intel
-$macIntelArchive = Join-Path $releaseDir "Fujifier-v$version-macOS-Intel.zip"
+$macIntelArchive = Join-Path $releaseDir "Fujifier-v$version-macOS-Intel$unsignedSuffix.zip"
 if (Test-Path $macIntelArchive) { Remove-Item -Force $macIntelArchive }
 & tar -a -cf $macIntelArchive -C $distDir "Fujifier-Intel.app"
 Write-Host " Created macOS Intel Archive: $macIntelArchive" -ForegroundColor Green
