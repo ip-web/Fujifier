@@ -1896,7 +1896,6 @@ namespace Fujify.Tests
                     new MetadataService(),
                     settingsService: settings2);
 
-                Assert.True(vm1.IsInspectorExpanded);
                 Assert.True(vm1.IsFilmstripExpanded);
                 Assert.True(vm1.IsWbSectionExpanded);
                 Assert.False(vm1.IsHslSectionExpanded);
@@ -2338,7 +2337,6 @@ namespace Fujify.Tests
                 new MetadataService(),
                 settingsService: settingsSvc);
 
-            Assert.True(vm.IsInspectorExpanded);
             Assert.True(vm.IsInspectorContainerVisible);
             Assert.Equal(PhotoEditorViewModel.MaxInspectorWidth, vm.InspectorWidth, 2);
 

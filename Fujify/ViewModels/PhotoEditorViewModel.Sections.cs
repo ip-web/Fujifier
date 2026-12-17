@@ -97,21 +97,6 @@ namespace Fujify.ViewModels
             }
         }
 
-        private bool _isInspectorExpanded = true;
-        public bool IsInspectorExpanded
-        {
-            get => _isInspectorExpanded;
-            set
-            {
-                if (SetProperty(ref _isInspectorExpanded, true))
-                {
-                    OnPropertyChanged(nameof(InspectorFoldGlyph));
-                }
-            }
-        }
-
-        public string InspectorFoldGlyph => "▸";
-
         private bool _isFilmstripExpanded = true;
         public bool IsFilmstripExpanded
         {
@@ -245,7 +230,6 @@ namespace Fujify.ViewModels
 
         public string FoldAllButtonLabel => HasAnySectionExpanded ? "Fold All" : "Expand";
 
-        public ICommand ToggleInspectorCommand { get; private set; } = null!;
         public ICommand ToggleFilmstripCommand { get; private set; } = null!;
         public ICommand ToggleSectionCommand { get; private set; } = null!;
         public ICommand ToggleFoldAllSectionsCommand { get; private set; } = null!;
@@ -255,7 +239,6 @@ namespace Fujify.ViewModels
             if (_settingsService != null)
             {
                 var s = _settingsService.Settings;
-                _isInspectorExpanded = true;
                 _inspectorWidth = double.IsFinite(s.EditorInspectorWidth) && s.EditorInspectorWidth > 0
                     ? Math.Clamp(s.EditorInspectorWidth, MinInspectorWidth, MaxInspectorWidth)
                     : DefaultInspectorWidth;
@@ -271,7 +254,6 @@ namespace Fujify.ViewModels
                 }
             }
 
-            ToggleInspectorCommand = new RelayCommand(() => IsInspectorExpanded = !IsInspectorExpanded);
             ToggleFilmstripCommand = new RelayCommand(() => IsFilmstripExpanded = !IsFilmstripExpanded);
             InitMobileTabCommands();
             ToggleSectionCommand = new RelayCommand<string>(key =>
