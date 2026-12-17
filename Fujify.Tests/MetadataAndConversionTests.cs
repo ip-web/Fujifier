@@ -61,7 +61,7 @@ namespace Fujify.Tests
         [Fact]
         public void DngMetadataEditor_ShouldReadCameraFromRawFile()
         {
-            if (!File.Exists(_sampleArw)) return; // Skip if large sample RAW not present
+            if (!TestRequirements.Fixture(_output, _sampleArw, "DSC00381.ARW")) return; // Skip if large sample RAW not present
 
             string? camera = DngMetadataEditor.ReadCameraMakeAndModel(_sampleArw);
             Assert.NotNull(camera);
@@ -71,7 +71,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task EndToEnd_NativeConversionAndMetadataInjection_ShouldSucceed()
         {
-            if (!File.Exists(_sampleArw)) return; // Skip if sample file not available
+            if (!TestRequirements.Fixture(_output, _sampleArw, "DSC00381.ARW")) return; // Skip if sample file not available
 
             // 1. Convert RAW to DNG in-process via dnglab_ffi native library
             var (convSuccess, convError) = await DngLabNative.ConvertFileAsync(_sampleArw, _tempDng, false);

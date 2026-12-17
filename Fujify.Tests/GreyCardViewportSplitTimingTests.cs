@@ -78,7 +78,7 @@ namespace Fujify.Tests
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
             while (dir != null)
             {
-                if (Directory.Exists(Path.Combine(dir.FullName)) &&
+                if (Directory.Exists(Path.Combine(dir.FullName, "test_files")) &&
                     File.Exists(Path.Combine(dir.FullName, "FujifyNET.sln")))
                 {
                     return dir.FullName;
@@ -93,12 +93,7 @@ namespace Fujify.Tests
         {
             if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             var adapter = GreyCardNative.QueryViewportAdapter();
-            if (adapter == null || !adapter.Present || !adapter.ShaderCompiled ||
-                !adapter.Float16Renderable || !adapter.Float16Filterable)
-            {
-                _output.WriteLine("SKIPPED: no usable two-pass viewport adapter");
-                return;
-            }
+            if (adapter == null || !TestRequirements.Gpu(_output, "usable two-pass viewport adapter", adapter.Present && adapter.ShaderCompiled && adapter.Float16Renderable && adapter.Float16Filterable)) return;
             string? lutPath = Environment.GetEnvironmentVariable("FUJIFY_LUT_PATH");
             if (string.IsNullOrWhiteSpace(lutPath) || !File.Exists(lutPath))
             {

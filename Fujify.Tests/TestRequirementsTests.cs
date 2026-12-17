@@ -26,6 +26,7 @@ using Xunit.Sdk;
 
 namespace Fujify.Tests
 {
+    [Collection("TestRequirements")]
     [Trait("Category", "Fast")]
     public class TestRequirementsTests
     {
@@ -102,7 +103,9 @@ namespace Fujify.Tests
 
                 Assert.Contains("FUJIFY_REQUIRE_NATIVE=1", error.Message, StringComparison.Ordinal);
                 Assert.Contains("DngLab", error.Message, StringComparison.Ordinal);
-                Assert.Equal(before + 1, CountOf("native:DngLab"));
+                // A strict failure is a failure, not a skip: it must not be
+                // counted in the ledger or the runner's skip summary.
+                Assert.Equal(before, CountOf("native:DngLab"));
                 Assert.DoesNotContain(output.Lines, line =>
                     line.StartsWith("SKIP:", StringComparison.Ordinal));
             });
@@ -210,7 +213,10 @@ namespace Fujify.Tests
         [Fact]
         public void DumpSummary_WritesTheAggregatedCounts()
         {
-            TestRequirements.Native(new CapturingOutput(), "SummaryProbe", available: false);
+            WithEnvironmentVariable(TestRequirements.RequireNativeVariable, null, () =>
+            {
+                TestRequirements.Native(new CapturingOutput(), "SummaryProbe", available: false);
+            });
 
             TextWriter originalOut = Console.Out;
             var captured = new StringWriter();

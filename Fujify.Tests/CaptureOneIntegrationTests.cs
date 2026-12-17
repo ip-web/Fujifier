@@ -96,7 +96,7 @@ namespace Fujify.Tests
         {
             string? root = GreyCardGroundTruthSupport.FindRepoRoot();
             if (root == null) return null;
-            string dir = Path.Combine(root);
+            string dir = Path.Combine(root, "test_files");
             return Directory.Exists(dir) ? dir : null;
         }
 

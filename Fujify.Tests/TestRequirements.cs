@@ -80,7 +80,9 @@ namespace Fujify.Tests
             string reason = WithDetail(component, detail);
             if (RequireNative)
             {
-                Record("native", reason);
+                // A strict failure is not a skip: keeping it out of the ledger
+                // means the runner's "native skips remained" warning only
+                // reports guards that genuinely skipped.
                 output?.WriteLine($"REQUIRED: native {reason} is unavailable.");
                 throw new XunitException(
                     $"{RequireNativeVariable}=1 requires the {reason} native dependency, " +
@@ -179,9 +181,11 @@ namespace Fujify.Tests
                 Counts.TryGetValue(key, out int count);
                 Counts[key] = count + 1;
                 InstallExitHook();
+                // Keep the file append under the same lock: the batched
+                // runner reads the file after exit, but CI may run several
+                // test collections in one process.
+                AppendLedgerLine($"SKIP\t{Sanitize(kind)}\t{Sanitize(reason)}");
             }
-
-            AppendLedgerLine($"SKIP\t{Sanitize(kind)}\t{Sanitize(reason)}");
         }
 
         private static void InstallExitHook()
@@ -270,16 +274,6 @@ namespace Fujify.Tests
                 {
                     return new Dictionary<string, int>(Counts, StringComparer.Ordinal);
                 }
-            }
-        }
-
-        /// <summary>Test-only: clears the ledger so helper tests stay isolated.</summary>
-        internal static void ResetLedgerForTests()
-        {
-            lock (Sync)
-            {
-                Counts.Clear();
-                _total = 0;
             }
         }
     }

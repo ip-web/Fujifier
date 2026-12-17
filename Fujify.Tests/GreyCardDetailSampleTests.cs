@@ -266,10 +266,17 @@ namespace Fujify.Tests
     [Trait("Category", "Slow")]
     public class GreyCardDenoiseStageTests : IClassFixture<GcAfterClassFixture>
     {
+        private readonly ITestOutputHelper _output;
+
+        public GreyCardDenoiseStageTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         [Fact]
         public void LuminanceNoiseReduction_ReducesFineNoiseOnAFlatField()
         {
-            if (!TestRequirements.Native(null, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             const int width = 64, height = 64;
             var buffer = new float[width * height * 3];

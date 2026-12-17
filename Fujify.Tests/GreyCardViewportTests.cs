@@ -263,7 +263,7 @@ namespace Fujify.Tests
             if (!TestRequirements.Gpu(_output, "usable viewport adapter", caps.AdapterPresent != 0 && caps.ShaderCompiled != 0)) return;
             string? root = Environment.GetEnvironmentVariable("FUJIFY_ASSET_ROOT");
             if (string.IsNullOrWhiteSpace(root) ||
-                !Directory.Exists(Path.Combine(root)))
+                !Directory.Exists(Path.Combine(root, "test_files")))
             {
                 root = FindRepoRoot();
             }
@@ -455,7 +455,7 @@ namespace Fujify.Tests
             if (adapter == null || !TestRequirements.Gpu(_output, "renderable/filterable 16-bit float intermediate", adapter.Float16Renderable && adapter.Float16Filterable)) return;
             string? root = Environment.GetEnvironmentVariable("FUJIFY_ASSET_ROOT");
             if (string.IsNullOrWhiteSpace(root) ||
-                !Directory.Exists(Path.Combine(root)))
+                !Directory.Exists(Path.Combine(root, "test_files")))
             {
                 root = FindRepoRoot();
             }
@@ -724,7 +724,7 @@ namespace Fujify.Tests
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
             while (dir != null)
             {
-                if (Directory.Exists(Path.Combine(dir.FullName)) &&
+                if (Directory.Exists(Path.Combine(dir.FullName, "test_files")) &&
                     File.Exists(Path.Combine(dir.FullName, "FujifyNET.sln")))
                 {
                     return dir.FullName;
