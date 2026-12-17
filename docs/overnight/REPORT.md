@@ -247,3 +247,4 @@ Post-merge strict gate after Export controller: 161/161 classes exit 0, 27 fixtu
 ### IX-001 Sections controller extraction — merged 15:19 (17 Dec)
 
 - EditorSectionsController (764 lines, 18-member host interface) owns accordion/inspector/mobile layout/tab state, 11 commands and notification helpers; Sections.cs 344→232, MobileLayout 407→132 forwarders, main 6785. 4 files +947/-582; source 1b7283d, merge d37f858, tag owner/sections-controller -> cf7666f; review PASS WITH COMMENTS (surface/forwarder notes). Targeted 12 classes exit0; byte6. Remaining: Retouch, Masking.
+Post-merge strict gate after Sections controller: 161/161 classes exit 0, 27 fixture/platform/GPU skips, no native skips.
