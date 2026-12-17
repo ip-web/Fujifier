@@ -1,6 +1,6 @@
 # Overnight fix report - FujifyNET code-review plan
 
-Status: **review queue complete; owner-decision implementation in progress** at 2026-12-17 01:25 Europe/Paris. All queue batches processed; user accepted all owner-choice recommendations. Lifetime L3, L2, L1 and ABI v10 are merged. Accepted UX, CI/release and flagged follow-up decisions remain. Current tip: overnight/integration after docs commits.
+Status: **review queue complete; owner-decision implementation in progress** at 2026-12-17 02:37 Europe/Paris. All queue batches processed; user accepted all owner-choice recommendations. Lifetime L3, L2, L1, ABI v10 and UX1 merged. Accepted UX U2–U4, CI/release and follow-up decisions remain. Current tip: overnight/integration after docs commits.
 
 Master was **not** modified (still `1154c28`); nothing was pushed. `overnight/integration` branches from `master` @ `1154c28` and every merged batch is a `--no-ff` merge tagged `overnight/batch-<id>`.
 
@@ -159,3 +159,10 @@ The user accepted all owner-choice recommendations on 2026-12-16 and authorised 
 - Source `1f59695`, merge `05f0b5b`, tag `owner/lifetime-l1` -> `4c22010`; dry-check exit 0, tree `e1b5882d...`. 8 files, 3 commits.
 - Gate: Debug 0 warnings, 36 changed/related classes exit 0, first smoke had only environmental missing native DLL (fixed by Release rebuild), rerun SMOKE 137/137 exit 0 (272.8 s), post-merge integration SMOKE 137/137 exit 0 (319.3 s), Native TRX 44/44, byte identity 6/6; independent review PASS WITH COMMENTS.
 - Comments: scope CTS not cancelled; untracked render can ensure viewport after dispose; import semaphore/processing task shutdown race; AttachEvents visibility; OSShutdown/MainWindow close edge cases; App static roots remain; existing 42/79 test VM sites still undisposed (H2-002 leak not fully closed); test robustness. Deviations: camera/semaphore gates not disposed, no mobile exit hook, no test-site migration.
+
+### UX1 (accepted decisions) — merged 02:37 (17 Dec)
+
+- Debounced settings (400 ms timer, flush on close/focus/suspend); Preferences Close = PersistAll (no revert); one SettingsService.Shared in-process; UserAlerts + WarningToastHost for settings/catalog/export-metadata save failures; catalog debounce 1500 ms, flush on close/mobile suspend.
+- Source `3a43003`, merge `16c64f4`, tag `owner/ux1` -> `8a957b9`; dry-check exit 0, tree `0fef6897...`. 39 files, 3 commits.
+- Gate: Debug 0 warnings, 17 targeted classes, full SMOKE 138/138 exit 0 (557.3 s), byte identity 6/6; independent review PASS WITH COMMENTS.
+- Comments: toast below modal/panel z-order; catalog save race with debounce; non-zero ExifTool exit not warned; OS close flush doesn't PersistAll; UI-thread test order dependence; global Shared test isolation; SaveFailed no production subscriber; alerts before host attach suppressed; redundant flushes; iOS suspend guard.
