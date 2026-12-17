@@ -1,6 +1,6 @@
 # Overnight fix report - FujifyNET code-review plan
 
-Status: **review queue complete; owner-decision implementation in progress** at 2026-12-17 06:26 Europe/Paris. All queue batches processed; user accepted all owner-choice recommendations. Lifetime L3/L2/L1, ABI v10, UX1–UX4, vendor D6, X-T4 follow-up and installer trust merged. Remaining: release/CI and small follow-ups. Current tip: overnight/integration after docs commits.
+Status: **review queue complete; owner-decision implementation in progress** at 2026-12-17 07:35 Europe/Paris. All queue batches processed; user accepted all owner-choice recommendations. Lifetime L3/L2/L1, ABI v10, UX1–UX4, vendor D6, X-T4 follow-up, installer trust and FileProvider follow-up merged. Release pipeline is in review; remaining CI/test/localization and refactor accepted work. Current tip: overnight/integration after docs commits.
 
 Master was **not** modified (still `1154c28`); nothing was pushed. `overnight/integration` branches from `master` @ `1154c28` and every merged batch is a `--no-ff` merge tagged `overnight/batch-<id>`.
 
@@ -206,3 +206,8 @@ The user accepted all owner-choice recommendations on 2026-12-16 and authorised 
 - Source `7cea1f5`, merge `b40b61f`, tag `owner/installer-trust` -> `463c49f`, dry tree `a3d6d5f0...`; 30 files, +3028/-262.
 - Gate: Debug 0, 8 affected classes exit 0, SMOKE 140/140 (295.9 s), Native 44/44, byte6/6; review PASS WITH COMMENTS.
 - Comments: temp dir permissions, final-hash TOCTOU, signer extraction/WinVerifyTrust dual-signature nuance, evaluator default arm, ParseVersion negatives, macOS hardening, generator limit divergence. Owner-blocked: manifest hosting, Windows cert/publisher pin, Apple cert/TeamID (empty pins block launch by design).
+
+### Follow-up Android FileProvider sharing — merged 07:35 (17 Dec)
+
+- Narrow roots kept; FileSharePreparation (served-root predicate, collision-safe copy, age/size cleanup with 10-min min-age) + MainActivity share preparation for all 4 sites; failure Toast; camera fallback Documents; live-list snapshot; 19 tests. Source `a66c62a`, merge `45d08b8`, tag `owner/fileprovider-share` -> `0865df1`, dry tree `1794dfea...`. 7 files, +1244/-168.
+- Gate: core + Android Debug 0 warnings; 8 targeted classes exit0; SMOKE 141/141 (316.4s); post-fix targeted 8 classes exit0; byte6/6. Review PASS after min-age floor fix; remaining comments retention heuristic/10min edge, minor race, English-only new key, device verification manual.
