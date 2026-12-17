@@ -32,6 +32,11 @@
                       Condition="Exists('..\native\greycard_ffi\FINGERPRINT.txt')" />
     <!-- S-L3: the lensfun snapshot travels as embedded resources so a
          head or a test reads it without an Avalonia asset loader. -->
+    <!-- The translation review manifest is the single source of truth for
+         which languages still contain machine translations; the language
+         picker badge and the localization tests both read it. -->
+    <EmbeddedResource Include="Localization\translation-review.json"
+                      LogicalName="Fujifier.Localization.translation-review.json" />
     <EmbeddedResource Include="Assets\Lensfun\version_2.zip"
                       LogicalName="Fujifier.Lensfun.version_2.zip" />
     <EmbeddedResource Include="Assets\Lensfun\LENSFUN_SNAPSHOT.json"
