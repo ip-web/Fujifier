@@ -101,7 +101,26 @@ namespace Fujify.ViewModels
             }
             return ViewportWarmPolicy.FitFrameKey(
                 imageKey!, photo.EditParameters, photo.BaseLiftEv,
-                viewportWidth, viewportHeight);
+                viewportWidth, viewportHeight, FitDisplayStateKey());
+        }
+
+        /// <summary>
+        /// Everything besides the edit and the viewport size that changes the
+        /// fit bitmap: a mask overlay, the point-colour preview, compare,
+        /// before/after and crop. The same values are captured when a frame is
+        /// rendered and compared when it is stored or applied, so a cached
+        /// frame can never be shown for a different overlay.
+        /// </summary>
+        private string FitDisplayStateKey()
+        {
+            bool compare = IsComparingOriginal;
+            return ViewportWarmPolicy.DisplayStateKey(
+                compare,
+                compare ? null : GetActiveMaskOverlayId(),
+                compare ? null : GetVisualizePointColorTarget(),
+                MaskOverlayStyleMode,
+                IsBeforeAfterActive,
+                IsCropMode);
         }
 
         /// <summary>
@@ -338,8 +357,9 @@ namespace Fujify.ViewModels
             string path, RawEditParameters edit, float baseLift,
             int viewportWidth, int viewportHeight, CancellationToken ct)
         {
+            string displayState = FitDisplayStateKey();
             string key = ViewportWarmPolicy.FitFrameKey(
-                path, edit, baseLift, viewportWidth, viewportHeight);
+                path, edit, baseLift, viewportWidth, viewportHeight, displayState);
             if (IsFitFrameCacheValid(key))
             {
                 return;

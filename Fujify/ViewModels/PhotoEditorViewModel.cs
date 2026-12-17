@@ -6061,10 +6061,14 @@ namespace Fujify.ViewModels
                 // The fit frame is what a zoom-out shows: keep it (and the
                 // exact state it was drawn for) so leaving 100 % needs no
                 // render. The key carries the whole edit, finish-only fields
-                // included.
+                // included, and the display state that also changes the bitmap
+                // (mask overlay, point colour, compare, before/after, crop).
                 string? fitCacheKey = !compare
                     ? ViewportWarmPolicy.FitFrameKey(
-                        photo.FilePath, snapshot, baseLift, fitVpW, fitVpH)
+                        photo.FilePath, snapshot, baseLift, fitVpW, fitVpH,
+                        ViewportWarmPolicy.DisplayStateKey(
+                            compare, overlayMaskId, visualizePointColor,
+                            MaskOverlayStyleMode, IsBeforeAfterActive, IsCropMode))
                     : null;
 
                 UiDispatch.Post(() =>

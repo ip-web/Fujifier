@@ -19,6 +19,7 @@
 
 using System;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 
 namespace Fujify.Services.PhotoEditor
@@ -75,7 +76,9 @@ namespace Fujify.Services.PhotoEditor
 
         /// <summary>
         /// The identity of one fit-view frame: the image, the whole edit, the
-        /// base exposure the render applies and the viewport it was drawn at.
+        /// base exposure the render applies, the viewport it was drawn at and
+        /// the display state (mask overlay, point colour, compare,
+        /// before/after) that changes the drawn bitmap for the same edit.
         /// Two frames with the same key are interchangeable on screen.
         /// </summary>
         internal static string FitFrameKey(
@@ -83,10 +86,60 @@ namespace Fujify.Services.PhotoEditor
             RawEditParameters edit,
             float baseLiftEv,
             int viewportWidth,
-            int viewportHeight) =>
+            int viewportHeight,
+            string displayState = "") =>
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"{imageKey}|{baseLiftEv:F3}|{Math.Max(1, viewportWidth)}x{Math.Max(1, viewportHeight)}|{FullEditKey(edit)}");
+                $"{imageKey}|{baseLiftEv:F3}|{Math.Max(1, viewportWidth)}x{Math.Max(1, viewportHeight)}|{displayState}|{FullEditKey(edit)}");
+
+        /// <summary>
+        /// The display state a fit frame is drawn for on top of the edit: the
+        /// mask overlay, the point-colour preview, compare, before/after, crop
+        /// and the overlay style all change the bitmap
+        /// <c>RenderActivePreviewAsync</c> produces without changing the edit
+        /// or the viewport size. A cached frame is only reused when this
+        /// matches too.
+        /// </summary>
+        internal static string DisplayStateKey(
+            bool compare,
+            string? overlayMaskId,
+            PointColorTarget? pointColor,
+            MaskOverlayStyle overlayStyle,
+            bool beforeAfter,
+            bool cropMode)
+        {
+            var builder = new StringBuilder(80);
+            builder.Append(compare ? 'C' : '-');
+            builder.Append(beforeAfter ? 'B' : '-');
+            builder.Append(cropMode ? 'R' : '-');
+            builder.Append('|').Append((int)overlayStyle);
+            builder.Append('|').Append(overlayMaskId ?? "-");
+            builder.Append('|');
+            if (pointColor == null)
+            {
+                builder.Append('-');
+            }
+            else
+            {
+                builder.Append(pointColor.Id)
+                    .Append(':').Append(Number(pointColor.Lum))
+                    .Append(':').Append(Number(pointColor.Chroma))
+                    .Append(':').Append(Number(pointColor.HueDeg))
+                    .Append(':').Append(pointColor.SwatchHex)
+                    .Append(':').Append(Number(pointColor.HueShift))
+                    .Append(':').Append(Number(pointColor.SatShift))
+                    .Append(':').Append(Number(pointColor.LumShift))
+                    .Append(':').Append(Number(pointColor.Variance))
+                    .Append(':').Append(Number(pointColor.Range))
+                    .Append(':').Append(Number(pointColor.HueRange))
+                    .Append(':').Append(Number(pointColor.SatRange))
+                    .Append(':').Append(Number(pointColor.LumRange));
+            }
+            return builder.ToString();
+        }
+
+        private static string Number(float value) =>
+            value.ToString("F4", CultureInfo.InvariantCulture);
     }
 
     /// <summary>
