@@ -1,6 +1,6 @@
 # Overnight fix report - FujifyNET code-review plan
 
-Status: **review queue complete; owner-decision implementation in progress** at 2026-12-17 05:03 Europe/Paris. All queue batches processed; user accepted all owner-choice recommendations. Lifetime L3/L2/L1, ABI v10, UX1, vendored D6-002, UX2, X-T4 seam follow-up and UX3 merged. Accepted UX U4, CI/release and follow-up decisions remain. Current tip: overnight/integration after docs commits.
+Status: **review queue complete; owner-decision implementation in progress** at 2026-12-17 05:55 Europe/Paris. All queue batches processed; user accepted all owner-choice recommendations. Lifetime L3/L2/L1, ABI v10, UX1–UX4, vendor D6 and X-T4 follow-up merged. CI/release and remaining follow-ups in progress. Current tip: overnight/integration after docs commits.
 
 Master was **not** modified (still `1154c28`); nothing was pushed. `overnight/integration` branches from `master` @ `1154c28` and every merged batch is a `--no-ff` merge tagged `overnight/batch-<id>`.
 
@@ -192,3 +192,10 @@ The user accepted all owner-choice recommendations on 2026-12-16 and authorised 
 - Source `163714b`, merge `18d3138`, tag `owner/ux3` -> `97bef595...`, dry tree `15d0bc06...`. 16 files, 3 commits +629/-141.
 - Gate: Debug 0, 13 affected classes, SMOKE 139/139 (305.1 s; post-merge 330.9 s), Native 44/44, byte 6/6; independent review PASS WITH COMMENTS.
 - Comments: queue advancement only CloseModal; posted-show race; CloseModal license instance; English-only a11y names; partial XAML test; CancelButtonContent language change; rapid third shutter; ad still between summary/cooldown. Deviations: six view files only, no new loc keys, queue only summary/cooldown.
+
+### UX4 (accepted decisions) — merged 05:55 (17 Dec)
+
+- IP-002 virtualization: all five photo grids now ItemsRepeater + UniformGridLayout (filmstrip horizontal StackLayout). Deviation: added official Avalonia.Controls.ItemsRepeater 12.0.0 NuGet package because ItemsRepeater is not in Avalonia 12.1.2 core.
+- Source `2a8137b`, merge `67f61ec`, tag `owner/ux4` -> `0a0eb24`, dry tree `81c3c6fb...`. 9 files, 5 commits +170/-50.
+- Gate: Debug 0, 10 affected classes, SMOKE 140/140 (304.8 s), Native 44/44, byte 6/6; review PASS WITH COMMENTS.
+- Comments: gallery MinItemHeight 112 may clip ~120 tile; sizing changes; static-only tests; package semver assumption; scroll anchoring; manual visual check needed.
