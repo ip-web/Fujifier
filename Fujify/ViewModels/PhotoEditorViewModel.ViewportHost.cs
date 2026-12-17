@@ -382,6 +382,11 @@ namespace Fujify.ViewModels
         internal Task? HostDragTaskForTests => _hostDragTask;
         internal string? InteractiveCpuReasonForTests => _interactiveCpuReason;
 
+        /// <summary>The clamped ROI rect of the last host drag frame that was
+        /// posted: the overlay and the drawn pixels describe the same source
+        /// region. Null until a host ROI frame has been shown.</summary>
+        internal (int X, int Y, int Width, int Height)? LastHostDragRoiForTests { get; private set; }
+
         /// <summary>Starts a drag: the reference edit every frame is
         /// classified against, and a clean host-drag state.</summary>
         private void BeginHostDragTracking()
@@ -526,6 +531,7 @@ namespace Fujify.ViewModels
                     }
                     if (!TryBuildHostDragRequest(
                             out ViewportHostRequest request, out bool roiBitmap,
+                            out (int X, int Y, int Width, int Height) roiRect,
                             out EditorPhotoItem? photo, out long generation))
                     {
                         break;
@@ -559,7 +565,7 @@ namespace Fujify.ViewModels
                     if (result.Frame != null)
                     {
                         PostHostDragFrame(
-                            result.Frame, roiBitmap, photo!, generation, elapsedMs);
+                            result.Frame, roiBitmap, roiRect, photo!, generation, elapsedMs);
                         if (!_hostDragDirty) break;
                         continue;
                     }
@@ -601,11 +607,13 @@ namespace Fujify.ViewModels
         private bool TryBuildHostDragRequest(
             out ViewportHostRequest request,
             out bool roiBitmap,
+            out (int X, int Y, int Width, int Height) roiRect,
             out EditorPhotoItem? photo,
             out long generation)
         {
             request = null!;
             roiBitmap = false;
+            roiRect = default;
             photo = null;
             generation = 0;
             EditorPhotoItem? item = SelectedPhoto;
@@ -632,12 +640,20 @@ namespace Fujify.ViewModels
                 {
                     return false;
                 }
-                RoiHostView(roiW, roiH, out int targetWidth, out int targetHeight, out float zoom);
+                // The same clamp the settle path applies (RenderRegionPreviewAsync):
+                // the overlay rect and the drawn frame must describe the same
+                // source region.
+                int x0 = Math.Clamp(roiX, 0, Math.Max(0, _activeFullRaw.Width - 1));
+                int y0 = Math.Clamp(roiY, 0, Math.Max(0, _activeFullRaw.Height - 1));
+                int wOut = Math.Clamp(roiW, 1, _activeFullRaw.Width - x0);
+                int hOut = Math.Clamp(roiH, 1, _activeFullRaw.Height - y0);
+                RoiHostView(wOut, hOut, out int targetWidth, out int targetHeight, out float zoom);
                 request = BuildHostRequest(
                     greyFull, edit, baseLift, targetWidth, targetHeight, zoom,
-                    roiX + roiW / 2f, roiY + roiH / 2f, (ulong)gen,
+                    x0 + wOut / 2f, y0 + hOut / 2f, (ulong)gen,
                     ViewportHostRole.Roi, interactive: true);
                 roiBitmap = true;
+                roiRect = (x0, y0, wOut, hOut);
             }
             else
             {
@@ -662,7 +678,8 @@ namespace Fujify.ViewModels
         }
 
         private void PostHostDragFrame(
-            PreviewFrame frame, bool roiBitmap, EditorPhotoItem photo,
+            PreviewFrame frame, bool roiBitmap,
+            (int X, int Y, int Width, int Height) roiRect, EditorPhotoItem photo,
             long generation, double elapsedMs)
         {
             RenderedPhotoResult rendered = frame.ToRenderedPhotoResult();
@@ -681,6 +698,11 @@ namespace Fujify.ViewModels
                 WriteableBitmap bitmap = GetOrCreateDragWriteableBitmap(rendered);
                 if (roiBitmap)
                 {
+                    RoiLeft = roiRect.X;
+                    RoiTop = roiRect.Y;
+                    RoiWidth = roiRect.Width;
+                    RoiHeight = roiRect.Height;
+                    LastHostDragRoiForTests = roiRect;
                     RoiPreviewBitmap = bitmap;
                 }
                 else
