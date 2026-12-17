@@ -235,7 +235,25 @@ namespace Fujify.Tests
                 ?? throw new MissingMethodException("RenderRegionPreviewAsync");
             _ = gen;
             long current = CurrentGeneration(vm);
-            var task = (Task)method.Invoke(vm, new object?[] { current, x, y, w, h, false })!;
+            // The private method gained optional trailing parameters (Part 4:
+            // forceRetouchFull, viewOnly, allowOverscan). Reflection does not
+            // fill optional parameters, so build the full argument list from
+            // the method's own signature and use each parameter's declared
+            // default; the five leading values are the ones this helper drives.
+            ParameterInfo[] parameters = method.GetParameters();
+            var args = new object?[parameters.Length];
+            args[0] = current;
+            args[1] = x;
+            args[2] = y;
+            args[3] = w;
+            args[4] = h;
+            for (int i = 5; i < parameters.Length; i++)
+            {
+                args[i] = parameters[i].HasDefaultValue
+                    ? parameters[i].DefaultValue
+                    : Type.Missing;
+            }
+            var task = (Task)method.Invoke(vm, args)!;
             await task;
         }
 
