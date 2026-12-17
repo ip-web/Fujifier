@@ -438,6 +438,8 @@ namespace Fujify.ViewModels
             _sections.PropertyChanged += OnSectionsPropertyChanged;
             _retouch = new EditorRetouchController(this);
             _retouch.PropertyChanged += OnRetouchPropertyChanged;
+            _mask = new EditorMaskController(this);
+            _mask.PropertyChanged += OnMaskPropertyChanged;
             _export = new EditorExportController(this);
             _export.PropertyChanged += OnExportPropertyChanged;
             _export.LoadExportDefaultsFromSettings();
