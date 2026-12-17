@@ -377,7 +377,11 @@ namespace Fujify.Tests
         [Fact]
         public async Task StagingDirectoryAndStagedFile_AreOwnerOnlyOnUnix()
         {
-            if (OperatingSystem.IsWindows()) return;
+            if (OperatingSystem.IsWindows())
+            {
+                TestRequirements.Platform(null, "Unix file permissions", supported: false);
+                return;
+            }
 
             string baseDir = NewDir("staging_perms");
             var previous = DialogService.PlatformStagingDirectoryResolver;

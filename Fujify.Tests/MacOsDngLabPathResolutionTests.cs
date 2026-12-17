@@ -21,7 +21,7 @@ namespace Fujify.Tests
             string? path = method.Invoke(null, null) as string;
 
             // Only macOS ships a bundled dnglab CLI; Windows uses the in-process FFI.
-            if (!RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) return;
+            if (!TestRequirements.Platform(null, "macOS", RuntimeInformation.IsOSPlatform(OSPlatform.OSX))) return;
 
             Assert.False(string.IsNullOrWhiteSpace(path), "macOS must resolve its bundled or system dnglab CLI.");
             Assert.True(File.Exists(path), $"Resolved path '{path}' must exist.");

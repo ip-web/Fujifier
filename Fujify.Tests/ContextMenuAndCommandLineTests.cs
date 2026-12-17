@@ -109,10 +109,7 @@ namespace Fujify.Tests
             // Register/unregister are not informational: they mutate the platform
             // integration. On Windows run them against the in-memory registry so this
             // test never edits the machine's real context-menu entries.
-            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
-                return;
-            }
+            if (!TestRequirements.Platform(null, "Windows", RuntimeInformation.IsOSPlatform(OSPlatform.Windows))) return;
 
             using var scope = new RegistryTestScope();
             Assert.Equal(0, CliRunner.Run(new CommandLineArgs { UnregisterContextMenu = true }));
@@ -562,10 +559,7 @@ namespace Fujify.Tests
         [Fact]
         public void Win32RegistryProvider_ScratchKeyRoundTrip_WhenExplicitlyEnabled()
         {
-            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
-                return; // Windows-only test
-            }
+            if (!TestRequirements.Platform(null, "Windows", RuntimeInformation.IsOSPlatform(OSPlatform.Windows))) return;
             if (Environment.GetEnvironmentVariable("FUJIFIER_REAL_REGISTRY_TESTS") != "1")
             {
                 return; // Opt-in: never touch the real registry by default.

@@ -51,9 +51,9 @@ namespace Fujify.Tests
         [Fact]
         public async Task ZeroFineShiftEqualsThePreMoveMasterHash()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = RawPath("Canon-EOS-D60.CRW");
-            if (raw == null) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
             await using var engine = new GreyCardRenderEngine();
             using IOpenImage image = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 320));
@@ -73,9 +73,9 @@ namespace Fujify.Tests
         [Fact]
         public async Task RedShiftWarmsAndBlueShiftCools()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = RawPath("Canon-EOS-D60.CRW");
-            if (raw == null) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
             await using var engine = new GreyCardRenderEngine();
             using IOpenImage image = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 320));
@@ -108,9 +108,9 @@ namespace Fujify.Tests
         [Fact]
         public async Task UnknownAsShotSkipsTheShiftAndNotifies()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = RawPath("Canon-EOS-D60.CRW");
-            if (raw == null) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
             await using var engine = new GreyCardRenderEngine();
             string? notice = null;

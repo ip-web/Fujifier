@@ -91,7 +91,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task TheTwoPassIsTheCheaperViewOnlyFrameAt26And61Megapixels()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             var adapter = GreyCardNative.QueryViewportAdapter();
             if (adapter == null || !adapter.Present || !adapter.ShaderCompiled ||
                 !adapter.Float16Renderable || !adapter.Float16Filterable)
@@ -104,11 +104,7 @@ namespace Fujify.Tests
             {
                 lutPath = new OfficialLutService().ResolveLutFilePath(FilmProfileId.Provia);
             }
-            if (lutPath == null || !File.Exists(lutPath))
-            {
-                _output.WriteLine("SKIPPED: the official LUT is local-only and absent");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, lutPath, "official LUT")) return;
             byte[] lutBytes = File.ReadAllBytes(lutPath);
             _output.WriteLine(
                 "adapter: {0} ({1}/{2}), 2D {3}",

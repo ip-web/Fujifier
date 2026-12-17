@@ -345,10 +345,7 @@ namespace Fujify.Tests
             var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             string rootDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\..\.."));
             string? cr2Path = Directory.GetFiles(rootDir, "*.CR2").FirstOrDefault();
-            if (string.IsNullOrEmpty(cr2Path) || !File.Exists(cr2Path))
-            {
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, cr2Path, "Canon-5D-Mark-IV.CR2")) return;
 
             var thumbService = new Services.ThumbnailService();
             var metaService = new Services.MetadataService();

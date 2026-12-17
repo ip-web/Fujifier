@@ -46,7 +46,7 @@ namespace Fujify.Tests
         public void AcrosAndColorChrome_At12And24And45Megapixels()
         {
             if (Environment.GetEnvironmentVariable("FUJIFY_S33_TIMING") != "1") return;
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             (string Label, uint Stage, float Amount)[] stages =
             {

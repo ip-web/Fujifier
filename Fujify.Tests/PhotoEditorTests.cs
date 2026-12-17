@@ -12,6 +12,7 @@ using Fujify.Services;
 using Fujify.Services.PhotoEditor;
 using Fujify.ViewModels;
 using SkiaSharp;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -19,6 +20,13 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class PhotoEditorTests : IClassFixture<GcAfterClassFixture>
     {
+        private readonly ITestOutputHelper _output;
+
+        public PhotoEditorTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         private static string? FindRepoRoot()
         {
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
@@ -388,7 +396,7 @@ namespace Fujify.Tests
         [Fact]
         public void LensfunNative_SearchMatchAndManualCorrection_TransformsPixelsCleanly()
         {
-            if (!DngLabNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
             var profiles = DngLabNative.SearchLensfunProfiles("35mm", "Sony");
             Assert.NotEmpty(profiles);
 
@@ -455,7 +463,7 @@ namespace Fujify.Tests
         [Fact]
         public void LensfunNative_UnknownLens_LeavesPixelsAndWarns()
         {
-            if (!DngLabNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
             const int w = 32, h = 24;
             var pixels = new float[w * h * 3];
             Array.Fill(pixels, 0.2f);
@@ -1272,10 +1280,7 @@ namespace Fujify.Tests
         [Fact]
         public void ImageExportEncoders_EncodeHeic_WritesValidContainerOnWindows()
         {
-            if (!OperatingSystem.IsWindows())
-            {
-                return;
-            }
+            if (!TestRequirements.Platform(_output, "Windows", OperatingSystem.IsWindows())) return;
 
             string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_heic_test_{Guid.NewGuid():N}");
             Directory.CreateDirectory(tempDir);
@@ -1309,10 +1314,7 @@ namespace Fujify.Tests
         [Fact]
         public void ImageExportEncoders_WicHeicQuality_ChangesTheEncodedSize()
         {
-            if (!OperatingSystem.IsWindows())
-            {
-                return;
-            }
+            if (!TestRequirements.Platform(_output, "Windows", OperatingSystem.IsWindows())) return;
 
             string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_wicq_test_{Guid.NewGuid():N}");
             Directory.CreateDirectory(tempDir);

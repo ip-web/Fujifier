@@ -50,17 +50,9 @@ namespace Fujify.Tests
         [Fact]
         public async Task GreyCardOpenNikonZ6_DecodesLinearlyWithoutFujifyAdapter()
         {
-            if (!DngLabNative.IsAvailable)
-            {
-                _output.WriteLine("DngLabNative unavailable; skipped.");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
             string? raw = RawPath("Nikon-Z6.NEF");
-            if (raw == null)
-            {
-                _output.WriteLine("Nikon-Z6.NEF missing; skipped.");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, raw, "Nikon-Z6.NEF")) return;
             AvaloniaTestHost.EnsureInitialized();
 
             var grey = new GreyCardSeam();
@@ -94,17 +86,9 @@ grey);
         [Fact]
         public async Task GreyCardFullResolution_CanonCrw_DecodesLinearlyWithoutFujifyAdapter()
         {
-            if (!DngLabNative.IsAvailable)
-            {
-                _output.WriteLine("DngLabNative unavailable; skipped.");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
             string? raw = RawPath("Canon-EOS-D60.CRW");
-            if (raw == null)
-            {
-                _output.WriteLine("Canon-EOS-D60.CRW missing; skipped.");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
             AvaloniaTestHost.EnsureInitialized();
 
             var grey = new GreyCardSeam();
@@ -135,17 +119,9 @@ grey);
         [Fact]
         public async Task ThrowingBaseLift_DisposesTheOpenedImage()
         {
-            if (!DngLabNative.IsAvailable)
-            {
-                _output.WriteLine("DngLabNative unavailable; skipped.");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
             string? raw = RawPath("Nikon-Z6.NEF");
-            if (raw == null)
-            {
-                _output.WriteLine("Nikon-Z6.NEF missing; skipped.");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, raw, "Nikon-Z6.NEF")) return;
             AvaloniaTestHost.EnsureInitialized();
 
             var grey = new GreyCardSeam { ThrowOnBaseLift = true };

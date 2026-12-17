@@ -71,33 +71,25 @@ namespace Fujify.Tests
         [Fact]
         public async Task TheHostSinglePassAndTheCpuPathAt26Megapixels()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             var adapter = GreyCardNative.QueryViewportAdapter();
-            if (adapter == null || !adapter.Present || !adapter.ShaderCompiled)
-            {
-                _output.WriteLine("SKIPPED: no usable viewport adapter");
-                return;
-            }
+            if (adapter == null || !TestRequirements.Gpu(_output, "usable viewport adapter", adapter.Present && adapter.ShaderCompiled)) return;
 
             string? root = Environment.GetEnvironmentVariable("FUJIFY_ASSET_ROOT");
             if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(Path.Combine(root, "test_files")))
             {
                 root = FindRepoRoot();
             }
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Fujifilm-X-T4.RAF");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
             string? lutPath = Environment.GetEnvironmentVariable("FUJIFY_LUT_PATH");
             if (string.IsNullOrWhiteSpace(lutPath) || !File.Exists(lutPath))
             {
                 lutPath = new OfficialLutService().ResolveLutFilePath(FilmProfileId.Provia);
             }
-            if (lutPath == null || !File.Exists(lutPath))
-            {
-                _output.WriteLine("SKIPPED: the official LUT is local-only and absent");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, lutPath, "official LUT")) return;
 
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(
@@ -145,11 +137,7 @@ namespace Fujify.Tests
                     request with { Generation = 2 }, CancellationToken.None);
             }
             first.Stop();
-            if (firstFrame.Frame == null)
-            {
-                _output.WriteLine("SKIPPED: the host refused the 26 MP source: " + firstFrame.FallbackReason);
-                return;
-            }
+            if (!TestRequirements.Gpu(_output, "26 MP viewport source", firstFrame.Frame != null, firstFrame.FallbackReason)) return;
             _output.WriteLine(
                 "host single-pass: first frame {0:F1} ms (develop + upload + draw + read back, {1} B)",
                 first.Elapsed.TotalMilliseconds, firstFrame.ReadbackBytes);

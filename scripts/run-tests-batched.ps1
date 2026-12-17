@@ -11,7 +11,14 @@
 #   pwsh scripts/run-tests-batched.ps1 -Category Study                  # opt-in studies
 #   pwsh scripts/run-tests-batched.ps1 -All                             # full gate
 #   pwsh scripts/run-tests-batched.ps1 -Class GreyCardParityTests -NoBuild
-#   pwsh scripts/run-tests-batched.ps1 -All -Serial                     # one at a time
+#   pwsh scripts/run-tests-batched.ps1 -All -Serial                      # one at a time
+#   pwsh scripts/run-tests-batched.ps1 -RequireNative                    # missing native deps fail
+#
+# -RequireNative (or FUJIFY_REQUIRE_NATIVE=1) turns a missing native library
+# into a test failure instead of a silent skip. Every test class also gets a
+# skip ledger: guards routed through Fujify.Tests/TestRequirements.cs append
+# their reasons to per-class files that are aggregated and printed here, so a
+# fully skipped run still shows what did not run.
 
 param(
     [string]$Configuration = "Release",
@@ -22,10 +29,14 @@ param(
     [string[]]$Class = @(),
     [switch]$All,
     [int]$LightParallel = 3,
-    [switch]$Serial
+    [switch]$Serial,
+    [switch]$RequireNative
 )
 
 $ErrorActionPreference = "Stop"
+# The environment variable is honored too, so CI can set it without changing
+# the command line. The switch wins when both are present.
+$requireNative = $RequireNative -or $env:FUJIFY_REQUIRE_NATIVE -eq '1'
 $root = Split-Path -Parent $PSScriptRoot
 $testProject = Join-Path $root "Fujify.Tests/Fujify.Tests.csproj"
 $testSource = Join-Path $root "Fujify.Tests"
@@ -140,7 +151,7 @@ $csvDir = Split-Path -Parent $csvFull
 if ($csvDir -and -not (Test-Path $csvDir)) {
     New-Item -ItemType Directory -Path $csvDir | Out-Null
 }
-"Class,ExitCode,WallTimeSeconds,ManagedPeakBytes,LohPeakBytes,WorkingSetPeakBytes" | Set-Content $csvFull
+"Class,ExitCode,WallTimeSeconds,ManagedPeakBytes,LohPeakBytes,WorkingSetPeakBytes,SkipCount" | Set-Content $csvFull
 
 $logDir = Join-Path ([System.IO.Path]::GetTempPath()) "fujify-batch-$PID"
 New-Item -ItemType Directory -Path $logDir -Force | Out-Null
@@ -199,7 +210,8 @@ function Start-ClassRun {
     param([string]$Name)
 
     $memFile = Join-Path ([System.IO.Path]::GetTempPath()) "fujify-test-memory-$PID-$Name.txt"
-    Remove-Item $memFile -ErrorAction SilentlyContinue
+    $ledgerFile = Join-Path ([System.IO.Path]::GetTempPath()) "fujify-test-skips-$PID-$Name.txt"
+    Remove-Item $memFile, $ledgerFile -ErrorAction SilentlyContinue
     $log = Join-Path $logDir "$Name.log"
     $filter = "FullyQualifiedName~Fujify.Tests.$Name."
     $testArgs = @(
@@ -209,19 +221,23 @@ function Start-ClassRun {
         '--blame-hang-dump-type', 'none', '--', 'xunit.parallelizeTestCollections=false'
     )
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $childEnvironment = @{
+        FUJIFY_TEST_MEMORY_LOG = $memFile
+        # The process exits after this class, so a blocking compacting GC
+        # in GcAfterClassFixture buys nothing and can cost tens of seconds.
+        FUJIFY_TEST_CLASS_PER_PROCESS = '1'
+        FUJIFY_SKIP_LEDGER = $ledgerFile
+    }
+    if ($requireNative) { $childEnvironment['FUJIFY_REQUIRE_NATIVE'] = '1' }
     $proc = Start-Process -FilePath 'dotnet' -ArgumentList $testArgs -WorkingDirectory $root `
         -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err" `
-        -Environment @{
-            FUJIFY_TEST_MEMORY_LOG = $memFile
-            # The process exits after this class, so a blocking compacting GC
-            # in GcAfterClassFixture buys nothing and can cost tens of seconds.
-            FUJIFY_TEST_CLASS_PER_PROCESS = '1'
-        }
+        -Environment $childEnvironment
     return [pscustomobject]@{
         Name = $Name
         Proc = $proc
         Watch = $watch
         MemFile = $memFile
+        LedgerFile = $ledgerFile
         Log = $log
         Started = Get-Date
         PeakWs = 0L
@@ -259,17 +275,34 @@ function Complete-ClassRun {
     }
     if ($ws -eq 0) { $ws = $Run.PeakWs }
 
+    # TestRequirements appends one line per skipped check while the test host
+    # runs, so the ledger is complete once the process has exited.
+    $skipReasons = @()
+    if (Test-Path $Run.LedgerFile) {
+        foreach ($ledgerLine in Get-Content $Run.LedgerFile -ErrorAction SilentlyContinue) {
+            if ($ledgerLine -notlike "SKIP`t*") { continue }
+            $parts = $ledgerLine -split "`t"
+            $skipReasons += if ($parts.Length -ge 3) { "$($parts[1]):$($parts[2])" } else { $ledgerLine }
+        }
+    }
+    $skipCount = $skipReasons.Count
+    $skipSummary = ($skipReasons | Group-Object | Sort-Object Count -Descending |
+        ForEach-Object { "$($_.Name)=$($_.Count)" }) -join '; '
+
     $seconds = [math]::Round($Run.Watch.Elapsed.TotalSeconds, 3)
     $secondsText = $seconds.ToString("F3", [System.Globalization.CultureInfo]::InvariantCulture)
-    Write-Host ("{0,-42} exit={1} time={2,7:F1}s managed={3,8:F1} MB loh={4,8:F1} MB ws={5,8:F1} MB" -f `
-        $Run.Name, $code, $seconds, ($managed / 1MB), ($loh / 1MB), ($ws / 1MB))
+    Write-Host ("{0,-42} exit={1} time={2,7:F1}s managed={3,8:F1} MB loh={4,8:F1} MB ws={5,8:F1} MB skips={6}" -f `
+        $Run.Name, $code, $seconds, ($managed / 1MB), ($loh / 1MB), ($ws / 1MB), $skipCount)
+    if ($skipCount -gt 0) {
+        Write-Host ("  skips: {0}" -f $skipSummary) -ForegroundColor Yellow
+    }
     if ($code -ne 0) {
         Write-Host ("  log: {0}" -f $Run.Log) -ForegroundColor Red
     }
     else {
         Remove-Item $Run.Log, "$($Run.Log).err" -ErrorAction SilentlyContinue
     }
-    Remove-Item $Run.MemFile -ErrorAction SilentlyContinue
+    Remove-Item $Run.MemFile, $Run.LedgerFile -ErrorAction SilentlyContinue
 
     return [pscustomobject]@{
         Class = $Run.Name
@@ -278,6 +311,8 @@ function Complete-ClassRun {
         ManagedPeakBytes = $managed
         LohPeakBytes = $loh
         WorkingSetPeakBytes = $ws
+        SkipCount = $skipCount
+        SkipReasons = $skipReasons
     }
 }
 
@@ -318,13 +353,27 @@ foreach ($name in $heavy) {
 
 foreach ($result in @($results | Sort-Object Class)) {
     if ($result.ExitCode -ne 0) { $failures++ }
-    "$($result.Class),$($result.ExitCode),$($result.WallTimeSeconds),$($result.ManagedPeakBytes),$($result.LohPeakBytes),$($result.WorkingSetPeakBytes)" |
+    "$($result.Class),$($result.ExitCode),$($result.WallTimeSeconds),$($result.ManagedPeakBytes),$($result.LohPeakBytes),$($result.WorkingSetPeakBytes),$($result.SkipCount)" |
         Add-Content $csvFull
 }
 
 $suiteWatch.Stop()
 Write-Host ""
 Write-Host ("Total wall time: {0:F1}s across {1} class runs" -f $suiteWatch.Elapsed.TotalSeconds, $results.Count)
+$allSkipReasons = @($results | ForEach-Object { $_.SkipReasons })
+Write-Host ("Skipped checks: {0}" -f $allSkipReasons.Count)
+$allSkipReasons | Group-Object | Sort-Object Count -Descending | ForEach-Object {
+    Write-Host ("  {0,5}x {1}" -f $_.Count, $_.Name)
+}
+if ($requireNative) {
+    $nativeSkips = @($allSkipReasons | Where-Object { $_ -like 'native:*' })
+    if ($nativeSkips.Count -gt 0) {
+        Write-Host ("WARNING: {0} native skip(s) remained in strict mode; a fixture guard may run before the native guard." -f $nativeSkips.Count) -ForegroundColor Yellow
+    }
+    else {
+        Write-Host "Strict native mode: no native dependency was skipped."
+    }
+}
 Write-Host "CSV: $csvFull"
 if ($failures -ne 0) {
     Write-Host "$failures class run(s) failed or aborted."

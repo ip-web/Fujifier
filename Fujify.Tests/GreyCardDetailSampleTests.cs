@@ -49,14 +49,14 @@ namespace Fujify.Tests
         [InlineData("Nikon-Z6.NEF")]
         public async Task ControlsMoveInTheIntendedDirection(string name)
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = GreyCardGroundTruthSupport.FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", name);
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
             await using var engine = new GreyCardRenderEngine();
-            if (!engine.Capabilities.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard engine", engine.Capabilities.IsAvailable)) return;
             using var image = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));
             float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
             var (tw, th) = GreyCardGroundTruthSupport.ScaleTo(
@@ -269,7 +269,7 @@ namespace Fujify.Tests
         [Fact]
         public void LuminanceNoiseReduction_ReducesFineNoiseOnAFlatField()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(null, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             const int width = 64, height = 64;
             var buffer = new float[width * height * 3];

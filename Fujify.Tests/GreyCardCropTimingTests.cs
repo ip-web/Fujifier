@@ -50,11 +50,11 @@ namespace Fujify.Tests
         public async Task FirstRoiLatencyAndPeak(string name)
         {
             if (Environment.GetEnvironmentVariable("FUJIFY_S27_TIMING") != "1") return;
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", name);
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
             foreach (bool crop in new[] { true, false })
             {

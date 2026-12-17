@@ -24,6 +24,7 @@ using System.Text;
 using System.Text.Json;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -31,6 +32,13 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class GreyCardEditMapperTests
     {
+        private readonly ITestOutputHelper _output;
+
+        public GreyCardEditMapperTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         [Fact]
         public void RoundTripKeepsTheNeutralSubset()
         {
@@ -1349,7 +1357,7 @@ namespace Fujify.Tests
         [Fact]
         public async System.Threading.Tasks.Task JsonIsAcceptedByGreyCardItself()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             var edit = new RawEditParameters
             {

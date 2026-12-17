@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Fujify.Models;
 using Fujify.Services;
 using Fujify.ViewModels;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -15,9 +16,11 @@ namespace Fujify.Tests
     {
         private readonly string _sampleArw;
         private readonly string _tempDng;
+        private readonly ITestOutputHelper _output;
 
-        public MetadataAndConversionTests()
+        public MetadataAndConversionTests(ITestOutputHelper output)
         {
+            _output = output;
             string rootDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
             _sampleArw = Path.Combine(rootDir, "DSC00381.ARW");
             _tempDng = Path.Combine(Path.GetTempPath(), $"fujify_test_{Guid.NewGuid():N}.dng");
@@ -37,7 +40,7 @@ namespace Fujify.Tests
         [Fact]
         public void DngLabNative_ShouldBeAvailableAndExportVersion()
         {
-            if (!DngLabNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
             Assert.True(DngLabNative.IsAvailable, "DngLabNative should load dnglab_ffi successfully.");
             string? version = DngLabNative.GetVersion();
             Assert.NotNull(version);
@@ -119,7 +122,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task Concurrent_NativeConversions_ShouldNotCrash()
         {
-            if (!File.Exists(_sampleArw)) return;
+            if (!TestRequirements.Fixture(_output, _sampleArw)) return;
             int count = 12;
             var tasks = new System.Collections.Generic.List<Task<(bool Success, string? ErrorMessage)>>();
             var tempFiles = new System.Collections.Generic.List<string>();
@@ -164,7 +167,7 @@ namespace Fujify.Tests
         public void DngLabNative_ShouldHandlePanicInducingFileWithoutCrashing()
         {
             string panasonicRaw = @"D:\Users\isisk\Documents\test sony\test files\raws\panasonic\RAW_PANASONIC_DMC_LX3.RW2";
-            if (!File.Exists(panasonicRaw)) return;
+            if (!TestRequirements.Fixture(_output, panasonicRaw)) return;
 
             string outDng = Path.Combine(Path.GetTempPath(), $"lx3_test_{Guid.NewGuid():N}.dng");
             try
@@ -196,7 +199,7 @@ namespace Fujify.Tests
         [Fact]
         public void RawMetadataReader_And_MetadataService_ShouldExtractExifDataFromRaw()
         {
-            if (!File.Exists(_sampleArw)) return;
+            if (!TestRequirements.Fixture(_output, _sampleArw)) return;
 
             // 1. Test RawMetadataReader.TryGetExifData directly
             var directExif = RawMetadataReader.TryGetExifData(_sampleArw);
@@ -688,7 +691,7 @@ namespace Fujify.Tests
         public async Task DngLabNative_ConvertFile_ShouldSucceedForPentaxK200D()
         {
             string k200dPath = @"D:\Users\isisk\Documents\test sony\test files\raws\pentax\k200d\RAW_PENTAX_K200D.PEF";
-            if (!File.Exists(k200dPath)) return;
+            if (!TestRequirements.Fixture(_output, k200dPath)) return;
 
             string outDng = Path.Combine(Path.GetTempPath(), $"k200d_test_{Guid.NewGuid():N}.dng");
             try
@@ -708,7 +711,7 @@ namespace Fujify.Tests
         public void ReadCameraMakeAndModel_MinoltaMrw_ShouldExtractMakeModelAndExif()
         {
             string mrwPath = @"D:\Users\isisk\Documents\test sony\test files\raws\minolta\5d\RAW_MINOLTA_5D.MRW";
-            if (!File.Exists(mrwPath)) return;
+            if (!TestRequirements.Fixture(_output, mrwPath)) return;
 
             string? dngEditorResult = DngMetadataEditor.ReadCameraMakeAndModel(mrwPath);
             Assert.Equal("KONICA MINOLTA DYNAX 5D", dngEditorResult);
@@ -736,7 +739,7 @@ namespace Fujify.Tests
         public async Task DngLabNative_ConvertFile_ShouldSucceedForMinolta5D()
         {
             string mrwPath = @"D:\Users\isisk\Documents\test sony\test files\raws\minolta\5d\RAW_MINOLTA_5D.MRW";
-            if (!File.Exists(mrwPath)) return;
+            if (!TestRequirements.Fixture(_output, mrwPath)) return;
 
             string outDng = Path.Combine(Path.GetTempPath(), $"minolta_5d_test_{Guid.NewGuid():N}.dng");
             try
@@ -760,7 +763,7 @@ namespace Fujify.Tests
         public async Task DngLabNative_ConvertFile_ShouldSucceedForLeafAptus22()
         {
             string mosPath = @"D:\Users\isisk\Documents\test sony\test files\raws\leaf\aptus22\RAW_LEAF_APTUS_22.MOS";
-            if (!File.Exists(mosPath)) return;
+            if (!TestRequirements.Fixture(_output, mosPath)) return;
 
             string outDng = Path.Combine(Path.GetTempPath(), $"leaf_aptus_test_{Guid.NewGuid():N}.dng");
             try
@@ -780,7 +783,7 @@ namespace Fujify.Tests
         public async Task DngLabNative_ConvertFile_CanonPro70_ShouldReturnClearCygmError()
         {
             string pro70Path = @"D:\Users\isisk\Documents\test sony\test files\raws\canon\pro70\RAW_CANON_PRO70_SRGB.CRW";
-            if (!File.Exists(pro70Path)) return;
+            if (!TestRequirements.Fixture(_output, pro70Path)) return;
 
             string outDng = Path.Combine(Path.GetTempPath(), $"canon_pro70_test_{Guid.NewGuid():N}.dng");
             try

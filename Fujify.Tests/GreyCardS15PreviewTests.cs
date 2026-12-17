@@ -46,7 +46,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task Capabilities_ReportRoiDraftAndPreview()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             await using var engine = new GreyCardRenderEngine();
             Assert.True(engine.Capabilities.IsAvailable);
             Assert.True(engine.Capabilities.SupportsPreview);
@@ -58,14 +58,14 @@ namespace Fujify.Tests
         [Fact]
         public async Task DebugLinearRoi_ReadsTheSameRectangle()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
             await using var engine = new GreyCardRenderEngine();
-            if (!engine.Capabilities.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard engine", engine.Capabilities.IsAvailable)) return;
             using var image = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));
             int w = image.Metadata.DisplayWidth;
             int h = image.Metadata.DisplayHeight;
@@ -152,14 +152,14 @@ namespace Fujify.Tests
         [InlineData("Fujifilm-X-T4.RAF")]
         public async Task Roi_CropsTheSameWorkingPicture(string name)
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", name);
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
             await using var engine = new GreyCardRenderEngine();
-            if (!engine.Capabilities.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard engine", engine.Capabilities.IsAvailable)) return;
             var edit = NeutralEdit();
             using var image = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));
 
@@ -211,14 +211,14 @@ namespace Fujify.Tests
         [Fact]
         public async Task FullOpen_KeepsTheDevelopForFinishOnlyChanges()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
             await using var engine = new GreyCardRenderEngine();
-            if (!engine.Capabilities.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard engine", engine.Capabilities.IsAvailable)) return;
             using var image = await engine.OpenAsync(raw, new RenderOpenOptions(DecodeFullResolution: true));
             var greyImage = (GreyCardOpenImage)image;
             ulong before = GreyCardNative.gc_image_memory(greyImage.Handle);
@@ -251,14 +251,14 @@ namespace Fujify.Tests
         [InlineData("Nikon-Z6.NEF")]
         public async Task DraftAndRoiLatency(string name)
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", name);
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
             await using var engine = new GreyCardRenderEngine();
-            if (!engine.Capabilities.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard engine", engine.Capabilities.IsAvailable)) return;
             using var image = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));
             var edit = NeutralEdit();
 
@@ -317,15 +317,15 @@ namespace Fujify.Tests
         [Fact]
         public async Task DisplayLinear_IsServedByTheSelectedEngineAndFallback()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
             await using (var engine = new GreyCardRenderEngine())
             {
-                if (!engine.Capabilities.IsAvailable) return;
+                if (!TestRequirements.Native(_output, "GreyCard engine", engine.Capabilities.IsAvailable)) return;
                 using var image = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));
                 var linear = await engine.RenderDisplayLinearAsync(
                     image, NeutralEdit(), 0f, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint,

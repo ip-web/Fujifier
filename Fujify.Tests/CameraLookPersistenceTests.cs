@@ -29,6 +29,7 @@ using Fujify.Services.Camera.Fotufilm;
 using Fujify.Services.Camera.Spektrafilm;
 using Fujify.Services.PhotoEditor;
 using Fujify.ViewModels;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -43,9 +44,11 @@ namespace Fujify.Tests
     public sealed class CameraLookPersistenceTests : IDisposable
     {
         private readonly string _testDir;
+        private readonly ITestOutputHelper _output;
 
-        public CameraLookPersistenceTests()
+        public CameraLookPersistenceTests(ITestOutputHelper output)
         {
+            _output = output;
             _testDir = Path.Combine(Path.GetTempPath(), $"FujifyCameraLook_{Guid.NewGuid():N}");
             Directory.CreateDirectory(_testDir);
         }
@@ -602,7 +605,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task FotufilmTuningEdit_PersistsAndRestoresTheStockDocument()
         {
-            if (!FotufilmNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "Fotufilm", FotufilmNative.IsAvailable, FotufilmNative.LoadError)) return;
 
             var settings = new SettingsService(SettingsPath);
             using (var vm = CreateVm(settings))

@@ -21,6 +21,7 @@ using System;
 using System.IO;
 using System.Threading.Tasks;
 using Fujify.Services.PhotoEditor;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -36,12 +37,19 @@ namespace Fujify.Tests
     [Trait("Category", "Slow")]
     public class GreyCardLensTests : IClassFixture<GcAfterClassFixture>
     {
+        private readonly ITestOutputHelper _output;
+
+        public GreyCardLensTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         [Fact]
         public async Task ExactLensIsMatchedAndApplied()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = Raw("Fujifilm-X-T4.RAF");
-            if (raw == null) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw);
             var image = Assert.IsType<GreyCardOpenImage>(opened);
@@ -59,9 +67,9 @@ namespace Fujify.Tests
         [Fact]
         public async Task ApproximateNameIsShownButNotAppliedUntilPicked()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = Raw("Panasonic-G9.RW2");
-            if (raw == null) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw);
             var image = Assert.IsType<GreyCardOpenImage>(opened);
@@ -83,9 +91,9 @@ namespace Fujify.Tests
         [Fact]
         public async Task ManualOverrideUsesThePickedLens()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = Raw("Fujifilm-X-T4.RAF");
-            if (raw == null) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw);
             var image = Assert.IsType<GreyCardOpenImage>(opened);
@@ -101,9 +109,9 @@ namespace Fujify.Tests
         [Fact]
         public async Task CorrectionOffLeavesThePictureUncorrected()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = Raw("Fujifilm-X-T4.RAF");
-            if (raw == null) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw);
             var image = Assert.IsType<GreyCardOpenImage>(opened);
@@ -117,9 +125,9 @@ namespace Fujify.Tests
         [Fact]
         public async Task AFileTheSnapshotLacksCorrectsNothing()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = Raw("DJI-Mavic-3-Pro.DNG");
-            if (raw == null) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw);
             var image = Assert.IsType<GreyCardOpenImage>(opened);
@@ -133,9 +141,9 @@ namespace Fujify.Tests
         [Fact]
         public async Task D60And60DAreDifferentBodies()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = Raw("Canon-EOS-D60.CRW");
-            if (raw == null) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw);
             var image = Assert.IsType<GreyCardOpenImage>(opened);
@@ -146,9 +154,9 @@ namespace Fujify.Tests
         [Fact]
         public async Task LensAppliesOverCropRotationStraightenAndKeystone()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = Raw("Fujifilm-X-T4.RAF");
-            if (raw == null) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw);
             var image = Assert.IsType<GreyCardOpenImage>(opened);

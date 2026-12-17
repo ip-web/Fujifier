@@ -44,11 +44,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task GreyCard_ThumbnailTiming_AllRenderableFilmProfiles()
         {
-            if (!GreyCardNative.IsAvailable)
-            {
-                _output.WriteLine("GreyCardNative unavailable; skipped.");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             foreach (string name in new[] { "Nikon-Z6.NEF", "Canon-EOS-D60.CRW" })
             {

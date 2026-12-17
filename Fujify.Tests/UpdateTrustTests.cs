@@ -1021,7 +1021,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task PlatformSignatureVerifier_UnsignedFile_IsNotValid()
         {
-            if (!OperatingSystem.IsWindows()) return;
+            if (!TestRequirements.Platform(null, "Windows", OperatingSystem.IsWindows())) return;
 
             string file = CreateTempFile(Encoding.ASCII.GetBytes("not a signed executable"), "unsigned.exe");
             InstallerSignatureInfo result = await new PlatformInstallerSignatureVerifier()

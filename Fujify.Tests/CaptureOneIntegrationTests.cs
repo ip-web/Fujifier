@@ -150,7 +150,7 @@ namespace Fujify.Tests
         }
 
         private void SkipMissing(string what) =>
-            _output.WriteLine("SKIPPED: missing test fixture " + what);
+            TestRequirements.Fixture(_output, null, what);
 
         [Fact]
         public void AppSettings_CaptureOneDefaults_AreCorrect()
@@ -179,7 +179,7 @@ namespace Fujify.Tests
         [Fact]
         public void RafConverterService_LocatesBinary_OnSupportedPlatforms()
         {
-            if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess) return;
+            if (!TestRequirements.Platform(_output, "Windows x64", OperatingSystem.IsWindows() && Environment.Is64BitProcess)) return;
 
             string? path = RafConverterService.FindRaw2RafPath();
             if (path != null)
@@ -574,11 +574,8 @@ namespace Fujify.Tests
         {
             string? containerRaf = TestFile("Fujifilm-X-T4.RAF");
             string? sourceRaw = TestFile("Sony-a7III.ARW");
-            if (containerRaf == null || sourceRaw == null)
-            {
-                SkipMissing("Fujifilm-X-T4.RAF and/or Sony-a7III.ARW");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, containerRaf, "Fujifilm-X-T4.RAF")) return;
+            if (!TestRequirements.Fixture(_output, sourceRaw, "Sony-a7III.ARW")) return;
 
             string tempDir = NewTempDirectory("inject_test");
             try
@@ -618,11 +615,7 @@ namespace Fujify.Tests
         public void RafMetadataModifier_PatchModelOnly_PreservesExistingShootingMetadata()
         {
             string? containerRaf = TestFile("Fujifilm-X-T4.RAF");
-            if (containerRaf == null)
-            {
-                SkipMissing("Fujifilm-X-T4.RAF");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, containerRaf, "Fujifilm-X-T4.RAF")) return;
 
             string tempDir = NewTempDirectory("patch_model_test");
             try
@@ -657,11 +650,7 @@ namespace Fujify.Tests
         public async Task RafConverterService_PatchModelAsync_UsesInProcessModifier()
         {
             string? containerRaf = TestFile("Fujifilm-X-T4.RAF");
-            if (containerRaf == null)
-            {
-                SkipMissing("Fujifilm-X-T4.RAF");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, containerRaf, "Fujifilm-X-T4.RAF")) return;
 
             string tempDir = NewTempDirectory("async_patch");
             try
@@ -687,11 +676,7 @@ namespace Fujify.Tests
         public void RafMetadataModifier_ExtractExifInfo_ExtractsAccuratelyFromVariousRaws()
         {
             string? testDir = TestFilesDirectory();
-            if (testDir == null)
-            {
-                SkipMissing("test_files directory");
-                return;
-            }
+            if (!TestRequirements.DirectoryExists(_output, testDir, "test_files")) return;
 
             // 1. Sony ARW
             string arwPath = Path.Combine(testDir, "Sony-a7III.ARW");
@@ -736,11 +721,7 @@ namespace Fujify.Tests
         public void ExtractExifInfo_ExtractsLensesAndShootingMetadata_ForDiverseRawFormats()
         {
             string? testDir = TestFilesDirectory();
-            if (testDir == null)
-            {
-                SkipMissing("test_files directory");
-                return;
-            }
+            if (!TestRequirements.DirectoryExists(_output, testDir, "test_files")) return;
 
             // 1. Panasonic RW2 (embedded JPEG MakerNotes)
             string panasonicPath = Path.Combine(testDir, "Panasonic-G9.RW2");
@@ -785,11 +766,8 @@ namespace Fujify.Tests
         {
             string? container = TestFile("Fujifilm-X-T4.RAF");
             string? testDir = TestFilesDirectory();
-            if (container == null || testDir == null)
-            {
-                SkipMissing("test_files directory / Fujifilm-X-T4.RAF");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, container, "Fujifilm-X-T4.RAF")) return;
+            if (!TestRequirements.DirectoryExists(_output, testDir, "test_files")) return;
 
             const string donorLens = "XF16-55mmF2.8 R LM WR";
             string tempDir = NewTempDirectory("Fujify_Inject_Test");
@@ -888,11 +866,8 @@ namespace Fujify.Tests
         {
             string? cr2Path = TestFile("Canon-5D-Mark-IV.CR2");
             string? container = TestFile("Fujifilm-X-T4.RAF");
-            if (cr2Path == null || container == null)
-            {
-                SkipMissing("Canon-5D-Mark-IV.CR2 and/or Fujifilm-X-T4.RAF");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, cr2Path, "Canon-5D-Mark-IV.CR2")) return;
+            if (!TestRequirements.Fixture(_output, container, "Fujifilm-X-T4.RAF")) return;
 
             // 1. Verify ExtractExifInfo on Canon 5D Mark IV
             var info = RafMetadataModifier.ExtractExifInfo(cr2Path);
@@ -936,11 +911,8 @@ namespace Fujify.Tests
         {
             string? sonyPath = TestFile("Sony-a7III.ARW");
             string? container = TestFile("Fujifilm-X-T4.RAF");
-            if (sonyPath == null || container == null)
-            {
-                SkipMissing("Sony-a7III.ARW and/or Fujifilm-X-T4.RAF");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, sonyPath, "Sony-a7III.ARW")) return;
+            if (!TestRequirements.Fixture(_output, container, "Fujifilm-X-T4.RAF")) return;
 
             string tempDir = NewTempDirectory("Sony_inject");
             try
@@ -975,11 +947,8 @@ namespace Fujify.Tests
         {
             string? cr2Path = TestFile("Canon-5D-Mark-IV.CR2");
             string? container = TestFile("Fujifilm-X-T4.RAF");
-            if (cr2Path == null || container == null)
-            {
-                SkipMissing("Canon-5D-Mark-IV.CR2 and/or Fujifilm-X-T4.RAF");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, cr2Path, "Canon-5D-Mark-IV.CR2")) return;
+            if (!TestRequirements.Fixture(_output, container, "Fujifilm-X-T4.RAF")) return;
 
             string tempDir = NewTempDirectory("Erase_tags");
             try
@@ -1091,11 +1060,8 @@ namespace Fujify.Tests
         {
             string? dng = TestFile("DJI-Mavic-3-Pro.DNG");
             string? raf = TestFile("Fujifilm-X-T4.RAF");
-            if (dng == null || raf == null)
-            {
-                SkipMissing("DJI-Mavic-3-Pro.DNG and/or Fujifilm-X-T4.RAF");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, dng, "DJI-Mavic-3-Pro.DNG")) return;
+            if (!TestRequirements.Fixture(_output, raf, "Fujifilm-X-T4.RAF")) return;
 
             string tempDir = NewTempDirectory("DngToRaf");
             try
@@ -1117,17 +1083,9 @@ namespace Fujify.Tests
         public void ReprocessTestFilesFujified_Safe()
         {
             string? testDir = TestFilesDirectory();
-            if (testDir == null)
-            {
-                SkipMissing("test_files directory");
-                return;
-            }
+            if (!TestRequirements.DirectoryExists(_output, testDir, "test_files")) return;
             string fujifiedDir = Path.Combine(testDir, "test_files fujified");
-            if (!Directory.Exists(fujifiedDir))
-            {
-                SkipMissing("test_files fujified directory");
-                return;
-            }
+            if (!TestRequirements.DirectoryExists(_output, fujifiedDir, "test_files/fujified")) return;
 
             string tempDir = NewTempDirectory("reprocess_fujified");
             try
@@ -1160,11 +1118,7 @@ namespace Fujify.Tests
         public void RafConverterService_InspectContainerStatic_DetectsXTransSensorFromBinaryCfa()
         {
             string? xt4Raf = TestFile("Fujifilm-X-T4.RAF");
-            if (xt4Raf == null)
-            {
-                SkipMissing("Fujifilm-X-T4.RAF");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, xt4Raf, "Fujifilm-X-T4.RAF")) return;
 
             if (File.Exists(xt4Raf))
             {
@@ -1180,12 +1134,7 @@ namespace Fujify.Tests
         public void RafConverterService_InspectContainerStatic_DetectsBayerSensorFromBinaryCfa()
         {
             string? containerDir = ContainerSamplesDirectory();
-            if (containerDir == null)
-            {
-                _output.WriteLine("SKIPPED: no Bayer RAF container fixture " +
-                                  "(set FUJIFY_TEST_RAF_CONTAINER_DIR or test_files/containers)");
-                return;
-            }
+            if (!TestRequirements.DirectoryExists(_output, containerDir, "Bayer RAF container fixtures")) return;
             string xt200 = Path.Combine(containerDir, "X-T200_ISO_200.RAF");
             string gfx50 = Path.Combine(containerDir, "Fuji_GFX50S_II_-_Compressed.RAF");
             bool found = false;
@@ -1267,7 +1216,7 @@ namespace Fujify.Tests
         [Fact]
         public void Raw2RafNative_IsAvailable_AndReturnsValidVersion()
         {
-            if (!Raw2RafNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "Raw2Raf", Raw2RafNative.IsAvailable, Raw2RafNative.LoadError)) return;
             string? version = Raw2RafNative.GetVersion();
             Assert.NotNull(version);
             Assert.Contains("1.0.1", version);
@@ -1276,7 +1225,7 @@ namespace Fujify.Tests
         [Fact]
         public void Raw2RafNative_ConvertFile_HandlesInvalidOrNonexistentInputSafely()
         {
-            if (!Raw2RafNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "Raw2Raf", Raw2RafNative.IsAvailable, Raw2RafNative.LoadError)) return;
             var (success, error) = Raw2RafNative.ConvertFile(
                 @"C:\nonexistent_path\fake_raw.arw",
                 @"C:\nonexistent_path\output.raf",
@@ -1291,7 +1240,7 @@ namespace Fujify.Tests
         public void RafConverterService_IsAvailable_ReturnsTrueWhenNativeOrCliAvailable()
         {
             var service = new RafConverterService();
-            if (!service.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "RafConverterService", service.IsAvailable)) return;
             string? pathOrMode = service.GetRaw2RafPath();
             Assert.NotNull(pathOrMode);
             Assert.Contains("raw2raf", pathOrMode, StringComparison.OrdinalIgnoreCase);
@@ -1300,22 +1249,14 @@ namespace Fujify.Tests
         [Fact]
         public void Raw2RafNative_ConvertFile_ConvertsBayerRawInProcessSuccessfully()
         {
-            if (!Raw2RafNative.IsAvailable)
-            {
-                _output.WriteLine("SKIPPED: raw2raf_ffi is not available");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "Raw2Raf", Raw2RafNative.IsAvailable, Raw2RafNative.LoadError)) return;
             string? containerDir = ContainerSamplesDirectory();
             string? sourceRaw = TestFile("Sony-a7III.ARW");
             string? container = containerDir == null
                 ? null
                 : Path.Combine(containerDir, "X-T200_ISO_200.RAF");
-            if (container == null || !File.Exists(container) || sourceRaw == null)
-            {
-                _output.WriteLine("SKIPPED: no Bayer RAF container fixture or Sony-a7III.ARW " +
-                                  "(set FUJIFY_TEST_RAF_CONTAINER_DIR or test_files/containers)");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, container, "Bayer RAF container")) return;
+            if (!TestRequirements.Fixture(_output, sourceRaw, "Sony-a7III.ARW")) return;
 
             string tempDir = NewTempDirectory("native_test");
             try

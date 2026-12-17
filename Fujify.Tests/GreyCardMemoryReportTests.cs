@@ -24,6 +24,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Fujify.Services.PhotoEditor;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -37,13 +38,21 @@ namespace Fujify.Tests
     [Trait("Category", "Study")]
     public class GreyCardMemoryReportTests : IClassFixture<GcAfterClassFixture>
     {
+        private readonly ITestOutputHelper _output;
+
+        public GreyCardMemoryReportTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         [Fact]
         public async Task MeasureRealRawExportPeaks()
         {
             if (Environment.GetEnvironmentVariable("FUJIFY_S30_MEASURE") != "1") return;
-            if (!GreyCardNative.IsAvailable || !OperatingSystem.IsWindows()) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            if (!TestRequirements.Platform(_output, "Windows", OperatingSystem.IsWindows())) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
 
             var frames = new (string Label, string Path, string Mp)[]
             {

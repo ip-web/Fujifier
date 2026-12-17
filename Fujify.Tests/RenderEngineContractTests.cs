@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -25,6 +25,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -38,6 +39,13 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class RenderEngineContractTests : IClassFixture<GcAfterClassFixture>
     {
+        private readonly ITestOutputHelper _output;
+
+        public RenderEngineContractTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         [Fact]
         public void Factory_DefaultsToGreyCard()
         {
@@ -108,18 +116,12 @@ namespace Fujify.Tests
         public async Task GreyCardSelection_PreviewPrimary_OtherOperationsFallBack()
         {
             string? root = FindRepoRoot();
-            if (root == null)
-            {
-                return;
-            }
+            if (!TestRequirements.RepoRoot(_output, root)) return;
 
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw))
-            {
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             await using var engine = RenderEngineFactory.Create();
             Assert.Equal(RenderEngineKind.GreyCard, engine.Kind);

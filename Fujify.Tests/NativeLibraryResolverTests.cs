@@ -57,10 +57,7 @@ namespace Fujify.Tests
         [Fact]
         public void TryIOSStaticHandle_ShouldBeFalseOffIos()
         {
-            if (OperatingSystem.IsIOS())
-            {
-                return;
-            }
+            if (!TestRequirements.Platform(null, "non-iOS", !OperatingSystem.IsIOS())) return;
 
             Assert.False(NativeLibraryResolver.TryIOSStaticHandle("greycard_ffi", out IntPtr handle));
             Assert.Equal(IntPtr.Zero, handle);

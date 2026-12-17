@@ -54,23 +54,13 @@ namespace Fujify.Tests
         [InlineData("Nikon-Z6.NEF", "flog2", "1fe739e2a232f5753ba9b217ed951cff00e1ce2c0f22d4b23f717f8774fe0d86")]
         public async Task PreviewHashIsStable(string name, string mode, string expected)
         {
-            if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
-            {
-                // xUnit 2 has no dynamic skip; non-win-x64 platforms return after
-                // recording the reason in docs/engine-swap/S51_STAGE2_4.md.
-                _output.WriteLine("GreyCardByteIdentity gate is win-x64 only: the reference greycard_ffi.dll is a Windows x64 build.");
-                return;
-            }
-            if (!GreyCardRenderEngine.IsNativeAvailable)
-            {
-                _output.WriteLine("greycard_ffi is not available in this environment; the identity gate cannot run.");
-                return;
-            }
+            if (!TestRequirements.Platform(_output, "Windows x64", OperatingSystem.IsWindows() && RuntimeInformation.ProcessArchitecture == Architecture.X64)) return;
+            if (!TestRequirements.Native(_output, "GreyCard render engine", GreyCardRenderEngine.IsNativeAvailable)) return;
 
             string? root = Environment.GetEnvironmentVariable("FUJIFY_TEST_RAW_ROOT") ?? FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", name);
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
             await using var engine = new GreyCardRenderEngine();
             using var image = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));

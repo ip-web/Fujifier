@@ -208,12 +208,7 @@ namespace Fujify.Tests
             Assert.True(prior.Length > 0);
             Assert.All(stockJsons, json => Assert.Contains("\"id\"", json));
 
-            if (!FotufilmNative.IsAvailable)
-            {
-                _output.WriteLine("SKIPPED native install: fotufilm_ffi is unavailable (" +
-                                  (FotufilmNative.LoadError ?? "no load path") + ").");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "Fotufilm", FotufilmNative.IsAvailable, FotufilmNative.LoadError)) return;
 
             var service = FotufilmService.Instance;
             Assert.True(service.InstallOnce(out string? error), error ?? "install returned false");

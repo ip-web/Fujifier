@@ -150,12 +150,7 @@ namespace Fujify.Tests
         [Fact]
         public void ComposeOnSelectionYieldsASaneDisplaySrgbCube()
         {
-            if (!SpektrafilmNative.IsAvailable)
-            {
-                _output.WriteLine("SKIPPED compose: spektrafilm_ffi is unavailable (" +
-                                  (SpektrafilmService.Instance.AvailabilityError ?? "no load path") + ").");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "Spektrafilm", SpektrafilmNative.IsAvailable, SpektrafilmNative.LoadError)) return;
 
             string tempDir = Path.Combine(Path.GetTempPath(), $"spektra_compose_{Guid.NewGuid():N}");
             Directory.CreateDirectory(tempDir);
