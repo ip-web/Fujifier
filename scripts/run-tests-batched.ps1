@@ -13,9 +13,11 @@
 #   pwsh scripts/run-tests-batched.ps1 -Class GreyCardParityTests -NoBuild
 #   pwsh scripts/run-tests-batched.ps1 -All -Serial                      # one at a time
 #   pwsh scripts/run-tests-batched.ps1 -RequireNative                    # missing native deps fail
+#   pwsh scripts/run-tests-batched.ps1 -ResultsDirectory TestResults     # keep per-class TRX
 #
 # -RequireNative (or FUJIFY_REQUIRE_NATIVE=1) turns a missing native library
-# into a test failure instead of a silent skip. Every test class also gets a
+# into a test failure instead of a silent skip, and fails the whole run if any
+# native skip still reaches the ledger. Every test class also gets a
 # skip ledger: guards routed through Fujify.Tests/TestRequirements.cs append
 # their reasons to per-class files that are aggregated and printed here, so a
 # fully skipped run still shows what did not run.
@@ -30,7 +32,8 @@ param(
     [switch]$All,
     [int]$LightParallel = 3,
     [switch]$Serial,
-    [switch]$RequireNative
+    [switch]$RequireNative,
+    [string]$ResultsDirectory = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -151,6 +154,10 @@ $csvDir = Split-Path -Parent $csvFull
 if ($csvDir -and -not (Test-Path $csvDir)) {
     New-Item -ItemType Directory -Path $csvDir | Out-Null
 }
+$resultsFull = if ($ResultsDirectory) { Join-Path $root $ResultsDirectory } else { "" }
+if ($resultsFull -and -not (Test-Path $resultsFull)) {
+    New-Item -ItemType Directory -Path $resultsFull -Force | Out-Null
+}
 "Class,ExitCode,WallTimeSeconds,ManagedPeakBytes,LohPeakBytes,WorkingSetPeakBytes,SkipCount" | Set-Content $csvFull
 
 $logDir = Join-Path ([System.IO.Path]::GetTempPath()) "fujify-batch-$PID"
@@ -218,8 +225,14 @@ function Start-ClassRun {
         'test', $testProject, '-c', $Configuration, '--no-build',
         '--filter', $filter,
         '--blame-hang', '--blame-hang-timeout', "${HangTimeoutSeconds}s",
-        '--blame-hang-dump-type', 'none', '--', 'xunit.parallelizeTestCollections=false'
+        '--blame-hang-dump-type', 'none'
     )
+    if ($resultsFull) {
+        # Per-class TRX keeps the diagnostics the old single-process dotnet test
+        # step produced; the file name is the class so failures stay attributable.
+        $testArgs += @('--logger', "trx;LogFileName=$Name.trx", '--results-directory', $resultsFull)
+    }
+    $testArgs += @('--', 'xunit.parallelizeTestCollections=false')
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $childEnvironment = @{
         FUJIFY_TEST_MEMORY_LOG = $memFile
@@ -366,16 +379,22 @@ $allSkipReasons | Group-Object | Sort-Object Count -Descending | ForEach-Object 
     Write-Host ("  {0,5}x {1}" -f $_.Count, $_.Name)
 }
 if ($requireNative) {
-    $nativeSkips = @($allSkipReasons | Where-Object { $_ -like 'native:*' })
-    if ($nativeSkips.Count -gt 0) {
-        Write-Host ("WARNING: {0} native skip(s) remained in strict mode; a fixture guard may run before the native guard." -f $nativeSkips.Count) -ForegroundColor Yellow
+    $strictNativeSkips = @($allSkipReasons | Where-Object { $_ -like 'native:*' })
+    if ($strictNativeSkips.Count -gt 0) {
+        Write-Host ("ERROR: {0} native skip(s) remained in strict mode; a fixture guard may run before the native guard." -f $strictNativeSkips.Count) -ForegroundColor Red
     }
     else {
         Write-Host "Strict native mode: no native dependency was skipped."
     }
 }
+else {
+    $strictNativeSkips = @()
+}
 Write-Host "CSV: $csvFull"
-if ($failures -ne 0) {
-    Write-Host "$failures class run(s) failed or aborted."
+if ($failures -ne 0 -or $strictNativeSkips.Count -gt 0) {
+    if ($failures -ne 0) { Write-Host "$failures class run(s) failed or aborted." }
+    if ($strictNativeSkips.Count -gt 0) {
+        Write-Host "$($strictNativeSkips.Count) native skip(s) remained in strict mode."
+    }
     exit 1
 }

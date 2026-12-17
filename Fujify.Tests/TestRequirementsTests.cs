@@ -54,6 +54,20 @@ namespace Fujify.Tests
             }
         }
 
+        private static T WithEnvironmentVariable<T>(string name, string? value, Func<T> func)
+        {
+            string? previous = Environment.GetEnvironmentVariable(name);
+            Environment.SetEnvironmentVariable(name, value);
+            try
+            {
+                return func();
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(name, previous);
+            }
+        }
+
         private static int CountOf(string key)
         {
             return TestRequirements.RecordedSkips.TryGetValue(key, out int count) ? count : 0;
@@ -80,8 +94,11 @@ namespace Fujify.Tests
                 var output = new CapturingOutput();
                 int before = CountOf("native:GreyCard (test detail)");
 
-                bool usable = TestRequirements.Native(
-                    output, "GreyCard", available: false, detail: "test detail");
+                // Deliberate negative probe: keep it out of the runner's ledger
+                // so strict mode only reports real skipped dependencies.
+                bool usable = WithEnvironmentVariable(TestRequirements.LedgerPathVariable, null, () =>
+                    TestRequirements.Native(
+                        output, "GreyCard", available: false, detail: "test detail"));
 
                 Assert.False(usable);
                 Assert.Equal(before + 1, CountOf("native:GreyCard (test detail)"));
@@ -213,17 +230,21 @@ namespace Fujify.Tests
         [Fact]
         public void DumpSummary_WritesTheAggregatedCounts()
         {
-            WithEnvironmentVariable(TestRequirements.RequireNativeVariable, null, () =>
-            {
-                TestRequirements.Native(new CapturingOutput(), "SummaryProbe", available: false);
-            });
-
             TextWriter originalOut = Console.Out;
             var captured = new StringWriter();
             Console.SetOut(captured);
             try
             {
-                TestRequirements.DumpSummary();
+                // Deliberate negative probe: keep it out of the runner's ledger
+                // so strict mode only reports real skipped dependencies.
+                WithEnvironmentVariable(TestRequirements.LedgerPathVariable, null, () =>
+                {
+                    WithEnvironmentVariable(TestRequirements.RequireNativeVariable, null, () =>
+                    {
+                        TestRequirements.Native(new CapturingOutput(), "SummaryProbe", available: false);
+                    });
+                    TestRequirements.DumpSummary();
+                });
             }
             finally
             {
