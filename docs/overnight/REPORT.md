@@ -1,6 +1,6 @@
 # Overnight fix report - FujifyNET code-review plan
 
-Status: **review queue complete; owner-decision implementation in progress** at 2026-12-17 02:37 Europe/Paris. All queue batches processed; user accepted all owner-choice recommendations. Lifetime L3, L2, L1, ABI v10 and UX1 merged. Accepted UX U2–U4, CI/release and follow-up decisions remain. Current tip: overnight/integration after docs commits.
+Status: **review queue complete; owner-decision implementation in progress** at 2026-12-17 02:42 Europe/Paris. All queue batches processed; user accepted all owner-choice recommendations. Lifetime L3, L2, L1, ABI v10, UX1 and vendored D6-002 merged. Accepted UX U2–U4, CI/release and follow-up decisions remain. Current tip: overnight/integration after docs commits.
 
 Master was **not** modified (still `1154c28`); nothing was pushed. `overnight/integration` branches from `master` @ `1154c28` and every merged batch is a `--no-ff` merge tagged `overnight/batch-<id>`.
 
@@ -166,3 +166,10 @@ The user accepted all owner-choice recommendations on 2026-12-16 and authorised 
 - Source `3a43003`, merge `16c64f4`, tag `owner/ux1` -> `8a957b9`; dry-check exit 0, tree `0fef6897...`. 39 files, 3 commits.
 - Gate: Debug 0 warnings, 17 targeted classes, full SMOKE 138/138 exit 0 (557.3 s), byte identity 6/6; independent review PASS WITH COMMENTS.
 - Comments: toast below modal/panel z-order; catalog save race with debounce; non-zero ExifTool exit not warned; OS close flush doesn't PersistAll; UI-thread test order dependence; global Shared test isolation; SaveFailed no production subscriber; alerts before host attach suppressed; redundant flushes; iOS suspend guard.
+
+### Vendored D6-002 (accepted, live path only) — merged 02:42 (17 Dec)
+
+- New patch 0027 validates lensfun cropfactor/focal/calibration/ratios and LCP crop/aspect/scales; fingerprint 9f3e346a/snapshot 743 updated; ABI stays 10. D11B-002 (scopes key) and D5-001 (DNG preview allocation) are latent -> deferred per owner's only-live-paths condition.
+- Source `cbb259f`, merge `b91f689`, tag `owner/vendor-d6` -> `6613821`; dry-check exit 0, tree `768162c9...`. 12 files, 1 commit.
+- Gate: 54 greycard-lens tests; greycard_ffi 100 passed/2 ignored + patch_regression 28; lens snapshot counts unchanged; 8 targeted classes exit 0; SMOKE 137/137 (318.4 s); byte identity 6/6; independent review PASS WITH COMMENTS.
+- Comments: LCP parse still accepts some non-finite dims/factor; unreachable crop_factor fallback; brittle fixture equalities; pre-existing greycard-viewport test target compile break (unrelated).
