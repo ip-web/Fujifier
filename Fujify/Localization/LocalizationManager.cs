@@ -211,6 +211,7 @@ namespace Fujify.Localization
                 ["AlertSettingsSaveFailed"] = "Your settings could not be saved. Changes may be lost after closing.",
                 ["AlertCatalogSaveFailed"] = "The edit catalog could not be saved. Recent edits may be lost.",
                 ["AlertExportMetadataFailed"] = "The photo was exported, but some metadata could not be saved.",
+                ["SharePrepareFailed"] = "Could not prepare the photo for sharing. It is still saved in the app.",
                 ["Minimize"] = "Minimize",
                 ["Maximize"] = "Maximize",
                 ["List"] = "List",

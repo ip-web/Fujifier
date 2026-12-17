@@ -12,6 +12,7 @@ using Fujify.ViewModels;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Fujify.Android;
@@ -60,6 +61,8 @@ public class MainActivity : AvaloniaMainActivity
     private const int StoragePermissionRequestCode = 2001;
     private const int CameraPermissionRequestCode = 2002;
     private const int AudioPermissionRequestCode = 2003;
+    private const string FileProviderAuthority = "com.ipweb.fujifier.fileprovider";
+    private const string ShareDirectoryName = "Fujifier_Share";
     private TaskCompletionSource<bool>? _cameraPermissionTcs;
     private TaskCompletionSource<bool>? _audioPermissionTcs;
 
@@ -187,7 +190,20 @@ public class MainActivity : AvaloniaMainActivity
         catch (Exception ex)
         {
             global::Android.Util.Log.Warn("Fujifier", $"Could not resolve camera capture directory: {ex.Message}");
-            return FilesDir?.AbsolutePath ?? CacheDir?.AbsolutePath ?? "";
+            string fallbackBase = !string.IsNullOrWhiteSpace(FilesDir?.AbsolutePath)
+                ? FilesDir!.AbsolutePath
+                : CacheDir?.AbsolutePath ?? Path.GetTempPath();
+            string fallback = Path.Combine(fallbackBase, "Documents");
+            try
+            {
+                Directory.CreateDirectory(fallback);
+            }
+            catch
+            {
+                // The caller still gets the best candidate path; later IO reports the failure.
+            }
+
+            return fallback;
         }
     }
 
@@ -741,126 +757,54 @@ public class MainActivity : AvaloniaMainActivity
     private void OpenInLightroom(IReadOnlyList<string> targetFiles)
     {
         if (targetFiles == null || targetFiles.Count == 0) return;
+        _ = OpenInLightroomAsync(targetFiles);
+    }
 
+    private async Task OpenInLightroomAsync(IReadOnlyList<string> targetFiles)
+    {
         try
         {
-            bool isLightroomInstalled = false;
-            try
+            var uris = new List<global::Android.Net.Uri>(targetFiles.Count);
+            int skipped = 0;
+            foreach (string path in targetFiles)
             {
-                var pkgInfo = PackageManager?.GetPackageInfo("com.adobe.lrmobile", 0);
-                if (pkgInfo != null)
+                var uri = await PrepareShareUriAsync(path, CancellationToken.None).ConfigureAwait(false);
+                if (uri != null)
                 {
-                    isLightroomInstalled = true;
-                }
-            }
-            catch { }
-
-            if (targetFiles.Count == 1)
-            {
-                string path = targetFiles[0];
-                var javaFile = new Java.IO.File(path);
-                var contentUri = AndroidX.Core.Content.FileProvider.GetUriForFile(
-                    this,
-                    "com.ipweb.fujifier.fileprovider",
-                    javaFile);
-
-                var intent = new Intent(Intent.ActionSend);
-                intent.SetType("image/*");
-                intent.PutExtra(Intent.ExtraStream, contentUri);
-                intent.ClipData = ClipData.NewRawUri("Converted Photo", contentUri);
-                intent.AddFlags(ActivityFlags.GrantReadUriPermission);
-
-                if (isLightroomInstalled)
-                {
-                    intent.SetPackage("com.adobe.lrmobile");
-                    try
-                    {
-                        StartActivity(intent);
-                        return;
-                    }
-                    catch (ActivityNotFoundException)
-                    {
-                        intent.SetPackage(null);
-                    }
-                }
-
-                var chooser = Intent.CreateChooser(intent, "Open in Adobe Lightroom");
-                if (chooser != null)
-                {
-                    chooser.AddFlags(ActivityFlags.GrantReadUriPermission);
-                    StartActivity(chooser);
+                    uris.Add(uri);
                 }
                 else
                 {
-                    StartActivity(intent);
+                    skipped++;
                 }
             }
-            else
+
+            if (uris.Count == 0)
             {
-                var parcelableUris = new List<IParcelable>();
-                ClipData? clipData = null;
-
-                foreach (var path in targetFiles)
-                {
-                    var javaFile = new Java.IO.File(path);
-                    var contentUri = AndroidX.Core.Content.FileProvider.GetUriForFile(
-                        this,
-                        "com.ipweb.fujifier.fileprovider",
-                        javaFile);
-
-                    if (contentUri != null)
-                    {
-                        parcelableUris.Add(contentUri);
-
-                        if (clipData == null)
-                        {
-                            clipData = new ClipData("Photos", new[] { "image/*" }, new ClipData.Item(contentUri));
-                        }
-                        else
-                        {
-                            clipData.AddItem(new ClipData.Item(contentUri));
-                        }
-                    }
-                }
-
-                var intent = new Intent(Intent.ActionSendMultiple);
-                intent.SetType("image/*");
-                intent.PutParcelableArrayListExtra(Intent.ExtraStream, parcelableUris);
-                if (clipData != null)
-                {
-                    intent.ClipData = clipData;
-                }
-                intent.AddFlags(ActivityFlags.GrantReadUriPermission);
-
-                if (isLightroomInstalled)
-                {
-                    intent.SetPackage("com.adobe.lrmobile");
-                    try
-                    {
-                        StartActivity(intent);
-                        return;
-                    }
-                    catch (ActivityNotFoundException)
-                    {
-                        intent.SetPackage(null);
-                    }
-                }
-
-                var chooser = Intent.CreateChooser(intent, "Open in Adobe Lightroom");
-                if (chooser != null)
-                {
-                    chooser.AddFlags(ActivityFlags.GrantReadUriPermission);
-                    StartActivity(chooser);
-                }
-                else
-                {
-                    StartActivity(intent);
-                }
+                ShowShareErrorToast();
+                return;
             }
+
+            if (skipped > 0)
+            {
+                ShowShareErrorToast();
+            }
+
+            RunOnUiThreadSafe(() => LaunchShareIntent(
+                uris,
+                "image/*",
+                "Converted Photo",
+                "Open in Adobe Lightroom",
+                preferLightroom: true));
+        }
+        catch (System.OperationCanceledException)
+        {
+            // Sharing was canceled; the photos stay saved in the app.
         }
         catch (Exception ex)
         {
-            global::Android.Util.Log.Error("Fujifier", $"Error opening files in Lightroom: {ex}");
+            AppLog.Error("Android", "Error opening files in Lightroom", ex);
+            ShowShareErrorToast();
         }
     }
 
@@ -1079,39 +1023,121 @@ public class MainActivity : AvaloniaMainActivity
     private void ShareCameraFile(Fujify.Services.Camera.CameraShareFile request)
     {
         if (request == null || string.IsNullOrWhiteSpace(request.FilePath)) return;
+        _ = ShareCameraFileAsync(request);
+    }
 
+    private async Task ShareCameraFileAsync(Fujify.Services.Camera.CameraShareFile request)
+    {
         try
         {
-            var javaFile = new Java.IO.File(request.FilePath);
-            if (!javaFile.Exists()) return;
+            if (!File.Exists(request.FilePath)) return;
 
-            var contentUri = AndroidX.Core.Content.FileProvider.GetUriForFile(
-                this,
-                "com.ipweb.fujifier.fileprovider",
-                javaFile);
-            if (contentUri == null) return;
+            var contentUri = await PrepareShareUriAsync(request.FilePath, CancellationToken.None).ConfigureAwait(false);
+            if (contentUri == null)
+            {
+                ShowShareErrorToast();
+                return;
+            }
 
             string mime = string.IsNullOrWhiteSpace(request.MimeType) ? "application/octet-stream" : request.MimeType;
-            var intent = new Intent(Intent.ActionSend);
-            intent.SetType(mime);
-            intent.PutExtra(Intent.ExtraStream, contentUri);
-            intent.ClipData = ClipData.NewRawUri(request.DisplayName ?? "Fujifier", contentUri);
-            intent.AddFlags(ActivityFlags.GrantReadUriPermission);
-
-            var chooser = Intent.CreateChooser(intent, request.DisplayName ?? string.Empty);
-            if (chooser != null)
-            {
-                chooser.AddFlags(ActivityFlags.GrantReadUriPermission);
-                StartActivity(chooser);
-            }
-            else
-            {
-                StartActivity(intent);
-            }
+            RunOnUiThreadSafe(() => LaunchShareIntent(
+                new[] { contentUri },
+                mime,
+                request.DisplayName ?? "Fujifier",
+                request.DisplayName ?? string.Empty,
+                preferLightroom: false));
+        }
+        catch (System.OperationCanceledException)
+        {
+            // Sharing was canceled; the capture stays saved in the app.
         }
         catch (Exception ex)
         {
-            global::Android.Util.Log.Error("Fujifier", $"Error sharing camera capture {request.FilePath}: {ex}");
+            AppLog.Error("Android", $"Error sharing camera capture {request.FilePath}", ex);
+            ShowShareErrorToast();
+        }
+    }
+
+    private void LaunchShareIntent(
+        IReadOnlyList<global::Android.Net.Uri> uris,
+        string mimeType,
+        string clipLabel,
+        string chooserTitle,
+        bool preferLightroom)
+    {
+        if (uris.Count == 0) return;
+
+        Intent intent;
+        if (uris.Count == 1)
+        {
+            intent = new Intent(Intent.ActionSend);
+            intent.SetType(mimeType);
+            intent.PutExtra(Intent.ExtraStream, uris[0]);
+            intent.ClipData = ClipData.NewRawUri(clipLabel, uris[0]);
+        }
+        else
+        {
+            var parcelableUris = new List<IParcelable>(uris.Count);
+            ClipData? clipData = null;
+            foreach (var uri in uris)
+            {
+                parcelableUris.Add(uri);
+                if (clipData == null)
+                {
+                    clipData = ClipData.NewUri(ContentResolver, clipLabel, uri);
+                }
+                else
+                {
+                    clipData.AddItem(new ClipData.Item(uri));
+                }
+            }
+
+            intent = new Intent(Intent.ActionSendMultiple);
+            intent.SetType(mimeType);
+            intent.PutParcelableArrayListExtra(Intent.ExtraStream, parcelableUris);
+            if (clipData != null)
+            {
+                intent.ClipData = clipData;
+            }
+        }
+
+        intent.AddFlags(ActivityFlags.GrantReadUriPermission);
+
+        if (preferLightroom && IsLightroomInstalled())
+        {
+            intent.SetPackage("com.adobe.lrmobile");
+            try
+            {
+                StartActivity(intent);
+                return;
+            }
+            catch (ActivityNotFoundException)
+            {
+                intent.SetPackage(null);
+            }
+        }
+
+        var chooser = Intent.CreateChooser(intent, chooserTitle);
+        if (chooser != null)
+        {
+            chooser.AddFlags(ActivityFlags.GrantReadUriPermission);
+            StartActivity(chooser);
+        }
+        else
+        {
+            StartActivity(intent);
+        }
+    }
+
+    private bool IsLightroomInstalled()
+    {
+        try
+        {
+            return PackageManager?.GetPackageInfo("com.adobe.lrmobile", 0) != null;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -1124,70 +1150,69 @@ public class MainActivity : AvaloniaMainActivity
             return;
         }
 
+        _ = ShareCameraFilesAsync(requests);
+    }
+
+    private async Task ShareCameraFilesAsync(IReadOnlyList<Fujify.Services.Camera.CameraShareFile> requests)
+    {
         try
         {
-            var resolved = new List<(Fujify.Services.Camera.CameraShareFile Request, global::Android.Net.Uri Uri)>();
+            var resolved = new List<(Fujify.Services.Camera.CameraShareFile Request, global::Android.Net.Uri Uri)>(requests.Count);
+            int skipped = 0;
             foreach (var request in requests)
             {
-                if (request == null || string.IsNullOrWhiteSpace(request.FilePath)) continue;
+                if (request == null || string.IsNullOrWhiteSpace(request.FilePath) || !File.Exists(request.FilePath))
+                {
+                    skipped++;
+                    continue;
+                }
 
-                var javaFile = new Java.IO.File(request.FilePath);
-                if (!javaFile.Exists()) continue;
-
-                var uri = AndroidX.Core.Content.FileProvider.GetUriForFile(
-                    this,
-                    "com.ipweb.fujifier.fileprovider",
-                    javaFile);
+                var uri = await PrepareShareUriAsync(request.FilePath, CancellationToken.None).ConfigureAwait(false);
                 if (uri != null)
                 {
                     resolved.Add((request, uri));
                 }
+                else
+                {
+                    skipped++;
+                }
             }
 
-            if (resolved.Count == 0) return;
-            if (resolved.Count == 1)
+            if (resolved.Count == 0)
             {
-                ShareCameraFile(resolved[0].Request);
+                ShowShareErrorToast();
                 return;
             }
 
-            var uriList = new List<IParcelable>(resolved.Count);
-            ClipData? clipData = null;
-            foreach (var (request, uri) in resolved)
+            if (skipped > 0)
             {
-                uriList.Add(uri);
-                if (clipData == null)
-                {
-                    clipData = ClipData.NewUri(ContentResolver, request.DisplayName ?? "Fujifier", uri);
-                }
-                else
-                {
-                    clipData.AddItem(new ClipData.Item(uri));
-                }
+                ShowShareErrorToast();
             }
 
-            if (clipData == null || uriList.Count == 0) return;
-
-            var intent = new Intent(Intent.ActionSendMultiple);
-            intent.SetType(ResolveSharedMimeType(resolved));
-            intent.PutParcelableArrayListExtra(Intent.ExtraStream, uriList);
-            intent.ClipData = clipData;
-            intent.AddFlags(ActivityFlags.GrantReadUriPermission);
-
-            var chooser = Intent.CreateChooser(intent, resolved[0].Request.DisplayName ?? string.Empty);
-            if (chooser != null)
+            var uris = new List<global::Android.Net.Uri>(resolved.Count);
+            foreach (var entry in resolved)
             {
-                chooser.AddFlags(ActivityFlags.GrantReadUriPermission);
-                StartActivity(chooser);
+                uris.Add(entry.Uri);
             }
-            else
-            {
-                StartActivity(intent);
-            }
+
+            string mime = resolved.Count == 1
+                ? (string.IsNullOrWhiteSpace(resolved[0].Request.MimeType) ? "application/octet-stream" : resolved[0].Request.MimeType)
+                : ResolveSharedMimeType(resolved);
+            RunOnUiThreadSafe(() => LaunchShareIntent(
+                uris,
+                mime,
+                resolved[0].Request.DisplayName ?? "Fujifier",
+                resolved[0].Request.DisplayName ?? string.Empty,
+                preferLightroom: false));
+        }
+        catch (System.OperationCanceledException)
+        {
+            // Sharing was canceled; the captures stay saved in the app.
         }
         catch (Exception ex)
         {
-            global::Android.Util.Log.Error("Fujifier", $"Error sharing {requests.Count} camera captures: {ex}");
+            AppLog.Error("Android", $"Error sharing {requests.Count} camera captures", ex);
+            ShowShareErrorToast();
         }
     }
 
@@ -1211,6 +1236,171 @@ public class MainActivity : AvaloniaMainActivity
         }
 
         return mime ?? "*/*";
+    }
+
+    /// <summary>
+    /// Returns a FileProvider URI for <paramref name="filePath"/>. Paths already inside one of the
+    /// served Documents roots are shared in place; everything else is copied (off the UI thread)
+    /// into the served share directory first, so the manifest roots stay narrow.
+    /// </summary>
+    private async Task<global::Android.Net.Uri?> PrepareShareUriAsync(string? filePath, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            return null;
+        }
+
+        string source = CanonicalizeForFileProvider(filePath!);
+        if (!File.Exists(source))
+        {
+            return null;
+        }
+
+        IReadOnlyList<string> servedRoots = ResolveFileProviderRoots();
+        if (FileSharePreparation.IsUnderServedRoot(source, servedRoots))
+        {
+            try
+            {
+                return AndroidX.Core.Content.FileProvider.GetUriForFile(
+                    this,
+                    FileProviderAuthority,
+                    new Java.IO.File(source));
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("Android", $"FileProvider rejected in-root path '{source}'; copying to the share directory: {ex.Message}");
+            }
+        }
+
+        string shareDirectory = ResolveShareDirectory();
+        string sharedPath = await Task.Run(
+            () =>
+            {
+                try
+                {
+                    FileSharePreparation.CleanupShareDirectory(
+                        shareDirectory,
+                        DateTime.UtcNow,
+                        FileSharePreparation.DefaultShareRetention,
+                        FileSharePreparation.DefaultShareMaxBytes);
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn("Android", $"Share directory cleanup failed: {ex.Message}");
+                }
+
+                return FileSharePreparation.CopyToShareDirectory(source, shareDirectory, cancellationToken);
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        return AndroidX.Core.Content.FileProvider.GetUriForFile(
+            this,
+            FileProviderAuthority,
+            new Java.IO.File(sharedPath));
+    }
+
+    /// <summary>
+    /// The directories the manifest FileProvider actually serves: each configured base
+    /// (external files, files, cache) plus its <c>Documents</c> path. Canonicalized to match
+    /// FileProvider's own comparison.
+    /// </summary>
+    private IReadOnlyList<string> ResolveFileProviderRoots()
+    {
+        var roots = new List<string>(3);
+        AddFileProviderRoot(roots, () =>
+            GetExternalFilesDir(global::Android.OS.Environment.DirectoryDocuments)?.AbsolutePath);
+        AddFileProviderRoot(roots, () =>
+            FilesDir?.AbsolutePath is { Length: > 0 } files ? Path.Combine(files, "Documents") : null);
+        AddFileProviderRoot(roots, () =>
+            CacheDir?.AbsolutePath is { Length: > 0 } cache ? Path.Combine(cache, "Documents") : null);
+        return roots;
+    }
+
+    private static void AddFileProviderRoot(List<string> roots, Func<string?> resolver)
+    {
+        try
+        {
+            string? path = resolver();
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                roots.Add(CanonicalizeForFileProvider(path!));
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("Android", $"Could not resolve a FileProvider root: {ex.Message}");
+        }
+    }
+
+    private string ResolveShareDirectory()
+    {
+        string baseDirectory = CacheDir?.AbsolutePath ?? FilesDir?.AbsolutePath ?? Path.GetTempPath();
+        return Path.Combine(baseDirectory, "Documents", ShareDirectoryName);
+    }
+
+    private static string CanonicalizeForFileProvider(string path)
+    {
+        try
+        {
+            string? canonical = new Java.IO.File(path).CanonicalPath;
+            if (!string.IsNullOrWhiteSpace(canonical))
+            {
+                return canonical!;
+            }
+        }
+        catch
+        {
+            // Fall through to the lexical path.
+        }
+
+        try
+        {
+            return Path.GetFullPath(path);
+        }
+        catch
+        {
+            return path;
+        }
+    }
+
+    private void ShowShareErrorToast()
+    {
+        try
+        {
+            string message = Fujify.Localization.LocalizationManager.Tr("SharePrepareFailed");
+            RunOnUiThread(() =>
+                global::Android.Widget.Toast.MakeText(this, message, global::Android.Widget.ToastLength.Long)?.Show());
+        }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Warn("Fujifier", $"Could not show the share error message: {ex.Message}");
+        }
+    }
+
+    private void RunOnUiThreadSafe(Action action)
+    {
+        void Guarded()
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Android", "Share UI action failed", ex);
+                ShowShareErrorToast();
+            }
+        }
+
+        try
+        {
+            RunOnUiThread(Guarded);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("Android", $"Could not post a share action to the UI thread: {ex.Message}");
+            ShowShareErrorToast();
+        }
     }
 
     public static void SaveConvertedPhotoToGallery(Context context, string filePath)

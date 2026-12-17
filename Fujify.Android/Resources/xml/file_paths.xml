@@ -3,7 +3,9 @@
     <!-- ResolveCameraCaptureDirectory puts the flat FUJI_* camera outputs under
          externalFilesDir/Documents, with filesDir/Documents and cacheDir/Documents
          as fallbacks. Fujifier_Staging is a subdirectory of the same Documents
-         folder, so converted photos shared with Lightroom are covered too. -->
+         folder, so converted photos shared with Lightroom are covered too.
+         Files outside these roots are copied to cacheDir/Documents/Fujifier_Share
+         before sharing. Keep this set narrow: no root-path/external-path or path=".". -->
     <external-files-path name="external_documents" path="Documents" />
     <files-path name="internal_documents" path="Documents" />
     <cache-path name="cache_documents" path="Documents" />
