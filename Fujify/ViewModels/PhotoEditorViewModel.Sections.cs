@@ -17,16 +17,22 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-using System;
-using System.Collections.Generic;
-using System.Linq;
+using System.ComponentModel;
 using System.Windows.Input;
-using CommunityToolkit.Mvvm.Input;
+using Fujify.Services;
 
 namespace Fujify.ViewModels
 {
-    public sealed partial class PhotoEditorViewModel
+    /// <summary>
+    /// Thin forwarding surface for the sections controller. Accordion,
+    /// inspector and mobile-layout state, commands and notifications live in
+    /// <see cref="EditorSectionsController"/>; the members stay on the view
+    /// model so compiled AXAML bindings and tests keep their names.
+    /// </summary>
+    public sealed partial class PhotoEditorViewModel : ViewModelBase, IEditorSectionsHost
     {
+        private readonly EditorSectionsController _sections;
+
         public static class SectionKeys
         {
             public const string FilmSimulation = "FilmSimulation";
@@ -46,299 +52,181 @@ namespace Fujify.ViewModels
             public const string Transform = "Transform";
         }
 
-        private static readonly string[] FullEditorAccordionKeys =
-        [
-            SectionKeys.FilmSimulation,
-            SectionKeys.WhiteBalance,
-            SectionKeys.Tone,
-            SectionKeys.ColorEffects,
-            SectionKeys.ToneCurve,
-            SectionKeys.HslMixer,
-            SectionKeys.PointColor,
-            SectionKeys.ColorGrading,
-            SectionKeys.Calibration,
-            SectionKeys.Detail,
-            SectionKeys.CropQuick,
-            SectionKeys.LensCorrection,
-            SectionKeys.Transform
-        ];
-
-        private readonly HashSet<string> _expandedSections = new(StringComparer.Ordinal)
-        {
-            SectionKeys.FilmSimulation,
-            SectionKeys.RecipeWhiteBalance,
-            SectionKeys.RecipeToneEffects,
-            SectionKeys.WhiteBalance,
-            SectionKeys.Tone,
-            SectionKeys.ColorEffects
-        };
-
         public const double MinInspectorWidth = 248.0;
         public const double MaxInspectorWidth = 520.0;
         public const double DefaultInspectorWidth = 288.0;
 
-        private double _inspectorWidth = DefaultInspectorWidth;
+        private void OnSectionsPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (!string.IsNullOrEmpty(e.PropertyName))
+            {
+                OnPropertyChanged(e.PropertyName);
+            }
+        }
+
+        private void InitSectionCommands() => _sections.InitSectionCommands();
+
+        public bool IsRecipesSectionExpanded
+        {
+            get => _sections.IsRecipesSectionExpanded;
+            set => _sections.IsRecipesSectionExpanded = value;
+        }
+
         public double InspectorWidth
         {
-            get => _inspectorWidth;
-            set
-            {
-                double clamped = double.IsFinite(value)
-                    ? Math.Clamp(value, MinInspectorWidth, MaxInspectorWidth)
-                    : DefaultInspectorWidth;
-                if (SetProperty(ref _inspectorWidth, clamped))
-                {
-                    if (_settingsService != null)
-                    {
-                        _settingsService.Settings.EditorInspectorWidth = clamped;
-                        _settingsService.Save();
-                    }
-                }
-            }
+            get => _sections.InspectorWidth;
+            set => _sections.InspectorWidth = value;
         }
 
-        private bool _isFilmstripExpanded = true;
         public bool IsFilmstripExpanded
         {
-            get => _isFilmstripExpanded;
-            set
-            {
-                if (SetProperty(ref _isFilmstripExpanded, value))
-                {
-                    if (_settingsService != null)
-                    {
-                        _settingsService.Settings.EditorFilmstripExpanded = value;
-                        _settingsService.Save();
-                    }
-                    OnPropertyChanged(nameof(IsFilmstripContentVisible));
-                    OnPropertyChanged(nameof(FilmstripFoldGlyph));
-                }
-            }
+            get => _sections.IsFilmstripExpanded;
+            set => _sections.IsFilmstripExpanded = value;
         }
 
-        public bool IsFilmstripContentVisible => HasPhotos && IsFilmstripExpanded;
-        public string FilmstripFoldGlyph => IsFilmstripExpanded ? "▾" : "▴";
+        public bool IsFilmstripContentVisible => _sections.IsFilmstripContentVisible;
+        public string FilmstripFoldGlyph => _sections.FilmstripFoldGlyph;
 
-        private bool _isSoloAccordionMode;
         public bool IsSoloAccordionMode
         {
-            get => _isSoloAccordionMode;
-            set
-            {
-                if (SetProperty(ref _isSoloAccordionMode, value) && _settingsService != null)
-                {
-                    _settingsService.Settings.EditorSoloAccordionMode = value;
-                    _settingsService.Save();
-                }
-            }
+            get => _sections.IsSoloAccordionMode;
+            set => _sections.IsSoloAccordionMode = value;
         }
 
         public bool IsFilmSimSectionExpanded
         {
-            get => _expandedSections.Contains(SectionKeys.FilmSimulation);
-            set => SetSectionExpanded(SectionKeys.FilmSimulation, value);
+            get => _sections.IsFilmSimSectionExpanded;
+            set => _sections.IsFilmSimSectionExpanded = value;
         }
 
         public bool IsRecipeWbSectionExpanded
         {
-            get => _expandedSections.Contains(SectionKeys.RecipeWhiteBalance);
-            set => SetSectionExpanded(SectionKeys.RecipeWhiteBalance, value);
+            get => _sections.IsRecipeWbSectionExpanded;
+            set => _sections.IsRecipeWbSectionExpanded = value;
         }
 
         public bool IsRecipeToneSectionExpanded
         {
-            get => _expandedSections.Contains(SectionKeys.RecipeToneEffects);
-            set => SetSectionExpanded(SectionKeys.RecipeToneEffects, value);
+            get => _sections.IsRecipeToneSectionExpanded;
+            set => _sections.IsRecipeToneSectionExpanded = value;
         }
 
         public bool IsWbSectionExpanded
         {
-            get => _expandedSections.Contains(SectionKeys.WhiteBalance);
-            set => SetSectionExpanded(SectionKeys.WhiteBalance, value);
+            get => _sections.IsWbSectionExpanded;
+            set => _sections.IsWbSectionExpanded = value;
         }
 
         public bool IsToneSectionExpanded
         {
-            get => _expandedSections.Contains(SectionKeys.Tone);
-            set => SetSectionExpanded(SectionKeys.Tone, value);
+            get => _sections.IsToneSectionExpanded;
+            set => _sections.IsToneSectionExpanded = value;
         }
 
         public bool IsColorEffectsSectionExpanded
         {
-            get => _expandedSections.Contains(SectionKeys.ColorEffects);
-            set => SetSectionExpanded(SectionKeys.ColorEffects, value);
+            get => _sections.IsColorEffectsSectionExpanded;
+            set => _sections.IsColorEffectsSectionExpanded = value;
         }
 
         public bool IsToneCurveSectionExpanded
         {
-            get => _expandedSections.Contains(SectionKeys.ToneCurve);
-            set => SetSectionExpanded(SectionKeys.ToneCurve, value);
+            get => _sections.IsToneCurveSectionExpanded;
+            set => _sections.IsToneCurveSectionExpanded = value;
         }
 
         public bool IsHslSectionExpanded
         {
-            get => _expandedSections.Contains(SectionKeys.HslMixer);
-            set => SetSectionExpanded(SectionKeys.HslMixer, value);
+            get => _sections.IsHslSectionExpanded;
+            set => _sections.IsHslSectionExpanded = value;
         }
 
         public bool IsPointColorSectionExpanded
         {
-            get => _expandedSections.Contains(SectionKeys.PointColor);
-            set => SetSectionExpanded(SectionKeys.PointColor, value);
+            get => _sections.IsPointColorSectionExpanded;
+            set => _sections.IsPointColorSectionExpanded = value;
         }
 
         public bool IsGradingSectionExpanded
         {
-            get => _expandedSections.Contains(SectionKeys.ColorGrading);
-            set => SetSectionExpanded(SectionKeys.ColorGrading, value);
+            get => _sections.IsGradingSectionExpanded;
+            set => _sections.IsGradingSectionExpanded = value;
         }
 
         public bool IsCalibrationSectionExpanded
         {
-            get => _expandedSections.Contains(SectionKeys.Calibration);
-            set => SetSectionExpanded(SectionKeys.Calibration, value);
+            get => _sections.IsCalibrationSectionExpanded;
+            set => _sections.IsCalibrationSectionExpanded = value;
         }
 
         public bool IsDetailSectionExpanded
         {
-            get => _expandedSections.Contains(SectionKeys.Detail);
-            set => SetSectionExpanded(SectionKeys.Detail, value);
+            get => _sections.IsDetailSectionExpanded;
+            set => _sections.IsDetailSectionExpanded = value;
         }
 
         public bool IsCropQuickSectionExpanded
         {
-            get => _expandedSections.Contains(SectionKeys.CropQuick);
-            set => SetSectionExpanded(SectionKeys.CropQuick, value);
+            get => _sections.IsCropQuickSectionExpanded;
+            set => _sections.IsCropQuickSectionExpanded = value;
         }
 
         public bool IsLensCorrectionSectionExpanded
         {
-            get => _expandedSections.Contains(SectionKeys.LensCorrection);
-            set => SetSectionExpanded(SectionKeys.LensCorrection, value);
+            get => _sections.IsLensCorrectionSectionExpanded;
+            set => _sections.IsLensCorrectionSectionExpanded = value;
         }
 
         public bool IsTransformSectionExpanded
         {
-            get => _expandedSections.Contains(SectionKeys.Transform);
-            set => SetSectionExpanded(SectionKeys.Transform, value);
+            get => _sections.IsTransformSectionExpanded;
+            set => _sections.IsTransformSectionExpanded = value;
         }
 
-        public bool HasAnySectionExpanded => FullEditorAccordionKeys.Any(k => _expandedSections.Contains(k)) ||
-                                             _expandedSections.Contains(SectionKeys.RecipeWhiteBalance) ||
-                                             _expandedSections.Contains(SectionKeys.RecipeToneEffects) ||
-                                             IsRecipesSectionExpanded;
+        public bool HasAnySectionExpanded => _sections.HasAnySectionExpanded;
+        public string FoldAllButtonLabel => _sections.FoldAllButtonLabel;
 
-        public string FoldAllButtonLabel => HasAnySectionExpanded ? "Fold All" : "Expand";
+        public ICommand ToggleFilmstripCommand => _sections.ToggleFilmstripCommand;
+        public ICommand ToggleSectionCommand => _sections.ToggleSectionCommand;
+        public ICommand ToggleFoldAllSectionsCommand => _sections.ToggleFoldAllSectionsCommand;
 
-        public ICommand ToggleFilmstripCommand { get; private set; } = null!;
-        public ICommand ToggleSectionCommand { get; private set; } = null!;
-        public ICommand ToggleFoldAllSectionsCommand { get; private set; } = null!;
-
-        private void InitSectionCommands()
+        ISettingsService? IEditorSectionsHost.SettingsService => _settingsService;
+        EditorPhotoItem? IEditorSectionsHost.SelectedPhoto => SelectedPhoto;
+        bool IEditorSectionsHost.HasPhotos => HasPhotos;
+        bool IEditorSectionsHost.HasSelectedPhoto => HasSelectedPhoto;
+        bool IEditorSectionsHost.IsDecoding => IsDecoding;
+        EditorControlAvailability IEditorSectionsHost.Controls => Controls;
+        bool IEditorSectionsHost.CanUseRetouch => CanUseRetouch;
+        bool IEditorSectionsHost.CanUseMasks => CanUseMasks;
+        bool IEditorSectionsHost.SupportsRedEye => SupportsRedEye;
+        bool IEditorSectionsHost.IsFullEditorMode => IsFullEditorMode;
+        bool IEditorSectionsHost.IsFilmRecipeMode => IsFilmRecipeMode;
+        EditorWorkMode IEditorSectionsHost.WorkMode
         {
-            if (_settingsService != null)
-            {
-                var s = _settingsService.Settings;
-                _inspectorWidth = double.IsFinite(s.EditorInspectorWidth) && s.EditorInspectorWidth > 0
-                    ? Math.Clamp(s.EditorInspectorWidth, MinInspectorWidth, MaxInspectorWidth)
-                    : DefaultInspectorWidth;
-                _isFilmstripExpanded = s.EditorFilmstripExpanded;
-                _isSoloAccordionMode = s.EditorSoloAccordionMode;
-                if (s.HasSavedEditorSections && s.EditorExpandedSections != null)
-                {
-                    _expandedSections.Clear();
-                    foreach (var k in s.EditorExpandedSections)
-                    {
-                        if (!string.IsNullOrWhiteSpace(k)) _expandedSections.Add(k);
-                    }
-                }
-            }
-
-            ToggleFilmstripCommand = new RelayCommand(() => IsFilmstripExpanded = !IsFilmstripExpanded);
-            InitMobileTabCommands();
-            ToggleSectionCommand = new RelayCommand<string>(key =>
-            {
-                if (!string.IsNullOrWhiteSpace(key))
-                {
-                    SetSectionExpanded(key, !_expandedSections.Contains(key));
-                }
-            });
-            ToggleFoldAllSectionsCommand = new RelayCommand(() =>
-            {
-                if (HasAnySectionExpanded)
-                {
-                    _expandedSections.Clear();
-                    if (IsRecipesSectionExpanded) IsRecipesSectionExpanded = false;
-                }
-                else
-                {
-                    foreach (var k in FullEditorAccordionKeys) _expandedSections.Add(k);
-                    _expandedSections.Add(SectionKeys.RecipeWhiteBalance);
-                    _expandedSections.Add(SectionKeys.RecipeToneEffects);
-                    IsRecipesSectionExpanded = true;
-                }
-                PersistAndRaiseSections();
-            });
+            get => WorkMode;
+            set => WorkMode = value;
         }
-
-        private void SetSectionExpanded(string key, bool expanded)
+        bool IEditorSectionsHost.IsCropMode
         {
-            bool currently = _expandedSections.Contains(key);
-            if (currently == expanded) return;
-
-            if (expanded)
-            {
-                if (_isSoloAccordionMode)
-                {
-                    foreach (var k in FullEditorAccordionKeys)
-                    {
-                        if (!string.Equals(k, key, StringComparison.Ordinal))
-                        {
-                            _expandedSections.Remove(k);
-                        }
-                    }
-                    if (!string.Equals(key, SectionKeys.FilmSimulation, StringComparison.Ordinal))
-                    {
-                        // Keep solo clean within Full Editor accordion set
-                    }
-                }
-                _expandedSections.Add(key);
-            }
-            else
-            {
-                _expandedSections.Remove(key);
-            }
-
-            PersistAndRaiseSections();
+            get => IsCropMode;
+            set => IsCropMode = value;
         }
-
-        private void PersistAndRaiseSections()
+        bool IEditorSectionsHost.IsMaskMode
         {
-            if (_settingsService != null)
-            {
-                var s = _settingsService.Settings;
-                s.HasSavedEditorSections = true;
-                s.EditorExpandedSections = _expandedSections.ToList();
-                _settingsService.Save();
-            }
-
-            OnPropertyChanged(nameof(IsFilmSimSectionExpanded));
-            OnPropertyChanged(nameof(IsRecipeWbSectionExpanded));
-            OnPropertyChanged(nameof(IsRecipeToneSectionExpanded));
-            OnPropertyChanged(nameof(IsWbSectionExpanded));
-            OnPropertyChanged(nameof(IsToneSectionExpanded));
-            OnPropertyChanged(nameof(IsColorEffectsSectionExpanded));
-            OnPropertyChanged(nameof(IsToneCurveSectionExpanded));
-            OnPropertyChanged(nameof(IsHslSectionExpanded));
-            OnPropertyChanged(nameof(IsPointColorSectionExpanded));
-            OnPropertyChanged(nameof(IsGradingSectionExpanded));
-            OnPropertyChanged(nameof(IsCalibrationSectionExpanded));
-            OnPropertyChanged(nameof(IsDetailSectionExpanded));
-            OnPropertyChanged(nameof(IsCropQuickSectionExpanded));
-            OnPropertyChanged(nameof(IsLensCorrectionSectionExpanded));
-            OnPropertyChanged(nameof(IsTransformSectionExpanded));
-            OnPropertyChanged(nameof(HasAnySectionExpanded));
-            OnPropertyChanged(nameof(FoldAllButtonLabel));
+            get => IsMaskMode;
+            set => IsMaskMode = value;
         }
+        bool IEditorSectionsHost.IsSpotMode
+        {
+            get => IsSpotMode;
+            set => IsSpotMode = value;
+        }
+        bool IEditorSectionsHost.IsRedEyeMode
+        {
+            get => IsRedEyeMode;
+            set => IsRedEyeMode = value;
+        }
+        void IEditorSectionsHost.ScheduleDebouncedFullSettle(int delayMs) => ScheduleDebouncedFullSettle(delayMs);
+        void IEditorSectionsHost.NotifyActiveEditorPresetChanged() => OnPropertyChanged(nameof(HasActiveEditorPreset));
     }
 }
