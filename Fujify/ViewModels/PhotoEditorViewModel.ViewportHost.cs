@@ -116,6 +116,7 @@ namespace Fujify.ViewModels
         /// only after the viewport device is gone; the view detach ignores it.</summary>
         public Task DisposeViewportHost()
         {
+            CancelIdleWarm(abortHostWarm: true);
             GreyCardViewportHost? host = _viewportHost;
             _viewportHost = null;
             _viewportHostResolved = false;
@@ -127,6 +128,7 @@ namespace Fujify.ViewModels
 
         public void SuspendViewportHost(string reason = "viewport suspended")
         {
+            CancelIdleWarm(abortHostWarm: true);
             string nextReason = string.IsNullOrWhiteSpace(reason)
                 ? "viewport suspended"
                 : reason;
@@ -145,6 +147,7 @@ namespace Fujify.ViewModels
             _viewportHostSuspended = false;
             _viewportHostSuspendedReason = "viewport suspended";
             _viewportHost?.Resume();
+            NoteIdleWarmActivity(abortHostWarm: false);
             if (SelectedPhoto != null && !_suppressRender && !IsDecoding)
             {
                 ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
@@ -163,7 +166,8 @@ namespace Fujify.ViewModels
         /// first zoom never waits for the GPU develop; when the warm
         /// completes a settle render draws the GPU frame.</summary>
         private void WarmViewportInBackground(
-            GreyCardViewportHost host, ViewportHostRequest request)
+            GreyCardViewportHost host, ViewportHostRequest request,
+            bool refineViewOnly = false)
         {
             host.WarmInBackground(request);
             if (Interlocked.CompareExchange(ref _viewportWarmWaiterActive, 1, 0) != 0) return;
@@ -185,6 +189,13 @@ namespace Fujify.ViewModels
                     if (!ReferenceEquals(_viewportHost, host) || _viewportHostSuspended ||
                         SelectedPhoto == null || IsDecoding || _suppressRender || _isExplicitSliderDrag)
                     {
+                        return;
+                    }
+                    if (refineViewOnly)
+                    {
+                        // A pan only needs the current view refined; a whole
+                        // settle would supersede the in-flight pan frame.
+                        ScheduleZoomedRegionRefreshIfNeeded();
                         return;
                     }
                     ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
@@ -434,7 +445,7 @@ namespace Fujify.ViewModels
             _hostDragReferenceEdit ??= edit.Clone();
             ViewportEditStage stage = ViewportStageClassifier.Classify(_hostDragReferenceEdit, edit);
             bool finishCompatible = GreyCardViewportHost.FinishIsGpuCompatible(edit);
-            string? gate = DragHostGateReason(edit);
+            string? gate = HostViewGateReason(edit);
             if (!ViewportStageClassifier.ShouldRouteInteractiveFrameToHost(
                     stage, hostAvailable: true, finishCompatible, gate))
             {
@@ -454,7 +465,7 @@ namespace Fujify.ViewModels
 
         /// <summary>Everything that keeps a frame on the CPU preview, for the
         /// view the drag is currently in.</summary>
-        private string? DragHostGateReason(RawEditParameters edit)
+        private string? HostViewGateReason(RawEditParameters edit)
         {
             if (_viewportHostSuspended) return _viewportHostSuspendedReason;
             bool zoomed = TryGetZoomRoi(out _, out _, out _, out _);
@@ -481,6 +492,19 @@ namespace Fujify.ViewModels
                 return "full-resolution fit uses CPU";
             }
             return image is GreyCardOpenImage ? null : "GreyCard image required";
+        }
+
+        /// <summary>Whether the host can draw the current view: it exists,
+        /// the image is a GreyCard open and no view/edit gate refuses it.
+        /// Used by the pan path to choose an exact host frame over a CPU
+        /// overscan render.</summary>
+        private bool CanDrawCurrentViewThroughHost(EditorPhotoItem photo)
+        {
+            if (!EnsureViewportHost() || _viewportHost == null)
+            {
+                return false;
+            }
+            return HostViewGateReason(photo.EditParameters) == null;
         }
 
         private bool TryGetZoomRoi(out int x, out int y, out int width, out int height)
@@ -572,7 +596,24 @@ namespace Fujify.ViewModels
                     if (result.Warming)
                     {
                         WarmViewportInBackground(host, request);
-                        break;
+                        // The frame is the warm's own target: wait for it in
+                        // the background instead of dropping to a slow CPU
+                        // draft, then draw the latest edit. The UI thread is
+                        // not blocked; it keeps the last frame meanwhile.
+                        try
+                        {
+                            await host.WaitForWarmAsync().WaitAsync(ct).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            break;
+                        }
+                        if (ct.IsCancellationRequested)
+                        {
+                            break;
+                        }
+                        _hostDragDirty = true;
+                        continue;
                     }
                     // The host refuses this frame (a failure or a gate): the
                     // CPU draft loop draws it while the status says why.
