@@ -436,6 +436,8 @@ namespace Fujify.ViewModels
             _renderEngineSeam = renderEngineSeam ?? RenderEngineFactory.Create(_settingsService?.Settings);
             _sections = new EditorSectionsController(this);
             _sections.PropertyChanged += OnSectionsPropertyChanged;
+            _retouch = new EditorRetouchController(this);
+            _retouch.PropertyChanged += OnRetouchPropertyChanged;
             _export = new EditorExportController(this);
             _export.PropertyChanged += OnExportPropertyChanged;
             _export.LoadExportDefaultsFromSettings();

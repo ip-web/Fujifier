@@ -130,8 +130,8 @@ namespace Fujify.ViewModels
                             retouch.Bitmap.Dpi,
                             retouch.Bitmap.Format,
                             retouch.Bitmap.AlphaFormat);
-                        CopyBitmap(retouch.Bitmap, back);
-                        CompositeRetouchRegion(
+                        RetouchRegionMath.CopyBitmap(retouch.Bitmap, back);
+                        RetouchRegionMath.CompositeRegion(
                             back, dirty.X, dirty.Y, dirty.W, dirty.H, region);
                         await PublishRetouchSourceBitmapAsync(
                             retouch, back, Interlocked.Read(ref _renderGeneration), ct)
@@ -171,7 +171,7 @@ namespace Fujify.ViewModels
             string upstreamKey = BuildRetouchUpstreamKey(
                 photo, snapshot, baseLift, asShotKelvin, asShotTint);
             RetouchSourceFrame? old = _retouchSource;
-            if (old != null && old.NeedsFullSettle && BitmapsEqual(old.Bitmap, bitmap))
+            if (old != null && old.NeedsFullSettle && RetouchRegionMath.BitmapsEqual(old.Bitmap, bitmap))
             {
                 // The incremental result was already the fresh develop's:
                 // keep the shown bitmap and only retire the settle flag.
