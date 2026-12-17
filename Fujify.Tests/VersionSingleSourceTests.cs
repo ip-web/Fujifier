@@ -44,6 +44,13 @@ namespace Fujify.Tests
             ".git", "bin", "dist", "node_modules", "obj", "release", "target", "TestResults"
         };
 
+        // NuGet package versions are unrelated to the release version and may
+        // legitimately coincide with it.
+        private static readonly HashSet<string> SkippedFileNames = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "Directory.Packages.props"
+        };
+
         [Fact]
         public void ReleaseVersionAppearsOnlyInDirectoryBuildProps()
         {
@@ -113,6 +120,7 @@ namespace Fujify.Tests
         {
             foreach (string file in Directory.EnumerateFiles(root))
             {
+                if (SkippedFileNames.Contains(Path.GetFileName(file))) continue;
                 if (ScannedExtensions.Contains(Path.GetExtension(file))) yield return file;
             }
 
@@ -124,6 +132,7 @@ namespace Fujify.Tests
                 foreach (string file in Directory.EnumerateFiles(start, "*", SearchOption.AllDirectories))
                 {
                     if (!ScannedExtensions.Contains(Path.GetExtension(file))) continue;
+                    if (SkippedFileNames.Contains(Path.GetFileName(file))) continue;
                     if (IsSkipped(root, file)) continue;
                     yield return file;
                 }

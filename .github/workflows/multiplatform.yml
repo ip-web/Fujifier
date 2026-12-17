@@ -293,8 +293,10 @@ jobs:
           $line = Join-Path $env:RUNNER_TEMP "selftest-win-x64.txt"
           $env:FUJIFY_NATIVE_SELFTEST = "1"
           $env:FUJIFY_NATIVE_SELFTEST_OUT = $line
-          & ./publish/win-x64/Fujifier.exe
-          $code = $LASTEXITCODE
+          # Fujifier.exe is a GUI-subsystem WinExe: the call operator returns
+          # immediately and leaves $LASTEXITCODE unset, so wait explicitly.
+          $process = Start-Process -FilePath "./publish/win-x64/Fujifier.exe" -Wait -PassThru
+          $code = $process.ExitCode
           Remove-Item Env:FUJIFY_NATIVE_SELFTEST
           Remove-Item Env:FUJIFY_NATIVE_SELFTEST_OUT
           if ($code -ne 0) { throw "native self-test exited $code" }
@@ -575,7 +577,12 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: greycard-ffi-ios-arm64
-          path: Fujify.iOS/Frameworks
+          path: artifacts/ios-arm64
+
+      - name: Place the GreyCard iOS archive
+        run: |
+          mkdir -p Fujify.iOS/Frameworks
+          cp artifacts/ios-arm64/libgreycard_ffi.a Fujify.iOS/Frameworks/
 
       - name: Cache Rust iOS Toolchain & Target Artifacts
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4

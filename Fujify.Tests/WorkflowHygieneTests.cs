@@ -86,6 +86,23 @@ namespace Fujify.Tests
             Assert.Contains("package-ecosystem: \"github-actions\"", text);
         }
 
+        [Fact]
+        public void WindowsHeadSelfTestsWaitForTheGuiProcess()
+        {
+            string root = FindRepoRoot();
+            foreach (string workflow in WorkflowFiles(root))
+            {
+                string text = File.ReadAllText(workflow);
+                // Fujifier.exe is a GUI-subsystem WinExe: the PowerShell call
+                // operator returns immediately and leaves $LASTEXITCODE unset,
+                // so a self-test must use Start-Process -Wait -PassThru.
+                Assert.DoesNotMatch(@"(?m)^\s*&\s+[^\r\n]*\.exe\s*$", text);
+            }
+
+            string multiplatform = File.ReadAllText(Path.Combine(root, ".github", "workflows", "multiplatform.yml"));
+            Assert.Contains("Start-Process -FilePath \"./publish/win-x64/Fujifier.exe\" -Wait -PassThru", multiplatform);
+        }
+
         private static IEnumerable<string> WorkflowFiles(string root)
         {
             string directory = Path.Combine(root, ".github", "workflows");
