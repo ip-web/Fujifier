@@ -119,22 +119,29 @@ namespace Fujify.Tests
                 Assert.True(union.SetEquals(englishKeys),
                     $"Language '{language}' manifest does not cover the English keys exactly once.");
 
-                // Machine translation is declared, never silently marked reviewed.
-                Assert.NotEmpty(machine);
-                Assert.Equal(machine.Count, LocalizationManager.MachineTranslatedKeyCounts[language]);
-                Assert.True(LocalizationManager.IsMachineTranslatedLanguage(language));
+                // The UI badge must agree with the manifest: a language is marked
+                // machine translated exactly while it still has machine entries.
+                int machineCount = LocalizationManager.MachineTranslatedKeyCounts
+                    .TryGetValue(language, out int declared) ? declared : 0;
+                Assert.Equal(machine.Count, machineCount);
+                Assert.Equal(machine.Count > 0, LocalizationManager.IsMachineTranslatedLanguage(language));
             }
 
             Assert.False(LocalizationManager.IsMachineTranslatedLanguage("en"));
         }
 
         [Fact]
-        public void LanguagePickerMarksEveryMachineTranslatedLanguage()
+        public void LanguagePickerMarksExactlyTheLanguagesWithMachineEntries()
         {
+            using var manifest = LoadManifest();
+            JsonElement languages = manifest.RootElement.GetProperty("languages");
             foreach (var language in LocalizationManager.AvailableLanguages)
             {
-                bool expected = !language.Code.Equals("en", StringComparison.OrdinalIgnoreCase);
-                Assert.Equal(expected, language.IsMachineTranslated);
+                int machineCount = languages.TryGetProperty(language.Code, out JsonElement entry)
+                    ? entry.GetProperty("machine").GetArrayLength()
+                    : 0;
+                Assert.Equal(machineCount > 0, language.IsMachineTranslated);
+                Assert.Equal(machineCount > 0, LocalizationManager.IsMachineTranslatedLanguage(language.Code));
             }
         }
 
@@ -152,7 +159,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void ManifestRecordsProviderDateGlossaryAndPendingReview()
+        public void ManifestRecordsProviderDateGlossaryAndConsistentReviewStatus()
         {
             using var manifest = LoadManifest();
             JsonElement root = manifest.RootElement;
@@ -160,7 +167,11 @@ namespace Fujify.Tests
             JsonElement machineTranslation = root.GetProperty("machineTranslation");
             Assert.False(string.IsNullOrWhiteSpace(machineTranslation.GetProperty("provider").GetString()));
             Assert.False(string.IsNullOrWhiteSpace(machineTranslation.GetProperty("translatedAt").GetString()));
-            Assert.Equal("pending", machineTranslation.GetProperty("reviewStatus").GetString());
+            string reviewStatus = machineTranslation.GetProperty("reviewStatus").GetString()!;
+            Assert.Contains(reviewStatus, new[] { "pending", "complete" });
+            int machineEntries = root.GetProperty("languages").EnumerateObject()
+                .Sum(language => language.Value.GetProperty("machine").GetArrayLength());
+            Assert.Equal(reviewStatus == "pending", machineEntries > 0);
 
             JsonElement glossary = root.GetProperty("glossary");
             Assert.NotEmpty(glossary.GetProperty("preservedTerms").EnumerateArray());
