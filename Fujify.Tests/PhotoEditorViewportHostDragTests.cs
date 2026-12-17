@@ -374,6 +374,72 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task AZoomedHostDragFrameSetsTheClampedRoiRectBeforeItsBitmap()
+        {
+            EnsureAvalonia();
+            using var inline = new InlineUiDispatch();
+            using var drag = CreateDragVm();
+
+            // The full-resolution display image is the 160x120 source the ROI
+            // coordinates are clamped to.
+            SetField(drag.Vm, "_activeSeamFullImage", new GreyCardOpenImage(
+                IntPtr.Zero,
+                new ImageMetadata(160, 120, 160, 120, false, 1, 0f, 5500f, 0f, false)));
+            drag.Vm.IsFitZoom = false;
+            SetField(drag.Vm, "_isFullResolutionPreview", true);
+            // Deliberately past the source edges: the frame must carry the
+            // clamped rect, not the raw one.
+            SetField(drag.Vm, "_roiPxX", -20);
+            SetField(drag.Vm, "_roiPxY", 100);
+            SetField(drag.Vm, "_roiPxW", 80);
+            SetField(drag.Vm, "_roiPxH", 80);
+
+            // Warm the ROI viewport for the full-resolution display source.
+            string path = drag.Vm.SelectedPhoto!.FilePath;
+            var warm = new ViewportHostRequest(
+                IntPtr.Zero, $"{path}|0", 160, 120, drag.Vm.SelectedPhoto.EditParameters,
+                0f, 160, 120, 1f, 80f, 60f, 0, ViewportHostRole.Roi, path);
+            drag.Host.WarmInBackground(warm);
+            await drag.Host.WaitForWarmAsync();
+
+            (double X, double Y, double Width, double Height)? rectWhenBitmapPosted = null;
+            void OnChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+            {
+                if (e.PropertyName == nameof(PhotoEditorViewModel.RoiPreviewBitmap) &&
+                    drag.Vm.RoiPreviewBitmap != null)
+                {
+                    rectWhenBitmapPosted = (
+                        drag.Vm.RoiLeft, drag.Vm.RoiTop,
+                        drag.Vm.RoiWidth, drag.Vm.RoiHeight);
+                }
+            }
+
+            drag.Vm.BeginInteractiveEdit();
+            drag.Vm.PropertyChanged += OnChanged;
+            try
+            {
+                drag.Vm.Contrast = 20f;
+                await AwaitDragAsync(drag.Vm);
+            }
+            finally
+            {
+                drag.Vm.PropertyChanged -= OnChanged;
+            }
+
+            // x0 = clamp(-20, 0, 159) = 0, y0 = clamp(100, 0, 119) = 100,
+            // w = clamp(80, 1, 160) = 80, h = clamp(80, 1, 120 - 100) = 20.
+            Assert.Equal((0, 100, 80, 20), drag.Vm.LastHostDragRoiForTests!.Value);
+            Assert.Equal(0d, drag.Vm.RoiLeft);
+            Assert.Equal(100d, drag.Vm.RoiTop);
+            Assert.Equal(80d, drag.Vm.RoiWidth);
+            Assert.Equal(20d, drag.Vm.RoiHeight);
+            // The rect was already set when the bitmap notification fired.
+            Assert.Equal((0d, 100d, 80d, 20d), rectWhenBitmapPosted!.Value);
+            Assert.NotNull(drag.Vm.RoiPreviewBitmap);
+            Assert.Equal(1, drag.Api.RenderCalls);
+        }
+
+        [Fact]
         public async Task TheDragKeepsOneSettleAndTheDragEndForcesTheFinalOne()
         {
             EnsureAvalonia();
