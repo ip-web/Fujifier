@@ -173,12 +173,12 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void Fallback_ReturnsEnglishForMissingKeyInTargetLanguage()
+        public void Fallback_ReturnsTheKeyForAnUnknownKey()
         {
             LocalizationManager.Instance.SetLanguage("fr");
-            // If key is not in fr, it falls back to en
-            string res = LocalizationManager.Tr("AppTitle");
-            Assert.Equal("Fujifier", res);
+            // Every English key is translated in every language now, so the
+            // fallback chain is only observable for a key that exists nowhere.
+            Assert.Equal("__missing_key__", LocalizationManager.Tr("__missing_key__"));
         }
 
         [Fact]
