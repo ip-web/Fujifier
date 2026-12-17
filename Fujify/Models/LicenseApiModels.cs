@@ -22,6 +22,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Fujify.Common;
 
 namespace Fujify.Models
 {
@@ -81,7 +82,7 @@ namespace Fujify.Models
         public string Platform { get; set; } = "windows";
 
         [JsonPropertyName("app_version")]
-        public string AppVersion { get; set; } = "2.2.1";
+        public string AppVersion { get; set; } = AppInfo.VersionString;
     }
 
     public class LicenseActivationResponse

@@ -1,5 +1,14 @@
 <Project>
   <PropertyGroup>
+    <!-- Release version: the single source of truth for every project, script
+         and CI artifact name. Bump it here only; the heads derive their store
+         version/build numbers below, and scripts read them through
+         scripts/get-version.ps1. -->
+    <Version>2.2.1</Version>
+    <AndroidVersionCode>11</AndroidVersionCode>
+    <IosBuildNumber>6</IosBuildNumber>
+  </PropertyGroup>
+  <PropertyGroup>
     <AndroidSdkDirectory Condition="'$(AndroidSdkDirectory)' == '' and Exists('$(LOCALAPPDATA)\Android\Sdk')">$(LOCALAPPDATA)\Android\Sdk</AndroidSdkDirectory>
     <JavaSdkDirectory Condition="'$(JavaSdkDirectory)' == '' and Exists('C:\Program Files\Microsoft\jdk-17.0.20.101-hotspot')">C:\Program Files\Microsoft\jdk-17.0.20.101-hotspot</JavaSdkDirectory>
   </PropertyGroup>

@@ -15,6 +15,7 @@ $repoRoot = $PSScriptRoot
 $distDir = Join-Path $repoRoot "dist\mobile"
 $releaseDir = Join-Path $repoRoot "release\mobile"
 $dotnet = "dotnet"
+$version = & (Join-Path $repoRoot "scripts/get-version.ps1")
 
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
@@ -77,6 +78,14 @@ if ($env:JAVA_HOME -and $env:ANDROID_HOME) {
 if (-not $SkipAndroid) {
     Write-Host "`n[2/4] Building Fujify for Android ($Configuration)..." -ForegroundColor Yellow
     $androidProj = Join-Path $repoRoot "Fujify.Android\Fujify.Android.csproj"
+
+    # GreyCard is the only editor engine: never package an APK/AAB without it.
+    foreach ($abi in @("arm64-v8a", "x86_64")) {
+        $greycardSo = Join-Path $repoRoot "Fujify.Android\libs\$abi\libgreycard_ffi.so"
+        if (-not (Test-Path $greycardSo)) {
+            throw "GreyCard is the only editor engine, but $greycardSo is missing. Build it with scripts/build-greycard-ffi-android.ps1 -Targets arm64-v8a,x86_64."
+        }
+    }
     
     # Ensure native dnglab_ffi libraries are present and up to date
     $arm64Lib = Join-Path $repoRoot "Fujify.Android\libs\arm64-v8a\libdnglab_ffi.so"
@@ -140,7 +149,7 @@ if (-not $SkipAndroid) {
         }
     }
 
-    $globalVersionCode = 11
+    $globalVersionCode = [int](& (Join-Path $repoRoot "scripts/get-version.ps1") -Property AndroidVersionCode)
     $architectures = @(
         @{ Rid = "android-arm64"; Arch = "arm64" },
         @{ Rid = "android-x64"; Arch = "x64" }
@@ -161,8 +170,8 @@ if (-not $SkipAndroid) {
             }
 
             if ($signedApk) {
-                $targetRelease = Join-Path $releaseDir "Fujifier-v2.2.1-Android-$archSuffix.apk"
-                $targetDist = Join-Path $distDir "Fujifier-v2.2.1-Android-$archSuffix.apk"
+                $targetRelease = Join-Path $releaseDir "Fujifier-v$version-Android-$archSuffix.apk"
+                $targetDist = Join-Path $distDir "Fujifier-v$version-Android-$archSuffix.apk"
                 Copy-Item -Path $signedApk.FullName -Destination $targetRelease -Force
                 Copy-Item -Path $signedApk.FullName -Destination $targetDist -Force
                 $sizeMb = [math]::Round($signedApk.Length / 1MB, 2)
@@ -185,8 +194,8 @@ if (-not $SkipAndroid) {
             }
 
             if ($rawAab) {
-                $targetReleaseAab = Join-Path $releaseDir "Fujifier-v2.2.1-Android-$archSuffix.aab"
-                $targetDistAab = Join-Path $distDir "Fujifier-v2.2.1-Android-$archSuffix.aab"
+                $targetReleaseAab = Join-Path $releaseDir "Fujifier-v$version-Android-$archSuffix.aab"
+                $targetDistAab = Join-Path $distDir "Fujifier-v$version-Android-$archSuffix.aab"
                 Copy-Item -Path $rawAab.FullName -Destination $targetReleaseAab -Force
 
                 # Sign AAB with release upload key if available
@@ -211,9 +220,9 @@ if (-not $SkipAndroid) {
 
     # 2c. Assemble Universal Multi-Architecture AAB (both ARM64 & x86_64 in one bundle, versionCode 3)
     Write-Host "`nAssembling Universal Multi-Architecture Android App Bundle (AAB) with both ARM64 and x64 (versionCode $globalVersionCode)..." -ForegroundColor Cyan
-    $arm64AabPath = Join-Path $releaseDir "Fujifier-v2.2.1-Android-arm64.aab"
-    $x64AabPath = Join-Path $releaseDir "Fujifier-v2.2.1-Android-x64.aab"
-    $universalAabPath = Join-Path $releaseDir "Fujifier-v2.2.1-Android.aab"
+    $arm64AabPath = Join-Path $releaseDir "Fujifier-v$version-Android-arm64.aab"
+    $x64AabPath = Join-Path $releaseDir "Fujifier-v$version-Android-x64.aab"
+    $universalAabPath = Join-Path $releaseDir "Fujifier-v$version-Android.aab"
     $bundletoolJar = "C:\Program Files\dotnet\packs\Microsoft.Android.Sdk.Windows\36.1.2\tools\bundletool.jar"
     if (-not (Test-Path $bundletoolJar)) {
         $bundletoolJar = (Get-ChildItem -Path "C:\Program Files\dotnet\packs" -Filter "bundletool*.jar" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
@@ -285,7 +294,7 @@ if (-not $SkipAndroid) {
         }
 
         # 7. Copy to dist
-        Copy-Item -Path $universalAabPath -Destination (Join-Path $distDir "Fujifier-v2.2.1-Android.aab") -Force
+        Copy-Item -Path $universalAabPath -Destination (Join-Path $distDir "Fujifier-v$version-Android.aab") -Force
         $uniSizeMb = [math]::Round((Get-Item $universalAabPath).Length / 1MB, 2)
         Write-Host "Universal Multi-Architecture AAB generated: $universalAabPath ($uniSizeMb MB)" -ForegroundColor Green
 
@@ -300,6 +309,12 @@ if (-not $SkipAndroid) {
 if (-not $SkipiOS) {
     Write-Host "`n[3/4] Building Fujifier for iOS & Packaging IPA ($Configuration)..." -ForegroundColor Yellow
     $iosProj = Join-Path $repoRoot "Fujify.iOS\Fujify.iOS.csproj"
+
+    # GreyCard is the only editor engine; the static archive must be linked.
+    $greycardIos = Join-Path $repoRoot "Fujify.iOS\Frameworks\libgreycard_ffi.a"
+    if (-not (Test-Path $greycardIos)) {
+        throw "GreyCard is the only editor engine, but $greycardIos is missing. Fetch the CI artifact with scripts/fetch-greycard-ci-artifacts.ps1."
+    }
     
     try {
         & $dotnet build $iosProj -c $Configuration -r ios-arm64
@@ -332,7 +347,7 @@ if (-not $SkipiOS) {
             Write-Warning "Native Mach-O executable 'Fujify.iOS' is not present in the app bundle. Windows builds MSIL assemblies only and requires a Mac build host (or GitHub Actions macos runner) to produce an installable iOS IPA."
         }
 
-        $targetIpa = Join-Path $releaseDir "Fujifier-v2.2.1-iOS.ipa"
+        $targetIpa = Join-Path $releaseDir "Fujifier-v$version-iOS.ipa"
         if (Test-Path $targetIpa) { Remove-Item -Force $targetIpa }
 
         Add-Type -AssemblyName System.IO.Compression.FileSystem

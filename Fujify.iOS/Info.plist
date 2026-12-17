@@ -8,10 +8,8 @@
     <string>Fujify.iOS</string>
     <key>CFBundleIdentifier</key>
     <string>com.ipweb.fujifier</string>
-    <key>CFBundleShortVersionString</key>
-    <string>2.2.1</string>
-    <key>CFBundleVersion</key>
-    <string>6</string>
+    <!-- CFBundleShortVersionString/CFBundleVersion are generated from
+         ApplicationDisplayVersion/ApplicationVersion in Directory.Build.props. -->
     <key>CFBundleIconFile</key>
     <string>AppIcon.png</string>
     <key>GADApplicationIdentifier</key>

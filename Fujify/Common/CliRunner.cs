@@ -107,7 +107,7 @@ Supported RAW formats:
 
         public static void PrintVersion()
         {
-            var version = typeof(CliRunner).Assembly.GetName().Version?.ToString(3) ?? "2.2.1";
+            var version = AppInfo.VersionString;
             Console.WriteLine($"Fujifier {version}");
         }
 

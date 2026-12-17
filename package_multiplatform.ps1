@@ -8,6 +8,7 @@ $publishDir = Join-Path $repoRoot "publish"
 $distDir = Join-Path $repoRoot "dist"
 $releaseDir = Join-Path $repoRoot "release"
 $dotnet = "dotnet"
+$version = & (Join-Path $repoRoot "scripts/get-version.ps1")
 
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
@@ -17,9 +18,13 @@ Write-Host " Building Fujifier for Linux (x64)..." -ForegroundColor Cyan
 Write-Host "=========================================" -ForegroundColor Cyan
 
 & $dotnet publish "$repoRoot\Fujify\Fujify.csproj" -c Release -f net10.0 -r linux-x64 --self-contained true -o "$publishDir\linux-x64"
+$greycardLinux = Join-Path $publishDir "linux-x64\libs\linux-x64\libgreycard_ffi.so"
+if (-not (Test-Path $greycardLinux)) {
+    throw "GreyCard is the only editor engine, but $greycardLinux is missing. Fetch the CI artifact with scripts/fetch-greycard-ci-artifacts.ps1 or build native/greycard_ffi for linux-x64."
+}
 
 # 1. Package Linux x64
-$linuxDist = Join-Path $distDir "Fujifier-v2.2.1-Linux-x64"
+$linuxDist = Join-Path $distDir "Fujifier-v$version-Linux-x64"
 if (Test-Path $linuxDist) { Remove-Item -Recurse -Force $linuxDist }
 New-Item -ItemType Directory -Force -Path $linuxDist | Out-Null
 
@@ -79,9 +84,9 @@ exec "`$DIR/Fujifier" "`$@"
 [IO.File]::WriteAllText((Join-Path $linuxDist "run.sh"), $runScript.Replace("`r`n", "`n"))
 
 # Archive Linux tar.gz
-$linuxArchive = Join-Path $releaseDir "Fujifier-v2.2.1-Linux-x64.tar.gz"
+$linuxArchive = Join-Path $releaseDir "Fujifier-v$version-Linux-x64.tar.gz"
 if (Test-Path $linuxArchive) { Remove-Item -Force $linuxArchive }
-& tar -czf $linuxArchive -C $distDir "Fujifier-v2.2.1-Linux-x64"
+& tar -czf $linuxArchive -C $distDir "Fujifier-v$version-Linux-x64"
 Write-Host " Created Linux Archive: $linuxArchive" -ForegroundColor Green
 
 Write-Host "=========================================" -ForegroundColor Cyan
@@ -89,6 +94,10 @@ Write-Host " Building Fujifier for macOS (Apple Silicon)..." -ForegroundColor Cy
 Write-Host "=========================================" -ForegroundColor Cyan
 
 & $dotnet publish "$repoRoot\Fujify\Fujify.csproj" -c Release -f net10.0 -r osx-arm64 --self-contained true -o "$publishDir\osx-arm64"
+$greycardMacArm = Join-Path $publishDir "osx-arm64\libs\osx-arm64\libgreycard_ffi.dylib"
+if (-not (Test-Path $greycardMacArm)) {
+    throw "GreyCard is the only editor engine, but $greycardMacArm is missing. Fetch the CI artifact with scripts/fetch-greycard-ci-artifacts.ps1 or build native/greycard_ffi for osx-arm64."
+}
 
 # 2. Package macOS Apple Silicon (.app bundle)
 $macAppDir = Join-Path $distDir "Fujifier.app"
@@ -137,9 +146,9 @@ $infoPlist = @"
     <key>CFBundleIdentifier</key>
     <string>dev.ipweb.fujifier</string>
     <key>CFBundleVersion</key>
-    <string>2.2.1</string>
+    <string>$version</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.2.1</string>
+    <string>$version</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleSignature</key>
@@ -160,7 +169,7 @@ Copy-Item -Path "$repoRoot\Fujify\Assets\images\logo.ico" -Destination (Join-Pat
 Copy-Item -Path "$repoRoot\Fujify\Assets\images\logos.png" -Destination (Join-Path $resourcesDir "logo.png") -Force
 
 # Archive macOS Apple Silicon
-$macArmArchive = Join-Path $releaseDir "Fujifier-v2.2.1-macOS-AppleSilicon.zip"
+$macArmArchive = Join-Path $releaseDir "Fujifier-v$version-macOS-AppleSilicon.zip"
 if (Test-Path $macArmArchive) { Remove-Item -Force $macArmArchive }
 & tar -a -cf $macArmArchive -C $distDir "Fujifier.app"
 Write-Host " Created macOS Apple Silicon Archive: $macArmArchive" -ForegroundColor Green
@@ -170,6 +179,10 @@ Write-Host " Building Fujifier for macOS (Intel)..." -ForegroundColor Cyan
 Write-Host "=========================================" -ForegroundColor Cyan
 
 & $dotnet publish "$repoRoot\Fujify\Fujify.csproj" -c Release -f net10.0 -r osx-x64 --self-contained true -o "$publishDir\osx-x64"
+$greycardMacIntel = Join-Path $publishDir "osx-x64\libs\osx-x64\libgreycard_ffi.dylib"
+if (-not (Test-Path $greycardMacIntel)) {
+    throw "GreyCard is the only editor engine, but $greycardMacIntel is missing. Fetch the CI artifact with scripts/fetch-greycard-ci-artifacts.ps1 or build native/greycard_ffi for osx-x64."
+}
 
 # 3. Package macOS Intel (.app bundle)
 $macIntelAppDir = Join-Path $distDir "Fujifier-Intel.app"
@@ -237,7 +250,7 @@ Copy-Item -Path "$repoRoot\Fujify\Assets\images\logo.ico" -Destination (Join-Pat
 Copy-Item -Path "$repoRoot\Fujify\Assets\images\logos.png" -Destination (Join-Path $intelResourcesDir "logo.png") -Force
 
 # Archive macOS Intel
-$macIntelArchive = Join-Path $releaseDir "Fujifier-v2.2.1-macOS-Intel.zip"
+$macIntelArchive = Join-Path $releaseDir "Fujifier-v$version-macOS-Intel.zip"
 if (Test-Path $macIntelArchive) { Remove-Item -Force $macIntelArchive }
 & tar -a -cf $macIntelArchive -C $distDir "Fujifier-Intel.app"
 Write-Host " Created macOS Intel Archive: $macIntelArchive" -ForegroundColor Green

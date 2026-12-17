@@ -11,9 +11,7 @@
     <Product>Fujifier</Product>
     <AssemblyTitle>Fujifier</AssemblyTitle>
     <Description>Fujifilm Film Simulation Profiles for Any RAW Photo</Description>
-    <Version>2.2.1</Version>
-    <AssemblyVersion>2.2.1.0</AssemblyVersion>
-    <FileVersion>2.2.1.0</FileVersion>
+    <!-- Version/AssemblyVersion/FileVersion come from Directory.Build.props. -->
   </PropertyGroup>
 
   <ItemGroup>
