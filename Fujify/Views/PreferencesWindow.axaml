@@ -286,6 +286,13 @@
                                                         <StackPanel Orientation="Horizontal" Spacing="8">
                                                             <TextBlock Text="{Binding NativeName}" FontWeight="SemiBold" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center"/>
                                                             <TextBlock Text="{Binding DisplayName, StringFormat='({0})'}" FontSize="11" Foreground="{DynamicResource AppTextSecondaryBrush}" VerticalAlignment="Center"/>
+                                                            <Border IsVisible="{Binding IsMachineTranslated}"
+                                                                    Background="{DynamicResource AppAccentSoftBrush}"
+                                                                    CornerRadius="4" Padding="4,1" VerticalAlignment="Center"
+                                                                    ToolTip.Tip="Machine translated - human review pending">
+                                                                <TextBlock Text="MT" FontSize="9" FontWeight="Bold"
+                                                                           Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                                            </Border>
                                                         </StackPanel>
                                                     </DataTemplate>
                                                 </ComboBox.ItemTemplate>

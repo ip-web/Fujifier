@@ -26,7 +26,14 @@ using Avalonia;
 
 namespace Fujify.Localization
 {
-    public record LanguageItem(string Code, string DisplayName, string NativeName);
+    public record LanguageItem(string Code, string DisplayName, string NativeName)
+    {
+        /// <summary>
+        /// True while this language still contains machine translations that a
+        /// human has not reviewed yet (see Localization/translation-review.json).
+        /// </summary>
+        public bool IsMachineTranslated => LocalizationManager.IsMachineTranslatedLanguage(Code);
+    }
 
     public partial class LocalizationManager : INotifyPropertyChanged
     {
