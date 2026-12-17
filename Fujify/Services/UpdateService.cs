@@ -22,28 +22,34 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using System.Text.Json;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
-using Fujify.Common;
 using Fujify.Models;
 
 namespace Fujify.Services
 {
     public class UpdateService : IUpdateService
     {
-        public const string PrimaryRepo = "ip-web/Fujify";
-        public const string FallbackRepo = "ip-web/Fujifier";
+        /// <summary>
+        /// Redirects are followed manually so every hop can be checked against the
+        /// pinned host allowlist before it is contacted.
+        /// </summary>
+        private static readonly HttpClient _sharedHttpClient =
+            new(new HttpClientHandler { AllowAutoRedirect = false });
 
-        private static readonly HttpClient _sharedHttpClient = new();
         private readonly ISettingsService _settingsService;
         private readonly HttpClient _httpClient;
+        private readonly IInstallerSignatureVerifier _signatureVerifier;
+        private readonly IInstallerLauncher _installerLauncher;
+        private readonly InstallerTrustPolicy _trustPolicy;
 
         public static readonly Version FallbackVersion = new(2, 0, 0);
 
@@ -62,10 +68,18 @@ namespace Fujify.Services
 
         public string CurrentVersionString => $"{CurrentVersion.Major}.{CurrentVersion.Minor}.{CurrentVersion.Build}";
 
-        public UpdateService(ISettingsService? settingsService = null, HttpClient? httpClient = null)
+        public UpdateService(
+            ISettingsService? settingsService = null,
+            HttpClient? httpClient = null,
+            IInstallerSignatureVerifier? signatureVerifier = null,
+            IInstallerLauncher? installerLauncher = null,
+            InstallerTrustPolicy? trustPolicy = null)
         {
             _settingsService = settingsService ?? new SettingsService();
             _httpClient = httpClient ?? _sharedHttpClient;
+            _signatureVerifier = signatureVerifier ?? new PlatformInstallerSignatureVerifier();
+            _installerLauncher = installerLauncher ?? new ShellInstallerLauncher();
+            _trustPolicy = trustPolicy ?? InstallerTrustPolicy.Default;
 
             if (_httpClient.DefaultRequestHeaders.UserAgent.Count == 0)
             {
@@ -87,12 +101,21 @@ namespace Fujify.Services
                     return UpdateCheckResult.UpToDate(CurrentVersionString);
                 }
 
-                var release = await FetchLatestReleaseAsync(PrimaryRepo, ct)
-                           ?? await FetchLatestReleaseAsync(FallbackRepo, ct);
-
-                if (release == null)
+                UpdateInfo release;
+                try
                 {
-                    return UpdateCheckResult.Failure("Could not retrieve latest release information from GitHub.", CurrentVersionString);
+                    UpdateManifest manifest = await FetchUpdateManifestAsync(ct);
+                    release = ToUpdateInfo(manifest);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn("Update", "Error fetching the update manifest", ex);
+                    return UpdateCheckResult.Failure(
+                        $"Could not retrieve the update manifest: {ex.Message}", CurrentVersionString);
                 }
 
                 _settingsService.Settings.LastUpdateCheck = DateTime.UtcNow;
@@ -132,104 +155,121 @@ namespace Fujify.Services
             }
         }
 
-        private async Task<UpdateInfo?> FetchLatestReleaseAsync(string repo, CancellationToken ct)
+        /// <summary>
+        /// Fetches and strictly validates the own-domain update manifest. The
+        /// manifest host is pinned, redirects are validated hop by hop, and the
+        /// body is size-limited before it is parsed.
+        /// </summary>
+        internal async Task<UpdateManifest> FetchUpdateManifestAsync(CancellationToken ct)
         {
-            try
-            {
-                string url = $"https://api.github.com/repos/{repo}/releases/latest";
-                using var request = new HttpRequestMessage(HttpMethod.Get, url);
-                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github.v3+json"));
+            using HttpResponseMessage response = await SendWithRedirectValidationAsync(
+                UpdateTrustPolicy.ManifestUri, UpdateTrustPolicy.IsAllowedManifestUri, ct);
 
-                using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
-                if (!response.IsSuccessStatusCode)
-                {
-                    Debug.WriteLine($"[UpdateService] GitHub API returned status {response.StatusCode} for repo {repo}");
-                    return null;
-                }
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new UpdateTrustException(
+                    $"The update manifest server returned {(int)response.StatusCode} {response.StatusCode}.");
+            }
 
-                string json = await response.Content.ReadAsStringAsync(ct);
-                return ParseReleaseJson(json);
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                AppLog.Warn("Update", $"Error fetching release from {repo}", ex);
-                return null;
-            }
+            string json = await ReadLimitedStringAsync(response, UpdateTrustPolicy.MaxManifestBytes, ct);
+            return UpdateManifestParser.Parse(json);
         }
 
-        public static UpdateInfo? ParseReleaseJson(string json)
+        private static UpdateInfo ToUpdateInfo(UpdateManifest manifest)
         {
-            if (string.IsNullOrWhiteSpace(json)) return null;
-
-            try
+            var info = new UpdateInfo
             {
-                using var doc = JsonDocument.Parse(json);
-                var root = doc.RootElement;
+                TagName = manifest.TagName,
+                Version = manifest.Version,
+                Title = manifest.Title,
+                ReleaseNotes = manifest.ReleaseNotes,
+                ReleaseUrl = manifest.ReleaseUrl,
+                PublishedAt = manifest.PublishedAt
+            };
+            info.Assets.AddRange(manifest.Assets);
+            info.MatchingAsset = SelectMatchingAsset(info.Assets);
+            return info;
+        }
 
-                // Check for draft or prerelease
-                if (root.TryGetProperty("draft", out var draftProp) && draftProp.GetBoolean())
-                {
-                    return null;
-                }
-
-                string tagName = root.TryGetProperty("tag_name", out var tagProp) ? tagProp.GetString() ?? string.Empty : string.Empty;
-                string name = root.TryGetProperty("name", out var nameProp) ? nameProp.GetString() ?? tagName : tagName;
-                string htmlUrl = root.TryGetProperty("html_url", out var urlProp) ? urlProp.GetString() ?? string.Empty : string.Empty;
-                string body = root.TryGetProperty("body", out var bodyProp) ? bodyProp.GetString() ?? string.Empty : string.Empty;
-
-                DateTime? publishedAt = null;
-                if (root.TryGetProperty("published_at", out var pubProp) && pubProp.TryGetDateTime(out var dt))
-                {
-                    publishedAt = dt;
-                }
-
-                var info = new UpdateInfo
-                {
-                    TagName = tagName,
-                    Version = ParseVersion(tagName),
-                    Title = string.IsNullOrWhiteSpace(name) ? tagName : name,
-                    ReleaseNotes = body,
-                    ReleaseUrl = htmlUrl,
-                    PublishedAt = publishedAt
-                };
-
-                if (root.TryGetProperty("assets", out var assetsProp) && assetsProp.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var assetElem in assetsProp.EnumerateArray())
-                    {
-                        string assetName = assetElem.TryGetProperty("name", out var aName) ? aName.GetString() ?? string.Empty : string.Empty;
-                        string downloadUrl = assetElem.TryGetProperty("browser_download_url", out var aUrl) ? aUrl.GetString() ?? string.Empty : string.Empty;
-                        long size = assetElem.TryGetProperty("size", out var aSize) ? aSize.GetInt64() : 0;
-                        string contentType = assetElem.TryGetProperty("content_type", out var aType) ? aType.GetString() ?? string.Empty : string.Empty;
-                        string? digestRaw = assetElem.TryGetProperty("digest", out var aDigest) ? aDigest.GetString() : null;
-                        string? sha256Digest = NormalizeSha256Digest(digestRaw);
-
-                        if (!string.IsNullOrWhiteSpace(assetName) && !string.IsNullOrWhiteSpace(downloadUrl))
-                        {
-                            info.Assets.Add(new UpdateAsset
-                            {
-                                Name = assetName,
-                                DownloadUrl = downloadUrl,
-                                Size = size,
-                                ContentType = contentType,
-                                Sha256Digest = sha256Digest
-                            });
-                        }
-                    }
-                }
-
-                info.MatchingAsset = SelectMatchingAsset(info.Assets);
-                return info;
-            }
-            catch (Exception ex)
+        /// <summary>
+        /// Sends a GET request while validating every redirect target against the
+        /// allowed hosts. The response's effective URI is validated too, in case
+        /// an injected HttpClient handler followed a redirect on its own.
+        /// </summary>
+        private async Task<HttpResponseMessage> SendWithRedirectValidationAsync(
+            Uri initialUri, Func<Uri, bool> isAllowed, CancellationToken ct)
+        {
+            Uri uri = initialUri;
+            for (int hop = 0; hop <= UpdateTrustPolicy.MaxRedirects; hop++)
             {
-                AppLog.Warn("Update", "Error parsing release JSON", ex);
-                return null;
+                if (!isAllowed(uri))
+                {
+                    throw new UpdateTrustException(
+                        $"Refusing to contact '{uri.Host}': it is not an allowed update host.");
+                }
+
+                using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+                HttpResponseMessage response =
+                    await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+
+                Uri? effectiveUri = response.RequestMessage?.RequestUri;
+                if (effectiveUri != null && !isAllowed(effectiveUri))
+                {
+                    response.Dispose();
+                    throw new UpdateTrustException(
+                        $"The update server redirected to the untrusted host '{effectiveUri.Host}'.");
+                }
+
+                if (!IsRedirect(response.StatusCode))
+                {
+                    return response;
+                }
+
+                Uri? location = response.Headers.Location;
+                response.Dispose();
+                if (location == null)
+                {
+                    throw new UpdateTrustException(
+                        "The update server returned a redirect without a Location header.");
+                }
+                uri = location.IsAbsoluteUri ? location : new Uri(uri, location);
             }
+
+            throw new UpdateTrustException("The update server redirected too many times.");
+        }
+
+        private static bool IsRedirect(HttpStatusCode statusCode) =>
+            statusCode == HttpStatusCode.MovedPermanently ||
+            statusCode == HttpStatusCode.Found ||
+            statusCode == HttpStatusCode.SeeOther ||
+            statusCode == HttpStatusCode.TemporaryRedirect ||
+            statusCode == HttpStatusCode.PermanentRedirect;
+
+        private static async Task<string> ReadLimitedStringAsync(
+            HttpResponseMessage response, int maxBytes, CancellationToken ct)
+        {
+            long? declaredLength = response.Content.Headers.ContentLength;
+            if (declaredLength.HasValue && declaredLength.Value > maxBytes)
+            {
+                throw new UpdateTrustException($"The update manifest exceeds the {maxBytes} byte limit.");
+            }
+
+            using var stream = await response.Content.ReadAsStreamAsync(ct);
+            using var buffer = new MemoryStream();
+            byte[] chunk = new byte[8192];
+            int total = 0;
+            int read;
+            while ((read = await stream.ReadAsync(chunk.AsMemory(0, chunk.Length), ct)) > 0)
+            {
+                total += read;
+                if (total > maxBytes)
+                {
+                    throw new UpdateTrustException($"The update manifest exceeds the {maxBytes} byte limit.");
+                }
+                buffer.Write(chunk, 0, read);
+            }
+
+            return Encoding.UTF8.GetString(buffer.ToArray());
         }
 
         public static Version? ParseVersion(string? raw)
@@ -446,16 +486,8 @@ namespace Fujify.Services
             return list.FirstOrDefault();
         }
 
-        private static string? NormalizeSha256Digest(string? raw)
-        {
-            if (string.IsNullOrWhiteSpace(raw)) return null;
-            string clean = raw.Trim();
-            if (clean.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
-            {
-                clean = clean.Substring("sha256:".Length);
-            }
-            return clean.Length == 64 ? clean.ToLowerInvariant() : null;
-        }
+        internal static string? NormalizeSha256Digest(string? raw) =>
+            UpdateManifestParser.NormalizeSha256(raw);
 
         public async Task<string> DownloadUpdateAsync(UpdateAsset asset, IProgress<double>? progress = null, CancellationToken ct = default)
         {
@@ -464,107 +496,264 @@ namespace Fujify.Services
                 throw new ArgumentException("Asset download URL is invalid.", nameof(asset));
             }
 
-            if (!Uri.TryCreate(asset.DownloadUrl, UriKind.Absolute, out var downloadUri) ||
-                downloadUri.Scheme != Uri.UriSchemeHttps)
+            if (!Uri.TryCreate(asset.DownloadUrl, UriKind.Absolute, out Uri? downloadUri) ||
+                !UpdateTrustPolicy.IsAllowedDownloadUri(downloadUri))
             {
-                throw new InvalidOperationException("Update asset URL must use HTTPS.");
+                throw new UpdateTrustException("The update asset URL must be HTTPS on an allowed host.");
+            }
+
+            string? expectedHash = NormalizeSha256Digest(asset.Sha256Digest);
+            if (expectedHash == null)
+            {
+                throw new UpdateTrustException("The update asset has no SHA-256 digest; refusing to download it.");
+            }
+
+            if (asset.Size <= 0 || asset.Size > UpdateTrustPolicy.MaxDownloadBytes)
+            {
+                throw new UpdateTrustException(
+                    $"The update asset size is outside the allowed range (1..{UpdateTrustPolicy.MaxDownloadBytes} bytes).");
             }
 
             string safeFileName = Path.GetFileName(asset.Name);
-            if (string.IsNullOrWhiteSpace(safeFileName))
+            if (string.IsNullOrWhiteSpace(safeFileName) || !UpdateManifestParser.IsSafeFileName(safeFileName))
             {
                 throw new ArgumentException("Asset file name is invalid.", nameof(asset));
             }
 
-            string tempDir = Path.Combine(Path.GetTempPath(), "Fujifier_Updates");
+            // A fresh directory per download prevents a stale or attacker-planted
+            // file from being picked up under the expected name.
+            string root = Path.Combine(Path.GetTempPath(), UpdateTrustPolicy.DownloadRootName);
+            Directory.CreateDirectory(root);
+            string tempDir = Path.Combine(root, Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
             string destinationPath = Path.Combine(tempDir, safeFileName);
             string partialPath = destinationPath + ".part";
+            bool completed = false;
 
             try
             {
-                using var response = await _httpClient.GetAsync(downloadUri, HttpCompletionOption.ResponseHeadersRead, ct);
-                response.EnsureSuccessStatusCode();
+                using HttpResponseMessage response = await SendWithRedirectValidationAsync(
+                    downloadUri, UpdateTrustPolicy.IsAllowedDownloadUri, ct);
+                if (!response.IsSuccessStatusCode)
+                {
+                    throw new UpdateTrustException(
+                        $"The update download server returned {(int)response.StatusCode} {response.StatusCode}.");
+                }
 
-                long? expectedLength = response.Content.Headers.ContentLength;
-                long totalBytes = expectedLength ?? asset.Size;
+                long? declaredLength = response.Content.Headers.ContentLength;
+                if (declaredLength.HasValue &&
+                    (declaredLength.Value > UpdateTrustPolicy.MaxDownloadBytes ||
+                     declaredLength.Value > asset.Size))
+                {
+                    throw new UpdateTrustException(
+                        $"The update download declares {declaredLength.Value} bytes but the manifest allows at most {asset.Size}.");
+                }
+
                 long totalRead = 0;
-
                 using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                using (var contentStream = await response.Content.ReadAsStreamAsync(ct))
-                using (var fileStream = new FileStream(partialPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
+                using (Stream contentStream = await response.Content.ReadAsStreamAsync(ct))
+                using (var fileStream = new FileStream(partialPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
                 {
                     byte[] buffer = new byte[81920];
                     int read;
-
-                    while ((read = await contentStream.ReadAsync(buffer, 0, buffer.Length, ct)) > 0)
+                    while ((read = await contentStream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct)) > 0)
                     {
-                        hasher.AppendData(buffer, 0, read);
-                        await fileStream.WriteAsync(buffer, 0, read, ct);
                         totalRead += read;
-
-                        if (totalBytes > 0 && progress != null)
+                        if (totalRead > asset.Size || totalRead > UpdateTrustPolicy.MaxDownloadBytes)
                         {
-                            double ratio = Math.Clamp((double)totalRead / totalBytes, 0.0, 1.0);
-                            progress.Report(ratio);
+                            throw new UpdateTrustException(
+                                $"The update download exceeded the expected size of {asset.Size} bytes.");
+                        }
+
+                        hasher.AppendData(buffer, 0, read);
+                        await fileStream.WriteAsync(buffer.AsMemory(0, read), ct);
+
+                        if (progress != null)
+                        {
+                            progress.Report(Math.Clamp((double)totalRead / asset.Size, 0.0, 1.0));
                         }
                     }
                 }
 
-                if (expectedLength.HasValue && totalRead != expectedLength.Value)
+                if (totalRead != asset.Size)
                 {
-                    throw new IOException($"Incomplete update download: expected {expectedLength.Value} bytes, got {totalRead} bytes.");
+                    throw new InvalidDataException(
+                        $"Incomplete update download: expected {asset.Size} bytes, got {totalRead} bytes.");
                 }
 
-                if (!string.IsNullOrWhiteSpace(asset.Sha256Digest))
+                string actualHash = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
+                if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
                 {
-                    string actualHash = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
-                    if (!string.Equals(actualHash, asset.Sha256Digest, StringComparison.OrdinalIgnoreCase))
-                    {
-                        throw new InvalidDataException("Update package SHA-256 verification failed.");
-                    }
+                    throw new InvalidDataException("Update package SHA-256 verification failed.");
                 }
 
-                File.Move(partialPath, destinationPath, overwrite: true);
+                File.Move(partialPath, destinationPath, overwrite: false);
+                completed = true;
                 progress?.Report(1.0);
                 return destinationPath;
             }
-            catch
+            finally
             {
-                try { if (File.Exists(partialPath)) File.Delete(partialPath); } catch { }
-                throw;
+                if (!completed)
+                {
+                    try { if (File.Exists(partialPath)) File.Delete(partialPath); } catch { }
+                    try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+                }
             }
         }
 
-        public bool LaunchInstallerAndExit(string installerFilePath)
+        /// <summary>
+        /// Removes leftover download directories from previous runs. Called once
+        /// at startup so an installer that was downloaded but never launched does
+        /// not stay on disk forever.
+        /// </summary>
+        public static void CleanupStaleUpdateDownloads() =>
+            CleanupStaleUpdateDownloads(
+                Path.Combine(Path.GetTempPath(), UpdateTrustPolicy.DownloadRootName),
+                UpdateTrustPolicy.StaleDownloadAge,
+                DateTime.UtcNow);
+
+        internal static int CleanupStaleUpdateDownloads(string root, TimeSpan maxAge, DateTime utcNow)
+        {
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) return 0;
+
+            int removed = 0;
+            foreach (string directory in Directory.EnumerateDirectories(root))
+            {
+                try
+                {
+                    if (utcNow - Directory.GetLastWriteTimeUtc(directory) < maxAge) continue;
+                    Directory.Delete(directory, recursive: true);
+                    removed++;
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"[UpdateService] Could not remove stale update download '{directory}': {ex.Message}");
+                }
+            }
+            return removed;
+        }
+
+        /// <summary>
+        /// Re-hashes the downloaded file against the manifest digest and verifies
+        /// the platform signature before any launch decision. This is the TOCTOU
+        /// check: the file is read again immediately before it could be executed.
+        /// </summary>
+        public Task<InstallerTrustResult> VerifyInstallerAsync(
+            string installerFilePath, UpdateAsset? expectedAsset = null, CancellationToken ct = default) =>
+            VerifyInstallerCoreAsync(installerFilePath, expectedAsset, CurrentPlatform, ct);
+
+        internal async Task<InstallerTrustResult> VerifyInstallerCoreAsync(
+            string installerFilePath, UpdateAsset? expectedAsset, OSPlatform platform, CancellationToken ct)
         {
             if (string.IsNullOrWhiteSpace(installerFilePath) || !File.Exists(installerFilePath))
             {
-                return false;
+                return InstallerTrustResult.NotVerified(
+                    InstallerTrustStatus.FileMissing, "The downloaded installer file is missing.");
             }
 
-            try
+            string? expectedHash = NormalizeSha256Digest(expectedAsset?.Sha256Digest);
+            if (expectedHash == null)
             {
-                if (OperatingSystem.IsWindows() && installerFilePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                {
-                    var psi = new ProcessStartInfo
-                    {
-                        FileName = installerFilePath,
-                        UseShellExecute = true
-                    };
-                    Process.Start(psi);
-                    return true;
-                }
+                return InstallerTrustResult.NotVerified(
+                    InstallerTrustStatus.DigestMissing, "No SHA-256 digest is available for the downloaded installer.");
+            }
 
-                // Fallback for non-windows or archives: open container directory / launcher
-                CrossPlatformLauncher.OpenUrl(installerFilePath);
-                return true;
-            }
-            catch (Exception ex)
+            long length = new FileInfo(installerFilePath).Length;
+            if (length > UpdateTrustPolicy.MaxDownloadBytes)
             {
-                AppLog.Warn("Update", "Failed to launch installer", ex);
-                return false;
+                return InstallerTrustResult.NotVerified(
+                    InstallerTrustStatus.FileTooLarge, "The downloaded installer exceeds the size limit.");
             }
+
+            string actualHash = await ComputeFileSha256Async(installerFilePath, ct);
+
+            if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+            {
+                return InstallerTrustResult.NotVerified(
+                    InstallerTrustStatus.HashMismatch,
+                    "The downloaded installer no longer matches the SHA-256 digest from the update manifest.");
+            }
+
+            InstallerSignatureInfo signature = await _signatureVerifier.VerifySignatureAsync(installerFilePath, ct);
+            return InstallerTrustEvaluator.Evaluate(signature, _trustPolicy, platform);
+        }
+
+        public Task<InstallerLaunchResult> LaunchVerifiedInstallerAsync(
+            string installerFilePath, UpdateAsset? expectedAsset = null, CancellationToken ct = default) =>
+            LaunchVerifiedInstallerCoreAsync(installerFilePath, expectedAsset, CurrentPlatform, ct);
+
+        internal async Task<InstallerLaunchResult> LaunchVerifiedInstallerCoreAsync(
+            string installerFilePath, UpdateAsset? expectedAsset, OSPlatform platform, CancellationToken ct)
+        {
+            InstallerTrustResult trust = await VerifyInstallerCoreAsync(installerFilePath, expectedAsset, platform, ct);
+            string? folder = GetContainingFolder(installerFilePath);
+            bool canReveal = !string.IsNullOrWhiteSpace(folder) && Directory.Exists(folder);
+
+            if (!trust.IsVerified)
+            {
+                return new InstallerLaunchResult(false, canReveal, trust, installerFilePath, folder);
+            }
+
+            if (platform != OSPlatform.Windows || !IsLaunchableInstaller(installerFilePath))
+            {
+                // Verified archive/app on macOS or Linux: never hand it to the
+                // shell opener. Leave the user in control of the install.
+                return new InstallerLaunchResult(false, canReveal, trust, installerFilePath, folder);
+            }
+
+            // Final TOCTOU check: the signature check also read the file, so
+            // confirm the bytes still match the manifest immediately before
+            // the installer is started.
+            string? expectedHash = NormalizeSha256Digest(expectedAsset?.Sha256Digest);
+            string? finalHash = await ComputeFileSha256Async(installerFilePath, ct);
+            if (expectedHash == null || finalHash == null ||
+                !string.Equals(finalHash, expectedHash, StringComparison.OrdinalIgnoreCase))
+            {
+                InstallerTrustResult changed = InstallerTrustResult.NotVerified(
+                    InstallerTrustStatus.HashMismatch,
+                    "The installer changed after verification; refusing to launch it.");
+                return new InstallerLaunchResult(false, canReveal, changed, installerFilePath, folder);
+            }
+
+            bool launched = _installerLauncher.Launch(installerFilePath);
+            return new InstallerLaunchResult(launched, !launched && canReveal, trust, installerFilePath, folder);
+        }
+
+        public void RevealInstaller(string installerFilePath)
+        {
+            if (string.IsNullOrWhiteSpace(installerFilePath)) return;
+            _installerLauncher.RevealInFolder(installerFilePath);
+        }
+
+        private static OSPlatform CurrentPlatform
+        {
+            get
+            {
+                if (OperatingSystem.IsWindows()) return OSPlatform.Windows;
+                if (OperatingSystem.IsMacOS()) return OSPlatform.OSX;
+                if (OperatingSystem.IsLinux()) return OSPlatform.Linux;
+                return OSPlatform.Create("UNKNOWN");
+            }
+        }
+
+        private static bool IsLaunchableInstaller(string path) =>
+            path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+            path.EndsWith(".msi", StringComparison.OrdinalIgnoreCase);
+
+        private static async Task<string> ComputeFileSha256Async(string path, CancellationToken ct)
+        {
+            await using var stream = new FileStream(
+                path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            byte[] hash = await SHA256.HashDataAsync(stream, ct);
+            return Convert.ToHexString(hash).ToLowerInvariant();
+        }
+
+        private static string? GetContainingFolder(string path)
+        {
+            try { return Path.GetDirectoryName(Path.GetFullPath(path)); }
+            catch { return null; }
         }
     }
 }

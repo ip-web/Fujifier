@@ -30,7 +30,8 @@ namespace Fujify.Services
         Version CurrentVersion { get; }
 
         /// <summary>
-        /// Queries GitHub releases to check if a newer version is available.
+        /// Queries the own-domain HTTPS update manifest to check if a newer
+        /// version is available.
         /// </summary>
         /// <param name="force">If true, ignores skipped version settings.</param>
         /// <param name="ct">Cancellation token.</param>
@@ -38,12 +39,24 @@ namespace Fujify.Services
 
         /// <summary>
         /// Downloads the update asset into a temporary staging path, with optional progress reporting (0.0 to 1.0).
+        /// The asset must carry a SHA-256 digest; the download is aborted when the size or digest does not match.
         /// </summary>
         Task<string> DownloadUpdateAsync(UpdateAsset asset, IProgress<double>? progress = null, CancellationToken ct = default);
 
         /// <summary>
-        /// Executes the downloaded installer and requests the current application to exit.
+        /// Re-hashes the downloaded file and verifies its platform signature
+        /// against the pinned publisher without launching anything.
         /// </summary>
-        bool LaunchInstallerAndExit(string installerFilePath);
+        Task<InstallerTrustResult> VerifyInstallerAsync(string installerFilePath, UpdateAsset? expectedAsset = null, CancellationToken ct = default);
+
+        /// <summary>
+        /// Verifies the downloaded installer, then launches it only when it is
+        /// verified and the platform allows an automatic launch. A non-launched
+        /// result keeps the application open and offers the download folder.
+        /// </summary>
+        Task<InstallerLaunchResult> LaunchVerifiedInstallerAsync(string installerFilePath, UpdateAsset? expectedAsset = null, CancellationToken ct = default);
+
+        /// <summary>Reveals a downloaded installer in the platform file manager.</summary>
+        void RevealInstaller(string installerFilePath);
     }
 }

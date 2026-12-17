@@ -105,27 +105,29 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void UpdateService_ParseReleaseJson_ExtractsSha256Digest()
+        public void UpdateManifestParser_Parse_ExtractsSha256Digest()
         {
             string json = @"{
-                ""tag_name"": ""v2.3.0"",
-                ""name"": ""Fujifier 2.3.0"",
-                ""draft"": false,
+                ""schema"": 1,
+                ""tag"": ""v2.3.0"",
+                ""version"": ""2.3.0"",
+                ""title"": ""Fujifier 2.3.0"",
+                ""release_notes"": ""notes"",
+                ""release_url"": ""https://fujifier.cc/releases/v2.3.0"",
                 ""assets"": [
                     {
                         ""name"": ""Fujifier-v2.3.0-Setup.exe"",
-                        ""browser_download_url"": ""https://github.com/ip-web/Fujifier/releases/download/v2.3.0/Fujifier-v2.3.0-Setup.exe"",
+                        ""url"": ""https://fujifier.cc/updates/Fujifier-v2.3.0-Setup.exe"",
                         ""size"": 1024,
                         ""content_type"": ""application/octet-stream"",
-                        ""digest"": ""sha256:0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF""
+                        ""sha256"": ""0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF""
                     }
                 ]
             }";
 
-            var info = UpdateService.ParseReleaseJson(json);
-            Assert.NotNull(info);
-            Assert.Single(info.Assets);
-            Assert.Equal("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", info.Assets[0].Sha256Digest);
+            var manifest = UpdateManifestParser.Parse(json);
+            Assert.Single(manifest.Assets);
+            Assert.Equal("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", manifest.Assets[0].Sha256Digest);
         }
 
         [Fact]
@@ -141,7 +143,7 @@ namespace Fujify.Tests
                 DownloadUrl = "http://insecure.example.com/setup.exe"
             };
 
-            await Assert.ThrowsAsync<InvalidOperationException>(() => service.DownloadUpdateAsync(asset));
+            await Assert.ThrowsAsync<UpdateTrustException>(() => service.DownloadUpdateAsync(asset));
             Assert.Equal(0, handler.CallCount);
         }
 

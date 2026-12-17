@@ -88,6 +88,15 @@
 
                 <TextBlock x:Name="DownloadErrorText" FontSize="11" Foreground="#E74C3C" 
                            IsVisible="False" TextWrapping="Wrap"/>
+
+                <StackPanel x:Name="TrustActionsPanel" Orientation="Horizontal" Spacing="8" IsVisible="False">
+                    <Button x:Name="RevealButton" Content="{loc:Loc OpenDownloadFolder}" Click="Reveal_Click"
+                            Classes="secondary" Height="30" Padding="14,0" CornerRadius="15" FontSize="11"
+                            VerticalContentAlignment="Center"/>
+                    <Button x:Name="ReleasePageButton" Content="{loc:Loc ViewReleasePage}" Click="ReleasePage_Click"
+                            Classes="secondary" Height="30" Padding="14,0" CornerRadius="15" FontSize="11"
+                            VerticalContentAlignment="Center"/>
+                </StackPanel>
             </StackPanel>
 
             <!-- 4. Actions Toolbar -->

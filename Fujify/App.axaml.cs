@@ -378,6 +378,9 @@ public partial class App : Application
         // into the staging directory and would otherwise accumulate forever).
         Services.DialogService.CleanupStagingDirectory();
 
+        // Remove update packages downloaded by an earlier session that were never launched.
+        Services.UpdateService.CleanupStaleUpdateDownloads();
+
         var licenseService = new Services.LicenseService(settingsService);
         Services.LicenseService.Instance = licenseService;
 
