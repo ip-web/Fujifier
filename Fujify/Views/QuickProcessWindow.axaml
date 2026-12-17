@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:Fujify.ViewModels"
+        xmlns:controls="using:Fujify.Controls"
         xmlns:loc="using:Fujify.Localization"
         x:Class="Fujify.Views.QuickProcessWindow"
         x:DataType="vm:QuickProcessViewModel"
@@ -304,6 +305,8 @@
                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
                 </StackPanel>
             </Grid>
+            <!-- Non-blocking save/metadata warnings. -->
+            <controls:WarningToastHost ZIndex="1000"/>
         </Grid>
     </Border>
 </Window>

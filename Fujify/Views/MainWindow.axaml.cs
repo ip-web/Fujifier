@@ -109,10 +109,12 @@ namespace Fujify.Views
             };
             Closing += (_, _) =>
             {
+                _settingsService?.FlushPendingSave();
                 SaveWindowPlacement();
                 ViewModels.MainViewModel.Instance?.PhotoEditor.CatalogService.FlushSave();
             };
             Closing += OnClosingDisposeViewModels;
+            Deactivated += (_, _) => _settingsService?.FlushPendingSave();
             if (!App.SupportsMica)
             {
                 TransparencyLevelHint = new[] { WindowTransparencyLevel.None };

@@ -32,7 +32,9 @@ namespace Fujify.Views
         {
             try
             {
-                var updateService = new Services.UpdateService();
+                // Resolve the app's in-process settings instance when the head wired one,
+                // so checking for updates does not load/save settings.json a second time.
+                var updateService = new Services.UpdateService(Services.SettingsService.Shared);
                 var result = await updateService.CheckForUpdateAsync(force: true);
                 if (result.IsUpdateAvailable && result.UpdateInfo != null)
                 {

@@ -354,6 +354,7 @@ public partial class App : Application
     public override void OnFrameworkInitializationCompleted()
     {
         var settingsService = new Services.SettingsService();
+        Services.SettingsService.Shared = settingsService;
 
         if (PlatformSettings != null)
         {
@@ -701,7 +702,7 @@ public partial class App : Application
                         {
                             Avalonia.Threading.Dispatcher.UIThread.Post(async () =>
                             {
-                                await Views.UpdateDialog.ShowUpdateDialogAsync(mainWindow, result.UpdateInfo, updateService);
+                                await Views.UpdateDialog.ShowUpdateDialogAsync(mainWindow, result.UpdateInfo, updateService, settingsService);
                             });
                         }
                     }
@@ -753,7 +754,7 @@ public partial class App : Application
                         {
                             Avalonia.Threading.Dispatcher.UIThread.Post(async () =>
                             {
-                                await Views.UpdateDialog.ShowUpdateDialogAsync(null, result.UpdateInfo, updateService);
+                                await Views.UpdateDialog.ShowUpdateDialogAsync(null, result.UpdateInfo, updateService, settingsService);
                             });
                         }
                     }

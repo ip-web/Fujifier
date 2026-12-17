@@ -438,6 +438,23 @@ public class MainActivity : AvaloniaMainActivity
         base.OnPause();
         AdManager.Instance.Pause();
         NotifyCameraAppLifecycle(paused: true);
+        FlushPendingPersistence();
+    }
+
+    /// <summary>
+    /// Writes debounced settings and catalog edits before Android can freeze or kill the
+    /// process. Runs on the activity (UI) thread; failures stay non-fatal.
+    /// </summary>
+    private static void FlushPendingPersistence()
+    {
+        try
+        {
+            MainViewModel.Instance?.HandleAppSuspending();
+        }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Warn("Fujifier", $"Suspend flush failed: {ex.Message}");
+        }
     }
 
     /// <summary>

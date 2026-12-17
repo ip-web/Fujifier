@@ -173,7 +173,8 @@ namespace Fujify.ViewModels
             Action? closeRequested = null,
             Func<string, string, Task<bool>>? confirmDeleteAsync = null,
             Func<string, string, Task>? showMessageAsync = null,
-            Func<string, bool>? deleteFile = null)
+            Func<string, bool>? deleteFile = null,
+            IDialogService? dialogService = null)
         {
             _service = service ?? new CameraCaptureGalleryService();
             _thumbnailService = thumbnailService ?? new ThumbnailService();
@@ -182,6 +183,7 @@ namespace Fujify.ViewModels
             _confirmDeleteAsync = confirmDeleteAsync;
             _showMessageAsync = showMessageAsync;
             _deleteFile = deleteFile;
+            _dialogService = dialogService;
 
             RefreshCommand = new AsyncRelayCommand(RefreshAsync);
             CloseCommand = new RelayCommand(Close);

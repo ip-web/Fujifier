@@ -41,6 +41,9 @@ namespace Fujify.Services
         private readonly ISettingsService _settingsService;
         private readonly ILicenseService? _licenseService;
 
+        /// <summary>Exposes the resolved settings service so tests can assert in-process sharing.</summary>
+        internal ISettingsService SettingsServiceForTests => _settingsService;
+
         /// <summary>Cap for a desktop folder import; the SAF/mobile path caps at 500.</summary>
         internal const int MaxDesktopFolderImportFiles = 5000;
 
@@ -405,7 +408,7 @@ namespace Fujify.Services
 
         public DialogService(ISettingsService? settingsService = null, ILicenseService? licenseService = null)
         {
-            _settingsService = settingsService ?? new SettingsService();
+            _settingsService = settingsService ?? SettingsService.Shared ?? new SettingsService();
             _licenseService = licenseService ?? LicenseService.Instance;
         }
 

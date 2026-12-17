@@ -213,7 +213,16 @@ public class AppDelegate : AvaloniaAppDelegate<App>
         void Invoke()
         {
             var main = MainViewModel.Instance;
-            if (main == null || !main.IsCameraActive) return;
+            if (main == null) return;
+
+            // Backgrounded apps can be terminated without another callback, so persist
+            // debounced settings and catalog edits before touching the camera.
+            if (paused)
+            {
+                main.HandleAppSuspending();
+            }
+
+            if (!main.IsCameraActive) return;
 
             var camera = main.Camera;
             Task Hook() => paused ? camera.HandleAppPausedAsync() : camera.HandleAppResumedAsync();
