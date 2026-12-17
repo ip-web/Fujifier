@@ -39,7 +39,7 @@ namespace Fujify.Tests
         [Fact]
         public void Flog2GridMatchesCSharpOracle()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             var values = new List<float>
             {
@@ -67,17 +67,17 @@ namespace Fujify.Tests
         [Fact]
         public async System.Threading.Tasks.Task OfficialLutAgreesWithCSharpOracle()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             var service = new OfficialLutService();
             string? path = service.ResolveLutFilePath(FilmProfileId.Provia);
-            if (path == null || !File.Exists(path)) return; // local-only: official LUTs are never committed
+            if (!TestRequirements.Fixture(_output, path, "official PROVIA LUT")) return; // local-only: official LUTs are never committed
 
             var lut = service.LoadLut(FilmProfileId.Provia);
             byte[] bytes = File.ReadAllBytes(path);
 
             await using var engine = new GreyCardRenderEngine();
-            if (engine.HandleForTests == IntPtr.Zero) return;
+            if (!TestRequirements.Native(_output, "GreyCard engine handle", engine.HandleForTests != IntPtr.Zero)) return;
             Assert.True(GreyCardFujifilmStage.SetLut(engine.HandleForTests, FilmProfileId.Provia, bytes, out string? setError), setError);
 
             float[] grid = { -0.5f, 0f, 0.02f, 0.18f, 0.5f, 0.9f, 1f, 2f, 10f };
@@ -146,7 +146,7 @@ namespace Fujify.Tests
         [Fact]
         public void Flog2MiddleGreyAnchorNumbers()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             float[] input = { 0.18f, 0.18f * MathF.Pow(2f, 0.8f) };
             float[] rust = (float[])input.Clone();
@@ -169,16 +169,39 @@ namespace Fujify.Tests
                 {
                     Assert.Equal(expected[k], outRgb[k], 5);
                 }
+
+                // The pinned vectors are a regression pin for the reference
+                // implementation; these directional checks state what the
+                // stage does: no strengths is an exact no-op, and an active
+                // Color Chrome / FX Blue only removes light from the pixel.
+                float[] unchanged = ColorChromeReference(input, 0f, 0f);
+                for (int k = 0; k < 3; k++)
+                {
+                    Assert.Equal(input[k], unchanged[k], 6);
+                }
+                float before = Luma(input);
+                float after = Luma(outRgb);
+                Assert.True(after <= before + 1e-6f,
+                    $"{input[0]:F2}/{input[1]:F2}/{input[2]:F2}: Color Chrome/FX Blue brightened {before:F5} -> {after:F5}");
+                if (MathF.Abs(outRgb[0] - input[0]) + MathF.Abs(outRgb[1] - input[1]) +
+                    MathF.Abs(outRgb[2] - input[2]) > 1e-6f)
+                {
+                    Assert.True(after < before - 1e-6f,
+                        $"{input[0]:F2}/{input[1]:F2}/{input[2]:F2}: an active Color Chrome/FX Blue must darken ({before:F5} -> {after:F5})");
+                }
             }
         }
+
+        private static float Luma(float[] rgb) =>
+            0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
 
         [Fact]
         public async System.Threading.Tasks.Task ColorChromeNativeMatchesTheReferenceOnAStage()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             await using var engine = new GreyCardRenderEngine();
-            if (engine.HandleForTests == IntPtr.Zero) return;
+            if (!TestRequirements.Native(_output, "GreyCard engine handle", engine.HandleForTests != IntPtr.Zero)) return;
 
             // An identity 2-grid cube; strength 0 never samples it, so the
             // stage's neutral output is the input sRGB-encoded value.

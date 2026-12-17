@@ -1,5 +1,9 @@
 using Avalonia;
+using Avalonia.Threading;
 using System;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
 using Fujify.Common;
 using Fujify.Services;
 
@@ -94,6 +98,10 @@ sealed class Program
         }
         finally
         {
+            // The window close starts the shell teardown; hold the process
+            // until it finishes (bounded) so the render engine and its native
+            // resources are released in order.
+            App.DrainShutdownDisposal(TimeSpan.FromSeconds(5));
             if (OperatingSystem.IsWindows())
             {
                 SingleInstanceService.Release(channel);
@@ -101,8 +109,12 @@ sealed class Program
         }
     }
 
+    private const long MaxCrashLogBytes = 4L * 1024 * 1024;
+
     private static void ConfigureCrashLogging()
     {
+        AppLog.EnsureSessionHeader(BuildEngineInfo());
+
         AppDomain.CurrentDomain.UnhandledException += (sender, e) =>
         {
             LogFatalException("AppDomain.UnhandledException", e.ExceptionObject as Exception);
@@ -112,20 +124,81 @@ sealed class Program
         {
             LogFatalException("TaskScheduler.UnobservedTaskException", e.Exception);
         };
+
+        // UI-thread exceptions are otherwise only handled by Avalonia's default trace
+        // logging, which has no listener in a shipped build.
+        try
+        {
+            Dispatcher.UIThread.UnhandledException += (sender, e) =>
+            {
+                LogFatalException("Dispatcher.UIThread.UnhandledException", e.Exception);
+            };
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("App", "Could not hook the UI dispatcher unhandled exception handler", ex);
+        }
+    }
+
+    private static string? BuildEngineInfo()
+    {
+        try
+        {
+            var parts = new System.Collections.Generic.List<string>();
+            try
+            {
+                if (DngLabNative.IsAvailable) parts.Add($"dnglab={DngLabNative.GetVersion() ?? "unknown"}");
+            }
+            catch { }
+            try
+            {
+                if (Raw2RafNative.IsAvailable) parts.Add($"raw2raf={Raw2RafNative.GetVersion() ?? "unknown"}");
+            }
+            catch { }
+            return parts.Count > 0 ? string.Join(", ", parts) : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static void LogFatalException(string source, Exception? ex)
     {
         try
         {
-            string logDir = System.IO.Path.Combine(
+            AppLog.Fatal(source, "Unhandled exception", ex);
+        }
+        catch
+        {
+            // AppLog never throws, but a crash handler must not either.
+        }
+
+        try
+        {
+            string logDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                 "Fujifier");
-            System.IO.Directory.CreateDirectory(logDir);
-            string logFile = System.IO.Path.Combine(logDir, "crash.log");
+            Directory.CreateDirectory(logDir);
+            string logFile = Path.Combine(logDir, "crash.log");
 
-            string entry = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] FATAL ({source}):\n{ex?.ToString() ?? "Unknown exception"}\n\n";
-            System.IO.File.AppendAllText(logFile, entry);
+            // Keep the crash artifact bounded: one previous file is enough to diagnose a report.
+            var info = new FileInfo(logFile);
+            if (info.Exists && info.Length > MaxCrashLogBytes)
+            {
+                File.Move(logFile, logFile + ".old", overwrite: true);
+            }
+
+            Version? version = typeof(Program).Assembly.GetName().Version;
+            string versionText = version != null
+                ? $"{version.Major}.{version.Minor}.{Math.Max(0, version.Build)}"
+                : "unknown";
+            string entry =
+                $"[{DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}] " +
+                $"FATAL ({source}) Fujifier {versionText} on {RuntimeInformation.OSDescription} " +
+                $"({RuntimeInformation.ProcessArchitecture}, {RuntimeInformation.RuntimeIdentifier}):\n" +
+                $"{ex?.ToString() ?? "Unknown exception"}\n\n";
+            File.AppendAllText(logFile, entry);
         }
         catch
         {

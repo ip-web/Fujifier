@@ -49,7 +49,7 @@ namespace Fujify.ViewModels
         Updates
     }
 
-    public class PreferencesViewModel : ObservableObject
+    public class PreferencesViewModel : ObservableObject, IDisposable
     {
         private readonly ISettingsService _settingsService;
         private readonly ILicenseService _licenseService;
@@ -57,6 +57,10 @@ namespace Fujify.ViewModels
         private readonly IDialogService? _dialogService;
         private readonly ILightroomPresetService _lightroomPresetService;
         private readonly OfficialLutService _lutService = new OfficialLutService();
+        private readonly EventHandler<LicenseStatus> _licenseChangedHandler;
+        private readonly EventHandler _devicesChangedHandler;
+        private readonly EventHandler _languageChangedHandler;
+        private bool _disposed;
 
         public Avalonia.Controls.Window? OwnerWindow { get; set; }
 
@@ -697,7 +701,7 @@ namespace Fujify.ViewModels
                     if (_isConfirmingDisableBackup) return;
                     _isConfirmingDisableBackup = true;
 
-                    Avalonia.Threading.Dispatcher.UIThread.Post(async () =>
+                    PostAsync(async () =>
                     {
                         try
                         {
@@ -718,29 +722,25 @@ namespace Fujify.ViewModels
                                 {
                                     MainViewModel.Instance.SetCreateBackupDirect(false);
                                 }
-                                OnPropertyChanged(nameof(BackupOriginalFile));
                             }
                             else
                             {
-                                // User clicked "Keep Backup" -> restore / keep enabled
-                                _backupOriginalFile = false;
-                                OnPropertyChanged(nameof(BackupOriginalFile));
-                                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                                // User clicked "Keep Backup" -> keep the backup enabled. The toggle
+                                // already moved visually, so the notification below puts it back.
+                                _backupOriginalFile = true;
+                                _settingsService.Settings.BackupOriginalFile = true;
+                                _settingsService.Save();
+                                if (MainViewModel.Instance != null)
                                 {
-                                    _backupOriginalFile = true;
-                                    _settingsService.Settings.BackupOriginalFile = true;
-                                    _settingsService.Save();
-                                    if (MainViewModel.Instance != null)
-                                    {
-                                        MainViewModel.Instance.SetCreateBackupDirect(true);
-                                    }
-                                    OnPropertyChanged(nameof(BackupOriginalFile));
-                                }, Avalonia.Threading.DispatcherPriority.Input);
+                                    MainViewModel.Instance.SetCreateBackupDirect(true);
+                                }
                             }
                         }
                         finally
                         {
                             _isConfirmingDisableBackup = false;
+                            // Also resynchronizes the toggle if the dialog threw before changing anything.
+                            OnPropertyChanged(nameof(BackupOriginalFile));
                         }
                     });
                     return;
@@ -1088,7 +1088,7 @@ namespace Fujify.ViewModels
         public string CurrentAppVersionText => $"Current Version: v{_updateService.CurrentVersionString}";
 
         public ICommand SaveCommand { get; }
-        public ICommand CancelCommand { get; }
+        public ICommand CloseCommand { get; }
         public ICommand UpgradeToProCommand { get; }
         public ICommand ActivateLicenseCommand { get; }
         public ICommand DeactivateLicenseCommand { get; }
@@ -1173,6 +1173,9 @@ namespace Fujify.ViewModels
         public void SelectTab(PreferencesTab tab) => SelectedTab = tab;
 
         public Action<bool>? CloseAction { get; set; }
+
+        /// <summary>Writes any debounced settings save; the window calls it on close and focus loss.</summary>
+        public void FlushPendingSettings() => _settingsService.FlushPendingSave();
 
         public ICommand InstallLightroomPresetsCommand { get; }
         public ICommand ExportLightroomPresetsCommand { get; }
@@ -1703,7 +1706,7 @@ namespace Fujify.ViewModels
             _checkForUpdatesOnStartup = settings.CheckForUpdatesOnStartup;
 
             bool wasPro = _licenseService.IsPro;
-            _licenseService.LicenseChanged += (s, status) =>
+            _licenseChangedHandler = (s, status) =>
             {
                 bool becamePro = status.IsPro && !wasPro;
                 wasPro = status.IsPro;
@@ -1737,8 +1740,10 @@ namespace Fujify.ViewModels
                 OnPropertyChanged(nameof(CanActivateThisDevice));
                 OnPropertyChanged(nameof(HasAccountLicense));
             };
+            _licenseService.LicenseChanged += _licenseChangedHandler;
 
-            _licenseService.DevicesChanged += (s, e) => UpdateRegisteredDevicesCollection();
+            _devicesChangedHandler = (s, e) => UpdateRegisteredDevicesCollection();
+            _licenseService.DevicesChanged += _devicesChangedHandler;
 
             _language = LocalizationManager.NormalizeLanguageCode(settings.Language);
             _themeMode = string.IsNullOrEmpty(settings.ThemeMode)
@@ -1838,12 +1843,7 @@ namespace Fujify.ViewModels
             });
 
             SaveCommand = new RelayCommand(Save);
-            CancelCommand = new RelayCommand(() =>
-            {
-                LocalizationManager.Instance.SetLanguage(_settingsService.Settings.Language);
-                App.ApplyTheme(_settingsService.Settings.ThemeMode);
-                CloseAction?.Invoke(false);
-            });
+            CloseCommand = new RelayCommand(Close);
 
             UpgradeToProCommand = new RelayCommand(() =>
             {
@@ -1865,7 +1865,7 @@ namespace Fujify.ViewModels
             SelectLicenseTabCommand = new RelayCommand(() => SelectedTab = PreferencesTab.License);
             SelectUpdatesTabCommand = new RelayCommand(() => SelectedTab = PreferencesTab.Updates);
 
-            LocalizationManager.Instance.LanguageChanged += (s, e) =>
+            _languageChangedHandler = (s, e) =>
             {
                 OnPropertyChanged(nameof(CurrentSectionTitle));
                 OnPropertyChanged(nameof(ContextMenuTitle));
@@ -1876,6 +1876,7 @@ namespace Fujify.ViewModels
                 OnPropertyChanged(nameof(CameraVideoBitrateLabels));
                 OnPropertyChanged(nameof(CameraVideoOrientationLabels));
             };
+            LocalizationManager.Instance.LanguageChanged += _languageChangedHandler;
 
             LoginWithGoogleCommand = new AsyncRelayCommand(async () =>
             {
@@ -2146,7 +2147,7 @@ namespace Fujify.ViewModels
             CheckForUpdatesCommand = new AsyncRelayCommand(async () =>
             {
                 IsCheckingForUpdate = true;
-                UpdateStatusMessage = "Checking GitHub releases...";
+                UpdateStatusMessage = "Checking for updates...";
                 UpdateStatusColor = "#A0A0AC";
                 HasUpdateStatusMessage = true;
 
@@ -2160,11 +2161,11 @@ namespace Fujify.ViewModels
 
                         if (Avalonia.Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop)
                         {
-                            await UpdateDialog.ShowUpdateDialogAsync(desktop.MainWindow, result.UpdateInfo, _updateService);
+                            await UpdateDialog.ShowUpdateDialogAsync(desktop.MainWindow, result.UpdateInfo, _updateService, _settingsService);
                         }
                         else
                         {
-                            await UpdateDialog.ShowUpdateDialogAsync(null, result.UpdateInfo, _updateService);
+                            await UpdateDialog.ShowUpdateDialogAsync(null, result.UpdateInfo, _updateService, _settingsService);
                         }
                     }
                     else if (result.Success && !result.IsUpdateAvailable)
@@ -2196,7 +2197,47 @@ namespace Fujify.ViewModels
             }
         }
 
-        private void Save()
+        /// <summary>
+        /// PreferencesViewModel instances created for a modal dialog subscribe to app-lifetime
+        /// events; the dialog owner calls Dispose once the dialog is closed so the instance can be
+        /// collected. The cached mobile instance is kept alive and simply stays subscribed.
+        /// </summary>
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _licenseService.LicenseChanged -= _licenseChangedHandler;
+            _licenseService.DevicesChanged -= _devicesChangedHandler;
+            LocalizationManager.Instance.LanguageChanged -= _languageChangedHandler;
+            GC.SuppressFinalize(this);
+        }
+
+        /// <summary>
+        /// Posts an asynchronous operation to the UI thread and observes it: an exception is
+        /// logged instead of escaping an async void dispatcher callback and terminating the app.
+        /// </summary>
+        private void PostAsync(Func<Task> operation)
+        {
+            Dispatcher.UIThread.Post(async () =>
+            {
+                try
+                {
+                    await operation();
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[PreferencesViewModel] Posted operation failed: {ex}");
+                }
+            });
+        }
+
+        /// <summary>
+        /// Writes every preference staged in this view model and applies the live
+        /// language/theme. Shared by Done and Close: Close is not a revert (owner
+        /// decision B2-002), so it must not silently drop edits that are only
+        /// persisted here rather than on each setter.
+        /// </summary>
+        private void PersistAll()
         {
             var s = _settingsService.Settings;
             s.Language = _language;
@@ -2271,8 +2312,23 @@ namespace Fujify.ViewModels
 
             _settingsService.Save();
             App.ApplyTheme(_themeMode);
+        }
 
+        private void Save()
+        {
+            PersistAll();
             CloseAction?.Invoke(true);
+        }
+
+        /// <summary>
+        /// Closes without reverting anything. Language and theme are already live, and
+        /// staged edits are persisted first; a true revert would need a transaction
+        /// layer, which is explicitly out of scope.
+        /// </summary>
+        private void Close()
+        {
+            PersistAll();
+            CloseAction?.Invoke(false);
         }
 
         public void RefreshFromSettings()

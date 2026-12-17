@@ -45,6 +45,8 @@ namespace Fujify.Services.PhotoEditor
     /// </summary>
     public static class LightroomPresetImporter
     {
+        private const int MaxLrtemplateNestingDepth = 32;
+
         private static readonly string[] HslBandNames =
         [
             "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta"
@@ -490,6 +492,7 @@ namespace Fujify.Services.PhotoEditor
             {
                 int pos = 0;
                 int len = text.Length;
+                int depth = 0;
 
                 void SkipWs()
                 {
@@ -559,63 +562,76 @@ namespace Fujify.Services.PhotoEditor
 
                 Dictionary<string, object> ReadTable()
                 {
-                    pos++; // skip '{'
-                    var table = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-                    var listItems = new List<string>();
-                    while (pos < len)
+                    if (++depth > MaxLrtemplateNestingDepth)
                     {
-                        SkipWs();
-                        if (pos >= len || text[pos] == '}')
-                        {
-                            if (pos < len) pos++;
-                            break;
-                        }
-                        if (text[pos] == ',') { pos++; continue; }
+                        throw new InvalidDataException(
+                            $"Lua table nesting exceeds {MaxLrtemplateNestingDepth} levels.");
+                    }
 
-                        int save = pos;
-                        string? key = null;
-                        if (text[pos] == '[')
+                    try
+                    {
+                        pos++; // skip '{'
+                        var table = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                        var listItems = new List<string>();
+                        while (pos < len)
                         {
-                            pos++;
                             SkipWs();
-                            key = (pos < len && (text[pos] is '"' or '\'')) ? ReadQuotedString() : ReadIdent();
-                            SkipWs();
-                            if (pos < len && text[pos] == ']') pos++;
-                            SkipWs();
-                            if (pos < len && text[pos] == '=') pos++;
-                            else { pos = save; key = null; }
-                        }
-                        else if (char.IsLetter(text[pos]) || text[pos] == '_')
-                        {
-                            string candidate = ReadIdent();
-                            SkipWs();
-                            if (pos < len && text[pos] == '=')
+                            if (pos >= len || text[pos] == '}')
+                            {
+                                if (pos < len) pos++;
+                                break;
+                            }
+                            if (text[pos] == ',') { pos++; continue; }
+
+                            int save = pos;
+                            string? key = null;
+                            if (text[pos] == '[')
                             {
                                 pos++;
-                                key = candidate;
+                                SkipWs();
+                                key = (pos < len && (text[pos] is '"' or '\'')) ? ReadQuotedString() : ReadIdent();
+                                SkipWs();
+                                if (pos < len && text[pos] == ']') pos++;
+                                SkipWs();
+                                if (pos < len && text[pos] == '=') pos++;
+                                else { pos = save; key = null; }
                             }
-                            else
+                            else if (char.IsLetter(text[pos]) || text[pos] == '_')
                             {
-                                pos = save;
+                                string candidate = ReadIdent();
+                                SkipWs();
+                                if (pos < len && text[pos] == '=')
+                                {
+                                    pos++;
+                                    key = candidate;
+                                }
+                                else
+                                {
+                                    pos = save;
+                                }
+                            }
+
+                            object? val = ReadValue();
+                            if (key != null && val != null)
+                            {
+                                table[key] = val;
+                            }
+                            else if (val != null)
+                            {
+                                listItems.Add(val.ToString() ?? string.Empty);
                             }
                         }
 
-                        object? val = ReadValue();
-                        if (key != null && val != null)
+                        if (listItems.Count > 0 && table.Count == 0)
                         {
-                            table[key] = val;
+                            table["__array"] = listItems;
                         }
-                        else if (val != null)
-                        {
-                            listItems.Add(val.ToString() ?? string.Empty);
-                        }
+                        return table;
                     }
-
-                    if (listItems.Count > 0 && table.Count == 0)
+                    finally
                     {
-                        table["__array"] = listItems;
+                        depth--;
                     }
-                    return table;
                 }
 
                 // Consume optional leading "s =" / "return"

@@ -36,7 +36,7 @@ namespace Fujify.Tests
         {
             try { Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
 
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.CreateSubfolder = true;
             vm.SubfolderUseOriginalName = true;
             vm.AutoOpenOutputFolder = true;
@@ -132,7 +132,7 @@ namespace Fujify.Tests
         {
             try { Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
 
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             var view = new MainView { DataContext = vm };
             var window = new Window { Content = view, Width = 1000, Height = 620 };
 
@@ -167,7 +167,7 @@ namespace Fujify.Tests
         {
             try { Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
 
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.Files.Add(new Models.FileItem
             {
                 FilePath = @"C:\Photos\DSCF0001.RAF",
@@ -202,7 +202,7 @@ namespace Fujify.Tests
         {
             try { Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
 
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.Files.Add(new Models.FileItem
             {
                 FilePath = @"C:\Photos\DSCF0001.RAF",
@@ -238,7 +238,7 @@ namespace Fujify.Tests
         {
             try { Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
 
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.Files.Add(new Models.FileItem
             {
                 FilePath = @"C:\Photos\DSCF0001.RAF",
@@ -276,7 +276,7 @@ namespace Fujify.Tests
         {
             try { Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
 
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             var fileItem = new Models.FileItem
             {
                 FilePath = @"C:\Photos\DSCF9999.RAF",
@@ -342,13 +342,10 @@ namespace Fujify.Tests
         {
             try { Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
 
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             string rootDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\..\.."));
             string? cr2Path = Directory.GetFiles(rootDir, "*.CR2").FirstOrDefault();
-            if (string.IsNullOrEmpty(cr2Path) || !File.Exists(cr2Path))
-            {
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, cr2Path, "Canon-5D-Mark-IV.CR2")) return;
 
             var thumbService = new Services.ThumbnailService();
             var metaService = new Services.MetadataService();

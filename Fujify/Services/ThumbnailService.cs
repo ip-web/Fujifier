@@ -35,6 +35,23 @@ namespace Fujify.Services
         public static Bitmap? CachedPlaceholder => _cachedPlaceholder;
         private static readonly object _placeholderLock = new();
 
+        /// <summary>
+        /// Disposes a thumbnail bitmap only when the caller owns it. <see cref="GenerateThumbnail"/>
+        /// can return the process-wide <see cref="CachedPlaceholder"/> for a missing or undecodable
+        /// file; that shared bitmap must stay alive for every other item and the next gallery open.
+        /// </summary>
+        /// <returns>True when the bitmap was disposed, false for null or the shared placeholder.</returns>
+        public static bool DisposeThumbnailIfOwned(Bitmap? bitmap)
+        {
+            if (bitmap == null || ReferenceEquals(bitmap, CachedPlaceholder))
+            {
+                return false;
+            }
+
+            bitmap.Dispose();
+            return true;
+        }
+
         public ThumbnailService(IProcessRunner? processRunner = null)
         {
         }
@@ -133,14 +150,20 @@ namespace Fujify.Services
 
         private static Bitmap? DecodeAndOrient(byte[] imageBytes, int orientation, int maxDimension = 320, int jpegQuality = 80)
         {
+            using var ms = new MemoryStream(imageBytes);
+            return DecodeAndOrient(ms, orientation, maxDimension, jpegQuality);
+        }
+
+        private static Bitmap? DecodeAndOrient(Stream stream, int orientation, int maxDimension = 320, int jpegQuality = 80)
+        {
+            long start = stream.CanSeek ? stream.Position : 0;
             try
             {
-                using var ms = new MemoryStream(imageBytes);
-                using var codec = SKCodec.Create(ms);
+                using var codec = SKCodec.Create(stream);
                 if (codec == null)
                 {
-                    using var fallbackMs = new MemoryStream(imageBytes);
-                    return new Bitmap(fallbackMs);
+                    if (stream.CanSeek) stream.Position = start;
+                    return new Bitmap(stream);
                 }
 
                 // If orientation was not in the raw header, check if JPEG itself has EncodedOrigin
@@ -226,8 +249,8 @@ namespace Fujify.Services
                 Debug.WriteLine($"[Fujifier] DecodeAndOrient failed: {ex.Message}");
                 try
                 {
-                    using var fallbackMs = new MemoryStream(imageBytes);
-                    return new Bitmap(fallbackMs);
+                    if (stream.CanSeek) stream.Position = start;
+                    return new Bitmap(stream);
                 }
                 catch
                 {
@@ -923,6 +946,12 @@ namespace Fujify.Services
                 int bestOffset = -1;
                 int bestLen = 0;
 
+                // The EOI search window only moves forward while i grows, so remember the last
+                // EOI found instead of rescanning the tail of the buffer for every SOI candidate
+                // (a buffer full of FF D8 FF markers with no EOI used to be O(n^2)).
+                int lastEoi = -1;
+                bool eoiExhausted = false;
+
                 for (int i = 0; i < read - 100; i++)
                 {
                     if (buffer[i] == 0xFF && buffer[i + 1] == 0xD8 && buffer[i + 2] == 0xFF)
@@ -930,16 +959,30 @@ namespace Fujify.Services
                         byte m = buffer[i + 3];
                         if (m == 0xDB || m == 0xE0 || m == 0xE1 || m == 0xEE || m == 0xC4 || m == 0xC0 || m == 0xC2)
                         {
-                            int eoi = -1;
-                            for (int j = i + 10; j < read - 1; j++)
+                            if (eoiExhausted) continue;
+
+                            int searchStart = i + 10;
+                            if (lastEoi < searchStart)
                             {
-                                if (buffer[j] == 0xFF && buffer[j + 1] == 0xD9)
+                                int found = -1;
+                                for (int j = Math.Max(searchStart, lastEoi + 1); j < read - 1; j++)
                                 {
-                                    eoi = j + 2;
-                                    break;
+                                    if (buffer[j] == 0xFF && buffer[j + 1] == 0xD9)
+                                    {
+                                        found = j;
+                                        break;
+                                    }
                                 }
+
+                                if (found < 0)
+                                {
+                                    eoiExhausted = true;
+                                    continue;
+                                }
+                                lastEoi = found;
                             }
 
+                            int eoi = lastEoi + 2;
                             if (eoi > i)
                             {
                                 int len = eoi - i;
@@ -1005,8 +1048,10 @@ namespace Fujify.Services
         {
             try
             {
-                byte[] bytes = File.ReadAllBytes(path);
-                return DecodeAndOrient(bytes, orientation, maxDimension, jpegQuality);
+                // Decode straight from the file instead of materializing the whole RAW in a byte[]:
+                // this fallback runs for large files and the ingestion can process several at once.
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                return DecodeAndOrient(fs, orientation, maxDimension, jpegQuality);
             }
             catch (Exception ex)
             {

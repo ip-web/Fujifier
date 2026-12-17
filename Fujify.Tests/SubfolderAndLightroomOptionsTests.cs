@@ -542,6 +542,184 @@ namespace Fujify.Tests
             }
         }
 
+        [Fact]
+        public async Task ProcessSingleFileAsync_TwoConcurrentJobsWithSameDestination_ShouldWriteDistinctOutputs()
+        {
+            var workDir = Path.Combine(Path.GetTempPath(), $"fujify_batch10_{Guid.NewGuid():N}");
+            string sourceDirA = Path.Combine(workDir, "a");
+            string sourceDirB = Path.Combine(workDir, "b");
+            string outputDir = Path.Combine(workDir, "out");
+            Directory.CreateDirectory(sourceDirA);
+            Directory.CreateDirectory(sourceDirB);
+            Directory.CreateDirectory(outputDir);
+
+            string rawA = Path.Combine(sourceDirA, "photo1.nef");
+            string rawB = Path.Combine(sourceDirB, "photo1.nef");
+            File.WriteAllText(rawA, "source A");
+            File.WriteAllText(rawB, "source B");
+            // Pre-existing destination so both jobs take the Overwrite conflict branch.
+            File.WriteAllText(Path.Combine(outputDir, "photo1.dng"), "pre-existing");
+
+            try
+            {
+                var settingsService = new FakeSettingsService();
+                settingsService.Settings.EnableCaptureOneMode = false;
+                settingsService.Settings.ConversionTargetMode = "Lightroom";
+
+                var targets = new System.Collections.Concurrent.ConcurrentBag<string?>();
+                // Both jobs block here until both are inside the converter: this is the two-writer
+                // race. Without the exclusive reservation both would write the same target path.
+                using var bothEntered = new Barrier(2);
+                var mockRawConverter = new MockRawConverter
+                {
+                    OnConvert = (file, embed, target, lossless) =>
+                    {
+                        targets.Add(target);
+                        if (!bothEntered.SignalAndWait(TimeSpan.FromSeconds(10)))
+                        {
+                            throw new TimeoutException("The two conversions did not run concurrently.");
+                        }
+
+                        File.WriteAllText(target!, string.Equals(file, rawA, StringComparison.OrdinalIgnoreCase)
+                            ? "writer A"
+                            : "writer B");
+                        return new ConversionResult(true, target, null);
+                    }
+                };
+
+                var vm = new MainViewModel(
+                    rawConverterService: mockRawConverter,
+                    metadataService: new MockMetadataService(),
+                    settingsService: settingsService);
+                vm.OutputFolderPath = outputDir;
+
+                var reservedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var jobs = new[]
+                {
+                    Task.Run(() => vm.ProcessSingleFileAsync(
+                        rawA,
+                        outputDir,
+                        createBackup: false,
+                        conflictChoice: ConflictChoice.Overwrite,
+                        reservedOutputPaths: reservedPaths,
+                        ct: CancellationToken.None)),
+                    Task.Run(() => vm.ProcessSingleFileAsync(
+                        rawB,
+                        outputDir,
+                        createBackup: false,
+                        conflictChoice: ConflictChoice.Overwrite,
+                        reservedOutputPaths: reservedPaths,
+                        ct: CancellationToken.None)),
+                };
+
+                bool[] results = await Task.WhenAll(jobs).WaitAsync(TimeSpan.FromSeconds(30));
+
+                Assert.All(results, Assert.True);
+                Assert.Equal(2, targets.Count);
+                Assert.Equal(2, targets.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+
+                string[] outputs = Directory.GetFiles(outputDir, "*.dng");
+                Assert.Equal(2, outputs.Length);
+                string[] contents = Array.ConvertAll(outputs, File.ReadAllText);
+                Assert.Contains("writer A", contents);
+                Assert.Contains("writer B", contents);
+            }
+            finally
+            {
+                if (Directory.Exists(workDir)) Directory.Delete(workDir, true);
+            }
+        }
+
+        [Fact]
+        public void EnumerateFolderFiles_FiltersSupportedExtensions_AndCapsResults()
+        {
+            string root = Path.Combine(Path.GetTempPath(), $"fujify_enum_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(Path.Combine(root, "nested"));
+            try
+            {
+                for (int i = 0; i < 8; i++)
+                {
+                    File.WriteAllBytes(Path.Combine(root, $"IMG_{i}.RAF"), [1]);
+                    File.WriteAllText(Path.Combine(root, $"note_{i}.txt"), "x");
+                }
+                File.WriteAllBytes(Path.Combine(root, "nested", "SUB.RAF"), [1]);
+
+                var filtered = DialogService.EnumerateFolderFiles(root, new[] { ".raf" }, maxFiles: 100, CancellationToken.None);
+                Assert.Equal(9, filtered.Count);
+                Assert.All(filtered, f => Assert.Equal(".raf", Path.GetExtension(f).ToLowerInvariant()));
+
+                var capped = DialogService.EnumerateFolderFiles(root, new[] { ".raf" }, maxFiles: 4, CancellationToken.None);
+                Assert.Equal(4, capped.Count);
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void EnumerateFolderFiles_DoesNotFollowDirectoryReparsePointCycles()
+        {
+            string root = Path.Combine(Path.GetTempPath(), $"fujify_enumcycle_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(Path.Combine(root, "sub"));
+            try
+            {
+                File.WriteAllBytes(Path.Combine(root, "TOP.RAF"), [1]);
+                File.WriteAllBytes(Path.Combine(root, "sub", "DEEP.RAF"), [1]);
+
+                string loop = Path.Combine(root, "loop");
+                bool linked = false;
+                try
+                {
+                    // A symlink back to the root: following it would recurse forever.
+                    Directory.CreateSymbolicLink(loop, root);
+                    linked = true;
+                }
+                catch
+                {
+                    // Creating links needs privileges on some systems; the plain walk still runs.
+                }
+
+                try
+                {
+                    var files = DialogService.EnumerateFolderFiles(root, new[] { ".raf" }, maxFiles: 100, CancellationToken.None);
+                    Assert.Equal(2, files.Count);
+                    Assert.DoesNotContain(files, f => f.StartsWith(loop, StringComparison.OrdinalIgnoreCase));
+                }
+                finally
+                {
+                    if (linked)
+                    {
+                        try { Directory.Delete(loop); } catch { }
+                    }
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void EnumerateFolderFiles_HonoursCancellation()
+        {
+            string root = Path.Combine(Path.GetTempPath(), $"fujify_enumcancel_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(root);
+            try
+            {
+                File.WriteAllBytes(Path.Combine(root, "A.RAF"), [1]);
+                using var cts = new CancellationTokenSource();
+                cts.Cancel();
+
+                Assert.Throws<OperationCanceledException>(
+                    () => DialogService.EnumerateFolderFiles(root, null, maxFiles: 100, cts.Token));
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+
         private class MockRawConverter : IRawConverterService
         {
             public Func<string, bool, string?, bool, ConversionResult>? OnConvert { get; set; }

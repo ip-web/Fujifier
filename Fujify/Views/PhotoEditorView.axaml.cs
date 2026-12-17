@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
@@ -66,11 +67,7 @@ namespace Fujify.Views
         private Border? _cropHandleT, _cropHandleB, _cropHandleL, _cropHandleR;
 
         private TopLevel? _hookedTopLevel;
-        private bool _isPointerDown;
-        private bool _isPanning;
-        private Point _panStartPoint;
-        private double _panStartX;
-        private double _panStartY;
+        private readonly ViewportPanGesture _panGesture = new();
         private BrushSizeDrag? _brushResize;
         private bool _brushResizeIsMask;
 
@@ -79,6 +76,8 @@ namespace Fujify.Views
         private double _appliedScale = 1.0;
         private int _lastRefWidth;
         private int _lastRefHeight;
+        private bool _isPinching;
+        private double _pinchStartDipScale;
 
         private Fujify.Controls.TouchSliderScrollGuard? _sliderScrollGuard;
         private readonly System.Collections.Generic.List<(Control Control, double Opacity, bool IsHitTestVisible)> _soloHiddenVisuals = new();
@@ -101,6 +100,66 @@ namespace Fujify.Views
             Bottom,
             BottomLeft,
             Left
+        }
+
+        /// <summary>
+        /// Tracks the single pointer that owns the viewport pan gesture. A second
+        /// contact is ignored until the first one ends, so another finger cannot
+        /// overwrite the pan origin or start a second pan.
+        /// </summary>
+        internal sealed class ViewportPanGesture
+        {
+            public bool IsPointerDown { get; private set; }
+            public bool IsPanning { get; private set; }
+            public int PointerId { get; private set; } = -1;
+            public Point StartPoint { get; private set; }
+            public double StartPanX { get; private set; }
+            public double StartPanY { get; private set; }
+
+            public bool TryBegin(int pointerId, Point startPoint, double panX, double panY)
+            {
+                if (IsPointerDown) return false;
+                IsPointerDown = true;
+                IsPanning = false;
+                PointerId = pointerId;
+                StartPoint = startPoint;
+                StartPanX = panX;
+                StartPanY = panY;
+                return true;
+            }
+
+            public bool IsActivePointer(int pointerId) => IsPointerDown && PointerId == pointerId;
+
+            public bool TryUpdate(int pointerId, Point currentPoint, double threshold, out double panX, out double panY)
+            {
+                panX = StartPanX;
+                panY = StartPanY;
+                if (!IsActivePointer(pointerId)) return false;
+                double dx = currentPoint.X - StartPoint.X;
+                double dy = currentPoint.Y - StartPoint.Y;
+                if (!IsPanning)
+                {
+                    if (Math.Abs(dx) < threshold && Math.Abs(dy) < threshold) return false;
+                    IsPanning = true;
+                }
+                panX = StartPanX + dx;
+                panY = StartPanY + dy;
+                return true;
+            }
+
+            public bool End(int pointerId)
+            {
+                if (!IsActivePointer(pointerId)) return false;
+                Reset();
+                return true;
+            }
+
+            public void Reset()
+            {
+                IsPointerDown = false;
+                IsPanning = false;
+                PointerId = -1;
+            }
         }
 
         private CropDragHandle _activeCropHandle = CropDragHandle.None;
@@ -178,12 +237,18 @@ namespace Fujify.Views
             _cropHandleR = this.FindControl<Border>("CropHandleR");
             if (_viewportHost != null)
             {
+                // B1-005: pinch-to-zoom on touch devices. Scale is cumulative for
+                // the gesture, so the scale captured at its first event is the base.
+                _viewportHost.GestureRecognizers.Add(new PinchGestureRecognizer());
+                _viewportHost.Pinch += Viewport_Pinch;
+                _viewportHost.PinchEnded += Viewport_PinchEnded;
                 _viewportHost.SizeChanged += (_, _) =>
                 {
                     SyncViewportTransform(anchorToCenterOnZoomChange: false);
                     UpdateSplitWipeOverlay();
                 };
                 _viewportHost.AddHandler(PointerWheelChangedEvent, Viewport_PointerWheelChanged, RoutingStrategies.Tunnel);
+                _viewportHost.PointerExited += Viewport_PointerExited;
             }
             InitializeMaskOverlayControls();
             InitializeHealOverlayControls();
@@ -195,18 +260,17 @@ namespace Fujify.Views
 
         private void OnControlPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
         {
-            if (e.Property == IsVisibleProperty || e.Property == Visual.BoundsProperty)
+            if (e.Property != IsVisibleProperty && e.Property != Visual.BoundsProperty) return;
+
+            // Size changes are handled by OnViewSizeChanged (responsive layout)
+            // and the viewport's own SizeChanged (transform sync). Only visibility
+            // changes can alter the viewport without a SizeChanged event.
+            if (e.Property == IsVisibleProperty && IsEffectivelyVisible && Bounds.Width > 1)
             {
-                if (IsEffectivelyVisible && Bounds.Width > 1)
-                {
-                    ApplyResponsiveLayout(Bounds.Width);
-                    SyncViewportTransform(anchorToCenterOnZoomChange: false);
-                }
+                ApplyResponsiveLayout(Bounds.Width);
+                SyncViewportTransform(anchorToCenterOnZoomChange: false);
             }
-            if (e.Property == IsVisibleProperty || e.Property == Visual.BoundsProperty)
-            {
-                UpdateViewportHostSuspension();
-            }
+            UpdateViewportHostSuspension();
         }
 
         internal static double ResolveSliderDefaultValue(object? tag, double asShotKelvin, double asShotTint)
@@ -222,6 +286,28 @@ namespace Fujify.Views
             }
             return 0.0;
         }
+
+        internal static bool ShouldHandleUndoRedo(bool isTextInputSource, bool isEditorModalOpen)
+            => !isTextInputSource && !isEditorModalOpen;
+
+        internal static bool IsTextInputSource(object? source)
+        {
+            if (source is TextBox or NumericUpDown) return true;
+            if (source is Visual visual)
+            {
+                return visual.FindAncestorOfType<TextBox>(includeSelf: true) != null
+                    || visual.FindAncestorOfType<NumericUpDown>(includeSelf: true) != null;
+            }
+            return false;
+        }
+
+        private bool IsEditorModalOpen =>
+            _boundVm != null && (
+                _boundVm.IsExportModalOpen ||
+                _boundVm.IsLutSetupOpen ||
+                _boundVm.IsCopySettingsModalOpen ||
+                _boundVm.IsImportTextRecipeModalOpen ||
+                _boundVm.IsSaveRecipePromptOpen);
 
         private void InspectorSlider_PointerPressed(object? sender, PointerPressedEventArgs e)
         {
@@ -509,9 +595,11 @@ namespace Fujify.Views
             if (!IsEffectivelyVisible || !IsHitTestVisible || Opacity < 0.5 || _boundVm == null || !_boundVm.HasSelectedPhoto) return;
 
             bool ctrlOrCmd = (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Meta)) != 0;
+            bool isTextInput = IsTextInputSource(e.Source);
+            bool isModalOpen = IsEditorModalOpen;
             if (!ctrlOrCmd)
             {
-                if (_boundVm.IsMaskMode && e.Source is not TextBox)
+                if (_boundVm.IsMaskMode && !isTextInput && !isModalOpen)
                 {
                     if (e.Key == Key.O)
                     {
@@ -531,6 +619,8 @@ namespace Fujify.Views
                 }
                 return;
             }
+
+            if (!ShouldHandleUndoRedo(isTextInput, isModalOpen)) return;
 
             bool shift = (e.KeyModifiers & KeyModifiers.Shift) != 0;
             if (e.Key == Key.Z && !shift)
@@ -567,6 +657,7 @@ namespace Fujify.Views
             _lastRefWidth = 0;
             _lastRefHeight = 0;
             _lastLayoutCompact = null;
+            _pendingSpotSourcePt = null;
             if (_previewImage != null)
             {
                 _previewImage.RenderTransform = null;
@@ -581,6 +672,7 @@ namespace Fujify.Views
         {
             if (e.PropertyName is nameof(PhotoEditorViewModel.SelectedPhoto))
             {
+                _pendingSpotSourcePt = null;
                 if (_previewImage != null)
                 {
                     _previewImage.RenderTransform = null;
@@ -640,8 +732,10 @@ namespace Fujify.Views
                 UpdateMaskOverlay();
             }
             else if (e.PropertyName is nameof(PhotoEditorViewModel.IsSpotMode)
-                or nameof(PhotoEditorViewModel.IsRedEyeMode))
+                or nameof(PhotoEditorViewModel.IsRedEyeMode)
+                or nameof(PhotoEditorViewModel.ActiveSpotMode))
             {
+                _pendingSpotSourcePt = null;
                 if (_boundVm?.IsSpotMode == true || _boundVm?.IsRedEyeMode == true)
                 {
                     var sv = this.FindControl<ScrollViewer>("InspectorScrollViewer");
@@ -688,11 +782,53 @@ namespace Fujify.Views
             }
         }
 
-        private double ComputeFitScale(double vpW, double vpH, int refW, int refH)
+        internal static double ComputeFitScale(double vpW, double vpH, int refW, int refH, bool isCropMode)
         {
             if (refW <= 0 || refH <= 0) return 1.0;
-            double pad = _boundVm?.IsCropMode == true ? 56.0 : 20.0;
+            double pad = isCropMode ? 56.0 : 20.0;
             return Math.Clamp(Math.Min((vpW - pad) / refW, (vpH - pad) / refH), 0.05, 6.0);
+        }
+
+        internal static (double PanX, double PanY) ComputeAnchoredZoomPan(
+            double anchorX, double anchorY, double panX, double panY, double oldScale, double newScale)
+        {
+            if (oldScale <= 0) return (panX, panY);
+            double imgX = (anchorX - panX) / oldScale;
+            double imgY = (anchorY - panY) / oldScale;
+            return (anchorX - imgX * newScale, anchorY - imgY * newScale);
+        }
+
+        /// <summary>
+        /// B1-003: 100% zoom means one image pixel per device pixel, so the DIP
+        /// transform scale is the user-facing zoom divided by the render scaling.
+        /// </summary>
+        internal static double ComputeDipScale(double zoomLevel, double dpiScale)
+        {
+            double scale = double.IsFinite(dpiScale) && dpiScale > 0.1 ? dpiScale : 1.0;
+            return zoomLevel / scale;
+        }
+
+        /// <summary>Inverse of <see cref="ComputeDipScale"/>: DIP scale to user-facing zoom.</summary>
+        internal static double ComputeZoomLevel(double dipScale, double dpiScale)
+        {
+            double scale = double.IsFinite(dpiScale) && dpiScale > 0.1 ? dpiScale : 1.0;
+            return dipScale * scale;
+        }
+
+        /// <summary>
+        /// B1-005: PinchEventArgs.Scale is cumulative since the gesture started, so
+        /// the DIP scale to apply is the gesture-start scale times that cumulative value.
+        /// </summary>
+        internal static double ComputePinchDipScale(double startDipScale, double cumulativeScale)
+        {
+            if (!double.IsFinite(cumulativeScale) || cumulativeScale <= 0) return startDipScale;
+            return startDipScale * cumulativeScale;
+        }
+
+        private double GetRenderScaling()
+        {
+            double dpiScale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
+            return double.IsFinite(dpiScale) && dpiScale > 0.1 ? dpiScale : 1.0;
         }
 
         private void SyncViewportTransform(bool anchorToCenterOnZoomChange)
@@ -713,12 +849,12 @@ namespace Fujify.Views
 
             double vpW = Math.Max(100.0, _viewportHost.Bounds.Width);
             double vpH = Math.Max(100.0, _viewportHost.Bounds.Height);
-            double dpiScale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
-            if (!double.IsFinite(dpiScale) || dpiScale <= 0.1) dpiScale = 1.0;
+            double dpiScale = GetRenderScaling();
+            _boundVm.SetDevicePixelScale(dpiScale);
             _boundVm.SetViewportPhysicalSize(
                 Math.Max(100, (int)Math.Ceiling(vpW * dpiScale)),
                 Math.Max(100, (int)Math.Ceiling(vpH * dpiScale)));
-            double fitScale = ComputeFitScale(vpW, vpH, refW, refH);
+            double fitScale = ComputeFitScale(vpW, vpH, refW, refH, _boundVm.IsCropMode);
             _boundVm.SetMeasuredFitScale(fitScale);
 
             // Set fixed layout container size ONCE per reference sensor dimensions
@@ -753,15 +889,15 @@ namespace Fujify.Views
                 return;
             }
 
-            double targetScale = _boundVm.ZoomLevel;
+            // B1-003: ZoomLevel is user-facing (100% = one image pixel per device
+            // pixel); the matrix transform works in DIPs.
+            double targetScale = ComputeDipScale(_boundVm.ZoomLevel, dpiScale);
             if (anchorToCenterOnZoomChange && Math.Abs(targetScale - _appliedScale) > 1e-6 && _appliedScale > 0)
             {
-                double centerX = vpW * 0.5;
-                double centerY = vpH * 0.5;
-                double imgX = (centerX - _panX) / _appliedScale;
-                double imgY = (centerY - _panY) / _appliedScale;
-                _panX = centerX - imgX * targetScale;
-                _panY = centerY - imgY * targetScale;
+                var anchored = ComputeAnchoredZoomPan(
+                    vpW * 0.5, vpH * 0.5, _panX, _panY, _appliedScale, targetScale);
+                _panX = anchored.PanX;
+                _panY = anchored.PanY;
             }
 
             _appliedScale = targetScale;
@@ -773,46 +909,63 @@ namespace Fujify.Views
         private void NotifyViewportRoi(double vpW, double vpH, int refW, int refH, double scale)
         {
             if (_boundVm == null || refW <= 0 || refH <= 0 || scale <= 0) return;
+            var roi = ComputeViewportRoi(vpW, vpH, refW, refH, _panX, _panY, scale);
+            _boundVm.SetViewportRoi(roi.X, roi.Y, roi.Width, roi.Height);
+        }
 
-            int x0 = Math.Clamp((int)Math.Floor((0.0 - _panX) / scale), 0, Math.Max(0, refW - 1));
-            int y0 = Math.Clamp((int)Math.Floor((0.0 - _panY) / scale), 0, Math.Max(0, refH - 1));
-            int x1 = Math.Clamp((int)Math.Ceiling((vpW - _panX) / scale), x0 + 1, refW);
-            int y1 = Math.Clamp((int)Math.Ceiling((vpH - _panY) / scale), y0 + 1, refH);
+        internal static (int X, int Y, int Width, int Height) ComputeViewportRoi(
+            double vpW, double vpH, int refW, int refH, double panX, double panY, double scale)
+        {
+            if (refW <= 0 || refH <= 0 || scale <= 0) return (0, 0, 0, 0);
 
-            _boundVm.SetViewportRoi(x0, y0, x1 - x0, y1 - y0);
+            int x0 = Math.Clamp((int)Math.Floor((0.0 - panX) / scale), 0, Math.Max(0, refW - 1));
+            int y0 = Math.Clamp((int)Math.Floor((0.0 - panY) / scale), 0, Math.Max(0, refH - 1));
+            int x1 = Math.Clamp((int)Math.Ceiling((vpW - panX) / scale), x0 + 1, refW);
+            int y1 = Math.Clamp((int)Math.Ceiling((vpH - panY) / scale), y0 + 1, refH);
+            return (x0, y0, x1 - x0, y1 - y0);
         }
 
         private void ClampPan(double vpW, double vpH, int refW, int refH, double scale)
+            => ClampPanOffset(vpW, vpH, refW, refH, scale, ref _panX, ref _panY);
+
+        internal static void ClampPanOffset(
+            double vpW, double vpH, int refW, int refH, double scale, ref double panX, ref double panY)
         {
             double scaledW = refW * scale;
             double scaledH = refH * scale;
 
             if (scaledW <= vpW)
             {
-                _panX = (vpW - scaledW) * 0.5;
+                panX = (vpW - scaledW) * 0.5;
             }
             else
             {
-                _panX = Math.Clamp(_panX, vpW - scaledW, 0.0);
+                panX = Math.Clamp(panX, vpW - scaledW, 0.0);
             }
 
             if (scaledH <= vpH)
             {
-                _panY = (vpH - scaledH) * 0.5;
+                panY = (vpH - scaledH) * 0.5;
             }
             else
             {
-                _panY = Math.Clamp(_panY, vpH - scaledH, 0.0);
+                panY = Math.Clamp(panY, vpH - scaledH, 0.0);
             }
         }
 
-        private void ApplyMatrix(double scale, double panX, double panY)
+        private void ApplyMatrix(double scale, double panX, double panY, bool refreshImageOverlays = true)
         {
             if (_imageStageCanvas == null) return;
             _imageStageCanvas.RenderTransformOrigin = RelativePoint.TopLeft;
             _imageStageCanvas.RenderTransform = new MatrixTransform(new Matrix(scale, 0.0, 0.0, scale, panX, panY));
-            UpdateCropOverlay();
-            UpdateMaskOverlay();
+            // The crop/mask/spot overlays live inside the transformed stage, and
+            // their image-space geometry depends only on the scale. Pan-only
+            // matrices therefore do not need to rebuild them.
+            if (refreshImageOverlays)
+            {
+                UpdateCropOverlay();
+                UpdateMaskOverlay();
+            }
             UpdateSplitWipeOverlay();
         }
 
@@ -1064,15 +1217,34 @@ namespace Fujify.Views
             return absCos + aspect * absSin;
         }
 
+        private static readonly Dictionary<StandardCursorType, Cursor> _standardCursorCache = new();
+
+        private static Cursor GetStandardCursor(StandardCursorType type)
+        {
+            if (!_standardCursorCache.TryGetValue(type, out var cursor))
+            {
+                cursor = new Cursor(type);
+                _standardCursorCache[type] = cursor;
+            }
+            return cursor;
+        }
+
+        private void SetViewportCursor(Cursor cursor)
+        {
+            if (_viewportHost == null) return;
+            if (ReferenceEquals(_viewportHost.Cursor, cursor)) return;
+            _viewportHost.Cursor = cursor;
+        }
+
         private static Cursor GetCursorForCropHandle(CropDragHandle handle) => handle switch
         {
-            CropDragHandle.TopLeft => new Cursor(StandardCursorType.TopLeftCorner),
-            CropDragHandle.TopRight => new Cursor(StandardCursorType.TopRightCorner),
-            CropDragHandle.BottomLeft => new Cursor(StandardCursorType.BottomLeftCorner),
-            CropDragHandle.BottomRight => new Cursor(StandardCursorType.BottomRightCorner),
-            CropDragHandle.Top or CropDragHandle.Bottom => new Cursor(StandardCursorType.SizeNorthSouth),
-            CropDragHandle.Left or CropDragHandle.Right => new Cursor(StandardCursorType.SizeWestEast),
-            CropDragHandle.Move => new Cursor(StandardCursorType.SizeAll),
+            CropDragHandle.TopLeft => GetStandardCursor(StandardCursorType.TopLeftCorner),
+            CropDragHandle.TopRight => GetStandardCursor(StandardCursorType.TopRightCorner),
+            CropDragHandle.BottomLeft => GetStandardCursor(StandardCursorType.BottomLeftCorner),
+            CropDragHandle.BottomRight => GetStandardCursor(StandardCursorType.BottomRightCorner),
+            CropDragHandle.Top or CropDragHandle.Bottom => GetStandardCursor(StandardCursorType.SizeNorthSouth),
+            CropDragHandle.Left or CropDragHandle.Right => GetStandardCursor(StandardCursorType.SizeWestEast),
+            CropDragHandle.Move => GetStandardCursor(StandardCursorType.SizeAll),
             CropDragHandle.Rotate => GetRotateCursor(),
             _ => Cursor.Default
         };
@@ -1166,40 +1338,76 @@ namespace Fujify.Views
             }
             catch
             {
-                return new Cursor(StandardCursorType.Hand);
+                return GetStandardCursor(StandardCursorType.Hand);
             }
         }
 
-        private void ZoomAtPoint(double newScale, Point focalPoint)
+        private void ZoomAtPoint(double zoomLevel, Point focalPoint)
         {
             if (_boundVm == null || _viewportHost == null || _imageStageCanvas == null) return;
             int refW = _boundVm.ReferencePixelWidth;
             int refH = _boundVm.ReferencePixelHeight;
             if (refW <= 0 || refH <= 0) return;
 
+            double dpiScale = GetRenderScaling();
             double vpW = Math.Max(100.0, _viewportHost.Bounds.Width);
             double vpH = Math.Max(100.0, _viewportHost.Bounds.Height);
-            double oldScale = _appliedScale > 0 ? _appliedScale : _boundVm.EffectiveZoomScale;
-            double clampedScale = Math.Clamp(newScale, 0.05, 6.0);
+            double oldScale = _appliedScale > 0
+                ? _appliedScale
+                : ComputeDipScale(_boundVm.EffectiveZoomScale, dpiScale);
+            // Clamp in the user-facing space, then derive the DIP scale the matrix
+            // applies, so ZoomLevel and the transform never disagree.
+            double clampedZoom = Math.Clamp(zoomLevel, 0.05, 6.0);
+            double clampedScale = ComputeDipScale(clampedZoom, dpiScale);
 
-            double imgX = (focalPoint.X - _panX) / oldScale;
-            double imgY = (focalPoint.Y - _panY) / oldScale;
-
-            _panX = focalPoint.X - imgX * clampedScale;
-            _panY = focalPoint.Y - imgY * clampedScale;
+            var anchored = ComputeAnchoredZoomPan(
+                focalPoint.X, focalPoint.Y, _panX, _panY, oldScale, clampedScale);
+            _panX = anchored.PanX;
+            _panY = anchored.PanY;
             _appliedScale = clampedScale;
             ClampPan(vpW, vpH, refW, refH, clampedScale);
 
             // Apply MatrixTransform immediately in the exact same UI pass, then sync VM zoom state before ROI check
             ApplyMatrix(clampedScale, _panX, _panY);
-            _boundVm.SetCustomZoom(clampedScale);
+            _boundVm.SetCustomZoom(clampedZoom);
             NotifyViewportRoi(vpW, vpH, refW, refH, clampedScale);
+        }
+
+        private void Viewport_Pinch(object? sender, PinchEventArgs e)
+        {
+            if (_boundVm == null || _viewportHost == null) return;
+            if (!_isPinching)
+            {
+                _isPinching = true;
+                // Two contacts end whatever single-pointer gesture was in flight:
+                // a surviving pan origin or mask/crop drag would jump when the
+                // pinch ends and one finger is still down.
+                EndPan(null);
+                _pinchStartDipScale = _appliedScale > 0
+                    ? _appliedScale
+                    : ComputeDipScale(_boundVm.EffectiveZoomScale, GetRenderScaling());
+            }
+            double dpiScale = GetRenderScaling();
+            double dipScale = ComputePinchDipScale(_pinchStartDipScale, e.Scale);
+            ZoomAtPoint(ComputeZoomLevel(dipScale, dpiScale), e.ScaleOrigin);
+            e.Handled = true;
+        }
+
+        private void Viewport_PinchEnded(object? sender, PinchEndedEventArgs e)
+        {
+            if (_isPinching)
+            {
+                // PinchEnded fires when either finger lifts. Clear any gesture state
+                // so the remaining contact cannot resume from a stale origin.
+                EndPan(null);
+            }
+            _isPinching = false;
+            e.Handled = true;
         }
 
         private void OnViewSizeChanged(object? sender, SizeChangedEventArgs e)
         {
             ApplyResponsiveLayout(e.NewSize.Width);
-            SyncViewportTransform(anchorToCenterOnZoomChange: false);
         }
 
         private bool? _lastLayoutCompact;
@@ -1394,7 +1602,7 @@ namespace Fujify.Views
                 double dy = Math.Abs(e.Delta.Y) > 1e-4 ? e.Delta.Y : e.Delta.X;
                 _panY += dy * scrollStep;
                 ClampPan(vpW, vpH, refW, refH, _appliedScale);
-                ApplyMatrix(_appliedScale, _panX, _panY);
+                ApplyMatrix(_appliedScale, _panX, _panY, refreshImageOverlays: false);
                 NotifyViewportRoi(vpW, vpH, refW, refH, _appliedScale);
                 e.Handled = true;
                 return;
@@ -1405,7 +1613,7 @@ namespace Fujify.Views
                 double dx = Math.Abs(e.Delta.X) > Math.Abs(e.Delta.Y) ? e.Delta.X : e.Delta.Y;
                 _panX += dx * scrollStep;
                 ClampPan(vpW, vpH, refW, refH, _appliedScale);
-                ApplyMatrix(_appliedScale, _panX, _panY);
+                ApplyMatrix(_appliedScale, _panX, _panY, refreshImageOverlays: false);
                 NotifyViewportRoi(vpW, vpH, refW, refH, _appliedScale);
                 e.Handled = true;
                 return;
@@ -1415,8 +1623,9 @@ namespace Fujify.Views
             double delta = Math.Abs(e.Delta.Y) > 1e-4 ? e.Delta.Y : e.Delta.X;
             if (Math.Abs(delta) > 1e-4)
             {
-                double newScale = _appliedScale * Math.Pow(1.15, delta);
-                ZoomAtPoint(newScale, e.GetPosition(_viewportHost));
+                double dpiScale = GetRenderScaling();
+                double newZoom = ComputeZoomLevel(_appliedScale, dpiScale) * Math.Pow(1.15, delta);
+                ZoomAtPoint(newZoom, e.GetPosition(_viewportHost));
             }
 
             e.Handled = true;
@@ -1488,9 +1697,13 @@ namespace Fujify.Views
         private void Viewport_PointerPressed(object? sender, PointerPressedEventArgs e)
         {
             if (_viewportHost == null || _boundVm == null || !_boundVm.HasSelectedPhoto) return;
+            // A pinch owns the contacts: pan, mask, crop and brush handling stay out.
+            if (_isPinching) return;
             if (TryBeginBrushResize(e)) return;
             var props = e.GetCurrentPoint(_viewportHost).Properties;
             if (!props.IsLeftButtonPressed) return;
+            // A second contact must not steal the active pan (or restart its origin).
+            if (_panGesture.IsPointerDown && !_panGesture.IsActivePointer(e.Pointer.Id)) return;
 
             Point vpPos = e.GetPosition(_viewportHost);
 
@@ -1501,7 +1714,7 @@ namespace Fujify.Views
                 {
                     _isDraggingSplitWipe = true;
                     e.Pointer.Capture(_viewportHost);
-                    _viewportHost.Cursor = new Cursor(StandardCursorType.SizeWestEast);
+                    SetViewportCursor(GetStandardCursor(StandardCursorType.SizeWestEast));
                     e.Handled = true;
                     return;
                 }
@@ -1540,7 +1753,7 @@ namespace Fujify.Views
                         _cropStraightenLine.IsVisible = true;
                     }
                     e.Pointer.Capture(_viewportHost);
-                    _viewportHost.Cursor = new Cursor(StandardCursorType.Cross);
+                    SetViewportCursor(GetStandardCursor(StandardCursorType.Cross));
                     e.Handled = true;
                     return;
                 }
@@ -1569,22 +1782,35 @@ namespace Fujify.Views
                         _boundVm.BeginCropInteraction();
                     }
                     e.Pointer.Capture(_viewportHost);
-                    _viewportHost.Cursor = GetCursorForCropHandle(hit);
+                    SetViewportCursor(GetCursorForCropHandle(hit));
                     e.Handled = true;
                     return;
                 }
             }
 
-            _isPointerDown = true;
-            _isPanning = false;
-            _panStartPoint = vpPos;
-            _panStartX = _panX;
-            _panStartY = _panY;
+            if (!_panGesture.TryBegin(e.Pointer.Id, vpPos, _panX, _panY)) return;
+            // Capture on press, before the three-pixel drag threshold, so a short
+            // press released outside the viewport still delivers its release here.
+            e.Pointer.Capture(_viewportHost);
         }
 
         private void Viewport_PointerMoved(object? sender, PointerEventArgs e)
         {
             if (_viewportHost == null || _boundVm == null) return;
+            if (_isPinching) return;
+
+            if (_panGesture.IsPointerDown)
+            {
+                if (!_panGesture.IsActivePointer(e.Pointer.Id)) return;
+                // A mouse button-up can be missed if capture was lost without an event;
+                // the next move with no button held ends the gesture instead of panning.
+                if (e.Pointer.Type != PointerType.Touch &&
+                    !e.GetCurrentPoint(_viewportHost).Properties.IsLeftButtonPressed)
+                {
+                    EndPan(e.Pointer);
+                    return;
+                }
+            }
 
             if (TryApplyBrushResize(e)) return;
 
@@ -1768,47 +1994,43 @@ namespace Fujify.Views
                 return;
             }
 
-            if (!_isPointerDown && _boundVm.IsBeforeAfterSplitWipe && _viewportHost.Bounds.Width > 10.0)
+            if (!_panGesture.IsPointerDown && _boundVm.IsBeforeAfterSplitWipe && _viewportHost.Bounds.Width > 10.0)
             {
                 Point vpPos = e.GetPosition(_viewportHost);
                 double splitX = Math.Clamp(_boundVm.SplitWipePosition, 0.02, 0.98) * _viewportHost.Bounds.Width;
                 if (Math.Abs(vpPos.X - splitX) <= 14.0)
                 {
-                    _viewportHost.Cursor = new Cursor(StandardCursorType.SizeWestEast);
+                    SetViewportCursor(GetStandardCursor(StandardCursorType.SizeWestEast));
                 }
                 else if (!_boundVm.IsCropMode)
                 {
-                    _viewportHost.Cursor = Cursor.Default;
+                    SetViewportCursor(Cursor.Default);
                 }
             }
 
-            if (!_isPointerDown && _boundVm.IsCropMode && _appliedScale > 0)
+            if (!_panGesture.IsPointerDown && _boundVm.IsCropMode && _appliedScale > 0)
             {
                 Point vpPos = e.GetPosition(_viewportHost);
                 if (_boundVm.IsStraightenLineToolActive)
                 {
-                    _viewportHost.Cursor = new Cursor(StandardCursorType.Cross);
+                    SetViewportCursor(GetStandardCursor(StandardCursorType.Cross));
                 }
                 else
                 {
                     Point imgPt = new((vpPos.X - _panX) / _appliedScale, (vpPos.Y - _panY) / _appliedScale);
                     var hit = HitTestCropHandle(imgPt, _boundVm.ReferencePixelWidth, _boundVm.ReferencePixelHeight);
-                    _viewportHost.Cursor = GetCursorForCropHandle(hit);
+                    SetViewportCursor(GetCursorForCropHandle(hit));
                 }
             }
 
-            if (!_isPointerDown) return;
+            if (!_panGesture.IsPointerDown) return;
 
             Point current = e.GetPosition(_viewportHost);
-            double dx = current.X - _panStartPoint.X;
-            double dy = current.Y - _panStartPoint.Y;
-
-            if (!_isPanning)
+            bool wasPanning = _panGesture.IsPanning;
+            if (!_panGesture.TryUpdate(e.Pointer.Id, current, 3.0, out double panX, out double panY)) return;
+            if (!wasPanning && _panGesture.IsPanning)
             {
-                if (Math.Abs(dx) < 3.0 && Math.Abs(dy) < 3.0) return;
-                _isPanning = true;
-                e.Pointer.Capture(_viewportHost);
-                _viewportHost.Cursor = new Cursor(StandardCursorType.SizeAll);
+                SetViewportCursor(GetStandardCursor(StandardCursorType.SizeAll));
             }
 
             int refWPan = _boundVm.ReferencePixelWidth;
@@ -1816,22 +2038,33 @@ namespace Fujify.Views
             double vpW = Math.Max(100.0, _viewportHost.Bounds.Width);
             double vpH = Math.Max(100.0, _viewportHost.Bounds.Height);
 
-            _panX = _panStartX + dx;
-            _panY = _panStartY + dy;
+            _panX = panX;
+            _panY = panY;
             ClampPan(vpW, vpH, refWPan, refHPan, _appliedScale);
-            ApplyMatrix(_appliedScale, _panX, _panY);
+            ApplyMatrix(_appliedScale, _panX, _panY, refreshImageOverlays: false);
             NotifyViewportRoi(vpW, vpH, refWPan, refHPan, _appliedScale);
             e.Handled = true;
         }
 
         private void Viewport_PointerReleased(object? sender, PointerReleasedEventArgs e)
         {
+            if (_panGesture.IsPointerDown && !_panGesture.IsActivePointer(e.Pointer.Id)) return;
             EndPan(e.Pointer);
         }
 
         private void Viewport_PointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
         {
-            EndPan(null);
+            if (_panGesture.IsPointerDown && !_panGesture.IsActivePointer(e.Pointer.Id)) return;
+            EndPan(e.Pointer);
+        }
+
+        private void Viewport_PointerExited(object? sender, PointerEventArgs e)
+        {
+            if (!_panGesture.IsActivePointer(e.Pointer.Id)) return;
+            // While captured, moving outside the viewport is still a valid drag; the
+            // release is routed here. Only an uncaptured exit ends an armed gesture.
+            if (ReferenceEquals(e.Pointer.Captured, _viewportHost)) return;
+            EndPan(e.Pointer);
         }
 
         private void EndPan(IPointer? pointer)
@@ -1840,7 +2073,7 @@ namespace Fujify.Views
             {
                 _brushResize = null;
                 pointer?.Capture(null);
-                if (_viewportHost != null) _viewportHost.Cursor = Cursor.Default;
+                SetViewportCursor(Cursor.Default);
                 UpdateBrushCursorVisual();
                 UpdateHealCursorVisual();
                 return;
@@ -1849,7 +2082,7 @@ namespace Fujify.Views
             {
                 _isDraggingSplitWipe = false;
                 pointer?.Capture(null);
-                if (_viewportHost != null) _viewportHost.Cursor = Cursor.Default;
+                SetViewportCursor(Cursor.Default);
                 return;
             }
             if (_isDrawingStraightenLine)
@@ -1871,26 +2104,21 @@ namespace Fujify.Views
                     _cropStraightenLine.IsVisible = false;
                 }
                 pointer?.Capture(null);
-                if (_viewportHost != null) _viewportHost.Cursor = Cursor.Default;
+                SetViewportCursor(Cursor.Default);
                 return;
             }
 
             if (TryEndMaskDrag(pointer))
             {
-                _isPointerDown = false;
-                _isPanning = false;
+                _panGesture.Reset();
                 return;
             }
             var finishedHandle = _activeCropHandle;
             bool wasCropDrag = finishedHandle != CropDragHandle.None;
-            bool wasActive = _isPanning || wasCropDrag;
-            _isPointerDown = false;
-            _isPanning = false;
+            bool wasActive = _panGesture.IsPointerDown || wasCropDrag;
+            _panGesture.Reset();
             _activeCropHandle = CropDragHandle.None;
-            if (_viewportHost != null)
-            {
-                _viewportHost.Cursor = Cursor.Default;
-            }
+            SetViewportCursor(Cursor.Default);
             if (wasActive && pointer != null)
             {
                 pointer.Capture(null);

@@ -72,8 +72,7 @@ namespace Fujify.Tests
             var request = new RenderPreviewRequest(
                 RoiX: 0, RoiY: 0,
                 RoiW: image.Width, RoiH: image.Height,
-                TargetWidth: targetWidth, TargetHeight: targetHeight,
-                ApplyLensCorrection: false, ApplyStraighten: false);
+                TargetWidth: targetWidth, TargetHeight: targetHeight);
             var frame = await engine.RenderPreviewAsync(
                 image, edit, lift, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint, request);
             watch.Stop();

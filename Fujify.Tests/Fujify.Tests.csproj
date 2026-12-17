@@ -12,6 +12,37 @@
       <Link>libs\%(RecursiveDir)%(FileName)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Content Include="..\Fujify\Views\PhotoCameraView.axaml">
+      <Link>TestContent\PhotoCameraView.axaml</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\Fujify\Views\MainView.axaml">
+      <Link>TestContent\MainView.axaml</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\Fujify\Views\PhotoEditorView.axaml">
+      <Link>TestContent\PhotoEditorView.axaml</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\Fujify\Views\CameraGalleryView.axaml">
+      <Link>TestContent\CameraGalleryView.axaml</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\Fujify\Views\LibrarySidebarControl.axaml">
+      <Link>TestContent\LibrarySidebarControl.axaml</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\Fujify\Views\PreferencesWindow.axaml">
+      <Link>TestContent\PreferencesWindow.axaml</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\Fujify\Views\QuickProcessWindow.axaml">
+      <Link>TestContent\QuickProcessWindow.axaml</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="GreyCardEditSchema.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
 
   <ItemGroup>

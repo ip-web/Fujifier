@@ -238,6 +238,34 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void ParseXmp_256GridHeader_IsRejectedBeforeTheLutArrayIsAllocated()
+        {
+            byte[] payload = new byte[16];
+            BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(0), 1);   // BTT_RGB_TABLE
+            BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(4), 1);   // version
+            BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(8), 3);   // dimensions
+            BinaryPrimitives.WriteInt32LittleEndian(payload.AsSpan(12), 256); // grid
+            string xmp = BuildXmpFromPayload(payload, lookName: null, rgbTableId: "tooBig");
+
+            var ex = Assert.Throws<InvalidDataException>(
+                () => XmpLutParser.ParseXmpLut(Encoding.UTF8.GetBytes(xmp), out _));
+
+            Assert.Contains("grid size", ex.Message);
+            Assert.Contains("2..65", ex.Message);
+        }
+
+        [Fact]
+        public void SerializeCube_OversizedGrid_FailsBeforeFormattingTheOutput()
+        {
+            var cube = new LutCube3D(256, Array.Empty<float>());
+
+            var ex = Assert.Throws<InvalidDataException>(() => PngLutParser.SerializeCube(cube));
+
+            Assert.Contains("safety limit", ex.Message);
+            Assert.Contains("256", ex.Message);
+        }
+
+        [Fact]
         public void Import_CubeFile_StillStoredByteForByte()
         {
             string dir = TempDir();

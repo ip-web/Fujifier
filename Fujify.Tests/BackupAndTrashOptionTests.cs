@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Fujify.Common;
@@ -136,13 +137,33 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void FileTrashHelper_MacTrashArguments_KeepHostilePathOutOfScriptSource()
+        {
+            string hostilePath = "/tmp/a\\\" & (do shell script \"id\") & \"\nnext.ARW";
+
+            var arguments = Fujify.Common.FileTrashHelper.BuildMacTrashArguments(hostilePath);
+
+            Assert.Equal(hostilePath, arguments[^1]);
+            Assert.Equal("--", arguments[^2]);
+            Assert.Contains("on run argv", arguments);
+            Assert.Contains(
+                "tell application \"Finder\" to delete POSIX file (item 1 of argv)",
+                arguments);
+
+            // Only the argv operand may contain the path; the AppleScript source stays constant.
+            Assert.All(arguments.Take(arguments.Count - 2),
+                argument => Assert.DoesNotContain(hostilePath, argument, StringComparison.Ordinal));
+            Assert.DoesNotContain("\\\"", string.Join("\n", arguments.Take(arguments.Count - 2)));
+        }
+
+        [Fact]
         public void InPlaceDngBackupNaming_ComputesCorrectOrigDngPath()
         {
             string dngPath = Path.Combine(_testDir, "DSC_0001.DNG");
             string expectedBackupPath = Path.Combine(_testDir, "DSC_0001ORIG.DNG");
 
             string origBaseName = Path.GetFileNameWithoutExtension(dngPath);
-            string backupPath = Path.Combine(Path.GetDirectoryName(dngPath) ?? string.Empty, $"{origBaseName}ORIG.DNG");
+            string backupPath = ConversionPipelineHelper.GetBackupPath(_testDir, origBaseName, ".DNG");
 
             Assert.Equal(expectedBackupPath, backupPath);
         }

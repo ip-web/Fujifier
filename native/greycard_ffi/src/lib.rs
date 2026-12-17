@@ -36,8 +36,10 @@ pub mod viewport;
 /// S28 added the export descriptor's author and copyright; S-L2 added
 /// the lens database and controls (ABI 5); the GPU viewport adds its
 /// six exports as ABI 6 and the V2 plan (ABI 7); M2 adds the mask
-/// list (ABI 8); S43 adds the dirty-region update (ABI 9).
-pub const GC_ABI_VERSION: u32 = 9;
+/// list (ABI 8); S43 adds the dirty-region update (ABI 9); S50 makes
+/// the diagnostic finish's source and destination lengths bytes, as
+/// its info already advertised (ABI 10).
+pub const GC_ABI_VERSION: u32 = 10;
 pub const GC_PING: i32 = 0x5049_4E47;
 
 pub const GC_OK: i32 = 0;
@@ -51,6 +53,31 @@ pub const GC_ERR_CANCELLED: i32 = 7;
 /// S43: the dirty-region rail cannot serve this request; the caller
 /// renders the whole frame (the viewport keeps 8 and 9).
 pub const GC_ERR_REGION_FALLBACK: i32 = 10;
+
+/// S50: a cancellation seen through a progress hook. An export's error
+/// is then classified by what the hook answered, not by matching the
+/// error's text.
+#[derive(Default)]
+struct CancelFlag(std::sync::atomic::AtomicBool);
+
+impl CancelFlag {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records a cancelled answer and returns whether the hook may go on.
+    fn check(&self, cancelled: bool) -> bool {
+        if cancelled {
+            self.0
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        !cancelled
+    }
+
+    fn was_cancelled(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
 
 pub const GC_PIXEL_BGRA8: u32 = 1;
 /// Diagnostic only (S14): interleaved f32 RGB in the working space,
@@ -1526,9 +1553,9 @@ pub unsafe extern "C" fn gc_debug_finish(
     engine: *mut GcEngine,
     desc: *const GcDebugImageDesc,
     src: *const f32,
-    src_len: usize,
+    src_len_bytes: usize,
     dst: *mut f32,
-    dst_len: usize,
+    dst_len_bytes: usize,
     out_info: *mut GcDebugImageInfo,
     error: *mut c_char,
     error_len: usize,
@@ -1555,35 +1582,53 @@ pub unsafe extern "C" fn gc_debug_finish(
             unsafe { set_error(error, error_len, "unsupported source format") };
             return GC_ERR_INVALID_ARGUMENT;
         }
-        let required = (d.width as u64) * (d.height as u64) * 3;
-        if (src_len as u64) < required {
-            unsafe { set_error(error, error_len, "source buffer is too small") };
-            return GC_ERR_BUFFER_TOO_SMALL;
-        }
+        // S50: the lengths and the info are bytes, matching gc_debug_linear
+        // and the interleaved f32 RGB the buffer holds.
+        let Some(stride) = d.width.checked_mul(3 * 4) else {
+            unsafe { set_error(error, error_len, "image width overflows the stride") };
+            return GC_ERR_INVALID_ARGUMENT;
+        };
+        let Some(required) = (d.width as u64)
+            .checked_mul(d.height as u64)
+            .and_then(|pixels| pixels.checked_mul(3 * 4))
+        else {
+            unsafe { set_error(error, error_len, "image size overflows") };
+            return GC_ERR_INVALID_ARGUMENT;
+        };
         let info = GcDebugImageInfo {
             struct_size: std::mem::size_of::<GcDebugImageInfo>() as u32,
             abi_version: GC_ABI_VERSION,
-            required_size: required * 4,
+            required_size: required,
             width: d.width,
             height: d.height,
-            stride: d.width.saturating_mul(3 * 4),
+            stride,
             format: GC_PIXEL_F32_RGB_SRGB,
         };
         if !out_info.is_null() {
             unsafe { *out_info = info };
         }
+        if (src_len_bytes as u64) < required {
+            unsafe { set_error(error, error_len, "source buffer is too small") };
+            return GC_ERR_BUFFER_TOO_SMALL;
+        }
         if dst.is_null() {
             unsafe { set_error(error, error_len, "destination buffer is null") };
             return GC_ERR_INVALID_ARGUMENT;
         }
-        if (dst_len as u64) < required {
+        if (dst_len_bytes as u64) < required {
             unsafe { set_error(error, error_len, "destination buffer is too small") };
             return GC_ERR_BUFFER_TOO_SMALL;
         }
-        let input = unsafe { std::slice::from_raw_parts(src, required as usize) };
+        // The size check above keeps this within the caller's buffer.
+        let elements = (required / std::mem::size_of::<f32>() as u64) as usize;
+        let input = unsafe { std::slice::from_raw_parts(src, elements) };
         let engine_ref = unsafe { &*engine };
         match preview::debug_finish(engine_ref, d.width as usize, d.height as usize, input) {
             Ok(out) => {
+                if (out.len() as u64) * std::mem::size_of::<f32>() as u64 > dst_len_bytes as u64 {
+                    unsafe { set_error(error, error_len, "destination buffer is too small") };
+                    return GC_ERR_BUFFER_TOO_SMALL;
+                }
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         out.as_ptr(),
@@ -1849,9 +1894,10 @@ pub unsafe extern "C" fn gc_export(
             dither: d.flags & GC_EXPORT_DITHER != 0,
             ..export::Settings::default()
         };
+        let cancelled_by_hook = CancelFlag::new();
         let mut hook = |stage: &'static str, fraction: f32| -> bool {
             progress(stage, 0.25 + fraction * 0.70);
-            !cancelled()
+            cancelled_by_hook.check(cancelled())
         };
         // M2: masks ride the finish as locals; the no-mask rail keeps
         // the vendored `render_finish_first` untouched.
@@ -1884,7 +1930,7 @@ pub unsafe extern "C" fn gc_export(
         };
         let rendered = match rendered {
             Ok(r) => r,
-            Err(e) if e.to_string().contains("cancelled") => return GC_ERR_CANCELLED,
+            Err(_) if cancelled_by_hook.was_cancelled() => return GC_ERR_CANCELLED,
             Err(e) => {
                 unsafe { set_error(error, error_len, &format!("export: {e}")) };
                 return GC_ERR_IO;
@@ -2101,13 +2147,14 @@ pub unsafe extern "C" fn gc_debug_export_linear(
                 return GC_ERR_INVALID_ARGUMENT;
             }
         };
+        let cancelled_by_hook = CancelFlag::new();
         let mut hook = |stage: &'static str, fraction: f32| -> bool {
             if let Some(f) = d.progress {
                 if let Ok(name) = std::ffi::CString::new(stage) {
                     unsafe { f(name.as_ptr(), fraction, d.user) };
                 }
             }
-            !cancelled()
+            cancelled_by_hook.check(cancelled())
         };
         let rendered = if linear_srgb != 0 {
             export::render_from_linear(working, &settings, &mut hook)
@@ -2125,7 +2172,7 @@ pub unsafe extern "C" fn gc_debug_export_linear(
         };
         let rendered = match rendered {
             Ok(r) => r,
-            Err(e) if e.to_string().contains("cancelled") => return GC_ERR_CANCELLED,
+            Err(_) if cancelled_by_hook.was_cancelled() => return GC_ERR_CANCELLED,
             Err(e) => {
                 unsafe { set_error(error, error_len, &format!("export: {e}")) };
                 return GC_ERR_IO;
@@ -2943,6 +2990,59 @@ mod lens_tests {
         assert!(report.lens.is_some());
         assert!(preview::automatic_correction(&db, &id, (4608, 3456)).is_some());
     }
+
+    #[test]
+    fn bad_database_numbers_do_not_poison_the_correction() {
+        let mut db = Database::default();
+        db.read_xml(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<lensdatabase version="2">
+    <camera>
+        <maker>Canon</maker>
+        <model>Canon EOS R5</model>
+        <mount>Canon RF</mount>
+        <cropfactor>0</cropfactor>
+    </camera>
+    <camera>
+        <maker>Canon</maker>
+        <model>Canon EOS R6</model>
+        <mount>Canon RF</mount>
+        <cropfactor>1.6</cropfactor>
+    </camera>
+    <lens>
+        <maker>Canon</maker>
+        <model>Canon RF 85mm F2 MACRO IS STM</model>
+        <mount>Canon RF</mount>
+        <cropfactor>1.0</cropfactor>
+        <calibration>
+            <distortion model="poly3" focal="NaN" k1="-0.001"/>
+            <distortion model="poly3" focal="85" k1="-0.001"/>
+            <vignetting model="pa" focal="85" aperture="2" distance="10" k1="-0.3" k2="0.1" k3="0"/>
+        </calibration>
+    </lens>
+    <lens>
+        <maker>Sigma</maker>
+        <model>Sigma 35mm f/1.4 DG HSM | A</model>
+        <mount>Canon RF</mount>
+        <cropfactor>inf</cropfactor>
+        <calibration>
+            <distortion model="poly3" focal="35" k1="-0.01"/>
+        </calibration>
+    </lens>
+</lensdatabase>"#,
+        )
+        .unwrap();
+        // The impossible crop factors refuse their entries; the good
+        // ones stay.
+        assert_eq!(db.cameras.len(), 1);
+        assert_eq!(db.lenses.len(), 1);
+        let id = identity("EOS R6", Some("RF85mm F2 MACRO IS STM"), 85.0);
+        let c = preview::automatic_correction(&db, &id, (6000, 4000))
+            .expect("the good entries still correct");
+        for v in [c.radius_scale, c.vignetting_scale] {
+            assert!(v.is_finite() && v > 0.0, "{v}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3021,5 +3121,133 @@ mod mask_abi_tests {
     fn set_error_text(error: &[u8]) -> String {
         let len = error.iter().position(|b| *b == 0).unwrap_or(error.len());
         String::from_utf8_lossy(&error[..len]).into_owned()
+    }
+}
+
+#[cfg(test)]
+mod debug_finish_abi_tests {
+    use super::*;
+
+    fn desc(width: u32, height: u32, abi: u32) -> GcDebugImageDesc {
+        GcDebugImageDesc {
+            struct_size: std::mem::size_of::<GcDebugImageDesc>() as u32,
+            abi_version: abi,
+            width,
+            height,
+            roi_x: 0,
+            roi_y: 0,
+            roi_width: 0,
+            roi_height: 0,
+            format: GC_PIXEL_F32_RGB_LINEAR_WORKING,
+            reserved: 0,
+        }
+    }
+
+    fn finish(
+        engine: &mut GcEngine,
+        desc: &GcDebugImageDesc,
+        src: &[f32],
+        src_len_bytes: usize,
+        dst: &mut [f32],
+        dst_len_bytes: usize,
+    ) -> (i32, GcDebugImageInfo) {
+        let mut info = GcDebugImageInfo {
+            struct_size: 0,
+            abi_version: 0,
+            required_size: 0,
+            width: 0,
+            height: 0,
+            stride: 0,
+            format: 0,
+        };
+        let mut error = [0u8; 256];
+        let code = unsafe {
+            gc_debug_finish(
+                engine,
+                desc,
+                src.as_ptr(),
+                src_len_bytes,
+                dst.as_mut_ptr(),
+                dst_len_bytes,
+                &mut info,
+                error.as_mut_ptr().cast(),
+                error.len(),
+            )
+        };
+        (code, info)
+    }
+
+    #[test]
+    fn the_finish_abi_is_ten_and_rejects_nine() {
+        let mut engine = GcEngine::for_test();
+        let (w, h) = (16u32, 12u32);
+        let src = vec![0.25f32; (w * h * 3) as usize];
+        let mut dst = vec![0f32; src.len()];
+        let bytes = src.len() * std::mem::size_of::<f32>();
+
+        let (code, info) = finish(
+            &mut engine,
+            &desc(w, h, GC_ABI_VERSION - 1),
+            &src,
+            bytes,
+            &mut dst,
+            bytes,
+        );
+        assert_eq!(code, GC_ERR_ABI);
+        assert_eq!(info.required_size, 0);
+
+        let (code, info) = finish(
+            &mut engine,
+            &desc(w, h, GC_ABI_VERSION),
+            &src,
+            bytes,
+            &mut dst,
+            bytes,
+        );
+        assert_eq!(code, GC_OK);
+        assert_eq!(info.abi_version, GC_ABI_VERSION);
+        assert_eq!(info.required_size, bytes as u64);
+        assert_eq!(info.stride, w * 3 * 4);
+        assert_eq!(info.format, GC_PIXEL_F32_RGB_SRGB);
+    }
+
+    #[test]
+    fn element_lengths_are_rejected_as_bytes() {
+        let mut engine = GcEngine::for_test();
+        let (w, h) = (4u32, 3u32);
+        let elements = (w * h * 3) as usize;
+        let src = vec![0.25f32; elements];
+        let mut dst = vec![0f32; elements];
+        let bytes = elements * std::mem::size_of::<f32>();
+        // The old contract was f32 element counts, a quarter of the bytes;
+        // the info already advertised bytes.
+        let (code, info) = finish(
+            &mut engine,
+            &desc(w, h, GC_ABI_VERSION),
+            &src,
+            elements,
+            &mut dst,
+            bytes,
+        );
+        assert_eq!(code, GC_ERR_BUFFER_TOO_SMALL);
+        assert_eq!(info.required_size, bytes as u64);
+        let (code, _) = finish(
+            &mut engine,
+            &desc(w, h, GC_ABI_VERSION),
+            &src,
+            bytes,
+            &mut dst,
+            elements,
+        );
+        assert_eq!(code, GC_ERR_BUFFER_TOO_SMALL);
+    }
+
+    #[test]
+    fn the_cancel_flag_classifies_by_the_hook_not_the_error_text() {
+        let flag = CancelFlag::new();
+        assert!(flag.check(false));
+        assert!(!flag.was_cancelled());
+        assert!(!flag.check(true));
+        assert!(flag.was_cancelled());
     }
 }

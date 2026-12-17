@@ -1215,7 +1215,7 @@ fingerprint, host load), and fetched locally by
 "Loads in an app head" is the `FUJIFY_NATIVE_SELFTEST=1` startup path in
 `Fujify/Services/NativeSelfTest.cs`: the published head calls
 `gc_abi_version` and `gc_build_fingerprint` before creating any UI, prints
-`FUJIFY_SELFTEST abi=9 fingerprint=<hex> engine=GreyCard` and exits 0.
+`FUJIFY_SELFTEST abi=10 fingerprint=<hex> engine=GreyCard` and exits 0.
 The workflow asserts that line against `native/greycard_ffi/FINGERPRINT.txt`.
 
 | Target | Built by | Loads in an app head (CI) | Verified | Not verified |
@@ -1249,7 +1249,6 @@ Run the native test builds with:
 ```sh
 cd native/greycard_ffi && cargo test --no-run
 cd ../dnglab_ffi && cargo test --no-run
-cd ../render_gpu_ffi && cargo test --no-run
 ```
 
 Measured `cargo test --no-run` on 2026-12-04, Windows x64, rustc 1.99.1:
@@ -1258,7 +1257,6 @@ Measured `cargo test --no-run` on 2026-12-04, Windows x64, rustc 1.99.1:
 |---|---:|---:|
 | `native/greycard_ffi` | 14.1 s | 1 m 50 s |
 | `native/dnglab_ffi` | 20.1 s | 51.9 s |
-| `native/render_gpu_ffi` | 26.6 s | 31.3 s |
 
 The "after" column is the one-time rebuild of the dependency graph at
 `opt-level = 1`; later test builds are incremental. The profile changes only
@@ -1269,9 +1267,9 @@ and one codegen unit for packaging and measurements.
 
 Cargo keeps every artifact it ever produced. Measured 2026-12-04 with
 `du -sm` over every `target` folder under `D:\Users\isisk\Documents\Dev`:
-18 folders, about 116 GB. The main checkout's four folders under `native/`
-are 50 GB (`native/vendor/greycard/target` 29.3 GB, `native/greycard_ffi`
-13.3 GB, `native/dnglab_ffi` 5.8 GB, `native/render_gpu_ffi` 2.7 GB); the
+18 folders, about 116 GB. The main checkout's three folders under `native/`
+are 48 GB (`native/vendor/greycard/target` 29.3 GB, `native/greycard_ffi`
+13.3 GB, `native/dnglab_ffi` 5.8 GB); the
 other checkouts and worktrees are the remaining 65 GB. In the five largest
 folders the space is almost entirely `debug/deps` (48 GB) and
 `debug/incremental` (22 GB); `release/` is 1.5 GB in the main tree and the

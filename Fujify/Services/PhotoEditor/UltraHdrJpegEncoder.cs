@@ -78,6 +78,17 @@ namespace Fujify.Services.PhotoEditor
                 }
             }
 
+            return EncodeGainMapAndAssemble(primarySdrJpegBytes, logRatios, maxLog2, gmW, gmH, gainmapQuality);
+        }
+
+        private static byte[] EncodeGainMapAndAssemble(
+            byte[] primarySdrJpegBytes,
+            float[] logRatios,
+            float maxLog2,
+            int gmW,
+            int gmH,
+            int gainmapQuality)
+        {
             float minLog2 = 0.0f;
             float range = MathF.Max(0.25f, maxLog2 - minLog2);
 
@@ -104,41 +115,95 @@ namespace Fujify.Services.PhotoEditor
             return AssembleUltraHdrJpeg(primarySdrJpegBytes, gainmapJpeg, minLog2, maxLog2);
         }
 
-        public static byte[] EncodeFromSdrBytes(
+        /// <summary>
+        /// Builds the SDR-driven gain map straight from the packed 8-bit buffer. It computes
+        /// the same per-pixel values the old full-resolution float planes held, but only at the
+        /// gain map's (half) resolution: no 2 x 12 B/px planes, which at 26 MP was 624 MB.
+        /// </summary>
+        private static byte[] EncodeSdrGainMap(
             byte[] primarySdrJpegBytes,
-            byte[] sdrBgraBytes,
+            byte[] sdrBytes,
             int width,
             int height,
+            bool sdrIsBgra,
+            float highlightBoostEv,
+            int gainmapQuality)
+        {
+            const float offset = 0.015625f;
+            int gmScale = (width >= 600 && height >= 600) ? 2 : 1;
+            int gmW = Math.Max(1, (width + gmScale - 1) / gmScale);
+            int gmH = Math.Max(1, (height + gmScale - 1) / gmScale);
+            float[] logRatios = new float[gmW * gmH];
+            float maxLog2 = 0.25f;
+            float boostScale = MathF.Pow(2f, Math.Clamp(highlightBoostEv, 0.5f, 4.0f));
+
+            for (int gy = 0; gy < gmH; gy++)
+            {
+                int sy = Math.Min(height - 1, gy * gmScale);
+                for (int gx = 0; gx < gmW; gx++)
+                {
+                    int sx = Math.Min(width - 1, gx * gmScale);
+                    int bIdx = (sy * width + sx) * 4;
+
+                    float r = sdrBytes[sdrIsBgra ? bIdx + 2 : bIdx] / 255f;
+                    float g = sdrBytes[bIdx + 1] / 255f;
+                    float b = sdrBytes[sdrIsBgra ? bIdx : bIdx + 2] / 255f;
+
+                    float sr = FLog2ColorPipeline.SrgbToLinearChannel(Math.Clamp(r, 0f, 1f));
+                    float sg = FLog2ColorPipeline.SrgbToLinearChannel(Math.Clamp(g, 0f, 1f));
+                    float sb = FLog2ColorPipeline.SrgbToLinearChannel(Math.Clamp(b, 0f, 1f));
+                    float sdrLum = 0.2126f * sr + 0.7152f * sg + 0.0722f * sb;
+
+                    float lr = FLog2ColorPipeline.SrgbToLinearChannel(r);
+                    float lg = FLog2ColorPipeline.SrgbToLinearChannel(g);
+                    float lb = FLog2ColorPipeline.SrgbToLinearChannel(b);
+                    float luma = 0.2126f * lr + 0.7152f * lg + 0.0722f * lb;
+                    float hlMask = MathF.Pow(Math.Clamp((luma - 0.18f) / 0.82f, 0f, 1f), 1.6f);
+                    float gain = 1f + (boostScale - 1f) * hlMask;
+
+                    float hr = MathF.Max(0f, lr * gain * 1.0f);
+                    float hg = MathF.Max(0f, lg * gain * 1.0f);
+                    float hb = MathF.Max(0f, lb * gain * 1.0f);
+                    float hdrLum = MathF.Max(0.2126f * hr + 0.7152f * hg + 0.0722f * hb,
+                        MathF.Max(hr, MathF.Max(hg, hb)) * 0.85f);
+
+                    float log2Gain = MathF.Log2((hdrLum + offset) / (sdrLum + offset));
+                    log2Gain = Math.Clamp(log2Gain, 0f, 4.0f);
+                    logRatios[gy * gmW + gx] = log2Gain;
+                    if (log2Gain > maxLog2) maxLog2 = log2Gain;
+                }
+            }
+
+            return EncodeGainMapAndAssemble(primarySdrJpegBytes, logRatios, maxLog2, gmW, gmH, gainmapQuality);
+        }
+
+        /// <summary>
+        /// Builds an Ultra HDR JPEG from a packed 8-bit SDR buffer. The channel order is
+        /// stated explicitly: <paramref name="sdrIsBgra"/> is true for the camera capture
+        /// buffer (BGRA8888) and false for the editor export buffer (RGBA8888).
+        /// </summary>
+        public static byte[] EncodeFromSdrBytes(
+            byte[] primarySdrJpegBytes,
+            byte[] sdrBytes,
+            int width,
+            int height,
+            bool sdrIsBgra,
             float highlightBoostEv = 2.2f,
             int gainmapQuality = 88)
         {
-            float[] sdrRgb = new float[width * height * 3];
-            float[] pseudoHdr = new float[width * height * 3];
-            float boostScale = MathF.Pow(2f, Math.Clamp(highlightBoostEv, 0.5f, 4.0f));
-
-            for (int i = 0; i < width * height; i++)
+            if (primarySdrJpegBytes == null || primarySdrJpegBytes.Length < 4 ||
+                primarySdrJpegBytes[0] != 0xFF || primarySdrJpegBytes[1] != 0xD8)
             {
-                int bIdx = i * 4;
-                int fIdx = i * 3;
-                float r = sdrBgraBytes[bIdx + 2] / 255f;
-                float g = sdrBgraBytes[bIdx + 1] / 255f;
-                float b = sdrBgraBytes[bIdx] / 255f;
-                sdrRgb[fIdx] = r;
-                sdrRgb[fIdx + 1] = g;
-                sdrRgb[fIdx + 2] = b;
-
-                float lr = FLog2ColorPipeline.SrgbToLinearChannel(r);
-                float lg = FLog2ColorPipeline.SrgbToLinearChannel(g);
-                float lb = FLog2ColorPipeline.SrgbToLinearChannel(b);
-                float luma = 0.2126f * lr + 0.7152f * lg + 0.0722f * lb;
-                float hlMask = MathF.Pow(Math.Clamp((luma - 0.18f) / 0.82f, 0f, 1f), 1.6f);
-                float gain = 1f + (boostScale - 1f) * hlMask;
-                pseudoHdr[fIdx] = lr * gain;
-                pseudoHdr[fIdx + 1] = lg * gain;
-                pseudoHdr[fIdx + 2] = lb * gain;
+                throw new ArgumentException("Primary SDR bytes must be a valid JPEG.", nameof(primarySdrJpegBytes));
+            }
+            if (sdrBytes == null || width <= 0 || height <= 0 ||
+                sdrBytes.Length < (long)width * height * 4)
+            {
+                throw new ArgumentException("SDR buffer dimensions do not match.", nameof(sdrBytes));
             }
 
-            return EncodeFromSdrAndSceneLinear(primarySdrJpegBytes, sdrRgb, pseudoHdr, width, height, 1.0f, gainmapQuality);
+            return EncodeSdrGainMap(
+                primarySdrJpegBytes, sdrBytes, width, height, sdrIsBgra, highlightBoostEv, gainmapQuality);
         }
 
         private static byte[] AssembleUltraHdrJpeg(byte[] primaryJpeg, byte[] gainmapJpeg, float minLog2, float maxLog2)

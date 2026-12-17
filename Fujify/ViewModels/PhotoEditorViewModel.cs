@@ -225,6 +225,9 @@ namespace Fujify.ViewModels
         internal Stack<RawEditParameters> UndoHistory { get; } = new();
         internal Stack<RawEditParameters> RedoHistory { get; } = new();
 
+        /// <summary>Cancels a still-queued filmstrip thumbnail/metadata load when the item is removed.</summary>
+        internal CancellationTokenSource ThumbnailLoadCts { get; } = new();
+
         public EditorPhotoItem(string filePath)
         {
             FilePath = filePath;
@@ -232,6 +235,13 @@ namespace Fujify.ViewModels
 
         public void Dispose()
         {
+            try
+            {
+                ThumbnailLoadCts.Cancel();
+                ThumbnailLoadCts.Dispose();
+            }
+            catch { }
+
             var thumb = _thumbnail;
             _thumbnail = null;
             if (thumb != null && !ReferenceEquals(thumb, ThumbnailService.CachedPlaceholder))
@@ -261,6 +271,7 @@ namespace Fujify.ViewModels
         private readonly PhotoCatalogService _catalogService;
         private IRenderEngine _renderEngineSeam;
         private readonly OfficialLutService _lutService;
+        private CancellationTokenSource? _lutPrewarmCts;
 
         public PhotoCatalogService CatalogService => _catalogService;
         public bool IsRenderEngineFallbackActive => !_renderEngineSeam.Capabilities.IsAvailable;
@@ -281,6 +292,9 @@ namespace Fujify.ViewModels
         private CancellationTokenSource? _decodeCts;
         private CancellationTokenSource? _renderCts;
         private Task? _decodeTask;
+        // Filmstrip metadata + thumbnail decodes are bounded: opening a folder used to start
+        // one unbounded thread-pool task per photo (each reading an embedded JPEG).
+        private readonly SemaphoreSlim _thumbnailLoadGate = new(3, 3);
         private long _renderGeneration;
         private bool _suppressRender;
         private RawEditParameters? _copiedRecipe;
@@ -296,6 +310,72 @@ namespace Fujify.ViewModels
         private Points? _cachedGradedHistG;
         private Points? _cachedGradedHistB;
         private string? _cachedGradedTimingText;
+
+        // IR-003/IR-004: replaced bitmaps are released one UI turn later, and
+        // only when no live owner below still references them.
+        private readonly BitmapRetiree _bitmapRetiree;
+
+        private bool IsBitmapStillReferenced(WriteableBitmap? bitmap)
+        {
+            if (bitmap == null)
+            {
+                return false;
+            }
+            if (ReferenceEquals(bitmap, _previewBitmap) ||
+                ReferenceEquals(bitmap, _roiPreviewBitmap) ||
+                ReferenceEquals(bitmap, _cachedCompareBitmap) ||
+                ReferenceEquals(bitmap, _cachedGradedBitmap) ||
+                ReferenceEquals(bitmap, _scopeBitmap) ||
+                ReferenceEquals(bitmap, _beforePreviewBitmap) ||
+                ReferenceEquals(bitmap, _compareCandidateBitmap) ||
+                ReferenceEquals(bitmap, _referenceBitmap) ||
+                ReferenceEquals(bitmap, _retouchSource?.Bitmap))
+            {
+                return true;
+            }
+            foreach (WriteableBitmap? slot in _scopeSlots)
+            {
+                if (ReferenceEquals(bitmap, slot))
+                {
+                    return true;
+                }
+            }
+            foreach (WriteableBitmap? slot in _dragWbPool)
+            {
+                if (ReferenceEquals(bitmap, slot))
+                {
+                    return true;
+                }
+            }
+            foreach (EditorFilmOption option in FilmOptions)
+            {
+                if (ReferenceEquals(bitmap, option.ThumbnailPreview))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void SetCachedCompareBitmap(WriteableBitmap? value)
+        {
+            WriteableBitmap? old = _cachedCompareBitmap;
+            _cachedCompareBitmap = value;
+            if (!ReferenceEquals(old, value))
+            {
+                _bitmapRetiree.RetireIfUnreferenced(old);
+            }
+        }
+
+        private void SetCachedGradedBitmap(WriteableBitmap? value)
+        {
+            WriteableBitmap? old = _cachedGradedBitmap;
+            _cachedGradedBitmap = value;
+            if (!ReferenceEquals(old, value))
+            {
+                _bitmapRetiree.RetireIfUnreferenced(old);
+            }
+        }
 
         private readonly object _lensCacheLock = new();
         private DecodedLinearRaw? _cachedLensPreviewRaw;
@@ -324,8 +404,10 @@ namespace Fujify.ViewModels
             IMetadataService metadataService,
             OfficialLutService? lutService = null,
             ISettingsService? settingsService = null,
-            PhotoCatalogService? catalogService = null)
+            PhotoCatalogService? catalogService = null,
+            IRenderEngine? renderEngineSeam = null)
         {
+            _bitmapRetiree = new BitmapRetiree(IsBitmapStillReferenced);
             _dialogService = dialogService;
             _thumbnailService = thumbnailService;
             _metadataService = metadataService;
@@ -348,9 +430,19 @@ namespace Fujify.ViewModels
                 _catalogService = new PhotoCatalogService(persistToDisk: false);
             }
             _isCompactView = _settingsService?.Settings.EditorCompactView ?? false;
-            LoadExportDefaultsFromSettings();
             _lutService = lutService ?? new OfficialLutService();
-            _renderEngineSeam = RenderEngineFactory.Create(_settingsService?.Settings);
+            // The seam is created once: a caller that supplies an engine
+            // (tests, alternate hosts) must not leave a factory engine behind.
+            _renderEngineSeam = renderEngineSeam ?? RenderEngineFactory.Create(_settingsService?.Settings);
+            _sections = new EditorSectionsController(this);
+            _sections.PropertyChanged += OnSectionsPropertyChanged;
+            _retouch = new EditorRetouchController(this);
+            _retouch.PropertyChanged += OnRetouchPropertyChanged;
+            _mask = new EditorMaskController(this);
+            _mask.PropertyChanged += OnMaskPropertyChanged;
+            _export = new EditorExportController(this);
+            _export.PropertyChanged += OnExportPropertyChanged;
+            _export.LoadExportDefaultsFromSettings();
             InitializeControlSupport(_renderEngineSeam);
             if (IsRenderEngineFallbackActive)
             {
@@ -359,7 +451,8 @@ namespace Fujify.ViewModels
 
             BuildFilmOptions();
             RefreshLutStatus();
-            _ = _lutService.PrewarmAllInstalledLutsAsync();
+            _lutPrewarmCts = new CancellationTokenSource();
+            _ = _lutService.PrewarmAllInstalledLutsAsync(_lutPrewarmCts.Token);
 
             OpenFilesCommand = new AsyncRelayCommand(ExecuteOpenFilesAsync);
             OpenFolderCommand = new AsyncRelayCommand(ExecuteOpenFolderAsync);
@@ -426,8 +519,8 @@ namespace Fujify.ViewModels
             });
             ToggleCompareCommand = new RelayCommand(() => IsComparingOriginal = !IsComparingOriginal, () => _activeDecodedRaw != null);
 
-            ZoomInCommand = new RelayCommand(() => SetCustomZoom(EffectiveZoomScale * 1.25));
-            ZoomOutCommand = new RelayCommand(() => SetCustomZoom(EffectiveZoomScale / 1.25));
+            ZoomInCommand = new RelayCommand(() => StepZoom(1.25));
+            ZoomOutCommand = new RelayCommand(() => StepZoom(1.0 / 1.25));
             ZoomFitCommand = new RelayCommand(() => IsFitZoom = true);
             Zoom100Command = new RelayCommand(() => SetCustomZoom(1.0));
 
@@ -448,41 +541,7 @@ namespace Fujify.ViewModels
             ResetActivePresetAmountCommand = new RelayCommand(() => ActivePresetAmount = 100.0, () => HasActiveSavedRecipe);
             LoadSavedRecipesFromSettings();
 
-            ExportCurrentCommand = new AsyncRelayCommand(ExecuteExportCurrentAsync, () => SelectedPhoto != null && !IsExporting);
-            ExportAllCommand = new AsyncRelayCommand(ExecuteExportAllAsync, () => Photos.Count > 0 && !IsExporting);
-            OpenExportModalCommand = new RelayCommand(ExecuteOpenExportModal, () => SelectedPhoto != null && !IsExporting);
-            CloseExportModalCommand = new RelayCommand(() => IsExportModalOpen = false);
-            ConfirmExportModalCommand = new AsyncRelayCommand(ExecuteConfirmExportModalAsync, () => SelectedPhoto != null && !IsExporting);
-            ExportWithPreviousCommand = new AsyncRelayCommand(ExecuteExportWithPreviousAsync, () => SelectedPhoto != null && !IsExporting);
-            BrowseExportFolderCommand = new AsyncRelayCommand(ExecuteBrowseExportFolderAsync);
-            SetExportFormatCommand = new RelayCommand<string>(val =>
-            {
-                if (Enum.TryParse<PhotoExportFormat>(val, true, out var fmt))
-                {
-                    ExportFormat = fmt;
-                }
-            });
-            SetExportLongEdgeCommand = new RelayCommand<string>(val =>
-            {
-                if (int.TryParse(val, out int pixels))
-                {
-                    ExportLongEdge = pixels;
-                }
-            });
-            SetExportColorSpaceCommand = new RelayCommand<string>(val =>
-            {
-                if (Enum.TryParse<ExportColorSpace>(val, true, out var space))
-                {
-                    SelectedExportColorSpace = space;
-                }
-            });
-            SetExportOutputSharpeningCommand = new RelayCommand<string>(val =>
-            {
-                if (Enum.TryParse<OutputSharpeningLevel>(val, true, out var level))
-                {
-                    ExportOutputSharpening = level;
-                }
-            });
+            _export.InitExportCommands();
             SetScopeModeCommand = new RelayCommand<string>(val =>
             {
                 if (Enum.TryParse<ScopeKind>(val, true, out var kind))
@@ -566,14 +625,12 @@ namespace Fujify.ViewModels
             IDialogService dialogService,
             IThumbnailService thumbnailService,
             IMetadataService metadataService,
-            IRenderEngine renderEngineSeam,
+            IRenderEngine engine,
             ISettingsService? settingsService = null,
             PhotoCatalogService? catalogService = null,
             OfficialLutService? lutService = null)
-            : this(dialogService, thumbnailService, metadataService, lutService, settingsService, catalogService)
+            : this(dialogService, thumbnailService, metadataService, lutService, settingsService, catalogService, engine)
         {
-            _renderEngineSeam = renderEngineSeam;
-            InitializeControlSupport(_renderEngineSeam);
         }
 
         public ICommand OpenFilesCommand { get; }
@@ -594,17 +651,6 @@ namespace Fujify.ViewModels
         public ICommand Zoom100Command { get; }
         public ICommand CopyRecipeCommand { get; }
         public ICommand PasteRecipeCommand { get; }
-        public ICommand ExportCurrentCommand { get; }
-        public ICommand ExportAllCommand { get; }
-        public ICommand OpenExportModalCommand { get; }
-        public ICommand CloseExportModalCommand { get; }
-        public ICommand ConfirmExportModalCommand { get; }
-        public ICommand ExportWithPreviousCommand { get; }
-        public ICommand BrowseExportFolderCommand { get; }
-        public ICommand SetExportFormatCommand { get; }
-        public ICommand SetExportLongEdgeCommand { get; }
-        public ICommand SetExportColorSpaceCommand { get; }
-        public ICommand SetExportOutputSharpeningCommand { get; }
         public ICommand SetScopeModeCommand { get; }
         public ICommand ToggleLutSetupCommand { get; }
         public ICommand CloseLutSetupCommand { get; }
@@ -775,6 +821,27 @@ namespace Fujify.ViewModels
                 var prev = _selectedPhoto;
                 if (SetProperty(ref _selectedPhoto, value))
                 {
+                    // Undo coalescing is per photo. Without this reset a
+                    // same-named edit on the newly selected photo could fall
+                    // inside the previous photo's 600 ms group window, skip
+                    // its snapshot and leave its stale redo stack alive.
+                    _lastUndoGroupKey = null;
+                    _lastUndoPushUtc = DateTime.MinValue;
+                    // Any decode for the previous selection is now stale.
+                    // Cancel it before the new selection starts its own.
+                    CancellationTokenSource? previousDecode;
+                    lock (_ctsLock)
+                    {
+                        previousDecode = _decodeCts;
+                        _decodeCts = null;
+                    }
+                    try { previousDecode?.Cancel(); } catch { }
+                    // Renders for the previous photo's before/after and
+                    // secondary panes must not land after this selection.
+                    Interlocked.Increment(ref _beforeRenderGeneration);
+                    Interlocked.Increment(ref _secondaryRenderGeneration);
+                    CancelInteractiveDraftRender();
+                    _interactiveDraftDirty = false;
                     ClearActivePresetState();
                     if (prev != null)
                     {
@@ -785,7 +852,7 @@ namespace Fujify.ViewModels
                         }
                         if (prev.UndoHistory.Count > 0 || prev.HasRestoredFromCatalog)
                         {
-                            _catalogService.UpsertEntry(prev.FilePath, prev.EditParameters, persistImmediately: true);
+                            _catalogService.UpsertEntry(prev.FilePath, prev.EditParameters, persistImmediately: false);
                         }
                     }
                     if (!_preserveMultiSelectionOnPrimaryChange)
@@ -818,6 +885,7 @@ namespace Fujify.ViewModels
                     }
 
                     OnPropertyChanged(nameof(HasSelectedPhoto));
+                    OnPropertyChanged(nameof(ShowMobileFloatingHistogram));
                     OnPropertyChanged(nameof(CanUseMasks));
                     OnPropertyChanged(nameof(CanUseRetouch));
                     RefreshUnappliedControls();
@@ -839,12 +907,14 @@ namespace Fujify.ViewModels
 
                     if (value != null)
                     {
+                        BeforePreviewBitmap = null;
                         _decodeTask = LoadAndDecodePhotoAsync(value);
                         if (IsBeforeAfterActive) _ = EnsureBeforeBitmapAsync();
                         RefreshSecondaryViewportMode();
                     }
                     else
                     {
+                        IsDecoding = false;
                         _activeDecodedRaw = null;
                         _activePreviewRaw = null;
                         _activeDisplayRaw = null;
@@ -876,9 +946,6 @@ namespace Fujify.ViewModels
         public bool HasMultiSelection => SelectedPhotosCount > 1;
         public string FilmstripSelectionLabel => HasMultiSelection ? $"{SelectedPhotosCount} selected" : string.Empty;
         public string SyncButtonLabel => HasMultiSelection ? $"Sync Selected ({SelectedPhotosCount})" : "Sync All";
-        public string ExportSelectedScopeLabel => $"Selected photos ({SelectedPhotosCount})";
-        public string ContextExportLabel => HasMultiSelection ? $"Export Selected ({SelectedPhotosCount})..." : "Export...";
-        public string ContextExportPreviousLabel => HasMultiSelection ? $"Export Selected w/ Previous ({SelectedPhotosCount})" : "Export w/ Previous";
         public string ContextSyncSettingsLabel => HasMultiSelection ? $"Sync Settings to Selected ({SelectedPhotosCount})..." : "Sync Settings...";
         public string ContextResetEditsLabel => HasMultiSelection ? $"Reset Selected Edits ({SelectedPhotosCount})" : "Reset All Adjustments";
         public string ContextRemoveLabel => HasMultiSelection ? $"Remove Selected ({SelectedPhotosCount})" : "Remove from Filmstrip";
@@ -903,9 +970,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(HasMultiSelection));
             OnPropertyChanged(nameof(FilmstripSelectionLabel));
             OnPropertyChanged(nameof(SyncButtonLabel));
-            OnPropertyChanged(nameof(ExportSelectedScopeLabel));
-            OnPropertyChanged(nameof(ContextExportLabel));
-            OnPropertyChanged(nameof(ContextExportPreviousLabel));
+            NotifyExportLabelProperties();
             OnPropertyChanged(nameof(ContextSyncSettingsLabel));
             OnPropertyChanged(nameof(ContextResetEditsLabel));
             OnPropertyChanged(nameof(ContextRemoveLabel));
@@ -1046,9 +1111,11 @@ namespace Fujify.ViewModels
             get => _previewBitmap;
             private set
             {
+                WriteableBitmap? old = _previewBitmap;
                 if (SetProperty(ref _previewBitmap, value))
                 {
                     OnPropertyChanged(nameof(HasPreviewErrorBanner));
+                    _bitmapRetiree.RetireIfUnreferenced(old);
                 }
             }
         }
@@ -1059,9 +1126,11 @@ namespace Fujify.ViewModels
             get => _roiPreviewBitmap;
             private set
             {
+                WriteableBitmap? old = _roiPreviewBitmap;
                 if (SetProperty(ref _roiPreviewBitmap, value))
                 {
                     OnPropertyChanged(nameof(HasRoiPreview));
+                    _bitmapRetiree.RetireIfUnreferenced(old);
                 }
             }
         }
@@ -1114,7 +1183,7 @@ namespace Fujify.ViewModels
             }
             ScheduleFitPreviewForViewportChange(prevLong, nextLong);
 
-            if (grewSignificantly && _activeFullRaw != null && IsFitZoom && SelectedPhoto != null &&
+            if (grewSignificantly && IsFullResolutionPreview && _activeFullRaw != null && IsFitZoom && SelectedPhoto != null &&
                 !_isExplicitSliderDrag && !IsGreyCardPreviewActive)
             {
                 int target = GetDisplayTargetLongEdge();
@@ -1148,7 +1217,15 @@ namespace Fujify.ViewModels
             return Math.Clamp(vpLong > 100 ? vpLong : 1920, 1600, 3200);
         }
 
-        private DecodedLinearRaw? GetEffectiveDisplayRaw() => _activeDisplayRaw ?? _activePreviewRaw ?? _activeDecodedRaw;
+        /// <summary>
+        /// A1-009: the display pipeline follows the full-resolution preview toggle.
+        /// Full-resolution consumers (export, zoom ROI, retouch source) keep reading
+        /// <see cref="_activeFullRaw"/> directly.
+        /// </summary>
+        private DecodedLinearRaw? GetEffectiveDisplayRaw() =>
+            IsFullResolutionPreview
+                ? _activeDisplayRaw ?? _activePreviewRaw ?? _activeDecodedRaw
+                : _activePreviewRaw ?? _activeDisplayRaw ?? _activeDecodedRaw;
 
         /// <summary>GreyCard is the only engine and serves the open image
         /// itself.</summary>
@@ -1175,8 +1252,7 @@ namespace Fujify.ViewModels
                     RoiW = 0,
                     RoiH = 0,
                     TargetWidth = 0,
-                    TargetHeight = 0,
-                    UseFullResolution = true
+                    TargetHeight = 0
                 };
             }
 
@@ -1222,6 +1298,8 @@ namespace Fujify.ViewModels
             return false;
         }
 
+        private string? _lastLinearProxyError;
+
         /// <summary>
         /// Stage 1a: the engine-neutral linear decode behind a preview-only
         /// engine (GreyCard). DngLabNative returns unclipped, oriented linear
@@ -1235,14 +1313,18 @@ namespace Fujify.ViewModels
             int displayEdge,
             CancellationToken ct)
         {
+            _lastLinearProxyError = null;
             try
             {
                 bool decodeFull = full || maxEdge <= 0;
                 int decodeEdge = decodeFull ? 0 : maxEdge;
-                var (ok, decoded, _) = await DngLabNative.DecodeLinearRgbAsync(path, decodeEdge, ct)
+                var (ok, decoded, error) = await DngLabNative.DecodeLinearRgbAsync(path, decodeEdge, ct)
                     .ConfigureAwait(false);
                 if (!ok || decoded is null)
                 {
+                    string reason = string.IsNullOrWhiteSpace(error) ? "unknown native error" : error;
+                    _lastLinearProxyError = $"Could not decode the RAW: {reason}";
+                    AppLog.Warn("PhotoEditor", $"Linear proxy decode failed for '{path}': {reason}");
                     return null;
                 }
 
@@ -1262,21 +1344,29 @@ namespace Fujify.ViewModels
             {
                 throw;
             }
-            catch
+            catch (Exception ex)
             {
+                _lastLinearProxyError = $"Could not decode the RAW: {ex.Message}";
+                AppLog.Warn("PhotoEditor", $"Linear proxy decode failed for '{path}'", ex);
                 return null;
             }
         }
 
         private void ReplaceActiveImages(IOpenImage? preview, IOpenImage? full)
         {
+            // A draft render may still be reading the images this call
+            // retires: stop it, and let the disposal trail its task instead
+            // of blocking the caller (often the UI thread) on the render.
+            CancelInteractiveDraftRender();
+
+            Task viewportTeardown = Task.CompletedTask;
             if (_viewportHost != null &&
                 (!ReferenceEquals(_activePreviewOpenImage, preview) ||
                  !ReferenceEquals(_activeFullOpenImage, full)))
             {
                 // The source the host uploaded is about to be released:
                 // destroy its device before the image goes away.
-                DisposeViewportHost();
+                viewportTeardown = DisposeViewportHost();
             }
 
             var oldPreview = _activePreviewOpenImage;
@@ -1288,15 +1378,40 @@ namespace Fujify.ViewModels
                 !ReferenceEquals(oldPreview, preview) &&
                 !ReferenceEquals(oldPreview, full))
             {
-                oldPreview.Dispose();
+                RetireOpenImage(oldPreview, viewportTeardown);
             }
             if (oldFull != null &&
                 !ReferenceEquals(oldFull, preview) &&
                 !ReferenceEquals(oldFull, full))
             {
                 ReleaseRetouchSourceForImage(oldFull);
-                oldFull.Dispose();
+                RetireOpenImage(oldFull, viewportTeardown);
             }
+        }
+
+        /// <summary>
+        /// Releases an image once the cancelled draft loop has stopped: the
+        /// loop may still be inside a native call, and the image's own
+        /// dispose waits for the engine gate anyway. Deferring keeps the UI
+        /// thread from waiting on that render while still ordering the
+        /// release after the last reader.
+        /// </summary>
+        private void RetireOpenImage(IOpenImage image, Task? after = null)
+        {
+            Task? draft = _interactiveDraftTask;
+            Task? wait = after;
+            if (draft is { IsCompleted: false })
+            {
+                wait = wait is { IsCompleted: false } ? Task.WhenAll(draft, wait) : draft;
+            }
+            if (wait is { IsCompleted: false })
+            {
+                _ = wait.ContinueWith(
+                    _ => image.Dispose(), CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                return;
+            }
+            image.Dispose();
         }
 
         private void RebuildSeamImages()
@@ -1326,7 +1441,7 @@ namespace Fujify.ViewModels
                 !ReferenceEquals(oldDisplay, _activePreviewOpenImage) &&
                 !ReferenceEquals(oldDisplay, _activeFullOpenImage))
             {
-                oldDisplay.Dispose();
+                RetireOpenImage(oldDisplay);
             }
             if (oldFull != null &&
                 !ReferenceEquals(oldFull, _activeSeamFullImage) &&
@@ -1334,7 +1449,7 @@ namespace Fujify.ViewModels
                 !ReferenceEquals(oldFull, _activeFullOpenImage))
             {
                 ReleaseRetouchSourceForImage(oldFull);
-                oldFull.Dispose();
+                RetireOpenImage(oldFull);
             }
         }
 
@@ -1373,19 +1488,6 @@ namespace Fujify.ViewModels
         {
             get => _isRendering;
             private set => SetProperty(ref _isRendering, value);
-        }
-
-        private bool _isExporting;
-        public bool IsExporting
-        {
-            get => _isExporting;
-            private set
-            {
-                if (SetProperty(ref _isExporting, value))
-                {
-                    NotifyCommandStates();
-                }
-            }
         }
 
         private string _statusMessage = "Open any RAW photo to apply Fujifilm F-Log2 film LUTs.";
@@ -1430,6 +1532,7 @@ namespace Fujify.ViewModels
         }
 
         private bool _isComparingOriginal;
+        private int _compareGeneration;
         public bool IsComparingOriginal
         {
             get => _isComparingOriginal;
@@ -1437,7 +1540,7 @@ namespace Fujify.ViewModels
             {
                 if (SetProperty(ref _isComparingOriginal, value))
                 {
-                    HandleCompareToggleAsync(value);
+                    StartCompareToggle(value);
                 }
             }
         }
@@ -1454,7 +1557,7 @@ namespace Fujify.ViewModels
             if (_settingsService != null)
             {
                 IsCompactView = _settingsService.Settings.EditorCompactView;
-                LoadExportDefaultsFromSettings();
+                _export.LoadExportDefaultsFromSettings();
             }
             RefreshLutStatus();
         }
@@ -1465,28 +1568,74 @@ namespace Fujify.ViewModels
             get => _isFullResolutionPreview;
             set
             {
-                if (SetProperty(ref _isFullResolutionPreview, value) && SelectedPhoto != null)
+                if (!SetProperty(ref _isFullResolutionPreview, value) || SelectedPhoto == null)
                 {
-                    if (value)
+                    return;
+                }
+
+                if (value)
+                {
+                    if (_activeFullRaw != null)
                     {
-                        if (_activeFullRaw != null)
-                        {
-                            _activeDecodedRaw = _activeFullRaw;
-                            ImageDimensionsText = $"{_activeFullRaw.Width}×{_activeFullRaw.Height} px";
-                            ScheduleRender(immediate: true, saveToCatalog: false);
-                        }
-                        else
-                        {
-                            _ = LoadFullResolutionUpgradeAsync(SelectedPhoto);
-                        }
-                    }
-                    else if (_activePreviewRaw != null)
-                    {
-                        _activeDecodedRaw = _activePreviewRaw;
-                        ImageDimensionsText = $"{_activePreviewRaw.Width}×{_activePreviewRaw.Height} px (Proxy)";
+                        _activeDecodedRaw = _activeFullRaw;
+                        UpdateReferenceForPreviewResolution(_activeFullRaw, isProxy: false);
                         ScheduleRender(immediate: true, saveToCatalog: false);
                     }
+                    else
+                    {
+                        _ = LoadFullResolutionUpgradeAsync(SelectedPhoto);
+                    }
                 }
+                else
+                {
+                    if (_activePreviewRaw != null)
+                    {
+                        _activeDecodedRaw = _activePreviewRaw;
+                        UpdateReferenceForPreviewResolution(_activePreviewRaw, isProxy: true);
+                    }
+                    // The zoom ROI is a full-resolution artifact; drop it and let
+                    // the fit preview re-render from the effective display source.
+                    RoiPreviewBitmap = null;
+                    // A region refresh queued for the full-resolution view must not
+                    // publish a stale ROI after the display source flipped to proxy.
+                    CancellationTokenSource? roiRefresh = Interlocked.Exchange(ref _zoomRoiRefreshCts, null);
+                    try { roiRefresh?.Cancel(); } catch { }
+                    // The retouch source is a full-resolution artifact too: stop
+                    // its render and release it so it cannot rebind the full canvas
+                    // over the proxy state.
+                    CancellationTokenSource? retouchCts;
+                    lock (_ctsLock)
+                    {
+                        retouchCts = _retouchPreviewCts;
+                    }
+                    try { retouchCts?.Cancel(); } catch { }
+                    ReleaseRetouchSource();
+                    ScheduleRender(immediate: true, saveToCatalog: false);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Keeps the dimensions text, the reference canvas and the ROI source in
+        /// step with the raw the display pipeline will actually render.
+        /// </summary>
+        private void UpdateReferenceForPreviewResolution(DecodedLinearRaw raw, bool isProxy)
+        {
+            ImageDimensionsText = isProxy
+                ? $"{raw.Width}×{raw.Height} px (Proxy)"
+                : $"{raw.Width}×{raw.Height} px";
+            if (!isProxy && IsGreyCardPreviewActive && SelectedPhoto != null &&
+                SelectedPhoto.EditParameters.Spots.Count > 0)
+            {
+                // With a retouch the reference frame is the full display canvas
+                // (crop and turn applied), not the sensor frame.
+                (ReferencePixelWidth, ReferencePixelHeight) = SpotCoordinateMapper.CanvasSize(
+                    SelectedPhoto.EditParameters, raw.Width, raw.Height);
+            }
+            else
+            {
+                ReferencePixelWidth = raw.Width;
+                ReferencePixelHeight = raw.Height;
             }
         }
 
@@ -1514,7 +1663,27 @@ namespace Fujify.ViewModels
         }
 
         private double _measuredFitScale = 1.0;
-        public double EffectiveZoomScale => IsFitZoom ? _measuredFitScale : ZoomLevel;
+        private double _devicePixelScale = 1.0;
+
+        /// <summary>
+        /// B1-003: device pixels per DIP as reported by the view. 100% zoom means
+        /// one image pixel per device pixel, so the DIP transform scale is
+        /// <see cref="ZoomLevel"/> divided by this value.
+        /// </summary>
+        public double DevicePixelScale => _devicePixelScale;
+
+        public void SetDevicePixelScale(double scale)
+        {
+            double normalized = double.IsFinite(scale) && scale > 0.1 ? scale : 1.0;
+            if (Math.Abs(_devicePixelScale - normalized) < 1e-6) return;
+            _devicePixelScale = normalized;
+            if (IsFitZoom)
+            {
+                OnPropertyChanged(nameof(EffectiveZoomScale));
+            }
+        }
+
+        public double EffectiveZoomScale => IsFitZoom ? _measuredFitScale * _devicePixelScale : ZoomLevel;
 
         public void SetMeasuredFitScale(double fitScale)
         {
@@ -1557,6 +1726,24 @@ namespace Fujify.ViewModels
             if (wasFit || scaleChanged)
             {
                 ScheduleZoomedRegionRefreshIfNeeded();
+            }
+        }
+
+        /// <summary>
+        /// Steps the user-facing zoom in one direction. The zoom range is clamped to
+        /// 0.05..6.0, so a fit scale above the ceiling would otherwise make "zoom in"
+        /// clamp down to 6.0 and move the wrong way; in that case the step is a no-op.
+        /// </summary>
+        private void StepZoom(double factor)
+        {
+            double current = EffectiveZoomScale;
+            double target = Math.Clamp(current * factor, 0.05, 6.0);
+            bool movesInRequestedDirection = factor > 1.0
+                ? target > current + 1e-6
+                : target < current - 1e-6;
+            if (movesInRequestedDirection)
+            {
+                SetCustomZoom(target);
             }
         }
 
@@ -1607,396 +1794,6 @@ namespace Fujify.ViewModels
             private set => SetProperty(ref _lutSetupStatusMessage, value);
         }
 
-        private int _exportJpegQuality = 95;
-        public int ExportJpegQuality
-        {
-            get => _exportJpegQuality;
-            set
-            {
-                int clamped = Math.Clamp(value, 50, 100);
-                if (SetProperty(ref _exportJpegQuality, clamped))
-                {
-                    OnPropertyChanged(nameof(ExportPreviousSummary));
-                }
-            }
-        }
-
-        private PhotoExportFormat _exportFormat = PhotoExportFormat.Jpeg;
-        public PhotoExportFormat ExportFormat
-        {
-            get => _exportFormat;
-            set
-            {
-                if (SetProperty(ref _exportFormat, value))
-                {
-                    OnPropertyChanged(nameof(IsExportFormatJpeg));
-                    OnPropertyChanged(nameof(IsExportFormatHeic));
-                    OnPropertyChanged(nameof(IsExportFormatTiff));
-                    OnPropertyChanged(nameof(IsExportFormatDng));
-                    OnPropertyChanged(nameof(IsLossyExportFormat));
-                    OnPropertyChanged(nameof(IsExportRasterFormat));
-                    OnPropertyChanged(nameof(IsExportSizeVisible));
-                    OnPropertyChanged(nameof(IsExportColorSpaceVisible));
-                    OnPropertyChanged(nameof(IsOutputSharpeningVisible));
-                    OnPropertyChanged(nameof(IsOutputSharpeningActive));
-                    OnPropertyChanged(nameof(ExportPreviousSummary));
-                    RefreshExportEngineNote();
-                }
-            }
-        }
-
-        private string? _exportEngineNote;
-        /// <summary>
-        /// S26: why this export will use a different rail than the chosen
-        /// engine, or null when it serves the request. GreyCard writes every
-        /// exposed format, so no fallback rail exists and this stays null.
-        /// </summary>
-        public string? ExportEngineNote
-        {
-            get => _exportEngineNote;
-            private set
-            {
-                if (SetProperty(ref _exportEngineNote, value))
-                {
-                    OnPropertyChanged(nameof(HasExportEngineNote));
-                }
-            }
-        }
-
-        public bool HasExportEngineNote => !string.IsNullOrEmpty(_exportEngineNote);
-
-        private void RefreshExportEngineNote()
-        {
-            ExportEngineNote = null;
-        }
-
-        public bool IsExportFormatJpeg => _exportFormat == PhotoExportFormat.Jpeg;
-        public bool IsExportFormatHeic => _exportFormat == PhotoExportFormat.Heic;
-        public bool IsExportFormatTiff => _exportFormat == PhotoExportFormat.Tiff;
-        public bool IsExportFormatDng => _exportFormat == PhotoExportFormat.Dng;
-        public bool IsLossyExportFormat => _exportFormat is PhotoExportFormat.Jpeg or PhotoExportFormat.Heic;
-
-        private bool _exportUltraHdr;
-        public bool ExportUltraHdr
-        {
-            get => _exportUltraHdr;
-            set
-            {
-                if (SetProperty(ref _exportUltraHdr, value))
-                {
-                    if (value)
-                    {
-                        ExportLongEdge = 0;
-                        SelectedExportColorSpace = ExportColorSpace.Srgb;
-                    }
-                    OnPropertyChanged(nameof(IsExportSizeVisible));
-                    OnPropertyChanged(nameof(IsExportColorSpaceVisible));
-                    OnPropertyChanged(nameof(IsOutputSharpeningActive));
-                    OnPropertyChanged(nameof(ExportPreviousSummary));
-                    RefreshExportEngineNote();
-                }
-            }
-        }
-
-        public bool IsExportRasterFormat => _exportFormat is PhotoExportFormat.Jpeg or PhotoExportFormat.Png or PhotoExportFormat.Heic or PhotoExportFormat.Tiff;
-        public bool IsExportSizeVisible => IsExportRasterFormat && !ExportUltraHdr;
-        public bool IsExportColorSpaceVisible => IsExportRasterFormat && !ExportUltraHdr && _exportFormat != PhotoExportFormat.Heic;
-        public bool IsOutputSharpeningVisible => IsExportRasterFormat && !ExportUltraHdr;
-        public bool IsOutputSharpeningActive => IsOutputSharpeningVisible && _exportLongEdge > 0;
-
-        private int _exportLongEdge;
-        public int ExportLongEdge
-        {
-            get => _exportLongEdge;
-            set
-            {
-                int clamped = value <= 0 ? 0 : Math.Clamp(value, 64, 20000);
-                if (SetProperty(ref _exportLongEdge, clamped))
-                {
-                    OnPropertyChanged(nameof(IsExportLongEdgeFull));
-                    OnPropertyChanged(nameof(IsExportLongEdge4096));
-                    OnPropertyChanged(nameof(IsExportLongEdge2048));
-                    OnPropertyChanged(nameof(IsExportLongEdge1024));
-                    OnPropertyChanged(nameof(ExportLongEdgeText));
-                    OnPropertyChanged(nameof(IsOutputSharpeningActive));
-                    OnPropertyChanged(nameof(ExportPreviousSummary));
-                }
-            }
-        }
-
-        public string ExportLongEdgeText
-        {
-            get => _exportLongEdge == 0 ? string.Empty : _exportLongEdge.ToString();
-            set
-            {
-                string text = value?.Trim() ?? string.Empty;
-                if (text.Length == 0)
-                {
-                    ExportLongEdge = 0;
-                }
-                else if (int.TryParse(text, out int pixels) && pixels >= 64 && pixels <= 20000)
-                {
-                    ExportLongEdge = pixels;
-                }
-            }
-        }
-
-        public bool IsExportLongEdgeFull => _exportLongEdge == 0;
-        public bool IsExportLongEdge4096 => _exportLongEdge == 4096;
-        public bool IsExportLongEdge2048 => _exportLongEdge == 2048;
-        public bool IsExportLongEdge1024 => _exportLongEdge == 1024;
-
-        private ExportColorSpace _selectedExportColorSpace = ExportColorSpace.Srgb;
-        public ExportColorSpace SelectedExportColorSpace
-        {
-            get => _selectedExportColorSpace;
-            set
-            {
-                if (SetProperty(ref _selectedExportColorSpace, value))
-                {
-                    OnPropertyChanged(nameof(IsExportColorSpaceSrgb));
-                    OnPropertyChanged(nameof(IsExportColorSpaceP3));
-                    OnPropertyChanged(nameof(IsExportColorSpaceAdobe));
-                    OnPropertyChanged(nameof(IsExportColorSpaceRec2020));
-                    OnPropertyChanged(nameof(IsExportColorSpaceProPhoto));
-                    OnPropertyChanged(nameof(ExportPreviousSummary));
-                }
-            }
-        }
-
-        public bool IsExportColorSpaceSrgb => _selectedExportColorSpace == ExportColorSpace.Srgb;
-        public bool IsExportColorSpaceP3 => _selectedExportColorSpace == ExportColorSpace.DisplayP3;
-        public bool IsExportColorSpaceAdobe => _selectedExportColorSpace == ExportColorSpace.AdobeRgb;
-        public bool IsExportColorSpaceRec2020 => _selectedExportColorSpace == ExportColorSpace.Rec2020;
-        public bool IsExportColorSpaceProPhoto => _selectedExportColorSpace == ExportColorSpace.ProPhoto;
-
-        private OutputSharpeningLevel _exportOutputSharpening = OutputSharpeningLevel.Standard;
-        public OutputSharpeningLevel ExportOutputSharpening
-        {
-            get => _exportOutputSharpening;
-            set
-            {
-                if (SetProperty(ref _exportOutputSharpening, value))
-                {
-                    OnPropertyChanged(nameof(IsOutputSharpeningOff));
-                    OnPropertyChanged(nameof(IsOutputSharpeningLow));
-                    OnPropertyChanged(nameof(IsOutputSharpeningStandard));
-                    OnPropertyChanged(nameof(IsOutputSharpeningHigh));
-                    OnPropertyChanged(nameof(ExportPreviousSummary));
-                }
-            }
-        }
-
-        public bool IsOutputSharpeningOff => _exportOutputSharpening == OutputSharpeningLevel.Off;
-        public bool IsOutputSharpeningLow => _exportOutputSharpening == OutputSharpeningLevel.Low;
-        public bool IsOutputSharpeningStandard => _exportOutputSharpening == OutputSharpeningLevel.Standard;
-        public bool IsOutputSharpeningHigh => _exportOutputSharpening == OutputSharpeningLevel.High;
-
-        private PhotoExportSettings BuildExportSettings() => new()
-        {
-            Format = _exportFormat,
-            Quality = _exportJpegQuality,
-            LongEdge = _exportLongEdge,
-            ColorSpace = _selectedExportColorSpace,
-            OutputSharpening = _exportOutputSharpening,
-            Author = _exportAuthor?.Trim(),
-            UltraHdr = _exportUltraHdr
-        };
-
-        private bool _isExportModalOpen;
-        public bool IsExportModalOpen
-        {
-            get => _isExportModalOpen;
-            set
-            {
-                if (SetProperty(ref _isExportModalOpen, value) && value)
-                {
-                    RefreshExportEngineNote();
-                }
-            }
-        }
-
-        public enum PhotoExportBatchScope
-        {
-            Current,
-            Selected,
-            All
-        }
-
-        private PhotoExportBatchScope _exportBatchScope = PhotoExportBatchScope.Current;
-        public PhotoExportBatchScope ExportBatchScope
-        {
-            get => _exportBatchScope;
-            set
-            {
-                if (SetProperty(ref _exportBatchScope, value))
-                {
-                    OnPropertyChanged(nameof(ExportCurrentOnly));
-                    OnPropertyChanged(nameof(ExportSelectedInBatch));
-                    OnPropertyChanged(nameof(ExportAllInBatch));
-                }
-            }
-        }
-
-        public bool ExportCurrentOnly
-        {
-            get => _exportBatchScope == PhotoExportBatchScope.Current;
-            set { if (value) ExportBatchScope = PhotoExportBatchScope.Current; }
-        }
-
-        public bool ExportSelectedInBatch
-        {
-            get => _exportBatchScope == PhotoExportBatchScope.Selected;
-            set { if (value) ExportBatchScope = PhotoExportBatchScope.Selected; }
-        }
-
-        public bool ExportAllInBatch
-        {
-            get => _exportBatchScope == PhotoExportBatchScope.All;
-            set
-            {
-                if (value)
-                {
-                    ExportBatchScope = PhotoExportBatchScope.All;
-                }
-                else if (_exportBatchScope == PhotoExportBatchScope.All)
-                {
-                    ExportBatchScope = PhotoExportBatchScope.Current;
-                }
-            }
-        }
-
-        private string _exportAuthor = string.Empty;
-        public string ExportAuthor
-        {
-            get => _exportAuthor;
-            set => SetProperty(ref _exportAuthor, value ?? string.Empty);
-        }
-
-        private bool _exportToSameFolder = true;
-        public bool ExportToSameFolder
-        {
-            get => _exportToSameFolder;
-            set
-            {
-                if (SetProperty(ref _exportToSameFolder, value))
-                {
-                    OnPropertyChanged(nameof(IsCustomExportFolder));
-                    OnPropertyChanged(nameof(ExportPreviousSummary));
-                }
-            }
-        }
-
-        public bool IsCustomExportFolder
-        {
-            get => !_exportToSameFolder;
-            set => ExportToSameFolder = !value;
-        }
-
-        private string _exportFolder = string.Empty;
-        public string ExportFolder
-        {
-            get => _exportFolder;
-            set
-            {
-                if (SetProperty(ref _exportFolder, value ?? string.Empty))
-                {
-                    OnPropertyChanged(nameof(ExportPreviousSummary));
-                }
-            }
-        }
-
-        private bool _exportCreateSubfolder;
-        public bool ExportCreateSubfolder
-        {
-            get => _exportCreateSubfolder;
-            set
-            {
-                if (SetProperty(ref _exportCreateSubfolder, value))
-                {
-                    OnPropertyChanged(nameof(ExportPreviousSummary));
-                }
-            }
-        }
-
-        private string _exportSubfolderName = "Export";
-        public string ExportSubfolderName
-        {
-            get => _exportSubfolderName;
-            set
-            {
-                if (SetProperty(ref _exportSubfolderName, value ?? string.Empty))
-                {
-                    OnPropertyChanged(nameof(ExportPreviousSummary));
-                }
-            }
-        }
-
-        private EditorPostExportAction _postExportAction = EditorPostExportAction.DoNothing;
-        public EditorPostExportAction PostExportAction
-        {
-            get => _postExportAction;
-            set
-            {
-                if (SetProperty(ref _postExportAction, value))
-                {
-                    OnPropertyChanged(nameof(PostExportActionIndex));
-                    OnPropertyChanged(nameof(ExportPreviousSummary));
-                }
-            }
-        }
-
-        public string[] PostExportActionLabels { get; } =
-        {
-            LocalizationManager.Tr("EditorPostActionNothing"),
-            LocalizationManager.Tr("EditorPostActionOpenFolder"),
-            LocalizationManager.Tr("EditorPostActionOpenImage")
-        };
-
-        public int PostExportActionIndex
-        {
-            get => _postExportAction switch
-            {
-                EditorPostExportAction.OpenFolder => 1,
-                EditorPostExportAction.OpenImage => 2,
-                _ => 0
-            };
-            set => PostExportAction = value switch
-            {
-                1 => EditorPostExportAction.OpenFolder,
-                2 => EditorPostExportAction.OpenImage,
-                _ => EditorPostExportAction.DoNothing
-            };
-        }
-
-        public string ExportPreviousSummary
-        {
-            get
-            {
-                string fmt = _exportFormat switch
-                {
-                    PhotoExportFormat.Heic => "HEIC",
-                    PhotoExportFormat.Tiff => "TIFF",
-                    PhotoExportFormat.Dng => "DNG",
-                    PhotoExportFormat.Png => "PNG",
-                    _ => "JPG"
-                };
-                string qPart = IsLossyExportFormat ? $" ({_exportJpegQuality}%)" : string.Empty;
-                string destPart = _exportToSameFolder || string.IsNullOrWhiteSpace(_exportFolder)
-                    ? LocalizationManager.Tr("EditorExportSameFolder")
-                    : _exportFolder;
-                string subPart = _exportCreateSubfolder
-                    ? $" / {ImageGeometryTransform.SanitizeSubfolderName(_exportSubfolderName)}"
-                    : string.Empty;
-                string sizePart = _exportLongEdge > 0 ? $" • {_exportLongEdge}px" : string.Empty;
-                string spacePart = IsExportColorSpaceVisible
-                    ? $" • {ExportColorProfiles.DisplayName(_selectedExportColorSpace)}"
-                    : string.Empty;
-                string sharpPart = IsOutputSharpeningActive ? $" • {_exportOutputSharpening}" : string.Empty;
-                return $"{fmt}{qPart}{sizePart}{spacePart}{sharpPart} • {destPart}{subPart}";
-            }
-        }
-
         // Histogram polygon points (in a 240 x 72 coordinate space)
         private Points _histLumaPoints = new();
         public Points HistLumaPoints { get => _histLumaPoints; private set => SetProperty(ref _histLumaPoints, value); }
@@ -2042,7 +1839,16 @@ namespace Fujify.ViewModels
         public WriteableBitmap? ScopeBitmap
         {
             get => _scopeBitmap;
-            private set => SetProperty(ref _scopeBitmap, value);
+            private set
+            {
+                WriteableBitmap? old = _scopeBitmap;
+                if (SetProperty(ref _scopeBitmap, value))
+                {
+                    // The double-buffer slot usually still owns it; it is
+                    // released when the slot is resized.
+                    _bitmapRetiree.RetireIfUnreferenced(old);
+                }
+            }
         }
 
         private readonly WriteableBitmap?[] _scopeSlots = new WriteableBitmap?[2];
@@ -2140,12 +1946,14 @@ namespace Fujify.ViewModels
             WriteableBitmap? slot = _scopeSlots[slotIndex];
             if (slot == null || slot.PixelSize.Width != data.Width || slot.PixelSize.Height != data.Height)
             {
+                WriteableBitmap? old = slot;
                 slot = new WriteableBitmap(
                     new PixelSize(data.Width, data.Height),
                     new Vector(96, 96),
                     PixelFormat.Bgra8888,
                     AlphaFormat.Opaque);
                 _scopeSlots[slotIndex] = slot;
+                _bitmapRetiree.RetireIfUnreferenced(old);
             }
 
             using (var fb = slot.Lock())
@@ -2216,7 +2024,7 @@ namespace Fujify.ViewModels
                 if (value == null) return;
                 if (value.IsSectionHeader)
                 {
-                    Dispatcher.UIThread.Post(() => OnPropertyChanged(nameof(SelectedFilmOption)));
+                    UiDispatch.Post(() => OnPropertyChanged(nameof(SelectedFilmOption)));
                     return;
                 }
                 bool changed = value.Id != FilmProfile ||
@@ -2226,7 +2034,7 @@ namespace Fujify.ViewModels
                     SelectFilmProfile(value.Id, value.CustomLutId);
                     if (value.Id != FilmProfile || (value.IsCustomLut && !string.Equals(value.CustomLutId, CurrentEdit.CustomLutId, StringComparison.OrdinalIgnoreCase)))
                     {
-                        Dispatcher.UIThread.Post(() => OnPropertyChanged(nameof(SelectedFilmOption)));
+                        UiDispatch.Post(() => OnPropertyChanged(nameof(SelectedFilmOption)));
                     }
                 }
             }
@@ -2243,13 +2051,6 @@ namespace Fujify.ViewModels
                     ScheduleFilmThumbnailsRefresh(skipDebounce: true);
                 }
             }
-        }
-
-        private bool _isRecipesSectionExpanded = true;
-        public bool IsRecipesSectionExpanded
-        {
-            get => _isRecipesSectionExpanded;
-            set => SetProperty(ref _isRecipesSectionExpanded, value);
         }
 
         private bool _isSaveRecipePromptOpen;
@@ -2493,12 +2294,13 @@ namespace Fujify.ViewModels
                             SelectedPhoto.AsShotTint,
                             CurrentEdit.TemperatureKelvin,
                             CurrentEdit.Tint);
-                        _suppressRender = true;
-                        CurrentEdit.TemperatureKelvin = k;
-                        CurrentEdit.Tint = t;
-                        OnPropertyChanged(nameof(TemperatureKelvin));
-                        OnPropertyChanged(nameof(Tint));
-                        _suppressRender = false;
+                        using (SuppressRender())
+                        {
+                            CurrentEdit.TemperatureKelvin = k;
+                            CurrentEdit.Tint = t;
+                            OnPropertyChanged(nameof(TemperatureKelvin));
+                            OnPropertyChanged(nameof(Tint));
+                        }
                     }
                     ScheduleRender();
                 }
@@ -2639,7 +2441,8 @@ namespace Fujify.ViewModels
             get => (int)Math.Round(Math.Clamp(Sharpness / 20.0, 0.0, 4.0));
             set
             {
-                int stepped = Math.Clamp(value, -4, 4);
+                int stepped = Math.Clamp(value, 0, 4);
+                bool clamped = stepped != value;
                 float mapped = stepped > 0 ? stepped * 20f : 0f;
                 if (MathF.Abs(CurrentEdit.Sharpness - mapped) > 0.1f)
                 {
@@ -2649,6 +2452,13 @@ namespace Fujify.ViewModels
                     OnPropertyChanged(nameof(Sharpness));
                     ScheduleRender();
                 }
+                else if (clamped)
+                {
+                    // Negative sharpness steps are not supported and the step is
+                    // clamped to 0..4. The bound control still shows the value it
+                    // asked for, so raise the clamped one back to snap it into range.
+                    OnPropertyChanged(nameof(FujiSharpnessStep));
+                }
             }
         }
 
@@ -2657,7 +2467,7 @@ namespace Fujify.ViewModels
             get => (int)Math.Round(Math.Clamp(NoiseReduction / 20.0, 0.0, 4.0));
             set
             {
-                int stepped = Math.Clamp(value, -4, 4);
+                int stepped = Math.Clamp(value, 0, 4);
                 float mapped = stepped > 0 ? stepped * 20f : 0f;
                 if (MathF.Abs(CurrentEdit.NoiseReduction - mapped) > 0.1f)
                 {
@@ -3692,7 +3502,13 @@ namespace Fujify.ViewModels
                 }
             }
 
-            DecodedLinearRaw corrected = RenderSupport.ApplyOpticalLensCorrectionIfEnabled(source, p);
+            DecodedLinearRaw corrected = RenderSupport.ApplyOpticalLensCorrectionIfEnabled(
+                source, p, out string? lensWarning);
+            if (!string.IsNullOrWhiteSpace(lensWarning))
+            {
+                string text = lensWarning!;
+                UiDispatch.Post(() => StatusMessage = text);
+            }
             lock (_lensCacheLock)
             {
                 if (isFull)
@@ -3820,6 +3636,28 @@ namespace Fujify.ViewModels
         }
 
         #endregion
+
+        /// <summary>
+        /// Temporarily suppresses rendering, undo recording and catalog
+        /// persistence while a batch of edits is applied. Dispose always
+        /// restores the previous state, including when a mutation throws.
+        /// </summary>
+        private SuppressRenderScope SuppressRender() => new(this);
+
+        private readonly struct SuppressRenderScope : IDisposable
+        {
+            private readonly PhotoEditorViewModel _owner;
+            private readonly bool _previous;
+
+            internal SuppressRenderScope(PhotoEditorViewModel owner)
+            {
+                _owner = owner;
+                _previous = owner._suppressRender;
+                owner._suppressRender = true;
+            }
+
+            public void Dispose() => _owner._suppressRender = _previous;
+        }
 
         private void RecordUndoBeforeMutation(string groupKey, bool discrete = false)
         {
@@ -4012,6 +3850,10 @@ namespace Fujify.ViewModels
 
         public void OpenPaths(IEnumerable<string> paths, bool selectFirst = true)
         {
+            if (IsDisposed)
+            {
+                return;
+            }
             EditorPhotoItem? firstAdded = null;
             foreach (var p in paths)
             {
@@ -4056,20 +3898,62 @@ namespace Fujify.ViewModels
 
         private async Task LoadPhotoThumbnailAndMetaAsync(EditorPhotoItem item)
         {
-            await Task.Run(() =>
+            CancellationToken ct;
+            try
             {
-                try
+                ct = item.ThumbnailLoadCts.Token;
+            }
+            catch (ObjectDisposedException)
+            {
+                // The item was removed before its load started.
+                return;
+            }
+
+            try
+            {
+                await _thumbnailLoadGate.WaitAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            try
+            {
+                if (ct.IsCancellationRequested) return;
+
+                await Task.Run(() =>
                 {
-                    string cam = _metadataService.GetCameraMakeAndModel(item.FilePath);
-                    var thumb = _thumbnailService.GenerateThumbnail(item.FilePath);
-                    Dispatcher.UIThread.Post(() =>
+                    try
                     {
-                        item.CameraInfo = cam;
-                        item.Thumbnail = thumb;
-                    });
-                }
-                catch { }
-            });
+                        string cam = _metadataService.GetCameraMakeAndModel(item.FilePath);
+                        if (ct.IsCancellationRequested) return;
+
+                        var thumb = _thumbnailService.GenerateThumbnail(item.FilePath);
+                        if (ct.IsCancellationRequested)
+                        {
+                            ThumbnailService.DisposeThumbnailIfOwned(thumb);
+                            return;
+                        }
+
+                        UiDispatch.Post(() =>
+                        {
+                            if (ct.IsCancellationRequested)
+                            {
+                                ThumbnailService.DisposeThumbnailIfOwned(thumb);
+                                return;
+                            }
+                            item.CameraInfo = cam;
+                            item.Thumbnail = thumb;
+                        });
+                    }
+                    catch { }
+                }).ConfigureAwait(false);
+            }
+            finally
+            {
+                _thumbnailLoadGate.Release();
+            }
         }
 
         private async Task LoadAndDecodePhotoAsync(EditorPhotoItem item)
@@ -4088,11 +3972,14 @@ namespace Fujify.ViewModels
             StatusMessage = $"Decoding {item.FileName}...";
             RenderTimingText = string.Empty;
 
+            // One owner from the open until ReplaceActiveImages takes it:
+            // an exception or cancellation anywhere in between must release
+            // the native image, which has no finalizer.
+            IOpenImage? openImage = null;
             try
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 int displayEdge = GetDisplayTargetLongEdge();
-                IOpenImage openImage;
                 try
                 {
                     openImage = await _renderEngineSeam.OpenAsync(
@@ -4115,7 +4002,7 @@ namespace Fujify.ViewModels
                     return;
                 }
 
-                if (ct.IsCancellationRequested)
+                if (ct.IsCancellationRequested || !ReferenceEquals(SelectedPhoto, item))
                 {
                     openImage.Dispose();
                     return;
@@ -4129,10 +4016,16 @@ namespace Fujify.ViewModels
                     // with DngLabNative, not through the Fujify adapter.
                     var proxy = await DecodeLinearProxyAsync(
                         item.FilePath, displayEdge, full: false, displayEdge, ct);
+                    if (ct.IsCancellationRequested || !ReferenceEquals(SelectedPhoto, item))
+                    {
+                        openImage.Dispose();
+                        return;
+                    }
                     if (proxy == null)
                     {
                         openImage.Dispose();
-                        StatusMessage = "The selected render engine cannot provide linear pixels yet.";
+                        StatusMessage = _lastLinearProxyError
+                            ?? "The selected render engine cannot provide linear pixels yet.";
                         _activeDecodedRaw = null;
                         _activePreviewRaw = null;
                         _activeDisplayRaw = null;
@@ -4148,10 +4041,10 @@ namespace Fujify.ViewModels
                 int fujiDr = await Task.Run(() => RawMetadataReader.TryGetFujiDevelopmentDynamicRange(item.FilePath), ct);
                 var exifData = await Task.Run(() => _metadataService.GetExifData(item.FilePath), ct);
                 string camModel = await Task.Run(() => _metadataService.GetCameraMakeAndModel(item.FilePath), ct);
-                if (ct.IsCancellationRequested) { openImage.Dispose(); return; }
+                if (ct.IsCancellationRequested || !ReferenceEquals(SelectedPhoto, item)) { openImage.Dispose(); return; }
 
                 float baseLift = await _renderEngineSeam.ComputeBaseLiftAsync(item.FilePath, openImage, fujiDr, ct);
-                if (ct.IsCancellationRequested) { openImage.Dispose(); return; }
+                if (ct.IsCancellationRequested || !ReferenceEquals(SelectedPhoto, item)) { openImage.Dispose(); return; }
                 var (asShotK, asShotTint) = WhiteBalanceMath.EstimateAsShotTemperatureAndTint(decoded.WbCoeffs, decoded.CamToSrgb);
                 LensfunMatchResult lensMatch;
                 GreyCardLensReport? greyLens = null;
@@ -4175,7 +4068,11 @@ namespace Fujify.ViewModels
                     lensMatch = await Task.Run(
                         () => DngLabNative.MatchLensfunProfile(null, camModel, exifData?.Lens), ct);
                 }
-                if (ct.IsCancellationRequested) return;
+                if (ct.IsCancellationRequested || !ReferenceEquals(SelectedPhoto, item))
+                {
+                    openImage.Dispose();
+                    return;
+                }
 
                 float detectedFocal = TryParseFirstFloat(exifData?.FocalLength, 50f);
                 float detectedAperture = TryParseFirstFloat(exifData?.Aperture, 2.8f);
@@ -4234,7 +4131,7 @@ namespace Fujify.ViewModels
                     }
                 }
 
-                if (ct.IsCancellationRequested) { openImage.Dispose(); return; }
+                if (ct.IsCancellationRequested || !ReferenceEquals(SelectedPhoto, item)) { openImage.Dispose(); return; }
                 ClearLensRawCaches();
                 ClearFilmThumbnailPreviews();
                 _activePreviewRaw = decoded;
@@ -4242,12 +4139,13 @@ namespace Fujify.ViewModels
                 _activeFullRaw = null;
                 _activeDecodedRaw = decoded;
                 ReplaceActiveImages(openImage, null);
+                openImage = null;
                 RebuildSeamImages();
                 _activeDecodedPath = item.FilePath;
                 RoiPreviewBitmap = null;
-                _cachedCompareBitmap = null;
+                SetCachedCompareBitmap(null);
                 _cachedCompareKey = null;
-                _cachedGradedBitmap = null;
+                SetCachedGradedBitmap(null);
                 RefreshFilteredLensProfiles();
 
                 // Reset view zoom to Fit only when loading a photo (never on edit changes)
@@ -4279,9 +4177,10 @@ namespace Fujify.ViewModels
                     ExifSummaryText = camModel;
                 }
 
-                _suppressRender = true;
-                RaiseAllEditBindings();
-                _suppressRender = false;
+                using (SuppressRender())
+                {
+                    RaiseAllEditBindings();
+                }
 
                 sw.Stop();
                 StatusMessage = IsFullResolutionPreview
@@ -4321,6 +4220,7 @@ namespace Fujify.ViewModels
             }
             finally
             {
+                openImage?.Dispose();
                 lock (_ctsLock)
                 {
                     if (ReferenceEquals(_decodeCts, cts))
@@ -4366,138 +4266,146 @@ namespace Fujify.ViewModels
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
             int displayEdge = GetDisplayTargetLongEdge();
-            IOpenImage openImage;
+            // One owner from the open until ReplaceActiveImages takes it:
+            // a cancellation or exception anywhere in between must release
+            // the native image, which has no finalizer.
+            IOpenImage? openImage = null;
             try
             {
-                openImage = await _renderEngineSeam.OpenAsync(
-                    item.FilePath,
-                    new RenderOpenOptions(DecodeFullResolution: true, DisplayEdge: displayEdge),
-                    ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-            catch (Exception ex)
-            {
-                Dispatcher.UIThread.Post(() =>
+                try
                 {
-                    if (!ct.IsCancellationRequested && SelectedPhoto == item)
-                    {
-                        StatusMessage = $"Using 1600px preview ({ex.Message})";
-                    }
-                });
-                return;
-            }
-
-            if (ct.IsCancellationRequested)
-            {
-                openImage.Dispose();
-                return;
-            }
-
-            if (!TryGetMemoryPixels(openImage, out var fullRaw, out var displayRaw))
-            {
-                // Same split as the preview open: GreyCard keeps the
-                // full-resolution develop; decode the linear pixels the
-                // edit, geometry and display-linear consumers read directly
-                // with DngLabNative, not through the Fujify adapter.
-                var proxy = await DecodeLinearProxyAsync(
-                    item.FilePath, 0, full: true, displayEdge, ct).ConfigureAwait(false);
-                if (proxy == null)
+                    openImage = await _renderEngineSeam.OpenAsync(
+                        item.FilePath,
+                        new RenderOpenOptions(DecodeFullResolution: true, DisplayEdge: displayEdge),
+                        ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
                 {
-                    openImage.Dispose();
-                    Dispatcher.UIThread.Post(() =>
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    UiDispatch.Post(() =>
                     {
                         if (!ct.IsCancellationRequested && SelectedPhoto == item)
                         {
-                            StatusMessage = "The selected render engine cannot provide full-resolution linear pixels yet.";
+                            StatusMessage = $"Using 1600px preview ({ex.Message})";
                         }
                     });
                     return;
                 }
-                fullRaw = proxy.Value.Full;
-                displayRaw = proxy.Value.Display;
-            }
 
-            sw.Stop();
-
-            if (ct.IsCancellationRequested)
-            {
-                openImage.Dispose();
-                return;
-            }
-
-            await Dispatcher.UIThread.InvokeAsync(() =>
-            {
-                if (ct.IsCancellationRequested || SelectedPhoto != item || !string.Equals(_activeDecodedPath, item.FilePath, StringComparison.OrdinalIgnoreCase))
+                if (ct.IsCancellationRequested)
                 {
-                    openImage.Dispose();
                     return;
                 }
 
-                _activeFullRaw = fullRaw;
-                _activeDisplayRaw = displayRaw;
-                // GreyCard has no separate display picture: a fit preview
-                // drawn from the full open resizes the whole develop on
-                // every slider tick. Keep the reduced preview open for the
-                // display seam; zoom, retouch and export use the full one.
-                IOpenImage previewImage =
-                    IsGreyCardPreviewActive &&
-                    _activePreviewOpenImage is GreyCardOpenImage reduced &&
-                    !ReferenceEquals(reduced, openImage)
-                        ? reduced
-                        : openImage;
-                ReplaceActiveImages(previewImage, openImage);
-                RebuildSeamImages();
-                bool keepLowResCropProxy = IsCropMode && _activePreviewRaw != null;
-                bool deferMobileHeavyWork = (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()) && IsFitZoom && !IsBeforeAfterActive && !IsComparingOriginal;
-                if (IsFullResolutionPreview && !keepLowResCropProxy)
+                if (!TryGetMemoryPixels(openImage, out var fullRaw, out var displayRaw))
                 {
-                    _activeDecodedRaw = fullRaw;
-                    // With a retouch the reference frame is the full display
-                    // canvas (crop and turn applied), not the sensor frame:
-                    // the ROI, the pointer and the overlay all measure it.
-                    bool retouchCanvas = IsGreyCardPreviewActive && item.EditParameters.Spots.Count > 0;
-                    if (!retouchCanvas && !IsFitZoom && ReferencePixelWidth > 0 && ReferencePixelWidth != fullRaw.Width)
+                    // Same split as the preview open: GreyCard keeps the
+                    // full-resolution develop; decode the linear pixels the
+                    // edit, geometry and display-linear consumers read directly
+                    // with DngLabNative, not through the Fujify adapter.
+                    var proxy = await DecodeLinearProxyAsync(
+                        item.FilePath, 0, full: true, displayEdge, ct).ConfigureAwait(false);
+                    if (proxy == null)
                     {
-                        double ratio = (double)ReferencePixelWidth / fullRaw.Width;
-                        _zoomLevel = Math.Clamp(_zoomLevel * ratio, 0.05, 6.0);
-                        OnPropertyChanged(nameof(ZoomLabel));
-                        OnPropertyChanged(nameof(EffectiveZoomScale));
-                    }
-                    if (!deferMobileHeavyWork)
-                    {
-                        if (retouchCanvas)
+                        UiDispatch.Post(() =>
                         {
-                            (ReferencePixelWidth, ReferencePixelHeight) = SpotCoordinateMapper.CanvasSize(
-                                item.EditParameters, fullRaw.Width, fullRaw.Height);
+                            if (!ct.IsCancellationRequested && SelectedPhoto == item)
+                            {
+                                StatusMessage = _lastLinearProxyError
+                                    ?? "The selected render engine cannot provide full-resolution linear pixels yet.";
+                            }
+                        });
+                        return;
+                    }
+                    fullRaw = proxy.Value.Full;
+                    displayRaw = proxy.Value.Display;
+                }
+
+                sw.Stop();
+
+                if (ct.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                await UiDispatch.InvokeAsync(() =>
+                {
+                    if (ct.IsCancellationRequested || SelectedPhoto != item || !string.Equals(_activeDecodedPath, item.FilePath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+
+                    _activeFullRaw = fullRaw;
+                    _activeDisplayRaw = displayRaw;
+                    // GreyCard has no separate display picture: a fit preview
+                    // drawn from the full open resizes the whole develop on
+                    // every slider tick. Keep the reduced preview open for the
+                    // display seam; zoom, retouch and export use the full one.
+                    IOpenImage previewImage =
+                        IsGreyCardPreviewActive &&
+                        _activePreviewOpenImage is GreyCardOpenImage reduced &&
+                        !ReferenceEquals(reduced, openImage)
+                            ? reduced
+                            : openImage!;
+                    ReplaceActiveImages(previewImage, openImage);
+                    openImage = null;
+                    RebuildSeamImages();
+                    bool keepLowResCropProxy = IsCropMode && _activePreviewRaw != null;
+                    bool deferMobileHeavyWork = (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()) && IsFitZoom && !IsBeforeAfterActive && !IsComparingOriginal;
+                    if (IsFullResolutionPreview && !keepLowResCropProxy)
+                    {
+                        _activeDecodedRaw = fullRaw;
+                        // With a retouch the reference frame is the full display
+                        // canvas (crop and turn applied), not the sensor frame:
+                        // the ROI, the pointer and the overlay all measure it.
+                        bool retouchCanvas = IsGreyCardPreviewActive && item.EditParameters.Spots.Count > 0;
+                        if (!retouchCanvas && !IsFitZoom && ReferencePixelWidth > 0 && ReferencePixelWidth != fullRaw.Width)
+                        {
+                            double ratio = (double)ReferencePixelWidth / fullRaw.Width;
+                            _zoomLevel = Math.Clamp(_zoomLevel * ratio, 0.05, 6.0);
+                            OnPropertyChanged(nameof(ZoomLabel));
+                            OnPropertyChanged(nameof(EffectiveZoomScale));
+                        }
+                        if (!deferMobileHeavyWork)
+                        {
+                            if (retouchCanvas)
+                            {
+                                (ReferencePixelWidth, ReferencePixelHeight) = SpotCoordinateMapper.CanvasSize(
+                                    item.EditParameters, fullRaw.Width, fullRaw.Height);
+                            }
+                            else
+                            {
+                                ReferencePixelWidth = fullRaw.Width;
+                                ReferencePixelHeight = fullRaw.Height;
+                            }
+                            ImageDimensionsText = $"{fullRaw.Width}×{fullRaw.Height} px";
+                            StatusMessage = $"Full resolution {item.FileName} ({fullRaw.Width}×{fullRaw.Height} px, {sw.ElapsedMilliseconds} ms)";
+                            ScheduleRender(immediate: true, saveToCatalog: false);
+                            _ = PrewarmCompareJpegAsync(item, fullRaw, ct);
                         }
                         else
                         {
-                            ReferencePixelWidth = fullRaw.Width;
-                            ReferencePixelHeight = fullRaw.Height;
+                            ImageDimensionsText = $"{fullRaw.Width}×{fullRaw.Height} px";
+                            StatusMessage = $"Loaded {item.FileName} ({fullRaw.Width}×{fullRaw.Height} px, {sw.ElapsedMilliseconds} ms)";
                         }
-                        ImageDimensionsText = $"{fullRaw.Width}×{fullRaw.Height} px";
-                        StatusMessage = $"Full resolution {item.FileName} ({fullRaw.Width}×{fullRaw.Height} px, {sw.ElapsedMilliseconds} ms)";
-                        ScheduleRender(immediate: true, saveToCatalog: false);
-                        _ = PrewarmCompareJpegAsync(item, fullRaw, ct);
                     }
                     else
                     {
-                        ImageDimensionsText = $"{fullRaw.Width}×{fullRaw.Height} px";
-                        StatusMessage = $"Loaded {item.FileName} ({fullRaw.Width}×{fullRaw.Height} px, {sw.ElapsedMilliseconds} ms)";
+                        if (keepLowResCropProxy && !deferMobileHeavyWork)
+                        {
+                            _ = PrewarmCompareJpegAsync(item, fullRaw, ct);
+                        }
+                        StatusMessage = $"Loaded {item.FileName} ({sw.ElapsedMilliseconds} ms)";
                     }
-                }
-                else
-                {
-                    if (keepLowResCropProxy && !deferMobileHeavyWork)
-                    {
-                        _ = PrewarmCompareJpegAsync(item, fullRaw, ct);
-                    }
-                    StatusMessage = $"Loaded {item.FileName} ({sw.ElapsedMilliseconds} ms)";
-                }
-            });
+                });
+            }
+            finally
+            {
+                openImage?.Dispose();
+            }
         }
 
         private static string BuildCompareKey(EditorPhotoItem item) =>
@@ -4530,8 +4438,7 @@ namespace Fujify.ViewModels
                     compareImage,
                     editSnapshot, baseLift, asShotK, asShotTint,
                     ApplyPreviewCapabilities(new RenderPreviewRequest(
-                        ForceNeutralCompare: true,
-                        ImageAlreadyTransformed: true)),
+                        ForceNeutralCompare: true)),
                     ct).ConfigureAwait(false);
                 if (ct.IsCancellationRequested) return;
                 var rendered = frame.ToRenderedPhotoResult();
@@ -4560,8 +4467,28 @@ namespace Fujify.ViewModels
             catch { }
         }
 
-        private async void HandleCompareToggleAsync(bool comparing)
+        private void StartCompareToggle(bool comparing)
         {
+            _ = ObserveCompareToggleAsync(comparing);
+        }
+
+        private async Task ObserveCompareToggleAsync(bool comparing)
+        {
+            try
+            {
+                await HandleCompareToggleAsync(comparing);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[PhotoEditor] compare toggle failed: {ex}");
+                UiDispatch.Post(() => StatusMessage = $"Compare failed: {ex.Message}");
+            }
+        }
+
+        private async Task HandleCompareToggleAsync(bool comparing)
+        {
+            int generation = Interlocked.Increment(ref _compareGeneration);
             var photo = SelectedPhoto;
             var activeRaw = _activeFullRaw ?? _activeDecodedRaw;
             if (photo == null || activeRaw == null)
@@ -4597,7 +4524,7 @@ namespace Fujify.ViewModels
             // Snapshot current graded preview so toggling Compare OFF is instantaneous
             if (!HasRoiPreview && PreviewBitmap != null)
             {
-                _cachedGradedBitmap = PreviewBitmap;
+                SetCachedGradedBitmap(PreviewBitmap);
                 _cachedGradedHistL = HistLumaPoints;
                 _cachedGradedHistR = HistRedPoints;
                 _cachedGradedHistG = HistGreenPoints;
@@ -4623,14 +4550,15 @@ namespace Fujify.ViewModels
             // 2. Fast Skia full-size JPEG cache decode (<25ms)
             if (photo.CachedCompareJpeg != null && string.Equals(photo.CachedCompareKey, key, StringComparison.Ordinal))
             {
-                byte[] jpeg = photo.CachedCompareJpeg;
-                var wb = await Task.Run(() => DecodeJpegToWriteableBitmap(jpeg));
-                if (!IsComparingOriginal || SelectedPhoto != photo) return;
-                if (wb != null)
+                byte[] cachedJpeg = photo.CachedCompareJpeg;
+                var cachedBitmap = await Task.Run(() => DecodeJpegToWriteableBitmap(cachedJpeg));
+                if (generation != Volatile.Read(ref _compareGeneration) ||
+                    !IsComparingOriginal || !ReferenceEquals(SelectedPhoto, photo)) return;
+                if (cachedBitmap != null)
                 {
-                    _cachedCompareBitmap = wb;
+                    SetCachedCompareBitmap(cachedBitmap);
                     _cachedCompareKey = key;
-                    PreviewBitmap = wb;
+                    PreviewBitmap = cachedBitmap;
                     RoiPreviewBitmap = null;
                     if (photo.CachedCompareHistL != null) HistLumaPoints = photo.CachedCompareHistL;
                     if (photo.CachedCompareHistR != null) HistRedPoints = photo.CachedCompareHistR;
@@ -4651,60 +4579,57 @@ namespace Fujify.ViewModels
             }
 
             // 3. First-time generation: render full-res neutral compare once, cache as full-size JPEG + WriteableBitmap
-            IsRendering = true;
-            try
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var editSnapshot = photo.EditParameters.Clone();
+            float baseLift = photo.BaseLiftEv;
+            float asShotK = photo.AsShotKelvin;
+            float asShotTint = photo.AsShotTint;
+
+            var frame = await _renderEngineSeam.RenderPreviewAsync(
+                MemoryOpenImage.Wrap(activeRaw, activeRaw, hasFullResolution: false, sourcePath: null),
+                editSnapshot, baseLift, asShotK, asShotTint,
+                ApplyPreviewCapabilities(new RenderPreviewRequest(
+                    ForceNeutralCompare: true)));
+            if (generation != Volatile.Read(ref _compareGeneration) ||
+                !IsComparingOriginal || !ReferenceEquals(SelectedPhoto, photo)) return;
+
+            var rendered = frame.ToRenderedPhotoResult();
+            var (wb, jpeg, histL, histR, histG, histB) = await Task.Run(() =>
             {
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                var editSnapshot = photo.EditParameters.Clone();
-                float baseLift = photo.BaseLiftEv;
-                float asShotK = photo.AsShotKelvin;
-                float asShotTint = photo.AsShotTint;
+                byte[] encoded = EncodeBgraToJpeg(rendered.BgraBytes, rendered.Width, rendered.Height, 92);
+                var bmp = CreateWriteableBitmap(rendered);
+                return (
+                    bmp,
+                    encoded,
+                    BuildHistogramPolygon(rendered.HistLuma),
+                    BuildHistogramPolygon(rendered.HistR),
+                    BuildHistogramPolygon(rendered.HistG),
+                    BuildHistogramPolygon(rendered.HistB));
+            });
+            sw.Stop();
 
-                var frame = await _renderEngineSeam.RenderPreviewAsync(
-                    MemoryOpenImage.Wrap(activeRaw, activeRaw, hasFullResolution: false, sourcePath: null),
-                    editSnapshot, baseLift, asShotK, asShotTint,
-                    ApplyPreviewCapabilities(new RenderPreviewRequest(
-                        ForceNeutralCompare: true,
-                        ImageAlreadyTransformed: true)));
-                var rendered = frame.ToRenderedPhotoResult();
-                var (wb, jpeg, histL, histR, histG, histB) = await Task.Run(() =>
-                {
-                    byte[] encoded = EncodeBgraToJpeg(rendered.BgraBytes, rendered.Width, rendered.Height, 92);
-                    var bmp = CreateWriteableBitmap(rendered);
-                    return (
-                        bmp,
-                        encoded,
-                        BuildHistogramPolygon(rendered.HistLuma),
-                        BuildHistogramPolygon(rendered.HistR),
-                        BuildHistogramPolygon(rendered.HistG),
-                        BuildHistogramPolygon(rendered.HistB));
-                });
-                sw.Stop();
+            if (generation != Volatile.Read(ref _compareGeneration) ||
+                !IsComparingOriginal || !ReferenceEquals(SelectedPhoto, photo)) return;
 
-                photo.CachedCompareJpeg = jpeg;
-                photo.CachedCompareKey = key;
-                photo.CachedCompareHistL = histL;
-                photo.CachedCompareHistR = histR;
-                photo.CachedCompareHistG = histG;
-                photo.CachedCompareHistB = histB;
+            photo.CachedCompareJpeg = jpeg;
+            photo.CachedCompareKey = key;
+            photo.CachedCompareHistL = histL;
+            photo.CachedCompareHistR = histR;
+            photo.CachedCompareHistG = histG;
+            photo.CachedCompareHistB = histB;
 
-                _cachedCompareBitmap = wb;
-                _cachedCompareKey = key;
+            SetCachedCompareBitmap(wb);
+            _cachedCompareKey = key;
 
-                if (IsComparingOriginal && SelectedPhoto == photo)
-                {
-                    PreviewBitmap = wb;
-                    RoiPreviewBitmap = null;
-                    HistLumaPoints = histL;
-                    HistRedPoints = histR;
-                    HistGreenPoints = histG;
-                    HistBluePoints = histB;
-                    RenderTimingText = $"Original Reference • {sw.ElapsedMilliseconds} ms (cached)";
-                }
-            }
-            finally
+            if (IsComparingOriginal && ReferenceEquals(SelectedPhoto, photo))
             {
-                IsRendering = false;
+                PreviewBitmap = wb;
+                RoiPreviewBitmap = null;
+                HistLumaPoints = histL;
+                HistRedPoints = histR;
+                HistGreenPoints = histG;
+                HistBluePoints = histB;
+                RenderTimingText = $"Original Reference • {sw.ElapsedMilliseconds} ms (cached)";
             }
         }
 
@@ -4768,6 +4693,8 @@ namespace Fujify.ViewModels
         private long _lastSliderChangeTicksMs;
         private volatile bool _interactiveDraftRunning;
         private volatile bool _interactiveDraftDirty;
+        private CancellationTokenSource? _interactiveDraftCts;
+        private Task? _interactiveDraftTask;
         private CancellationTokenSource? _settleRefineCts;
         private CancellationTokenSource? _zoomRoiRefreshCts;
         private float _interactiveDraftScale = 1.0f;
@@ -4816,13 +4743,18 @@ namespace Fujify.ViewModels
                 try
                 {
                     await Task.Delay(75, ct).ConfigureAwait(false);
-                    if (ct.IsCancellationRequested || IsFitZoom || IsCropMode || _isExplicitSliderDrag) return;
+                    if (ct.IsCancellationRequested || IsFitZoom || IsCropMode || _isExplicitSliderDrag ||
+                        !IsFullResolutionPreview || _activeFullRaw == null)
+                    {
+                        return;
+                    }
                     int rx, ry, rw, rh;
                     lock (_ctsLock)
                     {
                         rx = _roiPxX; ry = _roiPxY; rw = _roiPxW; rh = _roiPxH;
                     }
                     if (rw <= 8 || rh <= 8) return;
+                    CancelInteractiveDraftRender();
                     long gen = Interlocked.Increment(ref _renderGeneration);
                     await RenderRegionPreviewAsync(gen, rx, ry, rw, rh).ConfigureAwait(false);
                 }
@@ -4837,12 +4769,14 @@ namespace Fujify.ViewModels
             var existing = _dragWbPool[idx];
             if (existing == null || existing.PixelSize.Width != rendered.Width || existing.PixelSize.Height != rendered.Height)
             {
+                WriteableBitmap? old = existing;
                 existing = new WriteableBitmap(
                     new PixelSize(rendered.Width, rendered.Height),
                     new Vector(96, 96),
                     PixelFormat.Bgra8888,
                     AlphaFormat.Opaque);
                 _dragWbPool[idx] = existing;
+                _bitmapRetiree.RetireIfUnreferenced(old);
             }
 
             using var fb = existing.Lock();
@@ -4867,11 +4801,29 @@ namespace Fujify.ViewModels
             _interactiveDraftDirty = true;
             if (_interactiveDraftRunning) return;
             _interactiveDraftRunning = true;
-            _ = Task.Run(RunInteractiveDraftLoop);
+            var cts = new CancellationTokenSource();
+            lock (_ctsLock)
+            {
+                _interactiveDraftCts = cts;
+            }
+            _interactiveDraftTask = Task.Run(() => RunInteractiveDraftLoop(cts));
         }
 
-        private void RunInteractiveDraftLoop()
+        private void CancelInteractiveDraftRender()
         {
+            CancellationTokenSource? cts;
+            lock (_ctsLock)
+            {
+                cts = _interactiveDraftCts;
+                _interactiveDraftCts = null;
+            }
+            _interactiveDraftDirty = false;
+            try { cts?.Cancel(); } catch { }
+        }
+
+        private void RunInteractiveDraftLoop(CancellationTokenSource cts)
+        {
+            var ct = cts.Token;
             try
             {
                 while (_interactiveDraftDirty)
@@ -4896,7 +4848,6 @@ namespace Fujify.ViewModels
                     float asShotK = photo.AsShotKelvin;
                     float asShotTint = photo.AsShotTint;
                     bool applyCrop = !IsCropMode;
-                    bool applyStraighten = !IsCropMode;
 
                     int rx, ry, rw, rh;
                     lock (_ctsLock)
@@ -4904,7 +4855,7 @@ namespace Fujify.ViewModels
                         rx = _roiPxX; ry = _roiPxY; rw = _roiPxW; rh = _roiPxH;
                     }
 
-                    bool useFullRoi = !IsFitZoom && !IsCropMode && _activeFullRaw != null &&
+                    bool useFullRoi = !IsFitZoom && !IsCropMode && IsFullResolutionPreview && _activeFullRaw != null &&
                         rw > 8 && rh > 8 &&
                         ((double)rw * rh) < (_activeFullRaw.Width * (double)_activeFullRaw.Height * 0.72);
 
@@ -4917,7 +4868,7 @@ namespace Fujify.ViewModels
                                 hasFullResolution: true, sourcePath: null);
                         var (previewW, previewH) = _renderEngineSeam.GetPreviewSizeAsync(
                             roiImage, snapshot, useFullResolution: true,
-                            applyCrop, applyStraighten, CancellationToken.None).GetAwaiter().GetResult();
+                            applyCrop, ct).GetAwaiter().GetResult();
                         int x0 = Math.Clamp(rx, 0, Math.Max(0, previewW - 1));
                         int y0 = Math.Clamp(ry, 0, Math.Max(0, previewH - 1));
                         int cw = Math.Clamp(rw, 1, previewW - x0);
@@ -4934,32 +4885,29 @@ namespace Fujify.ViewModels
                             RoiW: cw,
                             RoiH: ch,
                             ForceNeutralCompare: compare,
-                            IsCroppedCanvas: applyCrop,
                             OverlayMaskId: overlayMaskId,
                             VisualizePointColor: visualizePointColor,
                             OverlayStyle: MaskOverlayStyleMode,
                             VisualizeSpots: false,
                             IsInteractiveDraft: true,
-                            ApplyStraighten: applyStraighten,
-                            UseFullResolution: true,
                             ViewportWidth: vpW,
                             ViewportHeight: vpH,
                             Generation: (ulong)gen));
                         var roiFrame = _renderEngineSeam.RenderPreviewAsync(
                             roiImage, snapshot, baseLift, asShotK, asShotTint, roiRequest,
-                            CancellationToken.None).GetAwaiter().GetResult();
+                            ct).GetAwaiter().GetResult();
                         var rendered = roiFrame.ToRenderedPhotoResult();
                         sw.Stop();
                         _interactiveNeedsFullSettle = true;
 
-                        if (SelectedPhoto != photo) break;
+                        if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen) break;
                         var histL = BuildHistogramPolygon(rendered.HistLuma);
                         var histR = BuildHistogramPolygon(rendered.HistR);
                         var histG = BuildHistogramPolygon(rendered.HistG);
                         var histB = BuildHistogramPolygon(rendered.HistB);
-                        Dispatcher.UIThread.Post(() =>
+                        UiDispatch.Post(() =>
                         {
-                            if (SelectedPhoto != photo) return;
+                            if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen) return;
                             RoiLeft = x0; RoiTop = y0; RoiWidth = cw; RoiHeight = ch;
                             RoiPreviewBitmap = CreateWriteableBitmap(rendered);
                             HistLumaPoints = histL; HistRedPoints = histR; HistGreenPoints = histG; HistBluePoints = histB;
@@ -4972,8 +4920,8 @@ namespace Fujify.ViewModels
                         var draftImage = _activeSeamDisplayImage
                             ?? MemoryOpenImage.Wrap(srcRaw, srcRaw, hasFullResolution: false, sourcePath: null);
                         var (previewW, previewH) = _renderEngineSeam.GetPreviewSizeAsync(
-                            draftImage, snapshot, useFullResolution: false, applyCrop, applyStraighten,
-                            CancellationToken.None).GetAwaiter().GetResult();
+                            draftImage, snapshot, useFullResolution: false, applyCrop,
+                            ct).GetAwaiter().GetResult();
                         int maxDim = Math.Max(previewW, previewH);
                         float draftScale = Math.Clamp(_interactiveDraftScale, 0.55f, 1.0f);
                         if (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS() || IsMobileLayout)
@@ -4986,18 +4934,16 @@ namespace Fujify.ViewModels
                         bool usedReducedDraft = targetEdge < maxDim;
                         var draftRequest = ApplyPreviewCapabilities(new RenderPreviewRequest(
                             ForceNeutralCompare: compare,
-                            IsCroppedCanvas: applyCrop,
                             OverlayMaskId: overlayMaskId,
                             VisualizePointColor: visualizePointColor,
                             OverlayStyle: MaskOverlayStyleMode,
                             VisualizeSpots: false,
                             IsInteractiveDraft: true,
-                            ApplyStraighten: applyStraighten,
                             DraftMaxEdge: usedReducedDraft ? targetEdge : 0,
                             Generation: (ulong)gen));
                         var draftFrame = _renderEngineSeam.RenderPreviewAsync(
                             draftImage, snapshot, baseLift, asShotK, asShotTint, draftRequest,
-                            CancellationToken.None).GetAwaiter().GetResult();
+                            ct).GetAwaiter().GetResult();
                         var rendered = draftFrame.ToRenderedPhotoResult();
                         sw.Stop();
 
@@ -5017,14 +4963,14 @@ namespace Fujify.ViewModels
                         }
                         _interactiveNeedsFullSettle = usedReducedDraft || snapshot.RemoveHotPixels || snapshot.NoiseReduction > 0.5f || snapshot.ColorNoiseReduction > 0.5f;
 
-                        if (SelectedPhoto != photo) break;
+                        if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen) break;
                         var histL = BuildHistogramPolygon(rendered.HistLuma);
                         var histR = BuildHistogramPolygon(rendered.HistR);
                         var histG = BuildHistogramPolygon(rendered.HistG);
                         var histB = BuildHistogramPolygon(rendered.HistB);
-                        Dispatcher.UIThread.Post(() =>
+                        UiDispatch.Post(() =>
                         {
-                            if (SelectedPhoto != photo) return;
+                            if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen) return;
                             PreviewBitmap = GetOrCreateDragWriteableBitmap(rendered);
                             RoiPreviewBitmap = null;
                             if (ReferencePixelWidth <= 0 || ReferencePixelHeight <= 0)
@@ -5042,6 +4988,14 @@ namespace Fujify.ViewModels
             catch { }
             finally
             {
+                lock (_ctsLock)
+                {
+                    if (ReferenceEquals(_interactiveDraftCts, cts))
+                    {
+                        _interactiveDraftCts = null;
+                    }
+                }
+                cts.Dispose();
                 _interactiveDraftRunning = false;
                 if (_interactiveDraftDirty)
                 {
@@ -5085,12 +5039,14 @@ namespace Fujify.ViewModels
                         lock (_ctsLock) { rx = _roiPxX; ry = _roiPxY; rw = _roiPxW; rh = _roiPxH; }
                         if (rw > 8 && rh > 8 && ((double)rw * rh) < (_activeFullRaw.Width * (double)_activeFullRaw.Height * 0.72))
                         {
+                            CancelInteractiveDraftRender();
                             long roiGen = Interlocked.Increment(ref _renderGeneration);
                             await RenderRegionPreviewAsync(roiGen, rx, ry, rw, rh).ConfigureAwait(false);
                             return;
                         }
                     }
                     if (!_interactiveNeedsFullSettle) return;
+                    CancelInteractiveDraftRender();
                     long gen = Interlocked.Increment(ref _renderGeneration);
                     await RenderActivePreviewAsync(gen, useFullRes: false).ConfigureAwait(false);
                 }
@@ -5147,6 +5103,10 @@ namespace Fujify.ViewModels
 
         private void ScheduleRender(bool immediate = false, bool skipDebounce = false, bool saveToCatalog = true)
         {
+            if (IsDisposed)
+            {
+                return;
+            }
             // S43: a new edit supersedes the idle whole-frame settle an
             // incremental spot update scheduled.
             CancellationTokenSource? retouchSettle = Interlocked.Exchange(ref _retouchSettleCts, null);
@@ -5161,7 +5121,7 @@ namespace Fujify.ViewModels
 
             if (!IsComparingOriginal)
             {
-                _cachedGradedBitmap = null;
+                SetCachedGradedBitmap(null);
             }
 
             var photo = SelectedPhoto;
@@ -5181,6 +5141,7 @@ namespace Fujify.ViewModels
             var prevSettle = Interlocked.Exchange(ref _settleRefineCts, null);
             try { prevSettle?.Cancel(); } catch { }
 
+            CancelInteractiveDraftRender();
             long gen = Interlocked.Increment(ref _renderGeneration);
             CancellationTokenSource? inFlight;
             lock (_ctsLock)
@@ -5236,7 +5197,9 @@ namespace Fujify.ViewModels
 
             foreach (var opt in FilmOptions)
             {
+                WriteableBitmap? old = opt.ThumbnailPreview;
                 opt.ThumbnailPreview = null;
+                _bitmapRetiree.RetireIfUnreferenced(old);
             }
         }
 
@@ -5337,6 +5300,8 @@ namespace Fujify.ViewModels
             snapshot.GrainAmount = 0f;
 
             IOpenImage? opened = null;
+            var updates = new List<(EditorFilmOption opt, WriteableBitmap wb)>(options.Count);
+            bool posted = false;
             try
             {
                 opened = await _renderEngineSeam.OpenAsync(
@@ -5356,7 +5321,6 @@ namespace Fujify.ViewModels
                     tw = Math.Max(1, (int)Math.Round((double)th * opened.Width / Math.Max(1, opened.Height)));
                 }
 
-                var updates = new List<(EditorFilmOption opt, WriteableBitmap wb)>(options.Count);
                 foreach (var opt in options)
                 {
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _thumbGeneration) != gen) return;
@@ -5366,10 +5330,7 @@ namespace Fujify.ViewModels
                     snapshot.CustomLutId = opt.CustomLutId;
                     var request = ApplyPreviewCapabilities(new RenderPreviewRequest(
                         TargetWidth: tw,
-                        TargetHeight: th,
-                        ImageAlreadyTransformed: true,
-                        ApplyLensCorrection: false,
-                        ApplyStraighten: false));
+                        TargetHeight: th));
                     var frame = await _renderEngineSeam.RenderPreviewAsync(
                         opened, snapshot, baseLift, asShotK, asShotTint, request, ct)
                         .ConfigureAwait(false);
@@ -5378,19 +5339,55 @@ namespace Fujify.ViewModels
                     updates.Add((opt, CreateWriteableBitmap(frame.ToRenderedPhotoResult())));
                 }
 
-                Dispatcher.UIThread.Post(() =>
+                UiDispatch.Post(() =>
                 {
-                    if (ct.IsCancellationRequested || Interlocked.Read(ref _thumbGeneration) != gen) return;
-                    foreach (var (opt, wb) in updates)
-                    {
-                        opt.ThumbnailPreview = wb;
-                    }
-                    _lastRenderedThumbParamsKey = paramsKey;
+                    ApplyFilmThumbnailUpdates(updates, paramsKey, gen, ct);
                 });
+                posted = true;
             }
             finally
             {
+                // A refresh that stopped before queueing its apply still owns
+                // every bitmap it created; release them on the UI thread.
+                if (!posted && updates.Count > 0)
+                {
+                    UiDispatch.Post(() => DiscardFilmThumbnailUpdates(updates));
+                }
                 opened?.Dispose();
+            }
+        }
+
+        /// <summary>Assigns a finished thumbnail batch, or releases every
+        /// created bitmap when the refresh was cancelled or superseded.</summary>
+        internal void ApplyFilmThumbnailUpdates(
+            List<(EditorFilmOption opt, WriteableBitmap wb)> updates,
+            string paramsKey, long gen, CancellationToken ct)
+        {
+            bool valid = !ct.IsCancellationRequested &&
+                         Interlocked.Read(ref _thumbGeneration) == gen;
+            foreach (var (opt, wb) in updates)
+            {
+                if (!valid)
+                {
+                    _bitmapRetiree.RetireIfUnreferenced(wb);
+                    continue;
+                }
+                WriteableBitmap? old = opt.ThumbnailPreview;
+                opt.ThumbnailPreview = wb;
+                _bitmapRetiree.RetireIfUnreferenced(old);
+            }
+            if (valid)
+            {
+                _lastRenderedThumbParamsKey = paramsKey;
+            }
+        }
+
+        private void DiscardFilmThumbnailUpdates(
+            List<(EditorFilmOption opt, WriteableBitmap wb)> updates)
+        {
+            foreach (var (_, wb) in updates)
+            {
+                _bitmapRetiree.RetireIfUnreferenced(wb);
             }
         }
 
@@ -5437,13 +5434,11 @@ namespace Fujify.ViewModels
             float asShotK = photo.AsShotKelvin;
             float asShotTint = photo.AsShotTint;
 
-            Dispatcher.UIThread.Post(() => IsRendering = true);
+            UiDispatch.Post(() => IsRendering = true);
 
             try
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
-                bool applyCrop = !IsCropMode;
-                bool applyStraighten = !IsCropMode;
                 int vpW, vpH;
                 lock (_ctsLock)
                 {
@@ -5458,14 +5453,11 @@ namespace Fujify.ViewModels
                     RoiW: wOut,
                     RoiH: hOut,
                     ForceNeutralCompare: compare,
-                    IsCroppedCanvas: applyCrop,
                     OverlayMaskId: overlayMaskId,
                     VisualizePointColor: visualizePointColor,
                     OverlayStyle: MaskOverlayStyleMode,
                     VisualizeSpots: false,
                     IsInteractiveDraft: false,
-                    ApplyStraighten: applyStraighten,
-                    UseFullResolution: true,
                     ViewportWidth: vpW,
                     ViewportHeight: vpH,
                     Generation: (ulong)gen));
@@ -5501,9 +5493,12 @@ namespace Fujify.ViewModels
                         frame = await _renderEngineSeam.RenderPreviewAsync(
                             seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct)
                             .ConfigureAwait(false);
-                        if (attempt.Warming && attempt.WarmRequest != null)
+                        if (attempt.Warming && attempt.WarmRequest != null &&
+                            attempt.Host != null && !ct.IsCancellationRequested &&
+                            Interlocked.Read(ref _renderGeneration) == gen &&
+                            ReferenceEquals(_viewportHost, attempt.Host))
                         {
-                            WarmViewportInBackground(_viewportHost!, attempt.WarmRequest);
+                            WarmViewportInBackground(attempt.Host, attempt.WarmRequest);
                         }
                     }
                 }
@@ -5524,7 +5519,7 @@ namespace Fujify.ViewModels
                 var histG = BuildHistogramPolygon(rendered.HistG);
                 var histB = BuildHistogramPolygon(rendered.HistB);
 
-                Dispatcher.UIThread.Post(() =>
+                UiDispatch.Post(() =>
                 {
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen) return;
 
@@ -5549,7 +5544,7 @@ namespace Fujify.ViewModels
             catch (OperationCanceledException) { }
             catch (FileNotFoundException)
             {
-                Dispatcher.UIThread.Post(() =>
+                UiDispatch.Post(() =>
                 {
                     IsLutSetupOpen = true;
                     StatusMessage = "Official GFX ETERNA 55 LUTs not installed.";
@@ -5557,7 +5552,7 @@ namespace Fujify.ViewModels
             }
             catch (Exception ex)
             {
-                Dispatcher.UIThread.Post(() => StatusMessage = $"Render error: {ex.Message}");
+                UiDispatch.Post(() => StatusMessage = $"Render error: {ex.Message}");
             }
             finally
             {
@@ -5570,7 +5565,7 @@ namespace Fujify.ViewModels
                 renderCts.Dispose();
                 if (isStillCurrent)
                 {
-                    Dispatcher.UIThread.Post(() => IsRendering = false);
+                    UiDispatch.Post(() => IsRendering = false);
                 }
             }
         }
@@ -5650,13 +5645,11 @@ namespace Fujify.ViewModels
             float asShotK = photo.AsShotKelvin;
             float asShotTint = photo.AsShotTint;
 
-            Dispatcher.UIThread.Post(() => IsRendering = true);
+            UiDispatch.Post(() => IsRendering = true);
 
             try
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
-                bool applyCrop = !IsCropMode;
-                bool applyStraighten = !IsCropMode;
                 var seamImage = ReferenceEquals(raw, _activeFullRaw)
                     ? _activeSeamFullImage
                     : _activeSeamDisplayImage;
@@ -5670,14 +5663,11 @@ namespace Fujify.ViewModels
                 }
                 var request = ApplyPreviewCapabilities(new RenderPreviewRequest(
                     ForceNeutralCompare: compare,
-                    IsCroppedCanvas: applyCrop,
                     OverlayMaskId: overlayMaskId,
                     VisualizePointColor: visualizePointColor,
                     OverlayStyle: MaskOverlayStyleMode,
                     VisualizeSpots: false,
                     IsInteractiveDraft: false,
-                    ApplyStraighten: applyStraighten,
-                    UseFullResolution: fullFit,
                     // The reduced fit preview falls back to the app's
                     // 1600-long-edge default before the viewport is known.
                     ViewportWidth: fullFit ? 0 : fitVpW,
@@ -5717,9 +5707,12 @@ namespace Fujify.ViewModels
                         frame = await _renderEngineSeam.RenderPreviewAsync(
                             seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct)
                             .ConfigureAwait(false);
-                        if (attempt.Warming && attempt.WarmRequest != null)
+                        if (attempt.Warming && attempt.WarmRequest != null &&
+                            attempt.Host != null && !ct.IsCancellationRequested &&
+                            Interlocked.Read(ref _renderGeneration) == gen &&
+                            ReferenceEquals(_viewportHost, attempt.Host))
                         {
-                            WarmViewportInBackground(_viewportHost!, attempt.WarmRequest);
+                            WarmViewportInBackground(attempt.Host, attempt.WarmRequest);
                         }
                     }
                 }
@@ -5740,7 +5733,7 @@ namespace Fujify.ViewModels
                 var histG = BuildHistogramPolygon(rendered.HistG);
                 var histB = BuildHistogramPolygon(rendered.HistB);
 
-                Dispatcher.UIThread.Post(() =>
+                UiDispatch.Post(() =>
                 {
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen) return;
 
@@ -5756,12 +5749,14 @@ namespace Fujify.ViewModels
                     // PreviewImage stretches cleanly across the canonical frame without zooming in/out mid-slider!
                     bool sameAspect = ReferencePixelWidth > 0 && ReferencePixelHeight > 0 &&
                         Math.Abs(((float)ReferencePixelWidth / ReferencePixelHeight) - ((float)rendered.Width / Math.Max(1, rendered.Height))) < 0.025f;
-                    bool keepCanonicalFullResDims = !useFullRes && !IsCropMode && sameAspect && ReferencePixelWidth > rendered.Width;
+                    bool keepCanonicalFullResDims = IsFullResolutionPreview && !useFullRes && !IsCropMode && sameAspect && ReferencePixelWidth > rendered.Width;
                     if (!keepCanonicalFullResDims)
                     {
                         if (ReferencePixelWidth != rendered.Width) ReferencePixelWidth = rendered.Width;
                         if (ReferencePixelHeight != rendered.Height) ReferencePixelHeight = rendered.Height;
-                        ImageDimensionsText = $"{rendered.Width}×{rendered.Height} px";
+                        ImageDimensionsText = IsFullResolutionPreview
+                            ? $"{rendered.Width}×{rendered.Height} px"
+                            : $"{rendered.Width}×{rendered.Height} px (Proxy)";
                     }
                     OnPropertyChanged(nameof(CropDimensionsDisplay));
                     HistLumaPoints = histL;
@@ -5779,7 +5774,7 @@ namespace Fujify.ViewModels
             catch (OperationCanceledException) { }
             catch (FileNotFoundException)
             {
-                Dispatcher.UIThread.Post(() =>
+                UiDispatch.Post(() =>
                 {
                     IsLutSetupOpen = true;
                     StatusMessage = "Official GFX ETERNA 55 LUTs not installed.";
@@ -5787,7 +5782,7 @@ namespace Fujify.ViewModels
             }
             catch (Exception ex)
             {
-                Dispatcher.UIThread.Post(() => StatusMessage = $"Render error: {ex.Message}");
+                UiDispatch.Post(() => StatusMessage = $"Render error: {ex.Message}");
             }
             finally
             {
@@ -5800,7 +5795,7 @@ namespace Fujify.ViewModels
                 renderCts.Dispose();
                 if (isStillCurrent)
                 {
-                    Dispatcher.UIThread.Post(() => IsRendering = false);
+                    UiDispatch.Post(() => IsRendering = false);
                 }
             }
         }
@@ -5920,10 +5915,11 @@ namespace Fujify.ViewModels
             if (_activeDecodedRaw == null || SelectedPhoto == null) return;
             RecordUndoBeforeMutation(nameof(ExecuteAutoExposure), discrete: true);
             float autoEv = RenderSupport.EstimateAutoExposureEv(_activeDecodedRaw, SelectedPhoto.BaseLiftEv);
-            _suppressRender = true;
-            SelectedPhoto.EditParameters.ExposureEv = Math.Clamp(autoEv, -5f, 5f);
-            OnPropertyChanged(nameof(ExposureEv));
-            _suppressRender = false;
+            using (SuppressRender())
+            {
+                SelectedPhoto.EditParameters.ExposureEv = Math.Clamp(autoEv, -5f, 5f);
+                OnPropertyChanged(nameof(ExposureEv));
+            }
             ScheduleRender();
             StatusMessage = $"Auto exposure set to {autoEv:+0.00;-0.00;0.00} EV for F-Log2 middle gray.";
         }
@@ -5932,18 +5928,19 @@ namespace Fujify.ViewModels
         {
             if (SelectedPhoto == null) return;
             RecordUndoBeforeMutation(nameof(ExecuteResetWb), discrete: true);
-            _suppressRender = true;
-            SelectedPhoto.EditParameters.WhiteBalance = WhiteBalancePreset.AsShot;
-            SelectedPhoto.EditParameters.TemperatureKelvin = SelectedPhoto.AsShotKelvin;
-            SelectedPhoto.EditParameters.Tint = SelectedPhoto.AsShotTint;
-            SelectedPhoto.EditParameters.WbShiftRed = 0;
-            SelectedPhoto.EditParameters.WbShiftBlue = 0;
-            OnPropertyChanged(nameof(WhiteBalance));
-            OnPropertyChanged(nameof(TemperatureKelvin));
-            OnPropertyChanged(nameof(Tint));
-            OnPropertyChanged(nameof(WbShiftRed));
-            OnPropertyChanged(nameof(WbShiftBlue));
-            _suppressRender = false;
+            using (SuppressRender())
+            {
+                SelectedPhoto.EditParameters.WhiteBalance = WhiteBalancePreset.AsShot;
+                SelectedPhoto.EditParameters.TemperatureKelvin = SelectedPhoto.AsShotKelvin;
+                SelectedPhoto.EditParameters.Tint = SelectedPhoto.AsShotTint;
+                SelectedPhoto.EditParameters.WbShiftRed = 0;
+                SelectedPhoto.EditParameters.WbShiftBlue = 0;
+                OnPropertyChanged(nameof(WhiteBalance));
+                OnPropertyChanged(nameof(TemperatureKelvin));
+                OnPropertyChanged(nameof(Tint));
+                OnPropertyChanged(nameof(WbShiftRed));
+                OnPropertyChanged(nameof(WbShiftBlue));
+            }
             ScheduleRender(immediate: true);
         }
 
@@ -5975,11 +5972,12 @@ namespace Fujify.ViewModels
                 if (ReferenceEquals(target, SelectedPhoto))
                 {
                     RecordUndoBeforeMutation(nameof(ExecuteResetAll), discrete: true);
-                    _suppressRender = true;
-                    target.EditParameters.ResetAdjustments(target.AsShotKelvin, target.AsShotTint);
-                    target.EditParameters.FilmProfile = defaultProfile;
-                    RaiseAllEditBindings();
-                    _suppressRender = false;
+                    using (SuppressRender())
+                    {
+                        target.EditParameters.ResetAdjustments(target.AsShotKelvin, target.AsShotTint);
+                        target.EditParameters.FilmProfile = defaultProfile;
+                        RaiseAllEditBindings();
+                    }
                     touchedActive = true;
                 }
                 else
@@ -6006,12 +6004,13 @@ namespace Fujify.ViewModels
         {
             if (SelectedPhoto == null) return;
             RecordUndoBeforeMutation(nameof(ExecuteResetAll), discrete: true);
-            _suppressRender = true;
-            ClearActivePresetState();
-            SelectedPhoto.EditParameters.ResetAdjustments(SelectedPhoto.AsShotKelvin, SelectedPhoto.AsShotTint);
-            SelectedPhoto.EditParameters.FilmProfile = AreLutsInstalled ? FilmProfileId.Provia : FilmProfileId.Neutral;
-            RaiseAllEditBindings();
-            _suppressRender = false;
+            using (SuppressRender())
+            {
+                ClearActivePresetState();
+                SelectedPhoto.EditParameters.ResetAdjustments(SelectedPhoto.AsShotKelvin, SelectedPhoto.AsShotTint);
+                SelectedPhoto.EditParameters.FilmProfile = AreLutsInstalled ? FilmProfileId.Provia : FilmProfileId.Neutral;
+                RaiseAllEditBindings();
+            }
             IsComparingOriginal = false;
             ScheduleRender(immediate: false, skipDebounce: true);
             StatusMessage = "All adjustments reset.";
@@ -6025,14 +6024,15 @@ namespace Fujify.ViewModels
             SelectedPhoto.RedoHistory.Push(SelectedPhoto.EditParameters.Clone());
             _lastUndoGroupKey = null;
 
-            _suppressRender = true;
-            SelectedPhoto.EditParameters = previous;
-            if (!AreLutsInstalled && FilmOptions.FirstOrDefault(o => o.Id == previous.FilmProfile)?.RequiresOfficialLut == true)
+            using (SuppressRender())
             {
-                SelectedPhoto.EditParameters.FilmProfile = FilmProfileId.FLog2Flat;
+                SelectedPhoto.EditParameters = previous;
+                if (!AreLutsInstalled && FilmOptions.FirstOrDefault(o => o.Id == previous.FilmProfile)?.RequiresOfficialLut == true)
+                {
+                    SelectedPhoto.EditParameters.FilmProfile = FilmProfileId.FLog2Flat;
+                }
+                RaiseAllEditBindings();
             }
-            RaiseAllEditBindings();
-            _suppressRender = false;
 
             if (_isComparingOriginal)
             {
@@ -6055,14 +6055,15 @@ namespace Fujify.ViewModels
             SelectedPhoto.UndoHistory.Push(SelectedPhoto.EditParameters.Clone());
             _lastUndoGroupKey = null;
 
-            _suppressRender = true;
-            SelectedPhoto.EditParameters = next;
-            if (!AreLutsInstalled && FilmOptions.FirstOrDefault(o => o.Id == next.FilmProfile)?.RequiresOfficialLut == true)
+            using (SuppressRender())
             {
-                SelectedPhoto.EditParameters.FilmProfile = FilmProfileId.FLog2Flat;
+                SelectedPhoto.EditParameters = next;
+                if (!AreLutsInstalled && FilmOptions.FirstOrDefault(o => o.Id == next.FilmProfile)?.RequiresOfficialLut == true)
+                {
+                    SelectedPhoto.EditParameters.FilmProfile = FilmProfileId.FLog2Flat;
+                }
+                RaiseAllEditBindings();
             }
-            RaiseAllEditBindings();
-            _suppressRender = false;
 
             if (_isComparingOriginal)
             {
@@ -6148,36 +6149,37 @@ namespace Fujify.ViewModels
                     : new List<EditorPhotoItem> { SelectedPhoto };
 
                 RecordUndoBeforeMutation(nameof(ExecutePasteRecipeAsync), discrete: true);
-                _suppressRender = true;
-                foreach (var target in targets)
+                using (SuppressRender())
                 {
-                    if (!ReferenceEquals(target, SelectedPhoto))
+                    foreach (var target in targets)
                     {
-                        target.UndoHistory.Push(target.EditParameters.Clone());
-                        target.RedoHistory.Clear();
+                        if (!ReferenceEquals(target, SelectedPhoto))
+                        {
+                            target.UndoHistory.Push(target.EditParameters.Clone());
+                            target.RedoHistory.Clear();
+                        }
+                        if (_copiedMask != null)
+                        {
+                            CopySettingsMask.ApplySelectedGroups(
+                                parsed, target.EditParameters, _copiedMask,
+                                target.AsShotKelvin, target.AsShotTint);
+                        }
+                        else if (ReferenceEquals(target, SelectedPhoto))
+                        {
+                            target.EditParameters = parsed;
+                        }
+                        else
+                        {
+                            target.EditParameters = parsed.Clone();
+                        }
+                        if (!AreLutsInstalled && FilmOptions.FirstOrDefault(o => o.Id == parsed.FilmProfile)?.RequiresOfficialLut == true)
+                        {
+                            target.EditParameters.FilmProfile = FilmProfileId.FLog2Flat;
+                        }
+                        _catalogService.UpsertEntry(target.FilePath, target.EditParameters);
                     }
-                    if (_copiedMask != null)
-                    {
-                        CopySettingsMask.ApplySelectedGroups(
-                            parsed, target.EditParameters, _copiedMask,
-                            target.AsShotKelvin, target.AsShotTint);
-                    }
-                    else if (ReferenceEquals(target, SelectedPhoto))
-                    {
-                        target.EditParameters = parsed;
-                    }
-                    else
-                    {
-                        target.EditParameters = parsed.Clone();
-                    }
-                    if (!AreLutsInstalled && FilmOptions.FirstOrDefault(o => o.Id == parsed.FilmProfile)?.RequiresOfficialLut == true)
-                    {
-                        target.EditParameters.FilmProfile = FilmProfileId.FLog2Flat;
-                    }
-                    _catalogService.UpsertEntry(target.FilePath, target.EditParameters);
+                    RaiseAllEditBindings();
                 }
-                RaiseAllEditBindings();
-                _suppressRender = false;
                 ScheduleRender(immediate: true);
                 StatusMessage = targets.Count > 1
                     ? $"Edit recipe pasted to {targets.Count} selected photos."
@@ -6201,66 +6203,66 @@ namespace Fujify.ViewModels
                 : new List<EditorPhotoItem> { SelectedPhoto };
 
             RecordUndoBeforeMutation(nameof(TryApplyPlainTextRecipe), discrete: true);
-            _suppressRender = true;
-
-            foreach (var target in targets)
+            using (SuppressRender())
             {
-                if (!ReferenceEquals(target, SelectedPhoto))
+                foreach (var target in targets)
                 {
-                    target.UndoHistory.Push(target.EditParameters.Clone());
-                    target.RedoHistory.Clear();
+                    if (!ReferenceEquals(target, SelectedPhoto))
+                    {
+                        target.UndoHistory.Push(target.EditParameters.Clone());
+                        target.RedoHistory.Clear();
+                    }
+
+                    var cloned = ReferenceEquals(target, SelectedPhoto)
+                        ? parsed.Parameters
+                        : FujifilmRecipeParser.Parse(recipeText, target.EditParameters).Parameters;
+
+                    if (cloned.WhiteBalance == WhiteBalancePreset.AsShot)
+                    {
+                        cloned.TemperatureKelvin = target.AsShotKelvin;
+                        cloned.Tint = target.AsShotTint;
+                    }
+                    if (!AreLutsInstalled && FilmOptions.FirstOrDefault(o => o.Id == cloned.FilmProfile)?.RequiresOfficialLut == true)
+                    {
+                        cloned.FilmProfile = FilmProfileId.FLog2Flat;
+                    }
+
+                    target.EditParameters = cloned;
+                    _catalogService.UpsertEntry(target.FilePath, target.EditParameters);
                 }
 
-                var cloned = ReferenceEquals(target, SelectedPhoto)
-                    ? parsed.Parameters
-                    : FujifilmRecipeParser.Parse(recipeText, target.EditParameters).Parameters;
-
-                if (cloned.WhiteBalance == WhiteBalancePreset.AsShot)
+                if (saveAsPreset)
                 {
-                    cloned.TemperatureKelvin = target.AsShotKelvin;
-                    cloned.Tint = target.AsShotTint;
+                    var filmOpt = FilmOptions.FirstOrDefault(o => o.Id == SelectedPhoto.EditParameters.FilmProfile);
+                    string presetName = !string.IsNullOrWhiteSpace(explicitName)
+                        ? explicitName.Trim()
+                        : !string.IsNullOrWhiteSpace(parsed.DetectedTitle)
+                            ? parsed.DetectedTitle
+                            : $"{filmOpt?.DisplayName ?? ActiveFilmName} #{SavedRecipes.Count + 1}";
+
+                    var preset = new SavedFilmRecipe
+                    {
+                        Id = Guid.NewGuid().ToString("N"),
+                        Name = presetName,
+                        FilmTag = filmOpt?.ShortTag ?? "LUT",
+                        SourceFormat = "FujifyRecipe",
+                        Parameters = SelectedPhoto.EditParameters.Clone()
+                    };
+                    var item = new SavedFilmRecipeItem(preset, filmOpt?.DisplayName ?? ActiveFilmName);
+                    foreach (var existing in SavedRecipes) existing.IsActive = false;
+                    item.IsActive = true;
+                    SavedRecipes.Insert(0, item);
+                    PersistSavedRecipes();
+                    IsRecipesSectionExpanded = true;
+                    RefreshModeFilteredSavedCollections();
                 }
-                if (!AreLutsInstalled && FilmOptions.FirstOrDefault(o => o.Id == cloned.FilmProfile)?.RequiresOfficialLut == true)
+                else
                 {
-                    cloned.FilmProfile = FilmProfileId.FLog2Flat;
+                    foreach (var existing in SavedRecipes) existing.IsActive = false;
                 }
 
-                target.EditParameters = cloned;
-                _catalogService.UpsertEntry(target.FilePath, target.EditParameters);
+                RaiseAllEditBindings();
             }
-
-            if (saveAsPreset)
-            {
-                var filmOpt = FilmOptions.FirstOrDefault(o => o.Id == SelectedPhoto.EditParameters.FilmProfile);
-                string presetName = !string.IsNullOrWhiteSpace(explicitName)
-                    ? explicitName.Trim()
-                    : !string.IsNullOrWhiteSpace(parsed.DetectedTitle)
-                        ? parsed.DetectedTitle
-                        : $"{filmOpt?.DisplayName ?? ActiveFilmName} #{SavedRecipes.Count + 1}";
-
-                var preset = new SavedFilmRecipe
-                {
-                    Id = Guid.NewGuid().ToString("N"),
-                    Name = presetName,
-                    FilmTag = filmOpt?.ShortTag ?? "LUT",
-                    SourceFormat = "FujifyRecipe",
-                    Parameters = SelectedPhoto.EditParameters.Clone()
-                };
-                var item = new SavedFilmRecipeItem(preset, filmOpt?.DisplayName ?? ActiveFilmName);
-                foreach (var existing in SavedRecipes) existing.IsActive = false;
-                item.IsActive = true;
-                SavedRecipes.Insert(0, item);
-                PersistSavedRecipes();
-                IsRecipesSectionExpanded = true;
-                RefreshModeFilteredSavedCollections();
-            }
-            else
-            {
-                foreach (var existing in SavedRecipes) existing.IsActive = false;
-            }
-
-            RaiseAllEditBindings();
-            _suppressRender = false;
             if (_isComparingOriginal)
             {
                 _isComparingOriginal = false;
@@ -6534,37 +6536,38 @@ namespace Fujify.ViewModels
                 : new List<EditorPhotoItem> { SelectedPhoto };
 
             RecordUndoBeforeMutation(nameof(ExecuteApplySavedRecipe), discrete: true);
-            _suppressRender = true;
-            _activePresetBaselines.Clear();
-
-            foreach (var target in targets)
+            using (SuppressRender())
             {
-                if (!ReferenceEquals(target, SelectedPhoto))
+                _activePresetBaselines.Clear();
+
+                foreach (var target in targets)
                 {
-                    target.UndoHistory.Push(target.EditParameters.Clone());
-                    target.RedoHistory.Clear();
+                    if (!ReferenceEquals(target, SelectedPhoto))
+                    {
+                        target.UndoHistory.Push(target.EditParameters.Clone());
+                        target.RedoHistory.Clear();
+                    }
+
+                    _activePresetBaselines[target] = target.EditParameters.Clone();
+                    target.EditParameters = LightroomPresetImporter.ApplyRecipeWithAmount(
+                        item.Model,
+                        _activePresetBaselines[target],
+                        100f,
+                        target.AsShotKelvin,
+                        target.AsShotTint,
+                        AreLutsInstalled);
+                    _catalogService.UpsertEntry(target.FilePath, target.EditParameters);
                 }
 
-                _activePresetBaselines[target] = target.EditParameters.Clone();
-                target.EditParameters = LightroomPresetImporter.ApplyRecipeWithAmount(
-                    item.Model,
-                    _activePresetBaselines[target],
-                    100f,
-                    target.AsShotKelvin,
-                    target.AsShotTint,
-                    AreLutsInstalled);
-                _catalogService.UpsertEntry(target.FilePath, target.EditParameters);
+                foreach (var r in SavedRecipes) r.IsActive = ReferenceEquals(r, item);
+                _suppressPresetAmountApply = true;
+                _activePresetAmount = 100.0;
+                OnPropertyChanged(nameof(ActivePresetAmount));
+                _suppressPresetAmountApply = false;
+                ActiveSavedRecipe = item;
+
+                RaiseAllEditBindings();
             }
-
-            foreach (var r in SavedRecipes) r.IsActive = ReferenceEquals(r, item);
-            _suppressPresetAmountApply = true;
-            _activePresetAmount = 100.0;
-            OnPropertyChanged(nameof(ActivePresetAmount));
-            _suppressPresetAmountApply = false;
-            ActiveSavedRecipe = item;
-
-            RaiseAllEditBindings();
-            _suppressRender = false;
             if (_isComparingOriginal)
             {
                 _isComparingOriginal = false;
@@ -6581,24 +6584,24 @@ namespace Fujify.ViewModels
             if (_activeSavedRecipe == null || SelectedPhoto == null || _activePresetBaselines.Count == 0) return;
 
             RecordUndoBeforeMutation(nameof(ActivePresetAmount), discrete: false);
-            _suppressRender = true;
-
-            foreach (var kv in _activePresetBaselines)
+            using (SuppressRender())
             {
-                var target = kv.Key;
-                var baseline = kv.Value;
-                target.EditParameters = LightroomPresetImporter.ApplyRecipeWithAmount(
-                    _activeSavedRecipe.Model,
-                    baseline,
-                    (float)amountPercent,
-                    target.AsShotKelvin,
-                    target.AsShotTint,
-                    AreLutsInstalled);
-                _catalogService.UpsertEntry(target.FilePath, target.EditParameters);
-            }
+                foreach (var kv in _activePresetBaselines)
+                {
+                    var target = kv.Key;
+                    var baseline = kv.Value;
+                    target.EditParameters = LightroomPresetImporter.ApplyRecipeWithAmount(
+                        _activeSavedRecipe.Model,
+                        baseline,
+                        (float)amountPercent,
+                        target.AsShotKelvin,
+                        target.AsShotTint,
+                        AreLutsInstalled);
+                    _catalogService.UpsertEntry(target.FilePath, target.EditParameters);
+                }
 
-            RaiseAllEditBindings();
-            _suppressRender = false;
+                RaiseAllEditBindings();
+            }
             ScheduleRender();
         }
 
@@ -6670,350 +6673,6 @@ namespace Fujify.ViewModels
             PersistSavedRecipes();
             RefreshModeFilteredSavedCollections();
             StatusMessage = $"Deleted '{item.Name}'.";
-        }
-
-        private void LoadExportDefaultsFromSettings()
-        {
-            if (_settingsService == null) return;
-            var s = _settingsService.Settings;
-            ExportFormat = s.EditorExportFormat?.Trim().ToUpperInvariant() switch
-            {
-                "HEIC" or "HEIF" => PhotoExportFormat.Heic,
-                "TIFF" or "TIF" => PhotoExportFormat.Tiff,
-                "DNG" => PhotoExportFormat.Dng,
-                "PNG" => PhotoExportFormat.Png,
-                _ => PhotoExportFormat.Jpeg
-            };
-            ExportJpegQuality = Math.Clamp(s.EditorExportQuality, 50, 100);
-            ExportLongEdge = s.EditorExportLongEdge;
-            SelectedExportColorSpace = Enum.TryParse<ExportColorSpace>(s.EditorExportColorSpace, true, out var space)
-                ? space
-                : ExportColorSpace.Srgb;
-            ExportOutputSharpening = Enum.TryParse<OutputSharpeningLevel>(s.EditorExportOutputSharpening, true, out var sharpening)
-                ? sharpening
-                : OutputSharpeningLevel.Standard;
-            ExportAuthor = s.EditorExportAuthor ?? string.Empty;
-            ExportToSameFolder = s.EditorExportToSameFolder;
-            ExportFolder = s.EditorExportFolder ?? string.Empty;
-            ExportCreateSubfolder = s.EditorExportCreateSubfolder;
-            ExportSubfolderName = string.IsNullOrWhiteSpace(s.EditorExportSubfolderName) ? "Export" : s.EditorExportSubfolderName;
-            PostExportAction = s.EditorPostExportAction?.Trim() switch
-            {
-                "OpenFolder" => EditorPostExportAction.OpenFolder,
-                "OpenImage" => EditorPostExportAction.OpenImage,
-                _ => EditorPostExportAction.DoNothing
-            };
-        }
-
-        private void PersistExportSettings()
-        {
-            if (_settingsService == null) return;
-            var s = _settingsService.Settings;
-            s.EditorExportFormat = _exportFormat.ToString();
-            s.EditorExportQuality = Math.Clamp(_exportJpegQuality, 50, 100);
-            s.EditorExportLongEdge = _exportLongEdge;
-            s.EditorExportColorSpace = _selectedExportColorSpace.ToString();
-            s.EditorExportOutputSharpening = _exportOutputSharpening.ToString();
-            s.EditorExportAuthor = _exportAuthor?.Trim() ?? string.Empty;
-            s.EditorExportToSameFolder = _exportToSameFolder;
-            s.EditorExportFolder = _exportFolder?.Trim() ?? string.Empty;
-            s.EditorExportCreateSubfolder = _exportCreateSubfolder;
-            s.EditorExportSubfolderName = ImageGeometryTransform.SanitizeSubfolderName(_exportSubfolderName);
-            s.EditorPostExportAction = _postExportAction.ToString();
-            _settingsService.Save();
-            OnPropertyChanged(nameof(ExportPreviousSummary));
-        }
-
-        private void ExecuteOpenExportModal()
-        {
-            if (SelectedPhoto == null) return;
-            LoadExportDefaultsFromSettings();
-            if (HasMultiSelection)
-            {
-                ExportBatchScope = PhotoExportBatchScope.Selected;
-            }
-            else if (!HasMultiplePhotos || ExportBatchScope == PhotoExportBatchScope.Selected)
-            {
-                ExportBatchScope = PhotoExportBatchScope.Current;
-            }
-            NotifySelectionPropertiesChanged();
-            IsExportModalOpen = true;
-        }
-
-        private async Task ExecuteBrowseExportFolderAsync()
-        {
-            var owner = OwnerWindowResolver?.Invoke();
-            string? folder = await _dialogService.ShowFolderBrowserDialogAsync(
-                owner,
-                LocalizationManager.Tr("EditorExportDestinationLabel"));
-            if (!string.IsNullOrWhiteSpace(folder))
-            {
-                ExportFolder = folder;
-                ExportToSameFolder = false;
-            }
-        }
-
-        private Task ExecuteConfirmExportModalAsync()
-        {
-            IsExportModalOpen = false;
-            PersistExportSettings();
-            var scope = ExportBatchScope switch
-            {
-                PhotoExportBatchScope.All when Photos.Count > 1 => PhotoExportBatchScope.All,
-                PhotoExportBatchScope.Selected when HasMultiSelection => PhotoExportBatchScope.Selected,
-                _ => PhotoExportBatchScope.Current
-            };
-            return RunConfiguredExportAsync(scope);
-        }
-
-        private Task ExecuteExportWithPreviousAsync()
-        {
-            PersistExportSettings();
-            return RunConfiguredExportAsync(HasMultiSelection ? PhotoExportBatchScope.Selected : PhotoExportBatchScope.Current);
-        }
-
-        private static string GetExportExtension(PhotoExportFormat format) => format switch
-        {
-            PhotoExportFormat.Heic => ".heic",
-            PhotoExportFormat.Tiff => ".tif",
-            PhotoExportFormat.Dng => ".dng",
-            PhotoExportFormat.Png => ".png",
-            _ => ".jpg"
-        };
-
-        private async Task RunConfiguredExportAsync(PhotoExportBatchScope scope)
-        {
-            var targets = scope switch
-            {
-                PhotoExportBatchScope.All when Photos.Count > 1 => Photos.ToList(),
-                PhotoExportBatchScope.Selected => SelectedPhotos.Count > 0
-                    ? SelectedPhotos.ToList()
-                    : (SelectedPhoto != null ? new List<EditorPhotoItem> { SelectedPhoto } : new List<EditorPhotoItem>()),
-                _ => SelectedPhoto != null ? new List<EditorPhotoItem> { SelectedPhoto } : new List<EditorPhotoItem>()
-            };
-
-            if (targets.Count == 0) return;
-
-            var owner = OwnerWindowResolver?.Invoke();
-            if (!ExportToSameFolder && string.IsNullOrWhiteSpace(ExportFolder))
-            {
-                string? pickedFolder = await _dialogService.ShowFolderBrowserDialogAsync(
-                    owner,
-                    LocalizationManager.Tr("EditorExportDestinationLabel"));
-                if (string.IsNullOrWhiteSpace(pickedFolder)) return;
-                ExportFolder = pickedFolder;
-                PersistExportSettings();
-            }
-
-            IsExporting = true;
-            string ext = GetExportExtension(ExportFormat);
-            int total = targets.Count;
-            int done = 0;
-            int failed = 0;
-            string? lastError = null;
-            var exportedPaths = new List<string>(total);
-
-            try
-            {
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                foreach (var photo in targets)
-                {
-                    StatusMessage = total == 1
-                        ? $"Exporting {photo.FileName}..."
-                        : $"Exporting {done + 1} of {total}: {photo.FileName}...";
-
-                    try
-                    {
-                        string baseDir = ExportToSameFolder
-                            ? (Path.GetDirectoryName(photo.FilePath) ?? Environment.GetFolderPath(Environment.SpecialFolder.MyPictures))
-                            : ExportFolder;
-                        string targetDir = ExportCreateSubfolder
-                            ? Path.Combine(baseDir, ImageGeometryTransform.SanitizeSubfolderName(ExportSubfolderName))
-                            : baseDir;
-
-                        Directory.CreateDirectory(targetDir);
-                        string filmSlug = photo.EditParameters.FilmProfile.ToString().ToLowerInvariant();
-                        string destPath = Path.Combine(targetDir, $"{Path.GetFileNameWithoutExtension(photo.FileName)}_{filmSlug}{ext}");
-                        if (File.Exists(destPath))
-                        {
-                            destPath = ConversionPipelineHelper.GetUniqueFilePath(destPath);
-                        }
-
-                        await _renderEngineSeam.ExportAsync(
-                            photo.FilePath,
-                            destPath,
-                            photo.EditParameters.Clone(),
-                            BuildExportSettings(),
-                            photo.FujiDevelopmentDr,
-                            photo.HasInitializedRecipe ? photo.BaseLiftEv : null);
-
-                        exportedPaths.Add(destPath);
-                        done++;
-                    }
-                    catch (Exception ex)
-                    {
-                        lastError = ex.Message;
-                        failed++;
-                    }
-                }
-                sw.Stop();
-
-                if (done > 0)
-                {
-                    StatusMessage = total == 1
-                        ? $"Exported {Path.GetFileName(exportedPaths[0])} in {sw.Elapsed.TotalSeconds:F1}s"
-                        : (failed == 0
-                            ? $"Exported {done} photos"
-                            : $"Exported {done} of {total} photos ({failed} failed)");
-
-                    try
-                    {
-                        if (PostExportAction == EditorPostExportAction.OpenImage)
-                        {
-                            CrossPlatformLauncher.OpenPath(exportedPaths[0]);
-                        }
-                        else if (PostExportAction == EditorPostExportAction.OpenFolder)
-                        {
-                            string? outDir = Path.GetDirectoryName(exportedPaths[0]);
-                            if (!string.IsNullOrEmpty(outDir))
-                            {
-                                CrossPlatformLauncher.OpenFolder(outDir);
-                            }
-                        }
-                    }
-                    catch
-                    {
-                    }
-
-                    if (PostExportAction == EditorPostExportAction.DoNothing)
-                    {
-                        await _dialogService.ShowMessageAsync(
-                            owner,
-                            "Export Complete",
-                            total == 1
-                                ? $"Successfully exported full-resolution photo:\n{exportedPaths[0]}"
-                                : StatusMessage,
-                            isSuccess: failed == 0);
-                    }
-                }
-                else
-                {
-                    StatusMessage = $"Export failed: {lastError ?? "Unknown error"}";
-                    await _dialogService.ShowMessageAsync(owner, "Export Failed", lastError ?? "Export failed.", isSuccess: false);
-                }
-            }
-            finally
-            {
-                IsExporting = false;
-            }
-        }
-
-        private async Task ExecuteExportCurrentAsync()
-        {
-            if (SelectedPhoto == null) return;
-            var owner = OwnerWindowResolver?.Invoke();
-            string filmSlug = SelectedPhoto.EditParameters.FilmProfile.ToString().ToLowerInvariant();
-            string ext = ExportFormat == PhotoExportFormat.Png ? ".png" : ".jpg";
-            string defaultName = $"{Path.GetFileNameWithoutExtension(SelectedPhoto.FileName)}_{filmSlug}{ext}";
-            string? initialDir = Path.GetDirectoryName(SelectedPhoto.FilePath);
-
-            string? destPath = await _dialogService.ShowSaveImageDialogAsync(
-                owner,
-                "Export Developed Photo",
-                defaultName,
-                initialDir,
-                ExportFormat == PhotoExportFormat.Png ? "png" : "jpg");
-
-            if (string.IsNullOrWhiteSpace(destPath)) return;
-
-            IsExporting = true;
-            StatusMessage = $"Exporting full-resolution {Path.GetFileName(destPath)}...";
-            try
-            {
-                var sw = System.Diagnostics.Stopwatch.StartNew();
-                await _renderEngineSeam.ExportAsync(
-                    SelectedPhoto.FilePath,
-                    destPath,
-                    SelectedPhoto.EditParameters.Clone(),
-                    BuildExportSettings(),
-                    SelectedPhoto.FujiDevelopmentDr,
-                    SelectedPhoto.HasInitializedRecipe ? SelectedPhoto.BaseLiftEv : null);
-                sw.Stop();
-
-                StatusMessage = $"Exported {Path.GetFileName(destPath)} in {sw.Elapsed.TotalSeconds:F1}s";
-                await _dialogService.ShowMessageAsync(
-                    owner,
-                    "Export Complete",
-                    $"Successfully exported full-resolution photo:\n{destPath}",
-                    isSuccess: true);
-            }
-            catch (Exception ex)
-            {
-                StatusMessage = $"Export failed: {ex.Message}";
-                await _dialogService.ShowMessageAsync(owner, "Export Failed", ex.Message, isSuccess: false);
-            }
-            finally
-            {
-                IsExporting = false;
-            }
-        }
-
-        private async Task ExecuteExportAllAsync()
-        {
-            if (Photos.Count == 0) return;
-            var owner = OwnerWindowResolver?.Invoke();
-            string? folder = await _dialogService.ShowFolderBrowserDialogAsync(owner, "Select Output Folder for JPG Export");
-            if (string.IsNullOrWhiteSpace(folder)) return;
-
-            IsExporting = true;
-            int total = Photos.Count;
-            int done = 0;
-            int failed = 0;
-            string ext = ExportFormat == PhotoExportFormat.Png ? ".png" : ".jpg";
-
-            try
-            {
-                foreach (var photo in Photos.ToList())
-                {
-                    StatusMessage = $"Exporting {done + 1} of {total}: {photo.FileName}...";
-                    try
-                    {
-                        string filmSlug = photo.EditParameters.FilmProfile.ToString().ToLowerInvariant();
-                        string dest = Path.Combine(folder, $"{Path.GetFileNameWithoutExtension(photo.FileName)}_{filmSlug}{ext}");
-                        if (File.Exists(dest))
-                        {
-                            dest = ConversionPipelineHelper.GetUniqueFilePath(dest);
-                        }
-
-                        await _renderEngineSeam.ExportAsync(
-                            photo.FilePath,
-                            dest,
-                            photo.EditParameters.Clone(),
-                            BuildExportSettings(),
-                            photo.FujiDevelopmentDr,
-                            photo.HasInitializedRecipe ? photo.BaseLiftEv : null);
-                        done++;
-                    }
-                    catch
-                    {
-                        failed++;
-                    }
-                }
-
-                StatusMessage = failed == 0
-                    ? $"Exported {done} photos to {folder}"
-                    : $"Exported {done} of {total} photos ({failed} failed)";
-
-                await _dialogService.ShowMessageAsync(
-                    owner,
-                    "Batch Export Complete",
-                    StatusMessage,
-                    isSuccess: failed == 0);
-            }
-            finally
-            {
-                IsExporting = false;
-            }
         }
 
         private async Task ExecuteInstallLutZipAsync()
@@ -7111,11 +6770,7 @@ namespace Fujify.ViewModels
             (OpenImportTextRecipeModalCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
             (ApplyImportedTextRecipeCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (SaveAndApplyImportedTextRecipeCommand as RelayCommand)?.NotifyCanExecuteChanged();
-            (ExportCurrentCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
-            (ExportAllCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
-            (OpenExportModalCommand as RelayCommand)?.NotifyCanExecuteChanged();
-            (ConfirmExportModalCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
-            (ExportWithPreviousCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+            NotifyExportCommandStates();
             (ToggleCropModeCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (SetCropAspectPresetCommand as RelayCommand<string>)?.NotifyCanExecuteChanged();
             (FlipCropAspectCommand as RelayCommand)?.NotifyCanExecuteChanged();

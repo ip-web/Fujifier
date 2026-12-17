@@ -38,7 +38,8 @@ namespace Fujify.Services.PhotoEditor
     {
         public static byte[]? Render(byte[] bgra, int width, int height, ScopeKind kind, int outWidth, int outHeight)
         {
-            if (bgra == null || width <= 0 || height <= 0 || outWidth <= 0 || outHeight <= 0)
+            if (bgra == null || width <= 0 || height <= 0 || outWidth <= 0 || outHeight <= 0 ||
+                (long)bgra.Length < (long)width * height * 4)
             {
                 return null;
             }
@@ -160,8 +161,8 @@ namespace Fujify.Services.PhotoEditor
                     float g = bgra[s + 1];
                     float r = bgra[s + 2];
                     float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-                    float cb = (b - luma) * 0.5389f;
-                    float cr = (r - luma) * 0.6350f;
+                    float cb = (b - luma) * 0.5389f / 255f;
+                    float cr = (r - luma) * 0.6350f / 255f;
                     int px = (int)MathF.Round(center + cb * radius * 2f);
                     int py = (int)MathF.Round(center - cr * radius * 2f);
                     if (px < 0 || px >= size || py < 0 || py >= size)
@@ -188,7 +189,7 @@ namespace Fujify.Services.PhotoEditor
                         continue;
                     }
                     float density = max > 0 ? MathF.Sqrt(counts[idx] / (float)max) : 0f;
-                    int inv = 255 / counts[idx];
+                    float inv = 1f / counts[idx];
                     byte r = (byte)Math.Clamp(rSum[idx] * inv * density, 0f, 255f);
                     byte g = (byte)Math.Clamp(gSum[idx] * inv * density, 0f, 255f);
                     byte b = (byte)Math.Clamp(bSum[idx] * inv * density, 0f, 255f);

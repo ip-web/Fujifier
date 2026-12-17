@@ -11,14 +11,18 @@
     <Product>Fujifier</Product>
     <AssemblyTitle>Fujifier</AssemblyTitle>
     <Description>Fujifilm Film Simulation Profiles for Any RAW Photo</Description>
-    <Version>2.2.1</Version>
-    <AssemblyVersion>2.2.1.0</AssemblyVersion>
-    <FileVersion>2.2.1.0</FileVersion>
+    <!-- Version/AssemblyVersion/FileVersion come from Directory.Build.props. -->
   </PropertyGroup>
 
   <ItemGroup>
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
       <_Parameter1>Fujify.Tests</_Parameter1>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>Fujify.Android</_Parameter1>
+    </AssemblyAttribute>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>Fujify.iOS</_Parameter1>
     </AssemblyAttribute>
   </ItemGroup>
 
@@ -28,6 +32,11 @@
                       Condition="Exists('..\native\greycard_ffi\FINGERPRINT.txt')" />
     <!-- S-L3: the lensfun snapshot travels as embedded resources so a
          head or a test reads it without an Avalonia asset loader. -->
+    <!-- The translation review manifest is the single source of truth for
+         which languages still contain machine translations; the language
+         picker badge and the localization tests both read it. -->
+    <EmbeddedResource Include="Localization\translation-review.json"
+                      LogicalName="Fujifier.Localization.translation-review.json" />
     <EmbeddedResource Include="Assets\Lensfun\version_2.zip"
                       LogicalName="Fujifier.Lensfun.version_2.zip" />
     <EmbeddedResource Include="Assets\Lensfun\LENSFUN_SNAPSHOT.json"
@@ -79,6 +88,7 @@
   <ItemGroup>
     <PackageReference Include="Avalonia" />
     <PackageReference Include="Avalonia.Controls.DataGrid" />
+    <PackageReference Include="Avalonia.Controls.ItemsRepeater" />
     <PackageReference Include="Avalonia.Desktop" Condition="'$(TargetPlatformIdentifier)' == ''" />
     <PackageReference Include="Avalonia.Themes.Fluent" />
     <PackageReference Include="Avalonia.Fonts.Inter" />

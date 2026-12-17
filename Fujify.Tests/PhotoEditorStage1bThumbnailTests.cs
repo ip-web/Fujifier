@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -45,7 +45,7 @@ namespace Fujify.Tests
         [Fact]
         public void GreyCardThumbnails_RenderDistinctOnGreyCardWithoutFujifyAdapter()
         {
-            EnsureAvalonia();
+            AvaloniaTestHost.EnsureInitialized();
             var grey = new GreyCardSeam();
             var vm = CreateVm(grey);
 
@@ -57,7 +57,10 @@ namespace Fujify.Tests
             Assert.True(expected.Count >= 2, "expected at least two renderable film profiles");
 
             var sw = Stopwatch.StartNew();
-            PumpUntil(() => expected.All(o => o.ThumbnailPreview != null), TimeSpan.FromSeconds(30));
+            DispatcherTestPump.WaitUntil(
+                () => expected.All(o => o.ThumbnailPreview != null),
+                TimeSpan.FromSeconds(30),
+                "GreyCard film thumbnails");
             sw.Stop();
 
             Assert.All(expected, o =>
@@ -80,12 +83,13 @@ namespace Fujify.Tests
         [Fact]
         public void GreyCardThumbnails_CancelCleanlyOnImageSwitch()
         {
-            EnsureAvalonia();
+            AvaloniaTestHost.EnsureInitialized();
             var grey = new BlockingGreyCardSeam();
             var vm = CreateVm(grey);
 
             vm.IsFilmBrowserExpanded = true;
-            PumpUntil(() => grey.Entered, TimeSpan.FromSeconds(10));
+            DispatcherTestPump.WaitUntil(
+                () => grey.Entered, TimeSpan.FromSeconds(10), "blocking thumbnail entered");
             Assert.True(grey.Entered);
 
             var clear = typeof(PhotoEditorViewModel).GetMethod(
@@ -93,10 +97,11 @@ namespace Fujify.Tests
             Assert.NotNull(clear);
             clear!.Invoke(vm, null);
 
-            PumpUntil(
+            DispatcherTestPump.WaitUntil(
                 () => GetField(vm, "_thumbCts") == null &&
                       vm.FilmOptions.All(o => o.ThumbnailPreview == null),
-                TimeSpan.FromSeconds(10));
+                TimeSpan.FromSeconds(10),
+                "cancelled film thumbnails");
 
             Assert.Null(GetField(vm, "_thumbCts"));
             Assert.All(vm.FilmOptions, o => Assert.Null(o.ThumbnailPreview));
@@ -108,7 +113,7 @@ namespace Fujify.Tests
             var vm = new PhotoEditorViewModel(
                 new NoopDialogService(),
                 new ThumbnailService(),
-                new NoopMetadataService(),
+                new NoopMetadataService("Nikon Z6"),
 grey);
             var item = new EditorPhotoItem(Path.Combine(Path.GetTempPath(), "stage1b.nrw"));
             vm.Photos.Add(item);
@@ -151,26 +156,6 @@ grey);
                 name, BindingFlags.Instance | BindingFlags.NonPublic);
             if (field == null) throw new MissingFieldException(name);
             field.SetValue(target, value);
-        }
-
-        private static void PumpUntil(Func<bool> condition, TimeSpan timeout)
-        {
-            var sw = Stopwatch.StartNew();
-            while (!condition() && sw.Elapsed < timeout)
-            {
-                try { Dispatcher.UIThread.RunJobs(); } catch { }
-                Thread.Yield();
-            }
-            try { Dispatcher.UIThread.RunJobs(); } catch { }
-        }
-
-        private static bool _avaloniaReady;
-
-        private static void EnsureAvalonia()
-        {
-            if (_avaloniaReady) return;
-            _avaloniaReady = true;
-            try { Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
         }
 
         private static ImageMetadata Metadata(int w, int h, bool full) =>
@@ -233,7 +218,7 @@ grey);
 
             public Task<(int Width, int Height)> GetPreviewSizeAsync(
                 IOpenImage image, RawEditParameters edit, bool useFullResolution,
-                bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
+                bool applyCrop, CancellationToken ct = default) =>
                 Task.FromResult((image.Width, image.Height));
 
             public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
@@ -298,7 +283,7 @@ grey);
 
             public Task<(int Width, int Height)> GetPreviewSizeAsync(
                 IOpenImage image, RawEditParameters edit, bool useFullResolution,
-                bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
+                bool applyCrop, CancellationToken ct = default) =>
                 Task.FromResult((image.Width, image.Height));
 
             public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
@@ -320,44 +305,6 @@ grey);
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
 
-        private sealed class NoopMetadataService : IMetadataService
-        {
-            public string GetCameraMakeAndModel(string filePath) => "Nikon Z6";
-            public int GetOrientation(string filePath) => 1;
-            public ExifData? GetExifData(string filePath) => null;
-            public MetadataResult InjectFujifilmMetadata(
-                string dngFilePath, string? outputFolder, bool createBackup, bool isOriginallyDng,
-                string? customOutputFilePath = null, string targetUniqueCameraModel = "Fujifilm X-T5",
-                string? sourceRawFilePath = null) => throw new NotSupportedException();
-            public Task<MetadataResult> InjectFujifilmMetadataAsync(
-                string dngFilePath, string? outputFolder, bool createBackup, bool isOriginallyDng,
-                string? customOutputFilePath = null, string targetUniqueCameraModel = "Fujifilm X-T5",
-                string? sourceRawFilePath = null, CancellationToken cancellationToken = default) =>
-                throw new NotSupportedException();
-            public void CleanupTemporaryFiles(
-                string dngFilePath, bool useOutputPath, bool createBackup, bool isOriginallyDng) { }
-        }
 
-        private sealed class NoopDialogService : IDialogService
-        {
-            public Task ShowMessageAsync(Window? owner, string title, string message, bool isSuccess = true) =>
-                Task.CompletedTask;
-            public Task<bool> ShowConfirmationAsync(
-                Window? owner, string title, string message, string? confirmText = null,
-                string? cancelText = null) => Task.FromResult(false);
-            public Task<FileConflictResolution> PromptFileConflictAsync(
-                Window? owner, string destinationFilePath) =>
-                Task.FromResult(new FileConflictResolution(ConflictChoice.Skip));
-            public Task<IReadOnlyList<string>> ShowOpenFileDialogAsync(
-                Window? owner, string title, bool allowMultiple = true) =>
-                Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
-            public Task<IReadOnlyList<string>> ShowOpenFolderFilesDialogAsync(
-                Window? owner, string title, IReadOnlyCollection<string>? supportedExtensions) =>
-                Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
-            public Task<string?> ShowFolderBrowserDialogAsync(Window? owner, string title) =>
-                Task.FromResult<string?>(null);
-            public Task ShowPreferencesDialogAsync(Window? owner) => Task.CompletedTask;
-            public Task ShowAboutDialogAsync(Window? owner) => Task.CompletedTask;
-        }
     }
 }

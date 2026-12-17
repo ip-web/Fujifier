@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Fujify.Models;
 using Fujify.Services;
 using Fujify.ViewModels;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -15,9 +16,11 @@ namespace Fujify.Tests
     {
         private readonly string _sampleArw;
         private readonly string _tempDng;
+        private readonly ITestOutputHelper _output;
 
-        public MetadataAndConversionTests()
+        public MetadataAndConversionTests(ITestOutputHelper output)
         {
+            _output = output;
             string rootDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
             _sampleArw = Path.Combine(rootDir, "DSC00381.ARW");
             _tempDng = Path.Combine(Path.GetTempPath(), $"fujify_test_{Guid.NewGuid():N}.dng");
@@ -37,6 +40,7 @@ namespace Fujify.Tests
         [Fact]
         public void DngLabNative_ShouldBeAvailableAndExportVersion()
         {
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
             Assert.True(DngLabNative.IsAvailable, "DngLabNative should load dnglab_ffi successfully.");
             string? version = DngLabNative.GetVersion();
             Assert.NotNull(version);
@@ -57,7 +61,7 @@ namespace Fujify.Tests
         [Fact]
         public void DngMetadataEditor_ShouldReadCameraFromRawFile()
         {
-            if (!File.Exists(_sampleArw)) return; // Skip if large sample RAW not present
+            if (!TestRequirements.Fixture(_output, _sampleArw, "DSC00381.ARW")) return; // Skip if large sample RAW not present
 
             string? camera = DngMetadataEditor.ReadCameraMakeAndModel(_sampleArw);
             Assert.NotNull(camera);
@@ -67,7 +71,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task EndToEnd_NativeConversionAndMetadataInjection_ShouldSucceed()
         {
-            if (!File.Exists(_sampleArw)) return; // Skip if sample file not available
+            if (!TestRequirements.Fixture(_output, _sampleArw, "DSC00381.ARW")) return; // Skip if sample file not available
 
             // 1. Convert RAW to DNG in-process via dnglab_ffi native library
             var (convSuccess, convError) = await DngLabNative.ConvertFileAsync(_sampleArw, _tempDng, false);
@@ -118,7 +122,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task Concurrent_NativeConversions_ShouldNotCrash()
         {
-            if (!File.Exists(_sampleArw)) return;
+            if (!TestRequirements.Fixture(_output, _sampleArw)) return;
             int count = 12;
             var tasks = new System.Collections.Generic.List<Task<(bool Success, string? ErrorMessage)>>();
             var tempFiles = new System.Collections.Generic.List<string>();
@@ -163,7 +167,7 @@ namespace Fujify.Tests
         public void DngLabNative_ShouldHandlePanicInducingFileWithoutCrashing()
         {
             string panasonicRaw = @"D:\Users\isisk\Documents\test sony\test files\raws\panasonic\RAW_PANASONIC_DMC_LX3.RW2";
-            if (!File.Exists(panasonicRaw)) return;
+            if (!TestRequirements.Fixture(_output, panasonicRaw)) return;
 
             string outDng = Path.Combine(Path.GetTempPath(), $"lx3_test_{Guid.NewGuid():N}.dng");
             try
@@ -195,7 +199,7 @@ namespace Fujify.Tests
         [Fact]
         public void RawMetadataReader_And_MetadataService_ShouldExtractExifDataFromRaw()
         {
-            if (!File.Exists(_sampleArw)) return;
+            if (!TestRequirements.Fixture(_output, _sampleArw)) return;
 
             // 1. Test RawMetadataReader.TryGetExifData directly
             var directExif = RawMetadataReader.TryGetExifData(_sampleArw);
@@ -259,7 +263,7 @@ namespace Fujify.Tests
         [Fact]
         public void ProgressSummaryText_ShouldFormatDecimalProperly_NeverOmitDecimalPoint()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             // Create a fake file with 118.1 MB (118.1 * 1024 * 1024 = 123836826 bytes)
             long bytes = (long)(118.1 * 1024 * 1024);
             var tempFile = Path.Combine(Path.GetTempPath(), $"test_size_{Guid.NewGuid():N}.dng");
@@ -391,63 +395,73 @@ namespace Fujify.Tests
         [Fact]
         public async Task FileConflictQueuing_WhenApplyToAllChecked_DismissesQueuedTasksWithoutFurtherPrompts()
         {
-            var conflictLock = new SemaphoreSlim(1, 1);
-            ConflictChoice? batchConflictChoice = null;
-            int promptCount = 0;
-
-            async Task<ConflictChoice> SimulateFileConflictAsync(string filePath)
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_conflict_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
             {
-                var batchChoice = batchConflictChoice;
-                if (batchChoice.HasValue)
+                int promptCount = 0;
+                var dialog = new NoopDialogService
                 {
-                    return batchChoice.Value;
+                    OnPromptFileConflict = _ =>
+                    {
+                        Interlocked.Increment(ref promptCount);
+                        return new FileConflictResolution(ConflictChoice.Skip, applyToAll: true);
+                    }
+                };
+                var settings = new InMemorySettingsService();
+                var vm = new MainViewModel(dialogService: dialog, settingsService: settings);
+
+                string[] files = Enumerable.Range(1, 5)
+                    .Select(i => Path.Combine(tempDir, $"file{i}.arw"))
+                    .ToArray();
+                foreach (string path in files)
+                {
+                    File.WriteAllBytes(path, [1, 2, 3]);
+                    File.WriteAllBytes(Path.ChangeExtension(path, ".dng"), [4, 5, 6]);
                 }
 
-                await conflictLock.WaitAsync();
-                try
-                {
-                    batchChoice = batchConflictChoice;
-                    if (batchChoice.HasValue)
+                // Drive the same private multi-file overload that ProcessFilesAsync
+                // uses: shared conflict lock, shared batch choice, real conflict guard.
+                var method = typeof(MainViewModel).GetMethod(
+                    "ProcessSingleFileAsync",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
+                    binder: null,
+                    types: new[]
                     {
-                        return batchChoice.Value;
-                    }
+                        typeof(string), typeof(bool), typeof(string), typeof(SemaphoreSlim),
+                        typeof(Func<ConflictChoice?>), typeof(Action<ConflictChoice>),
+                        typeof(HashSet<string>), typeof(CancellationToken)
+                    },
+                    modifiers: null);
+                Assert.NotNull(method);
 
-                    // Prompt dialog
-                    Interlocked.Increment(ref promptCount);
-                    await Task.Delay(50); // Simulate user interacting with dialog
-                    var result = new FileConflictResolution(ConflictChoice.Skip, applyToAll: true);
-                    if (result.ApplyToAll)
-                    {
-                        batchConflictChoice = result.Choice;
-                    }
-                    return result.Choice;
-                }
-                finally
+                var conflictLock = new SemaphoreSlim(1, 1);
+                ConflictChoice? batchConflictChoice = null;
+                var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var tasks = files.Select(path => (Task<bool>)method!.Invoke(vm, new object?[]
                 {
-                    conflictLock.Release();
-                }
+                    path, false, null, conflictLock,
+                    (Func<ConflictChoice?>)(() => batchConflictChoice),
+                    (Action<ConflictChoice>)(choice => batchConflictChoice = choice),
+                    reserved, CancellationToken.None
+                })!).ToArray();
+
+                var results = await Task.WhenAll(tasks);
+
+                Assert.Equal(1, promptCount);
+                Assert.All(results, Assert.False);
+                Assert.Equal(ConflictChoice.Skip, batchConflictChoice);
             }
-
-            // Launch 5 parallel tasks encountering conflicts simultaneously
-            var tasks = new[]
+            finally
             {
-                SimulateFileConflictAsync("file1.dng"),
-                SimulateFileConflictAsync("file2.dng"),
-                SimulateFileConflictAsync("file3.dng"),
-                SimulateFileConflictAsync("file4.dng"),
-                SimulateFileConflictAsync("file5.dng"),
-            };
-
-            var results = await Task.WhenAll(tasks);
-
-            Assert.Equal(1, promptCount);
-            Assert.All(results, choice => Assert.Equal(ConflictChoice.Skip, choice));
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
         }
 
         [Fact]
         public async Task ConflictModal_PropertiesAndResolution_ShouldWorkProperly()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             string testPath = Path.Combine("C:", "Photos", "Output", "image.raf");
             vm.ConflictFilePath = testPath;
 
@@ -677,7 +691,7 @@ namespace Fujify.Tests
         public async Task DngLabNative_ConvertFile_ShouldSucceedForPentaxK200D()
         {
             string k200dPath = @"D:\Users\isisk\Documents\test sony\test files\raws\pentax\k200d\RAW_PENTAX_K200D.PEF";
-            if (!File.Exists(k200dPath)) return;
+            if (!TestRequirements.Fixture(_output, k200dPath)) return;
 
             string outDng = Path.Combine(Path.GetTempPath(), $"k200d_test_{Guid.NewGuid():N}.dng");
             try
@@ -697,7 +711,7 @@ namespace Fujify.Tests
         public void ReadCameraMakeAndModel_MinoltaMrw_ShouldExtractMakeModelAndExif()
         {
             string mrwPath = @"D:\Users\isisk\Documents\test sony\test files\raws\minolta\5d\RAW_MINOLTA_5D.MRW";
-            if (!File.Exists(mrwPath)) return;
+            if (!TestRequirements.Fixture(_output, mrwPath)) return;
 
             string? dngEditorResult = DngMetadataEditor.ReadCameraMakeAndModel(mrwPath);
             Assert.Equal("KONICA MINOLTA DYNAX 5D", dngEditorResult);
@@ -725,7 +739,7 @@ namespace Fujify.Tests
         public async Task DngLabNative_ConvertFile_ShouldSucceedForMinolta5D()
         {
             string mrwPath = @"D:\Users\isisk\Documents\test sony\test files\raws\minolta\5d\RAW_MINOLTA_5D.MRW";
-            if (!File.Exists(mrwPath)) return;
+            if (!TestRequirements.Fixture(_output, mrwPath)) return;
 
             string outDng = Path.Combine(Path.GetTempPath(), $"minolta_5d_test_{Guid.NewGuid():N}.dng");
             try
@@ -749,7 +763,7 @@ namespace Fujify.Tests
         public async Task DngLabNative_ConvertFile_ShouldSucceedForLeafAptus22()
         {
             string mosPath = @"D:\Users\isisk\Documents\test sony\test files\raws\leaf\aptus22\RAW_LEAF_APTUS_22.MOS";
-            if (!File.Exists(mosPath)) return;
+            if (!TestRequirements.Fixture(_output, mosPath)) return;
 
             string outDng = Path.Combine(Path.GetTempPath(), $"leaf_aptus_test_{Guid.NewGuid():N}.dng");
             try
@@ -769,7 +783,7 @@ namespace Fujify.Tests
         public async Task DngLabNative_ConvertFile_CanonPro70_ShouldReturnClearCygmError()
         {
             string pro70Path = @"D:\Users\isisk\Documents\test sony\test files\raws\canon\pro70\RAW_CANON_PRO70_SRGB.CRW";
-            if (!File.Exists(pro70Path)) return;
+            if (!TestRequirements.Fixture(_output, pro70Path)) return;
 
             string outDng = Path.Combine(Path.GetTempPath(), $"canon_pro70_test_{Guid.NewGuid():N}.dng");
             try

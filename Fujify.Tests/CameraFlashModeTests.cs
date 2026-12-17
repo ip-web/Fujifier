@@ -305,8 +305,7 @@ namespace Fujify.Tests
         [Fact]
         public void FlashTile_UsesThreeWaySelector_WithNoLegacyOnOffFlag()
         {
-            string viewPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
-                "..", "..", "..", "..", "Fujify", "Views", "PhotoCameraView.axaml"));
+            string viewPath = Path.Combine(AppContext.BaseDirectory, "TestContent", "PhotoCameraView.axaml");
             Assert.True(File.Exists(viewPath), $"camera view markup not found at {viewPath}");
             string text = File.ReadAllText(viewPath);
             Assert.DoesNotContain("FlashEnabled", text);

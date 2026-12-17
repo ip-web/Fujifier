@@ -52,8 +52,7 @@ namespace Fujify.Tests
         private static readonly XNamespace Xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
 
         private static string PhotoCameraViewAxamlPath =>
-            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
-                "..", "..", "..", "..", "Fujify", "Views", "PhotoCameraView.axaml"));
+            Path.Combine(AppContext.BaseDirectory, "TestContent", "PhotoCameraView.axaml");
 
         private static XDocument LoadCameraViewAxaml()
         {

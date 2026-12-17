@@ -268,6 +268,65 @@ namespace Fujify.Tests
             }
         }
 
+        [Fact]
+        public void PortableTrash_WhenDescriptorPublishFails_RestoresOriginalAndLeavesNoOrphan()
+        {
+            string root = NewDir("portable-fail");
+            string trashRoot = Path.Combine(root, "Trash");
+            string sourceDir = NewDir("portable-fail-src");
+            string source = Path.Combine(sourceDir, "original.DNG");
+            File.WriteAllBytes(source, Bytes("ORIGINAL"));
+
+            bool result = FileTrashHelper.SendToTrashPortable(
+                source, trashRoot, (_, _) => throw new IOException("forced descriptor publish failure"));
+
+            Assert.False(result);
+            Assert.True(File.Exists(source),
+                "the original must be restored to its source after a failed descriptor publish");
+            Assert.Equal(Bytes("ORIGINAL"), File.ReadAllBytes(source));
+            Assert.Empty(Directory.GetFiles(trashRoot, "*", SearchOption.AllDirectories));
+        }
+
+        [Fact]
+        public void PortableTrash_WhenDescriptorPublishes_MovesFileAndWritesValidDescriptor()
+        {
+            string root = NewDir("portable-ok");
+            string trashRoot = Path.Combine(root, "Trash");
+            string sourceDir = NewDir("portable-ok-src");
+            string source = Path.Combine(sourceDir, "original.DNG");
+            byte[] content = Bytes("ORIGINAL");
+            File.WriteAllBytes(source, content);
+            string fullSource = Path.GetFullPath(source);
+
+            bool result = FileTrashHelper.SendToTrashPortable(source, trashRoot, File.Move);
+
+            Assert.True(result);
+            Assert.False(File.Exists(source));
+            string target = Path.Combine(trashRoot, "files", "original.DNG");
+            string infoPath = Path.Combine(trashRoot, "info", "original.DNG.trashinfo");
+            Assert.True(File.Exists(target));
+            Assert.Equal(content, File.ReadAllBytes(target));
+            Assert.True(File.Exists(infoPath));
+            string[] lines = File.ReadAllLines(infoPath);
+            Assert.Equal(3, lines.Length);
+            Assert.Equal("[Trash Info]", lines[0]);
+            Assert.Equal("Path=" + Uri.EscapeDataString(fullSource), lines[1]);
+            Assert.Matches(@"^DeletionDate=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$", lines[2]);
+            Assert.Single(Directory.GetFiles(Path.Combine(trashRoot, "info")));
+            Assert.Single(Directory.GetFiles(Path.Combine(trashRoot, "files")));
+        }
+
+        [Fact]
+        public void PortableTrash_WhenSourceIsGone_ReturnsFalseWithoutTouchingTheTrashRoot()
+        {
+            string root = NewDir("portable-gone");
+            string trashRoot = Path.Combine(root, "Trash");
+            string source = Path.Combine(NewDir("portable-gone-src"), "gone.DNG");
+
+            Assert.False(FileTrashHelper.SendToTrashPortable(source, trashRoot, File.Move));
+            Assert.False(Directory.Exists(trashRoot));
+        }
+
         private sealed class StubRawConverter : IRawConverterService
         {
             public bool Succeeds { get; init; } = true;

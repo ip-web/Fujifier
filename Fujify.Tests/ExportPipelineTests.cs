@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -197,6 +198,75 @@ namespace Fujify.Tests
                 Assert.NotNull(decoded);
                 Assert.Equal(8, decoded!.Width);
             }
+        }
+
+        [Fact]
+        public void ImageExportEncoders_JpegIccApp2Segments_DeclareTheirLengthAndReassembleByteForByte()
+        {
+            using var bitmap = new SKBitmap(8, 8);
+            bitmap.Erase(new SKColor(120, 180, 90));
+            using var image = SKImage.FromBitmap(bitmap);
+            byte[] jpeg;
+            using (var data = image.Encode(SKEncodedImageFormat.Jpeg, 92))
+            {
+                jpeg = data.ToArray();
+            }
+
+            byte[] generatedIcc = ExportColorProfiles.GetIcc(ExportColorSpace.AdobeRgb);
+            byte[] largeProfile = new byte[70000]; // two APP2 chunks
+            for (int i = 0; i < largeProfile.Length; i++)
+            {
+                largeProfile[i] = (byte)(i * 37 + 11);
+            }
+
+            foreach (byte[] profile in new[] { generatedIcc, largeProfile })
+            {
+                byte[] tagged = ImageExportEncoders.InjectJpegIccProfile(jpeg, profile);
+                Assert.Equal(profile, ReadIccChunks(tagged, profile.Length));
+            }
+        }
+
+        private static byte[] ReadIccChunks(byte[] jpeg, int expectedSize)
+        {
+            var chunks = new SortedDictionary<int, byte[]>();
+            int total = 0;
+            int pos = 2;
+            while (pos + 4 <= jpeg.Length)
+            {
+                if (jpeg[pos] != 0xFF)
+                {
+                    pos++;
+                    continue;
+                }
+                byte marker = jpeg[pos + 1];
+                if (marker == 0xD9 || marker == 0xDA)
+                {
+                    break;
+                }
+                if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7))
+                {
+                    pos += 2;
+                    continue;
+                }
+                int length = (jpeg[pos + 2] << 8) | jpeg[pos + 3];
+                Assert.True(length >= 2, "a JPEG segment length includes its own two bytes");
+                Assert.True(pos + 2 + length <= jpeg.Length, "a JPEG segment must stay inside the file");
+                if (marker == 0xE2 && length >= 16 &&
+                    Encoding.ASCII.GetString(jpeg, pos + 4, 12) == "ICC_PROFILE\0")
+                {
+                    int sequence = jpeg[pos + 16];
+                    int count = jpeg[pos + 17];
+                    Assert.InRange(sequence, 1, count);
+                    chunks[sequence] = jpeg.AsSpan(pos + 18, length - 16).ToArray();
+                    total += length - 16;
+                }
+                pos += 2 + length;
+            }
+
+            Assert.NotEmpty(chunks);
+            Assert.Equal(expectedSize, total);
+            Assert.Equal(chunks.Count, chunks.Keys.Max());
+            return chunks.Values.SelectMany(chunk => chunk).ToArray();
         }
     }
 }

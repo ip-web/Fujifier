@@ -37,7 +37,14 @@ namespace Fujify.Services
         int Height,
         string? ErrorMessage);
 
-    public record RafConversionResult(bool Success, string? OutputRafPath, string? ErrorMessage);
+    public record RafConversionResult(bool Success, string? OutputRafPath, string? ErrorMessage)
+    {
+        /// <summary>
+        /// Non-fatal problem with an otherwise usable output (for example a failed metadata
+        /// migration). Success stays true so the caller does not roll back a valid RAF.
+        /// </summary>
+        public string? Warning { get; init; }
+    }
 
     public interface IRafConverterService
     {

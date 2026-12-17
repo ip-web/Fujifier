@@ -222,7 +222,21 @@ fn texts(node: &roxmltree::Node, tag: &str) -> Vec<String> {
 }
 
 fn number(node: &roxmltree::Node, name: &str) -> Option<f32> {
-    node.attribute(name)?.trim().parse().ok()
+    node.attribute(name)?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|v: &f32| v.is_finite())
+}
+
+/// A `<cropfactor>` child: a finite number in a plausible range. Zero,
+/// negative, infinite and NaN would divide a correction's radii to
+/// nothing, so an entry with one is refused whole.
+fn crop_factor(node: &roxmltree::Node) -> Option<f32> {
+    child_text(node, "cropfactor")?
+        .parse()
+        .ok()
+        .filter(|c: &f32| c.is_finite() && (0.1..=100.0).contains(c))
 }
 
 fn camera(node: &roxmltree::Node) -> Option<Camera> {
@@ -236,7 +250,7 @@ fn camera(node: &roxmltree::Node) -> Option<Camera> {
         maker_aliases,
         models,
         mount: child_text(node, "mount")?.to_string(),
-        crop_factor: child_text(node, "cropfactor")?.parse().ok()?,
+        crop_factor: crop_factor(node)?,
     })
 }
 
@@ -269,7 +283,7 @@ fn lens(node: &roxmltree::Node) -> Option<Lens> {
             .filter_map(|n| n.text())
             .map(|s| s.trim().to_string())
             .collect(),
-        crop_factor: child_text(node, "cropfactor")?.parse().ok()?,
+        crop_factor: crop_factor(node)?,
         aspect_ratio,
         kind,
         distortion: Vec::new(),
@@ -278,7 +292,7 @@ fn lens(node: &roxmltree::Node) -> Option<Lens> {
     };
     if let Some(cal) = node.children().find(|n| n.has_tag_name("calibration")) {
         for c in cal.children().filter(|n| n.is_element()) {
-            let Some(focal) = number(&c, "focal") else {
+            let Some(focal) = number(&c, "focal").filter(|f| *f > 0.0) else {
                 continue;
             };
             match c.tag_name().name() {
@@ -309,7 +323,7 @@ fn lens(node: &roxmltree::Node) -> Option<Lens> {
                     };
                     lens.distortion.push(DistortionCalibration {
                         focal,
-                        real_focal: number(&c, "real-focal"),
+                        real_focal: number(&c, "real-focal").filter(|f| *f > 0.0),
                         model,
                     });
                 }
@@ -373,12 +387,16 @@ fn lens(node: &roxmltree::Node) -> Option<Lens> {
 
 /// "3:2" or "1.5".
 fn parse_ratio(s: &str) -> Option<f32> {
-    if let Some((w, h)) = s.split_once(':') {
+    let ratio = if let Some((w, h)) = s.split_once(':') {
         let (w, h): (f32, f32) = (w.trim().parse().ok()?, h.trim().parse().ok()?);
-        (h > 0.0).then(|| w / h)
+        if !(w > 0.0 && h > 0.0) {
+            return None;
+        }
+        w / h
     } else {
-        s.trim().parse().ok()
-    }
+        s.trim().parse().ok()?
+    };
+    (ratio.is_finite() && ratio > 0.0).then_some(ratio)
 }
 
 impl Camera {
@@ -562,5 +580,125 @@ mod tests {
         assert_eq!(fish.distortion[0].real_focal, Some(7.9));
         assert_eq!(parse_ratio("4:3"), Some(4.0 / 3.0));
         assert_eq!(parse_ratio("1.5"), Some(1.5));
+    }
+
+    #[test]
+    fn a_bad_crop_factor_or_focal_length_is_refused_and_the_good_entries_survive() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<lensdatabase version="2">
+    <camera>
+        <maker>Canon</maker>
+        <model>Canon EOS Zero</model>
+        <mount>Canon RF</mount>
+        <cropfactor>0</cropfactor>
+    </camera>
+    <camera>
+        <maker>Canon</maker>
+        <model>Canon EOS Minus</model>
+        <mount>Canon RF</mount>
+        <cropfactor>-1</cropfactor>
+    </camera>
+    <camera>
+        <maker>Canon</maker>
+        <model>Canon EOS Nan</model>
+        <mount>Canon RF</mount>
+        <cropfactor>NaN</cropfactor>
+    </camera>
+    <camera>
+        <maker>Canon</maker>
+        <model>Canon EOS Inf</model>
+        <mount>Canon RF</mount>
+        <cropfactor>inf</cropfactor>
+    </camera>
+    <camera>
+        <maker>Canon</maker>
+        <model>Canon EOS R6</model>
+        <mount>Canon RF</mount>
+        <cropfactor>1.0</cropfactor>
+    </camera>
+    <lens>
+        <maker>Canon</maker>
+        <model>Canon RF 50mm F1.8 STM</model>
+        <mount>Canon RF</mount>
+        <cropfactor>1.0</cropfactor>
+        <aspect-ratio>4:3</aspect-ratio>
+        <calibration>
+            <distortion model="poly3" focal="NaN" k1="-0.01"/>
+            <distortion model="poly3" focal="0" k1="-0.01"/>
+            <distortion model="poly3" focal="-50" k1="-0.01"/>
+            <distortion model="poly3" focal="50" k1="0.02"/>
+            <tca model="linear" focal="50" kr="NaN" kb="0.999"/>
+            <vignetting model="pa" focal="50" aperture="2" distance="10" k1="-0.3" k2="0.1" k3="0"/>
+        </calibration>
+    </lens>
+    <lens>
+        <maker>Canon</maker>
+        <model>Canon RF Zero</model>
+        <mount>Canon RF</mount>
+        <cropfactor>0</cropfactor>
+        <calibration>
+            <distortion model="poly3" focal="50" k1="-0.01"/>
+        </calibration>
+    </lens>
+</lensdatabase>"#;
+        let mut db = Database::default();
+        db.read_xml(xml).unwrap();
+        // The four impossible crop factors leave no body; the good one
+        // is kept.
+        assert_eq!(db.cameras.len(), 1);
+        assert_eq!(db.cameras[0].crop_factor, 1.0);
+        // The zero-crop lens is refused whole; the good lens keeps its
+        // good calibration and drops the impossible focal lengths.
+        assert_eq!(db.lenses.len(), 1);
+        let lens = &db.lenses[0];
+        assert_eq!(lens.aspect_ratio, 4.0 / 3.0);
+        assert_eq!(lens.distortion.len(), 1);
+        assert_eq!(lens.distortion[0].focal, 50.0);
+        // A non-finite coefficient is no number either: the linear
+        // TCA's red falls back to one, blue keeps its value.
+        assert_eq!(lens.tca[0].red, [1.0, 0.0, 0.0]);
+        assert_eq!(lens.tca[0].blue, [0.999, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_ratio_is_a_finite_positive_number() {
+        assert_eq!(parse_ratio("4:3"), Some(4.0 / 3.0));
+        assert_eq!(parse_ratio(" 1.5 "), Some(1.5));
+        for bad in [
+            "0", "-1", "NaN", "inf", "0:3", "3:0", "NaN:2", "2:NaN", "-3:-2",
+        ] {
+            assert_eq!(parse_ratio(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_directory_loads_only_the_entries_with_good_numbers() {
+        let dir = std::env::temp_dir().join(format!("greycard-lens-db-{}", std::process::id()));
+        greycard_core::testing::remove_dir_retry(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("lens.xml"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<lensdatabase version="2">
+    <camera>
+        <maker>Canon</maker>
+        <model>Canon EOS Bad</model>
+        <mount>Canon RF</mount>
+        <cropfactor>NaN</cropfactor>
+    </camera>
+    <camera>
+        <maker>Canon</maker>
+        <model>Canon EOS Good</model>
+        <mount>Canon RF</mount>
+        <cropfactor>1.5</cropfactor>
+    </camera>
+</lensdatabase>"#,
+        )
+        .unwrap();
+        let db = Database::load_dir(&dir).unwrap();
+        assert_eq!(db.cameras.len(), 1);
+        assert_eq!(db.cameras[0].models[0], "Canon EOS Good");
+        assert_eq!(db.cameras[0].crop_factor, 1.5);
+        greycard_core::testing::remove_dir_retry(&dir);
     }
 }

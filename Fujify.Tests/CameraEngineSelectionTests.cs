@@ -22,6 +22,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Tasks;
 using Fujify.Services;
 using Fujify.Services.Camera.Fotufilm;
 using Fujify.Services.PhotoEditor;
@@ -207,12 +208,7 @@ namespace Fujify.Tests
             Assert.True(prior.Length > 0);
             Assert.All(stockJsons, json => Assert.Contains("\"id\"", json));
 
-            if (!FotufilmNative.IsAvailable)
-            {
-                _output.WriteLine("SKIPPED native install: fotufilm_ffi is unavailable (" +
-                                  (FotufilmNative.LoadError ?? "no load path") + ").");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "Fotufilm", FotufilmNative.IsAvailable, FotufilmNative.LoadError)) return;
 
             var service = FotufilmService.Instance;
             Assert.True(service.InstallOnce(out string? error), error ?? "install returned false");
@@ -222,7 +218,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void RecipeResetKeepsTheEngineAndItsStockOrFilm()
+        public async Task RecipeResetKeepsTheEngineAndItsStockOrFilm()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"engine_reset_{Guid.NewGuid():N}");
             Directory.CreateDirectory(tempDir);
@@ -244,14 +240,17 @@ namespace Fujify.Tests
                     // Fotufilm: the stock survives, the edit document clears.
                     vm.SelectRenderingEngine(RenderingEngine.Fotufilm);
                     vm.SelectFotufilmStock("portra400");
-                    if (FotufilmNative.IsAvailable &&
-                        SpinWait.SpinUntil(() => vm.HasFotufilmControls, TimeSpan.FromSeconds(20)))
+                    if (FotufilmNative.IsAvailable)
                     {
-                        FotufilmControlItem push = vm.FotufilmControlGroups
-                            .SelectMany(group => group.Items)
-                            .First(item => item.Field == "push");
-                        push.Options[1].SelectCommand.Execute(null);
-                        Assert.NotNull(vm.FotufilmDocument);
+                        await vm.FotufilmControlsLoadTask.WaitAsync(TimeSpan.FromSeconds(20));
+                        if (vm.HasFotufilmControls)
+                        {
+                            FotufilmControlItem push = vm.FotufilmControlGroups
+                                .SelectMany(group => group.Items)
+                                .First(item => item.Field == "push");
+                            push.Options[1].SelectCommand.Execute(null);
+                            Assert.NotNull(vm.FotufilmDocument);
+                        }
                     }
                     vm.ResetRecipeCommand.Execute(null);
                     Assert.True(vm.IsFotufilmEngine);

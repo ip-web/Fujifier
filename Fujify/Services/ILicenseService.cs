@@ -104,6 +104,6 @@ namespace Fujify.Services
         Task<IReadOnlyList<Fujify.Models.LicenseDeviceDto>> FetchRegisteredDevicesAsync();
         Task<bool> LogoutAccountAsync();
         Task<LicenseActivationResult> VerifyCurrentLicenseAsync(bool forceNetwork = false);
-        bool VerifyLicenseKey(string licenseKey, out string? email, out string? error);
+        bool IsLicenseKeyFormatValid(string licenseKey, out string? email, out string? error);
     }
 }

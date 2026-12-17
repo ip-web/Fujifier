@@ -55,7 +55,7 @@ Run desktop via the built `Fujifier` executable (`.vscode/launch.json`). CLI: `F
 - Keep `Fujify/` platform-neutral (`OperatingSystem.Is*`/`RuntimeInformation` guards); platform code only in heads/platform services.
 
 ## Boundaries — do not modify
-- Generated/output: `bin/ obj/ dist/ release/ publish*/ build_assets/ test_files/ native/*/target/ tools/Raw2Raf/target/ Fujify.Tests/TestResults/`.
+- Generated/output: `bin/ obj/ dist/ release/ publish*/ build_assets/ native/*/target/ tools/Raw2Raf/target/ Fujify.Tests/TestResults/`. `test_files/` is local-only except the three CC0 RAW samples and their provenance README tracked for the native tests (see `test_files/README.md`); do not add other samples or generated artifacts there.
 - Vendored `tools/Raw2Raf/` (separate repo). Committed binaries `Fujify/libs/**`, `Fujify.Android/libs/**` — regenerate via cargo/scripts, never hand-edit.
 - Secrets (git-ignored; never read/expose/commit): `client_secret*.json`, `*.keystore`, `keyandroid.txt`, `admob_ids.txt`.
 - `presets/lightroom/*.xmp` are released assets — change only with intent.

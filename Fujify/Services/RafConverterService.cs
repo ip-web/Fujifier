@@ -25,6 +25,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Fujify.Common;
 
 namespace Fujify.Services
 {
@@ -69,9 +70,7 @@ namespace Fujify.Services
                     }
 
                     // In-process pure C# metadata migration (zero external process)
-                    RafMetadataModifier.InjectMetadata(outputRafPath, inputRawPath, "GFX50S II");
-
-                    return new RafConversionResult(true, outputRafPath, null);
+                    return FinalizeConvertedRaf(outputRafPath, inputRawPath);
                 }
                 catch (Exception ex)
                 {
@@ -95,7 +94,7 @@ namespace Fujify.Services
 
             try
             {
-                string arguments = BuildArguments(inputRawPath, outputRafPath, resolvedContainers, exiftoolPath);
+                var arguments = BuildArguments(inputRawPath, outputRafPath, resolvedContainers, exiftoolPath);
                 var (exitCode, output, error) = _processRunner.Run(raw2RafPath, arguments);
 
                 if (exitCode != 0 || output.Contains("[ERROR]", StringComparison.OrdinalIgnoreCase) || !File.Exists(outputRafPath))
@@ -105,9 +104,7 @@ namespace Fujify.Services
                 }
 
                 // In-process pure C# metadata migration (zero external process)
-                RafMetadataModifier.InjectMetadata(outputRafPath, inputRawPath, "GFX50S II");
-
-                return new RafConversionResult(true, outputRafPath, null);
+                return FinalizeConvertedRaf(outputRafPath, inputRawPath);
             }
             catch (Exception ex)
             {
@@ -144,9 +141,7 @@ namespace Fujify.Services
                     }
 
                     // In-process pure C# metadata migration (zero external process)
-                    RafMetadataModifier.InjectMetadata(outputRafPath, inputRawPath, "GFX50S II");
-
-                    return new RafConversionResult(true, outputRafPath, null);
+                    return FinalizeConvertedRaf(outputRafPath, inputRawPath);
                 }
                 catch (OperationCanceledException)
                 {
@@ -174,7 +169,7 @@ namespace Fujify.Services
 
             try
             {
-                string arguments = BuildArguments(inputRawPath, outputRafPath, resolvedContainers, exiftoolPath);
+                var arguments = BuildArguments(inputRawPath, outputRafPath, resolvedContainers, exiftoolPath);
                 var (exitCode, output, error) = await _processRunner.RunAsync(raw2RafPath, arguments, cancellationToken);
 
                 if (exitCode != 0 || output.Contains("[ERROR]", StringComparison.OrdinalIgnoreCase) || !File.Exists(outputRafPath))
@@ -184,9 +179,7 @@ namespace Fujify.Services
                 }
 
                 // In-process pure C# metadata migration (zero external process)
-                RafMetadataModifier.InjectMetadata(outputRafPath, inputRawPath, "GFX50S II");
-
-                return new RafConversionResult(true, outputRafPath, null);
+                return FinalizeConvertedRaf(outputRafPath, inputRawPath);
             }
             catch (OperationCanceledException)
             {
@@ -198,8 +191,35 @@ namespace Fujify.Services
             }
         }
 
+        /// <summary>
+        /// Runs the metadata migration on a successfully converted RAF. A migration failure
+        /// must not fail the conversion (the RAF itself is valid and the caller would delete
+        /// it on failure), but it must not be silent either: surface it as a warning and log it.
+        /// </summary>
+        internal static RafConversionResult FinalizeConvertedRaf(string outputRafPath, string inputRawPath)
+        {
+            if (RafMetadataModifier.InjectMetadata(outputRafPath, inputRawPath, "GFX50S II"))
+            {
+                return new RafConversionResult(true, outputRafPath, null);
+            }
+
+            const string warning = "Metadata migration failed; the converted RAF is kept but may show the donor camera metadata.";
+            AppLog.Warn("RafConverter", $"{warning} Output: '{Path.GetFileName(outputRafPath)}'");
+            return new RafConversionResult(true, outputRafPath, null) { Warning = warning };
+        }
+
+        /// <summary>Test hook: redirect the persistent container store to a
+        /// temporary directory so tests never write into the user's AppData.</summary>
+        internal static string? ContainersDirectoryOverrideForTests { get; set; }
+
         public static string GetContainersDirectory()
         {
+            string? overrideDir = ContainersDirectoryOverrideForTests;
+            if (!string.IsNullOrWhiteSpace(overrideDir))
+            {
+                Directory.CreateDirectory(overrideDir);
+                return overrideDir;
+            }
             try
             {
                 string baseDir = OperatingSystem.IsIOS() || OperatingSystem.IsAndroid()
@@ -314,25 +334,28 @@ namespace Fujify.Services
             return containerArg.Trim();
         }
 
-        private static string BuildArguments(string inputRawPath, string outputRafPath, string containerArg, string? exiftoolPath)
+        private static List<string> BuildArguments(string inputRawPath, string outputRafPath, string containerArg, string? exiftoolPath)
         {
             var containers = containerArg.Split(new[] { ';', '|', ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            var sb = new StringBuilder();
+            var arguments = new List<string>();
 
             foreach (var rawC in containers)
             {
                 string c = rawC.Trim('\"', '\'', ' ');
                 if (!string.IsNullOrWhiteSpace(c))
                 {
-                    sb.Append($"--container \"{c}\" ");
+                    arguments.Add("--container");
+                    arguments.Add(c);
                 }
             }
 
-            sb.Append("--auto-container ");
-            sb.Append("--non-gfx-model \"GFX50S II\" ");
-            sb.Append("--no-metadata ");
-            sb.Append($"\"{inputRawPath}\" \"{outputRafPath}\"");
-            return sb.ToString().Trim();
+            arguments.Add("--auto-container");
+            arguments.Add("--non-gfx-model");
+            arguments.Add("GFX50S II");
+            arguments.Add("--no-metadata");
+            arguments.Add(inputRawPath);
+            arguments.Add(outputRafPath);
+            return arguments;
         }
 
         public static string? FindRaw2RafPath()
@@ -396,6 +419,9 @@ namespace Fujify.Services
             return null;
         }
 
+        /// <summary>Defensive cap for the CFA Meta Directory length read from a RAF header.</summary>
+        internal const uint MaxCfaMetaDirectoryBytes = 32 * 1024 * 1024;
+
         public RafContainerInspection InspectContainer(string rafFilePath)
         {
             return InspectContainerStatic(rafFilePath);
@@ -439,7 +465,11 @@ namespace Fujify.Services
                 uint metaOff = (uint)((header[0x5C] << 24) | (header[0x5D] << 16) | (header[0x5E] << 8) | header[0x5F]);
                 uint metaLen = (uint)((header[0x60] << 24) | (header[0x61] << 16) | (header[0x62] << 8) | header[0x63]);
 
-                if (metaOff == 0 || metaLen < 4 || metaOff + metaLen > fs.Length)
+                // Compare in ulong: metaOff + metaLen is uint arithmetic and wraps for a crafted
+                // header (e.g. 0x100 + 0xFFFFFF00), letting a huge metaLen pass. Cap metaLen too:
+                // a real CFA Meta Directory is a few kB, so 32 MiB is already very generous.
+                if (metaOff == 0 || metaLen < 4 || metaLen > MaxCfaMetaDirectoryBytes ||
+                    (ulong)metaOff + metaLen > (ulong)fs.Length)
                 {
                     return new RafContainerInspection(false, RafSensorType.Invalid, model, 0, 0, "Invalid CFA Meta Directory offset or length.");
                 }
@@ -594,7 +624,7 @@ namespace Fujify.Services
                     Directory.CreateDirectory(outDir);
                 }
 
-                if (!string.Equals(Path.GetFullPath(inputRafPath), Path.GetFullPath(outputRafPath), StringComparison.OrdinalIgnoreCase))
+                if (!PathUtil.PathEquals(inputRafPath, outputRafPath))
                 {
                     File.Copy(inputRafPath, outputRafPath, overwrite: true);
                 }
@@ -614,4 +644,3 @@ namespace Fujify.Services
         }
     }
 }
-

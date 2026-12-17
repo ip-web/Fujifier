@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -43,7 +43,8 @@ namespace Fujify.Tests
             Assert.True(await seam.WaitForRegionAsync(TimeSpan.FromSeconds(5)), "first zoom-in should request a region render");
             int afterFirst = seam.RegionRenderCount;
             Assert.True(afterFirst >= 1);
-            Assert.True(seam.LastRegionRequest.UseFullResolution);
+            Assert.True(seam.LastRegionRequest.HasRoi);
+            Assert.False(seam.LastRegionRequest.IsInteractiveDraft);
             Assert.Equal(16, seam.LastRegionRequest.RoiW);
 
             vm.ZoomOutCommand.Execute(null);
@@ -97,16 +98,42 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void SetCustomZoom_SameScale_DoesNotRequestRedundantRegion()
+        public void ZoomIn_FromAFitScaleAboveTheCeiling_DoesNotZoomOut()
+        {
+            var vm = CreateVm(out _, PathWithExtension(), out _);
+            vm.SetDevicePixelScale(2.0);
+            vm.SetMeasuredFitScale(6.0); // 1200% device zoom on a 2x display: above the 6.0 ceiling
+            Assert.True(vm.IsFitZoom);
+            Assert.Equal(12.0, vm.EffectiveZoomScale, 5);
+
+            vm.ZoomInCommand.Execute(null);
+            Assert.True(vm.IsFitZoom, "zoom-in above the ceiling must not jump down to 600%");
+            Assert.Equal(1.0, vm.ZoomLevel, 5);
+
+            vm.SetMeasuredFitScale(2.0); // 400% device: below the ceiling
+            vm.ZoomInCommand.Execute(null);
+            Assert.False(vm.IsFitZoom);
+            Assert.Equal(5.0, vm.ZoomLevel, 5);
+        }
+
+        [Fact]
+        public async Task SetCustomZoom_SameScale_DoesNotRequestRedundantRegion()
         {
             var vm = CreateVm(out var seam, PathWithExtension(), out _);
             vm.SetViewportRoi(0, 0, 16, 16);
 
             vm.Zoom100Command.Execute(null);
+            Assert.True(await seam.WaitForRegionAsync(TimeSpan.FromSeconds(5)),
+                "zoom to 100% should request a region render");
+            int afterZoom = seam.RegionRenderCount;
+            object? refreshBefore = GetField(vm, "_zoomRoiRefreshCts");
+            Assert.NotNull(refreshBefore);
+
             vm.SetCustomZoom(1.0);
-            // The debounce collapses same-scale calls; no assertion on count here,
-            // the freshness cases above are the regression that must fail pre-fix.
-            Assert.NotNull(seam);
+
+            // A same-scale zoom must not schedule another debounced region refresh.
+            Assert.Same(refreshBefore, GetField(vm, "_zoomRoiRefreshCts"));
+            Assert.Equal(afterZoom, seam.RegionRenderCount);
         }
 
         [Fact]
@@ -243,6 +270,13 @@ seam);
             field.SetValue(vm, value);
         }
 
+        private static object? GetField(PhotoEditorViewModel vm, string name)
+        {
+            var field = typeof(PhotoEditorViewModel).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+            if (field == null) throw new MissingFieldException(name);
+            return field.GetValue(vm);
+        }
+
         private static DecodedLinearRaw TinyRaw() =>
             new(
                 new float[64 * 64 * 3],
@@ -258,11 +292,17 @@ seam);
         private sealed class CountingFakeSeam : IRenderEngine
         {
             private RawEditParameters _edit = new();
-            private readonly SemaphoreSlim _regionGate = new(0);
+            private readonly object _regionSync = new();
+            private TaskCompletionSource _regionChanged =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private int _consumedRegionRenderCount;
             private int _regionRenderCount;
             private RenderPreviewRequest _lastRegionRequest = new();
 
-            public RenderPreviewRequest LastRegionRequest => _lastRegionRequest;
+            public RenderPreviewRequest LastRegionRequest
+            {
+                get { lock (_regionSync) { return _lastRegionRequest; } }
+            }
             public int TotalRenderCount => Volatile.Read(ref _totalRenderCount);
             public int RegionRenderCount => Volatile.Read(ref _regionRenderCount);
             private int _totalRenderCount;
@@ -281,7 +321,32 @@ seam);
                 FallbackReason: null,
                 SupportsPreview: true);
 
-            public Task<bool> WaitForRegionAsync(TimeSpan timeout) => _regionGate.WaitAsync(timeout);
+            public async Task<bool> WaitForRegionAsync(TimeSpan timeout)
+            {
+                using var cts = new CancellationTokenSource(timeout);
+                try
+                {
+                    while (true)
+                    {
+                        Task changed;
+                        lock (_regionSync)
+                        {
+                            if (_regionRenderCount > _consumedRegionRenderCount)
+                            {
+                                _consumedRegionRenderCount = _regionRenderCount;
+                                return true;
+                            }
+                            changed = _regionChanged.Task;
+                        }
+
+                        await changed.WaitAsync(cts.Token).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    return false;
+                }
+            }
 
             public Task<IOpenImage> OpenAsync(string path, RenderOpenOptions? options = null, CancellationToken ct = default) =>
                 Task.FromResult<IOpenImage>(new FakeOpenImage());
@@ -306,9 +371,14 @@ seam);
                 Interlocked.Increment(ref _totalRenderCount);
                 if (request.HasRoi)
                 {
-                    Interlocked.Increment(ref _regionRenderCount);
-                    _lastRegionRequest = request;
-                    try { _regionGate.Release(); } catch (SemaphoreFullException) { }
+                    lock (_regionSync)
+                    {
+                        _regionRenderCount++;
+                        _lastRegionRequest = request;
+                        var changed = _regionChanged;
+                        _regionChanged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                        changed.TrySetResult();
+                    }
                 }
                 var hist = new HistogramData(new int[256], new int[256], new int[256], new int[256]);
                 return Task.FromResult(new PreviewFrame(new byte[w * h * 4], w, h, 32, 0, 0, w, h, 1.0, hist));
@@ -319,7 +389,6 @@ seam);
                 RawEditParameters edit,
                 bool useFullResolution,
                 bool applyCrop,
-                bool applyStraighten,
                 CancellationToken ct = default) =>
                 Task.FromResult((8, 8));
 
@@ -366,16 +435,5 @@ seam);
             public void Dispose() { }
         }
 
-        private sealed class NoopDialogService : IDialogService
-        {
-            public Task ShowMessageAsync(Window? owner, string title, string message, bool isSuccess = true) => Task.CompletedTask;
-            public Task<bool> ShowConfirmationAsync(Window? owner, string title, string message, string? confirmText = null, string? cancelText = null) => Task.FromResult(false);
-            public Task<FileConflictResolution> PromptFileConflictAsync(Window? owner, string destinationFilePath) => Task.FromResult(new FileConflictResolution(ConflictChoice.Skip));
-            public Task<IReadOnlyList<string>> ShowOpenFileDialogAsync(Window? owner, string title, bool allowMultiple = true) => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
-            public Task<IReadOnlyList<string>> ShowOpenFolderFilesDialogAsync(Window? owner, string title, IReadOnlyCollection<string>? supportedExtensions) => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
-            public Task<string?> ShowFolderBrowserDialogAsync(Window? owner, string title) => Task.FromResult<string?>(null);
-            public Task ShowPreferencesDialogAsync(Window? owner) => Task.CompletedTask;
-            public Task ShowAboutDialogAsync(Window? owner) => Task.CompletedTask;
-        }
     }
 }

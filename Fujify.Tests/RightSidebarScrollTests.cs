@@ -20,7 +20,7 @@ namespace Fujify.Tests
         {
             try { Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
 
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.CreateSubfolder = true;
             vm.SubfolderUseOriginalName = true;
 

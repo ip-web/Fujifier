@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -28,8 +28,11 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class NativeSelfTestTests
     {
+        // Synthetic on purpose: this test passes it through a fake probe, so it
+        // must not have to change whenever the native library is rebuilt. The
+        // real library fingerprint is asserted by GreyCardNativeContractTests.
         private const string Fingerprint =
-            "b99ad6dc292dbec413e6ad4bcf847ceefb2df77c7c329294ac09b91ad5e67456";
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
         private sealed record FakeProbe(
             bool IsAvailable,
@@ -41,14 +44,14 @@ namespace Fujify.Tests
         [Fact]
         public void AvailableLibraryPrintsTheMachineLine()
         {
-            var probe = new FakeProbe(true, null, 9, Fingerprint, Fingerprint);
+            var probe = new FakeProbe(true, null, 10, Fingerprint, Fingerprint);
             var output = new StringWriter();
 
             int exitCode = NativeSelfTest.Run(probe, output);
 
             Assert.Equal(0, exitCode);
             Assert.Equal(
-                "FUJIFY_SELFTEST abi=9 fingerprint=" + Fingerprint + " engine=GreyCard",
+                "FUJIFY_SELFTEST abi=10 fingerprint=" + Fingerprint + " engine=GreyCard",
                 output.ToString().Trim());
         }
 
@@ -72,21 +75,21 @@ namespace Fujify.Tests
         [Fact]
         public void AbiMismatchFailsAndNamesBothVersions()
         {
-            var probe = new FakeProbe(true, null, 8, Fingerprint, Fingerprint);
+            var probe = new FakeProbe(true, null, 9, Fingerprint, Fingerprint);
             var output = new StringWriter();
 
             int exitCode = NativeSelfTest.Run(probe, output);
 
             Assert.Equal(1, exitCode);
             string line = output.ToString().Trim();
-            Assert.Contains("abi=8", line);
-            Assert.Contains("expected=9", line);
+            Assert.Contains("abi=9", line);
+            Assert.Contains("expected=10", line);
         }
 
         [Fact]
         public void FingerprintMismatchFailsAndNamesBothValues()
         {
-            var probe = new FakeProbe(true, null, 9, "aaaa", Fingerprint);
+            var probe = new FakeProbe(true, null, 10, "aaaa", Fingerprint);
             var output = new StringWriter();
 
             int exitCode = NativeSelfTest.Run(probe, output);
@@ -100,7 +103,7 @@ namespace Fujify.Tests
         [Fact]
         public void MissingFingerprintFails()
         {
-            var probe = new FakeProbe(true, null, 9, null, Fingerprint);
+            var probe = new FakeProbe(true, null, 10, null, Fingerprint);
             var outcome = NativeSelfTest.Evaluate(probe);
 
             Assert.False(outcome.Ok);

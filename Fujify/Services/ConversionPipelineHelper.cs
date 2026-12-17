@@ -189,15 +189,28 @@ namespace Fujify.Services
                             TrashOriginalOrThrow(sourceForPatch);
                         }
                     }
-                    catch
+                    catch (Exception ex)
                     {
+                        var rollbackErrors = new List<string>();
                         if (!destinationPreExisted && !destinationIsSource && File.Exists(finalDestFilePath))
                         {
-                            try { File.Delete(finalDestFilePath); } catch { }
+                            TryRollback(
+                                rollbackErrors,
+                                $"delete the partial output '{finalDestFilePath}'",
+                                () => File.Delete(finalDestFilePath));
                         }
                         if (isExactSameFilePath && createBackup && isSameFolder && File.Exists(sourceForPatch) && !File.Exists(filePath))
                         {
-                            try { File.Move(sourceForPatch, filePath); } catch { }
+                            TryRollback(
+                                rollbackErrors,
+                                $"restore the original from '{sourceForPatch}' to '{filePath}'",
+                                () => File.Move(sourceForPatch, filePath));
+                        }
+                        if (rollbackErrors.Count > 0 && ex is not OperationCanceledException)
+                        {
+                            throw new InvalidOperationException(
+                                $"{ex.Message} Cleanup after the failed conversion also failed: {string.Join("; ", rollbackErrors)}",
+                                ex);
                         }
                         throw;
                     }
@@ -220,11 +233,16 @@ namespace Fujify.Services
                 var rafResult = await rafConverterService.ConvertToRafAsync(filePath, finalDestFilePath, resolvedContainer, null, ct);
                 if (!rafResult.Success || string.IsNullOrEmpty(rafResult.OutputRafPath))
                 {
+                    var rollbackErrors = new List<string>();
                     if (!convertedDestPreExisted && !convertedDestIsSource && File.Exists(finalDestFilePath))
                     {
-                        try { File.Delete(finalDestFilePath); } catch { }
+                        TryRollback(
+                            rollbackErrors,
+                            $"delete the partial output '{finalDestFilePath}'",
+                            () => File.Delete(finalDestFilePath));
                     }
-                    throw new InvalidOperationException(rafResult.ErrorMessage ?? "Conversion to RAF failed");
+                    throw new InvalidOperationException(
+                        (rafResult.ErrorMessage ?? "Conversion to RAF failed") + FormatRollbackErrors(rollbackErrors));
                 }
 
                 if (request.VerifyFileIntegrity)
@@ -234,11 +252,15 @@ namespace Fujify.Services
                     if (!integrity.IsValid)
                     {
                         string err = $"File integrity check failed: {integrity.ErrorMessage}";
+                        var rollbackErrors = new List<string>();
                         if (!convertedDestPreExisted && !convertedDestIsSource && File.Exists(finalDestFilePath))
                         {
-                            try { File.Delete(finalDestFilePath); } catch { }
+                            TryRollback(
+                                rollbackErrors,
+                                $"delete the invalid output '{finalDestFilePath}'",
+                                () => File.Delete(finalDestFilePath));
                         }
-                        throw new InvalidOperationException(err);
+                        throw new InvalidOperationException(err + FormatRollbackErrors(rollbackErrors));
                     }
                 }
 
@@ -248,11 +270,21 @@ namespace Fujify.Services
                     {
                         TrashOriginalOrThrow(filePath);
                     }
-                    catch
+                    catch (Exception ex)
                     {
+                        var rollbackErrors = new List<string>();
                         if (!convertedDestPreExisted && File.Exists(finalDestFilePath))
                         {
-                            try { File.Delete(finalDestFilePath); } catch { }
+                            TryRollback(
+                                rollbackErrors,
+                                $"delete the output '{finalDestFilePath}' after the original could not be trashed",
+                                () => File.Delete(finalDestFilePath));
+                        }
+                        if (rollbackErrors.Count > 0 && ex is not OperationCanceledException)
+                        {
+                            throw new InvalidOperationException(
+                                $"{ex.Message} Cleanup after the failed conversion also failed: {string.Join("; ", rollbackErrors)}",
+                                ex);
                         }
                         throw;
                     }
@@ -373,22 +405,60 @@ namespace Fujify.Services
 
                 return finalDestFilePath;
             }
-            catch
+            catch (Exception ex)
             {
+                var rollbackErrors = new List<string>();
                 if (!isOriginallyDng && !dngDestinationPreExisted && !string.IsNullOrEmpty(finalDestFilePath) && File.Exists(finalDestFilePath))
                 {
-                    try { File.Delete(finalDestFilePath); } catch { }
+                    TryRollback(
+                        rollbackErrors,
+                        $"delete the partial output '{finalDestFilePath}'",
+                        () => File.Delete(finalDestFilePath));
                 }
                 if (!string.IsNullOrEmpty(tempInPlaceOutputFile) && File.Exists(tempInPlaceOutputFile))
                 {
-                    try { File.Delete(tempInPlaceOutputFile); } catch { }
+                    TryRollback(
+                        rollbackErrors,
+                        $"delete the temporary output '{tempInPlaceOutputFile}'",
+                        () => File.Delete(tempInPlaceOutputFile));
                 }
                 if (isOriginallyDng && createBackup && isSameFolder && !string.IsNullOrEmpty(origBackupPath) && File.Exists(origBackupPath) && !File.Exists(filePath))
                 {
-                    try { File.Move(origBackupPath, filePath); } catch { }
+                    TryRollback(
+                        rollbackErrors,
+                        $"restore the original from '{origBackupPath}' to '{filePath}'",
+                        () => File.Move(origBackupPath, filePath));
+                }
+                if (rollbackErrors.Count > 0 && ex is not OperationCanceledException)
+                {
+                    throw new InvalidOperationException(
+                        $"{ex.Message} Cleanup after the failed conversion also failed: {string.Join("; ", rollbackErrors)}",
+                        ex);
                 }
                 throw;
             }
         }
+
+        /// <summary>
+        /// Runs one rollback step and records its failure instead of losing it: a cleanup
+        /// that fails after a conversion error is appended to the error the user sees.
+        /// </summary>
+        private static void TryRollback(List<string> errors, string description, Action action)
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"{description}: {ex.Message}");
+                AppLog.Warn("Conversion", $"Rollback step failed - {description}", ex);
+            }
+        }
+
+        private static string FormatRollbackErrors(IReadOnlyList<string> errors) =>
+            errors.Count == 0
+                ? string.Empty
+                : $" Cleanup after the failed conversion also failed: {string.Join("; ", errors)}";
     }
 }

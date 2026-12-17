@@ -20,8 +20,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Runtime.CompilerServices;
-using System.Threading;
 using System.Threading.Tasks;
 using SkiaSharp;
 
@@ -35,9 +33,6 @@ namespace Fujify.Services.PhotoEditor
     internal static class RenderSupport
     {
         internal const float MiddleGray = 0.18f;
-        internal const int ToneLutSize = 4097;
-        internal const float ToneLutMaxEv = 32f;
-        internal const int DisplayToneLutSize = 1025;
         internal const int ToneCurveLutSteps = 1024;
 
         public static DecodedLinearRaw DownsampleLinearRaw(DecodedLinearRaw src, int maxEdge = 120)
@@ -93,67 +88,6 @@ namespace Fujify.Services.PhotoEditor
                 src.WbCoeffs, src.CamToSrgb,
                 src.BaselineExposureEv, src.Orientation, src.IsMonochrome);
         }
-
-        public static DecodedLinearRaw ResampleRegionLinearRaw(
-            DecodedLinearRaw src,
-            int roiX,
-            int roiY,
-            int roiW,
-            int roiH,
-            int dstW,
-            int dstH,
-            CancellationToken ct = default)
-        {
-            int x0 = Math.Clamp(roiX, 0, Math.Max(0, src.Width - 1));
-            int y0 = Math.Clamp(roiY, 0, Math.Max(0, src.Height - 1));
-            int sW = Math.Clamp(roiW, 1, src.Width - x0);
-            int sH = Math.Clamp(roiH, 1, src.Height - y0);
-            dstW = Math.Clamp(dstW, 8, sW);
-            dstH = Math.Clamp(dstH, 8, sH);
-
-            float[] dst = new float[dstW * dstH * 3];
-            float[] sPx = src.Pixels;
-            int srcFullW = src.Width;
-
-            Parallel.For(0, dstH, y =>
-            {
-                if (ct.IsCancellationRequested) return;
-                int sy0 = y0 + Math.Clamp((int)Math.Floor(y * (double)sH / dstH), 0, sH - 1);
-                int sy1 = y0 + Math.Clamp((int)Math.Ceiling((y + 1) * (double)sH / dstH), sy0 - y0 + 1, sH);
-                for (int x = 0; x < dstW; x++)
-                {
-                    int sx0 = x0 + Math.Clamp((int)Math.Floor(x * (double)sW / dstW), 0, sW - 1);
-                    int sx1 = x0 + Math.Clamp((int)Math.Ceiling((x + 1) * (double)sW / dstW), sx0 - x0 + 1, sW);
-
-                    float sumR = 0f, sumG = 0f, sumB = 0f;
-                    int count = 0;
-                    for (int sy = sy0; sy < sy1; sy++)
-                    {
-                        int row = sy * srcFullW;
-                        for (int sx = sx0; sx < sx1; sx++)
-                        {
-                            int sIdx = (row + sx) * 3;
-                            sumR += sPx[sIdx];
-                            sumG += sPx[sIdx + 1];
-                            sumB += sPx[sIdx + 2];
-                            count++;
-                        }
-                    }
-
-                    float inv = count > 0 ? 1f / count : 1f;
-                    int dIdx = (y * dstW + x) * 3;
-                    dst[dIdx] = sumR * inv;
-                    dst[dIdx + 1] = sumG * inv;
-                    dst[dIdx + 2] = sumB * inv;
-                }
-            });
-
-            return new DecodedLinearRaw(
-                dst, dstW, dstH,
-                src.WbCoeffs, src.CamToSrgb,
-                src.BaselineExposureEv, src.Orientation, src.IsMonochrome);
-        }
-
         public static float ComputeBaseLiftEv(DecodedLinearRaw raw, int fujiDevelopmentDr)
         {
             float lift = raw.BaselineExposureEv;
@@ -208,8 +142,10 @@ namespace Fujify.Services.PhotoEditor
             return Math.Clamp((float)Math.Round(targetEv * 20.0) / 20f, -2.5f, 2.5f);
         }
 
-        public static DecodedLinearRaw ApplyOpticalLensCorrectionIfEnabled(DecodedLinearRaw raw, RawEditParameters p)
+        public static DecodedLinearRaw ApplyOpticalLensCorrectionIfEnabled(
+            DecodedLinearRaw raw, RawEditParameters p, out string? warning)
         {
+            warning = null;
             if (p.LensCorrectionMode == LensCorrectionMode.Off)
             {
                 return raw;
@@ -246,159 +182,9 @@ namespace Fujify.Services.PhotoEditor
                 manualCaRed: p.LensCorrectionMode == LensCorrectionMode.Manual ? p.LensManualCaRed : 0f,
                 manualCaBlue: p.LensCorrectionMode == LensCorrectionMode.Manual ? p.LensManualCaBlue : 0f,
                 manualVignette: p.LensCorrectionMode == LensCorrectionMode.Manual ? p.LensManualVignette : 0f,
-                constrainCrop: p.LensConstrainCrop);
+                p.LensConstrainCrop,
+                out warning);
         }
-
-        internal static float ComputeHighlightLastSlope(float highlights, float whites)
-        {
-            static float Amount(float val)
-            {
-                float t = MathF.Abs(val) / 100f;
-                return 0.4f * t + 0.6f * t * t;
-            }
-            float hPos = highlights > 0f ? Amount(highlights) : 0f;
-            float wPos = whites > 0f ? Amount(whites) : 0f;
-            return MathF.Pow(2f, 0.9f * hPos + 1.2f * wPos);
-        }
-
-        internal static float[] BuildHighlightCurveLut(float highlights, float whites, out float lastSlope)
-        {
-            float[] mapped = new float[ToneLutSize];
-            float step = ToneLutMaxEv / (ToneLutSize - 1);
-
-            static float Amount(float val)
-            {
-                float t = MathF.Abs(val) / 100f;
-                return 0.4f * t + 0.6f * t * t;
-            }
-
-            float hNeg = highlights < 0f ? Amount(highlights) : 0f;
-            float hPos = highlights > 0f ? Amount(highlights) : 0f;
-            float wNeg = whites < 0f ? Amount(whites) : 0f;
-            float wPos = whites > 0f ? Amount(whites) : 0f;
-
-            float prevSlope = 1f;
-            mapped[0] = 0f;
-            for (int i = 0; i < ToneLutSize; i++)
-            {
-                float axis = i * step;
-                float highZone = Smoothstep(axis / 2f);
-                float whiteZone = Smoothstep((axis - 1.75f) / 1.0f);
-                float highWindow = highZone * (1f - Smoothstep((axis - 2f) / 3f));
-                float whiteWindow = whiteZone * (1f - Smoothstep((axis - 3f) / 2.5f));
-                float reduction = 0.75f * hNeg * highWindow + wNeg * whiteWindow;
-                float slope = (0.18f + 0.82f * MathF.Pow(2f, -4f * reduction)) *
-                              MathF.Pow(2f, 0.9f * hPos * highZone + 1.2f * wPos * whiteZone);
-
-                if (i > 0)
-                {
-                    mapped[i] = mapped[i - 1] + 0.5f * (prevSlope + slope) * step;
-                }
-                prevSlope = slope;
-            }
-
-            lastSlope = prevSlope;
-            return mapped;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static float Smoothstep(float v)
-        {
-            float t = Math.Clamp(v, 0f, 1f);
-            return t * t * (3f - 2f * t);
-        }
-
-        internal static float[] BuildDisplayToneLut(float contrast, float whites, float blacks)
-        {
-            float c = Math.Clamp(contrast / 100f, -1f, 1f) * 0.78f;
-            float wAmt = Math.Clamp(whites / 100f, -1f, 1f);
-            float bAmt = Math.Clamp(blacks / 100f, -1f, 1f);
-
-            float[] perChannelLut = new float[DisplayToneLutSize];
-            const float middleGreySrgb = 0.46f;
-
-            for (int i = 0; i < DisplayToneLutSize; i++)
-            {
-                float v = i / (float)(DisplayToneLutSize - 1);
-
-                // 1. Perceptual Contrast S-curve anchored at 0, middle grey, and 1
-                if (MathF.Abs(c) > 0.001f)
-                {
-                    float sEnv = 1f - MathF.Pow(2f * v - 1f, 2f);
-                    v = Math.Clamp(v + c * 0.32f * (v - middleGreySrgb) * sEnv, 0f, 1f);
-                }
-
-                // 2. Whites: moves the display white point & upper highlights cleanly without dragging shadows
-                if (MathF.Abs(wAmt) > 0.001f)
-                {
-                    float up = Smoothstep((v - 0.36f) / 0.64f);
-                    if (wAmt > 0f)
-                    {
-                        v = Math.Clamp(v + (wAmt * 0.16f * up) * (1f - 0.35f * v), 0f, 1f);
-                        v = Math.Clamp(v * (1f + 0.12f * wAmt * up * (1f - v)), 0f, 1f);
-                    }
-                    else
-                    {
-                        v = Math.Clamp(v + wAmt * 0.18f * up * (0.45f + 0.55f * v), 0f, 1f);
-                    }
-                }
-
-                // 3. Blacks: linear-light soft-knee toe + low-tone perceptual curve (crucial for F-Log2 LUTs!)
-                if (MathF.Abs(bAmt) > 0.001f)
-                {
-                    float lin = FLog2ColorPipeline.SrgbToLinearChannel(v);
-                    if (bAmt < 0f)
-                    {
-                        float k = -bAmt * 0.052f;
-                        const float e = 0.004f;
-                        static float Soft(float x, float kk, float ee) =>
-                            0.5f * ((x - kk) + MathF.Sqrt((x - kk) * (x - kk) + ee * ee));
-
-                        float s0 = Soft(0f, k, e);
-                        float s1 = Soft(1f, k, e);
-                        float denom = MathF.Max(1e-5f, s1 - s0);
-                        lin = Math.Clamp((Soft(lin, k, e) - s0) / denom, 0f, 1f);
-                        v = FLog2ColorPipeline.LinearToSrgbChannel(lin);
-                        float lo = 1f - Smoothstep(v / 0.44f);
-                        v = Math.Clamp(v - (-bAmt) * 0.075f * lo * MathF.Min(1f, v * 2.2f), 0f, 1f);
-                    }
-                    else
-                    {
-                        float k = bAmt * 0.042f;
-                        lin = Math.Clamp(k + (1f - k) * lin, 0f, 1f);
-                        v = FLog2ColorPipeline.LinearToSrgbChannel(lin);
-                        float lo = 1f - Smoothstep(v / 0.42f);
-                        v = Math.Clamp(v + bAmt * 0.065f * lo * (1f - v), 0f, 1f);
-                    }
-                }
-
-                perChannelLut[i] = Math.Clamp(v, 0f, 1f);
-            }
-
-            return perChannelLut;
-        }
-
-        internal static void ResolveGrainParams(RawEditParameters p, out float amount, out float size, out float roughness)
-        {
-            if (p.GrainAmount > 0.5f)
-            {
-                amount = Math.Clamp(p.GrainAmount, 0f, 100f);
-                size = Math.Clamp(p.GrainSizeNumeric, 0f, 100f);
-                roughness = Math.Clamp(p.GrainRoughness, 0f, 100f);
-                return;
-            }
-            if (p.Grain != EffectStrength.Off)
-            {
-                amount = p.Grain == EffectStrength.Weak ? 32f : 65f;
-                size = p.GrainSize == GrainSizeOption.Small ? 20f : 65f;
-                roughness = 50f;
-                return;
-            }
-            amount = 0f;
-            size = 25f;
-            roughness = 50f;
-        }
-
         public static float[] BuildToneCurveLut1D(IReadOnlyList<ToneCurvePoint>? points)
         {
             var lut = new float[ToneCurveLutSteps + 1];
@@ -784,6 +570,5 @@ namespace Fujify.Services.PhotoEditor
             return quantiles;
         }
 
-        /// <summary>
     }
 }

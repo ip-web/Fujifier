@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -28,6 +28,7 @@ using Fujify.Models;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
 using Fujify.ViewModels;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -41,10 +42,18 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class GreyCardFitPreviewTests
     {
-        [Fact]
-        public void SliderTick_RendersTheFitPreviewFromTheReducedOpen()
+        private readonly ITestOutputHelper _output;
+
+        public GreyCardFitPreviewTests(ITestOutputHelper output)
         {
-            if (!DngLabNative.IsAvailable) return;
+            _output = output;
+        }
+
+        [Fact]
+        public async Task SliderTick_RendersTheFitPreviewFromTheReducedOpen()
+        {
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
+            using var dispatch = new InlineUiDispatch();
             EnsureAvalonia();
             var seam = new GreyCardSeam();
             var vm = new PhotoEditorViewModel(
@@ -56,14 +65,15 @@ seam);
             vm.SetViewportPhysicalSize(1600, 1000);
 
             var path = PathWithExtension();
-            if (path == null) return;
+            if (!TestRequirements.Fixture(_output, path)) return;
             var item = new EditorPhotoItem(path);
             vm.Photos.Add(item);
             vm.SelectedPhoto = item;
 
-            PumpUntil(
-                () => seam.FullOpened && vm.PreviewBitmap != null &&
-                      ReferenceEquals(GetField(vm, "_activeFullOpenImage"), seam.Full),
+            await seam.WaitForAsync(
+                () => seam.FullOpened &&
+                      ReferenceEquals(GetField(vm, "_activeFullOpenImage"), seam.Full) &&
+                      seam.PreviewCount > 0,
                 TimeSpan.FromSeconds(10));
             Assert.NotNull(seam.Reduced);
             Assert.NotNull(seam.Full);
@@ -75,10 +85,50 @@ seam);
             seam.ClearPreviews();
             vm.BeginInteractiveEdit();
             vm.ExposureEv = 0.5f;
-            PumpUntil(() => seam.PreviewImages.Count > 0, TimeSpan.FromSeconds(10));
+            await seam.WaitForAsync(() => seam.PreviewCount > 0, TimeSpan.FromSeconds(10));
 
-            Assert.NotEmpty(seam.PreviewImages);
-            Assert.All(seam.PreviewImages, image => Assert.Same(seam.Reduced, image));
+            IOpenImage[] previews = seam.SnapshotPreviews();
+            Assert.NotEmpty(previews);
+            Assert.All(previews, image => Assert.Same(seam.Reduced, image));
+        }
+
+        [Fact]
+        public async Task TogglingFullResolutionOff_RendersTheFitPreviewFromTheReducedOpen()
+        {
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
+            using var dispatch = new InlineUiDispatch();
+            EnsureAvalonia();
+            var seam = new GreyCardSeam();
+            var vm = new PhotoEditorViewModel(
+                new NoopDialogService(),
+                new ThumbnailService(),
+                new NoopMetadataService(),
+                seam);
+            vm.SetViewportPhysicalSize(1600, 1000);
+
+            var path = PathWithExtension();
+            if (!TestRequirements.Fixture(_output, path)) return;
+            var item = new EditorPhotoItem(path);
+            vm.Photos.Add(item);
+            vm.SelectedPhoto = item;
+
+            await seam.WaitForAsync(
+                () => seam.FullOpened &&
+                      ReferenceEquals(GetField(vm, "_activeFullOpenImage"), seam.Full) &&
+                      seam.PreviewCount > 0,
+                TimeSpan.FromSeconds(10));
+            Assert.Same(seam.Full, GetField(vm, "_activeSeamFullImage"));
+
+            // A1-009: turning the full-resolution preview off must flip the display
+            // pipeline (and therefore the seam request) back to the reduced open.
+            seam.ClearPreviews();
+            vm.IsFullResolutionPreview = false;
+            await seam.WaitForAsync(() => seam.PreviewCount > 0, TimeSpan.FromSeconds(10));
+
+            IOpenImage[] previews = seam.SnapshotPreviews();
+            Assert.NotEmpty(previews);
+            Assert.All(previews, image => Assert.Same(seam.Reduced, image));
+            Assert.Contains("(Proxy)", vm.ImageDimensionsText);
         }
 
         private static object? GetField(object target, string name)
@@ -89,28 +139,26 @@ seam);
             return field.GetValue(target);
         }
 
-        private static void PumpUntil(Func<bool> condition, TimeSpan timeout)
-        {
-            var sw = Stopwatch.StartNew();
-            while (!condition() && sw.Elapsed < timeout)
-            {
-                try { Dispatcher.UIThread.RunJobs(); } catch { }
-                Thread.Yield();
-            }
-            try { Dispatcher.UIThread.RunJobs(); } catch { }
-        }
-
-        private static bool _avaloniaReady;
-
         private static void EnsureAvalonia()
         {
-            if (_avaloniaReady) return;
-            _avaloniaReady = true;
-            try { Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
+            if (Avalonia.Application.Current == null)
+            {
+                Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting();
+            }
+            // Avalonia installs its dispatcher SynchronizationContext on this
+            // thread. This test awaits seam signals and never pumps that
+            // dispatcher, so continuations must stay on the thread pool.
+            SynchronizationContext.SetSynchronizationContext(null);
         }
 
         private static string? PathWithExtension()
         {
+            string? envRoot = Environment.GetEnvironmentVariable("FUJIFY_TEST_RAW_ROOT");
+            if (!string.IsNullOrWhiteSpace(envRoot))
+            {
+                string envCandidate = Path.Combine(envRoot, "test_files", "Nikon-Z6.NEF");
+                if (File.Exists(envCandidate)) return envCandidate;
+            }
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
             while (dir != null)
             {
@@ -126,11 +174,67 @@ seam);
 
         private sealed class GreyCardSeam : IRenderEngine
         {
+            private readonly object _gate = new();
             private RawEditParameters _edit = new();
+            private TaskCompletionSource _changed = NewSignal();
+            private volatile int _previewCount;
+            private volatile bool _fullOpened;
+            private readonly System.Collections.Generic.List<IOpenImage> _previewImages = new();
+
             public GreyCardOpenImage? Reduced { get; private set; }
             public GreyCardOpenImage? Full { get; private set; }
-            public bool FullOpened { get; private set; }
-            public System.Collections.Generic.List<IOpenImage> PreviewImages { get; } = new();
+            public bool FullOpened => _fullOpened;
+            public int PreviewCount => _previewCount;
+
+            public IOpenImage[] SnapshotPreviews()
+            {
+                lock (_gate) { return _previewImages.ToArray(); }
+            }
+
+            public async Task WaitForAsync(Func<bool> condition, TimeSpan timeout)
+            {
+                var watch = Stopwatch.StartNew();
+                while (true)
+                {
+                    Task signal;
+                    lock (_gate)
+                    {
+                        if (condition()) return;
+                        signal = _changed.Task;
+                    }
+                    if (condition()) return;
+
+                    TimeSpan remaining = timeout - watch.Elapsed;
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        Assert.True(condition(), "timed out waiting for the GreyCard seam");
+                        return;
+                    }
+                    try
+                    {
+                        await signal.WaitAsync(remaining);
+                    }
+                    catch (TimeoutException)
+                    {
+                        Assert.True(condition(), "timed out waiting for the GreyCard seam");
+                        return;
+                    }
+                }
+            }
+
+            private static TaskCompletionSource NewSignal() =>
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            private void Signal()
+            {
+                TaskCompletionSource signal;
+                lock (_gate)
+                {
+                    signal = _changed;
+                    _changed = NewSignal();
+                }
+                signal.TrySetResult();
+            }
 
             public RenderEngineKind Kind => RenderEngineKind.GreyCard;
 
@@ -146,10 +250,12 @@ seam);
                 if (options?.DecodeFullResolution == true)
                 {
                     Full = new GreyCardOpenImage(IntPtr.Zero, Metadata(4096, 3072, full: true));
-                    FullOpened = true;
+                    _fullOpened = true;
+                    Signal();
                     return Task.FromResult<IOpenImage>(Full);
                 }
                 Reduced = new GreyCardOpenImage(IntPtr.Zero, Metadata(1024, 768, full: false));
+                Signal();
                 return Task.FromResult<IOpenImage>(Reduced);
             }
 
@@ -166,7 +272,13 @@ seam);
                 CancellationToken ct = default)
             {
                 ct.ThrowIfCancellationRequested();
-                PreviewImages.Add(image);
+                Assert.IsType<GreyCardOpenImage>(image);
+                lock (_gate)
+                {
+                    _previewImages.Add(image);
+                    _previewCount = _previewImages.Count;
+                }
+                Signal();
                 int w = request.HasTargetSize ? Math.Max(1, request.TargetWidth) : 64;
                 int h = request.HasTargetSize ? Math.Max(1, request.TargetHeight) : 48;
                 var bgra = new byte[w * h * 4];
@@ -176,11 +288,18 @@ seam);
                     bgra, w, h, w * 4, 0, 0, w, h, 1.0, hist, null, request.Generation));
             }
 
-            public void ClearPreviews() => PreviewImages.Clear();
+            public void ClearPreviews()
+            {
+                lock (_gate)
+                {
+                    _previewImages.Clear();
+                    _previewCount = 0;
+                }
+            }
 
             public Task<(int Width, int Height)> GetPreviewSizeAsync(
                 IOpenImage image, RawEditParameters edit, bool useFullResolution,
-                bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
+                bool applyCrop, CancellationToken ct = default) =>
                 Task.FromResult((512, 384));
 
             public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
@@ -202,33 +321,6 @@ seam);
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
 
-        private sealed class NoopMetadataService : IMetadataService
-        {
-            public string GetCameraMakeAndModel(string filePath) => "Test Camera";
-            public int GetOrientation(string filePath) => 1;
-            public ExifData? GetExifData(string filePath) => null;
-            public MetadataResult InjectFujifilmMetadata(
-                string dngFilePath, string? outputFolder, bool createBackup, bool isOriginallyDng,
-                string? customOutputFilePath = null, string targetUniqueCameraModel = "Fujifilm X-T5",
-                string? sourceRawFilePath = null) => throw new NotSupportedException();
-            public Task<MetadataResult> InjectFujifilmMetadataAsync(
-                string dngFilePath, string? outputFolder, bool createBackup, bool isOriginallyDng,
-                string? customOutputFilePath = null, string targetUniqueCameraModel = "Fujifilm X-T5",
-                string? sourceRawFilePath = null, CancellationToken cancellationToken = default) =>
-                throw new NotSupportedException();
-            public void CleanupTemporaryFiles(string dngFilePath, bool useOutputPath, bool createBackup, bool isOriginallyDng) { }
-        }
 
-        private sealed class NoopDialogService : IDialogService
-        {
-            public Task ShowMessageAsync(Window? owner, string title, string message, bool isSuccess = true) => Task.CompletedTask;
-            public Task<bool> ShowConfirmationAsync(Window? owner, string title, string message, string? confirmText = null, string? cancelText = null) => Task.FromResult(false);
-            public Task<FileConflictResolution> PromptFileConflictAsync(Window? owner, string destinationFilePath) => Task.FromResult(new FileConflictResolution(ConflictChoice.Skip));
-            public Task<IReadOnlyList<string>> ShowOpenFileDialogAsync(Window? owner, string title, bool allowMultiple = true) => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
-            public Task<IReadOnlyList<string>> ShowOpenFolderFilesDialogAsync(Window? owner, string title, IReadOnlyCollection<string>? supportedExtensions) => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
-            public Task<string?> ShowFolderBrowserDialogAsync(Window? owner, string title) => Task.FromResult<string?>(null);
-            public Task ShowPreferencesDialogAsync(Window? owner) => Task.CompletedTask;
-            public Task ShowAboutDialogAsync(Window? owner) => Task.CompletedTask;
-        }
     }
 }

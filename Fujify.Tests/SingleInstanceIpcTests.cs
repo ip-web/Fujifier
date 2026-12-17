@@ -24,7 +24,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task SingleInstanceService_ConcurrentPayloads_DeliversAllFilesWithoutLoss()
         {
-            if (!OperatingSystem.IsWindows()) return;
+            if (!TestRequirements.Platform(null, "Windows", OperatingSystem.IsWindows())) return;
 
             string channel = $"test_{Guid.NewGuid():N}";
             SingleInstanceService.Release(channel);
@@ -65,8 +65,7 @@ namespace Fujify.Tests
                 await Task.WhenAll(sendTasks);
 
                 // Wait up to 5 seconds for debounced delivery
-                var completedTask = await Task.WhenAny(receivedTcs.Task, Task.Delay(5000));
-                Assert.Equal(receivedTcs.Task, completedTask);
+                await receivedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
                 for (int i = 0; i < totalClients; i++)
                 {
@@ -77,6 +76,41 @@ namespace Fujify.Tests
             {
                 SingleInstanceService.Release(channel);
             }
+        }
+
+        [Fact]
+        public async Task QuickProcessViewModel_RestartAfterCompletion_RaisesProcessingStateChanges()
+        {
+            var mockSettings = new MockSettingsService();
+            var vm = new QuickProcessViewModel(initialFiles: null, showOptions: false, settingsService: mockSettings);
+
+            // Empty run completes after the quiet-window delay.
+            await vm.StartAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(vm.IsCompleted);
+            Assert.False(vm.IsProcessing);
+            Assert.False(vm.IsProgressIndeterminate);
+
+            var changed = new List<string?>();
+            var completedAgain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.PropertyChanged += (s, e) =>
+            {
+                changed.Add(e.PropertyName);
+                if (e.PropertyName == nameof(QuickProcessViewModel.IsCompleted) && vm.IsCompleted)
+                {
+                    completedAgain.TrySetResult();
+                }
+            };
+
+            vm.AddFiles(Array.Empty<string>());
+
+            // The restarted run must notify the bindings (Cancel visible, Done hidden) and reset progress.
+            Assert.False(vm.IsCompleted);
+            Assert.True(vm.IsProcessing);
+            Assert.True(vm.IsProgressIndeterminate);
+            Assert.Contains(nameof(QuickProcessViewModel.IsCompleted), changed);
+            Assert.Contains(nameof(QuickProcessViewModel.IsProcessing), changed);
+
+            await completedAgain.Task.WaitAsync(TimeSpan.FromSeconds(30));
         }
 
         [Fact]

@@ -21,6 +21,7 @@ using System;
 using System.IO;
 using System.Threading.Tasks;
 using Fujify.Services.PhotoEditor;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -35,15 +36,22 @@ namespace Fujify.Tests
     [Trait("Category", "Native")]
     public class GreyCardCompareNativeTests : IClassFixture<GcAfterClassFixture>
     {
+        private readonly ITestOutputHelper _output;
+
+        public GreyCardCompareNativeTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         [Fact]
         public async Task NeutralCompare_MatchesFreshDefaults_AndDiffersFromEdited()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             string? root = Environment.GetEnvironmentVariable("FUJIFY_TEST_RAW_ROOT") ?? FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             var edited = new RawEditParameters
             {

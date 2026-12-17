@@ -18,9 +18,13 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Text;
 using System.Text.Json;
+using Fujify.Services;
 using Fujify.Services.PhotoEditor;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -28,6 +32,13 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class GreyCardEditMapperTests
     {
+        private readonly ITestOutputHelper _output;
+
+        public GreyCardEditMapperTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         [Fact]
         public void RoundTripKeepsTheNeutralSubset()
         {
@@ -94,8 +105,9 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void TwelveGeometriesAreAllEightCanonicalSymmetries()
+        public void SixteenGeometriesCollapseToEightCanonicalJsonForms()
         {
+            var canonical = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
             for (int steps = 0; steps < 4; steps++)
             foreach (bool h in new[] { false, true })
             foreach (bool v in new[] { false, true })
@@ -111,7 +123,9 @@ namespace Fujify.Tests
                 Assert.NotNull(back);
                 string twice = GreyCardEditMapper.ToJson(back!.Edit);
                 Assert.Equal(once, twice);
+                canonical.Add(once);
             }
+            Assert.Equal(8, canonical.Count);
         }
 
         [Fact]
@@ -361,6 +375,35 @@ namespace Fujify.Tests
             Assert.Equal(65f, back.Edit.PointColors[0].LumRange, 4);
             Assert.Equal(210f, back.Edit.PointColors[1].HueDeg, 4);
             Assert.Equal(-25f, back.Edit.PointColors[1].HueShift, 4);
+        }
+
+        [Fact]
+        public void OpticalEffectsRoundTrip()
+        {
+            var edit = new RawEditParameters
+            {
+                BleachBypass = 25f,
+                Fade = 40f,
+                HighlightDiffusion = 55f,
+                Halation = 70f
+            };
+
+            string json = GreyCardEditMapper.ToJson(edit);
+            using (var doc = JsonDocument.Parse(json))
+            {
+                JsonElement root = doc.RootElement;
+                Assert.Equal(0.25f, root.GetProperty("bleach_bypass").GetSingle(), 4);
+                Assert.Equal(0.40f, root.GetProperty("fade").GetSingle(), 4);
+                Assert.Equal(0.55f, root.GetProperty("highlight_diffusion").GetSingle(), 4);
+                Assert.Equal(0.70f, root.GetProperty("halation").GetSingle(), 4);
+            }
+
+            var back = GreyCardEditMapper.FromJson(json);
+            Assert.NotNull(back);
+            Assert.Equal(25f, back!.Edit.BleachBypass, 3);
+            Assert.Equal(40f, back.Edit.Fade, 3);
+            Assert.Equal(55f, back.Edit.HighlightDiffusion, 3);
+            Assert.Equal(70f, back.Edit.Halation, 3);
         }
 
         [Fact]
@@ -897,7 +940,7 @@ namespace Fujify.Tests
             Assert.Equal(-5f, geometry.GetProperty("angle").GetSingle(), 4);
             Assert.Equal(gv, geometry.GetProperty("vertical").GetSingle(), 4);
             Assert.Equal(gh, geometry.GetProperty("horizontal").GetSingle(), 4);
-            Assert.Equal(3, geometry.GetProperty("turns").GetInt32());
+            Assert.Equal(1, geometry.GetProperty("turns").GetInt32());
             Assert.True(geometry.GetProperty("flip").GetBoolean());
             JsonElement crop = geometry.GetProperty("crop");
             Assert.Equal(0.1f, crop.GetProperty("x").GetSingle(), 4);
@@ -911,6 +954,92 @@ namespace Fujify.Tests
             Assert.Equal(-40f, back.Edit.PerspectiveHorizontal, 1);
             Assert.Equal(1, back.Edit.Rotation90Steps);
             Assert.True(back.Edit.FlipHorizontal);
+        }
+
+        [Fact]
+        public void RotateThenFlipPixelsMatchTheGreyCardGeometry()
+        {
+            const int sourceWidth = 3;
+            const int sourceHeight = 2;
+            var pixels = new float[sourceWidth * sourceHeight * 3];
+            for (int i = 0; i < sourceWidth * sourceHeight; i++)
+            {
+                pixels[i * 3] = i;
+                pixels[i * 3 + 1] = i + 10;
+                pixels[i * 3 + 2] = i + 20;
+            }
+            var source = new DecodedLinearRaw(
+                pixels, sourceWidth, sourceHeight,
+                new[] { 1f, 1f, 1f },
+                new[] { 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f },
+                0f, 1, false);
+
+            for (int steps = 0; steps < 4; steps++)
+            foreach (bool flipHorizontal in new[] { false, true })
+            foreach (bool flipVertical in new[] { false, true })
+            {
+                var edit = new RawEditParameters
+                {
+                    Rotation90Steps = steps,
+                    FlipHorizontal = flipHorizontal,
+                    FlipVertical = flipVertical
+                };
+                DecodedLinearRaw intended = ImageGeometryTransform.ApplyTransform(
+                    source, edit, applyCrop: false, applyStraighten: false);
+
+                using var doc = JsonDocument.Parse(
+                    GreyCardEditMapper.ToJson(edit, frameAspect: 1.5f));
+                JsonElement geometry = doc.RootElement.GetProperty("geometry");
+                int turns = geometry.GetProperty("turns").GetInt32();
+                bool flip = geometry.GetProperty("flip").GetBoolean();
+                float[] native = MapThroughGreyCardGeometry(
+                    source, turns, flip);
+
+                Assert.Equal(intended.Width, turns % 2 == 1 ? sourceHeight : sourceWidth);
+                Assert.Equal(intended.Height, turns % 2 == 1 ? sourceWidth : sourceHeight);
+                Assert.True(
+                    intended.Pixels.AsSpan().SequenceEqual(native),
+                    $"steps {steps}, flipH {flipHorizontal}, flipV {flipVertical}");
+            }
+        }
+
+        /// <summary>The vendored Geometry::to_source with no straighten or
+        /// keystone, sampled at plane pixel centres.</summary>
+        private static float[] MapThroughGreyCardGeometry(
+            DecodedLinearRaw source, int turns, bool flip)
+        {
+            int w = source.Width;
+            int h = source.Height;
+            int planeWidth = turns % 2 == 1 ? h : w;
+            int planeHeight = turns % 2 == 1 ? w : h;
+            double[,] q = turns switch
+            {
+                1 => new double[,] { { 0, -1 }, { 1, 0 } },
+                2 => new double[,] { { -1, 0 }, { 0, -1 } },
+                3 => new double[,] { { 0, 1 }, { -1, 0 } },
+                _ => new double[,] { { 1, 0 }, { 0, 1 } },
+            };
+            var mapped = new float[planeWidth * planeHeight * 3];
+            for (int y = 0; y < planeHeight; y++)
+            {
+                for (int x = 0; x < planeWidth; x++)
+                {
+                    double dx = x + 0.5 - planeWidth / 2.0;
+                    double dy = y + 0.5 - planeHeight / 2.0;
+                    double mx = q[0, 0] * dx + q[0, 1] * dy;
+                    double my = q[1, 0] * dx + q[1, 1] * dy;
+                    double sx = w / 2.0 + (flip ? -mx : mx);
+                    double sy = h / 2.0 + my;
+                    int ix = Math.Clamp((int)Math.Floor(sx), 0, w - 1);
+                    int iy = Math.Clamp((int)Math.Floor(sy), 0, h - 1);
+                    int from = (iy * w + ix) * 3;
+                    int to = (y * planeWidth + x) * 3;
+                    mapped[to] = source.Pixels[from];
+                    mapped[to + 1] = source.Pixels[from + 1];
+                    mapped[to + 2] = source.Pixels[from + 2];
+                }
+            }
+            return mapped;
         }
 
         [Theory]
@@ -1228,7 +1357,7 @@ namespace Fujify.Tests
         [Fact]
         public async System.Threading.Tasks.Task JsonIsAcceptedByGreyCardItself()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             var edit = new RawEditParameters
             {
@@ -1349,6 +1478,167 @@ namespace Fujify.Tests
                 Assert.False(lens.GetProperty("enabled").GetBoolean());
                 Assert.False(lens.GetProperty("distortion").GetBoolean());
             }
+        }
+
+        [Fact]
+        public void ManagedSchemaSnapshotMatchesTheCheckedInShape()
+        {
+            string snapshotPath = Path.Combine(AppContext.BaseDirectory, "GreyCardEditSchema.json");
+            Assert.True(File.Exists(snapshotPath), $"the edit schema snapshot is missing at {snapshotPath}");
+            string expected = File.ReadAllText(snapshotPath).Replace("\r\n", "\n").TrimEnd('\n');
+            string actual = ComputeSchemaSnapshot().Replace("\r\n", "\n").TrimEnd('\n');
+            Assert.Equal(expected, actual);
+        }
+
+        /// <summary>
+        /// The emitted edit JSON as a path -> JSON-kind schema. Checked into
+        /// GreyCardEditSchema.json so schema drift is caught without the
+        /// native library; JsonIsAcceptedByGreyCardItself remains the real
+        /// acceptance gate.
+        /// </summary>
+        internal static string ComputeSchemaSnapshot()
+        {
+            var schema = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (RawEditParameters sample in SchemaSamples())
+            {
+                string json = GreyCardEditMapper.ToJson(sample, 0.2f);
+                using var doc = JsonDocument.Parse(json);
+                WalkSchema(doc.RootElement, "", schema);
+            }
+            return JsonSerializer.Serialize(schema, new JsonSerializerOptions { WriteIndented = true }) + "\n";
+        }
+
+        private static void WalkSchema(
+            JsonElement element, string path, SortedDictionary<string, string> schema)
+        {
+            switch (element.ValueKind)
+            {
+                case JsonValueKind.Object:
+                    foreach (JsonProperty property in element.EnumerateObject())
+                    {
+                        WalkSchema(property.Value,
+                            path.Length == 0 ? property.Name : path + "." + property.Name, schema);
+                    }
+                    break;
+                case JsonValueKind.Array:
+                    schema[path] = "array";
+                    foreach (JsonElement item in element.EnumerateArray())
+                    {
+                        WalkSchema(item, path + "[]", schema);
+                    }
+                    break;
+                default:
+                    schema[path] = element.ValueKind switch
+                    {
+                        JsonValueKind.String => "string",
+                        JsonValueKind.Number => "number",
+                        JsonValueKind.True or JsonValueKind.False => "boolean",
+                        JsonValueKind.Null => "null",
+                        _ => element.ValueKind.ToString().ToLowerInvariant()
+                    };
+                    break;
+            }
+        }
+
+        private static IEnumerable<RawEditParameters> SchemaSamples()
+        {
+            var full = new RawEditParameters
+            {
+                ExposureEv = 0.4f,
+                WhiteBalance = WhiteBalancePreset.Custom,
+                TemperatureKelvin = 6100f,
+                Tint = 4f,
+                WbShiftRed = 2,
+                WbShiftBlue = -1,
+                Rotation90Steps = 1,
+                FlipHorizontal = true,
+                CropLeft = 0.2f,
+                CropTop = 0.1f,
+                CropWidth = 0.6f,
+                CropHeight = 0.5f,
+                StraightenAngleDeg = 3f,
+                PerspectiveVertical = 20f,
+                PerspectiveHorizontal = -10f,
+                FilmProfile = FilmProfileId.Acros,
+                MonoFilter = MonoColorFilter.Red,
+                Contrast = 25f,
+                Highlights = -30f,
+                Shadows = 20f,
+                Whites = 10f,
+                Blacks = -15f,
+                Saturation = 12f,
+                Vibrance = -8f,
+                Dehaze = 25f,
+                ConvertToGrayscale = true,
+                Vignette = -30f,
+                VignetteFeather = 40f,
+                GrainAmount = 40f,
+                GrainSizeNumeric = 60f,
+                GrainRoughness = 70f,
+                GreyCardGrainAmount = 0.8f,
+                GreyCardGrainSize = 1.4f,
+                GreyCardGrainRoughness = 0.7f,
+                GreyCardGrainKind = GrainKind.Tabular,
+                GreyCardSharpenAmount = 120f,
+                GreyCardSharpenRadius = 2f,
+                GreyCardSharpenThreshold = 4f,
+                GreyCardNoiseEnabled = true,
+                GreyCardNoiseStrength = 2f,
+                DynamicRange = 400,
+                GreyCardDynamicRange = 137f,
+                ColorChrome = EffectStrength.Strong,
+                ColorChromeBlue = EffectStrength.Weak,
+                LensCorrectionMode = LensCorrectionMode.Manual,
+                LensProfileMaker = "Lensfun",
+                LensProfileModel = "Canon RF 85mm F2 MACRO IS STM",
+                HighlightDiffusion = 10f,
+                Halation = 10f,
+                BleachBypass = 10f,
+                Fade = 10f,
+                Flash = 20f,
+                Bloom = 10f,
+                SoftLight = 10f,
+                Dispersion = 10f,
+                AddedNoise = 10f,
+                LowRes = 10f
+            };
+            full.GrayscaleMix.Red = 30f;
+            full.ColorGrading.Shadows = new GradingWheel(35f, 40f, 0f);
+            full.ColorGrading.Balance = -20f;
+            full.CurveRgb = [new(0f, 0f), new(0.5f, 0.4f), new(1f, 1f)];
+            full.ParametricCurve.Shadows = 15f;
+            full.ColorMixer.SetBand(0, new HslBandAdjustment(10f, -5f, 15f));
+            full.ColorMixer.SetBand(5, new HslBandAdjustment(-20f, 30f, -10f));
+            full.Calibration.ShadowTint = 5f;
+            full.Calibration.RedHue = 5f;
+            full.Calibration.RedSaturation = 5f;
+            full.Calibration.GreenHue = 5f;
+            full.Calibration.GreenSaturation = 5f;
+            full.Calibration.BlueHue = 5f;
+            full.Calibration.BlueSaturation = 5f;
+            full.PointColors.Add(new PointColorTarget { HueShift = 12f, SatShift = -8f });
+            full.Spots.Add(new SpotAdjustment
+            {
+                Mode = SpotMode.Heal,
+                Size = 0.02f,
+                Feather = 35f,
+                Opacity = 100f,
+                Points = [new MaskStrokePoint(0.5f, 0.5f)]
+            });
+            full.RedEyes.Add(new RedEyeCorrection { CenterX = 0.4f, CenterY = 0.4f });
+            yield return full;
+
+            var lcp = new RawEditParameters
+            {
+                LensCorrectionMode = LensCorrectionMode.Manual,
+                LensProfileMaker = "Adobe",
+                LensLcpFile = "Canon RF 85mm.lcp",
+                FilmProfile = FilmProfileId.Provia
+            };
+            yield return lcp;
+
+            var defaults = new RawEditParameters();
+            yield return defaults;
         }
     }
 }

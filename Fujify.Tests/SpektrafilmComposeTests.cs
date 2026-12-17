@@ -114,11 +114,7 @@ namespace Fujify.Tests
         [Fact]
         public void Composer_ComposesSaneDisplayLutForNegativeFilm()
         {
-            if (!Available(out string? error))
-            {
-                _output.WriteLine("SKIPPED: " + error);
-                return;
-            }
+            if (!TestRequirements.Native(_output, "Spektrafilm", Available(out string? error), error)) return;
             var service = SpektrafilmService.Instance;
             Assert.True(
                 service.TryComposePreviewLut(NegativeFilm, NegativePaper, out SpektrafilmPreviewLut? lut, out error),
@@ -157,11 +153,7 @@ namespace Fujify.Tests
         [Fact]
         public void Composer_ComposesPositiveDirectScan()
         {
-            if (!Available(out string? error))
-            {
-                _output.WriteLine("SKIPPED: " + error);
-                return;
-            }
+            if (!TestRequirements.Native(_output, "Spektrafilm", Available(out string? error), error)) return;
             var service = SpektrafilmService.Instance;
             Assert.True(
                 service.TryComposePreviewLut(PositiveFilm, null, out SpektrafilmPreviewLut? lut, out error),
@@ -179,11 +171,7 @@ namespace Fujify.Tests
         [Fact]
         public void Composer_IsDeterministicAndCached()
         {
-            if (!Available(out string? error))
-            {
-                _output.WriteLine("SKIPPED: " + error);
-                return;
-            }
+            if (!TestRequirements.Native(_output, "Spektrafilm", Available(out string? error), error)) return;
             var service = SpektrafilmService.Instance;
             Assert.True(service.TryGenerate(NegativeFilm, NegativePaper,
                 out SpektrafilmGenerated? generated, out error), error);

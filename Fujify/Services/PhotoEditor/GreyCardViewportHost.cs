@@ -412,6 +412,9 @@ namespace Fujify.Services.PhotoEditor
         }
     }
 
+    internal readonly record struct ViewportFrameOutcome(
+        int Code, int Width, int Height, string Error, bool ViewRefused);
+
     /// <summary>V3: the engine the host develops through and renders
     /// against, behind an interface for the headless tests.</summary>
     internal interface IViewportHostEngine
@@ -442,6 +445,17 @@ namespace Fujify.Services.PhotoEditor
             return ReadDevelopedWorkingPicture(
                 imageHandle, displayWidth, displayHeight, out width, out height, out error);
         }
+
+        /// <summary>V4: draw one viewport frame as one engine transaction.
+        /// The edit upload, the view change and the render read the same
+        /// engine state, so they run under the engine's native gate; a CPU
+        /// preview or export on the same engine cannot interleave with them
+        /// and the frame cannot be drawn for an edit another pass replaced.</summary>
+        ViewportFrameOutcome RenderViewportFrame(
+            IGreyCardViewportApi api, IntPtr viewport,
+            RawEditParameters edit, float baseLiftEv, float frameAspect,
+            int targetWidth, int targetHeight, float zoom, float centerX, float centerY,
+            byte[] rgba, long readbackBytes);
     }
 
     internal sealed class GreyCardViewportEngine : IViewportHostEngine
@@ -470,6 +484,15 @@ namespace Fujify.Services.PhotoEditor
             _engine.PrepareAndReadDevelopedWorkingPicture(
                 edit, baseLiftEv, frameAspect, imageHandle, displayWidth, displayHeight,
                 out width, out height, out error);
+
+        public ViewportFrameOutcome RenderViewportFrame(
+            IGreyCardViewportApi api, IntPtr viewport,
+            RawEditParameters edit, float baseLiftEv, float frameAspect,
+            int targetWidth, int targetHeight, float zoom, float centerX, float centerY,
+            byte[] rgba, long readbackBytes) =>
+            _engine.RenderViewportFrame(
+                api, viewport, edit, baseLiftEv, frameAspect,
+                targetWidth, targetHeight, zoom, centerX, centerY, rgba, readbackBytes);
     }
 
     /// <summary>
@@ -508,7 +531,12 @@ namespace Fujify.Services.PhotoEditor
             public int DevelopedHeight;
             public string DevelopKey = string.Empty;
             public float BaseLiftEv;
-            public float[]? Source;
+            /// <summary>The source has been uploaded to the viewport.
+            /// The developed float array is not retained: the upload copies
+            /// it into the GPU texture, so only the size stays for the
+            /// resident-bytes budget.</summary>
+            public bool HasSource;
+            public long SourceBytes;
             public long GpuBytes;
             public long LastUsed;
         }
@@ -540,13 +568,23 @@ namespace Fujify.Services.PhotoEditor
         private readonly long _memoryBudgetOverride;
         private readonly object _queueLock = new();
         private readonly object _renderLock = new();
+        private readonly object _teardownLock = new();
         private readonly object _warmStateLock = new();
 
         private ViewportHostRequest? _pending;
         private TaskCompletionSource<ViewportHostResult>? _pendingTcs;
         private bool _workerRunning;
         private volatile bool _disposed;
-        private bool _suspended;
+        // Set by Dispose when the render lock is busy: the holder destroys the
+        // slots when it finishes instead of making the caller wait.
+        private volatile bool _dropRequested;
+        private TaskCompletionSource? _teardownTcs;
+        // Advisory suspend flag: written under _queueLock, read by the warm
+        // loop under _warmStateLock and by WarmLocked without a lock. It is
+        // volatile so a suspend is observed promptly; the queued work is
+        // cleared under _warmStateLock, and anything already in flight is
+        // discarded by the caller's _suspended check after it completes.
+        private volatile bool _suspended;
         private volatile string? _failedReason;
 
         private readonly ViewportSlot?[] _slots = new ViewportSlot?[2];
@@ -561,6 +599,12 @@ namespace Fujify.Services.PhotoEditor
         private long _residentBytes;
         private long _memoryBudgetBytes;
         private bool _budgetResolved;
+        // The viewport the last warm or frame produced. It is the last resort
+        // for the memory budget, so an oversized slot can stay resident.
+        private ViewportHostRole? _lastProducedRole;
+        private ViewportHostRole? _oversizedKeepLoggedRole;
+        private long _oversizedKeepNotes;
+        private string? _lastOversizedKeepNote;
 
         private GreyCardViewportAdapter? _adapter;
         private bool _adapterQueried;
@@ -568,7 +612,11 @@ namespace Fujify.Services.PhotoEditor
         private bool _retryTwoPassForSinglePlan;
         private GreyCardViewportMode _lastMode;
 
-        private byte[]? _rgbaScratch;
+        // Size-keyed RGBA read-back scratch, used only under _renderLock.
+        // The BGRA frame and the histogram are handed to the caller, so
+        // they cannot be pooled without an ownership contract.
+        private readonly Dictionary<int, byte[]> _frameScratch = new();
+        private const int FrameScratchLimit = 4;
 
         private long _submitted;
         private long _rendered;
@@ -708,13 +756,31 @@ namespace Fujify.Services.PhotoEditor
         internal string? LastEvictionNote => _lastEvictionNote;
         internal long ResidentBytes => Interlocked.Read(ref _residentBytes);
         internal long MemoryBudgetBytes => _memoryBudgetBytes;
+        internal long OversizedKeepNotes => Interlocked.Read(ref _oversizedKeepNotes);
+        internal string? LastOversizedKeepNote => _lastOversizedKeepNote;
+
+        /// <summary>Completes once every native viewport of this host has been
+        /// destroyed. Dispose returns immediately even when a warm or a frame
+        /// holds the render lock; the caller awaits this before releasing the
+        /// open image the viewport was built from. Already complete before the
+        /// first Dispose.</summary>
+        public Task TeardownTask
+        {
+            get
+            {
+                lock (_teardownLock)
+                {
+                    return _teardownTcs?.Task ?? Task.CompletedTask;
+                }
+            }
+        }
 
         internal bool IsViewportWarm(ViewportHostRole role)
         {
             lock (_renderLock)
             {
                 ViewportSlot? slot = _slots[(int)role];
-                return slot != null && slot.Viewport != IntPtr.Zero && slot.Source != null;
+                return slot != null && slot.Viewport != IntPtr.Zero && slot.HasSource;
             }
         }
 
@@ -888,6 +954,7 @@ namespace Fujify.Services.PhotoEditor
                     }
                 }
 
+                bool stop = false;
                 lock (_renderLock)
                 {
                     try
@@ -899,7 +966,17 @@ namespace Fujify.Services.PhotoEditor
                         RecordWarmFailure(
                             work.Request, $"the viewport could not be warmed: {ex.Message}");
                     }
+                    finally
+                    {
+                        // Dispose could not take the lock while this warm held
+                        // it. The slots belong to the lock, so this is the
+                        // last place that can destroy them before the image
+                        // handle is released.
+                        stop = _disposed || _dropRequested;
+                        if (stop) DropAllSlotsAndCompleteTeardownLocked();
+                    }
                 }
+                if (stop) return;
             }
         }
 
@@ -954,7 +1031,7 @@ namespace Fujify.Services.PhotoEditor
             ViewportHostRole role = NormalizeRole(request.Role);
             ViewportSlot? slot = _slots[(int)role];
 
-            if (slot != null && slot.Source != null &&
+            if (slot != null && slot.HasSource &&
                 slot.BaseLiftEv == request.BaseLiftEv && slot.Mode == wantedMode &&
                 string.Equals(slot.ImageKey, imageKey, StringComparison.Ordinal) &&
                 string.Equals(slot.SourceIdentity, request.SourceIdentity, StringComparison.Ordinal) &&
@@ -1043,8 +1120,10 @@ namespace Fujify.Services.PhotoEditor
             slot.DevelopedHeight = sourceH;
             slot.DevelopKey = developKey;
             slot.BaseLiftEv = request.BaseLiftEv;
-            slot.Source = linear;
+            slot.HasSource = true;
+            slot.SourceBytes = (long)linear.LongLength * sizeof(float);
             slot.LastUsed = ++_lastUsed;
+            _lastProducedRole = role;
             slot.GpuBytes = _api.QueryMemory(slot.Viewport);
             _lastMode = slot.Mode;
             lock (_warmStateLock)
@@ -1174,7 +1253,12 @@ namespace Fujify.Services.PhotoEditor
             }
             try
             {
-                return RenderCoreLocked(request);
+                ViewportHostResult result = RenderCoreLocked(request);
+                if (_disposed || _dropRequested)
+                {
+                    DropAllSlotsAndCompleteTeardownLocked();
+                }
+                return result;
             }
             finally
             {
@@ -1230,7 +1314,7 @@ namespace Fujify.Services.PhotoEditor
             ReconcileSlotsLocked(request, imageKey, developKey, role, wantedMode);
 
             ViewportSlot? slot = _slots[(int)role];
-            bool warm = slot != null && slot.Viewport != IntPtr.Zero && slot.Source != null &&
+            bool warm = slot != null && slot.Viewport != IntPtr.Zero && slot.HasSource &&
                 slot.Mode == wantedMode &&
                 string.Equals(slot.ImageKey, imageKey, StringComparison.Ordinal) &&
                 string.Equals(slot.SourceIdentity, request.SourceIdentity, StringComparison.Ordinal) &&
@@ -1252,36 +1336,38 @@ namespace Fujify.Services.PhotoEditor
                 return ViewportHostResult.WarmingResult;
             }
 
+            int pixels = checked(request.TargetWidth * request.TargetHeight);
+            int bytes = checked(pixels * 4);
+            byte[] rgba = FrameScratch(bytes);
+            // The warm check above proved the slot exists; nothing else can
+            // drop it while this pass holds the render lock.
+            slot = _slots[(int)role]!;
+            // One engine transaction: the edit upload, the view and the
+            // render cannot interleave with a CPU preview/export on the
+            // same engine.
+            ViewportFrameOutcome frame;
             try
             {
-                _engine.PrepareEdit(
-                    request.Edit, request.BaseLiftEv,
-                    (float)request.SourceWidth / Math.Max(1, request.SourceHeight));
+                frame = _engine.RenderViewportFrame(
+                    _api, slot.Viewport, request.Edit, request.BaseLiftEv,
+                    (float)request.SourceWidth / Math.Max(1, request.SourceHeight),
+                    request.TargetWidth, request.TargetHeight,
+                    request.Zoom, request.CenterX, request.CenterY, rgba, bytes);
             }
             catch (Exception ex)
             {
                 return ViewportHostResult.Fallback(
                     $"the viewport edit could not be applied: {ex.Message}");
             }
-
-            slot = _slots[(int)role]!;
-            if (!_api.SetView(
-                    slot.Viewport, request.TargetWidth, request.TargetHeight,
-                    request.Zoom, request.CenterX, request.CenterY, out string viewError))
+            if (frame.ViewRefused)
             {
                 DropSlotLocked(role);
-                return Fail($"the viewport view was refused: {viewError}");
+                return Fail($"the viewport view was refused: {frame.Error}");
             }
-
-            int pixels = checked(request.TargetWidth * request.TargetHeight);
-            int bytes = checked(pixels * 4);
-            byte[] rgba = _rgbaScratch != null && _rgbaScratch.Length == bytes
-                ? _rgbaScratch
-                : new byte[bytes];
-            _rgbaScratch = rgba;
-            int code = _api.Render(
-                slot.Viewport, _engine.Handle, rgba,
-                out int width, out int height, bytes, out string renderError);
+            int code = frame.Code;
+            int width = frame.Width;
+            int height = frame.Height;
+            string renderError = frame.Error;
             if (code != GreyCardNative.Ok)
             {
                 DropSlotLocked(role);
@@ -1306,6 +1392,7 @@ namespace Fujify.Services.PhotoEditor
             }
 
             slot.LastUsed = ++_lastUsed;
+            _lastProducedRole = role;
             slot.GpuBytes = _api.QueryMemory(slot.Viewport);
             _lastMode = slot.Mode;
             EnforceBudgetLocked();
@@ -1326,6 +1413,18 @@ namespace Fujify.Services.PhotoEditor
                     GreyCardRenderEngine.BuildHistogram(bgra), null, request.Generation),
                 slot.Mode, bytes, false, null,
                 adapter?.Backend ?? GreyCardViewportBackend.Unknown, adapter?.Name);
+        }
+
+        /// <summary>Reuses the read-back buffer for a repeated target size
+        /// (fit/ROI alternation or a resize back to an earlier size); the
+        /// pool is capped so a resize drag cannot retain every size.</summary>
+        private byte[] FrameScratch(int bytes)
+        {
+            if (_frameScratch.TryGetValue(bytes, out byte[]? buffer)) return buffer;
+            if (_frameScratch.Count >= FrameScratchLimit) _frameScratch.Clear();
+            buffer = new byte[bytes];
+            _frameScratch[bytes] = buffer;
+            return buffer;
         }
 
         private void ReconcileSlotsLocked(
@@ -1356,7 +1455,8 @@ namespace Fujify.Services.PhotoEditor
                     // A development edit invalidates the cached source.
                     // Keep the viewport/device: a same-size warm only has
                     // to upload the newly developed source again.
-                    slot.Source = null;
+                    slot.HasSource = false;
+                    slot.SourceBytes = 0;
                     slot.DevelopKey = string.Empty;
                     slot.BaseLiftEv = request.BaseLiftEv;
                 }
@@ -1436,7 +1536,10 @@ namespace Fujify.Services.PhotoEditor
             ViewportSlot? slot = _slots[(int)role];
             if (slot == null) return;
             _slots[(int)role] = null;
-            slot.Source = null;
+            if (_lastProducedRole == role) _lastProducedRole = null;
+            if (_oversizedKeepLoggedRole == role) _oversizedKeepLoggedRole = null;
+            slot.HasSource = false;
+            slot.SourceBytes = 0;
             if (slot.Viewport != IntPtr.Zero)
             {
                 _api.Destroy(slot.Viewport);
@@ -1452,8 +1555,35 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
+        private void DropAllSlotsAndCompleteTeardownLocked()
+        {
+            try
+            {
+                DropAllSlotsLocked();
+            }
+            finally
+            {
+                CompleteTeardownLocked();
+            }
+        }
+
+        /// <summary>Completes <see cref="TeardownTask"/> once a dispose that
+        /// deferred the drop has run its destroy. Called only while holding
+        /// the render lock.</summary>
+        private void CompleteTeardownLocked()
+        {
+            if (!_dropRequested) return;
+            _dropRequested = false;
+            TaskCompletionSource? teardown;
+            lock (_teardownLock)
+            {
+                teardown = _teardownTcs;
+            }
+            teardown?.TrySetResult();
+        }
+
         private static long SlotResidentBytes(ViewportSlot slot) =>
-            (slot.Source?.LongLength ?? 0L) * sizeof(float) + slot.GpuBytes;
+            slot.SourceBytes + slot.GpuBytes;
 
         private long TotalResidentBytesLocked()
         {
@@ -1488,19 +1618,38 @@ namespace Fujify.Services.PhotoEditor
             long total = TotalResidentBytesLocked();
             while (total > budget)
             {
+                int resident = 0;
+                for (int i = 0; i < _slots.Length; i++)
+                {
+                    if (_slots[i] != null) resident++;
+                }
+                if (resident <= 1)
+                {
+                    // One slot alone is over budget. Keeping it is the owner
+                    // decision: evicting it here would re-develop the source
+                    // on every frame because the next request finds it cold.
+                    if (resident == 1) LogOversizedSoleSlotLocked(budget, total);
+                    break;
+                }
                 ViewportSlot? victim = null;
                 long least = long.MaxValue;
                 for (int i = 0; i < _slots.Length; i++)
                 {
                     ViewportSlot? candidate = _slots[i];
                     if (candidate == null) continue;
+                    // The slot the last warm or frame produced is the last
+                    // resort: evict the other role first (C2-005).
+                    if (resident > 1 && _lastProducedRole == candidate.Role) continue;
                     if (candidate.LastUsed < least)
                     {
                         least = candidate.LastUsed;
                         victim = candidate;
                     }
                 }
-                if (victim == null) break;
+                if (victim == null)
+                {
+                    break;
+                }
                 long bytes = SlotResidentBytes(victim);
                 string roleName = victim.Role == ViewportHostRole.Fit ? "fit" : "roi";
                 DropSlotLocked(victim.Role);
@@ -1515,35 +1664,73 @@ namespace Fujify.Services.PhotoEditor
             Interlocked.Exchange(ref _residentBytes, total);
         }
 
+        /// <summary>Records the one oversized slot that was kept as the only
+        /// resident. Logged once per kept slot, not once per frame.</summary>
+        private void LogOversizedSoleSlotLocked(long budget, long total)
+        {
+            ViewportSlot? only = null;
+            for (int i = 0; i < _slots.Length; i++)
+            {
+                if (_slots[i] == null) continue;
+                only = _slots[i];
+                break;
+            }
+            if (only == null || _oversizedKeepLoggedRole == only.Role) return;
+            _oversizedKeepLoggedRole = only.Role;
+            Interlocked.Increment(ref _oversizedKeepNotes);
+            string roleName = only.Role == ViewportHostRole.Fit ? "fit" : "roi";
+            _lastOversizedKeepNote = string.Create(
+                CultureInfo.InvariantCulture,
+                $"kept oversized {roleName} viewport ({SlotResidentBytes(only) / (1024 * 1024)} MiB) " +
+                $"as only resident; memory budget {budget / (1024 * 1024)} MiB exceeded " +
+                $"({total / (1024 * 1024)} MiB resident)");
+            AppLog.Warn("GreyCardViewportHost", _lastOversizedKeepNote);
+        }
+
         private ViewportHostResult Fail(
             string reason, ViewportHostRequest? request = null,
             ViewportFailureKind kind = ViewportFailureKind.None)
         {
-            if (_session.IsTripped)
+            // Fail runs from the worker's exception handler, which is outside
+            // the render lock, while the warm loop may be inside WarmLocked
+            // using the same slots. The slot table and every native destroy
+            // belong to _renderLock, so take it when this call does not
+            // already hold it (the normal failure paths are inside it, and
+            // Monitor is reentrant).
+            bool locked = Monitor.IsEntered(_renderLock);
+            if (!locked) Monitor.Enter(_renderLock);
+            try
             {
-                reason = ViewportSessionSafety.CpuReason;
-            }
-            else if (kind != ViewportFailureKind.None && request != null &&
-                     _session.RecordFailure(ImageKeyOf(request)))
-            {
-                reason = ViewportSessionSafety.CpuReason;
-            }
-            _failedReason = reason;
-            DropAllSlotsLocked();
-            lock (_warmStateLock)
-            {
-                _warmQueue.Clear();
-            }
-            lock (_queueLock)
-            {
-                if (_pendingTcs != null)
+                if (_session.IsTripped)
                 {
-                    _pendingTcs.TrySetResult(ViewportHostResult.Fallback(reason));
-                    _pending = null;
-                    _pendingTcs = null;
+                    reason = ViewportSessionSafety.CpuReason;
                 }
+                else if (kind != ViewportFailureKind.None && request != null &&
+                         _session.RecordFailure(ImageKeyOf(request)))
+                {
+                    reason = ViewportSessionSafety.CpuReason;
+                }
+                _failedReason = reason;
+                DropAllSlotsAndCompleteTeardownLocked();
+                lock (_warmStateLock)
+                {
+                    _warmQueue.Clear();
+                }
+                lock (_queueLock)
+                {
+                    if (_pendingTcs != null)
+                    {
+                        _pendingTcs.TrySetResult(ViewportHostResult.Fallback(reason));
+                        _pending = null;
+                        _pendingTcs = null;
+                    }
+                }
+                return ViewportHostResult.Fallback(reason);
             }
-            return ViewportHostResult.Fallback(reason);
+            finally
+            {
+                if (!locked) Monitor.Exit(_renderLock);
+            }
         }
 
         private static ViewportHostRole NormalizeRole(ViewportHostRole role) =>
@@ -1634,10 +1821,46 @@ namespace Fujify.Services.PhotoEditor
             {
                 _warmQueue.Clear();
             }
-            lock (_renderLock)
+
+            lock (_teardownLock)
             {
-                DropAllSlotsLocked();
+                _dropRequested = true;
+                _teardownTcs ??= new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
             }
+
+            if (Monitor.TryEnter(_renderLock))
+            {
+                try
+                {
+                    DropAllSlotsLocked();
+                }
+                finally
+                {
+                    CompleteTeardownLocked();
+                    Monitor.Exit(_renderLock);
+                }
+                return;
+            }
+
+            // A warm or a frame holds the lock: it destroys the slots when it
+            // finishes (see WarmLoop and RenderCore). This fallback covers a
+            // short holder that never reaches those checks, so TeardownTask
+            // always completes once the lock is free.
+            _ = Task.Run(() =>
+            {
+                lock (_renderLock)
+                {
+                    try
+                    {
+                        DropAllSlotsLocked();
+                    }
+                    finally
+                    {
+                        CompleteTeardownLocked();
+                    }
+                }
+            });
         }
     }
 }

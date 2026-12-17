@@ -41,6 +41,14 @@ namespace Fujify.Services
         private readonly ISettingsService _settingsService;
         private readonly ILicenseService? _licenseService;
 
+        /// <summary>Exposes the resolved settings service so tests can assert in-process sharing.</summary>
+        internal ISettingsService SettingsServiceForTests => _settingsService;
+
+        /// <summary>Cap for a desktop folder import; the SAF/mobile path caps at 500.</summary>
+        internal const int MaxDesktopFolderImportFiles = 5000;
+
+        private static CancellationTokenSource? _folderEnumerationCts;
+
         public static Func<string>? PlatformStagingDirectoryResolver { get; set; }
         public static Func<string>? PlatformDefaultOutputDirectoryResolver { get; set; }
         public static Func<Uri, string?>? PlatformFolderResolver { get; set; }
@@ -187,8 +195,7 @@ namespace Fujify.Services
                     if (!string.IsNullOrWhiteSpace(dir))
                     {
                         string staging = Path.Combine(dir, "Fujifier_Staging");
-                        Directory.CreateDirectory(staging);
-                        return staging;
+                        return EnsureStagingDirectory(staging);
                     }
                 }
                 catch (Exception ex)
@@ -211,14 +218,51 @@ namespace Fujify.Services
                 }
 
                 string stagingDir = Path.Combine(baseDir, "Fujifier_Staging");
-                Directory.CreateDirectory(stagingDir);
-                return stagingDir;
+                return EnsureStagingDirectory(stagingDir);
             }
             catch
             {
                 string fallback = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Fujifier_Staging");
-                Directory.CreateDirectory(fallback);
-                return fallback;
+                return EnsureStagingDirectory(fallback);
+            }
+        }
+
+        private static string EnsureStagingDirectory(string stagingDir)
+        {
+            Directory.CreateDirectory(stagingDir);
+            RestrictStagingDirectoryPermissions(stagingDir);
+            return stagingDir;
+        }
+
+        /// <summary>
+        /// Staged RAW copies are private imports. On Unix the directory is created or
+        /// tightened to 0700 so other local users cannot enumerate or read it.
+        /// </summary>
+        internal static void RestrictStagingDirectoryPermissions(string stagingDir)
+        {
+            if (OperatingSystem.IsWindows()) return;
+            try
+            {
+                File.SetUnixFileMode(stagingDir,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Fujify] Could not restrict staging directory permissions: {ex.Message}");
+            }
+        }
+
+        /// <summary>Staged RAW copies are owner-readable/writable only (0600 on Unix).</summary>
+        internal static void RestrictStagedFilePermissions(string filePath)
+        {
+            if (OperatingSystem.IsWindows()) return;
+            try
+            {
+                File.SetUnixFileMode(filePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[Fujify] Could not restrict staged file permissions: {ex.Message}");
             }
         }
 
@@ -298,8 +342,22 @@ namespace Fujify.Services
             }
 
             string destFilePath = GetUniqueStagingPath(stagingDir, safeName);
-            await using (var destStream = File.Create(destFilePath))
+            var options = new FileStreamOptions
             {
+                Mode = FileMode.Create,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                Options = FileOptions.Asynchronous
+            };
+            if (!OperatingSystem.IsWindows())
+            {
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            }
+
+            await using (var destStream = new FileStream(destFilePath, options))
+            {
+                // UnixCreateMode is umask-filtered; enforce 0600 even if the file already existed.
+                RestrictStagedFilePermissions(destFilePath);
                 await source.CopyToAsync(destStream, ct).ConfigureAwait(false);
             }
             return destFilePath;
@@ -350,7 +408,7 @@ namespace Fujify.Services
 
         public DialogService(ISettingsService? settingsService = null, ILicenseService? licenseService = null)
         {
-            _settingsService = settingsService ?? new SettingsService();
+            _settingsService = settingsService ?? SettingsService.Shared ?? new SettingsService();
             _licenseService = licenseService ?? LicenseService.Instance;
         }
 
@@ -412,7 +470,9 @@ namespace Fujify.Services
 
         public async Task<bool> ShowConfirmationAsync(Window? owner, string title, string message, string? confirmText = null, string? cancelText = null)
         {
-            if (Application.Current == null) return true;
+            // Without a UI there is nobody to consent. Destructive callers must not treat
+            // a headless/quick-process context as "yes" (the conflict prompt already skips).
+            if (Application.Current == null) return false;
 
             if (!Dispatcher.UIThread.CheckAccess())
             {
@@ -425,7 +485,7 @@ namespace Fujify.Services
 
             if (targetOwner == null && singleViewLifetime?.MainView == null)
             {
-                return true;
+                return false;
             }
 
             if (IsMobileOrSingleView || targetOwner == null)
@@ -674,12 +734,21 @@ namespace Fujify.Services
                 string? localPath = folder.TryGetLocalPath();
                 if (!string.IsNullOrEmpty(localPath) && Directory.Exists(localPath))
                 {
+                    var previous = Interlocked.Exchange(ref _folderEnumerationCts, new CancellationTokenSource());
+                    previous?.Cancel();
+                    previous?.Dispose();
+                    var cts = _folderEnumerationCts!;
                     try
                     {
-                        var files = Directory.EnumerateFiles(localPath, "*.*", SearchOption.AllDirectories)
-                            .Where(f => supportedExtensions == null || supportedExtensions.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase))
-                            .ToList();
-                        return files;
+                        // Never walk the tree on the UI thread: a photo archive can hold 100k
+                        // files and a junction/symlink cycle can be unbounded.
+                        return await Task.Run(
+                            () => EnumerateFolderFiles(localPath, supportedExtensions, MaxDesktopFolderImportFiles, cts.Token),
+                            cts.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return Array.Empty<string>();
                     }
                     catch (Exception ex)
                     {
@@ -703,6 +772,76 @@ namespace Fujify.Services
             }
 
             return resultPaths;
+        }
+
+        /// <summary>
+        /// Recursively lists the supported files under <paramref name="root"/> without entering
+        /// reparse-point directories (junction/symlink cycles), while still listing symlinked
+        /// files, and stops at <paramref name="maxFiles"/>. Runs on a worker thread from the
+        /// folder picker.
+        /// </summary>
+        internal static List<string> EnumerateFolderFiles(
+            string root,
+            IReadOnlyCollection<string>? supportedExtensions,
+            int maxFiles,
+            CancellationToken ct)
+        {
+            var results = new List<string>();
+            if (maxFiles <= 0 || !Directory.Exists(root)) return results;
+
+            var pending = new Stack<string>();
+            pending.Push(root);
+
+            while (pending.Count > 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                string dir = pending.Pop();
+
+                string[] subDirectories;
+                try
+                {
+                    foreach (string file in Directory.EnumerateFiles(dir))
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (supportedExtensions != null &&
+                            !supportedExtensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        results.Add(file);
+                        if (results.Count >= maxFiles)
+                        {
+                            AppLog.Warn("DialogService",
+                                $"Folder import capped at {maxFiles} files under '{root}'; the rest was not listed.");
+                            return results;
+                        }
+                    }
+
+                    subDirectories = Directory.GetDirectories(dir);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+                {
+                    continue;
+                }
+
+                foreach (string sub in subDirectories)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try
+                    {
+                        // Only directories: a symlinked RAW file must still be imported.
+                        if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0) continue;
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+                    pending.Push(sub);
+                }
+            }
+
+            return results;
         }
 
         private async Task EnumerateStorageFolderRecursiveAsync(
@@ -857,10 +996,18 @@ namespace Fujify.Services
                     targetOwner.WindowState = WindowState.Normal;
                 }
                 targetOwner.Activate();
-                await dialog.ShowDialog(targetOwner);
+                try
+                {
+                    await dialog.ShowDialog(targetOwner);
+                }
+                finally
+                {
+                    vm.Dispose();
+                }
             }
             else
             {
+                dialog.Closed += (_, _) => vm.Dispose();
                 dialog.Show();
             }
         }
@@ -920,9 +1067,14 @@ namespace Fujify.Services
                 try { startFolder = await storage.TryGetFolderFromPathAsync(initialDirectory); } catch { }
             }
 
-            var fileTypes = extension.Equals("png", StringComparison.OrdinalIgnoreCase)
-                ? new[] { new FilePickerFileType("PNG Image") { Patterns = new[] { "*.png" } } }
-                : new[] { new FilePickerFileType("JPEG Image") { Patterns = new[] { "*.jpg", "*.jpeg" } } };
+            var fileTypes = extension.ToLowerInvariant() switch
+            {
+                "png" => new[] { new FilePickerFileType("PNG Image") { Patterns = new[] { "*.png" } } },
+                "tif" or "tiff" => new[] { new FilePickerFileType("TIFF Image") { Patterns = new[] { "*.tif", "*.tiff" } } },
+                "heic" or "heif" => new[] { new FilePickerFileType("HEIC Image") { Patterns = new[] { "*.heic", "*.heif" } } },
+                "dng" => new[] { new FilePickerFileType("DNG Image") { Patterns = new[] { "*.dng" } } },
+                _ => new[] { new FilePickerFileType("JPEG Image") { Patterns = new[] { "*.jpg", "*.jpeg" } } }
+            };
 
             var result = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
             {

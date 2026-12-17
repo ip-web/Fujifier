@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -19,6 +19,7 @@
 
 using System.Reflection;
 using Avalonia.Controls;
+using CommunityToolkit.Mvvm.Input;
 using Fujify.Models;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
@@ -247,7 +248,7 @@ namespace Fujify.Tests
         }
 
         // S54: the heal brush slider is a 0..100 position with a quadratic
-        // mapping onto 2..150 image pixels, so dust-spot radii are easy to
+        // mapping onto 2..500 image pixels, so dust-spot radii are easy to
         // hit at the small end.
         [Fact]
         public void SpotSizeSlider_MapsQuadraticallyOntoTwoToFiveHundredPixels()
@@ -258,7 +259,6 @@ namespace Fujify.Tests
             Assert.Equal(BrushSizeMapping.MaxPixels, BrushSizeMapping.SliderToPixels(100f), 3);
             Assert.Equal(BrushSizeMapping.DefaultPixels, vm.SpotSize, 3);
             Assert.Equal(BrushSizeMapping.DefaultPixels, BrushSizeMapping.SliderToPixels(vm.SpotSizeSlider), 3);
-            Assert.Equal(BrushSizeMapping.MaxPixels * 2f, BrushSizeMapping.SliderToPixels(100f) * 2f, 3);
             Assert.Equal(vm.SpotSize * 2f, vm.SpotBrushWidthPx, 3);
 
             float quarter = BrushSizeMapping.SliderToPixels(25f);
@@ -346,6 +346,74 @@ namespace Fujify.Tests
             Assert.Equal(100f, vm.BrushSize);
         }
 
+        [Fact]
+        public async Task FindDustSpots_RunsAsync_AndCancellationDiscardsTheResult()
+        {
+            var vm = CreateVm(out RecordingFakeSeam seam, PathWithExtension());
+            seam.LinearPending = new TaskCompletionSource<LinearPreviewFrame?>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            seam.LinearEntered = new ManualResetEventSlim(false);
+
+            var command = Assert.IsAssignableFrom<IAsyncRelayCommand>(vm.FindDustSpotsCommand);
+            Task run = command.ExecuteAsync(null);
+            Assert.True(seam.LinearEntered.Wait(TimeSpan.FromSeconds(5)));
+            Assert.False(run.IsCompleted, "the UI thread must not wait for the render");
+            Assert.True(vm.IsRendering);
+            Assert.True(seam.LastLinearToken.CanBeCanceled);
+
+            command.Cancel();
+            await run;
+
+            Assert.Equal(0, vm.SpotsCount);
+            Assert.False(vm.IsRendering);
+        }
+
+        [Fact]
+        public async Task FindDustSpots_AppliesDetectedSpots_UnlessTheGenerationMoved()
+        {
+            var vm = CreateVm(out RecordingFakeSeam seam, PathWithExtension());
+            seam.LinearFrame = DustFrame();
+            await ((IAsyncRelayCommand)vm.FindDustSpotsCommand).ExecuteAsync(null);
+            Assert.True(vm.SpotsCount > 0);
+            Assert.Contains("auto-detected", vm.StatusMessage);
+
+            vm.ClearAllSpotsCommand.Execute(null);
+            Assert.Equal(0, vm.SpotsCount);
+            seam.LinearPending = new TaskCompletionSource<LinearPreviewFrame?>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            seam.LinearEntered = new ManualResetEventSlim(false);
+            Task run = ((IAsyncRelayCommand)vm.FindDustSpotsCommand).ExecuteAsync(null);
+            Assert.True(seam.LinearEntered.Wait(TimeSpan.FromSeconds(5)));
+
+            // An edit or photo switch while the render runs is a newer
+            // generation: the detection must be discarded.
+            SetField(vm, "_renderGeneration", 1234L);
+            seam.LinearPending.SetResult(DustFrame());
+            await run;
+
+            Assert.Equal(0, vm.SpotsCount);
+        }
+
+        private static LinearPreviewFrame DustFrame()
+        {
+            const int size = 64;
+            var rgb = new float[size * size * 3];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = x - size / 2f;
+                    float dy = y - size / 2f;
+                    float value = dx * dx + dy * dy <= 16f ? 0.08f : 0.55f;
+                    int i = (y * size + x) * 3;
+                    rgb[i] = value;
+                    rgb[i + 1] = value;
+                    rgb[i + 2] = value;
+                }
+            }
+            return new LinearPreviewFrame(rgb, size, size);
+        }
+
         private static string PathWithExtension() => Path.Combine(Path.GetTempPath(), $"fujify_retouch_{Guid.NewGuid():N}.RAF");
 
         private static PhotoEditorViewModel CreateVm(out RecordingFakeSeam seam, string path)
@@ -383,125 +451,5 @@ seam);
         private static DecodedLinearRaw TinyRaw() =>
             new(new float[64 * 64 * 3], 64, 64, new[] { 1f, 1f, 1f, 1f },
                 new[] { 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f }, 0f, 1, false);
-
-        private sealed record PreviewRecord(RenderPreviewRequest Request, RawEditParameters Edit);
-
-        // A GreyCard-shaped engine that records requests and the edit it
-        // would map. The engine neutralises a compare frame, so those
-        // requests record the neutral copy.
-        private sealed class RecordingFakeSeam : IRenderEngine
-        {
-            private static readonly MethodInfo NeutralOfMethod =
-                typeof(GreyCardRenderEngine).GetMethod("NeutralOf", BindingFlags.Static | BindingFlags.NonPublic)
-                ?? throw new MissingMethodException(nameof(GreyCardRenderEngine), "NeutralOf");
-
-            private readonly object _gate = new();
-            private readonly List<PreviewRecord> _records = new();
-            public RenderEngineKind Kind => RenderEngineKind.GreyCard;
-
-            public RenderEngineCapabilities Capabilities { get; } = new(
-                RenderEngineKind.GreyCard,
-                IsAvailable: true, SupportsRoi: true, SupportsDraft: true, SupportsCompare: true,
-                SupportsMaskOverlay: false, SupportsScopes: false, SupportsExport: false,
-                FallbackReason: null, SupportsPreview: true)
-            {
-                Controls = GreyCardEditControls.Controls
-            };
-
-            public PreviewRecord Last(Func<PreviewRecord, bool> predicate)
-            {
-                lock (_gate) { return _records.Last(predicate); }
-            }
-
-            public Task<bool> WaitForAsync(Func<PreviewRecord, bool> predicate, TimeSpan timeout)
-            {
-                DateTime deadline = DateTime.UtcNow + timeout;
-                lock (_gate)
-                {
-                    while (true)
-                    {
-                        if (_records.Any(predicate)) return Task.FromResult(true);
-                        TimeSpan remaining = deadline - DateTime.UtcNow;
-                        if (remaining <= TimeSpan.Zero) return Task.FromResult(false);
-                        Monitor.Wait(_gate, remaining);
-                    }
-                }
-            }
-
-            public Task<IOpenImage> OpenAsync(
-                string path, RenderOpenOptions? options = null, CancellationToken ct = default) =>
-                Task.FromResult<IOpenImage>(new FakeOpenImage());
-
-            public void SetEdit(RawEditParameters edit) { }
-            public RawEditParameters GetEdit() => new();
-
-            public Task<float> ComputeBaseLiftAsync(string rawPath, IOpenImage image, int fujiDevelopmentDr, CancellationToken ct = default) => Task.FromResult(0f);
-
-            public Task<PreviewFrame> RenderPreviewAsync(
-                IOpenImage image, RawEditParameters edit, float baseLiftEv,
-                float asShotKelvin, float asShotTint, RenderPreviewRequest request,
-                CancellationToken ct = default)
-            {
-                ct.ThrowIfCancellationRequested();
-                RawEditParameters mapped = request.ForceNeutralCompare ? NeutralOf(edit) : edit.Clone();
-                lock (_gate)
-                {
-                    _records.Add(new PreviewRecord(request, mapped));
-                    Monitor.PulseAll(_gate);
-                }
-
-                int w = request.HasRoi ? Math.Max(1, request.RoiW) : 16;
-                int h = request.HasRoi ? Math.Max(1, request.RoiH) : 16;
-                byte[] bgra = new byte[w * h * 4];
-                Array.Fill(bgra, request.ForceNeutralCompare ? (byte)17 : (byte)221);
-                var hist = new HistogramData(new int[256], new int[256], new int[256], new int[256]);
-                return Task.FromResult(new PreviewFrame(
-                    bgra, w, h, w * 4,
-                    request.HasRoi ? request.RoiX : 0, request.HasRoi ? request.RoiY : 0, w, h,
-                    1.0, hist, null, request.Generation));
-            }
-
-            private static RawEditParameters NeutralOf(RawEditParameters edit) =>
-                (RawEditParameters)(NeutralOfMethod.Invoke(null, new object?[] { edit })
-                    ?? throw new InvalidOperationException("NeutralOf returned null."));
-
-            public Task<(int Width, int Height)> GetPreviewSizeAsync(IOpenImage image, RawEditParameters edit, bool useFullResolution, bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
-                Task.FromResult((64, 64));
-
-            public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(IOpenImage image, RawEditParameters edit, float baseLiftEv, float asShotKelvin, float asShotTint, RenderPreviewRequest request, CancellationToken ct = default) =>
-                Task.FromResult<LinearPreviewFrame?>(null);
-
-            public Task ExportAsync(
-                string rawPath, string outputPath, RawEditParameters edit, PhotoExportSettings settings,
-                int fujiDevelopmentDr = 100, float? overrideBaseLiftEv = null,
-                IProgress<RenderProgress>? progress = null, CancellationToken ct = default) =>
-                Task.CompletedTask;
-
-            public Task<ScopeData?> ComputeScopesAsync(byte[] bgra, int width, int height, ScopeKind kind, int outWidth, int outHeight, CancellationToken ct = default) =>
-                Task.FromResult<ScopeData?>(null);
-
-            public void Cancel() { }
-            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-        }
-
-        private sealed class FakeOpenImage : IOpenImage
-        {
-            public int Width => 64;
-            public int Height => 64;
-            public ImageMetadata Metadata => new(64, 64, 64, 64, false, 0, 0f, 5500f, 0f, false);
-            public void Dispose() { }
-        }
-
-        private sealed class NoopDialogService : IDialogService
-        {
-            public Task ShowMessageAsync(Window? owner, string title, string message, bool isSuccess = true) => Task.CompletedTask;
-            public Task<bool> ShowConfirmationAsync(Window? owner, string title, string message, string? confirmText = null, string? cancelText = null) => Task.FromResult(false);
-            public Task<FileConflictResolution> PromptFileConflictAsync(Window? owner, string destinationFilePath) => Task.FromResult(new FileConflictResolution(ConflictChoice.Skip));
-            public Task<IReadOnlyList<string>> ShowOpenFileDialogAsync(Window? owner, string title, bool allowMultiple = true) => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
-            public Task<IReadOnlyList<string>> ShowOpenFolderFilesDialogAsync(Window? owner, string title, IReadOnlyCollection<string>? supportedExtensions) => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
-            public Task<string?> ShowFolderBrowserDialogAsync(Window? owner, string title) => Task.FromResult<string?>(null);
-            public Task ShowPreferencesDialogAsync(Window? owner) => Task.CompletedTask;
-            public Task ShowAboutDialogAsync(Window? owner) => Task.CompletedTask;
-        }
     }
 }

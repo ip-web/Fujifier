@@ -1,8 +1,10 @@
 using System;
 using System.IO;
 using System.Text;
+using System.Threading.Tasks;
 using Fujify.Services;
 using SkiaSharp;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -11,9 +13,11 @@ namespace Fujify.Tests
     public class ThumbnailExtractionTests : IDisposable
     {
         private readonly string _testDir;
+        private readonly ITestOutputHelper _output;
 
-        public ThumbnailExtractionTests()
+        public ThumbnailExtractionTests(ITestOutputHelper output)
         {
+            _output = output;
             _testDir = Path.Combine(Path.GetTempPath(), $"fujify_thumb_test_{Guid.NewGuid():N}");
             Directory.CreateDirectory(_testDir);
         }
@@ -41,22 +45,19 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void RealSonyArw_ShouldExtractEmbeddedThumbnail()
+        public void RealNikonNef_ShouldExtractEmbeddedThumbnail()
         {
-            string rootDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
-            string arwPath = Path.Combine(rootDir, "DSC00381.ARW");
+            string? rawPath = TestPaths.TestFile("Nikon-Z6.NEF");
+            if (!TestRequirements.Fixture(_output, rawPath, "Nikon-Z6.NEF")) return;
 
-            if (File.Exists(arwPath))
-            {
-                var jpegBytes = ThumbnailService.TryExtractEmbeddedJpeg(arwPath);
-                Assert.NotNull(jpegBytes);
-                Assert.True(jpegBytes.Length > 1000);
+            var jpegBytes = ThumbnailService.TryExtractEmbeddedJpeg(rawPath);
+            Assert.NotNull(jpegBytes);
+            Assert.True(jpegBytes.Length > 1000);
 
-                using var bmp = SKBitmap.Decode(jpegBytes);
-                Assert.NotNull(bmp);
-                Assert.True(bmp.Width > 0);
-                Assert.True(bmp.Height > 0);
-            }
+            using var bmp = SKBitmap.Decode(jpegBytes);
+            Assert.NotNull(bmp);
+            Assert.True(bmp.Width > 0);
+            Assert.True(bmp.Height > 0);
         }
 
         [Fact]
@@ -264,21 +265,63 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void RealCanonD60_ShouldExtractEmbeddedJpegPreview()
+        public async Task ScannerFallback_PathologicalNoEoiBuffer_CompletesQuickly()
         {
-            string d60Path = @"D:\Users\isisk\Documents\test sony\test files\Canon-EOS-D60.CRW";
-            if (!File.Exists(d60Path))
+            string rawPath = Path.Combine(_testDir, "pathological_no_eoi.raw");
+
+            using (var fs = new FileStream(rawPath, FileMode.Create, FileAccess.Write))
             {
-                string altPath = @"D:\Users\isisk\Documents\test sony\test files\raws\canon\d60\RAW_CANON_D60_ARGB.CRW";
-                if (File.Exists(altPath))
+                // Repeated SOI markers with no EOI anywhere: the old scanner restarted an
+                // end-of-buffer search for every candidate, which is quadratic (~10^12 byte
+                // checks for this size) and never returned.
+                byte[] block = { 0xFF, 0xD8, 0xFF, 0xE0 };
+                byte[] chunk = new byte[block.Length * 4096];
+                for (int i = 0; i < chunk.Length; i += block.Length)
                 {
-                    d60Path = altPath;
+                    Buffer.BlockCopy(block, 0, chunk, i, block.Length);
                 }
-                else
+                for (int i = 0; i < 128; i++) // 2 MB
                 {
-                    return; // Skip if file not found in test environment
+                    fs.Write(chunk, 0, chunk.Length);
                 }
             }
+
+            var scan = Task.Run(() => ThumbnailService.TryExtractEmbeddedJpeg(rawPath));
+            var finished = await Task.WhenAny(scan, Task.Delay(TimeSpan.FromSeconds(15)));
+            Assert.Same(scan, finished);
+            Assert.Null(await scan);
+        }
+
+        [Fact]
+        public void LargeNonRawFile_FallsBackToStreamDecode()
+        {
+            AvaloniaTestHost.EnsureInitialized();
+            string pngPath = Path.Combine(_testDir, "large_fallback.png");
+
+            using (var bitmap = new SKBitmap(1600, 1200))
+            {
+                byte[] noise = new byte[bitmap.RowBytes * bitmap.Height];
+                new Random(42).NextBytes(noise);
+                System.Runtime.InteropServices.Marshal.Copy(noise, 0, bitmap.GetPixels(), noise.Length);
+
+                using var image = SKImage.FromBitmap(bitmap);
+                using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+                Assert.NotNull(data);
+                using var fs = File.Create(pngPath);
+                data.SaveTo(fs);
+            }
+
+            var service = new ThumbnailService();
+            using var thumb = service.GenerateThumbnail(pngPath);
+            Assert.NotNull(thumb);
+            Assert.True(Math.Max(thumb!.PixelSize.Width, thumb.PixelSize.Height) <= 320);
+        }
+
+        [Fact]
+        public void RealCanonD60_ShouldExtractEmbeddedJpegPreview()
+        {
+            string? d60Path = TestPaths.TestFile("Canon-EOS-D60.CRW");
+            if (!TestRequirements.Fixture(_output, d60Path, "Canon-EOS-D60.CRW")) return;
 
             var jpegBytes = ThumbnailService.TryExtractEmbeddedJpeg(d60Path);
             Assert.NotNull(jpegBytes);

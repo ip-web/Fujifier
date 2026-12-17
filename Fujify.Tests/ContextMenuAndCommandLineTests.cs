@@ -3,7 +3,6 @@ using System.IO;
 using System.Runtime.InteropServices;
 using Fujify.Common;
 using Fujify.Services;
-using Microsoft.Win32;
 using Xunit;
 
 namespace Fujify.Tests
@@ -106,8 +105,20 @@ namespace Fujify.Tests
             Assert.Equal(0, CliRunner.Run(new CommandLineArgs { ShowVersion = true }));
             Assert.Equal(0, CliRunner.Run(new CommandLineArgs { ListModels = true }));
             Assert.Equal(0, CliRunner.Run(new CommandLineArgs { ListSimulations = true }));
+
+            // Register/unregister are not informational: they mutate the platform
+            // integration. On Windows run them against the in-memory registry so this
+            // test never edits the machine's real context-menu entries.
+            if (!TestRequirements.Platform(null, "Windows", RuntimeInformation.IsOSPlatform(OSPlatform.Windows))) return;
+
+            using var scope = new RegistryTestScope();
             Assert.Equal(0, CliRunner.Run(new CommandLineArgs { UnregisterContextMenu = true }));
             Assert.Equal(0, CliRunner.Run(new CommandLineArgs { RegisterContextMenu = true }));
+            Assert.True(WindowsContextMenuService.IsContextMenuRegistered());
+            Assert.True(WindowsContextMenuService.IsOpenWithRegistered());
+            Assert.Equal(0, CliRunner.Run(new CommandLineArgs { UnregisterContextMenu = true }));
+            Assert.False(WindowsContextMenuService.IsContextMenuRegistered());
+            Assert.False(WindowsContextMenuService.IsOpenWithRegistered());
         }
 
         [Fact]
@@ -126,22 +137,30 @@ namespace Fujify.Tests
         [Fact]
         public void WindowsContextMenu_Registration_Lifecycle()
         {
-            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
-                return; // Windows-only test
-            }
+            using var scope = new RegistryTestScope();
+            var registry = scope.Registry;
+            string sfaVerb = @"Software\Classes\SystemFileAssociations\.arw\shell\Fujifier";
+            string explorerPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer";
+            string runPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
-            try
-            {
-                // Register cascading menu
-                bool regResult = WindowsContextMenuService.RegisterContextMenu();
-                Assert.True(regResult, "RegisterContextMenu should return true on Windows");
-                Assert.True(WindowsContextMenuService.IsContextMenuRegistered(), "IsContextMenuRegistered should be true");
+            // Precondition: nothing registered in the isolated registry.
+            Assert.Null(registry.FindKey(RegistryRoot.CurrentUser, sfaVerb));
+            Assert.False(WindowsContextMenuService.IsContextMenuRegistered());
 
-                // Verify parent key
-                using var parentKey = Registry.CurrentUser.OpenSubKey(@"Software\Classes\SystemFileAssociations\.arw\shell\Fujifier");
+            // A real Windows profile already has the Run key; the logon auto-restore
+            // entry is written into it, so seed the same shape in the fake.
+            using (registry.CreateSubKey(RegistryRoot.CurrentUser, runPath, true)) { }
+
+            // Register cascading menu
+            bool regResult = WindowsContextMenuService.RegisterContextMenu();
+            Assert.True(regResult, "RegisterContextMenu should return true with a registry provider available");
+            Assert.True(WindowsContextMenuService.IsContextMenuRegistered(), "IsContextMenuRegistered should be true");
+
+            // Verify parent key
+            using (var parentKey = registry.FindKey(RegistryRoot.CurrentUser, sfaVerb))
+            {
                 Assert.NotNull(parentKey);
-                Assert.Equal("Fujifier", parentKey.GetValue("MUIVerb")?.ToString());
+                Assert.Equal("Fujifier", parentKey!.GetValue("MUIVerb")?.ToString());
                 Assert.Equal(string.Empty, parentKey.GetValue("SubCommands")?.ToString());
                 Assert.Null(parentKey.GetValue(null)); // Parent key (Default) must be unset for cascading menu to open
                 Assert.Null(parentKey.GetValue("ExtendedSubCommandsKey")); // Native inline cascading menu does not use external ProgID
@@ -150,47 +169,64 @@ namespace Fujify.Tests
                 string? iconVal = parentKey.GetValue("Icon")?.ToString();
                 Assert.NotNull(iconVal);
                 Assert.StartsWith("\"", iconVal); // Properly quoted for paths with spaces
-
-                // Verify * shell verb does NOT exist (prevents duplicate entries in Explorer)
-                using var starKey = Registry.CurrentUser.OpenSubKey(@"Software\Classes\*\shell\Fujifier");
-                Assert.Null(starKey);
-
-                // Verify centralized menu key does NOT exist
-                using var centralizedKey = Registry.CurrentUser.OpenSubKey(@"Software\Classes\Fujifier.Menu");
-                Assert.Null(centralizedKey);
-
-                // Verify direct extension key was removed to prevent collisions
-                using var directExtKey = Registry.CurrentUser.OpenSubKey(@"Software\Classes\.arw\shell\Fujifier");
-                Assert.Null(directExtKey);
-
-                // Verify 01_convert_previous in native cascading menu
-                using var prevCmd = Registry.CurrentUser.OpenSubKey(@"Software\Classes\SystemFileAssociations\.arw\shell\Fujifier\shell\01_convert_previous\command");
-                Assert.NotNull(prevCmd);
-                string? prevVal = prevCmd.GetValue(null)?.ToString();
-                Assert.Contains("--convert-previous", prevVal);
-
-                // Verify 02_convert_options in native cascading menu
-                using var optCmd = Registry.CurrentUser.OpenSubKey(@"Software\Classes\SystemFileAssociations\.arw\shell\Fujifier\shell\02_convert_options\command");
-                Assert.NotNull(optCmd);
-                string? optVal = optCmd.GetValue(null)?.ToString();
-                Assert.Contains("--convert-options", optVal);
-
-                // Unregister and verify removal
-                bool unregResult = WindowsContextMenuService.UnregisterContextMenu();
-                Assert.True(unregResult, "UnregisterContextMenu should succeed");
-                Assert.False(WindowsContextMenuService.IsContextMenuRegistered(), "IsContextMenuRegistered should be false after unregistration");
-
-                using var starAfter = Registry.CurrentUser.OpenSubKey(@"Software\Classes\*\shell\Fujifier");
-                Assert.Null(starAfter);
-                using var menuAfter = Registry.CurrentUser.OpenSubKey(@"Software\Classes\Fujifier.Menu");
-                Assert.Null(menuAfter);
-                using var sfaAfter = Registry.CurrentUser.OpenSubKey(@"Software\Classes\SystemFileAssociations\.arw\shell\Fujifier");
-                Assert.Null(sfaAfter);
+                Assert.EndsWith("\",0", iconVal);
             }
-            finally
+
+            // Verify * shell verb does NOT exist (prevents duplicate entries in Explorer)
+            Assert.Null(registry.FindKey(RegistryRoot.CurrentUser, @"Software\Classes\*\shell\Fujifier"));
+
+            // Verify centralized menu key does NOT exist
+            Assert.Null(registry.FindKey(RegistryRoot.CurrentUser, @"Software\Classes\Fujifier.Menu"));
+
+            // Verify direct extension key was removed to prevent collisions
+            Assert.Null(registry.FindKey(RegistryRoot.CurrentUser, @"Software\Classes\.arw\shell\Fujifier"));
+
+            // Verify 01_convert_previous in native cascading menu
+            string? prevVal = registry.GetValue(RegistryRoot.CurrentUser, sfaVerb + @"\shell\01_convert_previous\command", null)?.ToString();
+            Assert.Contains("--convert-previous", prevVal);
+            Assert.Contains(WindowsContextMenuService.GetExecutablePath(), prevVal);
+
+            // Verify 02_convert_options in native cascading menu
+            string? optVal = registry.GetValue(RegistryRoot.CurrentUser, sfaVerb + @"\shell\02_convert_options\command", null)?.ToString();
+            Assert.Contains("--convert-options", optVal);
+
+            // Every supported RAW extension gets the verb
+            foreach (var ext in WindowsContextMenuService.RawExtensions)
             {
-                // Clean up in case of failure
-                WindowsContextMenuService.UnregisterContextMenu();
+                Assert.NotNull(registry.FindKey(RegistryRoot.CurrentUser, $@"Software\Classes\SystemFileAssociations\{ext}\shell\Fujifier"));
+            }
+
+            // Explorer multi-select prompt and logon auto-restore are written too
+            Assert.Equal(1000, Assert.IsType<int>(registry.GetValue(RegistryRoot.CurrentUser, explorerPath, "MultipleInvokePromptMinimum")));
+            Assert.Equal(RegistryValueType.DWord, registry.GetValueType(RegistryRoot.CurrentUser, explorerPath, "MultipleInvokePromptMinimum"));
+            string? runValue = registry.GetValue(RegistryRoot.CurrentUser, runPath, "FujifierContextMenu")?.ToString();
+            Assert.NotNull(runValue);
+            Assert.Contains("--register-context-menu", runValue);
+
+            // Seed stale machine-level entries: unregistering must clean HKLM too.
+            using (var hklmVerb = registry.CreateSubKey(RegistryRoot.LocalMachine, sfaVerb, true))
+            {
+                hklmVerb!.SetValue("MUIVerb", "Fujifier");
+            }
+            using (var hklmMenu = registry.CreateSubKey(RegistryRoot.LocalMachine, @"Software\Classes\Fujifier.Menu", true))
+            {
+                hklmMenu!.SetValue(null, "Fujifier");
+            }
+
+            // Unregister and verify removal
+            bool unregResult = WindowsContextMenuService.UnregisterContextMenu();
+            Assert.True(unregResult, "UnregisterContextMenu should succeed");
+            Assert.False(WindowsContextMenuService.IsContextMenuRegistered(), "IsContextMenuRegistered should be false after unregistration");
+
+            Assert.Null(registry.FindKey(RegistryRoot.CurrentUser, @"Software\Classes\*\shell\Fujifier"));
+            Assert.Null(registry.FindKey(RegistryRoot.CurrentUser, @"Software\Classes\Fujifier.Menu"));
+            Assert.Null(registry.FindKey(RegistryRoot.CurrentUser, sfaVerb));
+            Assert.Null(registry.GetValue(RegistryRoot.CurrentUser, runPath, "FujifierContextMenu"));
+            Assert.Null(registry.FindKey(RegistryRoot.LocalMachine, sfaVerb));
+            Assert.Null(registry.FindKey(RegistryRoot.LocalMachine, @"Software\Classes\Fujifier.Menu"));
+            foreach (var ext in WindowsContextMenuService.RawExtensions)
+            {
+                Assert.Null(registry.FindKey(RegistryRoot.CurrentUser, $@"Software\Classes\SystemFileAssociations\{ext}\shell\Fujifier"));
             }
         }
 
@@ -308,7 +344,6 @@ namespace Fujify.Tests
 
             // Conversion completed: 0 pending files, Process button should be disabled
             Assert.False(vm.CanProcess);
-            Assert.False(vm.CanProcessOrStop);
             Assert.False(vm.ProcessCommand.CanExecute(null));
 
             bool canExecuteChangedFired = false;
@@ -320,7 +355,6 @@ namespace Fujify.Tests
             Assert.Equal("Pending", file2.Status);
             Assert.Null(file2.ErrorMessage);
             Assert.True(vm.CanProcess, "CanProcess should become true after resetting file to Pending");
-            Assert.True(vm.CanProcessOrStop, "CanProcessOrStop should become true after resetting file to Pending");
             Assert.True(vm.ProcessCommand.CanExecute(null), "ProcessCommand.CanExecute must be true so user can start conversion again");
             Assert.True(canExecuteChangedFired, "ProcessCommand.CanExecuteChanged must fire to update UI button enabled state");
 
@@ -452,53 +486,115 @@ namespace Fujify.Tests
         [Fact]
         public void WindowsContextMenu_OpenWith_Registration_Lifecycle()
         {
-            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            using var scope = new RegistryTestScope();
+            var registry = scope.Registry;
+
+            string exePath = WindowsContextMenuService.GetExecutablePath();
+            string exeName = Path.GetFileName(exePath);
+            string appKeyPath = $@"Software\Classes\Applications\{exeName}";
+
+            // Precondition: nothing registered in the isolated registry.
+            Assert.Null(registry.FindKey(RegistryRoot.CurrentUser, appKeyPath));
+            Assert.False(WindowsContextMenuService.IsOpenWithRegistered());
+
+            bool regResult = WindowsContextMenuService.RegisterOpenWith();
+            Assert.True(regResult, "RegisterOpenWith should return true with a registry provider available");
+            Assert.True(WindowsContextMenuService.IsOpenWithRegistered(), "IsOpenWithRegistered should be true after registration");
+
+            // Verify Applications\<exeName>
+            Assert.Equal("Fujifier", registry.GetValue(RegistryRoot.CurrentUser, appKeyPath, null)?.ToString());
+            Assert.Equal("Fujifier", registry.GetValue(RegistryRoot.CurrentUser, appKeyPath, "FriendlyAppName")?.ToString());
+            string? iconVal = registry.GetValue(RegistryRoot.CurrentUser, appKeyPath + @"\DefaultIcon", null)?.ToString();
+            Assert.NotNull(iconVal);
+            Assert.Contains(exePath, iconVal);
+            string? cmdVal = registry.GetValue(RegistryRoot.CurrentUser, appKeyPath + @"\shell\open\command", null)?.ToString();
+            Assert.NotNull(cmdVal);
+            Assert.Contains(exeName, cmdVal);
+            Assert.Contains("%1", cmdVal);
+
+            // Verify SupportedTypes covers every RAW extension
+            foreach (var ext in WindowsContextMenuService.RawExtensions)
             {
-                return; // Windows-only test
+                Assert.NotNull(registry.GetValue(RegistryRoot.CurrentUser, appKeyPath + @"\SupportedTypes", ext));
             }
 
+            // Verify ProgID
+            Assert.Equal("Camera RAW & DNG Image", registry.GetValue(RegistryRoot.CurrentUser, @"Software\Classes\Fujifier.RAW", null)?.ToString());
+            Assert.NotNull(registry.GetValue(RegistryRoot.CurrentUser, @"Software\Classes\Fujifier.RAW\shell\open\command", null));
+
+            // Verify OpenWithList / OpenWithProgids links for .arw
+            Assert.NotNull(registry.FindKey(RegistryRoot.CurrentUser, $@"Software\Classes\.arw\OpenWithList\{exeName}"));
+            Assert.NotNull(registry.GetValue(RegistryRoot.CurrentUser, @"Software\Classes\.arw\OpenWithProgids", "Fujifier.RAW"));
+            Assert.NotNull(registry.FindKey(RegistryRoot.CurrentUser, $@"Software\Classes\SystemFileAssociations\.arw\OpenWithList\{exeName}"));
+            Assert.NotNull(registry.GetValue(RegistryRoot.CurrentUser, @"Software\Classes\SystemFileAssociations\.arw\OpenWithProgids", "Fujifier.RAW"));
+
+            // Seed stale machine-level entries: unregistering must clean HKLM too.
+            using (var hklmApp = registry.CreateSubKey(RegistryRoot.LocalMachine, appKeyPath, true))
+            {
+                hklmApp!.SetValue(null, "Fujifier");
+            }
+            using (var hklmProgId = registry.CreateSubKey(RegistryRoot.LocalMachine, @"Software\Classes\Fujifier.RAW", true))
+            {
+                hklmProgId!.SetValue(null, "Camera RAW & DNG Image");
+            }
+
+            bool unregResult = WindowsContextMenuService.UnregisterOpenWith();
+            Assert.True(unregResult, "UnregisterOpenWith should succeed");
+            Assert.False(WindowsContextMenuService.IsOpenWithRegistered(), "IsOpenWithRegistered should be false after unregistration");
+
+            Assert.Null(registry.FindKey(RegistryRoot.CurrentUser, appKeyPath));
+            Assert.Null(registry.FindKey(RegistryRoot.CurrentUser, @"Software\Classes\Fujifier.RAW"));
+            Assert.Null(registry.FindKey(RegistryRoot.CurrentUser, $@"Software\Classes\SystemFileAssociations\.arw\OpenWithList\{exeName}"));
+            Assert.Null(registry.GetValue(RegistryRoot.CurrentUser, @"Software\Classes\.arw\OpenWithProgids", "Fujifier.RAW"));
+            Assert.Null(registry.GetValue(RegistryRoot.CurrentUser, @"Software\Classes\SystemFileAssociations\.arw\OpenWithProgids", "Fujifier.RAW"));
+            Assert.Null(registry.FindKey(RegistryRoot.LocalMachine, appKeyPath));
+            Assert.Null(registry.FindKey(RegistryRoot.LocalMachine, @"Software\Classes\Fujifier.RAW"));
+        }
+
+        /// <summary>
+        /// Opt-in check that the Win32 provider still round-trips a scratch key when a
+        /// real registry is available. It never touches Fujifier's production keys;
+        /// set FUJIFIER_REAL_REGISTRY_TESTS=1 to run it.
+        /// </summary>
+        [Fact]
+        public void Win32RegistryProvider_ScratchKeyRoundTrip_WhenExplicitlyEnabled()
+        {
+            if (!TestRequirements.Platform(null, "Windows", RuntimeInformation.IsOSPlatform(OSPlatform.Windows))) return;
+            if (Environment.GetEnvironmentVariable("FUJIFIER_REAL_REGISTRY_TESTS") != "1")
+            {
+                return; // Opt-in: never touch the real registry by default.
+            }
+
+            string scratch = $@"Software\Fujifier\Tests\{Guid.NewGuid():N}";
             try
             {
-                bool regResult = WindowsContextMenuService.RegisterOpenWith();
-                Assert.True(regResult, "RegisterOpenWith should return true on Windows");
-                Assert.True(WindowsContextMenuService.IsOpenWithRegistered(), "IsOpenWithRegistered should be true after registration");
+                using (var key = WindowsContextMenuService.Provider.CreateSubKey(RegistryRoot.CurrentUser, scratch, true))
+                {
+                    Assert.NotNull(key);
+                    key!.SetValue("StringValue", "hello");
+                    key.SetValue("DwordValue", 42, RegistryValueType.DWord);
+                }
 
-                string exePath = WindowsContextMenuService.GetExecutablePath();
-                string exeName = Path.GetFileName(exePath);
+                using (var key = WindowsContextMenuService.Provider.OpenSubKey(RegistryRoot.CurrentUser, scratch, true))
+                {
+                    Assert.NotNull(key);
+                    Assert.Equal("hello", key!.GetValue("StringValue")?.ToString());
+                    Assert.Equal(42, Assert.IsType<int>(key.GetValue("DwordValue")));
+                }
 
-                // Verify Applications\<exeName>
-                using var appCmdKey = Registry.CurrentUser.OpenSubKey($@"Software\Classes\Applications\{exeName}\shell\open\command");
-                Assert.NotNull(appCmdKey);
-                string? cmdVal = appCmdKey.GetValue(null)?.ToString();
-                Assert.NotNull(cmdVal);
-                Assert.Contains(exeName, cmdVal);
+                using (var key = WindowsContextMenuService.Provider.OpenSubKey(RegistryRoot.CurrentUser, scratch, true))
+                {
+                    Assert.NotNull(key);
+                    key!.DeleteValue("StringValue");
+                    Assert.Null(key.GetValue("StringValue"));
+                }
 
-                // Verify SupportedTypes
-                using var suppKey = Registry.CurrentUser.OpenSubKey($@"Software\Classes\Applications\{exeName}\SupportedTypes");
-                Assert.NotNull(suppKey);
-                Assert.NotNull(suppKey.GetValue(".arw"));
-                Assert.NotNull(suppKey.GetValue(".dng"));
-
-                // Verify ProgID
-                using var progIdKey = Registry.CurrentUser.OpenSubKey(@"Software\Classes\Fujifier.RAW\shell\open\command");
-                Assert.NotNull(progIdKey);
-
-                // Verify OpenWithProgids link for .arw
-                using var owpKey = Registry.CurrentUser.OpenSubKey(@"Software\Classes\.arw\OpenWithProgids");
-                Assert.NotNull(owpKey);
-                Assert.NotNull(owpKey.GetValue("Fujifier.RAW"));
-
-                // Unregister
-                bool unregResult = WindowsContextMenuService.UnregisterOpenWith();
-                Assert.True(unregResult, "UnregisterOpenWith should succeed");
-                Assert.False(WindowsContextMenuService.IsOpenWithRegistered(), "IsOpenWithRegistered should be false after unregistration");
-                Assert.Null(Registry.CurrentUser.OpenSubKey($@"Software\Classes\Applications\{exeName}"));
-                Assert.Null(Registry.CurrentUser.OpenSubKey(@"Software\Classes\Fujifier.RAW"));
-                Assert.Null(Registry.CurrentUser.OpenSubKey($@"Software\Classes\SystemFileAssociations\.arw\OpenWithList\{exeName}"));
+                WindowsContextMenuService.Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, scratch, throwOnMissingSubKey: false);
+                Assert.Null(WindowsContextMenuService.Provider.OpenSubKey(RegistryRoot.CurrentUser, scratch));
             }
             finally
             {
-                WindowsContextMenuService.UnregisterOpenWith();
+                WindowsContextMenuService.Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, scratch, throwOnMissingSubKey: false);
             }
         }
 

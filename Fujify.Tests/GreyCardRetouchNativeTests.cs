@@ -21,6 +21,7 @@ using System;
 using System.IO;
 using System.Threading.Tasks;
 using Fujify.Services.PhotoEditor;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -35,14 +36,21 @@ namespace Fujify.Tests
     [Trait("Category", "Native")]
     public class GreyCardRetouchNativeTests : IClassFixture<GcAfterClassFixture>
     {
+        private readonly ITestOutputHelper _output;
+
+        public GreyCardRetouchNativeTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         [Fact]
         public async Task ZeroPatchesEqualsMasterRender()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             var edit = new RawEditParameters
             {
@@ -52,10 +60,24 @@ namespace Fujify.Tests
                 WbShiftBlue = -2
             };
             var empty = edit.Clone();
+            empty.Spots.Add(new SpotAdjustment
+            {
+                Mode = SpotMode.Heal,
+                Size = 0.05f,
+                Points = [new MaskStrokePoint(0.5f, 0.5f)]
+            });
             empty.Spots.Clear();
+            var spotted = edit.Clone();
+            spotted.Spots.Add(new SpotAdjustment
+            {
+                Mode = SpotMode.Heal,
+                Size = 0.05f,
+                Points = [new MaskStrokePoint(0.5f, 0.5f)]
+            });
 
             byte[] withEmpty;
             byte[] without;
+            byte[] withSpot;
             await using (var engine = new GreyCardRenderEngine())
             {
                 using IOpenImage image = await engine.OpenAsync(
@@ -69,18 +91,21 @@ namespace Fujify.Tests
                     raw, new RenderOpenOptions(MaxEdge: 320));
                 float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
                 without = await RenderAsync(engine, image, edit, lift);
+                withSpot = await RenderAsync(engine, image, spotted, lift);
             }
             Assert.Equal(without, withEmpty);
+            Assert.False(without.AsSpan().SequenceEqual(withSpot),
+                "the spotted edit changed no byte");
         }
 
         [Fact]
         public async Task HealAndCloneChangeTheCenterAndLeaveTheCorner()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             var edit = new RawEditParameters
             {
@@ -143,11 +168,11 @@ namespace Fujify.Tests
         [Fact]
         public async Task PetEyeDarkensTheCentreAndCompareDropsIt()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             var edit = new RawEditParameters
             {

@@ -11,7 +11,7 @@ namespace Fujify.Tests
         [Fact]
         public void HandleBackAction_WhenPreferencesModalOpen_ClosesPreferencesAndReturnsTrue()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.ShowPreferencesModal();
 
             Assert.True(vm.IsPreferencesModal, "Preferences modal should be open.");
@@ -26,7 +26,7 @@ namespace Fujify.Tests
         [Fact]
         public void HandleBackAction_WhenAboutModalOpen_ClosesAboutAndReturnsTrue()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.ShowAboutModal();
 
             Assert.True(vm.IsAboutModal, "About modal should be open.");
@@ -41,7 +41,7 @@ namespace Fujify.Tests
         [Fact]
         public void HandleBackAction_WhenOnMainViewWithNothingOpen_ReturnsFalse()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.CloseModal();
             vm.IsMobileSidebarOpen = false;
             vm.IsMobileAddMenuOpen = false;
@@ -54,7 +54,7 @@ namespace Fujify.Tests
         [Fact]
         public void HandleBackAction_WhenExitConfirmationModalOpen_DismissesConfirmationAndReturnsTrue()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             var task = vm.ShowConfirmationModalAsync("Exit Fujifier", "Are you sure?");
 
             Assert.True(vm.IsConfirmationModal, "Confirmation modal should be open.");
@@ -69,7 +69,7 @@ namespace Fujify.Tests
         [Fact]
         public void HandleBackAction_WhenDrawerOrAddMenuOpen_ClosesThemAndReturnsTrue()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
 
             // Mobile sidebar (options drawer)
             vm.IsMobileSidebarOpen = true;
@@ -89,6 +89,42 @@ namespace Fujify.Tests
             Assert.True(handledMulti);
             Assert.False(vm.IsMultiSelectMode);
         }
+
+        [Fact]
+        public void HandleBackAction_WithCameraOptionsSheetOpen_DismissesSheetBeforeClosingCamera()
+        {
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
+            vm.UpdateLayoutMode(390, 844);
+            vm.SelectCameraModeCommand.Execute(null);
+            vm.Camera.IsCameraOptionsOpen = true;
+
+            Assert.True(vm.IsCameraActive);
+            Assert.True(vm.Camera.IsCameraOptionsOpen);
+
+            // The modal options sheet consumes Back; the viewfinder stays active.
+            Assert.True(vm.HandleBackAction());
+            Assert.False(vm.Camera.IsCameraOptionsOpen);
+            Assert.True(vm.IsCameraActive);
+
+            // The next Back leaves the camera as before, and the long-lived camera VM must not
+            // remember the sheet for the next session.
+            Assert.True(vm.HandleBackAction());
+            Assert.False(vm.IsCameraActive);
+            Assert.False(vm.Camera.IsCameraOptionsOpen);
+        }
+
+        [Fact]
+        public void CameraSessionStop_ResetsTheOptionsSheetState()
+        {
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
+            vm.UpdateLayoutMode(390, 844);
+            vm.SelectCameraModeCommand.Execute(null);
+            vm.Camera.IsCameraOptionsOpen = true;
+
+            vm.CloseCameraModeCommand.Execute(null);
+
+            Assert.False(vm.IsCameraActive);
+            Assert.False(vm.Camera.IsCameraOptionsOpen);
+        }
     }
 }
-

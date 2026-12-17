@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -15,8 +16,12 @@ namespace Fujify.Tests
 {
     [Collection("Registry")]
     [Trait("Category", "Fast")]
-    public class LicensingAndTierGatingTests
+    public class LicensingAndTierGatingTests : IDisposable
     {
+        private readonly ILicenseService? _previousInstance;
+        private readonly bool _previousAllowDevOverrideKeys;
+        private readonly bool _previousDisableBackgroundVerification;
+
         private class MockSettingsService : ISettingsService
         {
             public AppSettings Settings { get; } = new();
@@ -26,7 +31,18 @@ namespace Fujify.Tests
 
         public LicensingAndTierGatingTests()
         {
+            _previousInstance = LicenseService.Instance;
+            _previousAllowDevOverrideKeys = LicenseService.AllowDevOverrideKeys;
+            _previousDisableBackgroundVerification = LicenseService.DisableBackgroundVerificationForTests;
             LicenseService.AllowDevOverrideKeys = true;
+            LicenseService.DisableBackgroundVerificationForTests = true;
+        }
+
+        public void Dispose()
+        {
+            LicenseService.Instance = _previousInstance;
+            LicenseService.AllowDevOverrideKeys = _previousAllowDevOverrideKeys;
+            LicenseService.DisableBackgroundVerificationForTests = _previousDisableBackgroundVerification;
         }
 
         [Fact]
@@ -157,6 +173,45 @@ namespace Fujify.Tests
             // Enable context menu as Pro user
             vm.IsWindowsContextMenuEnabled = true;
             Assert.True(vm.IsWindowsContextMenuEnabled);
+        }
+
+        [Fact]
+        public async Task PreferencesViewModel_Dispose_UnsubscribesFromAppLifetimeEvents()
+        {
+            var settings = new MockSettingsService();
+            var service = new LicenseService(settings);
+            var vm = new PreferencesViewModel(settings, service);
+
+            int licenseNotifications = 0;
+            int languageNotifications = 0;
+            vm.PropertyChanged += (s, e) =>
+            {
+                if (e.PropertyName == nameof(PreferencesViewModel.IsPro)) licenseNotifications++;
+                if (e.PropertyName == nameof(PreferencesViewModel.CurrentSectionTitle)) languageNotifications++;
+            };
+
+            try
+            {
+                await service.ActivateLicenseKeyAsync("FUJIFIER-PRO-DEV-OVERRIDE");
+                Assert.True(licenseNotifications > 0);
+
+                Fujify.Localization.LocalizationManager.Instance.SetLanguage("fr");
+                Assert.True(languageNotifications > 0);
+
+                vm.Dispose();
+
+                int licenseAfterDispose = licenseNotifications;
+                int languageAfterDispose = languageNotifications;
+                await service.ActivateLicenseKeyAsync("FUJIFIER-PRO-DEV-OVERRIDE");
+                Fujify.Localization.LocalizationManager.Instance.SetLanguage("en");
+                Assert.Equal(licenseAfterDispose, licenseNotifications);
+                Assert.Equal(languageAfterDispose, languageNotifications);
+            }
+            finally
+            {
+                vm.Dispose();
+                Fujify.Localization.LocalizationManager.Instance.SetLanguage("en");
+            }
         }
 
         [Fact]
@@ -304,11 +359,11 @@ namespace Fujify.Tests
             var settings = new MockSettingsService();
             var service = new LicenseService(settings);
 
-            bool isValid = service.VerifyLicenseKey("FUJI-A1B2-C3D4-E5F6", out _, out var error);
+            bool isValid = service.IsLicenseKeyFormatValid("FUJI-A1B2-C3D4-E5F6", out _, out var error);
             Assert.True(isValid);
             Assert.Null(error);
 
-            bool isInvalid = service.VerifyLicenseKey("INVALID-KEY", out _, out var err2);
+            bool isInvalid = service.IsLicenseKeyFormatValid("INVALID-KEY", out _, out var err2);
             Assert.False(isInvalid);
             Assert.NotNull(err2);
         }
@@ -327,6 +382,144 @@ namespace Fujify.Tests
 
             Assert.True(service.IsPro);
             Assert.Equal("1 of 3 device slots active", service.SlotInfoText);
+        }
+
+        [Theory]
+        [InlineData("2026-01-15T12:00:00Z", 2026, 1, 15, 12, 0, 0)]
+        [InlineData("2026-01-15T14:00:00+02:00", 2026, 1, 15, 12, 0, 0)]
+        [InlineData("2026-01-15T07:00:00-05:00", 2026, 1, 15, 12, 0, 0)]
+        public void LicenseService_ServerTimestamp_ParsesToUtc(string raw, int year, int month, int day, int hour, int minute, int second)
+        {
+            Assert.True(LicenseService.TryParseServerTimestampUtc(raw, out var utc));
+            Assert.Equal(DateTimeKind.Utc, utc.Kind);
+            Assert.Equal(new DateTime(year, month, day, hour, minute, second, DateTimeKind.Utc), utc);
+        }
+
+        [Fact]
+        public void LicenseService_ServerTimestamp_IgnoresCurrentCultureAndNormalizesLocalValues()
+        {
+            CultureInfo previousCulture = CultureInfo.CurrentCulture;
+            try
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
+                Assert.True(LicenseService.TryParseServerTimestampUtc("2026-01-15T12:00:00Z", out var utc));
+                Assert.Equal(DateTimeKind.Utc, utc.Kind);
+                Assert.Equal(new DateTime(2026, 1, 15, 12, 0, 0, DateTimeKind.Utc), utc);
+
+                // A culture-only day/month order is not a valid wire timestamp.
+                Assert.False(LicenseService.TryParseServerTimestampUtc("31/01/2026 12:00:00", out _));
+
+                // A value persisted as local by an older build is converted, not reinterpreted.
+                var local = new DateTime(2026, 1, 15, 12, 0, 0, DateTimeKind.Local);
+                DateTime? normalized = LicenseService.NormalizeUtc(local);
+                Assert.Equal(local.ToUniversalTime(), normalized!.Value);
+                Assert.Equal(DateTimeKind.Utc, normalized.Value.Kind);
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = previousCulture;
+            }
+        }
+
+        [Fact]
+        public async Task LicenseService_MockHttp_ActivationWithZonedExpiry_StoresUtc()
+        {
+            var settings = new MockSettingsService();
+            var handler = new MockHttpMessageHandler(req =>
+            {
+                var responseObj = new LicenseActivationResponse
+                {
+                    Success = true,
+                    LicenseKey = "FUJI-TEST-KEY-0001",
+                    Status = "active",
+                    UsedActivations = 1,
+                    MaxActivations = 3,
+                    OfflineToken = "signed.offline.jwt",
+                    OfflineExpires = "2026-01-15T14:00:00+02:00"
+                };
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(responseObj))
+                };
+            });
+            var service = new LicenseService(settings, new HttpClient(handler));
+            CultureInfo previousCulture = CultureInfo.CurrentCulture;
+            try
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
+                var result = await service.ActivateLicenseKeyAsync("FUJI-TEST-KEY-0001");
+                Assert.True(result.Success, result.ErrorMessage);
+                var expected = new DateTime(2026, 1, 15, 12, 0, 0, DateTimeKind.Utc);
+                Assert.Equal(expected, settings.Settings.OfflineTokenExpires!.Value);
+                Assert.Equal(DateTimeKind.Utc, settings.Settings.OfflineTokenExpires.Value.Kind);
+                Assert.Equal(expected, service.CurrentStatus.ExpirationDate!.Value);
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = previousCulture;
+            }
+        }
+
+        [Fact]
+        public async Task DialogService_Confirmation_WithoutUi_DeclinesInsteadOfConfirming()
+        {
+            var dialogs = new DialogService(new MockSettingsService(), null);
+
+            bool confirmed = await dialogs.ShowConfirmationAsync(
+                null, "Delete", "Delete originals?", "Delete", "Cancel");
+
+            Assert.False(confirmed);
+        }
+
+        [Fact]
+        public async Task LicenseService_Verify_BareForbiddenOrNotFound_KeepsStoredLicense()
+        {
+            foreach (HttpStatusCode status in new[] { HttpStatusCode.Forbidden, HttpStatusCode.NotFound })
+            {
+                var settings = new MockSettingsService();
+                settings.Settings.LicenseKey = "FUJI-KEEP-KEY-0001";
+                settings.Settings.OfflineToken = "signed.offline.jwt";
+                settings.Settings.OfflineTokenExpires = DateTime.UtcNow.AddDays(5);
+                var handler = new MockHttpMessageHandler(req => new HttpResponseMessage(status)
+                {
+                    Content = new StringContent("<html>blocked</html>")
+                });
+                var service = new LicenseService(settings, new HttpClient(handler));
+
+                var result = await service.VerifyCurrentLicenseAsync(forceNetwork: true);
+
+                Assert.False(result.Success);
+                Assert.Equal("FUJI-KEEP-KEY-0001", settings.Settings.LicenseKey);
+                Assert.Equal("signed.offline.jwt", settings.Settings.OfflineToken);
+                Assert.NotNull(settings.Settings.OfflineTokenExpires);
+                Assert.NotNull(result.ErrorMessage);
+            }
+        }
+
+        [Theory]
+        [InlineData(HttpStatusCode.Forbidden, "license_inactive")]
+        [InlineData(HttpStatusCode.Forbidden, "license_expired")]
+        [InlineData(HttpStatusCode.Forbidden, "invalid_license_key")]
+        [InlineData(HttpStatusCode.OK, "license_expired")]
+        public async Task LicenseService_Verify_ExplicitRejectionCode_ClearsStoredLicense(HttpStatusCode status, string code)
+        {
+            var settings = new MockSettingsService();
+            settings.Settings.LicenseKey = "FUJI-REVOKED-KEY-0001";
+            settings.Settings.OfflineToken = "signed.offline.jwt";
+            settings.Settings.OfflineTokenExpires = DateTime.UtcNow.AddDays(5);
+            string body = "{\"valid\":false,\"code\":\"" + code + "\",\"message\":\"rejected\"}";
+            var handler = new MockHttpMessageHandler(req => new HttpResponseMessage(status)
+            {
+                Content = new StringContent(body)
+            });
+            var service = new LicenseService(settings, new HttpClient(handler));
+
+            var result = await service.VerifyCurrentLicenseAsync(forceNetwork: true);
+
+            Assert.False(result.Success);
+            Assert.Null(settings.Settings.LicenseKey);
+            Assert.Null(settings.Settings.OfflineToken);
+            Assert.False(service.IsPro);
         }
 
         [Fact]
@@ -971,9 +1164,7 @@ namespace Fujify.Tests
             var vm = new PreferencesViewModel(settings, service, updateService, lightroomPresetService: presetService);
 
             vm.AccountEmailInput = "";
-            vm.ForgotPasswordCommand.Execute(null);
-
-            await Task.Delay(50);
+            await ((CommunityToolkit.Mvvm.Input.IAsyncRelayCommand)vm.ForgotPasswordCommand).ExecuteAsync(null);
 
             Assert.True(vm.HasLicenseMessage);
             Assert.Contains("Please enter your account email", vm.LicenseMessageText);
@@ -1002,9 +1193,7 @@ namespace Fujify.Tests
             var vm = new PreferencesViewModel(settings, service, updateService, lightroomPresetService: presetService);
 
             vm.AccountEmailInput = "user@test.com";
-            vm.ForgotPasswordCommand.Execute(null);
-
-            await Task.Delay(50);
+            await ((CommunityToolkit.Mvvm.Input.IAsyncRelayCommand)vm.ForgotPasswordCommand).ExecuteAsync(null);
 
             Assert.True(vm.HasLicenseMessage);
             Assert.Contains("Password reset link sent", vm.LicenseMessageText);
@@ -1029,9 +1218,7 @@ namespace Fujify.Tests
             var vm = new PreferencesViewModel(settings, service, updateService, lightroomPresetService: presetService);
 
             vm.AccountEmailInput = "unknown@test.com";
-            vm.ForgotPasswordCommand.Execute(null);
-
-            await Task.Delay(50);
+            await ((CommunityToolkit.Mvvm.Input.IAsyncRelayCommand)vm.ForgotPasswordCommand).ExecuteAsync(null);
 
             Assert.True(vm.HasLicenseMessage);
             Assert.Contains("No account found", vm.LicenseMessageText);

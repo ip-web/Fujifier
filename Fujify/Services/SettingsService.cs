@@ -19,8 +19,9 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
+using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -35,19 +36,122 @@ namespace Fujify.Services
             AllowTrailingCommas = true,
             ReadCommentHandling = JsonCommentHandling.Skip,
             NumberHandling = JsonNumberHandling.AllowReadingFromString,
-            Converters = { new JsonStringEnumConverter<ViewportRenderingPreference>() }
+            Converters = { new TolerantNullableEnumConverter<ViewportRenderingPreference>() }
         };
 
+        /// <summary>
+        /// Reads a nullable enum from a string (or number) and returns null for values this
+        /// build does not know. A settings file written by a newer release, or edited by
+        /// hand, must not make the whole document unreadable.
+        /// </summary>
+        private sealed class TolerantNullableEnumConverter<TEnum> : JsonConverter<TEnum?> where TEnum : struct, Enum
+        {
+            public override TEnum? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+            {
+                switch (reader.TokenType)
+                {
+                    case JsonTokenType.Null:
+                        return null;
+                    case JsonTokenType.String:
+                        string? text = reader.GetString();
+                        if (!string.IsNullOrWhiteSpace(text) &&
+                            Enum.TryParse<TEnum>(text, ignoreCase: true, out var value) &&
+                            Enum.IsDefined(value))
+                        {
+                            return value;
+                        }
+                        return null;
+                    case JsonTokenType.Number:
+                        if (reader.TryGetInt32(out int number) &&
+                            Enum.IsDefined(typeof(TEnum), number))
+                        {
+                            return (TEnum)Enum.ToObject(typeof(TEnum), number);
+                        }
+                        return null;
+                    default:
+                        reader.Skip();
+                        return null;
+                }
+            }
+
+            public override void Write(Utf8JsonWriter writer, TEnum? value, JsonSerializerOptions options)
+            {
+                if (value.HasValue)
+                {
+                    writer.WriteStringValue(value.Value.ToString());
+                }
+                else
+                {
+                    writer.WriteNullValue();
+                }
+            }
+        }
+
+        private static readonly Dictionary<string, PropertyInfo> SettingsProperties = CreateSettingsPropertyMap();
+
+        private static Dictionary<string, PropertyInfo> CreateSettingsPropertyMap()
+        {
+            var map = new Dictionary<string, PropertyInfo>(StringComparer.OrdinalIgnoreCase);
+            foreach (PropertyInfo property in typeof(AppSettings).GetProperties(BindingFlags.Public | BindingFlags.Instance))
+            {
+                var ignore = property.GetCustomAttribute<JsonIgnoreAttribute>();
+                if (ignore != null && ignore.Condition == JsonIgnoreCondition.Always)
+                {
+                    continue;
+                }
+                map[property.Name] = property;
+            }
+            return map;
+        }
+
         private readonly object _ioLock = new();
+        private readonly object _saveLock = new();
         private readonly string _settingsFilePath;
+        private readonly TimeSpan _saveDebounceDelay;
         private AppSettings _settings;
+        private IDisposable? _pendingSaveHandle;
+        private int _saveGeneration;
+        private bool _savePending;
+        private static SettingsService? _shared;
+
+        /// <summary>
+        /// The one in-process instance wired by the application at startup. Secondary
+        /// call sites (dialogs, gallery) resolve it instead of constructing another
+        /// service that would load and save the same file behind its own lock. It stays
+        /// null in tests and hosts that never wire it, so isolated custom-path
+        /// instances keep their own state.
+        /// </summary>
+        public static SettingsService? Shared
+        {
+            get => _shared;
+            set => _shared = value;
+        }
 
         public AppSettings Settings => _settings;
 
         public string SettingsFilePath => _settingsFilePath;
 
-        public SettingsService(string? customPath = null)
+        /// <summary>
+        /// Test seam for the debounce timer. Production leaves this null and uses a
+        /// <see cref="Avalonia.Threading.DispatcherTimer"/> on the UI thread.
+        /// </summary>
+        internal Func<TimeSpan, Action, IDisposable>? SaveScheduler { get; set; }
+
+        /// <summary>True while a debounced save has been scheduled but not written yet.</summary>
+        internal bool HasPendingSave
         {
+            get
+            {
+                lock (_saveLock)
+                {
+                    return _savePending;
+                }
+            }
+        }
+
+        public SettingsService(string? customPath = null, TimeSpan? saveDebounceDelay = null)
+        {
+            _saveDebounceDelay = saveDebounceDelay ?? TimeSpan.FromMilliseconds(400);
             if (!string.IsNullOrEmpty(customPath))
             {
                 _settingsFilePath = customPath;
@@ -201,7 +305,7 @@ namespace Fujify.Services
                         continue;
                     }
 
-                    var parsed = JsonSerializer.Deserialize<AppSettings>(json, SerializerOptions);
+                    var parsed = DeserializeSettingsTolerant(json);
                     if (parsed != null)
                     {
                         MigrateLegacyViewportRendering(json, parsed);
@@ -213,7 +317,7 @@ namespace Fujify.Services
                 }
                 catch (Exception ex)
                 {
-                    Debug.WriteLine($"[SettingsService] Failed to load candidate '{candidatePath}': {ex.Message}");
+                    AppLog.Warn("Settings", $"Failed to load candidate '{candidatePath}'", ex);
                     if (string.Equals(candidatePath, _settingsFilePath, StringComparison.OrdinalIgnoreCase))
                     {
                         primaryFileWasCorrupt = true;
@@ -250,6 +354,53 @@ namespace Fujify.Services
 
                 _settings = new AppSettings();
             }
+        }
+
+        /// <summary>
+        /// Deserializes the settings object one top-level property at a time. A wrong-typed
+        /// property (for example <c>"WindowWidth": "wide"</c>) or an unknown enum value only
+        /// falls back to the default for that property; every other valid setting, including
+        /// license state and library folders, is kept. Malformed JSON still throws so the
+        /// existing backup/corrupt-file recovery in <see cref="LoadInternal"/> can run.
+        /// </summary>
+        private static AppSettings DeserializeSettingsTolerant(string json)
+        {
+            using JsonDocument document = JsonDocument.Parse(json, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip
+            });
+
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                throw new JsonException("Settings JSON root must be an object.");
+            }
+
+            var settings = new AppSettings();
+            foreach (JsonProperty property in document.RootElement.EnumerateObject())
+            {
+                if (!SettingsProperties.TryGetValue(property.Name, out PropertyInfo? target))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    string singleJson = "{" + JsonSerializer.Serialize(property.Name) + ":" +
+                                        property.Value.GetRawText() + "}";
+                    AppSettings? partial = JsonSerializer.Deserialize<AppSettings>(singleJson, SerializerOptions);
+                    if (partial != null)
+                    {
+                        target.SetValue(settings, target.GetValue(partial));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn("Settings", $"Ignoring invalid value for '{property.Name}'", ex);
+                }
+            }
+
+            return settings;
         }
 
         private static void MigrateLegacyViewportRendering(string json, AppSettings settings)
@@ -365,9 +516,141 @@ namespace Fujify.Services
 
         public void Save()
         {
+            CancelPendingSave();
+            SaveNow();
+        }
+
+        /// <summary>
+        /// Coalesces a burst of settings changes into one write after
+        /// <see cref="_saveDebounceDelay"/>. The timer needs a UI thread, so
+        /// background callers and plain (non-Avalonia) hosts keep the immediate
+        /// save they had before.
+        /// </summary>
+        public void SaveDebounced()
+        {
+            Func<TimeSpan, Action, IDisposable>? scheduler = SaveScheduler;
+            if (scheduler == null)
+            {
+                if (Avalonia.Application.Current == null ||
+                    !Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+                {
+                    Save();
+                    return;
+                }
+                scheduler = ScheduleOnDispatcher;
+            }
+
+            int generation;
+            lock (_saveLock)
+            {
+                _savePending = true;
+                generation = ++_saveGeneration;
+                _pendingSaveHandle?.Dispose();
+                _pendingSaveHandle = null;
+            }
+
+            IDisposable handle = scheduler(
+                _saveDebounceDelay,
+                () => CompleteDebouncedSave(generation));
+
+            lock (_saveLock)
+            {
+                if (generation != _saveGeneration || !_savePending)
+                {
+                    handle.Dispose();
+                    return;
+                }
+                _pendingSaveHandle = handle;
+            }
+        }
+
+        /// <summary>Writes a pending debounced save now; a no-op when nothing is pending.</summary>
+        public void FlushPendingSave()
+        {
+            bool pending;
+            IDisposable? handle;
+            lock (_saveLock)
+            {
+                _saveGeneration++;
+                pending = _savePending;
+                _savePending = false;
+                handle = _pendingSaveHandle;
+                _pendingSaveHandle = null;
+            }
+            handle?.Dispose();
+            if (pending)
+            {
+                SaveNow();
+            }
+        }
+
+        private void CompleteDebouncedSave(int generation)
+        {
+            lock (_saveLock)
+            {
+                if (!_savePending || generation != _saveGeneration)
+                {
+                    return;
+                }
+                _savePending = false;
+                _pendingSaveHandle?.Dispose();
+                _pendingSaveHandle = null;
+            }
+            SaveNow();
+        }
+
+        private void CancelPendingSave()
+        {
+            IDisposable? handle;
+            lock (_saveLock)
+            {
+                _saveGeneration++;
+                _savePending = false;
+                handle = _pendingSaveHandle;
+                _pendingSaveHandle = null;
+            }
+            handle?.Dispose();
+        }
+
+        private void SaveNow()
+        {
             lock (_ioLock)
             {
                 SaveInternal();
+            }
+        }
+
+        private static IDisposable ScheduleOnDispatcher(TimeSpan delay, Action callback)
+        {
+            var timer = new Avalonia.Threading.DispatcherTimer { Interval = delay };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                callback();
+            };
+            timer.Start();
+            return new DispatcherTimerHandle(timer);
+        }
+
+        private sealed class DispatcherTimerHandle : IDisposable
+        {
+            private readonly Avalonia.Threading.DispatcherTimer _timer;
+
+            public DispatcherTimerHandle(Avalonia.Threading.DispatcherTimer timer)
+            {
+                _timer = timer;
+            }
+
+            public void Dispose()
+            {
+                if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+                {
+                    _timer.Stop();
+                }
+                else
+                {
+                    Avalonia.Threading.Dispatcher.UIThread.Post(_timer.Stop);
+                }
             }
         }
 
@@ -385,8 +668,10 @@ namespace Fujify.Services
 
                 string bakPath = _settingsFilePath + ".bak";
 
-                // 1. Atomic write to temporary file
-                File.WriteAllText(tempPath, json);
+                // 1. Write to temporary file and flush the data to disk before the rename.
+                // Without the flush a power loss can leave the renamed file zero-length or
+                // truncated even though the directory entry for the new name survived.
+                WriteAllTextDurable(tempPath, json);
 
                 // 2. Backup previous valid settings file
                 if (File.Exists(_settingsFilePath))
@@ -424,7 +709,7 @@ namespace Fujify.Services
                             string localDir = Path.Combine(localApp, "Fujifier");
                             Directory.CreateDirectory(localDir);
                             string localPath = Path.Combine(localDir, "settings.json");
-                            File.WriteAllText(localPath, mirrorJson);
+                            WriteMirrorAtomically(localPath, mirrorJson);
                             RestrictFilePermissionsIfUnix(localPath);
                         }
                     }
@@ -439,7 +724,7 @@ namespace Fujify.Services
                             string userDir = Path.Combine(userProfile, ".fujifier");
                             Directory.CreateDirectory(userDir);
                             string userPath = Path.Combine(userDir, "settings.json");
-                            File.WriteAllText(userPath, mirrorJson);
+                            WriteMirrorAtomically(userPath, mirrorJson);
                             RestrictFilePermissionsIfUnix(userPath);
                         }
                     }
@@ -448,8 +733,9 @@ namespace Fujify.Services
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[SettingsService] Failed to save settings: {ex.Message}");
+                AppLog.Error("Settings", "Failed to save settings", ex);
                 try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                UserAlerts.WarnOnce("AlertSettingsSaveFailed");
             }
         }
 
@@ -468,6 +754,40 @@ namespace Fujify.Services
             }
             catch { }
             return json;
+        }
+
+        /// <summary>
+        /// Writes UTF-8 (no BOM) contents and forces them to disk before returning. Mirrors
+        /// and the primary settings file use this so a rename never commits data that the
+        /// OS still holds only in its write cache.
+        /// </summary>
+        private static void WriteAllTextDurable(string path, string contents)
+        {
+            byte[] bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(contents);
+            using var stream = new FileStream(path, new FileStreamOptions
+            {
+                Mode = FileMode.Create,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                Options = FileOptions.WriteThrough
+            });
+            stream.Write(bytes, 0, bytes.Length);
+            stream.Flush(flushToDisk: true);
+        }
+
+        private static void WriteMirrorAtomically(string path, string contents)
+        {
+            string tempPath = path + ".tmp";
+            try
+            {
+                WriteAllTextDurable(tempPath, contents);
+                File.Move(tempPath, path, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                throw;
+            }
         }
 
         private static void RestrictFilePermissionsIfUnix(string filePath)

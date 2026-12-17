@@ -38,7 +38,7 @@ using Fujify.Views;
 
 namespace Fujify.ViewModels
 {
-    public class MainViewModel : ViewModelBase
+    public class MainViewModel : ViewModelBase, IAsyncDisposable
     {
         private readonly IRawConverterService _rawConverterService;
         private readonly IRafConverterService _rafConverterService;
@@ -50,6 +50,12 @@ namespace Fujify.ViewModels
         private readonly IUpdateService _updateService;
         private readonly IAdService _adService;
         private readonly IFileIntegrityService _fileIntegrityService;
+        private readonly EventHandler<LicenseStatus> _licenseChangedHandler;
+        private readonly EventHandler<LicenseStatus> _anyLicenseChangedHandler;
+        private readonly EventHandler _languageChangedHandler;
+        private bool _eventsAttached;
+        private readonly object _disposeLock = new();
+        private Task? _disposeTask;
 
         public bool IsPro => _licenseService.IsPro;
         public ILicenseService LicenseService => _licenseService;
@@ -188,7 +194,8 @@ namespace Fujify.ViewModels
                     // Closing the gallery returns to the live camera, not the editor/library.
                     IsCameraGalleryOpen = false;
                     IsCameraActive = true;
-                });
+                },
+                dialogService: _dialogService);
             OpenCameraGalleryCommand = new RelayCommand(() =>
             {
                 IsCameraActive = false;
@@ -256,7 +263,6 @@ namespace Fujify.ViewModels
                     OnPropertyChanged(nameof(LosslessCompression));
                     OnPropertyChanged(nameof(CanProcess));
                     OnPropertyChanged(nameof(CanClear));
-                    OnPropertyChanged(nameof(CanProcessOrStop));
                     OnPropertyChanged(nameof(OverallStatusText));
                     OnPropertyChanged(nameof(ProgressSummaryText));
                     OnPropertyChanged(nameof(AvatarInitials));
@@ -279,13 +285,12 @@ namespace Fujify.ViewModels
                 });
             }
 
-            _licenseService.LicenseChanged += (s, status) => OnLicenseUpdated(status);
-            Services.LicenseService.AnyLicenseChanged += (s, status) => OnLicenseUpdated(status);
+            _licenseChangedHandler = (s, status) => OnLicenseUpdated(status);
+            _anyLicenseChangedHandler = (s, status) => OnLicenseUpdated(status);
 
             ProcessCommand = new AsyncRelayCommand(
-                ExecuteProcessOrStopAsync,
-                () => CanProcessOrStop,
-                AsyncRelayCommandOptions.AllowConcurrentExecutions);
+                ExecuteProcessAsync,
+                () => CanProcess);
             StopCommand = new RelayCommand(
                 ExecuteStop,
                 () => IsProcessing && !_isStopping);
@@ -304,7 +309,6 @@ namespace Fujify.ViewModels
                 OnPropertyChanged(nameof(ShowPhoneConvertClear));
                 OnPropertyChanged(nameof(CanProcess));
                 OnPropertyChanged(nameof(CanClear));
-                OnPropertyChanged(nameof(CanProcessOrStop));
                 OnPropertyChanged(nameof(OverallStatusText));
                 OnPropertyChanged(nameof(ProgressSummaryText));
                 OnPropertyChanged(nameof(ActiveStep));
@@ -466,7 +470,7 @@ namespace Fujify.ViewModels
                 }
             });
 
-            LocalizationManager.Instance.LanguageChanged += (s, e) =>
+            _languageChangedHandler = (s, e) =>
             {
                 OnPropertyChanged(nameof(Loc));
                 OnPropertyChanged(nameof(OverallStatusText));
@@ -485,7 +489,6 @@ namespace Fujify.ViewModels
                     file.NotifyLanguageChanged();
                 }
             };
-
             OpenInLightroomCommand = new RelayCommand(() =>
             {
                 CloseModal();
@@ -510,8 +513,117 @@ namespace Fujify.ViewModels
             {
                 var pending = PendingInitialFiles.ToList();
                 PendingInitialFiles.Clear();
-                Dispatcher.UIThread.Post(async () => await AddFilesAsync(pending));
+                PostAsync(() => AddFilesAsync(pending));
             }
+
+            AttachEvents();
+        }
+
+        /// <summary>
+        /// Subscribes to the app-lifetime license and localization events. Kept separate from the
+        /// constructor so the view can detach a view model when it leaves the visual tree (and
+        /// re-attach it if the same view model is shown again).
+        /// </summary>
+        public void AttachEvents()
+        {
+            if (_eventsAttached || _disposeTask != null) return;
+            _eventsAttached = true;
+            _licenseService.LicenseChanged += _licenseChangedHandler;
+            Services.LicenseService.AnyLicenseChanged += _anyLicenseChangedHandler;
+            LocalizationManager.Instance.LanguageChanged += _languageChangedHandler;
+        }
+
+        public void DetachEvents()
+        {
+            if (!_eventsAttached) return;
+            _eventsAttached = false;
+            _licenseService.LicenseChanged -= _licenseChangedHandler;
+            Services.LicenseService.AnyLicenseChanged -= _anyLicenseChangedHandler;
+            LocalizationManager.Instance.LanguageChanged -= _languageChangedHandler;
+        }
+
+        /// <summary>
+        /// H2-002 / H2B-002: releases the shell and its editor exactly once.
+        /// The window close starts it; the entry point drains the same task
+        /// before the process exits.
+        /// </summary>
+        public ValueTask DisposeAsync()
+        {
+            lock (_disposeLock)
+            {
+                _disposeTask ??= DisposeCoreAsync();
+                return new ValueTask(_disposeTask);
+            }
+        }
+
+        private async Task DisposeCoreAsync()
+        {
+            DetachEvents();
+            try
+            {
+                _processingCts?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (AggregateException ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[MainViewModel] processing cancellation failed: {ex}");
+            }
+
+            try
+            {
+                await PhotoEditor.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[MainViewModel] editor disposal failed: {ex}");
+            }
+
+            PreferencesViewModel? preferences = _preferences;
+            _preferences = null;
+            try
+            {
+                preferences?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[MainViewModel] preferences disposal failed: {ex}");
+            }
+
+            // The static instance is the app-lifetime root that kept the
+            // editor and its engine alive: clear it before the process ends.
+            if (ReferenceEquals(Instance, this))
+            {
+                Instance = null;
+            }
+
+            try
+            {
+                _importSemaphore.Dispose();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        /// <summary>
+        /// Posts an asynchronous operation to the UI thread and observes it: an exception is
+        /// logged instead of escaping an async void dispatcher callback and terminating the app.
+        /// </summary>
+        private void PostAsync(Func<Task> operation)
+        {
+            Dispatcher.UIThread.Post(async () =>
+            {
+                try
+                {
+                    await operation();
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[MainViewModel] Posted operation failed: {ex}");
+                }
+            });
         }
 
         public PhotoEditorViewModel PhotoEditor { get; }
@@ -536,12 +648,29 @@ namespace Fujify.ViewModels
             {
                 if (SetProperty(ref _isLibraryOpen, value))
                 {
+                    if (value)
+                    {
+                        // The library is constructed at startup; its catalog scan and thumbnail
+                        // decode only run once the view is actually opened.
+                        Library.EnsureLoaded();
+                    }
                     RaiseMobileNavProperties();
                 }
             }
         }
 
         public bool IsMobileCameraSupported => OperatingSystem.IsAndroid() || OperatingSystem.IsIOS();
+
+        /// <summary>
+        /// Flushes debounced persistence when the app is backgrounded or suspended.
+        /// Mobile heads call this from their pause/background hooks; desktop windows
+        /// flush from their Closing/Deactivated handlers.
+        /// </summary>
+        public void HandleAppSuspending()
+        {
+            _settingsService.FlushPendingSave();
+            PhotoEditor.CatalogService.FlushSave();
+        }
 
         private bool _isCameraActive;
         public bool IsCameraActive
@@ -631,7 +760,11 @@ namespace Fujify.ViewModels
             && !IsMobileSidebarOpen
             && !IsBottomSheetOpen;
 
-        public bool ShowPhoneCameraGallery => IsPhoneLayout && IsCameraGalleryOpen;
+        /// <summary>
+        /// The full-screen gallery presentation is shared by phones and tablets; only the camera
+        /// entry points differ by layout. It is shown whenever the gallery is open.
+        /// </summary>
+        public bool ShowCameraGallery => IsCameraGalleryOpen;
 
         public string PhoneTopTitleText => IsLibraryOpen
             ? "Library"
@@ -653,7 +786,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(ShowPhoneHeaderBar));
             OnPropertyChanged(nameof(ShowPhoneConvertClear));
             OnPropertyChanged(nameof(ShowPhoneFloatingNav));
-            OnPropertyChanged(nameof(ShowPhoneCameraGallery));
+            OnPropertyChanged(nameof(ShowCameraGallery));
             OnPropertyChanged(nameof(PhoneTopTitleText));
             OnPropertyChanged(nameof(PhoneTopSubtitleText));
         }
@@ -1147,7 +1280,7 @@ namespace Fujify.ViewModels
                 if (_settingsService.Settings.Suffix != value)
                 {
                     _settingsService.Settings.Suffix = value;
-                    _settingsService.Save();
+                    _settingsService.SaveDebounced();
                     OnPropertyChanged();
                     OnPropertyChanged(nameof(SuffixPreview));
                     OnPropertyChanged(nameof(SuffixLabelContent));
@@ -1267,7 +1400,7 @@ namespace Fujify.ViewModels
                 if (_settingsService.Settings.SubfolderSuffix != value)
                 {
                     _settingsService.Settings.SubfolderSuffix = value;
-                    _settingsService.Save();
+                    _settingsService.SaveDebounced();
                     OnPropertyChanged();
                     OnPropertyChanged(nameof(SubfolderPreview));
                     OnPropertyChanged(nameof(QuickSettingsSummary));
@@ -1288,7 +1421,7 @@ namespace Fujify.ViewModels
                 if (_settingsService.Settings.SubfolderCustomName != value)
                 {
                     _settingsService.Settings.SubfolderCustomName = value;
-                    _settingsService.Save();
+                    _settingsService.SaveDebounced();
                     OnPropertyChanged();
                     OnPropertyChanged(nameof(SubfolderPreview));
                     OnPropertyChanged(nameof(QuickSettingsSummary));
@@ -1619,7 +1752,6 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(AvatarInitials));
             OnPropertyChanged(nameof(CanProcess));
             OnPropertyChanged(nameof(CanClear));
-            OnPropertyChanged(nameof(CanProcessOrStop));
             OnPropertyChanged(nameof(AppendSuffix));
             OnPropertyChanged(nameof(Suffix));
             OnPropertyChanged(nameof(SuffixPreview));
@@ -1717,6 +1849,27 @@ namespace Fujify.ViewModels
         public bool IsBatchSummaryModal => _modalType == "BatchSummary";
         public bool IsUpdateAvailableModal => _modalType == "UpdateAvailable";
         public bool IsBottomSheetOpen => _isModalOpen && (IsCameraPickerModal || IsConflictModal || IsMessageModal || IsConfirmationModal || IsFreeTierDelayModal || IsBatchSummaryModal || IsUpdateAvailableModal);
+
+        /// <summary>
+        /// One queued modal request. Each request owns its completion so a request can never be
+        /// lost (and its awaiter never hang) when another modal is requested meanwhile.
+        /// </summary>
+        private sealed class QueuedModal
+        {
+            public QueuedModal(Action show) => Show = show;
+
+            public Action Show { get; }
+
+            public TaskCompletionSource<bool> Completion { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            /// <summary>A superseded request that has not been shown yet; skipped when dequeued.</summary>
+            public bool IsCancelled { get; set; }
+        }
+
+        private readonly Queue<QueuedModal> _modalQueue = new();
+        private QueuedModal? _activeQueuedModal;
+        private QueuedModal? _freeTierDelayRequest;
 
         private string _modalTitle = string.Empty;
         public string ModalTitle
@@ -1877,6 +2030,12 @@ namespace Fujify.ViewModels
         public string BatchSummaryTargetModeText => IsCaptureOneModeSelected ? "Capture One (RAF)" : "Lightroom (DNG)";
 
         public void ShowBatchSummaryModal(int totalCount, int successCount, TimeSpan duration, long totalBytes, bool hasErrors, int skippedCount = 0)
+        {
+            EnqueueModal(new QueuedModal(
+                () => PopulateBatchSummaryModal(totalCount, successCount, duration, totalBytes, hasErrors, skippedCount)));
+        }
+
+        private void PopulateBatchSummaryModal(int totalCount, int successCount, TimeSpan duration, long totalBytes, bool hasErrors, int skippedCount)
         {
             void Action()
             {
@@ -2193,9 +2352,31 @@ namespace Fujify.ViewModels
                 return Task.FromResult(true);
             }
 
-            var tcs = new TaskCompletionSource<bool>();
-            _freeTierDelayTcs = tcs;
+            // Supersede a delay that is queued but not shown yet: complete its awaiter instead of
+            // silently dropping it. An already visible delay keeps running and the new one queues.
+            var previous = _freeTierDelayRequest;
+            if (previous != null && !ReferenceEquals(previous, _activeQueuedModal))
+            {
+                previous.IsCancelled = true;
+                previous.Completion.TrySetResult(licenseService.IsPro);
+            }
+            else if (previous == null && _freeTierDelayTcs != null)
+            {
+                // Stale completion from an older flow: stop its countdown and never leave its awaiter hanging.
+                _delayTimer?.Stop();
+                _delayTimer = null;
+                _freeTierDelayTcs.TrySetResult(licenseService.IsPro);
+            }
 
+            var request = new QueuedModal(() => ShowFreeTierDelayCore(licenseService, isPostConversion));
+            _freeTierDelayRequest = request;
+            _freeTierDelayTcs = request.Completion;
+            EnqueueModal(request);
+            return request.Completion.Task;
+        }
+
+        private void ShowFreeTierDelayCore(ILicenseService licenseService, bool isPostConversion)
+        {
             void Action()
             {
                 int totalDelay = licenseService.DelaySeconds;
@@ -2262,8 +2443,6 @@ namespace Fujify.ViewModels
             {
                 Dispatcher.UIThread.Post(Action);
             }
-
-            return tcs.Task;
         }
 
         private async Task ExecuteDelayGoogleSignInAsync()
@@ -2414,15 +2593,16 @@ namespace Fujify.ViewModels
                 return;
             }
 
-            if (ModalType == "FreeTierDelay")
+            string closingType = ModalType;
+            var closingQueued = _activeQueuedModal;
+
+            if (closingType == "FreeTierDelay")
             {
                 _delayTimer?.Stop();
                 _delayTimer = null;
-                _freeTierDelayTcs?.TrySetResult(_licenseService.IsPro);
-                _freeTierDelayTcs = null;
             }
 
-            if (ModalType == "Preferences")
+            if (closingType == "Preferences")
             {
                 App.ApplyTheme(_settingsService.Settings.ThemeMode);
             }
@@ -2433,10 +2613,68 @@ namespace Fujify.ViewModels
             _conflictTcs = null;
             _confirmationTcs?.TrySetResult(false);
             _confirmationTcs = null;
+
+            if (closingQueued != null)
+            {
+                _activeQueuedModal = null;
+                // A summary resolves as dismissed; the cooldown resolves as unlocked only when Pro.
+                closingQueued.Completion.TrySetResult(
+                    closingType == "FreeTierDelay" && _licenseService.IsPro);
+
+                if (ReferenceEquals(_freeTierDelayRequest, closingQueued))
+                {
+                    _freeTierDelayRequest = null;
+                    _freeTierDelayTcs = null;
+                }
+            }
+
             OnPropertyChanged(nameof(CanOpenInLightroom));
             OnPropertyChanged(nameof(CanOpenInCaptureOne));
             OnPropertyChanged(nameof(CanOpenOutputFolder));
             OnPropertyChanged(nameof(OpenOutputFolderButtonClass));
+
+            ShowNextQueuedModal();
+        }
+
+        /// <summary>Shows a request now, or queues it behind the modal that is currently open.</summary>
+        private void EnqueueModal(QueuedModal request)
+        {
+            if (IsModalOpen)
+            {
+                _modalQueue.Enqueue(request);
+                return;
+            }
+
+            ShowQueuedModal(request);
+        }
+
+        private void ShowQueuedModal(QueuedModal request)
+        {
+            if (request.IsCancelled)
+            {
+                request.Completion.TrySetResult(false);
+                return;
+            }
+
+            _activeQueuedModal = request;
+            request.Show();
+        }
+
+        /// <summary>Presents the next queued request after a modal closes. Shows at most one.</summary>
+        private void ShowNextQueuedModal()
+        {
+            while (!IsModalOpen && _modalQueue.Count > 0)
+            {
+                var next = _modalQueue.Dequeue();
+                if (next.IsCancelled)
+                {
+                    next.Completion.TrySetResult(false);
+                    continue;
+                }
+
+                ShowQueuedModal(next);
+                return;
+            }
         }
 
         /// <summary>
@@ -2456,6 +2694,15 @@ namespace Fujify.ViewModels
             // 0.5 If Camera viewfinder is active on mobile, close it cleanly
             if (IsCameraActive)
             {
+                // The options sheet is modal over the viewfinder: Back dismisses it first and
+                // stays on the camera. The recipe drawer is intentionally not modal, so it does
+                // not get a Back step here.
+                if (Camera.IsCameraOptionsOpen)
+                {
+                    Camera.IsCameraOptionsOpen = false;
+                    return true;
+                }
+
                 IsCameraActive = false;
                 return true;
             }
@@ -2479,9 +2726,9 @@ namespace Fujify.ViewModels
             // 1. If Preferences modal (Settings) or About modal is open, close it and return to main screen
             if (IsPreferencesModal || IsAboutModal)
             {
-                if (IsPreferencesModal && Preferences?.CancelCommand.CanExecute(null) == true)
+                if (IsPreferencesModal && Preferences?.CloseCommand.CanExecute(null) == true)
                 {
-                    Preferences.CancelCommand.Execute(null);
+                    Preferences.CloseCommand.Execute(null);
                 }
                 else
                 {
@@ -2551,7 +2798,7 @@ namespace Fujify.ViewModels
 
         public void ImportSharedFiles(IEnumerable<string> filePaths)
         {
-            Dispatcher.UIThread.Post(async () => await AddFilesAsync(filePaths));
+            PostAsync(() => AddFilesAsync(filePaths));
         }
 
         public IReadOnlyList<string> GetAllBatchOutputFiles()
@@ -2572,8 +2819,22 @@ namespace Fujify.ViewModels
 
         public void OpenInLightroom(IReadOnlyList<string>? files = null)
         {
-            var targetFiles = files ?? GetAllBatchOutputFiles();
-            if (targetFiles == null || targetFiles.Count == 0) return;
+            IReadOnlyList<string> targetFiles;
+            if (files == null)
+            {
+                targetFiles = GetAllBatchOutputFiles();
+            }
+            else
+            {
+                // The platform callback keeps going on another thread after awaits, while the
+                // conversion batch keeps mutating the live list under this lock. Hand it a snapshot.
+                lock (_recentlyConvertedDngFiles)
+                {
+                    targetFiles = new List<string>(files);
+                }
+            }
+
+            if (targetFiles.Count == 0) return;
 
             if (PlatformOpenInLightroomCallback != null)
             {
@@ -2660,7 +2921,7 @@ namespace Fujify.ViewModels
                     if (_isConfirmingDisableBackup) return;
                     _isConfirmingDisableBackup = true;
 
-                    Dispatcher.UIThread.Post(async () =>
+                    PostAsync(async () =>
                     {
                         try
                         {
@@ -2680,31 +2941,26 @@ namespace Fujify.ViewModels
                                 {
                                     _preferences.SetBackupOriginalFileDirect(false);
                                 }
-                                OnPropertyChanged(nameof(CreateBackup));
-                                OnPropertyChanged(nameof(QuickSettingsSummary));
                             }
                             else
                             {
-                                // User clicked "Keep Backup" -> restore / keep enabled
-                                _createBackup = false;
-                                OnPropertyChanged(nameof(CreateBackup));
-                                Dispatcher.UIThread.Post(() =>
+                                // User clicked "Keep Backup" -> keep the backup enabled. The toggle
+                                // already moved visually, so the property notification below puts it back.
+                                _createBackup = true;
+                                _settingsService.Settings.BackupOriginalFile = true;
+                                _settingsService.Save();
+                                if (_preferences != null)
                                 {
-                                    _createBackup = true;
-                                    _settingsService.Settings.BackupOriginalFile = true;
-                                    _settingsService.Save();
-                                    if (_preferences != null)
-                                    {
-                                        _preferences.SetBackupOriginalFileDirect(true);
-                                    }
-                                    OnPropertyChanged(nameof(CreateBackup));
-                                    OnPropertyChanged(nameof(QuickSettingsSummary));
-                                }, DispatcherPriority.Input);
+                                    _preferences.SetBackupOriginalFileDirect(true);
+                                }
                             }
                         }
                         finally
                         {
                             _isConfirmingDisableBackup = false;
+                            // Also resynchronizes the toggle if the dialog threw before changing anything.
+                            OnPropertyChanged(nameof(CreateBackup));
+                            OnPropertyChanged(nameof(QuickSettingsSummary));
                         }
                     });
                     return;
@@ -2731,7 +2987,6 @@ namespace Fujify.ViewModels
                 {
                     OnPropertyChanged(nameof(CanProcess));
                     OnPropertyChanged(nameof(CanClear));
-                    OnPropertyChanged(nameof(CanProcessOrStop));
                     OnPropertyChanged(nameof(ProcessButtonContent));
                     OnPropertyChanged(nameof(ProcessButtonIcon));
                     OnPropertyChanged(nameof(ProcessButtonTooltip));
@@ -2803,41 +3058,25 @@ namespace Fujify.ViewModels
 
         public bool CanClear => !IsProcessing && Files.Count > 0;
 
-        public bool CanProcessOrStop
-        {
-            get
-            {
-                if (IsProcessing)
-                {
-                    return _processingCts != null && !_processingCts.IsCancellationRequested && !_isStopping;
-                }
-                return CanProcess;
-            }
-        }
-
-        public string ProcessButtonContent
-        {
-            get
-            {
-                if (_isStopping) return LocalizationManager.Tr("Stopping");
-                if (IsProcessing) return LocalizationManager.Tr("Stop");
-                return LocalizationManager.Tr("Process");
-            }
-        }
+        public string ProcessButtonContent => LocalizationManager.Tr("Process");
 
         public const string SparkleIconData = "M 10 1 L 12.5 7.5 L 19 10 L 12.5 12.5 L 10 19 L 7.5 12.5 L 1 10 L 7.5 7.5 Z M 17 13 L 18.2 16.2 L 21.5 17.5 L 18.2 18.8 L 17 22 L 15.8 18.8 L 12.5 17.5 L 15.8 16.2 Z";
         public const string StopIconData = "M 5 5 H 19 V 19 H 5 Z";
 
-        public string ProcessButtonIcon => IsProcessing ? StopIconData : SparkleIconData;
+        public string ProcessButtonIcon => SparkleIconData;
 
-        public string ProcessButtonTooltip => IsProcessing
-            ? LocalizationManager.Tr("TooltipStopBatch")
-            : LocalizationManager.Tr("TooltipProcessBatch");
+        public string ProcessButtonTooltip => LocalizationManager.Tr("TooltipProcessBatch");
 
-        private static readonly IBrush StopForegroundBrush = new SolidColorBrush(Color.Parse("#FFFFFFFF"));
         private static readonly IBrush PrimaryForegroundBrush = new SolidColorBrush(Color.Parse("#FF252332"));
 
-        public IBrush ProcessButtonForegroundBrush => IsProcessing ? StopForegroundBrush : PrimaryForegroundBrush;
+        public IBrush ProcessButtonForegroundBrush => PrimaryForegroundBrush;
+
+        /// <summary>Label of the explicit cancel action shown while a batch is running.</summary>
+        public string CancelButtonContent => _isStopping
+            ? LocalizationManager.Tr("Stopping")
+            : LocalizationManager.Tr("Cancel");
+
+        public string CancelButtonTooltip => LocalizationManager.Tr("TooltipStopBatch");
 
         public double ProgressValue
         {
@@ -2914,7 +3153,7 @@ namespace Fujify.ViewModels
                             }
                             catch (Exception ex)
                             {
-                                Dispatcher.UIThread.Post(() =>
+                                PostAsync(() =>
                                     _dialogService.ShowMessageAsync(OwnerWindow, "Error", $"Failed to access files in folder: {ex.Message}"));
                             }
                         }
@@ -2927,7 +3166,7 @@ namespace Fujify.ViewModels
 
                 if (filesToAdd.Count == 0 && inputList.Count > 0)
                 {
-                    Dispatcher.UIThread.Post(() =>
+                    PostAsync(() =>
                         _dialogService.ShowMessageAsync(OwnerWindow, "No Supported Photos Found", "No supported RAW or DNG photos could be loaded from the selection."));
                 }
 
@@ -2936,13 +3175,10 @@ namespace Fujify.ViewModels
                 {
                     if (Files.Count >= _licenseService.MaxFreeQueueSize)
                     {
-                        Dispatcher.UIThread.Post(async () =>
-                        {
-                            await _dialogService.ShowMessageAsync(
+                        PostAsync(() => _dialogService.ShowMessageAsync(
                                 OwnerWindow,
                                 "Free Tier Queue Limit",
-                                $"The Free tier of Fujifier allows up to {_licenseService.MaxFreeQueueSize} photos in the queue.\nUpgrade to Fujifier Pro to convert unlimited photos at once!");
-                        });
+                                $"The Free tier of Fujifier allows up to {_licenseService.MaxFreeQueueSize} photos in the queue.\nUpgrade to Fujifier Pro to convert unlimited photos at once!"));
                         return;
                     }
 
@@ -2951,13 +3187,10 @@ namespace Fujify.ViewModels
                     {
                         int skipped = filesToAdd.Count - availableSlots;
                         filesToAdd = filesToAdd.Take(availableSlots).ToList();
-                        Dispatcher.UIThread.Post(async () =>
-                        {
-                            await _dialogService.ShowMessageAsync(
+                        PostAsync(() => _dialogService.ShowMessageAsync(
                                 OwnerWindow,
                                 "Free Tier Limit Applied",
-                                $"Under the Free tier, the queue is capped at {_licenseService.MaxFreeQueueSize} photos. Added {availableSlots} photos ({skipped} skipped).\nUpgrade to Fujifier Pro for unlimited batch processing!");
-                        });
+                                $"Under the Free tier, the queue is capped at {_licenseService.MaxFreeQueueSize} photos. Added {availableSlots} photos ({skipped} skipped).\nUpgrade to Fujifier Pro for unlimited batch processing!"));
                     }
                 }
 
@@ -2976,7 +3209,7 @@ namespace Fujify.ViewModels
                     }
                     else
                     {
-                        Dispatcher.UIThread.Post(() =>
+                        PostAsync(() =>
                             _dialogService.ShowMessageAsync(OwnerWindow, "Unsupported File Format", $"The file format {extension} is not supported."));
                     }
                 }
@@ -3090,7 +3323,7 @@ namespace Fujify.ViewModels
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"[Fujifier] Exception in AddFilesAsync: {ex}");
-                Dispatcher.UIThread.Post(() =>
+                PostAsync(() =>
                     _dialogService.ShowMessageAsync(OwnerWindow, "Import Error", $"Could not import photos: {ex.Message}"));
             }
             finally
@@ -3120,21 +3353,20 @@ namespace Fujify.ViewModels
             {
                 _isStopping = true;
                 _processingCts?.Cancel();
+                OnPropertyChanged(nameof(CancelButtonContent));
                 OnPropertyChanged(nameof(ProcessButtonContent));
                 OnPropertyChanged(nameof(ProcessButtonIcon));
                 OnPropertyChanged(nameof(ProcessButtonTooltip));
-                OnPropertyChanged(nameof(ProcessButtonForegroundBrush));
-                OnPropertyChanged(nameof(CanProcessOrStop));
                 (ProcessCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
                 (StopCommand as RelayCommand)?.NotifyCanExecuteChanged();
             }
         }
 
-        private async Task ExecuteProcessOrStopAsync()
+        private async Task ExecuteProcessAsync()
         {
+            // Start-only: while a batch runs the explicit Cancel button is the way to stop it.
             if (IsProcessing)
             {
-                ExecuteStop();
                 return;
             }
 
@@ -3148,8 +3380,6 @@ namespace Fujify.ViewModels
             if (pendingFiles.Count == 0)
             {
                 await _dialogService.ShowMessageAsync(OwnerWindow, "Warning", "No files to process.");
-                OnPropertyChanged(nameof(ProcessButtonContent));
-                OnPropertyChanged(nameof(ProcessButtonTooltip));
                 return;
             }
 
@@ -3158,6 +3388,15 @@ namespace Fujify.ViewModels
 
         public async Task ProcessFilesAsync(List<string> files)
         {
+            // Defensive guard for callers that bypass the command (CLI/mobile hooks/tests).
+            if (IsProcessing)
+            {
+                return;
+            }
+
+            // A pending debounced settings write must land before the conversion reads them.
+            _settingsService.FlushPendingSave();
+
             if (IsCaptureOneModeSelected)
             {
                 bool hasNonRafFiles = files.Any(f => !f.EndsWith(".raf", StringComparison.OrdinalIgnoreCase));
@@ -3330,6 +3569,7 @@ namespace Fujify.ViewModels
                 _processingCts = null;
                 _isStopping = false;
                 IsProcessing = false;
+                OnPropertyChanged(nameof(CancelButtonContent));
                 OnPropertyChanged(nameof(ProcessButtonContent));
                 OnPropertyChanged(nameof(ProcessButtonIcon));
                 OnPropertyChanged(nameof(ProcessButtonTooltip));
@@ -3346,7 +3586,6 @@ namespace Fujify.ViewModels
                 }
                 IsProgressVisible = false;
                 OnPropertyChanged(nameof(CanProcess));
-                OnPropertyChanged(nameof(CanProcessOrStop));
                 OnPropertyChanged(nameof(OverallStatusText));
                 OnPropertyChanged(nameof(OverallStatusDotColor));
                 OnPropertyChanged(nameof(ProgressSummaryText));
@@ -3602,6 +3841,25 @@ namespace Fujify.ViewModels
 
             bool destinationConflict = !isExactSameFilePath && !(isOriginallyTarget && isSameFolder && createBackup) && fileAlreadyExists;
             string finalDestFilePath = initialDestFilePath;
+            bool reservationHeld = false;
+
+            // Claim the destination and record the in-flight reservation in one lock scope so two
+            // concurrent jobs can never both write the same file. A path already claimed by another
+            // job falls back to a unique name, including when the user chose Overwrite for a
+            // pre-existing file - overwrite must never target a file another job is writing.
+            string ClaimDestination(string candidate)
+            {
+                lock (reservedOutputPaths)
+                {
+                    if (reservedOutputPaths.Contains(candidate))
+                    {
+                        return GetUniqueFilePath(candidate, reservedOutputPaths);
+                    }
+
+                    reservedOutputPaths.Add(candidate);
+                    return candidate;
+                }
+            }
 
             // Check for file conflict in the destination prior to conversion
             if (destinationConflict)
@@ -3654,21 +3912,18 @@ namespace Fujify.ViewModels
                     {
                         finalDestFilePath = GetUniqueFilePath(initialDestFilePath, reservedOutputPaths);
                     }
+                    reservationHeld = true;
                 }
                 else // Overwrite
                 {
-                    lock (reservedOutputPaths)
-                    {
-                        reservedOutputPaths.Add(initialDestFilePath);
-                    }
+                    finalDestFilePath = ClaimDestination(initialDestFilePath);
+                    reservationHeld = true;
                 }
             }
             else
             {
-                lock (reservedOutputPaths)
-                {
-                    reservedOutputPaths.Add(initialDestFilePath);
-                }
+                finalDestFilePath = ClaimDestination(initialDestFilePath);
+                reservationHeld = true;
             }
 
             try
@@ -3712,6 +3967,16 @@ namespace Fujify.ViewModels
                 UpdateFileStatus(filePath, ex.Message, state: FileProcessingState.Error);
                 throw;
             }
+            finally
+            {
+                if (reservationHeld)
+                {
+                    lock (reservedOutputPaths)
+                    {
+                        reservedOutputPaths.Remove(finalDestFilePath);
+                    }
+                }
+            }
         }
 
         public void UpdateFileStatus(string filePath, string status, string? errorMessage = null, FileProcessingState? state = null)
@@ -3734,7 +3999,6 @@ namespace Fujify.ViewModels
                         }
                     }
                     OnPropertyChanged(nameof(CanProcess));
-                    OnPropertyChanged(nameof(CanProcessOrStop));
                     OnPropertyChanged(nameof(OverallStatusText));
                     OnPropertyChanged(nameof(OverallStatusDotColor));
                     OnPropertyChanged(nameof(ProgressSummaryText));
@@ -3882,7 +4146,6 @@ namespace Fujify.ViewModels
             }
 
             OnPropertyChanged(nameof(CanProcess));
-            OnPropertyChanged(nameof(CanProcessOrStop));
             OnPropertyChanged(nameof(OverallStatusText));
             OnPropertyChanged(nameof(OverallStatusDotColor));
             OnPropertyChanged(nameof(ProgressSummaryText));
@@ -3908,7 +4171,6 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(HasFiles));
             OnPropertyChanged(nameof(CanClear));
             OnPropertyChanged(nameof(CanProcess));
-            OnPropertyChanged(nameof(CanProcessOrStop));
             OnPropertyChanged(nameof(OverallStatusText));
             OnPropertyChanged(nameof(OverallStatusDotColor));
             OnPropertyChanged(nameof(ProgressSummaryText));
@@ -3958,11 +4220,11 @@ namespace Fujify.ViewModels
                 {
                     if (OwnerWindow != null)
                     {
-                        await UpdateDialog.ShowUpdateDialogAsync(OwnerWindow, result.UpdateInfo, _updateService);
+                        await UpdateDialog.ShowUpdateDialogAsync(OwnerWindow, result.UpdateInfo, _updateService, _settingsService);
                     }
                     else
                     {
-                        await UpdateDialog.ShowUpdateDialogAsync(null, result.UpdateInfo, _updateService);
+                        await UpdateDialog.ShowUpdateDialogAsync(null, result.UpdateInfo, _updateService, _settingsService);
                     }
                 }
                 else if (result.Success && !result.IsUpdateAvailable)

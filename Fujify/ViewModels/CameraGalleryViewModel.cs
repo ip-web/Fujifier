@@ -28,6 +28,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Avalonia.Input;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.Input;
@@ -120,10 +121,7 @@ namespace Fujify.ViewModels
         {
             var bitmap = _thumbnail;
             _thumbnail = null;
-            if (bitmap != null && !ReferenceEquals(bitmap, ThumbnailService.CachedPlaceholder))
-            {
-                bitmap.Dispose();
-            }
+            ThumbnailService.DisposeThumbnailIfOwned(bitmap);
         }
     }
 
@@ -176,7 +174,8 @@ namespace Fujify.ViewModels
             Action? closeRequested = null,
             Func<string, string, Task<bool>>? confirmDeleteAsync = null,
             Func<string, string, Task>? showMessageAsync = null,
-            Func<string, bool>? deleteFile = null)
+            Func<string, bool>? deleteFile = null,
+            IDialogService? dialogService = null)
         {
             _service = service ?? new CameraCaptureGalleryService();
             _thumbnailService = thumbnailService ?? new ThumbnailService();
@@ -185,6 +184,7 @@ namespace Fujify.ViewModels
             _confirmDeleteAsync = confirmDeleteAsync;
             _showMessageAsync = showMessageAsync;
             _deleteFile = deleteFile;
+            _dialogService = dialogService;
 
             RefreshCommand = new AsyncRelayCommand(RefreshAsync);
             CloseCommand = new RelayCommand(Close);
@@ -525,7 +525,7 @@ namespace Fujify.ViewModels
 
                     if (ct.IsCancellationRequested)
                     {
-                        thumbnail.Dispose();
+                        ThumbnailService.DisposeThumbnailIfOwned(thumbnail);
                         return;
                     }
 
@@ -539,7 +539,7 @@ namespace Fujify.ViewModels
                         {
                             if (ct.IsCancellationRequested)
                             {
-                                thumbnail.Dispose();
+                                ThumbnailService.DisposeThumbnailIfOwned(thumbnail);
                             }
                             else
                             {
@@ -606,6 +606,32 @@ namespace Fujify.ViewModels
             if (CanGoPrevious)
             {
                 OpenViewer(_selectedIndex - 1, CameraGalleryTransitionDirection.Previous);
+            }
+        }
+
+        /// <summary>
+        /// Keyboard paging for the full-screen viewer. Returns true when the key was consumed so the
+        /// view can mark the event handled.
+        /// </summary>
+        public bool HandleViewerKey(Key key)
+        {
+            if (!IsDetailOpen)
+            {
+                return false;
+            }
+
+            switch (key)
+            {
+                case Key.Left:
+                case Key.PageUp:
+                    Previous();
+                    return true;
+                case Key.Right:
+                case Key.PageDown:
+                    Next();
+                    return true;
+                default:
+                    return false;
             }
         }
 

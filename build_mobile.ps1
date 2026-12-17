@@ -6,7 +6,10 @@ param(
     [switch]$SkipiOS = $false,
     [string]$KeystorePath = "",
     [string]$KeystorePass = $(if ($env:KEYSTORE_PASSWORD) { $env:KEYSTORE_PASSWORD } else { "" }),
-    [string]$KeyAlias = "fujifier"
+    [string]$KeyAlias = "fujifier",
+    # Local device testing only: allows Android artifacts without an upload
+    # keystore. They are debug-signed and named "-debug-signed".
+    [switch]$AllowDebugSigning = $false
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,6 +18,148 @@ $repoRoot = $PSScriptRoot
 $distDir = Join-Path $repoRoot "dist\mobile"
 $releaseDir = Join-Path $repoRoot "release\mobile"
 $dotnet = "dotnet"
+$version = & (Join-Path $repoRoot "scripts/get-version.ps1")
+
+function Get-ApkSignerPath {
+    $localAppDataSdk = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Android\Sdk" } else { $null }
+    $sdkCandidates = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, $localAppDataSdk) |
+        Where-Object { $_ -and (Test-Path $_) } |
+        Select-Object -Unique
+
+    $candidates = @()
+    foreach ($sdk in $sdkCandidates) {
+        $buildTools = Join-Path $sdk "build-tools"
+        if (-not (Test-Path $buildTools)) { continue }
+        foreach ($directory in Get-ChildItem -Path $buildTools -Directory -ErrorAction SilentlyContinue) {
+            foreach ($fileName in @("apksigner.bat", "apksigner")) {
+                $executable = Join-Path $directory.FullName $fileName
+                if (-not (Test-Path $executable)) { continue }
+                # build-tools directories are versioned (36.0.0, 35.0.0, ...).
+                $versionText = ($directory.Name -split '-')[0]
+                $parsedVersion = [version]::new(0, 0)
+                $version = if ([version]::TryParse($versionText, [ref]$parsedVersion)) { $parsedVersion } else { [version]::new(0, 0) }
+                $candidates += [pscustomobject]@{ Path = $executable; Version = $version }
+            }
+        }
+    }
+
+    $best = $candidates | Sort-Object Version -Descending | Select-Object -First 1
+    if ($best) { return $best.Path }
+    return $null
+}
+
+# Rejects an APK that is only debug-signed when a release key was requested, and
+# warns when a local-only artifact is debug-signed. Never prints the keystore.
+function Assert-ApkSignature {
+    param(
+        [Parameter(Mandatory = $true)][string]$ApkPath,
+        [Parameter(Mandatory = $true)][bool]$RequireReleaseKey,
+        [string]$ExpectedCertificateSha256 = ""
+    )
+    $apksigner = Get-ApkSignerPath
+    if (-not $apksigner) {
+        if ($RequireReleaseKey) {
+            throw "apksigner was not found, so $ApkPath cannot be verified as release-signed."
+        }
+        Write-Warning "apksigner was not found; cannot verify that $ApkPath is only debug-signed."
+        return
+    }
+    $certInfo = & $apksigner verify --print-certs $ApkPath 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        if ($RequireReleaseKey) { throw "apksigner could not verify $ApkPath." }
+        Write-Warning "apksigner could not verify $ApkPath; it is not release-signed."
+        return
+    }
+    $isDebugKey = ($certInfo -join "`n") -match "CN=Android Debug"
+
+    # When the owner configured the upload certificate digest, the APK signer
+    # must match it exactly (not merely differ from the debug key).
+    if (-not $ExpectedCertificateSha256) { $ExpectedCertificateSha256 = $env:ANDROID_SIGNING_CERT_SHA256 }
+    $expectedSha256 = ($ExpectedCertificateSha256 -replace '[^0-9A-Fa-f]', '').ToLowerInvariant()
+    if ($expectedSha256) {
+        $digestMatch = [regex]::Match(($certInfo -join "`n"), "Signer #1 certificate SHA-256 digest:\s*([0-9A-Fa-f]+)")
+        $actualSha256 = if ($digestMatch.Success) { $digestMatch.Groups[1].Value.ToLowerInvariant() } else { "" }
+        if (-not $actualSha256 -or $actualSha256 -ne $expectedSha256) {
+            throw "$ApkPath signer certificate SHA-256 ('$actualSha256') does not match the configured upload certificate."
+        }
+    }
+
+    if ($isDebugKey -and $RequireReleaseKey) {
+        throw "$ApkPath is signed with the Android debug key (androiddebugkey); refusing to ship it as a release artifact."
+    }
+    if ($isDebugKey) {
+        Write-Warning "$ApkPath is signed with the Android debug key; the artifact is named -debug-signed."
+    }
+}
+
+# Signs a JAR/AAB without putting the password on the command line: jarsigner
+# reads it from the process environment (-storepass:env / -keypass:env).
+function Invoke-JarSigner {
+    param(
+        [Parameter(Mandatory = $true)][string]$JarPath,
+        [Parameter(Mandatory = $true)][string]$KeystorePath,
+        [Parameter(Mandatory = $true)][string]$KeystorePass,
+        [Parameter(Mandatory = $true)][string]$KeyAlias,
+        [string]$TsaUrl = ""
+    )
+    $previousStorePass = $env:KEYSTORE_PASSWORD
+    $previousKeyPass = $env:KEY_PASSWORD
+    $env:KEYSTORE_PASSWORD = $KeystorePass
+    $env:KEY_PASSWORD = $KeystorePass
+    try {
+        $jarsignerArgs = @(
+            "-sigalg", "SHA256withRSA",
+            "-digestalg", "SHA-256",
+            "-keystore", $KeystorePath,
+            "-storepass:env", "KEYSTORE_PASSWORD",
+            "-keypass:env", "KEY_PASSWORD"
+        )
+        if ($TsaUrl) { $jarsignerArgs += @("-tsa", $TsaUrl) }
+        $jarsignerArgs += @($JarPath, $KeyAlias)
+        & jarsigner @jarsignerArgs
+        if ($LASTEXITCODE -ne 0) { throw "jarsigner failed with exit code $LASTEXITCODE" }
+        & jarsigner -verify $JarPath | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "jarsigner verification failed for $JarPath" }
+    } finally {
+        if ($null -eq $previousStorePass) { Remove-Item Env:KEYSTORE_PASSWORD -ErrorAction SilentlyContinue } else { $env:KEYSTORE_PASSWORD = $previousStorePass }
+        if ($null -eq $previousKeyPass) { Remove-Item Env:KEY_PASSWORD -ErrorAction SilentlyContinue } else { $env:KEY_PASSWORD = $previousKeyPass }
+    }
+}
+
+# Passes the upload key to the .NET Android build through the environment so
+# the passwords never appear in the dotnet command line.
+function Invoke-AndroidBuild {
+    param(
+        [Parameter(Mandatory = $true)][string]$Project,
+        [Parameter(Mandatory = $true)][string[]]$BuildArgs,
+        [bool]$UseReleaseKey,
+        [string]$KeystorePath,
+        [string]$KeystorePass,
+        [string]$KeyAlias
+    )
+    $saved = @{}
+    if ($UseReleaseKey) {
+        $signing = @{
+            AndroidKeyStore = "true"
+            AndroidSigningKeyStore = $KeystorePath
+            AndroidSigningStorePass = $KeystorePass
+            AndroidSigningKeyAlias = $KeyAlias
+            AndroidSigningKeyPass = $KeystorePass
+        }
+        foreach ($name in $signing.Keys) {
+            $saved[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+            [Environment]::SetEnvironmentVariable($name, [string]$signing[$name], "Process")
+        }
+    }
+    try {
+        & $dotnet build $Project @BuildArgs
+        if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
+    } finally {
+        foreach ($name in $saved.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $saved[$name], "Process")
+        }
+    }
+}
 
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
@@ -77,6 +222,14 @@ if ($env:JAVA_HOME -and $env:ANDROID_HOME) {
 if (-not $SkipAndroid) {
     Write-Host "`n[2/4] Building Fujify for Android ($Configuration)..." -ForegroundColor Yellow
     $androidProj = Join-Path $repoRoot "Fujify.Android\Fujify.Android.csproj"
+
+    # GreyCard is the only editor engine: never package an APK/AAB without it.
+    foreach ($abi in @("arm64-v8a", "x86_64")) {
+        $greycardSo = Join-Path $repoRoot "Fujify.Android\libs\$abi\libgreycard_ffi.so"
+        if (-not (Test-Path $greycardSo)) {
+            throw "GreyCard is the only editor engine, but $greycardSo is missing. Build it with scripts/build-greycard-ffi-android.ps1 -Targets arm64-v8a,x86_64."
+        }
+    }
     
     # Ensure native dnglab_ffi libraries are present and up to date
     $arm64Lib = Join-Path $repoRoot "Fujify.Android\libs\arm64-v8a\libdnglab_ffi.so"
@@ -140,7 +293,18 @@ if (-not $SkipAndroid) {
         }
     }
 
-    $globalVersionCode = 11
+    # Fail closed for release artifacts without an upload key. The keystore and
+    # password are never printed; only the resulting signing state is.
+    $hasReleaseKey = [bool]($KeystorePath -and (Test-Path $KeystorePath) -and $KeystorePass)
+    if (-not $hasReleaseKey -and $Configuration -eq "Release" -and -not $AllowDebugSigning) {
+        throw "Release Android artifacts require an upload keystore and password. Set KEYSTORE_PASSWORD (and optionally -KeystorePath), or pass -AllowDebugSigning to build clearly named -debug-signed artifacts for local testing only."
+    }
+    $signingSuffix = if ($hasReleaseKey) { "" } else { "-debug-signed" }
+    if (-not $hasReleaseKey) {
+        Write-Warning "No release upload key: Android artifacts will be DEBUG-SIGNED and named '$signingSuffix'. They cannot be published."
+    }
+
+    $globalVersionCode = [int](& (Join-Path $repoRoot "scripts/get-version.ps1") -Property AndroidVersionCode)
     $architectures = @(
         @{ Rid = "android-arm64"; Arch = "arm64" },
         @{ Rid = "android-x64"; Arch = "x64" }
@@ -153,7 +317,12 @@ if (-not $SkipAndroid) {
         # 2a. Build APK (for local device testing & direct download)
         Write-Host "`nBuilding APK for $rid (versionCode $versionCode)..." -ForegroundColor Cyan
         try {
-            & $dotnet build $androidProj -c $Configuration -r $rid -p:AndroidPackageFormat=apk -p:ApplicationVersion=$versionCode
+            Invoke-AndroidBuild -Project $androidProj -BuildArgs @(
+                "-c", $Configuration,
+                "-r", $rid,
+                "-p:AndroidPackageFormat=apk",
+                "-p:ApplicationVersion=$versionCode"
+            ) -UseReleaseKey $hasReleaseKey -KeystorePath $KeystorePath -KeystorePass $KeystorePass -KeyAlias $KeyAlias
             
             $signedApk = Get-ChildItem -Path (Join-Path $repoRoot "Fujify.Android\bin\$Configuration") -Filter "*Signed.apk" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -like "*\$rid\*" } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
             if (-not $signedApk) {
@@ -161,22 +330,26 @@ if (-not $SkipAndroid) {
             }
 
             if ($signedApk) {
-                $targetRelease = Join-Path $releaseDir "Fujifier-v2.2.1-Android-$archSuffix.apk"
-                $targetDist = Join-Path $distDir "Fujifier-v2.2.1-Android-$archSuffix.apk"
+                $targetRelease = Join-Path $releaseDir "Fujifier-v$version-Android-$archSuffix$signingSuffix.apk"
+                $targetDist = Join-Path $distDir "Fujifier-v$version-Android-$archSuffix$signingSuffix.apk"
                 Copy-Item -Path $signedApk.FullName -Destination $targetRelease -Force
                 Copy-Item -Path $signedApk.FullName -Destination $targetDist -Force
+                Assert-ApkSignature -ApkPath $targetRelease -RequireReleaseKey $hasReleaseKey
                 $sizeMb = [math]::Round($signedApk.Length / 1MB, 2)
                 Write-Host "APK generated ($archSuffix): $targetRelease ($sizeMb MB)" -ForegroundColor Green
+            } else {
+                throw "The Android build produced no APK for $rid."
             }
         } catch {
             $err = $_.Exception.Message
-            Write-Host "Error building APK for ${rid}: $err" -ForegroundColor Red
+            throw "Error building APK for ${rid}: $err"
         }
 
         # 2b. Build Android App Bundle (.aab) for Google Play Store Release
         Write-Host "`nBuilding Android App Bundle (AAB) for $rid (versionCode $versionCode)..." -ForegroundColor Cyan
         try {
             & $dotnet build $androidProj -c $Configuration -r $rid -p:AndroidPackageFormat=aab -p:ApplicationVersion=$versionCode
+            if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
 
             # Locate the unsigned or signed AAB
             $rawAab = Get-ChildItem -Path (Join-Path $repoRoot "Fujify.Android\bin\$Configuration") -Filter "*.aab" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -like "*\$rid\*" -and $_.Name -notlike "*Signed*" } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
@@ -185,35 +358,36 @@ if (-not $SkipAndroid) {
             }
 
             if ($rawAab) {
-                $targetReleaseAab = Join-Path $releaseDir "Fujifier-v2.2.1-Android-$archSuffix.aab"
-                $targetDistAab = Join-Path $distDir "Fujifier-v2.2.1-Android-$archSuffix.aab"
+                $targetReleaseAab = Join-Path $releaseDir "Fujifier-v$version-Android-$archSuffix$signingSuffix.aab"
+                $targetDistAab = Join-Path $distDir "Fujifier-v$version-Android-$archSuffix$signingSuffix.aab"
                 Copy-Item -Path $rawAab.FullName -Destination $targetReleaseAab -Force
 
                 # Sign AAB with release upload key if available
-                if ($KeystorePath -and (Test-Path $KeystorePath)) {
+                if ($hasReleaseKey) {
                     Write-Host "Signing AAB with release upload key ($KeystorePath)..." -ForegroundColor Yellow
-                    & jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 -keystore $KeystorePath -storepass $KeystorePass -tsa "http://timestamp.digicert.com" $targetReleaseAab $KeyAlias | Out-Null
-                    if ($LASTEXITCODE -ne 0) { throw "jarsigner failed with exit code $LASTEXITCODE" }
+                    Invoke-JarSigner -JarPath $targetReleaseAab -KeystorePath $KeystorePath -KeystorePass $KeystorePass -KeyAlias $KeyAlias -TsaUrl "http://timestamp.digicert.com"
                     Write-Host "[OK] AAB signed with release key '$KeyAlias'." -ForegroundColor Green
                 } else {
-                    Write-Warning "No release keystore found. AAB left with default/debug signature."
+                    Write-Warning "AAB is DEBUG-SIGNED (no release upload key). It cannot be uploaded to Google Play: $targetReleaseAab"
                 }
 
                 Copy-Item -Path $targetReleaseAab -Destination $targetDistAab -Force
                 $sizeMb = [math]::Round((Get-Item $targetReleaseAab).Length / 1MB, 2)
                 Write-Host "AAB bundle generated ($archSuffix): $targetReleaseAab ($sizeMb MB)" -ForegroundColor Green
+            } else {
+                throw "The Android build produced no AAB for $rid."
             }
         } catch {
             $err = $_.Exception.Message
-            Write-Host "Error building AAB for ${rid}: $err" -ForegroundColor Red
+            throw "Error building AAB for ${rid}: $err"
         }
     }
 
     # 2c. Assemble Universal Multi-Architecture AAB (both ARM64 & x86_64 in one bundle, versionCode 3)
     Write-Host "`nAssembling Universal Multi-Architecture Android App Bundle (AAB) with both ARM64 and x64 (versionCode $globalVersionCode)..." -ForegroundColor Cyan
-    $arm64AabPath = Join-Path $releaseDir "Fujifier-v2.2.1-Android-arm64.aab"
-    $x64AabPath = Join-Path $releaseDir "Fujifier-v2.2.1-Android-x64.aab"
-    $universalAabPath = Join-Path $releaseDir "Fujifier-v2.2.1-Android.aab"
+    $arm64AabPath = Join-Path $releaseDir "Fujifier-v$version-Android-arm64$signingSuffix.aab"
+    $x64AabPath = Join-Path $releaseDir "Fujifier-v$version-Android-x64$signingSuffix.aab"
+    $universalAabPath = Join-Path $releaseDir "Fujifier-v$version-Android$signingSuffix.aab"
     $bundletoolJar = "C:\Program Files\dotnet\packs\Microsoft.Android.Sdk.Windows\36.1.2\tools\bundletool.jar"
     if (-not (Test-Path $bundletoolJar)) {
         $bundletoolJar = (Get-ChildItem -Path "C:\Program Files\dotnet\packs" -Filter "bundletool*.jar" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
@@ -275,22 +449,26 @@ if (-not $SkipAndroid) {
         } else {
             & java -jar $bundletoolJar build-bundle --modules=$baseZip --output=$universalAabPath --overwrite | Out-Null
         }
+        if ($LASTEXITCODE -ne 0) { throw "bundletool build-bundle failed with exit code $LASTEXITCODE" }
 
         # 6. Sign the universal AAB with release upload keystore
-        if ($KeystorePath -and (Test-Path $KeystorePath)) {
+        if ($hasReleaseKey) {
             Write-Host "Signing Universal AAB with release upload key ($KeystorePath)..." -ForegroundColor Yellow
-            & jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 -keystore $KeystorePath -storepass $KeystorePass -tsa "http://timestamp.digicert.com" $universalAabPath $KeyAlias | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "jarsigner failed with exit code $LASTEXITCODE" }
+            Invoke-JarSigner -JarPath $universalAabPath -KeystorePath $KeystorePath -KeystorePass $KeystorePass -KeyAlias $KeyAlias -TsaUrl "http://timestamp.digicert.com"
             Write-Host "[OK] Universal AAB signed with release key '$KeyAlias'." -ForegroundColor Green
+        } else {
+            Write-Warning "Universal AAB is DEBUG-SIGNED (no release upload key). It cannot be uploaded to Google Play: $universalAabPath"
         }
 
         # 7. Copy to dist
-        Copy-Item -Path $universalAabPath -Destination (Join-Path $distDir "Fujifier-v2.2.1-Android.aab") -Force
+        Copy-Item -Path $universalAabPath -Destination (Join-Path $distDir "Fujifier-v$version-Android$signingSuffix.aab") -Force
         $uniSizeMb = [math]::Round((Get-Item $universalAabPath).Length / 1MB, 2)
         Write-Host "Universal Multi-Architecture AAB generated: $universalAabPath ($uniSizeMb MB)" -ForegroundColor Green
 
         # Cleanup
         Remove-Item -Path $tempCombine -Recurse -Force -ErrorAction SilentlyContinue
+    } else {
+        Write-Warning "Skipped the universal AAB: per-architecture AABs or bundletool are missing."
     }
 } else {
     Write-Host "`n[2/4] Skipping Android build (-SkipAndroid specified)." -ForegroundColor DarkGray
@@ -300,6 +478,12 @@ if (-not $SkipAndroid) {
 if (-not $SkipiOS) {
     Write-Host "`n[3/4] Building Fujifier for iOS & Packaging IPA ($Configuration)..." -ForegroundColor Yellow
     $iosProj = Join-Path $repoRoot "Fujify.iOS\Fujify.iOS.csproj"
+
+    # GreyCard is the only editor engine; the static archive must be linked.
+    $greycardIos = Join-Path $repoRoot "Fujify.iOS\Frameworks\libgreycard_ffi.a"
+    if (-not (Test-Path $greycardIos)) {
+        throw "GreyCard is the only editor engine, but $greycardIos is missing. Fetch the CI artifact with scripts/fetch-greycard-ci-artifacts.ps1."
+    }
     
     try {
         & $dotnet build $iosProj -c $Configuration -r ios-arm64
@@ -332,14 +516,16 @@ if (-not $SkipiOS) {
             Write-Warning "Native Mach-O executable 'Fujify.iOS' is not present in the app bundle. Windows builds MSIL assemblies only and requires a Mac build host (or GitHub Actions macos runner) to produce an installable iOS IPA."
         }
 
-        $targetIpa = Join-Path $releaseDir "Fujifier-v2.2.1-iOS.ipa"
+        # No signing identity is supplied here, so the IPA is unsigned: the
+        # name must never suggest a release artifact.
+        $targetIpa = Join-Path $releaseDir "Fujifier-v$version-iOS-unsigned.ipa"
         if (Test-Path $targetIpa) { Remove-Item -Force $targetIpa }
 
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [System.IO.Compression.ZipFile]::CreateFromDirectory($ipaStaging, $targetIpa, [System.IO.Compression.CompressionLevel]::Optimal, $false)
         
         $ipaSizeMb = [math]::Round((Get-Item $targetIpa).Length / 1MB, 2)
-        Write-Host "[OK] IPA package created: $targetIpa ($ipaSizeMb MB)" -ForegroundColor Green
+        Write-Warning "IPA package is UNSIGNED (no signing identity configured); not a release artifact: $targetIpa ($ipaSizeMb MB)"
     } catch {
         Write-Host "iOS build/packaging error: $_" -ForegroundColor Red
     }

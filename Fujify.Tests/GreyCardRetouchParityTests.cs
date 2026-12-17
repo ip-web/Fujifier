@@ -39,11 +39,11 @@ namespace Fujify.Tests
         [Fact]
         public async Task HealAndCloneRetouchFitAndRoiMatchTheFullDevelop()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             RawEditParameters edit = CreateRetouchEdit();
 
@@ -122,7 +122,6 @@ namespace Fujify.Tests
                     roi = await RenderBytesAsync(engine, image, edit, lift,
                         new RenderPreviewRequest(
                             RoiX: x0, RoiY: y0, RoiW: roiW, RoiH: roiH,
-                            UseFullResolution: true,
                             ViewportWidth: vpWidth, ViewportHeight: vpHeight));
                 }
 
@@ -148,11 +147,11 @@ namespace Fujify.Tests
         [Fact]
         public async Task NoPatchesKeepsTheReducedPreviewPath()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             var edit = new RawEditParameters
             {
@@ -188,6 +187,13 @@ namespace Fujify.Tests
             _output.WriteLine(
                 "zero-patch fit: max {0:F4} mean {1:F4} over {2}x{3}",
                 diff.Max, diff.Mean, fitW, fitH);
+            // Zero patches deliberately keep the reduced/binned preview path: commit
+            // c253a81 and docs/engine-swap/S40_RETOUCH.md ("Parity rule and tolerance")
+            // record that its gap to the full downscale is the inherent binned-decode
+            // difference (max ~145, mean ~5.25), not a retouch regression.
+            Assert.True(diff.Max > 2.0f,
+                $"the zero-patch reduced preview no longer shows the documented binned-decode gap: max {diff.Max:F4}");
+            Assert.InRange(diff.Mean, 4.0f, 6.5f);
         }
 
         private static RawEditParameters CreateRetouchEdit()

@@ -131,12 +131,29 @@ namespace Fujify.Tests
                 error = null;
                 return _rgb;
             }
+
+            public ViewportFrameOutcome RenderViewportFrame(
+                IGreyCardViewportApi api, IntPtr viewport,
+                RawEditParameters edit, float baseLiftEv, float frameAspect,
+                int targetWidth, int targetHeight, float zoom, float centerX, float centerY,
+                byte[] rgba, long readbackBytes)
+            {
+                PrepareEdit(edit, baseLiftEv, frameAspect);
+                if (!api.SetView(viewport, targetWidth, targetHeight, zoom, centerX, centerY,
+                        out string viewError))
+                {
+                    return new ViewportFrameOutcome(GreyCardNative.Ok, 0, 0, viewError, true);
+                }
+                int code = api.Render(viewport, Handle, rgba, out int width, out int height,
+                    readbackBytes, out string renderError);
+                return new ViewportFrameOutcome(code, width, height, renderError, false);
+            }
         }
 
         [Fact]
         public async Task TheSoftwareAdapterPlansCpuAndTheHostFallsBack()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             var software = GreyCardNative.QueryViewportAdapter(GreyCardNative.ViewportForceSoftware);
             Assert.NotNull(software);
             GreyCardNative.GreyCardViewportPlan? plan = GreyCardNative.PlanViewport(
@@ -169,7 +186,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task TheRealAdapterQueryRejectsAnOversizedSourceBeforeAnyDevelop()
         {
-            Assert.True(GreyCardNative.IsAvailable, "the GreyCard native library must load");
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             var adapter = GreyCardNative.QueryViewportAdapter();
             var engine = new SyntheticEngine(64, 48) { Handle = (IntPtr)1 };
             using var host = new GreyCardViewportHost(
@@ -198,18 +215,14 @@ namespace Fujify.Tests
         [Fact]
         public async Task TheHardwareAdapterUsesThePlanRecommendedMode()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             var adapter = GreyCardNative.QueryViewportAdapter();
-            if (adapter == null || !adapter.Present || !adapter.ShaderCompiled)
-            {
-                _output.WriteLine("SKIPPED: no usable viewport adapter");
-                return;
-            }
+            if (adapter == null || !TestRequirements.Gpu(_output, "usable viewport adapter", adapter.Present && adapter.ShaderCompiled)) return;
             GreyCardNative.GreyCardViewportPlan? plan = GreyCardNative.PlanViewport(256, 192, 256);
             Assert.NotNull(plan);
             if (plan!.Mode == GreyCardNative.GreyCardViewportMode.Cpu)
             {
-                _output.WriteLine("SKIPPED: the plan chose the CPU finish: " + plan.Reason);
+                Skip("the plan chose the CPU finish: " + plan.Reason);
                 return;
             }
 
@@ -226,12 +239,7 @@ namespace Fujify.Tests
             host.WarmInBackground(request);
             await host.WaitForWarmAsync();
             ViewportHostResult result = await host.RenderAsync(request, CancellationToken.None);
-            if (result.Frame == null)
-            {
-                _output.WriteLine(
-                    "SKIPPED: the adapter refused the synthetic viewport: " + result.FallbackReason);
-                return;
-            }
+            Assert.NotNull(result.Frame);
             _output.WriteLine(
                 "viewport: {0}x{1}, mode {2}, readback {3} B, plan mode {4}",
                 result.Frame.Width, result.Frame.Height, result.Mode,
@@ -245,5 +253,7 @@ namespace Fujify.Tests
         }
 
         private static long GBytes(int width, int height) => (long)width * height * 4;
+
+        private void Skip(string reason) => _output.WriteLine("SKIPPED: " + reason);
     }
 }

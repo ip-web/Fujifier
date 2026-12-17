@@ -1,15 +1,18 @@
-﻿using System;
+using System;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Fujify.Models;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
 using Fujify.ViewModels;
 using SkiaSharp;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -17,6 +20,13 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class PhotoEditorTests : IClassFixture<GcAfterClassFixture>
     {
+        private readonly ITestOutputHelper _output;
+
+        public PhotoEditorTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         private static string? FindRepoRoot()
         {
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
@@ -386,6 +396,7 @@ namespace Fujify.Tests
         [Fact]
         public void LensfunNative_SearchMatchAndManualCorrection_TransformsPixelsCleanly()
         {
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
             var profiles = DngLabNative.SearchLensfunProfiles("35mm", "Sony");
             Assert.NotEmpty(profiles);
 
@@ -417,7 +428,7 @@ namespace Fujify.Tests
                 LensConstrainCrop = true
             };
 
-            var corrected = RenderSupport.ApplyOpticalLensCorrectionIfEnabled(raw, edit);
+            var corrected = RenderSupport.ApplyOpticalLensCorrectionIfEnabled(raw, edit, out _);
             Assert.Equal(w, corrected.Width);
             Assert.Equal(h, corrected.Height);
             Assert.NotSame(raw.Pixels, corrected.Pixels);
@@ -444,9 +455,40 @@ namespace Fujify.Tests
                 LensFixVignetting = true,
                 LensConstrainCrop = true
             };
-            var autoCorrected = RenderSupport.ApplyOpticalLensCorrectionIfEnabled(raw, autoEdit);
+            var autoCorrected = RenderSupport.ApplyOpticalLensCorrectionIfEnabled(raw, autoEdit, out _);
             Assert.Equal(w, autoCorrected.Width);
             Assert.Equal(h, autoCorrected.Height);
+        }
+
+        [Fact]
+        public void LensfunNative_UnknownLens_LeavesPixelsAndWarns()
+        {
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
+            const int w = 32, h = 24;
+            var pixels = new float[w * h * 3];
+            Array.Fill(pixels, 0.2f);
+            var raw = new DecodedLinearRaw(
+                pixels, w, h,
+                [1f, 1f, 1f, 1f],
+                [1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f],
+                0f, 1, false);
+            var edit = new RawEditParameters
+            {
+                LensCorrectionMode = LensCorrectionMode.Auto,
+                LensProfileMaker = "No Such Maker",
+                LensProfileModel = "Definitely Not A Lens 999mm",
+                LensCropFactor = 1.0f,
+                LensFocalLengthMm = 35f,
+                LensAperture = 2.8f,
+                LensFixDistortion = true,
+                LensFixChromaticAberration = true,
+                LensFixVignetting = true
+            };
+
+            var corrected = RenderSupport.ApplyOpticalLensCorrectionIfEnabled(raw, edit, out string? warning);
+
+            Assert.Same(raw, corrected);
+            Assert.False(string.IsNullOrWhiteSpace(warning));
         }
 
         [Fact]
@@ -558,6 +600,237 @@ namespace Fujify.Tests
             Assert.Equal(95.0, Views.PhotoEditorView.ResolveSliderDefaultValue("95", 4850.0, -7.0));
             Assert.Equal(4850.0, Views.PhotoEditorView.ResolveSliderDefaultValue("AsShotK", 4850.0, -7.0));
             Assert.Equal(-7.0, Views.PhotoEditorView.ResolveSliderDefaultValue("AsShotTint", 4850.0, -7.0));
+        }
+
+        [Fact]
+        public void PhotoEditorView_UndoRedoShortcutGuard_LeavesTextInputAndModalsAlone()
+        {
+            Assert.True(Views.PhotoEditorView.ShouldHandleUndoRedo(isTextInputSource: false, isEditorModalOpen: false));
+            Assert.False(Views.PhotoEditorView.ShouldHandleUndoRedo(isTextInputSource: true, isEditorModalOpen: false));
+            Assert.False(Views.PhotoEditorView.ShouldHandleUndoRedo(isTextInputSource: false, isEditorModalOpen: true));
+            Assert.False(Views.PhotoEditorView.ShouldHandleUndoRedo(isTextInputSource: true, isEditorModalOpen: true));
+
+            Assert.False(Views.PhotoEditorView.IsTextInputSource(null));
+            Assert.False(Views.PhotoEditorView.IsTextInputSource("not a visual"));
+        }
+
+        [Fact]
+        public void PhotoEditorView_PanGesture_IsOwnedByOnePointerAndResets()
+        {
+            var gesture = new Views.PhotoEditorView.ViewportPanGesture();
+            Assert.True(gesture.TryBegin(7, new Avalonia.Point(100, 100), panX: 12.0, panY: -4.0));
+            Assert.True(gesture.IsPointerDown);
+            Assert.False(gesture.IsPanning);
+            Assert.True(gesture.IsActivePointer(7));
+            Assert.False(gesture.IsActivePointer(8));
+
+            // Below the 3px drag threshold the gesture is armed but does not pan yet.
+            Assert.False(gesture.TryUpdate(7, new Avalonia.Point(102, 101), 3.0, out double panX, out double panY));
+            Assert.False(gesture.IsPanning);
+            Assert.Equal(12.0, panX);
+            Assert.Equal(-4.0, panY);
+
+            // A second finger cannot overwrite the first finger's origin.
+            Assert.False(gesture.TryBegin(8, new Avalonia.Point(500, 500), 999.0, 999.0));
+            Assert.Equal(7, gesture.PointerId);
+            Assert.False(gesture.TryUpdate(8, new Avalonia.Point(600, 600), 3.0, out _, out _));
+            Assert.Equal(new Avalonia.Point(100, 100), gesture.StartPoint);
+
+            Assert.True(gesture.TryUpdate(7, new Avalonia.Point(110, 94), 3.0, out panX, out panY));
+            Assert.True(gesture.IsPanning);
+            Assert.Equal(22.0, panX);
+            Assert.Equal(-10.0, panY);
+
+            // Lifting/ending another pointer must not end the active pan.
+            Assert.True(gesture.IsPointerDown);
+            Assert.False(gesture.End(8));
+            Assert.True(gesture.IsPointerDown);
+
+            Assert.True(gesture.End(7));
+            Assert.False(gesture.IsPointerDown);
+            Assert.False(gesture.IsPanning);
+            Assert.Equal(-1, gesture.PointerId);
+            Assert.False(gesture.TryUpdate(7, new Avalonia.Point(130, 80), 3.0, out _, out _));
+
+            // A fresh pointer starts a fresh gesture.
+            Assert.True(gesture.TryBegin(9, new Avalonia.Point(20, 30), panX: 0.0, panY: 0.0));
+            gesture.Reset();
+            Assert.False(gesture.IsPointerDown);
+            Assert.False(gesture.IsActivePointer(9));
+        }
+
+        [Fact]
+        public void PhotoEditorView_PanFitAnchorZoomAndRoiMath_WorkCleanly()
+        {
+            // Fit scale: letterboxed fit, crop-mode padding, and both clamps.
+            Assert.Equal(2.45, Views.PhotoEditorView.ComputeFitScale(1000, 800, 400, 300, isCropMode: false), 5);
+            Assert.Equal(2.36, Views.PhotoEditorView.ComputeFitScale(1000, 800, 400, 300, isCropMode: true), 5);
+            Assert.Equal(0.05, Views.PhotoEditorView.ComputeFitScale(100, 100, 4000, 3000, isCropMode: false), 5);
+            Assert.Equal(6.0, Views.PhotoEditorView.ComputeFitScale(1000, 800, 10, 10, isCropMode: false), 5);
+            Assert.Equal(1.0, Views.PhotoEditorView.ComputeFitScale(1000, 800, 0, 300, isCropMode: false), 5);
+
+            // B1-003: 100% means one image pixel per device pixel, so the DIP
+            // transform scale is the zoom divided by the render scaling.
+            Assert.Equal(1.0, Views.PhotoEditorView.ComputeDipScale(1.0, 1.0), 5);
+            Assert.Equal(0.5, Views.PhotoEditorView.ComputeDipScale(1.0, 2.0), 5);
+            Assert.Equal(2.0, Views.PhotoEditorView.ComputeDipScale(1.0, 0.5), 5);
+            Assert.Equal(1.0, Views.PhotoEditorView.ComputeDipScale(2.0, 2.0), 5);
+            Assert.Equal(1.0, Views.PhotoEditorView.ComputeDipScale(1.0, double.NaN), 5);
+            Assert.Equal(1.0, Views.PhotoEditorView.ComputeZoomLevel(0.5, 2.0), 5);
+
+            // B1-005: the pinch scale is cumulative, so it multiplies the start scale.
+            Assert.Equal(1.5, Views.PhotoEditorView.ComputePinchDipScale(1.0, 1.5), 5);
+            Assert.Equal(0.75, Views.PhotoEditorView.ComputePinchDipScale(0.5, 1.5), 5);
+            Assert.Equal(0.5, Views.PhotoEditorView.ComputePinchDipScale(0.5, double.NaN), 5);
+
+            // Smaller-than-viewport images are centred.
+            double panX = 123, panY = -456;
+            Views.PhotoEditorView.ClampPanOffset(1000, 800, 400, 300, 1.0, ref panX, ref panY);
+            Assert.Equal(300.0, panX, 5);
+            Assert.Equal(250.0, panY, 5);
+
+            // Larger images clamp to their edges (never past the viewport).
+            panX = 50;
+            panY = -500;
+            Views.PhotoEditorView.ClampPanOffset(1000, 800, 2000, 1000, 1.0, ref panX, ref panY);
+            Assert.Equal(0.0, panX, 5);
+            Assert.Equal(-200.0, panY, 5);
+
+            panX = -5000;
+            panY = 5000;
+            Views.PhotoEditorView.ClampPanOffset(1000, 800, 2000, 1000, 1.0, ref panX, ref panY);
+            Assert.Equal(-1000.0, panX, 5);
+            Assert.Equal(0.0, panY, 5);
+
+            // Anchor zoom keeps the image point under the anchor fixed.
+            double anchorX = 123.5, anchorY = 77.25;
+            double oldPanX = -40.0, oldPanY = 12.0, oldScale = 1.5, newScale = 2.75;
+            var zoomed = Views.PhotoEditorView.ComputeAnchoredZoomPan(
+                anchorX, anchorY, oldPanX, oldPanY, oldScale, newScale);
+            Assert.Equal((anchorX - oldPanX) / oldScale, (anchorX - zoomed.PanX) / newScale, 8);
+            Assert.Equal((anchorY - oldPanY) / oldScale, (anchorY - zoomed.PanY) / newScale, 8);
+
+            var unchanged = Views.PhotoEditorView.ComputeAnchoredZoomPan(
+                anchorX, anchorY, oldPanX, oldPanY, oldScale, oldScale);
+            Assert.Equal(oldPanX, unchanged.PanX, 8);
+            Assert.Equal(oldPanY, unchanged.PanY, 8);
+
+            var degenerate = Views.PhotoEditorView.ComputeAnchoredZoomPan(
+                anchorX, anchorY, oldPanX, oldPanY, 0.0, newScale);
+            Assert.Equal(oldPanX, degenerate.PanX, 8);
+            Assert.Equal(oldPanY, degenerate.PanY, 8);
+
+            // ROI derivation: pan/zoom window clipped to the image bounds.
+            var full = Views.PhotoEditorView.ComputeViewportRoi(1000, 800, 4000, 3000, -100, -100, 1.0);
+            Assert.Equal(100, full.X);
+            Assert.Equal(100, full.Y);
+            Assert.Equal(1000, full.Width);
+            Assert.Equal(800, full.Height);
+
+            double fitScale = Views.PhotoEditorView.ComputeFitScale(1000, 800, 400, 300, isCropMode: false);
+            double fitPanX = (1000 - 400 * fitScale) * 0.5;
+            double fitPanY = (800 - 300 * fitScale) * 0.5;
+            var fitted = Views.PhotoEditorView.ComputeViewportRoi(
+                1000, 800, 400, 300, fitPanX, fitPanY, fitScale);
+            Assert.Equal(0, fitted.X);
+            Assert.Equal(0, fitted.Y);
+            Assert.Equal(400, fitted.Width);
+            Assert.Equal(300, fitted.Height);
+
+            var subset = Views.PhotoEditorView.ComputeViewportRoi(1000, 800, 4000, 3000, -300, -200, 4.0);
+            Assert.Equal(75, subset.X);
+            Assert.Equal(50, subset.Y);
+            Assert.Equal(250, subset.Width);
+            Assert.Equal(200, subset.Height);
+        }
+
+        [Fact]
+        public void ToneCurveControl_SanitizesUnsortedDensePointsAndGuardsDragClamp()
+        {
+            var normal = new[]
+            {
+                new ToneCurvePoint(0f, 0f),
+                new ToneCurvePoint(0.5f, 0.72f),
+                new ToneCurvePoint(1f, 1f)
+            };
+            var unchanged = Views.ToneCurveControl.SanitizeCurvePoints(normal);
+            Assert.Equal(3, unchanged.Count);
+            for (int i = 0; i < normal.Length; i++) Assert.Equal(normal[i], unchanged[i]);
+
+            var fallback = Views.ToneCurveControl.SanitizeCurvePoints(null);
+            Assert.Equal(2, fallback.Count);
+            Assert.Equal(new ToneCurvePoint(0f, 0f), fallback[0]);
+            Assert.Equal(new ToneCurvePoint(1f, 1f), fallback[1]);
+
+            var sorted = Views.ToneCurveControl.SanitizeCurvePoints(new[]
+            {
+                new ToneCurvePoint(1f, 1f),
+                new ToneCurvePoint(0.75f, 0.8f),
+                new ToneCurvePoint(0f, 0f)
+            });
+            Assert.Equal(3, sorted.Count);
+            Assert.Equal(0f, sorted[0].X);
+            Assert.Equal(0.75f, sorted[1].X);
+            Assert.Equal(1f, sorted[2].X);
+
+            var cleaned = Views.ToneCurveControl.SanitizeCurvePoints(new[]
+            {
+                new ToneCurvePoint(0f, 0f),
+                new ToneCurvePoint(0.5f, 0.5f),
+                new ToneCurvePoint(0.505f, 0.51f),
+                new ToneCurvePoint(0.51f, 0.52f),
+                new ToneCurvePoint(0.99f, 0.99f),
+                new ToneCurvePoint(1f, 1f),
+                new ToneCurvePoint(float.NaN, 0.2f)
+            });
+            Assert.True(cleaned.Count >= 2);
+            Assert.Equal(0f, cleaned[0].X);
+            Assert.Equal(1f, cleaned[^1].X);
+            for (int i = 1; i < cleaned.Count; i++)
+            {
+                Assert.True(cleaned[i].X - cleaned[i - 1].X >= 0.015f - 1e-5f,
+                    $"points {i - 1} and {i} are closer than the minimum spacing");
+            }
+
+            // A legacy dense middle point has no room; clamp to the midpoint instead of throwing.
+            Assert.False(Views.ToneCurveControl.TryClampToneCurveDragX(0.51f, 0.5f, 0.52f, out float middle));
+            Assert.Equal(0.51f, middle, 3);
+
+            Assert.True(Views.ToneCurveControl.TryClampToneCurveDragX(0.6f, 0.5f, 0.8f, out float clamped));
+            Assert.Equal(0.6f, clamped, 3);
+            Assert.True(Views.ToneCurveControl.TryClampToneCurveDragX(0f, 0.5f, 0.8f, out float lower));
+            Assert.Equal(0.515f, lower, 3);
+        }
+
+        [Fact]
+        public void GlassBlurDrawOp_ComparesEveryRenderField()
+        {
+            var bounds = new Avalonia.Rect(0, 0, 120, 64);
+            var corner = new Avalonia.CornerRadius(16);
+            var tint = Avalonia.Media.Color.FromArgb(200, 20, 30, 40);
+            var rim = Avalonia.Media.Color.FromArgb(30, 255, 255, 255);
+
+            var baseline = new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, corner, 20f, 1.35f, tint, rim);
+            var equal = new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, corner, 20f, 1.35f, tint, rim);
+
+            Assert.True(baseline.Equals(equal));
+            Assert.True(equal.Equals(baseline));
+            Assert.False(baseline.Equals(null));
+
+            Assert.False(baseline.Equals(new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                new Avalonia.Rect(0, 0, 121, 64), corner, 20f, 1.35f, tint, rim)));
+            Assert.False(baseline.Equals(new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, new Avalonia.CornerRadius(17), 20f, 1.35f, tint, rim)));
+            Assert.False(baseline.Equals(new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, corner, 21f, 1.35f, tint, rim)));
+            Assert.False(baseline.Equals(new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, corner, 20f, 1.4f, tint, rim)));
+            Assert.False(baseline.Equals(new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, corner, 20f, 1.35f, Avalonia.Media.Color.FromArgb(201, 20, 30, 40), rim)));
+            Assert.False(baseline.Equals(new Fujify.Controls.GlassBlurBackdrop.GlassBlurDrawOp(
+                bounds, corner, 20f, 1.35f, tint, Avalonia.Media.Color.FromArgb(31, 255, 255, 255))));
         }
 
         [Fact]
@@ -815,6 +1088,138 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void PhotoCatalogService_IndexPreservesLookupPrecedence()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_catalog_index_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string photoDir = Path.Combine(tempDir, "Shoot");
+                Directory.CreateDirectory(photoDir);
+
+                string exactPath = Path.Combine(photoDir, "Exact.ARW");
+                string casePath = Path.Combine(photoDir, "Case.ARW");
+                string volPath = Path.Combine(photoDir, "Vol.ARW");
+                string namePath = Path.Combine(photoDir, "Name.ARW");
+                string ambPath = Path.Combine(photoDir, "Amb.ARW");
+                string dupPath = Path.Combine(photoDir, "Dup.ARW");
+                File.WriteAllBytes(exactPath, new byte[100]);
+                File.WriteAllBytes(casePath, new byte[100]);
+                File.WriteAllBytes(volPath, new byte[50]);
+                File.WriteAllBytes(namePath, new byte[42]);
+                File.WriteAllBytes(ambPath, new byte[22]);
+                File.WriteAllBytes(dupPath, new byte[7]);
+
+                string exactPortable = PhotoCatalogService.NormalizePortablePath(exactPath);
+                string casePortable = PhotoCatalogService.NormalizePortablePath(casePath).ToUpperInvariant();
+                string volRel = PhotoCatalogService.ExtractVolumeRelativePath(volPath);
+                string ambRel = PhotoCatalogService.ExtractVolumeRelativePath(ambPath);
+
+                var document = new PhotoCatalogDocument
+                {
+                    LastPlatform = "macOS",
+                    Entries =
+                    [
+                        // Exact portable path wins over every fuzzier match.
+                        new CatalogPhotoEntry { PortablePath = exactPortable, EditParameters = new RawEditParameters { ExposureEv = 1f } },
+                        new CatalogPhotoEntry { PortablePath = exactPortable.ToUpperInvariant(), EditParameters = new RawEditParameters { ExposureEv = 2f } },
+                        new CatalogPhotoEntry { PortablePath = "/elsewhere/Exact.ARW", VolumeRelativePath = PhotoCatalogService.ExtractVolumeRelativePath(exactPath), EditParameters = new RawEditParameters { ExposureEv = 3f } },
+                        new CatalogPhotoEntry { PortablePath = "/other/Exact.ARW", VolumeRelativePath = "other/Exact.ARW", FileName = "Exact.ARW", FileSizeBytes = 100, EditParameters = new RawEditParameters { ExposureEv = 4f } },
+                        // Case-insensitive portable path when the exact case does not exist.
+                        new CatalogPhotoEntry { PortablePath = casePortable, EditParameters = new RawEditParameters { ExposureEv = 5f } },
+                        // Volume-relative match before filename+size.
+                        new CatalogPhotoEntry { PortablePath = "/elsewhere/Vol.ARW", VolumeRelativePath = volRel, FileName = "Vol.ARW", FileSizeBytes = 50, EditParameters = new RawEditParameters { ExposureEv = 6f } },
+                        // Unique filename+size when neither path matches.
+                        new CatalogPhotoEntry { PortablePath = "/elsewhere/Name.ARW", VolumeRelativePath = "elsewhere/Name.ARW", FileName = "Name.ARW", FileSizeBytes = 42, EditParameters = new RawEditParameters { ExposureEv = 7f } },
+                        // Ambiguous volume-relative path resolves by size.
+                        new CatalogPhotoEntry { PortablePath = "/a/Amb.ARW", VolumeRelativePath = ambRel, FileName = "Amb.ARW", FileSizeBytes = 11, EditParameters = new RawEditParameters { ExposureEv = 8f } },
+                        new CatalogPhotoEntry { PortablePath = "/b/Amb.ARW", VolumeRelativePath = ambRel, FileName = "Amb.ARW", FileSizeBytes = 22, EditParameters = new RawEditParameters { ExposureEv = 9f } },
+                        // Ambiguous filename+size must not match at all.
+                        new CatalogPhotoEntry { PortablePath = "/a/Dup.ARW", VolumeRelativePath = "a/Dup.ARW", FileName = "Dup.ARW", FileSizeBytes = 7, EditParameters = new RawEditParameters { ExposureEv = 10f } },
+                        new CatalogPhotoEntry { PortablePath = "/b/Dup.ARW", VolumeRelativePath = "b/Dup.ARW", FileName = "Dup.ARW", FileSizeBytes = 7, EditParameters = new RawEditParameters { ExposureEv = 11f } },
+                    ]
+                };
+
+                string catalogPath = Path.Combine(tempDir, "editor-catalog.json");
+                File.WriteAllText(catalogPath, JsonSerializer.Serialize(document));
+
+                var service = new PhotoCatalogService(catalogPath);
+
+                Assert.True(service.TryGetParameters(exactPath, out var exact, 100));
+                Assert.Equal(1f, exact!.ExposureEv);
+
+                Assert.True(service.TryGetParameters(casePath, out var caseInsensitive, 100));
+                Assert.Equal(5f, caseInsensitive!.ExposureEv);
+
+                Assert.True(service.TryGetParameters(volPath, out var volumeRelative, 50));
+                Assert.Equal(6f, volumeRelative!.ExposureEv);
+
+                Assert.True(service.TryGetParameters(namePath, out var byName, 42));
+                Assert.Equal(7f, byName!.ExposureEv);
+
+                Assert.True(service.TryGetParameters(ambPath, out var ambiguousVolume, 22));
+                Assert.Equal(9f, ambiguousVolume!.ExposureEv);
+
+                Assert.False(service.TryGetParameters(dupPath, out _, 7));
+
+                // Upsert must update the indexes in place, not append a duplicate entry.
+                service.UpsertEntry(exactPath, new RawEditParameters { ExposureEv = 12f });
+                service.FlushSave();
+                var reloaded = new PhotoCatalogService(catalogPath);
+                Assert.True(reloaded.TryGetParameters(exactPath, out var updated, 100));
+                Assert.Equal(12f, updated!.ExposureEv);
+                Assert.True(reloaded.TryGetParameters(volPath, out var volAfterUpsert, 50));
+                Assert.Equal(6f, volAfterUpsert!.ExposureEv);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task PhotoCatalogService_DebouncesTheSaveUntilFlush()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_catalog_debounce_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string catalogPath = Path.Combine(tempDir, "editor-catalog.json");
+                string photoPath = Path.Combine(tempDir, "DSC0100.ARW");
+                File.WriteAllBytes(photoPath, new byte[64]);
+
+                var service = new PhotoCatalogService(catalogPath);
+                var delayStarted = new TaskCompletionSource<TimeSpan>(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                CancellationToken capturedToken = default;
+                service.SaveDelay = (delay, ct) =>
+                {
+                    capturedToken = ct;
+                    delayStarted.TrySetResult(delay);
+                    return Task.Delay(Timeout.Infinite, ct);
+                };
+
+                service.UpsertEntry(photoPath, new RawEditParameters { ExposureEv = 2f });
+
+                TimeSpan observed = await delayStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Equal(TimeSpan.FromMilliseconds(1500), observed);
+                Assert.False(File.Exists(catalogPath));
+
+                service.FlushSave();
+
+                Assert.True(capturedToken.IsCancellationRequested);
+                Assert.True(File.Exists(catalogPath));
+                var reloaded = new PhotoCatalogService(catalogPath);
+                Assert.True(reloaded.TryGetParameters(photoPath, out var restored));
+                Assert.Equal(2f, restored!.ExposureEv);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
         public void ToneCurveControl_MeasureOverride_EnforcesSquareAspectRatio()
         {
             var ctrl = new Fujify.Views.ToneCurveControl();
@@ -875,10 +1280,7 @@ namespace Fujify.Tests
         [Fact]
         public void ImageExportEncoders_EncodeHeic_WritesValidContainerOnWindows()
         {
-            if (!OperatingSystem.IsWindows())
-            {
-                return;
-            }
+            if (!TestRequirements.Platform(_output, "Windows", OperatingSystem.IsWindows())) return;
 
             string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_heic_test_{Guid.NewGuid():N}");
             Directory.CreateDirectory(tempDir);
@@ -902,6 +1304,91 @@ namespace Fujify.Tests
                 Assert.True(bytes.Length > 32);
                 string boxType = System.Text.Encoding.ASCII.GetString(bytes, 4, 4);
                 Assert.Equal("ftyp", boxType);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void ImageExportEncoders_WicHeicQuality_ChangesTheEncodedSize()
+        {
+            if (!TestRequirements.Platform(_output, "Windows", OperatingSystem.IsWindows())) return;
+
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_wicq_test_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                const int w = 128, h = 128;
+                byte[] rgba = new byte[w * h * 4];
+                uint seed = 12345;
+                for (int i = 0; i < w * h; i++)
+                {
+                    seed = seed * 1664525u + 1013904223u;
+                    rgba[i * 4] = (byte)(seed >> 24);
+                    rgba[i * 4 + 1] = (byte)(seed >> 16);
+                    rgba[i * 4 + 2] = (byte)(seed >> 8);
+                    rgba[i * 4 + 3] = 255;
+                }
+
+                string low = Path.Combine(tempDir, "q50.heic");
+                string high = Path.Combine(tempDir, "q100.heic");
+                ImageExportEncoders.WicHeifHelper.EncodeRgbaToHeic(rgba, w, h, 50, low);
+                ImageExportEncoders.WicHeifHelper.EncodeRgbaToHeic(rgba, w, h, 100, high);
+
+                long lowSize = new FileInfo(low).Length;
+                long highSize = new FileInfo(high).Length;
+                Assert.True(lowSize > 0 && highSize > 0);
+                Assert.True(highSize > lowSize,
+                    $"quality 100 ({highSize} bytes) should be larger than quality 50 ({lowSize} bytes)");
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void ImageExportEncoders_ExternalHeicToolWithLargeStderr_DoesNotHang()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_heic_pipe_test_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string script = Path.Combine(tempDir, OperatingSystem.IsWindows() ? "fake-heic.ps1" : "fake-heic.sh");
+                string outputPath = Path.Combine(tempDir, "out.heic");
+                const int stderrBytes = 1024 * 1024;
+                if (OperatingSystem.IsWindows())
+                {
+                    File.WriteAllText(script,
+                        "param([string]$Tmp, [string]$Out)\n" +
+                        $"[Console]::Error.Write(('w' * {stderrBytes}))\n" +
+                        "[Console]::Error.Flush()\n" +
+                        "Copy-Item -LiteralPath $Tmp -Destination $Out\n");
+                }
+                else
+                {
+                    File.WriteAllText(script,
+                        "#!/bin/sh\n" +
+                        $"head -c {stderrBytes} /dev/zero | tr '\\0' w >&2\n" +
+                        "cp \"$1\" \"$2\"\n");
+                }
+
+                byte[] rgba = new byte[8 * 8 * 4];
+                Array.Fill(rgba, (byte)200);
+                string tool = OperatingSystem.IsWindows() ? "powershell" : "/bin/sh";
+                Func<string, string, string> args = OperatingSystem.IsWindows()
+                    ? (tmp, output) => $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Tmp \"{tmp}\" -Out \"{output}\""
+                    : (tmp, output) => $"\"{script}\" \"{tmp}\" \"{output}\"";
+
+                // A short timeout turns a blocked pipe into a fast, clear failure.
+                var runner = new ProcessRunner(TimeSpan.FromSeconds(30));
+                ImageExportEncoders.EncodeViaTempPngAndTool(
+                    rgba, 8, 8, outputPath, tool, args, runner);
+
+                Assert.True(File.Exists(outputPath), "the fake tool should have written its output after logging");
+                Assert.True(new FileInfo(outputPath).Length > 0);
             }
             finally
             {
@@ -1425,7 +1912,6 @@ namespace Fujify.Tests
                     new MetadataService(),
                     settingsService: settings2);
 
-                Assert.True(vm1.IsInspectorExpanded);
                 Assert.True(vm1.IsFilmstripExpanded);
                 Assert.True(vm1.IsWbSectionExpanded);
                 Assert.False(vm1.IsHslSectionExpanded);
@@ -1521,10 +2007,55 @@ namespace Fujify.Tests
             }
         }
 
+        /// <summary>
+        /// Subscribes before adding the folder so a fast scan cannot finish
+        /// between AddFolderPath and the wait, then waits for IsScanning to
+        /// clear with all expected photos visible.
+        /// </summary>
+        private static async Task<bool> AddFolderAndWaitForScanAsync(
+            LibraryViewModel lib, string folder, int expectedCount)
+        {
+            var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+            {
+                if (e.PropertyName == nameof(LibraryViewModel.IsScanning) &&
+                    !lib.IsScanning && lib.FilteredPhotos.Count >= expectedCount)
+                {
+                    completed.TrySetResult();
+                }
+            }
+
+            lib.PropertyChanged += OnPropertyChanged;
+            try
+            {
+                bool added = lib.AddFolderPath(folder);
+                if (!added) return false;
+                if (!lib.IsScanning && lib.FilteredPhotos.Count >= expectedCount)
+                {
+                    completed.TrySetResult();
+                }
+                await completed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                return true;
+            }
+            finally
+            {
+                lib.PropertyChanged -= OnPropertyChanged;
+            }
+        }
+
         private sealed class TestMobileCameraService : Fujify.Services.Camera.IMobileCameraService
         {
             private readonly string _dir;
+            private readonly object _opticalSync = new();
+            private readonly List<Fujify.Services.Camera.OpticalShaderParams> _opticalUpdates = new();
             public Fujify.Services.Camera.MobileCameraSettings LastAppliedSettings { get; private set; } = new();
+            public (float BleachBypass, float HighlightDiffusion, float Halation, float Fade)? ExpectedOptical { get; set; }
+            public TaskCompletionSource OpticalMatched { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public Fujify.Services.Camera.OpticalShaderParams[] OpticalUpdates
+            {
+                get { lock (_opticalSync) { return _opticalUpdates.ToArray(); } }
+            }
             public event Action<byte[], int, int>? PreviewFrameReceived;
             public event Action<Fujify.Services.Camera.MobileCameraCapabilities>? CapabilitiesChanged;
             public event Action<double>? LevelAngleChanged;
@@ -1533,7 +2064,21 @@ namespace Fujify.Tests
             public TestMobileCameraService(string dir) => _dir = dir;
 
             public void SetViewfinderHost(Fujify.Services.Camera.ICameraViewfinderHost? host) { }
-            public void UpdatePreviewShader(float[] rgbCube17, Fujify.Services.Camera.OpticalShaderParams optical) { }
+            public void UpdatePreviewShader(float[] rgbCube17, Fujify.Services.Camera.OpticalShaderParams optical)
+            {
+                lock (_opticalSync)
+                {
+                    _opticalUpdates.Add(optical);
+                    if (ExpectedOptical is { } expected &&
+                        optical.BleachBypass == expected.BleachBypass &&
+                        optical.HighlightDiffusion == expected.HighlightDiffusion &&
+                        optical.Halation == expected.Halation &&
+                        optical.Fade == expected.Fade)
+                    {
+                        OpticalMatched.TrySetResult();
+                    }
+                }
+            }
             public void RaiseLevel(double angle) => LevelAngleChanged?.Invoke(angle);
 
             public Task<Fujify.Services.Camera.MobileCameraCapabilities> StartAsync(string? preferredLensId = null, CancellationToken ct = default)
@@ -1596,6 +2141,70 @@ namespace Fujify.Tests
             public AppSettings Settings { get; set; } = new();
             public void Save() { }
             public void Load() { }
+        }
+
+        private sealed class CountingThumbnailService : IThumbnailService
+        {
+            private int _generateCalls;
+            public int GenerateCalls => Volatile.Read(ref _generateCalls);
+            public TaskCompletionSource FirstThumbnail { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public Avalonia.Media.Imaging.Bitmap? GenerateThumbnail(string filePath, int? orientation = null)
+            {
+                Interlocked.Increment(ref _generateCalls);
+                FirstThumbnail.TrySetResult();
+                return null;
+            }
+
+            public Avalonia.Media.Imaging.Bitmap? GeneratePreview(string filePath, int maxDimension = 2048) => null;
+
+            public Avalonia.Media.Imaging.Bitmap? GetPlaceholderImage() => null;
+        }
+
+        /// <summary>
+        /// Thumbnail service that parks every decode until the test releases it and records how
+        /// many decodes ran at the same time.
+        /// </summary>
+        private sealed class ConcurrencyTrackingThumbnailService : IThumbnailService
+        {
+            private readonly int _expectedCalls;
+            private readonly ManualResetEventSlim _release = new(false);
+            private int _concurrent;
+            private int _maxConcurrent;
+            private int _completed;
+
+            public ConcurrencyTrackingThumbnailService(int expectedCalls)
+            {
+                _expectedCalls = expectedCalls;
+            }
+
+            public TaskCompletionSource EnteredThree { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource AllCompleted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public int MaxConcurrency => Volatile.Read(ref _maxConcurrent);
+
+            public void Release() => _release.Set();
+
+            public Avalonia.Media.Imaging.Bitmap? GenerateThumbnail(string filePath, int? orientation = null)
+            {
+                int now = Interlocked.Increment(ref _concurrent);
+                int max;
+                while (now > (max = Volatile.Read(ref _maxConcurrent)))
+                {
+                    Interlocked.CompareExchange(ref _maxConcurrent, now, max);
+                }
+                if (now >= 3) EnteredThree.TrySetResult();
+
+                _release.Wait(TimeSpan.FromSeconds(30));
+
+                Interlocked.Decrement(ref _concurrent);
+                if (Interlocked.Increment(ref _completed) == _expectedCalls) AllCompleted.TrySetResult();
+                return null;
+            }
+
+            public Avalonia.Media.Imaging.Bitmap? GeneratePreview(string filePath, int maxDimension = 2048) => null;
+
+            public Avalonia.Media.Imaging.Bitmap? GetPlaceholderImage() => null;
         }
 
         private sealed class TestDialogService : IDialogService
@@ -1744,7 +2353,6 @@ namespace Fujify.Tests
                 new MetadataService(),
                 settingsService: settingsSvc);
 
-            Assert.True(vm.IsInspectorExpanded);
             Assert.True(vm.IsInspectorContainerVisible);
             Assert.Equal(PhotoEditorViewModel.MaxInspectorWidth, vm.InspectorWidth, 2);
 
@@ -1795,14 +2403,9 @@ namespace Fujify.Tests
                 };
 
                 Assert.False(lib.HasCatalogFolders);
-                Assert.True(lib.AddFolderPath(tempDir));
+                Assert.True(await AddFolderAndWaitForScanAsync(lib, tempDir, expectedCount: 3));
                 Assert.True(lib.HasCatalogFolders);
                 Assert.Single(settingsSvc.Settings.LibraryFolders);
-
-                for (int i = 0; i < 40 && lib.FilteredPhotos.Count < 3; i++)
-                {
-                    await Task.Delay(25);
-                }
 
                 Assert.Equal(3, lib.FilteredPhotos.Count);
                 Assert.True(lib.FilteredPhotos.First(p => p.FilePath == f2).HasCatalogEdits);
@@ -1825,6 +2428,293 @@ namespace Fujify.Tests
                 lib.RemoveFolderCommand.Execute(rootNode);
                 Assert.False(lib.HasCatalogFolders);
                 Assert.Empty(lib.FilteredPhotos);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task LibraryCatalog_CancellingScanByRemovingFolder_ResetsIsScanning()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_libscan_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string f1 = Path.Combine(tempDir, "A_001.RAF");
+                File.WriteAllBytes(f1, [1, 2, 3]);
+
+                var settingsSvc = new TestSettingsService();
+                var catalogSvc = new PhotoCatalogService(Path.Combine(tempDir, "cat.json"), persistToDisk: false);
+                var lib = new LibraryViewModel(
+                    new TestDialogService(),
+                    new ThumbnailService(),
+                    settingsSvc,
+                    catalogSvc,
+                    new[] { ".raf" },
+                    ownerResolver: () => null,
+                    openInConvert: _ => { },
+                    openInEditor: _ => { });
+
+                var scanFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                lib.UiDispatch = action =>
+                {
+                    action();
+                    scanFinished.TrySetResult();
+                };
+
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var release = new System.Threading.ManualResetEventSlim(false);
+                var previousEnumerator = DialogService.PlatformDirectoryEnumerator;
+                DialogService.PlatformDirectoryEnumerator = _ =>
+                {
+                    entered.TrySetResult();
+                    release.Wait(TimeSpan.FromSeconds(30));
+                    return null; // keep the real filesystem walk after the gate opens
+                };
+                try
+                {
+                    Assert.True(lib.AddFolderPath(tempDir));
+                    await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                    Assert.True(lib.IsScanning);
+
+                    var rootNode = lib.FolderRoots.First(r => r.IsRoot);
+                    lib.RemoveFolder(rootNode);
+
+                    // The cancelled scan must not leave the scanning state behind.
+                    Assert.False(lib.IsScanning);
+                    release.Set();
+                    await scanFinished.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                    Assert.False(lib.IsScanning);
+                }
+                finally
+                {
+                    release.Set();
+                    DialogService.PlatformDirectoryEnumerator = previousEnumerator;
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task LibrarySearch_DebouncesAndFiltersWithSingleResetNotification()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_libsearch_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                File.WriteAllBytes(Path.Combine(tempDir, "Alpha.RAF"), [1, 2, 3]);
+                File.WriteAllBytes(Path.Combine(tempDir, "Beta.RAF"), [1, 2, 3]);
+
+                var settingsSvc = new TestSettingsService();
+                var catalogSvc = new PhotoCatalogService(Path.Combine(tempDir, "cat.json"), persistToDisk: false);
+                var lib = new LibraryViewModel(
+                    new TestDialogService(),
+                    new ThumbnailService(),
+                    settingsSvc,
+                    catalogSvc,
+                    new[] { ".raf" },
+                    ownerResolver: () => null,
+                    openInConvert: _ => { },
+                    openInEditor: _ => { })
+                {
+                    UiDispatch = static action => action()
+                };
+
+                Assert.True(await AddFolderAndWaitForScanAsync(lib, tempDir, expectedCount: 2));
+
+                int resets = 0;
+                int perItemChanges = 0;
+                var filtered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void OnCollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+                {
+                    if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset) resets++;
+                    else perItemChanges++;
+                    filtered.TrySetResult();
+                }
+
+                lib.FilteredPhotos.CollectionChanged += OnCollectionChanged;
+                try
+                {
+                    // The list is not rebuilt synchronously on the keystroke; it updates after the debounce.
+                    lib.SearchText = "Alpha";
+                    Assert.Equal(2, lib.FilteredPhotos.Count);
+
+                    await filtered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    Assert.Single(lib.FilteredPhotos);
+                    Assert.Equal("Alpha.RAF", lib.FilteredPhotos[0].FileName);
+                    Assert.Equal(1, resets);
+                    Assert.Equal(0, perItemChanges);
+
+                    // A burst of edits only applies the latest query.
+                    filtered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    lib.SearchText = "Alpha";
+                    lib.SearchText = "Beta";
+                    await filtered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    Assert.Single(lib.FilteredPhotos);
+                    Assert.Equal("Beta.RAF", lib.FilteredPhotos[0].FileName);
+                    Assert.Equal(2, resets);
+                    Assert.Equal(0, perItemChanges);
+                }
+                finally
+                {
+                    lib.FilteredPhotos.CollectionChanged -= OnCollectionChanged;
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task LibraryViewModel_DefersCatalogScanAndThumbnailDecodeUntilOpened()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_liblazy_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                File.WriteAllBytes(Path.Combine(tempDir, "A_001.RAF"), [1, 2, 3]);
+
+                var settingsSvc = new TestSettingsService();
+                settingsSvc.Settings.LibraryFolders = new System.Collections.Generic.List<string> { tempDir };
+                var thumbs = new CountingThumbnailService();
+
+                var lib = new LibraryViewModel(
+                    new TestDialogService(),
+                    thumbs,
+                    settingsSvc,
+                    new PhotoCatalogService(Path.Combine(tempDir, "cat.json"), persistToDisk: false),
+                    new[] { ".raf" },
+                    ownerResolver: () => null,
+                    openInConvert: _ => { },
+                    openInEditor: _ => { })
+                {
+                    UiDispatch = static action => action()
+                };
+
+                // Constructing the app's library must not walk the catalog nor decode a thumbnail.
+                Assert.Empty(lib.FolderRoots);
+                Assert.Empty(lib.FilteredPhotos);
+                Assert.Equal(0, thumbs.GenerateCalls);
+
+                lib.EnsureLoaded();
+                await thumbs.FirstThumbnail.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+                Assert.Equal(1, thumbs.GenerateCalls);
+                Assert.Single(lib.FilteredPhotos);
+                Assert.Contains(lib.FolderRoots, n => n.IsAllCatalog);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task PhotoEditorViewModel_OpenPaths_BoundsFilmstripThumbnailConcurrency()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_filmstrip_bound_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                const int photoCount = 200;
+                string[] paths = Enumerable.Range(0, photoCount)
+                    .Select(i =>
+                    {
+                        string p = Path.Combine(tempDir, $"IMG_{i:D4}.ARW");
+                        File.WriteAllBytes(p, [1, 2, 3]);
+                        return p;
+                    })
+                    .ToArray();
+
+                using var inline = new InlineUiDispatch();
+                var thumbs = new ConcurrencyTrackingThumbnailService(expectedCalls: photoCount);
+                var vm = new PhotoEditorViewModel(
+                    new TestDialogService(),
+                    thumbs,
+                    new MetadataService(),
+                    settingsService: new TestSettingsService(),
+                    catalogService: new PhotoCatalogService(Path.Combine(tempDir, "cat.json"), persistToDisk: false));
+
+                vm.OpenPaths(paths, selectFirst: false);
+
+                // Wait until the loader really runs several decodes at once, then let them finish.
+                await thumbs.EnteredThree.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                thumbs.Release();
+                await thumbs.AllCompleted.Task.WaitAsync(TimeSpan.FromSeconds(60));
+
+                // Exactly the gate width: opening a 200 photo folder must not start 200 decodes.
+                Assert.Equal(3, thumbs.MaxConcurrency);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task LibraryFolderOpenCommand_EnumeratesOffTheCallingThread_AndDispatchesPaths()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_libopen_{Guid.NewGuid():N}");
+            string subDir = Path.Combine(tempDir, "Day1");
+            Directory.CreateDirectory(subDir);
+            try
+            {
+                string f1 = Path.Combine(tempDir, "A_001.RAF");
+                string f2 = Path.Combine(subDir, "B_002.NEF");
+                File.WriteAllBytes(f1, [1, 2, 3]);
+                File.WriteAllBytes(f2, [1, 2, 3]);
+
+                var settingsSvc = new TestSettingsService();
+                var catalogSvc = new PhotoCatalogService(Path.Combine(tempDir, "cat.json"), persistToDisk: false);
+                IReadOnlyList<string>? convertedPaths = null;
+                var lib = new LibraryViewModel(
+                    new TestDialogService(),
+                    new ThumbnailService(),
+                    settingsSvc,
+                    catalogSvc,
+                    new[] { ".raf", ".nef" },
+                    ownerResolver: () => null,
+                    openInConvert: p => convertedPaths = p,
+                    openInEditor: _ => { })
+                {
+                    UiDispatch = static action => action()
+                };
+
+                Assert.True(await AddFolderAndWaitForScanAsync(lib, tempDir, expectedCount: 2));
+                var rootNode = lib.FolderRoots.First(r => r.IsRoot);
+
+                int callingThread = Environment.CurrentManagedThreadId;
+                int? enumerationThread = null;
+                var previousEnumerator = DialogService.PlatformDirectoryEnumerator;
+                // Returning null keeps the real filesystem walk but records the thread it runs on.
+                DialogService.PlatformDirectoryEnumerator = _ =>
+                {
+                    enumerationThread ??= Environment.CurrentManagedThreadId;
+                    return null;
+                };
+                try
+                {
+                    var command = Assert.IsAssignableFrom<CommunityToolkit.Mvvm.Input.IAsyncRelayCommand>(
+                        lib.OpenFolderInConvertCommand);
+                    await command.ExecuteAsync(rootNode);
+                }
+                finally
+                {
+                    DialogService.PlatformDirectoryEnumerator = previousEnumerator;
+                }
+
+                Assert.NotNull(convertedPaths);
+                Assert.Equal(
+                    new[] { f1, f2 }.OrderBy(p => p, StringComparer.OrdinalIgnoreCase),
+                    convertedPaths!.OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
+                Assert.NotNull(enumerationThread);
+                Assert.NotEqual(callingThread, enumerationThread);
             }
             finally
             {
@@ -2306,21 +3196,14 @@ namespace Fujify.Tests
                     UiDispatch = static action => action()
                 };
 
-                Assert.True(lib.AddFolderPath(virtualRoot));
-
-                for (int i = 0; i < 40 && lib.FilteredPhotos.Count < 2; i++)
-                {
-                    await Task.Delay(25);
-                }
+                Assert.True(await AddFolderAndWaitForScanAsync(lib, virtualRoot, expectedCount: 2));
 
                 Assert.Equal(2, lib.FilteredPhotos.Count);
                 Assert.Contains(lib.FilteredPhotos, p => p.FileName == "IMG_001.DNG");
                 Assert.Contains(lib.FilteredPhotos, p => p.FileName == "IMG_002.dng");
 
                 lib.OpenSelectedInEditorCommand.Execute(null);
-                var sent = await Task.WhenAny(tcsEdited.Task, Task.Delay(2000));
-                Assert.Same(tcsEdited.Task, sent);
-                var resultPaths = await tcsEdited.Task;
+                var resultPaths = await tcsEdited.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Equal(2, resultPaths.Count);
                 Assert.All(resultPaths, p => Assert.Equal(stagedTmp, p));
             }
@@ -2399,7 +3282,7 @@ namespace Fujify.Tests
                 primaryJpg = data.ToArray();
             }
 
-            byte[] ultraHdr = UltraHdrJpegEncoder.EncodeFromSdrBytes(primaryJpg, sdrBgra, 32, 32, highlightBoostEv: 2.5f);
+            byte[] ultraHdr = UltraHdrJpegEncoder.EncodeFromSdrBytes(primaryJpg, sdrBgra, 32, 32, sdrIsBgra: true, highlightBoostEv: 2.5f);
             Assert.True(ultraHdr.Length > primaryJpg.Length + 100);
             Assert.Equal((byte)0xFF, ultraHdr[0]);
             Assert.Equal((byte)0xD8, ultraHdr[1]);
@@ -2410,6 +3293,102 @@ namespace Fujify.Tests
             Assert.Contains("hdrgm:Version=\"1.0\"", ascii);
             Assert.Contains("Item:Semantic=\"GainMap\"", ascii);
             Assert.Contains("MPF\0", ascii);
+        }
+
+        [Fact]
+        public void UltraHdrJpegEncoder_GainMapDistinguishesRedFromBlueInBothChannelOrders()
+        {
+            const int size = 32;
+            // Left half pure red, right half pure blue. The editor hands this over as
+            // RGBA; the camera hands over the equivalent pixels in BGRA order.
+            byte[] mixedRgba = new byte[size * size * 4];
+            byte[] mixedBgra = new byte[size * size * 4];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    int i = (y * size + x) * 4;
+                    bool red = x < size / 2;
+                    mixedRgba[i] = red ? (byte)255 : (byte)0;
+                    mixedRgba[i + 1] = 0;
+                    mixedRgba[i + 2] = red ? (byte)0 : (byte)255;
+                    mixedRgba[i + 3] = 255;
+                    mixedBgra[i] = mixedRgba[i + 2];
+                    mixedBgra[i + 1] = mixedRgba[i + 1];
+                    mixedBgra[i + 2] = mixedRgba[i];
+                    mixedBgra[i + 3] = 255;
+                }
+            }
+            byte[] primary = EncodeRgbaJpeg(mixedRgba, size, size);
+
+            var rgba = GainMapHalves(UltraHdrJpegEncoder.EncodeFromSdrBytes(
+                primary, mixedRgba, size, size, sdrIsBgra: false));
+            var bgra = GainMapHalves(UltraHdrJpegEncoder.EncodeFromSdrBytes(
+                primary, mixedBgra, size, size, sdrIsBgra: true));
+
+            // The encoder's highlight-boosted pseudo HDR values the blue half higher
+            // than the red half. Reading RGBA as BGRA swaps the halves and flips this.
+            Assert.True(rgba.BlueHalf > rgba.RedHalf + 20,
+                $"RGBA: red half {rgba.RedHalf:F1}, blue half {rgba.BlueHalf:F1}");
+            Assert.True(bgra.BlueHalf > bgra.RedHalf + 20,
+                $"BGRA: red half {bgra.RedHalf:F1}, blue half {bgra.BlueHalf:F1}");
+            Assert.InRange(Math.Abs(rgba.RedHalf - bgra.RedHalf), 0, 3);
+            Assert.InRange(Math.Abs(rgba.BlueHalf - bgra.BlueHalf), 0, 3);
+        }
+
+        private static (double RedHalf, double BlueHalf) GainMapHalves(byte[] ultraHdr)
+        {
+            byte[] gainmap = ParseGainMap(ultraHdr);
+            using var decoded = SKBitmap.Decode(gainmap);
+            Assert.NotNull(decoded);
+            Assert.Equal(32, decoded!.Width);
+            Assert.Equal(32, decoded.Height);
+            double red = 0, blue = 0;
+            int redCount = 0, blueCount = 0;
+            for (int y = 0; y < decoded.Height; y++)
+            {
+                for (int x = 0; x < decoded.Width; x++)
+                {
+                    double value = decoded.GetPixel(x, y).Red;
+                    if (x < 8)
+                    {
+                        red += value;
+                        redCount++;
+                    }
+                    else if (x >= 24)
+                    {
+                        blue += value;
+                        blueCount++;
+                    }
+                }
+            }
+            return (red / redCount, blue / blueCount);
+        }
+
+        private static byte[] ParseGainMap(byte[] ultraHdr)
+        {
+            const string marker = "Item:Semantic=\"GainMap\" Item:Length=\"";
+            string ascii = Encoding.ASCII.GetString(ultraHdr);
+            int at = ascii.IndexOf(marker, StringComparison.Ordinal);
+            Assert.True(at >= 0, "the XMP should declare the gain map length");
+            int start = at + marker.Length;
+            int end = ascii.IndexOf('"', start);
+            Assert.True(end > start, "the gain map length should be a number");
+            int length = int.Parse(ascii.Substring(start, end - start));
+            Assert.InRange(length, 4, ultraHdr.Length);
+            byte[] gainmap = ultraHdr.AsSpan(ultraHdr.Length - length).ToArray();
+            Assert.Equal((byte)0xFF, gainmap[0]);
+            Assert.Equal((byte)0xD8, gainmap[1]);
+            return gainmap;
+        }
+
+        private static byte[] EncodeRgbaJpeg(byte[] rgba, int width, int height)
+        {
+            var info = new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque, SKColorSpace.CreateSrgb());
+            using var data = SKData.CreateCopy(rgba);
+            using var image = SKImage.FromPixels(info, data, width * 4);
+            using var encoded = image.Encode(SKEncodedImageFormat.Jpeg, 92);
+            return encoded.ToArray();
         }
 
         [Fact]
@@ -2502,11 +3481,22 @@ namespace Fujify.Tests
                 Assert.Equal(RawBurstStackMode.SuperRes2x, vm.RawBurstMode);
 
                 // Optical shader recipe parameters
+                mockCam.ExpectedOptical = (0.4f, 0.35f, 0.25f, 0.2f);
                 vm.BleachBypass = 40f;
                 vm.HighlightDiffusion = 35f;
                 vm.Halation = 25f;
                 vm.Fade = 20f;
-                await Task.Delay(50);
+                await mockCam.OpticalMatched.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                Assert.Equal(40f, vm.BleachBypass);
+                Assert.Equal(35f, vm.HighlightDiffusion);
+                Assert.Equal(25f, vm.Halation);
+                Assert.Equal(20f, vm.Fade);
+                Assert.Contains(mockCam.OpticalUpdates, o =>
+                    o.BleachBypass == 0.4f &&
+                    o.HighlightDiffusion == 0.35f &&
+                    o.Halation == 0.25f &&
+                    o.Fade == 0.2f);
 
                 var renderer = new Fujify.Services.Camera.RealTimeFilmPreviewRenderer();
                 renderer.RebuildCompositeLut(new RawEditParameters

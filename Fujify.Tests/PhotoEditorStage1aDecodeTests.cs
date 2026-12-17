@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -49,24 +50,16 @@ namespace Fujify.Tests
         [Fact]
         public async Task GreyCardOpenNikonZ6_DecodesLinearlyWithoutFujifyAdapter()
         {
-            if (!DngLabNative.IsAvailable)
-            {
-                _output.WriteLine("DngLabNative unavailable; skipped.");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
             string? raw = RawPath("Nikon-Z6.NEF");
-            if (raw == null)
-            {
-                _output.WriteLine("Nikon-Z6.NEF missing; skipped.");
-                return;
-            }
-            EnsureAvalonia();
+            if (!TestRequirements.Fixture(_output, raw, "Nikon-Z6.NEF")) return;
+            AvaloniaTestHost.EnsureInitialized();
 
             var grey = new GreyCardSeam();
             var vm = new PhotoEditorViewModel(
                 new NoopDialogService(),
                 new ThumbnailService(),
-                new NoopMetadataService(),
+                new NoopMetadataService("Nikon Z6"),
 grey);
             vm.IsFullResolutionPreview = false;
 
@@ -74,10 +67,11 @@ grey);
             vm.Photos.Add(item);
             vm.SelectedPhoto = item;
 
-            PumpUntil(
+            DispatcherTestPump.WaitUntil(
                 () => GetField(vm, "_activeDecodedRaw") != null ||
                       (vm.StatusMessage?.StartsWith("Decode error") ?? false),
-                TimeSpan.FromSeconds(90));
+                TimeSpan.FromSeconds(90),
+                "GreyCardOpenNikonZ6 linear decode");
 
             object? decoded = GetField(vm, "_activeDecodedRaw");
             _output.WriteLine($"status={vm.StatusMessage}");
@@ -92,24 +86,16 @@ grey);
         [Fact]
         public async Task GreyCardFullResolution_CanonCrw_DecodesLinearlyWithoutFujifyAdapter()
         {
-            if (!DngLabNative.IsAvailable)
-            {
-                _output.WriteLine("DngLabNative unavailable; skipped.");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
             string? raw = RawPath("Canon-EOS-D60.CRW");
-            if (raw == null)
-            {
-                _output.WriteLine("Canon-EOS-D60.CRW missing; skipped.");
-                return;
-            }
-            EnsureAvalonia();
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
+            AvaloniaTestHost.EnsureInitialized();
 
             var grey = new GreyCardSeam();
             var vm = new PhotoEditorViewModel(
                 new NoopDialogService(),
                 new ThumbnailService(),
-                new NoopMetadataService(),
+                new NoopMetadataService("Nikon Z6"),
 grey);
             vm.IsFullResolutionPreview = true;
 
@@ -117,10 +103,11 @@ grey);
             vm.Photos.Add(item);
             vm.SelectedPhoto = item;
 
-            PumpUntil(
+            DispatcherTestPump.WaitUntil(
                 () => GetField(vm, "_activeFullRaw") != null ||
                       (vm.StatusMessage?.StartsWith("Decode error") ?? false),
-                TimeSpan.FromSeconds(90));
+                TimeSpan.FromSeconds(90),
+                "GreyCardFullResolution Canon CRW decode");
 
             object? full = GetField(vm, "_activeFullRaw");
             _output.WriteLine($"status={vm.StatusMessage}");
@@ -129,32 +116,43 @@ grey);
 
         }
 
+        [Fact]
+        public async Task ThrowingBaseLift_DisposesTheOpenedImage()
+        {
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
+            string? raw = RawPath("Nikon-Z6.NEF");
+            if (!TestRequirements.Fixture(_output, raw, "Nikon-Z6.NEF")) return;
+            AvaloniaTestHost.EnsureInitialized();
+
+            var grey = new GreyCardSeam { ThrowOnBaseLift = true };
+            var vm = new PhotoEditorViewModel(
+                new NoopDialogService(),
+                new ThumbnailService(),
+                new NoopMetadataService("Nikon Z6"),
+                grey);
+            vm.IsFullResolutionPreview = false;
+
+            var item = new EditorPhotoItem(raw);
+            vm.Photos.Add(item);
+            vm.SelectedPhoto = item;
+
+            DispatcherTestPump.WaitUntil(
+                () => (grey.OpenedImages.Count > 0 &&
+                       grey.OpenedImages.TrueForAll(i => i.Disposed)) ||
+                      (vm.StatusMessage?.StartsWith("Decode error") ?? false),
+                TimeSpan.FromSeconds(90),
+                "throwing base lift disposes the open image");
+
+            Assert.NotEmpty(grey.OpenedImages);
+            Assert.All(grey.OpenedImages, image => Assert.True(image.Disposed));
+        }
+
         private static object? GetField(object target, string name)
         {
             var field = target.GetType().GetField(
                 name, BindingFlags.Instance | BindingFlags.NonPublic);
             if (field == null) throw new MissingFieldException(name);
             return field.GetValue(target);
-        }
-
-        private static void PumpUntil(Func<bool> condition, TimeSpan timeout)
-        {
-            var sw = Stopwatch.StartNew();
-            while (!condition() && sw.Elapsed < timeout)
-            {
-                try { Dispatcher.UIThread.RunJobs(); } catch { }
-                Thread.Yield();
-            }
-            try { Dispatcher.UIThread.RunJobs(); } catch { }
-        }
-
-        private static bool _avaloniaReady;
-
-        private static void EnsureAvalonia()
-        {
-            if (_avaloniaReady) return;
-            _avaloniaReady = true;
-            try { Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
         }
 
         private static string? RawPath(string name)
@@ -188,6 +186,8 @@ grey);
             private RawEditParameters _edit = new();
             public int OpenCalls { get; private set; }
             public int RenderCalls { get; private set; }
+            public bool ThrowOnBaseLift { get; init; }
+            public List<TrackingOpenImage> OpenedImages { get; } = new();
 
             public RenderEngineKind Kind => RenderEngineKind.GreyCard;
 
@@ -203,15 +203,21 @@ grey);
                 OpenCalls++;
                 if (options?.DecodeFullResolution == true)
                 {
-                    return Task.FromResult<IOpenImage>(
-                        new GreyCardOpenImage(IntPtr.Zero, Metadata(4032, 2688, full: true)));
+                    return Task.FromResult<IOpenImage>(Track(
+                        4032, 2688, Metadata(4032, 2688, full: true)));
                 }
                 int edge = options?.MaxEdge ?? 1600;
                 if (edge <= 0 || edge > 4032) edge = 1600;
                 int w = edge;
                 int h = Math.Max(1, (int)Math.Round(w * (double)2688 / 4032));
-                return Task.FromResult<IOpenImage>(
-                    new GreyCardOpenImage(IntPtr.Zero, Metadata(w, h, full: false)));
+                return Task.FromResult<IOpenImage>(Track(w, h, Metadata(w, h, full: false)));
+            }
+
+            private TrackingOpenImage Track(int width, int height, ImageMetadata metadata)
+            {
+                var image = new TrackingOpenImage(width, height, metadata);
+                OpenedImages.Add(image);
+                return image;
             }
 
             public void SetEdit(RawEditParameters edit) => _edit = edit;
@@ -219,7 +225,10 @@ grey);
 
             public Task<float> ComputeBaseLiftAsync(
                 string rawPath, IOpenImage image, int fujiDevelopmentDr, CancellationToken ct = default) =>
-                Task.FromResult(0f);
+                ThrowOnBaseLift
+                    ? Task.FromException<float>(
+                        new InvalidOperationException("The base lift could not be computed."))
+                    : Task.FromResult(0f);
 
             public Task<PreviewFrame> RenderPreviewAsync(
                 IOpenImage image, RawEditParameters edit, float baseLiftEv,
@@ -244,7 +253,7 @@ grey);
 
             public Task<(int Width, int Height)> GetPreviewSizeAsync(
                 IOpenImage image, RawEditParameters edit, bool useFullResolution,
-                bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
+                bool applyCrop, CancellationToken ct = default) =>
                 Task.FromResult((image.Width, image.Height));
 
             public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
@@ -266,44 +275,23 @@ grey);
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
 
-        private sealed class NoopMetadataService : IMetadataService
+        private sealed class TrackingOpenImage : IOpenImage
         {
-            public string GetCameraMakeAndModel(string filePath) => "Nikon Z6";
-            public int GetOrientation(string filePath) => 1;
-            public ExifData? GetExifData(string filePath) => null;
-            public MetadataResult InjectFujifilmMetadata(
-                string dngFilePath, string? outputFolder, bool createBackup, bool isOriginallyDng,
-                string? customOutputFilePath = null, string targetUniqueCameraModel = "Fujifilm X-T5",
-                string? sourceRawFilePath = null) => throw new NotSupportedException();
-            public Task<MetadataResult> InjectFujifilmMetadataAsync(
-                string dngFilePath, string? outputFolder, bool createBackup, bool isOriginallyDng,
-                string? customOutputFilePath = null, string targetUniqueCameraModel = "Fujifilm X-T5",
-                string? sourceRawFilePath = null, CancellationToken cancellationToken = default) =>
-                throw new NotSupportedException();
-            public void CleanupTemporaryFiles(
-                string dngFilePath, bool useOutputPath, bool createBackup, bool isOriginallyDng) { }
+            public TrackingOpenImage(int width, int height, ImageMetadata metadata)
+            {
+                Width = width;
+                Height = height;
+                Metadata = metadata;
+            }
+
+            public int Width { get; }
+            public int Height { get; }
+            public ImageMetadata Metadata { get; }
+            public bool Disposed { get; private set; }
+
+            public void Dispose() => Disposed = true;
         }
 
-        private sealed class NoopDialogService : IDialogService
-        {
-            public Task ShowMessageAsync(Window? owner, string title, string message, bool isSuccess = true) =>
-                Task.CompletedTask;
-            public Task<bool> ShowConfirmationAsync(
-                Window? owner, string title, string message, string? confirmText = null,
-                string? cancelText = null) => Task.FromResult(false);
-            public Task<FileConflictResolution> PromptFileConflictAsync(
-                Window? owner, string destinationFilePath) =>
-                Task.FromResult(new FileConflictResolution(ConflictChoice.Skip));
-            public Task<IReadOnlyList<string>> ShowOpenFileDialogAsync(
-                Window? owner, string title, bool allowMultiple = true) =>
-                Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
-            public Task<IReadOnlyList<string>> ShowOpenFolderFilesDialogAsync(
-                Window? owner, string title, IReadOnlyCollection<string>? supportedExtensions) =>
-                Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
-            public Task<string?> ShowFolderBrowserDialogAsync(Window? owner, string title) =>
-                Task.FromResult<string?>(null);
-            public Task ShowPreferencesDialogAsync(Window? owner) => Task.CompletedTask;
-            public Task ShowAboutDialogAsync(Window? owner) => Task.CompletedTask;
-        }
+
     }
 }

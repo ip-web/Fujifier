@@ -19,8 +19,11 @@
 
 using System;
 using System.IO;
+using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
+using CommunityToolkit.Mvvm.Input;
 using Fujify.Common;
 using Fujify.Models;
 using Fujify.Services;
@@ -84,6 +87,31 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void FindSidecarXmp_CaseInsensitiveFallback_SeesNewSidecarAfterCachedMiss()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "FujifyTest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string rawPath = Path.Combine(tempDir, "photo3.ARW");
+                File.WriteAllText(rawPath, "raw bytes");
+
+                // First lookup caches the (empty) directory index.
+                Assert.Null(DngMetadataEditor.FindSidecarXmp(rawPath));
+
+                // A name only the case-insensitive fallback can match, added after the cache was primed.
+                string xmpPath = Path.Combine(tempDir, "photo3.ARW.extra.XMP");
+                File.WriteAllText(xmpPath, "<x:xmpmeta/>");
+
+                Assert.Equal(xmpPath, DngMetadataEditor.FindSidecarXmp(rawPath));
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
         public void MergeCameraProfilesIntoXmp_MergesRatingLabelAndDevelopSettings()
         {
             string sidecarXmp = @"<?xpacket begin='﻿' id='W5M0MpCehiHzreSzNTczkc9d'?>
@@ -138,7 +166,7 @@ namespace Fujify.Tests
         {
             // For standard paths (or null), concurrency is clamped to [2, 8]
             int concurrency = DrivePerformanceHelper.GetOptimalIngestionConcurrency(null);
-            Assert.InRange(concurrency, 2, 8);
+            Assert.Equal(Math.Clamp(Environment.ProcessorCount, 2, 8), concurrency);
         }
 
         [Fact]
@@ -167,8 +195,18 @@ namespace Fujify.Tests
         [Fact]
         public void GetStorageDescription_ReturnsMeaningfulString()
         {
-            string desc = DrivePerformanceHelper.GetStorageDescription("C:\\test\\file.dng");
-            Assert.False(string.IsNullOrWhiteSpace(desc));
+            Assert.Equal("Standard Storage", DrivePerformanceHelper.GetStorageDescription(null));
+
+            string desc = DrivePerformanceHelper.GetStorageDescription(
+                Path.Combine(Path.GetTempPath(), "file.dng"));
+            Assert.Contains(desc, new[]
+            {
+                "SD Card / Removable Media",
+                "Network Share (NAS)",
+                "Mechanical Hard Drive (HDD)",
+                "Rotational Hard Drive (HDD)",
+                "High-Speed SSD / NVMe"
+            });
         }
 
         #endregion
@@ -178,7 +216,8 @@ namespace Fujify.Tests
         [Fact]
         public void ShowBatchSummaryModal_AllSuccess_FormatsDurationSpeedAndVolume()
         {
-            var vm = new MainViewModel();
+            using var culture = new CultureScope("en-US");
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
 
             TimeSpan duration = TimeSpan.FromSeconds(5.0);
             long bytes = 100 * 1024 * 1024; // 100 MB
@@ -198,7 +237,8 @@ namespace Fujify.Tests
         [Fact]
         public void ShowBatchSummaryModal_WithErrors_ShowsWarningBadge()
         {
-            var vm = new MainViewModel();
+            using var culture = new CultureScope("en-US");
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
 
             TimeSpan duration = TimeSpan.FromSeconds(75.0); // 1m 15s
             long bytes = 2L * 1024 * 1024 * 1024; // 2 GB
@@ -216,7 +256,7 @@ namespace Fujify.Tests
         [Fact]
         public void ShowBatchSummaryModal_WithSkippedFiles_ShowsSkippedCount()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
 
             TimeSpan duration = TimeSpan.FromSeconds(10.0);
             long bytes = 50 * 1024 * 1024; // 50 MB
@@ -233,7 +273,7 @@ namespace Fujify.Tests
         [Fact]
         public void ShowBatchSummaryModal_AllSkipped_ShowsAllSkippedMessageAndBadge()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
 
             TimeSpan duration = TimeSpan.FromSeconds(2.0);
             long bytes = 10 * 1024 * 1024;
@@ -251,7 +291,7 @@ namespace Fujify.Tests
         [Fact]
         public void ShowBatchSummaryModal_WithSkippedAndErrors_ShowsBothCounts()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
 
             TimeSpan duration = TimeSpan.FromSeconds(30.0);
             long bytes = 100 * 1024 * 1024;
@@ -287,7 +327,7 @@ namespace Fujify.Tests
         [Fact]
         public void ClearQueueAndCloseModal_ClosesModalAndClearsQueue()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
 
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\img.dng" });
             vm.ShowBatchSummaryModal(totalCount: 1, successCount: 1, duration: TimeSpan.FromSeconds(1), totalBytes: 1024, hasErrors: false);
@@ -310,7 +350,7 @@ namespace Fujify.Tests
         [Fact]
         public void MultiSelectionMode_FullWorkflowTests()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             var item1 = new FileItem { FilePath = "C:\\test\\photo1.dng" };
             var item2 = new FileItem { FilePath = "C:\\test\\photo2.dng" };
             var item3 = new FileItem { FilePath = "C:\\test\\photo3.dng" };
@@ -356,7 +396,7 @@ namespace Fujify.Tests
         [Fact]
         public void MultiSelectionMode_Exit_RestoresSingleSelection()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             var item1 = new FileItem { FilePath = "C:\\test\\photo1.dng" };
             var item2 = new FileItem { FilePath = "C:\\test\\photo2.dng" };
             vm.Files.Add(item1);
@@ -381,7 +421,7 @@ namespace Fujify.Tests
         [Fact]
         public void OverallStatusText_WhenAllPhotosSucceed_DisplaysAllConvertedSuccessfully()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo1.dng", Status = "✔" });
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo2.dng", Status = "✔" });
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo3.dng", Status = "✔" });
@@ -394,7 +434,7 @@ namespace Fujify.Tests
         [Fact]
         public void OverallStatusText_WhenSomePhotosFail_DisplaysActualSuccessAndFailureCount()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo1.dng", Status = "✔" });
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo2.dng", Status = "✔" });
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo3.dng", Status = "Error: Invalid header" });
@@ -407,7 +447,7 @@ namespace Fujify.Tests
         [Fact]
         public void OverallStatusText_WhenAllPhotosFail_DisplaysAllFailed()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo1.dng", Status = "Error: Timeout" });
             vm.Files.Add(new FileItem { FilePath = "C:\\test\\photo2.dng", Status = "Error: Corrupted" });
 
@@ -461,6 +501,8 @@ namespace Fujify.Tests
         {
             string tempDir = Path.Combine(Path.GetTempPath(), "FujifyLogTest_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
+            string? previousLogOverride = ConversionLogService.LatestFailureLogPathOverride;
+            ConversionLogService.LatestFailureLogPathOverride = Path.Combine(tempDir, "latest_failures.log");
             try
             {
                 var failures = new System.Collections.Generic.List<FailedConversionEntry>
@@ -495,11 +537,18 @@ namespace Fujify.Tests
 
                 // Latest log in app data should also exist
                 Assert.True(ConversionLogService.HasLatestFailureLog());
+                string latestPath = ConversionLogService.GetLatestFailureLogPath();
+                Assert.Equal(Path.Combine(tempDir, "latest_failures.log"), latestPath);
+                Assert.True(File.Exists(latestPath));
+                Assert.Contains("sample.nef", File.ReadAllText(latestPath));
+
+                ConversionLogService.ClearLatestFailureLog();
+                Assert.False(ConversionLogService.HasLatestFailureLog());
             }
             finally
             {
+                ConversionLogService.LatestFailureLogPathOverride = previousLogOverride;
                 try { Directory.Delete(tempDir, true); } catch { }
-                ConversionLogService.ClearLatestFailureLog();
             }
         }
 
@@ -561,27 +610,28 @@ namespace Fujify.Tests
             Assert.Equal("Process", vm.ProcessButtonContent);
             Assert.Equal(MainViewModel.SparkleIconData, vm.ProcessButtonIcon);
             Assert.False(vm.IsProcessing);
-            Assert.False(vm.CanProcessOrStop);
+            Assert.False(vm.CanProcess);
             Assert.NotNull(vm.ProcessCommand);
             Assert.NotNull(vm.StopCommand);
+            Assert.False(vm.StopCommand.CanExecute(null));
         }
 
         [Fact]
-        public void ProcessButton_WhenPendingFilesPresent_CanProcessOrStopIsTrue()
+        public void ProcessButton_WhenPendingFilesPresent_CanProcessIsTrue()
         {
             var mockSettings = new MockSettingsService();
             var vm = new MainViewModel(settingsService: mockSettings);
 
             vm.Files.Add(new FileItem { FilePath = "dummy.arw", Status = "Pending" });
 
-            Assert.True(vm.CanProcessOrStop);
+            Assert.True(vm.CanProcess);
             Assert.Equal("Process", vm.ProcessButtonContent);
             Assert.Equal(MainViewModel.SparkleIconData, vm.ProcessButtonIcon);
             Assert.Equal("Process batch with Fujifilm simulation profiles", vm.ProcessButtonTooltip);
         }
 
         [Fact]
-        public void ExecuteStop_SignalsCancellationAndTransformsButton()
+        public void ExecuteStop_SignalsCancellationAndShowsCancelState()
         {
             var mockSettings = new MockSettingsService();
             var vm = new MainViewModel(settingsService: mockSettings);
@@ -591,20 +641,168 @@ namespace Fujify.Tests
             // Set IsProcessing via reflection
             var isProcessingProp = typeof(MainViewModel).GetProperty("IsProcessing");
             isProcessingProp?.SetValue(vm, true);
+            using var processingCts = new CancellationTokenSource();
+            typeof(MainViewModel)
+                .GetField("_processingCts", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(vm, processingCts);
 
             Assert.True(vm.IsProcessing);
-            Assert.Equal("Stop", vm.ProcessButtonContent);
-            Assert.Equal(MainViewModel.StopIconData, vm.ProcessButtonIcon);
-            Assert.Equal("Stop processing batch", vm.ProcessButtonTooltip);
+            // The process action stays start-only; the separate Cancel action carries the stop state.
+            Assert.Equal("Process", vm.ProcessButtonContent);
+            Assert.Equal(MainViewModel.SparkleIconData, vm.ProcessButtonIcon);
+            Assert.Equal("Process batch with Fujifilm simulation profiles", vm.ProcessButtonTooltip);
+            Assert.Equal("Cancel", vm.CancelButtonContent);
+            Assert.True(vm.StopCommand.CanExecute(null));
 
             // Execute stop
             vm.ExecuteStop();
 
-            Assert.Equal("Stopping...", vm.ProcessButtonContent);
-            Assert.False(vm.CanProcessOrStop);
+            Assert.True(processingCts.IsCancellationRequested, "Stop must cancel the active processing token.");
+            Assert.Equal("Stopping...", vm.CancelButtonContent);
+            Assert.False(vm.StopCommand.CanExecute(null));
+            Assert.Equal("Process", vm.ProcessButtonContent);
+        }
+
+        [Fact]
+        public async Task ProcessCommand_SecondInvocationWhileProcessing_DoesNotCancel()
+        {
+            var mockSettings = new MockSettingsService();
+            var vm = new MainViewModel(settingsService: mockSettings);
+
+            typeof(MainViewModel).GetProperty("IsProcessing")?.SetValue(vm, true);
+            using var processingCts = new CancellationTokenSource();
+            typeof(MainViewModel)
+                .GetField("_processingCts", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(vm, processingCts);
+
+            var processCommand = (IAsyncRelayCommand)vm.ProcessCommand;
+            Assert.False(processCommand.CanExecute(null), "Process must be disabled while a batch runs.");
+
+            await processCommand.ExecuteAsync(null);
+
+            Assert.False(processingCts.IsCancellationRequested,
+                "A second Process invocation must not cancel the running batch.");
+            Assert.True(vm.IsProcessing);
+        }
+
+        [Fact]
+        public void MainViewModel_DetachEvents_StopsListeningAndAttachEventsResumes()
+        {
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
+            try
+            {
+                int locNotifications = 0;
+                vm.PropertyChanged += (s, e) =>
+                {
+                    if (e.PropertyName == nameof(MainViewModel.Loc)) locNotifications++;
+                };
+
+                Localization.LocalizationManager.Instance.SetLanguage("fr");
+                int whileAttached = locNotifications;
+                Assert.True(whileAttached > 0);
+
+                vm.DetachEvents();
+                int beforeDetached = locNotifications;
+                Localization.LocalizationManager.Instance.SetLanguage("de");
+                Assert.Equal(beforeDetached, locNotifications);
+
+                vm.AttachEvents();
+                Localization.LocalizationManager.Instance.SetLanguage("es");
+                Assert.True(locNotifications > beforeDetached);
+            }
+            finally
+            {
+                Localization.LocalizationManager.Instance.SetLanguage("en");
+            }
         }
 
         #endregion
+
+        [Theory]
+        [InlineData("ar-SA")]
+        [InlineData("fa-IR")]
+        [InlineData("fr-FR")]
+        public void ConversionLogService_GenerateLogContent_IsCultureInvariant(string cultureName)
+        {
+            using var culture = new CultureScope(cultureName);
+            var failures = new System.Collections.Generic.List<FailedConversionEntry>
+            {
+                new(
+                    "D:\\Photos\\IMG_0042.CR3",
+                    "Canon EOS R5",
+                    string.Empty,
+                    "Lightroom (DNG)",
+                    "Fujifilm X-T5",
+                    "Decoding failed",
+                    null,
+                    new DateTime(2026, 12, 16, 10, 0, 0, DateTimeKind.Utc))
+            };
+
+            string log = ConversionLogService.GenerateLogContent(
+                failures, 3, 2, TimeSpan.FromSeconds(12.34));
+
+            Assert.Contains("Duration           : 12.3s", log);
+            Assert.Contains("2026-12-16 10:00:00 UTC", log);
+            Assert.DoesNotContain("12,3s", log);
+        }
+
+        [Fact]
+        public void ConversionLogService_WriteFailureLog_ReturnsNullWhenNothingCouldBeWritten()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "FujifyLogTest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            string blockingFile = Path.Combine(tempDir, "blocked");
+            File.WriteAllText(blockingFile, "x");
+            string? previousLogOverride = ConversionLogService.LatestFailureLogPathOverride;
+            ConversionLogService.LatestFailureLogPathOverride = Path.Combine(blockingFile, "latest_failures.log");
+            try
+            {
+                var failures = new System.Collections.Generic.List<FailedConversionEntry>
+                {
+                    new("C:\\raw\\sample.nef", "Nikon Z 6", string.Empty, "Lightroom (DNG)",
+                        "Fujifilm X-T5", "Decoding failed", null, DateTime.UtcNow)
+                };
+
+                string? writtenPath = ConversionLogService.WriteFailureLog(
+                    failures, 1, 0, TimeSpan.FromSeconds(1.0), null, exportToDirectory: false);
+
+                Assert.Null(writtenPath);
+            }
+            finally
+            {
+                ConversionLogService.LatestFailureLogPathOverride = previousLogOverride;
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void ConversionLogService_WriteFailureLog_ExportedFileNameIsInvariant()
+        {
+            using var culture = new CultureScope("ar-SA");
+            string tempDir = Path.Combine(Path.GetTempPath(), "FujifyLogTest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            string? previousLogOverride = ConversionLogService.LatestFailureLogPathOverride;
+            ConversionLogService.LatestFailureLogPathOverride = Path.Combine(tempDir, "latest_failures.log");
+            try
+            {
+                var failures = new System.Collections.Generic.List<FailedConversionEntry>
+                {
+                    new("C:\\raw\\sample.nef", "Nikon Z 6", string.Empty, "Lightroom (DNG)",
+                        "Fujifilm X-T5", "Decoding failed", null, DateTime.UtcNow)
+                };
+
+                string? writtenPath = ConversionLogService.WriteFailureLog(
+                    failures, 1, 0, TimeSpan.FromSeconds(1.0), tempDir, exportToDirectory: true);
+
+                Assert.NotNull(writtenPath);
+                Assert.Matches(@"fujify_failures_\d{8}_\d{6}\.log$", writtenPath);
+            }
+            finally
+            {
+                ConversionLogService.LatestFailureLogPathOverride = previousLogOverride;
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
 
         private class MockSettingsService : ISettingsService
         {

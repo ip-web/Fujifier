@@ -50,12 +50,7 @@ namespace Fujify.Tests
         [Fact]
         public void InstallStocksCatalogueAndBuildFrameRoundTrip()
         {
-            if (!FotufilmNative.IsAvailable)
-            {
-                _output.WriteLine("SKIPPED: fotufilm_ffi is unavailable (" +
-                                  (FotufilmNative.LoadError ?? "no load path") + ").");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "Fotufilm", FotufilmNative.IsAvailable, FotufilmNative.LoadError)) return;
 
             string? root = FindRepoRoot();
             Assert.False(root is null, "The repository root holding the vendored Fotufilm assets was not found.");

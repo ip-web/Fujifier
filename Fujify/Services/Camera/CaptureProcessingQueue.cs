@@ -83,5 +83,16 @@ namespace Fujify.Services.Camera
             _cts.Cancel();
             _cts.Dispose();
         }
+
+        /// <summary>
+        /// Stops accepting new jobs and completes once every job already in the queue has run.
+        /// Unlike <see cref="Dispose"/> this lets the queued captures finish instead of dropping
+        /// them, so callers can drain before disposing the camera service they depend on.
+        /// </summary>
+        public Task DrainAsync()
+        {
+            _channel.Writer.TryComplete();
+            return _workerTask;
+        }
     }
 }

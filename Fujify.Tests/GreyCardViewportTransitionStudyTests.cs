@@ -186,6 +186,20 @@ namespace Fujify.Tests
                 ReadTicks += Stopwatch.GetTimestamp() - t;
                 return rgb;
             }
+
+            public ViewportFrameOutcome RenderViewportFrame(
+                IGreyCardViewportApi api, IntPtr viewport,
+                RawEditParameters edit, float baseLiftEv, float frameAspect,
+                int targetWidth, int targetHeight, float zoom, float centerX, float centerY,
+                byte[] rgba, long readbackBytes)
+            {
+                long t = Stopwatch.GetTimestamp();
+                ViewportFrameOutcome outcome = _inner.RenderViewportFrame(
+                    api, viewport, edit, baseLiftEv, frameAspect,
+                    targetWidth, targetHeight, zoom, centerX, centerY, rgba, readbackBytes);
+                PrepareTicks += Stopwatch.GetTimestamp() - t;
+                return outcome;
+            }
         }
 
         private readonly record struct HostTransition(
@@ -295,28 +309,12 @@ namespace Fujify.Tests
         [Fact]
         public async Task MeasureReleaseTransitionsAndAssertAcceptanceOnNikonAndCanon()
         {
-            if (!GreyCardNative.IsAvailable)
-            {
-                _output.WriteLine("SKIPPED: greycard_ffi is not available");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             GreyCardNative.GreyCardViewportAdapter? adapter = GreyCardNative.QueryViewportAdapter();
-            if (adapter == null || !adapter.Present || !adapter.ShaderCompiled)
-            {
-                _output.WriteLine("SKIPPED: no usable viewport adapter");
-                return;
-            }
+            if (adapter == null || !TestRequirements.Gpu(_output, "usable viewport adapter", adapter.Present && adapter.ShaderCompiled)) return;
             string? root = FindRepoRoot();
-            if (root == null)
-            {
-                _output.WriteLine("SKIPPED: no test_files root");
-                return;
-            }
-            if (new OfficialLutService().ResolveLutFilePath(FilmProfileId.Provia) == null)
-            {
-                _output.WriteLine("SKIPPED: no PROVIA LUT (set FUJIFIER_LUT_DIR)");
-                return;
-            }
+            if (!TestRequirements.RepoRoot(_output, root)) return;
+            if (!TestRequirements.Fixture(_output, new OfficialLutService().ResolveLutFilePath(FilmProfileId.Provia), "official PROVIA LUT")) return;
             try { Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
             SynchronizationContext.SetSynchronizationContext(null);
 
@@ -366,7 +364,7 @@ namespace Fujify.Tests
                     ViewportWidth: vpW, ViewportHeight: vpH, Generation: 1);
                 var zoomCpu = new RenderPreviewRequest(
                     RoiX: roiX, RoiY: roiY, RoiW: roiW, RoiH: roiH,
-                    ViewportWidth: vpW, ViewportHeight: vpH, UseFullResolution: true, Generation: 1);
+                    ViewportWidth: vpW, ViewportHeight: vpH, Generation: 1);
 
                 // CPU baseline, warmed then measured alternating like the editor.
                 await MeasureCpuAsync(engine, preview, edit, fitCpu with { Generation = 2 }, true);

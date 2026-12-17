@@ -29,6 +29,7 @@ namespace Fujify.Controls
 
         private GestureMode _mode;
         private int _pointerId = -1;
+        private IPointer? _activePointer;
         private Slider? _activeSlider;
         private ScrollViewer? _activeScrollViewer;
         private Point _startSvPos;
@@ -79,9 +80,18 @@ namespace Fujify.Controls
                 return;
             }
 
+            // A new touch on a slider must end the previous gesture first. If the
+            // second contact only taps, its release would otherwise finish a
+            // non-slide gesture and the first slide's EndInteractiveEdit is lost.
+            if (_mode != GestureMode.None)
+            {
+                FinishGesture(_activePointer);
+            }
+
             _activeSlider = slider;
             _activeScrollViewer = sv;
             _pointerId = e.Pointer.Id;
+            _activePointer = e.Pointer;
             _startSvPos = e.GetPosition(sv);
             _startOffset = sv.Offset;
             _mode = GestureMode.Pending;
@@ -162,21 +172,23 @@ namespace Fujify.Controls
             FinishGesture(e.Pointer);
         }
 
-        private void FinishGesture(IPointer pointer)
+        private void FinishGesture(IPointer? pointer)
         {
             if (_mode == GestureMode.Slide)
             {
                 _onEndSlide?.Invoke();
             }
 
+            IPointer? capturedPointer = pointer ?? _activePointer;
             _mode = GestureMode.None;
             _pointerId = -1;
+            _activePointer = null;
             _activeSlider = null;
             _activeScrollViewer = null;
 
-            if (ReferenceEquals(pointer.Captured, _owner))
+            if (capturedPointer != null && ReferenceEquals(capturedPointer.Captured, _owner))
             {
-                pointer.Capture(null);
+                capturedPointer.Capture(null);
             }
         }
     }

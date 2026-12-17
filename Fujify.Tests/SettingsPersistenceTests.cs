@@ -52,6 +52,225 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void SettingsService_Save_LeavesNoTempFileAndWritesUtf8WithoutBom()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"settings_test_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+
+            try
+            {
+                var service = new SettingsService(settingsFile);
+                service.Settings.Language = "fr";
+                service.Save();
+
+                Assert.False(File.Exists(settingsFile + ".tmp"));
+                byte[] bytes = File.ReadAllBytes(settingsFile);
+                Assert.False(bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF);
+                Assert.Equal("fr", new SettingsService(settingsFile).Settings.Language);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        private sealed class FakeScheduledSave : IDisposable
+        {
+            public bool IsDisposed { get; private set; }
+
+            public void Dispose() => IsDisposed = true;
+        }
+
+        [Fact]
+        public void SettingsService_SaveDebounced_WaitsForTheSchedulerThenWritesOnce()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"settings_debounce_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+
+            try
+            {
+                var service = new SettingsService(settingsFile);
+                Action? scheduled = null;
+                var handle = new FakeScheduledSave();
+                service.SaveScheduler = (delay, action) =>
+                {
+                    Assert.Equal(TimeSpan.FromMilliseconds(400), delay);
+                    scheduled = action;
+                    return handle;
+                };
+
+                service.Settings.Language = "fr";
+                service.SaveDebounced();
+
+                Assert.True(service.HasPendingSave);
+                Assert.False(File.Exists(settingsFile));
+
+                scheduled!();
+
+                Assert.False(service.HasPendingSave);
+                Assert.True(handle.IsDisposed);
+                Assert.Equal("fr", new SettingsService(settingsFile).Settings.Language);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
+        public void SettingsService_SaveDebounced_ReschedulesAndDropsThePreviousTimer()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"settings_debounce_reschedule_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+
+            try
+            {
+                var service = new SettingsService(settingsFile);
+                Action? latest = null;
+                var handles = new System.Collections.Generic.List<FakeScheduledSave>();
+                service.SaveScheduler = (_, action) =>
+                {
+                    latest = action;
+                    var handle = new FakeScheduledSave();
+                    handles.Add(handle);
+                    return handle;
+                };
+
+                service.Settings.Language = "es";
+                service.SaveDebounced();
+                service.Settings.Language = "de";
+                service.SaveDebounced();
+
+                Assert.Equal(2, handles.Count);
+                Assert.True(handles[0].IsDisposed);
+                Assert.False(handles[1].IsDisposed);
+
+                latest!();
+                Assert.Equal("de", new SettingsService(settingsFile).Settings.Language);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
+        public void SettingsService_FlushPendingSave_WritesNowAndDropsTheStaleCallback()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"settings_flush_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+
+            try
+            {
+                var service = new SettingsService(settingsFile);
+                Action? scheduled = null;
+                var handle = new FakeScheduledSave();
+                service.SaveScheduler = (_, action) => { scheduled = action; return handle; };
+
+                service.Settings.Language = "it";
+                service.SaveDebounced();
+                service.FlushPendingSave();
+
+                Assert.False(service.HasPendingSave);
+                Assert.True(handle.IsDisposed);
+                Assert.Equal("it", new SettingsService(settingsFile).Settings.Language);
+
+                // A timer callback that was already in flight must not write the
+                // in-memory state a second time after the flush.
+                service.Settings.Language = "ja";
+                scheduled!();
+                Assert.Equal("it", new SettingsService(settingsFile).Settings.Language);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
+        public void SettingsService_Save_CancelsAPendingDebouncedWrite()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"settings_save_cancels_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+
+            try
+            {
+                var service = new SettingsService(settingsFile);
+                Action? scheduled = null;
+                service.SaveScheduler = (_, action) => { scheduled = action; return new FakeScheduledSave(); };
+
+                service.Settings.Language = "ko";
+                service.SaveDebounced();
+                service.Settings.Language = "pl";
+                service.Save();
+
+                Assert.False(service.HasPendingSave);
+                Assert.Equal("pl", new SettingsService(settingsFile).Settings.Language);
+
+                service.Settings.Language = "ru";
+                scheduled!();
+                Assert.Equal("pl", new SettingsService(settingsFile).Settings.Language);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
+        public void SettingsService_SaveDebounced_WithoutAUiThreadFallsBackToImmediateSave()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"settings_debounce_fallback_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+
+            try
+            {
+                var service = new SettingsService(settingsFile);
+                service.Settings.Language = "zh";
+
+                // No Avalonia application and no injected scheduler in this host.
+                service.SaveDebounced();
+
+                Assert.False(service.HasPendingSave);
+                Assert.True(File.Exists(settingsFile));
+                Assert.Equal("zh", new SettingsService(settingsFile).Settings.Language);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
+        public void SettingsService_Shared_IsResolvedBySecondaryDialogServices()
+        {
+            var previous = SettingsService.Shared;
+            string tempDir = Path.Combine(Path.GetTempPath(), $"settings_shared_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var shared = new SettingsService(Path.Combine(tempDir, "shared.json"));
+                SettingsService.Shared = shared;
+
+                Assert.Same(shared, new DialogService().SettingsServiceForTests);
+
+                var explicitService = new SettingsService(Path.Combine(tempDir, "explicit.json"));
+                Assert.Same(explicitService, new DialogService(explicitService).SettingsServiceForTests);
+            }
+            finally
+            {
+                SettingsService.Shared = previous;
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
         public void SettingsService_Load_RecoversFromBak_WhenPrimaryMissing()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"settings_test_{Guid.NewGuid():N}");
@@ -261,6 +480,100 @@ namespace Fujify.Tests
                 vm.SelectGeneralTabCommand.Execute(null);
                 Assert.Equal(PreferencesTab.General, vm.SelectedTab);
                 Assert.True(vm.IsGeneralTabSelected);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
+        public void PreferencesViewModel_ClosePersistsStagedEditsInsteadOfDiscardingThem()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"prefs_close_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string settingsFile = Path.Combine(tempDir, "settings.json");
+                var settingsService = new SettingsService(settingsFile);
+                var vm = new PreferencesViewModel(settingsService);
+
+                // A text field that has no instant setter: only Done used to persist it.
+                vm.Suffix = "-closed";
+                vm.SubfolderSuffix = "-closed-sub";
+                vm.CloseCommand.Execute(null);
+
+                var reloaded = new SettingsService(settingsFile).Settings;
+                Assert.Equal("-closed", reloaded.Suffix);
+                Assert.Equal("-closed-sub", reloaded.SubfolderSuffix);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
+        public void SettingsService_Load_UnknownEnumValue_KeepsOtherSettingsAndFallsBackToDefault()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"settings_tolerant_enum_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+
+            try
+            {
+                File.WriteAllText(settingsFile, """
+                    {
+                        "Language": "ja",
+                        "LicenseKey": "FUJI-KEEP-THIS-KEY",
+                        "WindowWidth": 1280,
+                        "ViewportRendering": "Gpu2"
+                    }
+                    """);
+
+                var service = new SettingsService(settingsFile);
+
+                Assert.Null(service.Settings.ViewportRendering);
+                Assert.Equal("ja", service.Settings.Language);
+                Assert.Equal("FUJI-KEEP-THIS-KEY", service.Settings.LicenseKey);
+                Assert.Equal(1280, service.Settings.WindowWidth);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
+        [Fact]
+        public void SettingsService_Load_OneBadProperty_KeepsKnownGoodSettings()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"settings_tolerant_field_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+
+            try
+            {
+                File.WriteAllText(settingsFile, """
+                    {
+                        "Language": "de",
+                        "LicenseKey": "FUJI-KEEP-THIS-KEY",
+                        "WindowWidth": "wide",
+                        "WindowHeight": 900,
+                        "LibraryFolders": ["D:\\Photo Library"],
+                        "BackupOriginalFile": false
+                    }
+                    """);
+
+                var service = new SettingsService(settingsFile);
+
+                Assert.Equal("de", service.Settings.Language);
+                Assert.Equal("FUJI-KEEP-THIS-KEY", service.Settings.LicenseKey);
+                Assert.Equal(900, service.Settings.WindowHeight);
+                Assert.Equal(new[] { "D:\\Photo Library" }, service.Settings.LibraryFolders);
+                Assert.False(service.Settings.BackupOriginalFile);
+                // The bad property alone falls back to its default.
+                Assert.Equal(1180, service.Settings.WindowWidth);
+                Assert.Empty(Directory.GetFiles(tempDir, "settings.json.corrupt_*"));
             }
             finally
             {

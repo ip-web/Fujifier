@@ -20,6 +20,9 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -150,12 +153,19 @@ namespace Fujify.ViewModels
         private readonly Action? _closeLibrary;
 
         private readonly List<LibraryPhotoItem> _allFolderPhotos = new();
+        private readonly RangeObservableCollection<LibraryPhotoItem> _filteredPhotos = new();
         private LibraryPhotoItem? _selectionAnchor;
+        private int _selectedCount;
+        private bool _isLoaded;
         private CancellationTokenSource? _loadPhotosCts;
         private CancellationTokenSource? _scanTreeCts;
+        private CancellationTokenSource? _folderOpenCts;
+        private int _searchDebounceVersion;
+
+        private const int SearchDebounceMilliseconds = 200;
 
         public ObservableCollection<LibraryFolderNode> FolderRoots { get; } = new();
-        public ObservableCollection<LibraryPhotoItem> FilteredPhotos { get; } = new();
+        public ObservableCollection<LibraryPhotoItem> FilteredPhotos => _filteredPhotos;
 
         public LibraryViewModel(
             IDialogService dialogService,
@@ -190,8 +200,10 @@ namespace Fujify.ViewModels
             OpenSelectedInEditorCommand = new RelayCommand(() => OpenTargetsInEditor(null), () => FilteredPhotos.Count > 0);
             OpenItemInConvertCommand = new RelayCommand<LibraryPhotoItem>(item => OpenTargetsInConvert(item), item => (item ?? SelectedPhoto) != null || FilteredPhotos.Count > 0);
             OpenItemInEditorCommand = new RelayCommand<LibraryPhotoItem>(item => OpenTargetsInEditor(item), item => (item ?? SelectedPhoto) != null || FilteredPhotos.Count > 0);
-            OpenFolderInConvertCommand = new RelayCommand<LibraryFolderNode>(ExecuteOpenFolderInConvert, n => n != null);
-            OpenFolderInEditorCommand = new RelayCommand<LibraryFolderNode>(ExecuteOpenFolderInEditor, n => n != null);
+            OpenFolderInConvertCommand = new AsyncRelayCommand<LibraryFolderNode>(
+                n => ExecuteOpenFolderAsync(n, _openInConvert), n => n != null);
+            OpenFolderInEditorCommand = new AsyncRelayCommand<LibraryFolderNode>(
+                n => ExecuteOpenFolderAsync(n, _openInEditor), n => n != null);
             RevealItemInExplorerCommand = new RelayCommand<LibraryPhotoItem>(
                 item => { if (item != null) CrossPlatformLauncher.RevealFileInFolder(item.FilePath); },
                 item => item != null);
@@ -206,7 +218,17 @@ namespace Fujify.ViewModels
                 node => node != null && !node.IsAllCatalog);
             ToggleIncludeSubfoldersCommand = new RelayCommand(() => IncludeSubfolders = !IncludeSubfolders);
             ToggleMobileFoldersCommand = new RelayCommand(() => IsMobileFoldersOpen = !IsMobileFoldersOpen);
+        }
 
+        /// <summary>
+        /// Builds the folder tree and loads the selected folder's photos on first use.
+        /// The app constructs the library at startup whether or not it is ever opened, so the
+        /// catalog walk, the per-file catalog lookups and the thumbnail decodes are deferred
+        /// until the library view is actually shown.
+        /// </summary>
+        public void EnsureLoaded()
+        {
+            if (_isLoaded) return;
             RebuildFolderTree(selectPath: null);
         }
 
@@ -252,7 +274,9 @@ namespace Fujify.ViewModels
 
         public bool HasCatalogFolders => (_settingsService.Settings.LibraryFolders?.Count ?? 0) > 0;
         public bool HasPhotos => FilteredPhotos.Count > 0;
-        public int SelectedPhotosCount => FilteredPhotos.Count(p => p.IsSelected);
+        // Kept incrementally: the getters below are raised by NotifyPhotoListChanged, and a
+        // LINQ scan here used to run once per raised property on every keystroke/selection.
+        public int SelectedPhotosCount => _selectedCount;
         public bool HasSelection => SelectedPhotosCount > 0;
         public int ActionTargetCount => HasSelection ? SelectedPhotosCount : FilteredPhotos.Count;
         public string PhotoCountLabel => FilteredPhotos.Count == 1 ? "1 photo" : $"{FilteredPhotos.Count} photos";
@@ -287,9 +311,23 @@ namespace Fujify.ViewModels
             {
                 if (SetProperty(ref _searchText, value ?? string.Empty))
                 {
-                    ApplyFilter();
+                    ScheduleFilterRefresh();
                 }
             }
+        }
+
+        /// <summary>
+        /// Typing in the search box must not rebuild the whole filtered list on every keystroke:
+        /// coalesce bursts and apply only the latest query.
+        /// </summary>
+        private void ScheduleFilterRefresh()
+        {
+            int version = Interlocked.Increment(ref _searchDebounceVersion);
+            _ = Task.Delay(SearchDebounceMilliseconds).ContinueWith(_ =>
+            {
+                if (version != Volatile.Read(ref _searchDebounceVersion)) return;
+                RunOnUi(ApplyFilter);
+            }, TaskScheduler.Default);
         }
 
         private bool _includeSubfolders = true;
@@ -395,6 +433,7 @@ namespace Fujify.ViewModels
 
         private void RebuildFolderTree(string? selectPath)
         {
+            _isLoaded = true;
             _scanTreeCts?.Cancel();
             var cts = new CancellationTokenSource();
             _scanTreeCts = cts;
@@ -581,6 +620,7 @@ namespace Fujify.ViewModels
         private void ClearPhotoList()
         {
             _loadPhotosCts?.Cancel();
+            _loadPhotosCts = null;
             foreach (var item in _allFolderPhotos)
             {
                 item.Dispose();
@@ -588,6 +628,8 @@ namespace Fujify.ViewModels
             _allFolderPhotos.Clear();
             FilteredPhotos.Clear();
             _selectionAnchor = null;
+            _selectedCount = 0;
+            IsScanning = false;
             NotifyPhotoListChanged();
         }
 
@@ -615,67 +657,106 @@ namespace Fujify.ViewModels
 
             _ = Task.Run(async () =>
             {
-                var found = EnumerateRawFilesWithSizes(rootsToScan, recursive, ct);
-                if (ct.IsCancellationRequested) return;
-
-                var items = new List<LibraryPhotoItem>(found.Count);
-                foreach (var (path, safSize) in found)
+                try
                 {
+                    var found = EnumerateRawFilesWithSizes(rootsToScan, recursive, ct);
                     if (ct.IsCancellationRequested) return;
-                    long size = safSize;
-                    if (size <= 0)
-                    {
-                        try { size = new FileInfo(path).Length; } catch { }
-                    }
-                    bool edited = _catalogService.TryGetParameters(path, out _);
-                    items.Add(new LibraryPhotoItem(path, size, edited));
-                }
 
-                if (ct.IsCancellationRequested) return;
-                RunOnUi(() =>
-                {
-                    if (ct.IsCancellationRequested) return;
-                    _allFolderPhotos.AddRange(items);
-                    ApplyFilter();
-                    IsScanning = false;
-                    StatusText = items.Count == 0
-                        ? $"No supported RAW files in {folder.DisplayName}."
-                        : $"{items.Count} RAW file(s) in {folder.DisplayName}";
-                });
-
-                // Load thumbnails lazily in bounded concurrency
-                using var thumbGate = new SemaphoreSlim(3, 3);
-                var thumbTasks = items.Select(async item =>
-                {
-                    await thumbGate.WaitAsync(ct).ConfigureAwait(false);
-                    try
+                    var items = new List<LibraryPhotoItem>(found.Count);
+                    foreach (var (path, safSize) in found)
                     {
                         if (ct.IsCancellationRequested) return;
-                        string readablePath = DialogService.PlatformFileMaterializer?.Invoke(item.FilePath) ?? item.FilePath;
-                        var thumb = _thumbnailService.GenerateThumbnail(readablePath);
-                        if (thumb != null && !ct.IsCancellationRequested)
+                        long size = safSize;
+                        if (size <= 0)
                         {
+                            try { size = new FileInfo(path).Length; } catch { }
+                        }
+                        // The enumeration already knows the size; don't stat the file again per catalog lookup.
+                        bool edited = _catalogService.TryGetParameters(path, out _, size > 0 ? size : null);
+                        items.Add(new LibraryPhotoItem(path, size, edited));
+                    }
+
+                    if (ct.IsCancellationRequested) return;
+                    RunOnUi(() =>
+                    {
+                        if (ct.IsCancellationRequested || !ReferenceEquals(_loadPhotosCts, cts)) return;
+                        _allFolderPhotos.AddRange(items);
+                        ApplyFilter();
+                        IsScanning = false;
+                        StatusText = items.Count == 0
+                            ? $"No supported RAW files in {folder.DisplayName}."
+                            : $"{items.Count} RAW file(s) in {folder.DisplayName}";
+                    });
+
+                    // Load thumbnails lazily in bounded concurrency
+                    using var thumbGate = new SemaphoreSlim(3, 3);
+                    var thumbTasks = items.Select(async item =>
+                    {
+                        await thumbGate.WaitAsync(ct).ConfigureAwait(false);
+                        try
+                        {
+                            if (ct.IsCancellationRequested) return;
+                            string readablePath = DialogService.PlatformFileMaterializer?.Invoke(item.FilePath) ?? item.FilePath;
+                            var thumb = _thumbnailService.GenerateThumbnail(readablePath);
+                            if (thumb == null) return;
+                            if (ct.IsCancellationRequested)
+                            {
+                                DisposeThumbnailIfOwned(thumb);
+                                return;
+                            }
+
                             RunOnUi(() =>
                             {
-                                if (!ct.IsCancellationRequested)
+                                if (!ct.IsCancellationRequested && ReferenceEquals(_loadPhotosCts, cts))
                                 {
                                     item.Thumbnail = thumb;
                                 }
+                                else
+                                {
+                                    // The scan was cancelled/replaced before the UI applied it.
+                                    DisposeThumbnailIfOwned(thumb);
+                                }
                             });
                         }
+                        catch (OperationCanceledException) { }
+                        catch { }
+                        finally
+                        {
+                            thumbGate.Release();
+                        }
+                    });
+                    try
+                    {
+                        await Task.WhenAll(thumbTasks).ConfigureAwait(false);
                     }
                     catch { }
-                    finally
-                    {
-                        thumbGate.Release();
-                    }
-                });
-                try
-                {
-                    await Task.WhenAll(thumbTasks).ConfigureAwait(false);
                 }
-                catch { }
-            }, ct);
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"[Library] Photo scan failed: {ex}");
+                }
+                finally
+                {
+                    RunOnUi(() =>
+                    {
+                        if (ReferenceEquals(_loadPhotosCts, cts))
+                        {
+                            _loadPhotosCts = null;
+                            IsScanning = false;
+                        }
+                    });
+                    cts.Dispose();
+                }
+            });
+        }
+
+        private static void DisposeThumbnailIfOwned(Bitmap? thumbnail)
+        {
+            if (thumbnail != null && !ReferenceEquals(thumbnail, ThumbnailService.CachedPlaceholder))
+            {
+                thumbnail.Dispose();
+            }
         }
 
         private List<(string Path, long SizeBytes)> EnumerateRawFilesWithSizes(IEnumerable<string> directories, bool recursive, CancellationToken ct)
@@ -744,17 +825,29 @@ namespace Fujify.ViewModels
         private void ApplyFilter()
         {
             string query = _searchText.Trim();
-            FilteredPhotos.Clear();
+            var filtered = new List<LibraryPhotoItem>(_allFolderPhotos.Count);
             foreach (var item in _allFolderPhotos)
             {
                 if (string.IsNullOrEmpty(query) ||
                     item.FileName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                     item.FolderName.Contains(query, StringComparison.OrdinalIgnoreCase))
                 {
-                    FilteredPhotos.Add(item);
+                    filtered.Add(item);
                 }
             }
+            _filteredPhotos.ReplaceAll(filtered);
+            RecomputeSelectedCount();
             NotifyPhotoListChanged();
+        }
+
+        private void RecomputeSelectedCount()
+        {
+            int count = 0;
+            foreach (var item in _filteredPhotos)
+            {
+                if (item.IsSelected) count++;
+            }
+            _selectedCount = count;
         }
 
         public void SelectPhoto(LibraryPhotoItem? item, bool ctrlPressed, bool shiftPressed)
@@ -768,6 +861,7 @@ namespace Fujify.ViewModels
                     p.IsSelected = ReferenceEquals(p, item);
                 }
                 _selectionAnchor = item;
+                RecomputeSelectedCount();
                 NotifyPhotoListChanged();
                 return;
             }
@@ -796,6 +890,7 @@ namespace Fujify.ViewModels
                         }
                     }
                 }
+                RecomputeSelectedCount();
                 NotifyPhotoListChanged();
                 return;
             }
@@ -805,6 +900,7 @@ namespace Fujify.ViewModels
             {
                 _selectionAnchor = item;
             }
+            RecomputeSelectedCount();
             NotifyPhotoListChanged();
         }
 
@@ -815,6 +911,7 @@ namespace Fujify.ViewModels
                 p.IsSelected = true;
             }
             _selectionAnchor ??= FilteredPhotos.FirstOrDefault();
+            RecomputeSelectedCount();
             NotifyPhotoListChanged();
         }
 
@@ -825,6 +922,7 @@ namespace Fujify.ViewModels
                 p.IsSelected = false;
             }
             _selectionAnchor = null;
+            _selectedCount = 0;
             NotifyPhotoListChanged();
         }
 
@@ -883,25 +981,39 @@ namespace Fujify.ViewModels
             MaterializeAndDispatch(paths, _openInEditor);
         }
 
-        private void ExecuteOpenFolderInConvert(LibraryFolderNode? node)
+        private async Task ExecuteOpenFolderAsync(LibraryFolderNode? node, Action<IReadOnlyList<string>> targetAction)
         {
-            var paths = CollectFolderPaths(node);
-            MaterializeAndDispatch(paths, _openInConvert);
-        }
+            if (node == null) return;
 
-        private void ExecuteOpenFolderInEditor(LibraryFolderNode? node)
-        {
-            var paths = CollectFolderPaths(node);
-            MaterializeAndDispatch(paths, _openInEditor);
-        }
-
-        private List<string> CollectFolderPaths(LibraryFolderNode? node)
-        {
-            if (node == null) return new List<string>();
+            // Snapshot what the walk needs on the UI thread; the recursive walk itself can take
+            // seconds on a large catalog or a network share and must not block the UI.
             var roots = node.IsAllCatalog
-                ? (_settingsService.Settings.LibraryFolders ?? new List<string>())
+                ? (_settingsService.Settings.LibraryFolders ?? new List<string>()).ToList()
                 : new List<string> { node.FolderPath };
-            return EnumerateRawFiles(roots, node.IsAllCatalog || IncludeSubfolders, CancellationToken.None);
+            bool recursive = node.IsAllCatalog || IncludeSubfolders;
+
+            _folderOpenCts?.Cancel();
+            var cts = new CancellationTokenSource();
+            _folderOpenCts = cts;
+            var ct = cts.Token;
+
+            List<string> paths;
+            try
+            {
+                paths = await Task.Run(() => EnumerateRawFiles(roots, recursive, ct), ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[Library] Folder enumeration failed: {ex}");
+                return;
+            }
+
+            if (ct.IsCancellationRequested) return;
+            RunOnUi(() => MaterializeAndDispatch(paths, targetAction));
         }
 
         private void NotifyPhotoListChanged()
@@ -939,5 +1051,26 @@ namespace Fujify.ViewModels
         }
 
         private void RunOnUi(Action action) => UiDispatch(action);
+
+        /// <summary>
+        /// ObservableCollection whose contents can be swapped with a single Reset notification
+        /// instead of one CollectionChanged per item.
+        /// </summary>
+        private sealed class RangeObservableCollection<T> : ObservableCollection<T>
+        {
+            public void ReplaceAll(IEnumerable<T> items)
+            {
+                CheckReentrancy();
+                var snapshot = new List<T>(items);
+                Items.Clear();
+                foreach (var item in snapshot)
+                {
+                    Items.Add(item);
+                }
+                OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+                OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+                OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+            }
+        }
     }
 }

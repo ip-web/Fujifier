@@ -25,12 +25,20 @@ using Fujify.Common;
 using Fujify.Services;
 using Fujify.ViewModels;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Fujify.Tests
 {
     [Trait("Category", "Fast")]
     public class CaptureOneIntegrationTests : IClassFixture<GcAfterClassFixture>
     {
+        private readonly ITestOutputHelper _output;
+
+        public CaptureOneIntegrationTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         private class MockSettingsService : ISettingsService
         {
             public AppSettings Settings { get; set; } = new();
@@ -42,13 +50,18 @@ namespace Fujify.Tests
         private class MockProcessRunner : IProcessRunner
         {
             public string? LastFileName { get; private set; }
-            public string? LastArguments { get; private set; }
+            public IReadOnlyList<string>? LastArguments { get; private set; }
             public int ReturnExitCode { get; set; } = 0;
             public string ReturnOutput { get; set; } = "[INFO] repacked into RAF container";
             public string ReturnError { get; set; } = string.Empty;
-            public Action<string, string>? OnRun { get; set; }
+            public Action<string, IReadOnlyList<string>>? OnRun { get; set; }
 
             public (int ExitCode, string Output, string Error) Run(string fileName, string arguments)
+            {
+                return Run(fileName, new[] { arguments });
+            }
+
+            public (int ExitCode, string Output, string Error) Run(string fileName, IReadOnlyList<string> arguments)
             {
                 LastFileName = fileName;
                 LastArguments = arguments;
@@ -56,9 +69,14 @@ namespace Fujify.Tests
                 return (ReturnExitCode, ReturnOutput, ReturnError);
             }
 
-            public Func<string, string, Task>? OnRunAsync { get; set; }
+            public Func<string, IReadOnlyList<string>, Task>? OnRunAsync { get; set; }
 
             public async Task<(int ExitCode, string Output, string Error)> RunAsync(string fileName, string arguments, CancellationToken cancellationToken = default)
+            {
+                return await RunAsync(fileName, new[] { arguments }, cancellationToken);
+            }
+
+            public async Task<(int ExitCode, string Output, string Error)> RunAsync(string fileName, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
             {
                 LastFileName = fileName;
                 LastArguments = arguments;
@@ -73,6 +91,66 @@ namespace Fujify.Tests
                 return (ReturnExitCode, ReturnOutput, ReturnError);
             }
         }
+
+        private static string? TestFilesDirectory()
+        {
+            string? root = GreyCardGroundTruthSupport.FindRepoRoot();
+            if (root == null) return null;
+            string dir = Path.Combine(root, "test_files");
+            return Directory.Exists(dir) ? dir : null;
+        }
+
+        private static string? TestFile(string name)
+        {
+            string? dir = TestFilesDirectory();
+            if (dir == null) return null;
+            string direct = Path.Combine(dir, name);
+            if (File.Exists(direct)) return direct;
+            foreach (string match in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+            {
+                if (string.Equals(Path.GetFileName(match), name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return match;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Bayer RAF donor containers are optional external fixtures (they are
+        /// not part of test_files). Point FUJIFY_TEST_RAF_CONTAINER_DIR at a
+        /// directory holding them, or put them under test_files/containers.
+        /// </summary>
+        private static string? ContainerSamplesDirectory()
+        {
+            string? overrideDir = Environment.GetEnvironmentVariable("FUJIFY_TEST_RAF_CONTAINER_DIR");
+            if (!string.IsNullOrWhiteSpace(overrideDir) && Directory.Exists(overrideDir))
+            {
+                return overrideDir;
+            }
+            string? testDir = TestFilesDirectory();
+            if (testDir == null) return null;
+            string candidate = Path.Combine(testDir, "containers");
+            return Directory.Exists(candidate) ? candidate : null;
+        }
+
+        private static string NewTempDirectory(string prefix)
+        {
+            string dir = Path.Combine(
+                Path.GetTempPath(), prefix + "_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            return dir;
+        }
+
+        private static string CopyToTemp(string source, string dir, string? name = null)
+        {
+            string target = Path.Combine(dir, name ?? Path.GetFileName(source));
+            File.Copy(source, target, overwrite: true);
+            return target;
+        }
+
+        private void SkipMissing(string what) =>
+            TestRequirements.Fixture(_output, null, what);
 
         [Fact]
         public void AppSettings_CaptureOneDefaults_AreCorrect()
@@ -101,7 +179,7 @@ namespace Fujify.Tests
         [Fact]
         public void RafConverterService_LocatesBinary_OnSupportedPlatforms()
         {
-            if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess) return;
+            if (!TestRequirements.Platform(_output, "Windows x64", OperatingSystem.IsWindows() && Environment.Is64BitProcess)) return;
 
             string? path = RafConverterService.FindRaw2RafPath();
             if (path != null)
@@ -142,12 +220,13 @@ namespace Fujify.Tests
 
                 Assert.True(res.Success);
                 Assert.NotNull(runner.LastArguments);
-                Assert.Contains("--container \"C:\\donor.raf\"", runner.LastArguments);
+                Assert.Contains("--container", runner.LastArguments);
+                Assert.Contains("C:\\donor.raf", runner.LastArguments);
                 Assert.Contains("--auto-container", runner.LastArguments);
                 Assert.Contains("--no-metadata", runner.LastArguments);
                 Assert.DoesNotContain("--exiftool", runner.LastArguments);
-                Assert.Contains("\"sample.arw\"", runner.LastArguments);
-                Assert.Contains($"\"{tempOut}\"", runner.LastArguments);
+                Assert.Contains("sample.arw", runner.LastArguments);
+                Assert.Contains(tempOut, runner.LastArguments);
             }
             finally
             {
@@ -198,7 +277,7 @@ namespace Fujify.Tests
                     await Task.Delay(60);
 
                     // Simulate output file creation
-                    string outArg = args.Split('\"')[^2];
+                    string outArg = args[^1];
                     if (!File.Exists(outArg))
                     {
                         File.WriteAllText(outArg, "dummy converted raf");
@@ -465,7 +544,9 @@ namespace Fujify.Tests
         public void RafConverterService_PersistentContainerFallback_ResolvesMovedOrDeletedTempPath()
         {
             var service = new RafConverterService(new MockProcessRunner());
-            string containerDir = RafConverterService.GetContainersDirectory();
+            string containerDir = NewTempDirectory("raf_containers");
+            string? previous = RafConverterService.ContainersDirectoryOverrideForTests;
+            RafConverterService.ContainersDirectoryOverrideForTests = containerDir;
             string persistentRaf = Path.Combine(containerDir, $"test_persistent_{Guid.NewGuid():N}.raf");
 
             try
@@ -473,8 +554,8 @@ namespace Fujify.Tests
                 File.WriteAllText(persistentRaf, "persistent raf test");
 
                 // Simulate temporary staging path that was deleted by OS
-                string deletedTempPath = Path.Combine(Path.GetTempPath(), Path.GetFileName(persistentRaf));
-                if (File.Exists(deletedTempPath)) File.Delete(deletedTempPath);
+                string deletedTempPath = Path.Combine(
+                    containerDir, "gone", Path.GetFileName(persistentRaf));
 
                 // Validation and resolution should find the file in GetContainersDirectory()
                 Assert.True(service.HasValidContainer(deletedTempPath));
@@ -483,24 +564,23 @@ namespace Fujify.Tests
             }
             finally
             {
-                if (File.Exists(persistentRaf)) File.Delete(persistentRaf);
+                RafConverterService.ContainersDirectoryOverrideForTests = previous;
+                try { Directory.Delete(containerDir, recursive: true); } catch { }
             }
         }
 
         [Fact]
         public void RafMetadataModifier_InjectMetadata_TransfersMetadataFromRawToRaf()
         {
-            string containerRaf = Path.GetFullPath(@"..\..\..\..\test_files\Fujifilm-X-T4.RAF");
-            if (!File.Exists(containerRaf)) containerRaf = Path.GetFullPath(@"test_files\Fujifilm-X-T4.RAF");
-            string sourceRaw = Path.GetFullPath(@"..\..\..\..\test_files\Sony-a7III.ARW");
-            if (!File.Exists(sourceRaw)) sourceRaw = Path.GetFullPath(@"test_files\Sony-a7III.ARW");
+            string? containerRaf = TestFile("Fujifilm-X-T4.RAF");
+            string? sourceRaw = TestFile("Sony-a7III.ARW");
+            if (!TestRequirements.Fixture(_output, containerRaf, "Fujifilm-X-T4.RAF")) return;
+            if (!TestRequirements.Fixture(_output, sourceRaw, "Sony-a7III.ARW")) return;
 
-            if (!File.Exists(containerRaf) || !File.Exists(sourceRaw)) return;
-
-            string tempRaf = Path.Combine(Path.GetTempPath(), $"inject_test_{Guid.NewGuid():N}.raf");
+            string tempDir = NewTempDirectory("inject_test");
             try
             {
-                File.Copy(containerRaf, tempRaf, overwrite: true);
+                string tempRaf = CopyToTemp(containerRaf, tempDir, "inject_test.raf");
 
                 // Verify before injection: container metadata is present
                 var beforeExif = RawMetadataReader.TryGetExifData(tempRaf);
@@ -527,22 +607,20 @@ namespace Fujify.Tests
             }
             finally
             {
-                if (File.Exists(tempRaf)) File.Delete(tempRaf);
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
             }
         }
 
         [Fact]
         public void RafMetadataModifier_PatchModelOnly_PreservesExistingShootingMetadata()
         {
-            string containerRaf = Path.GetFullPath(@"..\..\..\..\test_files\Fujifilm-X-T4.RAF");
-            if (!File.Exists(containerRaf)) containerRaf = Path.GetFullPath(@"test_files\Fujifilm-X-T4.RAF");
+            string? containerRaf = TestFile("Fujifilm-X-T4.RAF");
+            if (!TestRequirements.Fixture(_output, containerRaf, "Fujifilm-X-T4.RAF")) return;
 
-            if (!File.Exists(containerRaf)) return;
-
-            string tempRaf = Path.Combine(Path.GetTempPath(), $"patch_model_test_{Guid.NewGuid():N}.raf");
+            string tempDir = NewTempDirectory("patch_model_test");
             try
             {
-                File.Copy(containerRaf, tempRaf, overwrite: true);
+                string tempRaf = CopyToTemp(containerRaf, tempDir, "patch_model_test.raf");
 
                 // Patch model to X-T5
                 bool success = RafMetadataModifier.PatchModelOnly(tempRaf, "X-T5");
@@ -564,23 +642,23 @@ namespace Fujify.Tests
             }
             finally
             {
-                if (File.Exists(tempRaf)) File.Delete(tempRaf);
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
             }
         }
 
         [Fact]
         public async Task RafConverterService_PatchModelAsync_UsesInProcessModifier()
         {
-            string containerRaf = Path.GetFullPath(@"..\..\..\..\test_files\Fujifilm-X-T4.RAF");
-            if (!File.Exists(containerRaf)) containerRaf = Path.GetFullPath(@"test_files\Fujifilm-X-T4.RAF");
+            string? containerRaf = TestFile("Fujifilm-X-T4.RAF");
+            if (!TestRequirements.Fixture(_output, containerRaf, "Fujifilm-X-T4.RAF")) return;
 
-            if (!File.Exists(containerRaf)) return;
-
-            string tempRaf = Path.Combine(Path.GetTempPath(), $"async_patch_{Guid.NewGuid():N}.raf");
+            string tempDir = NewTempDirectory("async_patch");
             try
             {
+                string tempInput = CopyToTemp(containerRaf, tempDir, "async_patch_input.raf");
+                string tempRaf = Path.Combine(tempDir, "async_patch.raf");
                 var service = new RafConverterService(new MockProcessRunner());
-                var result = await service.PatchModelAsync(containerRaf, tempRaf, "GFX50S II");
+                var result = await service.PatchModelAsync(tempInput, tempRaf, "GFX50S II");
 
                 Assert.True(result.Success);
                 Assert.Equal(tempRaf, result.OutputRafPath);
@@ -590,15 +668,15 @@ namespace Fujify.Tests
             }
             finally
             {
-                if (File.Exists(tempRaf)) File.Delete(tempRaf);
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
             }
         }
 
         [Fact]
         public void RafMetadataModifier_ExtractExifInfo_ExtractsAccuratelyFromVariousRaws()
         {
-            string testDir = Path.GetFullPath(@"..\..\..\..\test_files");
-            if (!Directory.Exists(testDir)) testDir = Path.GetFullPath(@"test_files");
+            string? testDir = TestFilesDirectory();
+            if (!TestRequirements.DirectoryExists(_output, testDir, "test_files")) return;
 
             // 1. Sony ARW
             string arwPath = Path.Combine(testDir, "Sony-a7III.ARW");
@@ -612,6 +690,7 @@ namespace Fujify.Tests
                 Assert.Equal("FE 16-35mm F2.8 GM", info.LensModel);
                 Assert.Equal("2018:03:13 16:38:13", info.DateTimeOriginal);
             }
+            else SkipMissing("Sony-a7III.ARW");
 
             // 2. Canon CR3
             string cr3Path = Path.Combine(testDir, "Canon-EOS-R.CR3");
@@ -623,6 +702,7 @@ namespace Fujify.Tests
                 Assert.Equal((ushort)100, info.Iso);
                 Assert.Equal("RF85mm F2 MACRO IS STM", info.LensModel);
             }
+            else SkipMissing("Canon-EOS-R.CR3");
 
             // 3. Nikon NEF
             string nefPath = Path.Combine(testDir, "Nikon-Z6.NEF");
@@ -634,13 +714,14 @@ namespace Fujify.Tests
                 Assert.Equal((ushort)100, info.Iso);
                 Assert.Equal("NIKKOR Z 24-70mm f/4 S", info.LensModel);
             }
+            else SkipMissing("Nikon-Z6.NEF");
         }
 
         [Fact]
         public void ExtractExifInfo_ExtractsLensesAndShootingMetadata_ForDiverseRawFormats()
         {
-            string testDir = @"D:\Users\isisk\Documents\Dev\FujifyNET\test_files";
-            if (!Directory.Exists(testDir)) return;
+            string? testDir = TestFilesDirectory();
+            if (!TestRequirements.DirectoryExists(_output, testDir, "test_files")) return;
 
             // 1. Panasonic RW2 (embedded JPEG MakerNotes)
             string panasonicPath = Path.Combine(testDir, "Panasonic-G9.RW2");
@@ -671,87 +752,92 @@ namespace Fujify.Tests
             }
 
             // 4. Apple iPhone 12 Pro (long lens model name > 40 chars)
-            string iphonePath = Path.Combine(testDir, "Apple-iPhone-12-Pro.DNG");
-            if (File.Exists(iphonePath))
+            string? iphonePath = TestFile("Apple-iPhone-12-Pro.DNG");
+            if (iphonePath != null)
             {
                 var info = RafMetadataModifier.ExtractExifInfo(iphonePath);
                 Assert.Equal("iPhone 12 Pro back triple camera 4.2mm f/1.6", info.LensModel);
             }
+            else SkipMissing("Apple-iPhone-12-Pro.DNG");
         }
 
         [Fact]
-        public void InjectMetadata_WithXT200Container_TransfersMetadataAndOverwritesDonorLens()
+        public void InjectMetadata_WithRepoRafContainer_TransfersMetadataAndOverwritesDonorLens()
         {
-            string xt200 = @"D:\Users\isisk\Documents\Dev\RAWtoRAF\container\X-T200_ISO_200.RAF";
-            string testDir = @"D:\Users\isisk\Documents\Dev\FujifyNET\test_files";
-            if (!File.Exists(xt200) || !Directory.Exists(testDir)) return;
+            string? container = TestFile("Fujifilm-X-T4.RAF");
+            string? testDir = TestFilesDirectory();
+            if (!TestRequirements.Fixture(_output, container, "Fujifilm-X-T4.RAF")) return;
+            if (!TestRequirements.DirectoryExists(_output, testDir, "test_files")) return;
 
-            string tempDir = Path.Combine(Path.GetTempPath(), "Fujify_XT200_Test_" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(tempDir);
-
+            const string donorLens = "XF16-55mmF2.8 R LM WR";
+            string tempDir = NewTempDirectory("Fujify_Inject_Test");
             try
             {
                 // Test 1: Apple iPhone 12 Pro (Lens model > 25 bytes, requires safe buffer relocation)
-                string iphoneSrc = Path.Combine(testDir, "Apple-iPhone-12-Pro.DNG");
-                if (File.Exists(iphoneSrc))
+                string? iphoneSrc = TestFile("Apple-iPhone-12-Pro.DNG");
+                if (iphoneSrc != null)
                 {
                     string tempRaf = Path.Combine(tempDir, "iphone_test.RAF");
-                    File.Copy(xt200, tempRaf, true);
+                    File.Copy(container, tempRaf, true);
 
                     bool injected = RafMetadataModifier.InjectMetadata(tempRaf, iphoneSrc, "GFX50S II");
                     Assert.True(injected);
 
                     var readBack = RafMetadataModifier.ExtractExifInfo(tempRaf);
                     Assert.Equal("iPhone 12 Pro back triple camera 4.2mm f/1.6", readBack.LensModel);
-                    Assert.NotEqual("XC15-45mmF3.5-5.6 OIS PZ", readBack.LensModel);
+                    Assert.NotEqual(donorLens, readBack.LensModel);
                 }
+                else SkipMissing("Apple-iPhone-12-Pro.DNG");
 
                 // Test 2: Panasonic G9 (RW2 format, Leica lens)
                 string panasonicSrc = Path.Combine(testDir, "Panasonic-G9.RW2");
                 if (File.Exists(panasonicSrc))
                 {
                     string tempRaf = Path.Combine(tempDir, "panasonic_test.RAF");
-                    File.Copy(xt200, tempRaf, true);
+                    File.Copy(container, tempRaf, true);
 
                     bool injected = RafMetadataModifier.InjectMetadata(tempRaf, panasonicSrc, "GFX50S II");
                     Assert.True(injected);
 
                     var readBack = RafMetadataModifier.ExtractExifInfo(tempRaf);
                     Assert.Equal("LEICA DG 12-60/F2.8-4.0", readBack.LensModel);
-                    Assert.NotEqual("XC15-45mmF3.5-5.6 OIS PZ", readBack.LensModel);
+                    Assert.NotEqual(donorLens, readBack.LensModel);
                 }
+                else SkipMissing("Panasonic-G9.RW2");
 
                 // Test 3: Ricoh GR III (fixed lens)
                 string ricohSrc = Path.Combine(testDir, "Ricoh-GR-III.DNG");
                 if (File.Exists(ricohSrc))
                 {
                     string tempRaf = Path.Combine(tempDir, "ricoh_test.RAF");
-                    File.Copy(xt200, tempRaf, true);
+                    File.Copy(container, tempRaf, true);
 
                     bool injected = RafMetadataModifier.InjectMetadata(tempRaf, ricohSrc, "GFX50S II");
                     Assert.True(injected);
 
                     var readBack = RafMetadataModifier.ExtractExifInfo(tempRaf);
                     Assert.Equal("GR LENS 18.3mm F2.8", readBack.LensModel);
-                    Assert.NotEqual("XC15-45mmF3.5-5.6 OIS PZ", readBack.LensModel);
+                    Assert.NotEqual(donorLens, readBack.LensModel);
                 }
+                else SkipMissing("Ricoh-GR-III.DNG");
 
                 // Test 4: Canon EOS D60 (camera with no lens info in RAW - donor lens MUST be cleared)
                 string d60Src = Path.Combine(testDir, "Canon-EOS-D60.CRW");
                 if (File.Exists(d60Src))
                 {
                     string tempRaf = Path.Combine(tempDir, "d60_test.RAF");
-                    File.Copy(xt200, tempRaf, true);
+                    File.Copy(container, tempRaf, true);
 
                     bool injected = RafMetadataModifier.InjectMetadata(tempRaf, d60Src, "GFX50S II");
                     Assert.True(injected);
 
                     var readBack = RafMetadataModifier.ExtractExifInfo(tempRaf);
-                    Assert.NotEqual("XC15-45mmF3.5-5.6 OIS PZ", readBack.LensModel);
+                    Assert.NotEqual(donorLens, readBack.LensModel);
                     Assert.True(string.IsNullOrWhiteSpace(readBack.LensModel));
                 }
+                else SkipMissing("Canon-EOS-D60.CRW");
 
-                // Batch test across all RAW files in test_files: none should have the donor XC kit lens
+                // Batch test across all RAW files in test_files: none should have the donor lens
                 foreach (var sampleFile in Directory.GetFiles(testDir))
                 {
                     string ext = Path.GetExtension(sampleFile).ToLowerInvariant();
@@ -760,32 +846,28 @@ namespace Fujify.Tests
                         ext != ".nef" && ext != ".nrw" && ext != ".orf" && ext != ".rw2" && ext != ".srf" && ext != ".sr2") continue;
 
                     string outRaf = Path.Combine(tempDir, $"batch_{Path.GetFileNameWithoutExtension(sampleFile)}.RAF");
-                    File.Copy(xt200, outRaf, true);
+                    File.Copy(container, outRaf, true);
 
                     bool ok = RafMetadataModifier.InjectMetadata(outRaf, sampleFile, "GFX50S II");
                     Assert.True(ok, $"Injection failed for {Path.GetFileName(sampleFile)}");
 
                     var rb = RafMetadataModifier.ExtractExifInfo(outRaf);
-                    Assert.NotEqual("XC15-45mmF3.5-5.6 OIS PZ", rb.LensModel);
+                    Assert.NotEqual(donorLens, rb.LensModel);
                 }
             }
             finally
             {
-                if (Directory.Exists(tempDir))
-                {
-                    try { Directory.Delete(tempDir, true); } catch { }
-                }
+                try { Directory.Delete(tempDir, true); } catch { }
             }
         }
 
         [Fact]
         public void Canon5DMarkIV_LensAndShootingMetadata_ResolvedAndInjectedCorrectly()
         {
-            string testDir = @"D:\Users\isisk\Documents\Dev\FujifyNET\test_files";
-            string cr2Path = Path.Combine(testDir, "Canon-5D-Mark-IV.CR2");
-            string xt200 = @"D:\Users\isisk\Documents\Dev\RAWtoRAF\container\X-T200_ISO_200.RAF";
-            string gfx50 = @"D:\Users\isisk\Documents\Dev\RAWtoRAF\container\Fuji_GFX50S_II_-_Compressed.RAF";
-            if (!File.Exists(cr2Path) || !Directory.Exists(testDir)) return;
+            string? cr2Path = TestFile("Canon-5D-Mark-IV.CR2");
+            string? container = TestFile("Fujifilm-X-T4.RAF");
+            if (!TestRequirements.Fixture(_output, cr2Path, "Canon-5D-Mark-IV.CR2")) return;
+            if (!TestRequirements.Fixture(_output, container, "Fujifilm-X-T4.RAF")) return;
 
             // 1. Verify ExtractExifInfo on Canon 5D Mark IV
             var info = RafMetadataModifier.ExtractExifInfo(cr2Path);
@@ -802,66 +884,40 @@ namespace Fujify.Tests
             Assert.Equal(24.0, (double)spec.MinFocal.Num / spec.MinFocal.Den);
             Assert.Equal(70.0, (double)spec.MaxFocal.Num / spec.MaxFocal.Den);
 
-            // 2. Test injection with GFX50S II donor container
-            if (File.Exists(gfx50))
+            // 2. Test injection with the repository's RAF donor container
+            string tempDir = NewTempDirectory("Canon5D_inject");
+            try
             {
-                string tempRaf = Path.GetTempFileName() + ".RAF";
-                try
-                {
-                    File.Copy(gfx50, tempRaf, true);
-                    bool ok = RafMetadataModifier.InjectMetadata(tempRaf, cr2Path, "GFX50S II");
-                    Assert.True(ok);
+                string tempRaf = CopyToTemp(container, tempDir, "canon5d.raf");
+                bool ok = RafMetadataModifier.InjectMetadata(tempRaf, cr2Path, "GFX50S II");
+                Assert.True(ok);
 
-                    var readBack = RafMetadataModifier.ExtractExifInfo(tempRaf);
-                    Assert.Equal("Sigma 24-70mm F2.8 IF EX DG HSM (Canon EF)", readBack.LensModel);
-                    Assert.Equal("SIGMA", readBack.LensMake);
-                    Assert.Null(readBack.LensSerialNumber); // Serial numbers are erased
-                    Assert.True(readBack.LensSpecification.HasValue);
-                    Assert.Equal(24.0, (double)readBack.LensSpecification.Value.MinFocal.Num / readBack.LensSpecification.Value.MinFocal.Den);
-                    Assert.Equal(70.0, (double)readBack.LensSpecification.Value.MaxFocal.Num / readBack.LensSpecification.Value.MaxFocal.Den);
-                }
-                finally
-                {
-                    try { File.Delete(tempRaf); } catch { }
-                }
+                var readBack = RafMetadataModifier.ExtractExifInfo(tempRaf);
+                Assert.Equal("Sigma 24-70mm F2.8 IF EX DG HSM (Canon EF)", readBack.LensModel);
+                Assert.Equal("SIGMA", readBack.LensMake);
+                Assert.Null(readBack.LensSerialNumber); // Serial numbers are erased
+                Assert.True(readBack.LensSpecification.HasValue);
+                Assert.Equal(24.0, (double)readBack.LensSpecification.Value.MinFocal.Num / readBack.LensSpecification.Value.MinFocal.Den);
+                Assert.Equal(70.0, (double)readBack.LensSpecification.Value.MaxFocal.Num / readBack.LensSpecification.Value.MaxFocal.Den);
             }
-
-            // 3. Test injection with X-T200 donor container
-            if (File.Exists(xt200))
+            finally
             {
-                string tempRaf = Path.GetTempFileName() + ".RAF";
-                try
-                {
-                    File.Copy(xt200, tempRaf, true);
-                    bool ok = RafMetadataModifier.InjectMetadata(tempRaf, cr2Path, "GFX50S II");
-                    Assert.True(ok);
-
-                    var readBack = RafMetadataModifier.ExtractExifInfo(tempRaf);
-                    Assert.Equal("Sigma 24-70mm F2.8 IF EX DG HSM (Canon EF)", readBack.LensModel);
-                    Assert.Equal("SIGMA", readBack.LensMake);
-                    Assert.Null(readBack.LensSerialNumber); // Serial numbers are erased
-                    Assert.True(readBack.LensSpecification.HasValue);
-                    Assert.Equal(24.0, (double)readBack.LensSpecification.Value.MinFocal.Num / readBack.LensSpecification.Value.MinFocal.Den);
-                    Assert.Equal(70.0, (double)readBack.LensSpecification.Value.MaxFocal.Num / readBack.LensSpecification.Value.MaxFocal.Den);
-                }
-                finally
-                {
-                    try { File.Delete(tempRaf); } catch { }
-                }
+                try { Directory.Delete(tempDir, true); } catch { }
             }
         }
 
         [Fact]
         public void SonyA7III_LensAndShootingMetadata_ResolvedAndInjectedCorrectly()
         {
-            string sonyPath = @"D:\Users\isisk\Documents\Dev\FujifyNET\test_files\Sony-a7III.ARW";
-            string xt200 = @"D:\Users\isisk\Documents\Dev\RAWtoRAF\container\X-T200_ISO_200.RAF";
-            if (!File.Exists(sonyPath) || !File.Exists(xt200)) return;
+            string? sonyPath = TestFile("Sony-a7III.ARW");
+            string? container = TestFile("Fujifilm-X-T4.RAF");
+            if (!TestRequirements.Fixture(_output, sonyPath, "Sony-a7III.ARW")) return;
+            if (!TestRequirements.Fixture(_output, container, "Fujifilm-X-T4.RAF")) return;
 
-            string tempRaf = Path.GetTempFileName() + ".RAF";
+            string tempDir = NewTempDirectory("Sony_inject");
             try
             {
-                File.Copy(xt200, tempRaf, true);
+                string tempRaf = CopyToTemp(container, tempDir, "sony.raf");
                 bool ok = RafMetadataModifier.InjectMetadata(tempRaf, sonyPath, "GFX50S II");
                 Assert.True(ok);
 
@@ -882,22 +938,22 @@ namespace Fujify.Tests
             }
             finally
             {
-                try { File.Delete(tempRaf); } catch { }
+                try { Directory.Delete(tempDir, true); } catch { }
             }
         }
 
         [Fact]
         public void RafMetadataModifier_Erases_OwnerAuthor_Software_And_SerialNumbers()
         {
-            string testDir = @"D:\Users\isisk\Documents\Dev\FujifyNET\test_files";
-            string cr2Path = Path.Combine(testDir, "Canon-5D-Mark-IV.CR2");
-            string gfx50 = @"D:\Users\isisk\Documents\Dev\RAWtoRAF\container\Fuji_GFX50S_II_-_Compressed.RAF";
-            if (!File.Exists(cr2Path) || !File.Exists(gfx50)) return;
+            string? cr2Path = TestFile("Canon-5D-Mark-IV.CR2");
+            string? container = TestFile("Fujifilm-X-T4.RAF");
+            if (!TestRequirements.Fixture(_output, cr2Path, "Canon-5D-Mark-IV.CR2")) return;
+            if (!TestRequirements.Fixture(_output, container, "Fujifilm-X-T4.RAF")) return;
 
-            string tempRaf = Path.GetTempFileName() + ".RAF";
+            string tempDir = NewTempDirectory("Erase_tags");
             try
             {
-                File.Copy(gfx50, tempRaf, true);
+                string tempRaf = CopyToTemp(container, tempDir, "erase_tags.raf");
                 bool ok = RafMetadataModifier.InjectMetadata(tempRaf, cr2Path, "GFX50S II");
                 Assert.True(ok);
 
@@ -995,53 +1051,74 @@ namespace Fujify.Tests
             }
             finally
             {
-                try { File.Delete(tempRaf); } catch { }
+                try { Directory.Delete(tempDir, true); } catch { }
             }
         }
 
         [Fact]
-        public void PatchDsc0922()
+        public void InjectMetadata_FromCopiedDngIntoACopiedRaf_TransfersMetadata()
         {
-            string dng = @"d:\Users\isisk\Documents\test sony\test files\free raws\tag @signatureeditsco DSC_0922.dng";
-            string raf = @"d:\Users\isisk\Documents\test sony\test files\free raws\free raws fujifiedc1\tag @signatureeditsco DSC_0922.raf";
-            if (File.Exists(dng) && File.Exists(raf))
+            string? dng = TestFile("DJI-Mavic-3-Pro.DNG");
+            string? raf = TestFile("Fujifilm-X-T4.RAF");
+            if (!TestRequirements.Fixture(_output, dng, "DJI-Mavic-3-Pro.DNG")) return;
+            if (!TestRequirements.Fixture(_output, raf, "Fujifilm-X-T4.RAF")) return;
+
+            string tempDir = NewTempDirectory("DngToRaf");
+            try
             {
-                bool ok = RafMetadataModifier.InjectMetadata(raf, dng, "GFX50S II");
+                string dngCopy = CopyToTemp(dng, tempDir, "source.DNG");
+                string rafCopy = CopyToTemp(raf, tempDir, "container.RAF");
+                bool ok = RafMetadataModifier.InjectMetadata(rafCopy, dngCopy, "GFX50S II");
                 Assert.True(ok);
+                Assert.Equal("FUJIFILM GFX50S II",
+                    RawMetadataReader.TryGetCameraMakeAndModel(rafCopy));
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
             }
         }
 
         [Fact]
         public void ReprocessTestFilesFujified_Safe()
         {
-            string testDir = @"D:\Users\isisk\Documents\Dev\FujifyNET\test_files";
+            string? testDir = TestFilesDirectory();
+            if (!TestRequirements.DirectoryExists(_output, testDir, "test_files")) return;
             string fujifiedDir = Path.Combine(testDir, "test_files fujified");
-            if (!Directory.Exists(testDir) || !Directory.Exists(fujifiedDir)) return;
+            if (!TestRequirements.DirectoryExists(_output, fujifiedDir, "test_files/fujified")) return;
 
-            foreach (var srcFile in Directory.GetFiles(testDir))
+            string tempDir = NewTempDirectory("reprocess_fujified");
+            try
             {
-                string ext = Path.GetExtension(srcFile).ToLowerInvariant();
-                if (ext != ".dng" && ext != ".arw" && ext != ".cr2" && ext != ".cr3" && ext != ".crw" &&
-                    ext != ".nef" && ext != ".nrw" && ext != ".orf" && ext != ".rw2" && ext != ".srf" && ext != ".sr2" &&
-                    !(ext == ".raf" && !srcFile.Contains("X-T4", StringComparison.OrdinalIgnoreCase))) continue;
-
-                string destRaf = Path.Combine(fujifiedDir, Path.GetFileNameWithoutExtension(srcFile) + ".raf");
-                if (File.Exists(destRaf))
+                foreach (var srcFile in Directory.GetFiles(testDir))
                 {
-                    try
-                    {
-                        RafMetadataModifier.InjectMetadata(destRaf, srcFile, "GFX50S II");
-                    }
-                    catch { }
+                    string ext = Path.GetExtension(srcFile).ToLowerInvariant();
+                    if (ext != ".dng" && ext != ".arw" && ext != ".cr2" && ext != ".cr3" && ext != ".crw" &&
+                        ext != ".nef" && ext != ".nrw" && ext != ".orf" && ext != ".rw2" && ext != ".srf" && ext != ".sr2" &&
+                        !(ext == ".raf" && !srcFile.Contains("X-T4", StringComparison.OrdinalIgnoreCase))) continue;
+
+                    string destRaf = Path.Combine(fujifiedDir, Path.GetFileNameWithoutExtension(srcFile) + ".raf");
+                    if (!File.Exists(destRaf)) continue;
+
+                    // Never rewrite the checked-in/junk-drawer fujified copies in
+                    // place: inject into a per-test copy and assert on it.
+                    string copy = CopyToTemp(destRaf, tempDir, Path.GetFileName(destRaf));
+                    bool ok = RafMetadataModifier.InjectMetadata(copy, srcFile, "GFX50S II");
+                    Assert.True(ok, $"Injection failed for {Path.GetFileName(srcFile)}");
+                    Assert.NotNull(RawMetadataReader.TryGetExifData(copy));
                 }
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
             }
         }
 
         [Fact]
         public void RafConverterService_InspectContainerStatic_DetectsXTransSensorFromBinaryCfa()
         {
-            string xt4Raf = Path.GetFullPath(@"..\..\..\..\test_files\Fujifilm-X-T4.RAF");
-            if (!File.Exists(xt4Raf)) xt4Raf = Path.GetFullPath(@"test_files\Fujifilm-X-T4.RAF");
+            string? xt4Raf = TestFile("Fujifilm-X-T4.RAF");
+            if (!TestRequirements.Fixture(_output, xt4Raf, "Fujifilm-X-T4.RAF")) return;
 
             if (File.Exists(xt4Raf))
             {
@@ -1056,11 +1133,15 @@ namespace Fujify.Tests
         [Fact]
         public void RafConverterService_InspectContainerStatic_DetectsBayerSensorFromBinaryCfa()
         {
-            string xt200 = @"D:\Users\isisk\Documents\Dev\RAWtoRAF\container\X-T200_ISO_200.RAF";
-            string gfx50 = @"D:\Users\isisk\Documents\Dev\RAWtoRAF\container\Fuji_GFX50S_II_-_Compressed.RAF";
+            string? containerDir = ContainerSamplesDirectory();
+            if (!TestRequirements.DirectoryExists(_output, containerDir, "Bayer RAF container fixtures")) return;
+            string xt200 = Path.Combine(containerDir, "X-T200_ISO_200.RAF");
+            string gfx50 = Path.Combine(containerDir, "Fuji_GFX50S_II_-_Compressed.RAF");
+            bool found = false;
 
             if (File.Exists(xt200))
             {
+                found = true;
                 var xt200Inspection = RafConverterService.InspectContainerStatic(xt200);
                 Assert.Equal(RafSensorType.Bayer, xt200Inspection.SensorType);
                 Assert.True(xt200Inspection.IsValid);
@@ -1071,6 +1152,7 @@ namespace Fujify.Tests
 
             if (File.Exists(gfx50))
             {
+                found = true;
                 var gfxInspection = RafConverterService.InspectContainerStatic(gfx50);
                 Assert.Equal(RafSensorType.Bayer, gfxInspection.SensorType);
                 Assert.True(gfxInspection.IsValid);
@@ -1078,6 +1160,7 @@ namespace Fujify.Tests
                 Assert.Equal(6210, gfxInspection.Height);
                 Assert.Contains("GFX50S II", gfxInspection.CameraModel);
             }
+            Assert.True(found, "no known Bayer container RAF exists in " + containerDir);
         }
 
         [Fact]
@@ -1133,7 +1216,7 @@ namespace Fujify.Tests
         [Fact]
         public void Raw2RafNative_IsAvailable_AndReturnsValidVersion()
         {
-            if (!Raw2RafNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "Raw2Raf", Raw2RafNative.IsAvailable, Raw2RafNative.LoadError)) return;
             string? version = Raw2RafNative.GetVersion();
             Assert.NotNull(version);
             Assert.Contains("1.0.1", version);
@@ -1142,7 +1225,7 @@ namespace Fujify.Tests
         [Fact]
         public void Raw2RafNative_ConvertFile_HandlesInvalidOrNonexistentInputSafely()
         {
-            if (!Raw2RafNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "Raw2Raf", Raw2RafNative.IsAvailable, Raw2RafNative.LoadError)) return;
             var (success, error) = Raw2RafNative.ConvertFile(
                 @"C:\nonexistent_path\fake_raw.arw",
                 @"C:\nonexistent_path\output.raf",
@@ -1157,7 +1240,7 @@ namespace Fujify.Tests
         public void RafConverterService_IsAvailable_ReturnsTrueWhenNativeOrCliAvailable()
         {
             var service = new RafConverterService();
-            if (!service.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "RafConverterService", service.IsAvailable)) return;
             string? pathOrMode = service.GetRaw2RafPath();
             Assert.NotNull(pathOrMode);
             Assert.Contains("raw2raf", pathOrMode, StringComparison.OrdinalIgnoreCase);
@@ -1166,35 +1249,41 @@ namespace Fujify.Tests
         [Fact]
         public void Raw2RafNative_ConvertFile_ConvertsBayerRawInProcessSuccessfully()
         {
-            string container = @"D:\Users\isisk\Documents\Dev\RAWtoRAF\container\X-T200_ISO_200.RAF";
-            string sourceRaw = @"D:\Users\isisk\Documents\Dev\FujifyNET\test_files\Sony-a7III.ARW";
+            if (!TestRequirements.Native(_output, "Raw2Raf", Raw2RafNative.IsAvailable, Raw2RafNative.LoadError)) return;
+            string? containerDir = ContainerSamplesDirectory();
+            string? sourceRaw = TestFile("Sony-a7III.ARW");
+            string? container = containerDir == null
+                ? null
+                : Path.Combine(containerDir, "X-T200_ISO_200.RAF");
+            if (!TestRequirements.Fixture(_output, container, "Bayer RAF container")) return;
+            if (!TestRequirements.Fixture(_output, sourceRaw, "Sony-a7III.ARW")) return;
 
-            if (File.Exists(container) && File.Exists(sourceRaw))
+            string tempDir = NewTempDirectory("native_test");
+            try
             {
-                string tempOutput = Path.Combine(Path.GetTempPath(), $"native_test_{Guid.NewGuid():N}.raf");
-                try
-                {
-                    var (success, error) = Raw2RafNative.ConvertFile(
-                        sourceRaw,
-                        tempOutput,
-                        container,
-                        nonGfxModel: "GFX50S II",
-                        autoContainer: true);
+                string tempContainer = CopyToTemp(container, tempDir);
+                string tempSource = CopyToTemp(sourceRaw, tempDir);
+                string tempOutput = Path.Combine(tempDir, "converted.raf");
+                var (success, error) = Raw2RafNative.ConvertFile(
+                    tempSource,
+                    tempOutput,
+                    tempContainer,
+                    nonGfxModel: "GFX50S II",
+                    autoContainer: true);
 
-                    Assert.True(success, $"In-process raw2raf conversion failed: {error}");
-                    Assert.True(File.Exists(tempOutput));
-                    var fi = new FileInfo(tempOutput);
-                    Assert.True(fi.Length > 1024 * 1024);
+                Assert.True(success, $"In-process raw2raf conversion failed: {error}");
+                Assert.True(File.Exists(tempOutput));
+                var fi = new FileInfo(tempOutput);
+                Assert.True(fi.Length > 1024 * 1024);
 
-                    // Verify inspection
-                    var inspection = RafConverterService.InspectContainerStatic(tempOutput);
-                    Assert.True(inspection.IsValid);
-                    Assert.Equal(RafSensorType.Bayer, inspection.SensorType);
-                }
-                finally
-                {
-                    try { if (File.Exists(tempOutput)) File.Delete(tempOutput); } catch { }
-                }
+                // Verify inspection
+                var inspection = RafConverterService.InspectContainerStatic(tempOutput);
+                Assert.True(inspection.IsValid);
+                Assert.Equal(RafSensorType.Bayer, inspection.SensorType);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
             }
         }
 
@@ -1235,6 +1324,28 @@ namespace Fujify.Tests
             Assert.True(vm.IsCaptureOneModeSelected);
             Assert.False(vm.ShowOpenInLightroom);
             Assert.Equal(vm.IsOpenInCaptureOneSupported, vm.ShowOpenInCaptureOne);
+        }
+
+        [Fact]
+        public void OpenInLightroom_SnapshotsTheLiveRecentListBeforeThePlatformCallback()
+        {
+            var mockSettings = new MockSettingsService();
+            var vm = new MainViewModel(settingsService: mockSettings);
+            var live = new List<string> { "first.dng" };
+            IReadOnlyList<string>? received = null;
+            MainViewModel.PlatformOpenInLightroomCallback = files => received = files;
+            try
+            {
+                vm.OpenInLightroom(live);
+                live.Add("second.dng");
+
+                Assert.NotNull(received);
+                Assert.Equal(new[] { "first.dng" }, received);
+            }
+            finally
+            {
+                MainViewModel.PlatformOpenInLightroomCallback = null;
+            }
         }
 
         [Fact]
@@ -1509,7 +1620,7 @@ namespace Fujify.Tests
         [Fact]
         public void ShowFileErrorCommand_OpensMessageModal_WithErrorMessage()
         {
-            var vm = new MainViewModel();
+            var vm = new MainViewModel(settingsService: new InMemorySettingsService());
             var fileItem = new Fujify.Models.FileItem
             {
                 FilePath = @"C:\test\sample.arw",

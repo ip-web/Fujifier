@@ -17,11 +17,6 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-using System;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
-
 namespace Fujify.Services.PhotoEditor
 {
     /// <summary>
@@ -55,158 +50,7 @@ namespace Fujify.Services.PhotoEditor
         public int Height => DisplayPixels.Height;
         public ImageMetadata Metadata { get; }
 
-        private readonly object _transformLock = new();
-        private string? _fullTransformKey;
-        private DecodedLinearRaw? _fullTransform;
-        private string? _displayTransformKey;
-        private DecodedLinearRaw? _displayTransform;
-
-        private readonly object _draftLock = new();
-        private DecodedLinearRaw? _draftSource;
-        private int _draftEdge;
-        private DecodedLinearRaw? _draftResult;
         private bool _disposed;
-
-        internal DecodedLinearRaw PixelsFor(bool roi) =>
-            roi && HasFullResolution ? FullPixels : DisplayPixels;
-
-        internal bool IsDisposed => _disposed;
-
-        internal void ThrowIfDisposed()
-        {
-            if (_disposed)
-            {
-                throw new ObjectDisposedException(nameof(MemoryOpenImage));
-            }
-        }
-
-        internal DecodedLinearRaw DownscaleForDraft(DecodedLinearRaw source, int maxEdge, CancellationToken ct)
-        {
-            ThrowIfDisposed();
-            lock (_draftLock)
-            {
-                if (ReferenceEquals(_draftSource, source) && _draftEdge == maxEdge && _draftResult != null)
-                {
-                    return _draftResult;
-                }
-            }
-
-            var down = RenderSupport.DownsampleLinearRaw(source, maxEdge);
-            lock (_draftLock)
-            {
-                _draftSource = source;
-                _draftEdge = maxEdge;
-                _draftResult = down;
-            }
-            return down;
-        }
-
-        internal DecodedLinearRaw TransformForPreview(
-            RawEditParameters p,
-            bool isFull,
-            bool applyCrop,
-            bool applyStraighten,
-            bool applyLens,
-            CancellationToken ct)
-        {
-            var source = isFull && HasFullResolution ? FullPixels : DisplayPixels;
-            bool hasGeometry = HasGeometry(p, applyCrop, applyStraighten);
-            if (!applyLens && !hasGeometry)
-            {
-                return source;
-            }
-
-            string key = BuildTransformKey(p, isFull, applyCrop, applyStraighten, applyLens, source);
-            lock (_transformLock)
-            {
-                if (isFull && _fullTransform != null && string.Equals(_fullTransformKey, key, StringComparison.Ordinal))
-                {
-                    return _fullTransform;
-                }
-                if (!isFull && _displayTransform != null && string.Equals(_displayTransformKey, key, StringComparison.Ordinal))
-                {
-                    return _displayTransform;
-                }
-            }
-
-            DecodedLinearRaw optical = applyLens
-                ? RenderSupport.ApplyOpticalLensCorrectionIfEnabled(source, p)
-                : source;
-            DecodedLinearRaw transformed = hasGeometry
-                ? ImageGeometryTransform.ApplyTransform(optical, p, applyCrop, ct, applyStraighten)
-                : optical;
-
-            lock (_transformLock)
-            {
-                if (isFull)
-                {
-                    _fullTransform = transformed;
-                    _fullTransformKey = key;
-                }
-                else
-                {
-                    _displayTransform = transformed;
-                    _displayTransformKey = key;
-                }
-            }
-            return transformed;
-        }
-
-        private static bool HasGeometry(RawEditParameters p, bool applyCrop, bool applyStraighten)
-        {
-            int rot = ((p.Rotation90Steps % 4) + 4) % 4;
-            bool hasFlip = p.FlipHorizontal || p.FlipVertical;
-            bool hasPersp = !PerspectiveSolver.IsIdentity(PerspectiveSolver.ComposeEffectiveHomography(p));
-            bool hasStraighten = applyStraighten && MathF.Abs(p.StraightenAngleDeg) > 0.05f;
-            bool hasCrop = applyCrop && p.HasCrop;
-            return rot != 0 || hasFlip || hasPersp || hasStraighten || hasCrop;
-        }
-
-        private static string BuildTransformKey(
-            RawEditParameters p,
-            bool isFull,
-            bool applyCrop,
-            bool applyStraighten,
-            bool applyLens,
-            DecodedLinearRaw source)
-        {
-            double[] homography = PerspectiveSolver.ComposeEffectiveHomography(p);
-            string persp = PerspectiveSolver.IsIdentity(homography)
-                ? "id"
-                : string.Join(',', homography.Select(v => v.ToString("F4")));
-            string crop = applyCrop && p.HasCrop
-                ? $"{p.CropLeft:F4},{p.CropTop:F4},{p.CropWidth:F4},{p.CropHeight:F4}"
-                : "full";
-            return string.Join('|',
-                isFull ? 'F' : 'P',
-                source.Width + "x" + source.Height,
-                applyCrop,
-                applyStraighten,
-                applyLens,
-                p.LensCorrectionMode,
-                p.LensProfileMaker,
-                p.LensProfileModel,
-                p.LensCropFactor.ToString("F3"),
-                p.LensFocalLengthMm.ToString("F2"),
-                p.LensAperture.ToString("F2"),
-                p.LensFixDistortion,
-                p.LensDistortionAmount.ToString("F1"),
-                p.LensFixChromaticAberration,
-                p.LensFixVignetting,
-                p.LensVignetteAmount.ToString("F1"),
-                p.LensManualDistortion.ToString("F1"),
-                p.LensManualCaRed.ToString("F1"),
-                p.LensManualCaBlue.ToString("F1"),
-                p.LensManualVignette.ToString("F1"),
-                p.LensConstrainCrop,
-                p.Rotation90Steps,
-                p.FlipHorizontal,
-                p.FlipVertical,
-                p.StraightenAngleDeg.ToString("F2"),
-                persp,
-                p.PerspectiveConstrainCrop,
-                crop);
-        }
 
         internal static MemoryOpenImage Wrap(DecodedLinearRaw image) =>
             Wrap(image, image, hasFullResolution: false, sourcePath: null);
@@ -258,12 +102,8 @@ namespace Fujify.Services.PhotoEditor
 
         public void Dispose()
         {
+            if (_disposed) return;
             _disposed = true;
-            lock (_draftLock)
-            {
-                _draftSource = null;
-                _draftResult = null;
-            }
         }
     }
 }

@@ -19,7 +19,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -414,7 +413,7 @@ namespace Fujify.Services.PhotoEditor
                 int length = Math.Min(maxPayload, iccProfile.Length - offset);
                 ms.WriteByte(0xFF);
                 ms.WriteByte(0xE2);
-                int segmentLength = 2 + 12 + length;
+                int segmentLength = 2 + 12 + 2 + length;
                 ms.WriteByte((byte)(segmentLength >> 8));
                 ms.WriteByte((byte)segmentLength);
                 ms.Write(Encoding.ASCII.GetBytes("ICC_PROFILE\0"));
@@ -610,7 +609,9 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        private static void EncodeViaTempPngAndTool(byte[] rgba, int width, int height, string outputPath, string tool, Func<string, string, string> argsFactory)
+        internal static void EncodeViaTempPngAndTool(
+            byte[] rgba, int width, int height, string outputPath, string tool,
+            Func<string, string, string> argsFactory, ProcessRunner? runner = null)
         {
             string tmpPng = outputPath + $".heic_src_{Guid.NewGuid():N}.png";
             try
@@ -624,19 +625,13 @@ namespace Fujify.Services.PhotoEditor
                     png.SaveTo(fs);
                 }
 
-                var psi = new ProcessStartInfo(tool, argsFactory(tmpPng, outputPath))
+                // ProcessRunner drains stdout and stderr asynchronously and kills the tree
+                // after its timeout; a tool that logs more than the pipe buffer cannot wedge us.
+                var result = (runner ?? new ProcessRunner())
+                    .Run(tool, argsFactory(tmpPng, outputPath));
+                if (result.ExitCode != 0 || !File.Exists(outputPath))
                 {
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardError = true,
-                    RedirectStandardOutput = true
-                };
-                using var proc = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start {tool}.");
-                proc.WaitForExit();
-                if (proc.ExitCode != 0 || !File.Exists(outputPath))
-                {
-                    string err = proc.StandardError.ReadToEnd();
-                    throw new InvalidOperationException($"HEIC encoding via {tool} failed: {err}");
+                    throw new InvalidOperationException($"HEIC encoding via {tool} failed: {result.Error}");
                 }
             }
             finally
@@ -648,12 +643,11 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        private static class WicHeifHelper
+        internal static class WicHeifHelper
         {
             private static readonly Guid CLSID_WICImagingFactory = new("cacaf262-9370-4615-a13b-9f5539da4c0a");
             private static readonly Guid IID_IWICImagingFactory = new("ec5ec8a9-c395-4314-9c77-54d7a935ff70");
             private static readonly Guid GUID_ContainerFormatHeif = new("e1e62521-6787-405b-a339-500715b5763f");
-            private static readonly Guid GUID_WICPixelFormat24bppBGR = new("6fddc324-4e03-4bfe-b185-3d77768dc90c");
             private static readonly Guid GUID_WICPixelFormat32bppBGRA = new("6fddc324-4e03-4bfe-b185-3d77768dc90f");
 
             private const uint CLSCTX_INPROC_SERVER = 1;
@@ -700,10 +694,65 @@ namespace Fujify.Services.PhotoEditor
             private delegate int CreateBitmapFromMemoryDelegate(IntPtr self, uint w, uint h, ref Guid pixelFormat, uint cbStride, uint cbBufferSize, [In] byte[] buffer, out IntPtr bitmap);
 
             [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-            private delegate int FrameWritePixelsDelegate(IntPtr self, uint lineCount, uint cbStride, uint cbBufferSize, [In] byte[] pixels);
-
-            [UnmanagedFunctionPointer(CallingConvention.StdCall)]
             private delegate int FrameWriteSourceDelegate(IntPtr self, IntPtr bitmapSource, IntPtr rect);
+
+            // IPropertyBag2::Write is slot 4 (after QueryInterface, AddRef, Release, Read).
+            [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+            private delegate int PropertyBagWriteDelegate(
+                IntPtr self, uint cProperties, IntPtr pPropBag, IntPtr pVarValue);
+
+            [StructLayout(LayoutKind.Sequential)]
+            private struct PropBag2
+            {
+                public uint dwType;      // PROPBAG2_TYPE_DATA
+                public ushort vt;        // VT_R4
+                public ushort cfType;
+                public uint dwHint;
+                public IntPtr pstrName;
+                public Guid clsid;
+            }
+
+            [StructLayout(LayoutKind.Explicit, Size = 24)]
+            private struct VariantFloat
+            {
+                [FieldOffset(0)] public ushort vt;      // VT_R4
+                [FieldOffset(8)] public float fltVal;   // union starts at offset 8
+            }
+
+            private const ushort VT_R4 = 4;
+            private const uint PROPBAG2_TYPE_DATA = 1;
+
+            private static void WriteImageQuality(IntPtr propBag, int quality)
+            {
+                IntPtr name = Marshal.StringToCoTaskMemUni("ImageQuality");
+                IntPtr propPtr = Marshal.AllocHGlobal(Marshal.SizeOf<PropBag2>());
+                IntPtr valuePtr = Marshal.AllocHGlobal(Marshal.SizeOf<VariantFloat>());
+                try
+                {
+                    var prop = new PropBag2
+                    {
+                        dwType = PROPBAG2_TYPE_DATA,
+                        vt = VT_R4,
+                        pstrName = name
+                    };
+                    Marshal.StructureToPtr(prop, propPtr, false);
+                    var value = new VariantFloat
+                    {
+                        vt = VT_R4,
+                        fltVal = Math.Clamp(quality, 0, 100) / 100f
+                    };
+                    Marshal.StructureToPtr(value, valuePtr, false);
+                    CheckHr(
+                        GetVtbl<PropertyBagWriteDelegate>(propBag, 4)(propBag, 1, propPtr, valuePtr),
+                        "PropertyBag.Write(ImageQuality)");
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(valuePtr);
+                    Marshal.FreeHGlobal(propPtr);
+                    Marshal.FreeCoTaskMem(name);
+                }
+            }
 
             private static T GetVtbl<T>(IntPtr comPtr, int slot) where T : Delegate
             {
@@ -756,6 +805,7 @@ namespace Fujify.Services.PhotoEditor
                     CheckHr(GetVtbl<CreateEncoderDelegate>(factory, 8)(factory, ref container, IntPtr.Zero, out encoder), "CreateEncoder(HEIF)");
                     CheckHr(GetVtbl<EncoderInitDelegate>(encoder, 3)(encoder, stream, WICBitmapEncoderNoCache), "Encoder.Initialize");
                     CheckHr(GetVtbl<EncoderCreateFrameDelegate>(encoder, 10)(encoder, out frame, out propBag), "Encoder.CreateNewFrame");
+                    WriteImageQuality(propBag, quality);
 
                     // Frame initialization & size
                     CheckHr(GetVtbl<FrameInitDelegate>(frame, 3)(frame, propBag), "Frame.Initialize");

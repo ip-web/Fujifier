@@ -47,6 +47,7 @@ namespace Fujify.Views
         private EventHandler<Avalonia.Controls.Platform.InputPaneStateEventArgs>? _inputPaneStateChangedHandler;
         private Action<bool>? _bannerVisibilityChangedHandler;
         private EventHandler<Fujify.Services.LicenseStatus>? _licenseChangedHandler;
+        private MainViewModelModalSubscription? _viewModelModalSubscription;
         private Window? _attachedWindow;
         private EventHandler? _windowActivatedHandler;
         private EventHandler? _windowDeactivatedHandler;
@@ -75,6 +76,11 @@ namespace Fujify.Views
         {
             base.OnAttachedToVisualTree(e);
             DetachTrackedHandlers();
+            if (DataContext is MainViewModel vmShell)
+            {
+                vmShell.AttachEvents();
+                AttachViewModelPropertyChanged(vmShell);
+            }
 
             _prefPanel = this.FindControl<Grid>("PreferencesSlidePanel");
             _aboutPanel = this.FindControl<Grid>("AboutSlidePanel");
@@ -199,6 +205,13 @@ namespace Fujify.Views
 
         private void DetachTrackedHandlers()
         {
+            DetachViewModelPropertyChanged();
+
+            if (DataContext is MainViewModel vmShell)
+            {
+                vmShell.DetachEvents();
+            }
+
             if (_attachedInsetsManager != null && _safeAreaChangedHandler != null)
             {
                 _attachedInsetsManager.SafeAreaChanged -= _safeAreaChangedHandler;
@@ -538,6 +551,18 @@ namespace Fujify.Views
             if (_prefPanel != null)
             {
                 bool isOpen = vm.IsPreferencesModal;
+                if (isOpen)
+                {
+                    // The hidden panel used to bind DataContext to the lazy Preferences property,
+                    // which built the view model (LUT scan + device refresh) at startup. Assign it
+                    // here, before the panel becomes visible, so the open animation and all
+                    // compiled bindings still have a data context on the first frame.
+                    var prefRoot = this.FindControl<Grid>("PreferencesRootGrid");
+                    if (prefRoot != null && !ReferenceEquals(prefRoot.DataContext, vm.Preferences))
+                    {
+                        prefRoot.DataContext = vm.Preferences;
+                    }
+                }
                 UpdatePanelState(_prefPanel, isOpen, width, animated, ref _prefPanelCts);
             }
 
@@ -615,16 +640,10 @@ namespace Fujify.Views
         protected override void OnDataContextChanged(System.EventArgs e)
         {
             base.OnDataContextChanged(e);
+            DetachViewModelPropertyChanged();
             if (DataContext is MainViewModel vm)
             {
-                vm.PropertyChanged += (s, args) =>
-                {
-                    if (args.PropertyName == nameof(MainViewModel.IsPreferencesModal) ||
-                        args.PropertyName == nameof(MainViewModel.IsAboutModal))
-                    {
-                        UpdateSlidePanels(animated: true);
-                    }
-                };
+                AttachViewModelPropertyChanged(vm);
 
                 if (Bounds.Width > 0)
                 {
@@ -637,6 +656,18 @@ namespace Fujify.Views
                 }
                 UpdateSlidePanels(animated: false);
             }
+        }
+
+        private void AttachViewModelPropertyChanged(MainViewModel vm)
+        {
+            _viewModelModalSubscription ??= new MainViewModelModalSubscription(
+                () => UpdateSlidePanels(animated: true));
+            _viewModelModalSubscription.Attach(vm);
+        }
+
+        private void DetachViewModelPropertyChanged()
+        {
+            _viewModelModalSubscription?.Detach();
         }
 
         private void View_DragEnter(object? sender, DragEventArgs e)

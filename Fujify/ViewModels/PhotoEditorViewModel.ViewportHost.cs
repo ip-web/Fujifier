@@ -22,6 +22,7 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Threading;
+using Fujify.Common;
 using Fujify.Services.PhotoEditor;
 using static Fujify.Services.PhotoEditor.GreyCardNative;
 
@@ -103,19 +104,23 @@ namespace Fujify.ViewModels
             }
             else
             {
-                Dispatcher.UIThread.Post(() => ViewportHostStatus = text);
+                UiDispatch.Post(() => ViewportHostStatus = text);
             }
         }
 
         /// <summary>Release the native device deterministically: the
-        /// editor closed, the image changed or the mode switched.</summary>
-        public void DisposeViewportHost()
+        /// editor closed, the image changed or the mode switched. Returns the
+        /// teardown task so a caller that owns the source image can release it
+        /// only after the viewport device is gone; the view detach ignores it.</summary>
+        public Task DisposeViewportHost()
         {
             GreyCardViewportHost? host = _viewportHost;
             _viewportHost = null;
             _viewportHostResolved = false;
             _viewportHostCpuReason = null;
-            host?.Dispose();
+            if (host == null) return Task.CompletedTask;
+            host.Dispose();
+            return host.TeardownTask;
         }
 
         public void SuspendViewportHost(string reason = "viewport suspended")
@@ -146,7 +151,8 @@ namespace Fujify.ViewModels
 
         private readonly record struct ViewportHostAttempt(
             PreviewFrame? Frame, bool Superseded, string? Fallback,
-            bool Warming = false, ViewportHostRequest? WarmRequest = null);
+            bool Warming = false, ViewportHostRequest? WarmRequest = null,
+            GreyCardViewportHost? Host = null);
 
         private int _viewportWarmWaiterActive;
 
@@ -172,12 +178,15 @@ namespace Fujify.ViewModels
                 {
                     Interlocked.Exchange(ref _viewportWarmWaiterActive, 0);
                 }
-                if (!ReferenceEquals(_viewportHost, host) || _viewportHostSuspended ||
-                    SelectedPhoto == null || IsDecoding || _suppressRender || _isExplicitSliderDrag)
+                UiDispatch.Post(() =>
                 {
-                    return;
-                }
-                ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
+                    if (!ReferenceEquals(_viewportHost, host) || _viewportHostSuspended ||
+                        SelectedPhoto == null || IsDecoding || _suppressRender || _isExplicitSliderDrag)
+                    {
+                        return;
+                    }
+                    ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
+                });
             });
         }
 
@@ -327,7 +336,7 @@ namespace Fujify.ViewModels
             string reason = result.FallbackReason ?? "the viewport is unavailable";
             SetViewportHostStatus(result.Status);
             return new ViewportHostAttempt(
-                null, false, reason, result.Warming, result.Warming ? request : null);
+                null, false, reason, result.Warming, result.Warming ? request : null, host);
         }
     }
 }

@@ -368,5 +368,17 @@ namespace Fujify.Services
         AppSettings Settings { get; }
         void Save();
         void Load();
+
+        /// <summary>
+        /// Persists the current settings after a short debounce so a burst of UI
+        /// changes (typing a suffix, dragging a camera slider) writes the file once.
+        /// Implementations without a debounce may keep saving immediately.
+        /// </summary>
+        void SaveDebounced() => Save();
+
+        /// <summary>Writes a pending debounced save immediately, if there is one.</summary>
+        void FlushPendingSave()
+        {
+        }
     }
 }

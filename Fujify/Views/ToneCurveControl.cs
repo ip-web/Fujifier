@@ -42,6 +42,7 @@ namespace Fujify.Views
         private readonly List<ToneCurvePoint> _points = [new(0f, 0f), new(1f, 1f)];
         private int _dragIndex = -1;
         private int _hoverIndex = -1;
+        private const float MinPointSpacing = 0.015f;
 
         public IReadOnlyList<ToneCurvePoint>? CurvePoints
         {
@@ -79,17 +80,74 @@ namespace Fujify.Views
         {
             if (_dragIndex >= 0) return; // Don't fight active pointer drag
             _points.Clear();
-            var src = CurvePoints;
-            if (src != null && src.Count >= 2)
-            {
-                _points.AddRange(src);
-            }
-            else
-            {
-                _points.Add(new ToneCurvePoint(0f, 0f));
-                _points.Add(new ToneCurvePoint(1f, 1f));
-            }
+            _points.AddRange(SanitizeCurvePoints(CurvePoints));
             InvalidateVisual();
+        }
+
+        /// <summary>
+        /// Sorts externally supplied curve points, keeps only finite values in
+        /// [0,1], drops duplicates and enforces the minimum X spacing the drag
+        /// and insert logic rely on. A valid curve is returned unchanged.
+        /// </summary>
+        internal static List<ToneCurvePoint> SanitizeCurvePoints(IReadOnlyList<ToneCurvePoint>? src)
+        {
+            var fallback = new List<ToneCurvePoint> { new(0f, 0f), new(1f, 1f) };
+            if (src == null || src.Count < 2) return fallback;
+
+            var sorted = new List<ToneCurvePoint>(src.Count);
+            foreach (var p in src)
+            {
+                if (!float.IsFinite(p.X) || !float.IsFinite(p.Y)) continue;
+                sorted.Add(new ToneCurvePoint(Math.Clamp(p.X, 0f, 1f), Math.Clamp(p.Y, 0f, 1f)));
+            }
+            if (sorted.Count < 2) return fallback;
+
+            sorted.Sort((a, b) => a.X.CompareTo(b.X));
+
+            // The control's endpoints are fixed at X=0 and X=1.
+            if (sorted[0].X > 1e-4f) sorted.Insert(0, new ToneCurvePoint(0f, sorted[0].Y));
+            else sorted[0] = new ToneCurvePoint(0f, sorted[0].Y);
+            if (sorted[^1].X < 1f - 1e-4f) sorted.Add(new ToneCurvePoint(1f, sorted[^1].Y));
+            else sorted[^1] = new ToneCurvePoint(1f, sorted[^1].Y);
+
+            var deduped = new List<ToneCurvePoint>(sorted.Count) { sorted[0] };
+            for (int i = 1; i < sorted.Count; i++)
+            {
+                if (sorted[i].X - deduped[^1].X > 1e-5f) deduped.Add(sorted[i]);
+                else deduped[^1] = sorted[i];
+            }
+
+            var result = new List<ToneCurvePoint>(deduped.Count) { deduped[0] };
+            for (int i = 1; i < deduped.Count - 1; i++)
+            {
+                var p = deduped[i];
+                if (p.X - result[^1].X >= MinPointSpacing && 1f - p.X >= MinPointSpacing)
+                {
+                    result.Add(p);
+                }
+            }
+
+            if (deduped[^1].X - result[^1].X >= MinPointSpacing) result.Add(deduped[^1]);
+            else result[^1] = deduped[^1];
+            return result;
+        }
+
+        /// <summary>
+        /// Clamps a dragged interior point between its neighbours. Returns false
+        /// (and parks at the midpoint) for a legacy curve that has no room, so
+        /// Math.Clamp can never throw from the pointer handler.
+        /// </summary>
+        internal static bool TryClampToneCurveDragX(float nx, float prevX, float nextX, out float clampedX)
+        {
+            float minX = prevX + MinPointSpacing;
+            float maxX = nextX - MinPointSpacing;
+            if (minX > maxX)
+            {
+                clampedX = (prevX + nextX) * 0.5f;
+                return false;
+            }
+            clampedX = Math.Clamp(nx, minX, maxX);
+            return true;
         }
 
         public override void Render(DrawingContext context)
@@ -242,8 +300,8 @@ namespace Fujify.Views
                 // Insert sorted while preserving monotonic gap
                 int insertAt = 1;
                 while (insertAt < _points.Count && _points[insertAt].X < nx) insertAt++;
-                float minX = _points[insertAt - 1].X + 0.015f;
-                float maxX = insertAt < _points.Count ? _points[insertAt].X - 0.015f : 0.985f;
+                float minX = _points[insertAt - 1].X + MinPointSpacing;
+                float maxX = insertAt < _points.Count ? _points[insertAt].X - MinPointSpacing : 1f - MinPointSpacing;
                 if (minX <= maxX)
                 {
                     nx = Math.Clamp(nx, minX, maxX);
@@ -290,9 +348,8 @@ namespace Fujify.Views
             }
             else
             {
-                float minX = _points[_dragIndex - 1].X + 0.015f;
-                float maxX = _points[_dragIndex + 1].X - 0.015f;
-                _points[_dragIndex] = new ToneCurvePoint(Math.Clamp(nx, minX, maxX), ny);
+                TryClampToneCurveDragX(nx, _points[_dragIndex - 1].X, _points[_dragIndex + 1].X, out float clampedX);
+                _points[_dragIndex] = new ToneCurvePoint(clampedX, ny);
             }
 
             InvalidateVisual();

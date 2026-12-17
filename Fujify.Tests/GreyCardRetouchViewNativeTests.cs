@@ -53,11 +53,11 @@ namespace Fujify.Tests
             string name, int steps, float straighten, bool flip,
             float cropW, float cropH, float cropL, float cropT)
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             using var engine = new GreyCardRenderEngine();
             using IOpenImage image = await engine.OpenAsync(
@@ -107,7 +107,7 @@ namespace Fujify.Tests
             });
 
             var request = new RenderPreviewRequest(
-                TargetWidth: canvasW, TargetHeight: canvasH, UseFullResolution: true);
+                TargetWidth: canvasW, TargetHeight: canvasH);
             PreviewFrame beforeFrame = await RenderFrameAsync(engine, image, neutral, lift, request);
             PreviewFrame afterFrame = await RenderFrameAsync(engine, image, patched, lift, request);
             byte[] before = beforeFrame.BgraBytes;

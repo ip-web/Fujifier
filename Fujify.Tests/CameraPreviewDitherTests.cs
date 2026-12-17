@@ -500,7 +500,7 @@ namespace Fujify.Tests
         public void AndroidPreviewShaders_UseTheSharedOrderedThresholdInEveryOutputPass()
         {
             string? root = GreyCardGroundTruthSupport.FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
 
             string main = File.ReadAllText(Path.Combine(root, "Fujify.Android", "AndroidCameraPreviewGlView.cs"));
             string tone = File.ReadAllText(Path.Combine(root, "Fujify.Android", "AndroidCameraPreviewGlView.Tone.cs"));

@@ -18,10 +18,14 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Fujify.Services.PhotoEditor;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -34,15 +38,44 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class GreyCardMaskTests
     {
+        private readonly ITestOutputHelper _output;
+
+        public GreyCardMaskTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         [Fact]
         public void WrapperSendsAndClearsOnAConstructedEngine()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             using var engine = new GreyCardRenderEngine();
             Assert.False(engine.HasMasks);
             engine.SetMasks(SampleSet());
             Assert.True(engine.HasMasks);
             engine.ClearMasks();
+            Assert.False(engine.HasMasks);
+        }
+
+        [Fact]
+        public void AZeroOpacityMaskLeavesTheEngineWithoutMasks()
+        {
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            using var engine = new GreyCardRenderEngine();
+            var mask = new ImageMask { Id = "faded", Opacity = 0f };
+            mask.Components.Add(new MaskComponent
+            {
+                Type = MaskComponentType.LinearGradient,
+                StartX = 0f,
+                StartY = 0f,
+                EndX = 1f,
+                EndY = 1f
+            });
+            var (set, _) = GreyCardMaskConverter.Convert(
+                new List<ImageMask> { mask }, new RawEditParameters(), 1500, 1000);
+            Assert.Empty(set.Masks);
+
+            engine.SetMasks(set);
             Assert.False(engine.HasMasks);
         }
 
@@ -53,6 +86,57 @@ namespace Fujify.Tests
             GreyCardMaskSet actual = GreyCardMaskSet.FromJson(expected.ToJson());
 
             AssertSameSet(expected, actual);
+        }
+
+        [Fact]
+        public void FromJsonRejectsNullCollectionsAndAMissingVersion()
+        {
+            // Every non-nullable collection can be written as JSON null,
+            // which System.Text.Json stores as null.
+            Assert.Throws<JsonException>(() =>
+                GreyCardMaskSet.FromJson("{\"version\":1,\"masks\":null}"));
+            Assert.Throws<JsonException>(() => GreyCardMaskSet.FromJson(
+                "{\"version\":1,\"masks\":[{\"id\":1,\"name\":\"a\",\"mask\":null,\"look\":{}}]}"));
+            Assert.Throws<JsonException>(() => GreyCardMaskSet.FromJson(
+                "{\"version\":1,\"masks\":[{\"id\":1,\"name\":\"a\",\"mask\":{\"components\":null},\"look\":{}}]}"));
+            Assert.Throws<JsonException>(() => GreyCardMaskSet.FromJson(
+                "{\"version\":1,\"masks\":[{\"id\":1,\"name\":\"a\",\"mask\":{\"components\":[{\"shape\":{\"kind\":\"brush\",\"strokes\":null}}]},\"look\":{}}]}"));
+            Assert.Throws<JsonException>(() => GreyCardMaskSet.FromJson(
+                "{\"version\":1,\"masks\":[{\"id\":1,\"name\":\"a\",\"mask\":{\"components\":[{\"shape\":{\"kind\":\"brush\",\"strokes\":[{\"points\":null}]}}]},\"look\":{}}]}"));
+
+            // An absent version must not silently mean 1.
+            Assert.Throws<JsonException>(() => GreyCardMaskSet.FromJson("{\"masks\":[]}"));
+        }
+
+        [Fact]
+        public void FromJsonCapsCollectionsAndRanges()
+        {
+            GreyCardMaskSet many = SampleSet();
+            while (many.Masks.Count <= GreyCardMaskSet.MaxMasks)
+            {
+                many.Masks.Add(new GreyCardMaskEntry { Id = (ulong)many.Masks.Count + 1 });
+            }
+            Assert.Throws<JsonException>(() => GreyCardMaskSet.FromJson(many.ToJson()));
+
+            var far = SampleSet();
+            var brush = (GreyCardBrushMaskShape)far.Masks[0].Mask.Components[2].Shape;
+            brush.Strokes.Add(new GreyCardMaskStroke(
+                GreyCardMaskStrokeOp.Add,
+                new[] { new GreyCardMaskPoint(500.0, 0.0) },
+                0.05));
+            Assert.Throws<JsonException>(() => GreyCardMaskSet.FromJson(far.ToJson()));
+
+            var mismatched = SampleSet();
+            var stroke = new GreyCardMaskStroke(
+                GreyCardMaskStrokeOp.Add,
+                new[] { new GreyCardMaskPoint(0.1, 0.1), new GreyCardMaskPoint(0.2, 0.2) },
+                0.05)
+            {
+                Pressures = new List<double> { 1.0 }
+            };
+            ((GreyCardBrushMaskShape)mismatched.Masks[0].Mask.Components[2].Shape)
+                .Strokes.Add(stroke);
+            Assert.Throws<JsonException>(() => GreyCardMaskSet.FromJson(mismatched.ToJson()));
         }
 
         [Fact]
@@ -81,7 +165,7 @@ namespace Fujify.Tests
         [Fact]
         public void AbiAcceptsAValidSetAndClears()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             IntPtr engine = CreateEngine();
             try
             {
@@ -102,7 +186,7 @@ namespace Fujify.Tests
         [Fact]
         public void AbiRejectsInvalidJsonWithAMessage()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             IntPtr engine = CreateEngine();
             try
             {
@@ -144,11 +228,42 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void AbiVersionIsNine()
+        public void AbiVersionIsTen()
         {
-            Assert.Equal(9u, GreyCardNative.AbiVersion);
-            if (!GreyCardNative.IsAvailable) return;
-            Assert.Equal(9u, GreyCardNative.gc_abi_version());
+            Assert.Equal(10u, GreyCardNative.AbiVersion);
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            Assert.Equal(10u, GreyCardNative.gc_abi_version());
+        }
+
+        [Fact]
+        public void TheAbiConstantMatchesTheRustSource()
+        {
+            string? root = TestPaths.FindRepoRoot();
+            if (!TestRequirements.RepoRoot(_output, root)) return;
+            string source = File.ReadAllText(Path.Combine(root, "native", "greycard_ffi", "src", "lib.rs"));
+            var match = Regex.Match(source, @"GC_ABI_VERSION: u32 = (\d+);");
+            Assert.True(match.Success, "GC_ABI_VERSION not found in greycard_ffi's lib.rs");
+            Assert.Equal(GreyCardNative.AbiVersion, uint.Parse(match.Groups[1].Value));
+        }
+
+        [Fact]
+        public void AnOldAbiVersionIsRejected()
+        {
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            var options = new GreyCardNative.GcEngineOptions
+            {
+                StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcEngineOptions>(),
+                AbiVersion = GreyCardNative.AbiVersion - 1
+            };
+            byte[] error = new byte[4096];
+            int code = GreyCardNative.gc_engine_create(
+                ref options, out IntPtr engine, error, (UIntPtr)error.Length);
+            Assert.Equal(GreyCardNative.ErrAbi, code);
+            if (code == GreyCardNative.Ok && engine != IntPtr.Zero)
+            {
+                GreyCardNative.gc_engine_destroy(engine);
+            }
+            Assert.False(string.IsNullOrWhiteSpace(GreyCardNative.ErrorText(error)));
         }
 
         private static string AssertRejected(IntPtr engine, string json)

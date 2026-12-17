@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,12 +27,45 @@ namespace Fujify.Services
 {
     public class ProcessRunner : IProcessRunner
     {
+        /// <summary>Default upper bound for a synchronous child process (five minutes).</summary>
+        public static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(5);
+
+        private readonly TimeSpan _timeout;
+
+        public ProcessRunner() : this(DefaultTimeout)
+        {
+        }
+
+        public ProcessRunner(TimeSpan timeout)
+        {
+            if (timeout <= TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(nameof(timeout), "The process timeout must be finite and positive.");
+            }
+
+            _timeout = timeout;
+        }
+
+        /// <summary>Upper bound applied by the synchronous Run overloads.</summary>
+        public TimeSpan Timeout => _timeout;
+
         public (int ExitCode, string Output, string Error) Run(string fileName, string arguments)
+            => RunCore(CreateStartInfo(fileName, arguments, null));
+
+        public (int ExitCode, string Output, string Error) Run(string fileName, IReadOnlyList<string> arguments)
+            => RunCore(CreateStartInfo(fileName, null, arguments));
+
+        public Task<(int ExitCode, string Output, string Error)> RunAsync(string fileName, string arguments, CancellationToken cancellationToken = default)
+            => RunAsyncCore(CreateStartInfo(fileName, arguments, null), cancellationToken);
+
+        public Task<(int ExitCode, string Output, string Error)> RunAsync(string fileName, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
+            => RunAsyncCore(CreateStartInfo(fileName, null, arguments), cancellationToken);
+
+        private static ProcessStartInfo CreateStartInfo(string fileName, string? arguments, IReadOnlyList<string>? argumentList)
         {
             var processInfo = new ProcessStartInfo
             {
                 FileName = fileName,
-                Arguments = arguments,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
@@ -39,6 +73,23 @@ namespace Fujify.Services
                 WindowStyle = ProcessWindowStyle.Hidden
             };
 
+            if (argumentList != null)
+            {
+                foreach (string argument in argumentList)
+                {
+                    processInfo.ArgumentList.Add(argument);
+                }
+            }
+            else
+            {
+                processInfo.Arguments = arguments ?? string.Empty;
+            }
+
+            return processInfo;
+        }
+
+        private (int ExitCode, string Output, string Error) RunCore(ProcessStartInfo processInfo)
+        {
             try
             {
                 using var process = Process.Start(processInfo);
@@ -50,8 +101,27 @@ namespace Fujify.Services
                 var outputTask = process.StandardOutput.ReadToEndAsync();
                 var errorTask = process.StandardError.ReadToEndAsync();
 
+                int timeoutMilliseconds = (int)Math.Min(int.MaxValue, Math.Ceiling(_timeout.TotalMilliseconds));
+                if (!process.WaitForExit(timeoutMilliseconds))
+                {
+                    TryKillProcessTree(process);
+                    try { process.WaitForExit(5000); } catch { }
+
+                    // Give the redirected readers a bounded chance to drain the killed tree's pipes.
+                    try
+                    {
+                        Task.WaitAll(new Task[] { outputTask, errorTask }, TimeSpan.FromSeconds(2));
+                    }
+                    catch
+                    {
+                        // The timeout result below is the useful error even if a reader was aborted.
+                    }
+
+                    string timeoutError = $"Process timed out after {_timeout.TotalSeconds:0.###} s and was terminated.";
+                    return (-1, TryGetOutput(outputTask), timeoutError);
+                }
+
                 Task.WaitAll(outputTask, errorTask);
-                process.WaitForExit();
 
                 return (process.ExitCode, outputTask.Result, errorTask.Result);
             }
@@ -61,19 +131,35 @@ namespace Fujify.Services
             }
         }
 
-        public async Task<(int ExitCode, string Output, string Error)> RunAsync(string fileName, string arguments, CancellationToken cancellationToken = default)
+        private static string TryGetOutput(Task<string> outputTask)
         {
-            var processInfo = new ProcessStartInfo
+            try
             {
-                FileName = fileName,
-                Arguments = arguments,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden
-            };
+                return outputTask.IsCompleted ? outputTask.Result : string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
 
+        private static void TryKillProcessTree(Process process)
+        {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+            }
+            catch
+            {
+                // Ignore the race with a process that exits while we are killing it.
+            }
+        }
+
+        private static async Task<(int ExitCode, string Output, string Error)> RunAsyncCore(ProcessStartInfo processInfo, CancellationToken cancellationToken)
+        {
             try
             {
                 using var process = Process.Start(processInfo);
@@ -84,17 +170,7 @@ namespace Fujify.Services
 
                 using var reg = cancellationToken.Register(() =>
                 {
-                    try
-                    {
-                        if (!process.HasExited)
-                        {
-                            process.Kill(entireProcessTree: true);
-                        }
-                    }
-                    catch
-                    {
-                        // Ignore race condition on exit
-                    }
+                    TryKillProcessTree(process);
                 });
 
                 var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);

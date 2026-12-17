@@ -29,6 +29,7 @@ using Fujify.Services.Camera.Spektrafilm;
 using Fujify.Services.PhotoEditor;
 using Fujify.ViewModels;
 using SkiaSharp;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -43,6 +44,13 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public sealed class SpektrafilmCaptureGradingTests
     {
+        private readonly ITestOutputHelper _output;
+
+        public SpektrafilmCaptureGradingTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         private const int N = 65;
         private const string NegativeFilm = "kodak_portra_400";
         private const string PositiveFilm = "fujifilm_provia_100f";
@@ -228,7 +236,7 @@ namespace Fujify.Tests
         [Fact]
         public void NonDefaultTuningChangesTheComposedCubeAndRoutingMatches()
         {
-            if (!SpektrafilmNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "Spektrafilm", SpektrafilmNative.IsAvailable, SpektrafilmNative.LoadError)) return;
 
             SpektrafilmOptions defaults = SpektrafilmOptions.CreateDefault();
             Assert.True(SpektrafilmService.Instance.TryComposePreviewLut(
@@ -410,7 +418,7 @@ namespace Fujify.Tests
         [Fact]
         public void RealEngineComposeFlowsIntoTheCaptureCube()
         {
-            if (!SpektrafilmNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "Spektrafilm", SpektrafilmNative.IsAvailable, SpektrafilmNative.LoadError)) return;
 
             Assert.True(SpektrafilmService.Instance.TryComposePreviewLut(
                 NegativeFilm, SpektrafilmService.DefaultPaperId,

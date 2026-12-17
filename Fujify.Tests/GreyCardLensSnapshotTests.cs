@@ -21,6 +21,7 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using Fujify.Services.PhotoEditor;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -32,6 +33,13 @@ namespace Fujify.Tests
     [Trait("Category", "Native")]
     public class GreyCardLensSnapshotTests
     {
+        private readonly ITestOutputHelper _output;
+
+        public GreyCardLensSnapshotTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         [Fact]
         public void ManifestAndShippedAssetsAgree()
         {
@@ -61,10 +69,11 @@ namespace Fujify.Tests
         [Fact]
         public void NativeDatabaseLoadsTheSnapshot()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? directory = LensfunDataService.EnsureInstalled();
             Assert.NotNull(directory);
-            LensfunDataService.Snapshot manifest = LensfunDataService.ReadManifest()!;
+            LensfunDataService.Snapshot? manifest = LensfunDataService.ReadManifest();
+            Assert.NotNull(manifest);
 
             var options = new GreyCardNative.GcEngineOptions
             {
@@ -97,7 +106,7 @@ namespace Fujify.Tests
         [Fact]
         public void AnIncompleteDirectoryIsRejected()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string empty = Path.Combine(Path.GetTempPath(), "fujify-empty-lensfun-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(empty);
             try

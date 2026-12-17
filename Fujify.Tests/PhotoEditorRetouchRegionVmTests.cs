@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -26,6 +26,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Fujify.Common;
 using Fujify.Models;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
@@ -49,14 +50,14 @@ namespace Fujify.Tests
         public PhotoEditorRetouchRegionVmTests(ITestOutputHelper output) => _output = output;
 
         [Fact]
-        public void MovingASpotChangesOnlyTheDirtyRectOfTheSameBitmap()
+        public void MovingASpotChangesOnlyTheDirtyRectOfTheSwappedBitmap()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
-            EnsureAvalonia();
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
+            AvaloniaTestHost.EnsureInitialized();
 
             using var engine = new GreyCardRenderEngine();
             // The test pumps Avalonia's dispatcher itself, as the timing
@@ -92,14 +93,37 @@ namespace Fujify.Tests
                 vm.SelectedPhoto!.EditParameters.Spots[0].Points =
                     [new MaskStrokePoint(0.43f, 0.44f)];
                 var sw = Stopwatch.StartNew();
-                Run(vm);
+                // Capture the shown bitmap whenever a UI action is posted: until
+                // the swap runs it must still be the untouched front buffer.
+                var frontSnapshots = new System.Collections.Generic.List<byte[]>();
+                UiDispatch.PostOverrideForTests = action =>
+                {
+                    WriteableBitmap? shown = vm.PreviewBitmap;
+                    if (shown != null && ReferenceEquals(shown, before))
+                    {
+                        frontSnapshots.Add(ReadBitmap(shown));
+                    }
+                    Dispatcher.UIThread.Post(action);
+                };
+                try
+                {
+                    Run(vm);
+                }
+                finally
+                {
+                    UiDispatch.PostOverrideForTests = null;
+                }
                 sw.Stop();
                 WriteableBitmap after = vm.PreviewBitmap!;
                 (int X, int Y, int W, int H)? dirty = vm.LastRetouchDirtyRect;
 
                 Assert.Equal(1, engine.RetouchRegionRenders);
                 Assert.NotNull(dirty);
-                Assert.Same(before, after);
+                // The worker composites into a back buffer and swaps it in on the
+                // UI thread: the front bitmap was never written before that swap.
+                Assert.NotSame(before, after);
+                Assert.NotEmpty(frontSnapshots);
+                Assert.All(frontSnapshots, snapshot => Assert.Equal(beforeBytes, snapshot));
                 byte[] afterBytes = ReadBitmap(after);
                 long changed = 0;
                 long changedOutside = 0;
@@ -166,13 +190,8 @@ engine);
                 .GetField("_renderGeneration", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .GetValue(vm)!;
             var task = (Task)method.Invoke(vm, new object?[] { gen, false, false })!;
-            var sw = Stopwatch.StartNew();
-            while (!task.IsCompleted && sw.Elapsed < TimeSpan.FromSeconds(120))
-            {
-                try { Dispatcher.UIThread.RunJobs(); } catch { }
-                Thread.Yield();
-            }
-            try { Dispatcher.UIThread.RunJobs(); } catch { }
+            DispatcherTestPump.WaitUntil(
+                () => task.IsCompleted, TimeSpan.FromSeconds(120), "RenderActivePreviewAsync");
             if (task.IsFaulted) throw task.Exception!;
             // Cancel the idle whole-frame settle the incremental update
             // scheduled; the test is the incremental result.
@@ -184,12 +203,8 @@ engine);
                     .GetField("_retouchSettleTask", BindingFlags.Instance | BindingFlags.NonPublic)?
                     .GetValue(vm) is Task settleTask)
             {
-                var wait = Stopwatch.StartNew();
-                while (!settleTask.IsCompleted && wait.Elapsed < TimeSpan.FromSeconds(30))
-                {
-                    try { Dispatcher.UIThread.RunJobs(); } catch { }
-                    Thread.Yield();
-                }
+                DispatcherTestPump.WaitUntil(
+                    () => settleTask.IsCompleted, TimeSpan.FromSeconds(30), "retouch settle task");
             }
         }
 
@@ -213,17 +228,10 @@ engine);
             field.SetValue(vm, value);
         }
 
-        private static bool _avaloniaReady;
-
-        private static void EnsureAvalonia()
-        {
-            if (_avaloniaReady) return;
-            _avaloniaReady = true;
-            try { Fujify.Program.BuildAvaloniaApp().SetupWithoutStarting(); } catch { }
-        }
-
         private static string? FindRepoRoot()
         {
+            string? envRoot = Environment.GetEnvironmentVariable("FUJIFY_TEST_RAW_ROOT");
+            if (!string.IsNullOrWhiteSpace(envRoot)) return envRoot;
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
             while (dir != null)
             {
@@ -237,33 +245,6 @@ engine);
             return null;
         }
 
-        private sealed class NoopMetadataService : IMetadataService
-        {
-            public string GetCameraMakeAndModel(string filePath) => "Test Camera";
-            public int GetOrientation(string filePath) => 1;
-            public ExifData? GetExifData(string filePath) => null;
-            public MetadataResult InjectFujifilmMetadata(
-                string dngFilePath, string? outputFolder, bool createBackup, bool isOriginallyDng,
-                string? customOutputFilePath = null, string targetUniqueCameraModel = "Fujifilm X-T5",
-                string? sourceRawFilePath = null) => throw new NotSupportedException();
-            public Task<MetadataResult> InjectFujifilmMetadataAsync(
-                string dngFilePath, string? outputFolder, bool createBackup, bool isOriginallyDng,
-                string? customOutputFilePath = null, string targetUniqueCameraModel = "Fujifilm X-T5",
-                string? sourceRawFilePath = null, CancellationToken cancellationToken = default) =>
-                throw new NotSupportedException();
-            public void CleanupTemporaryFiles(string dngFilePath, bool useOutputPath, bool createBackup, bool isOriginallyDng) { }
-        }
 
-        private sealed class NoopDialogService : IDialogService
-        {
-            public Task ShowMessageAsync(Avalonia.Controls.Window? owner, string title, string message, bool isSuccess = true) => Task.CompletedTask;
-            public Task<bool> ShowConfirmationAsync(Avalonia.Controls.Window? owner, string title, string message, string? confirmText = null, string? cancelText = null) => Task.FromResult(false);
-            public Task<FileConflictResolution> PromptFileConflictAsync(Avalonia.Controls.Window? owner, string destinationFilePath) => Task.FromResult(new FileConflictResolution(ConflictChoice.Skip));
-            public Task<System.Collections.Generic.IReadOnlyList<string>> ShowOpenFileDialogAsync(Avalonia.Controls.Window? owner, string title, bool allowMultiple = true) => Task.FromResult<System.Collections.Generic.IReadOnlyList<string>>(Array.Empty<string>());
-            public Task<System.Collections.Generic.IReadOnlyList<string>> ShowOpenFolderFilesDialogAsync(Avalonia.Controls.Window? owner, string title, System.Collections.Generic.IReadOnlyCollection<string>? supportedExtensions) => Task.FromResult<System.Collections.Generic.IReadOnlyList<string>>(Array.Empty<string>());
-            public Task<string?> ShowFolderBrowserDialogAsync(Avalonia.Controls.Window? owner, string title) => Task.FromResult<string?>(null);
-            public Task ShowPreferencesDialogAsync(Avalonia.Controls.Window? owner) => Task.CompletedTask;
-            public Task ShowAboutDialogAsync(Avalonia.Controls.Window? owner) => Task.CompletedTask;
-        }
     }
 }

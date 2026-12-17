@@ -63,8 +63,9 @@ Fujifier runs natively across desktop and mobile devices:
 ### 🗜️ Lossless DNG Compression
 - Compress converted DNG files with lossless compression algorithms to save storage space without losing a single bit of image data or dynamic range.
 
-### 🌍 Global Multilingual Support (12 Languages)
+### 🌍 Global Multilingual Support (11 Machine-Translated Languages, Human Review Pending)
 - Dynamic runtime language switching between **English**, **Français**, **Español**, **Deutsch**, **Italiano**, **日本語 (Japanese)**, **中文 (Simplified Chinese)**, **Português**, **한국어 (Korean)**, **Nederlands**, **Русский (Russian)**, and **Polski**.
+- English is the source language. The other eleven languages cover every localizable string, but they are machine translated and have **not** been reviewed by a human yet; the language picker marks them with an **MT** badge. `Fujify/Localization/translation-review.json` tracks which strings are reviewed and which are still machine translated.
 
 ---
 

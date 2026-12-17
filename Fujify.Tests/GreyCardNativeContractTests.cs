@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -18,8 +18,10 @@
  */
 
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
@@ -41,7 +43,7 @@ namespace Fujify.Tests
         [Fact]
         public void AbiVersionAndPing()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             Assert.Equal(GreyCardNative.AbiVersion, GreyCardNative.gc_abi_version());
             Assert.Equal(GreyCardNative.PingValue, GreyCardNative.gc_ping());
         }
@@ -49,7 +51,7 @@ namespace Fujify.Tests
         [Fact]
         public void BuildFingerprintMatchesTheCheckedInSource()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             Assert.NotNull(GreyCardNative.ExpectedBuildFingerprint);
             Assert.True(
                 GreyCardNative.VerifyBuildFingerprint(out string? expected, out string? actual),
@@ -60,7 +62,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task ErrorBufferOnMissingFile()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             await using var engine = new GreyCardRenderEngine();
             Assert.True(engine.Capabilities.IsAvailable);
             var ex = await Assert.ThrowsAsync<InvalidOperationException>(
@@ -72,9 +74,10 @@ namespace Fujify.Tests
         public async Task PreviewBufferTooSmallReportsRequiredSize()
         {
             string? root = FindRepoRoot();
-            if (root == null || !GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw, new RenderOpenOptions(DecodeFullResolution: true));
@@ -114,7 +117,8 @@ namespace Fujify.Tests
         public async Task OpenMetadataMatchesFujifyDecode()
         {
             string? root = FindRepoRoot();
-            if (root == null || !GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
 
             foreach (string name in new[] { "Canon-EOS-D60.CRW", "Fujifilm-X-T4.RAF" })
             {
@@ -146,9 +150,10 @@ namespace Fujify.Tests
         public async Task ReducedOpenHoldsLessThanFullAndMetadataHoldsNothing(string name)
         {
             string? root = FindRepoRoot();
-            if (root == null || !GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", name);
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
             await using var engine = new GreyCardRenderEngine();
             using var full = await engine.OpenAsync(raw, new RenderOpenOptions(DecodeFullResolution: true));
@@ -181,11 +186,11 @@ namespace Fujify.Tests
         public async Task FactoryUsesGreyCardPreviewWhenNativeIsPresent()
         {
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
 
             await using var engine = RenderEngineFactory.Create();
             Assert.True(engine.Capabilities.IsAvailable);
@@ -198,6 +203,52 @@ namespace Fujify.Tests
                 0f, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint,
                 new RenderPreviewRequest());
             Assert.True(frame.BgraBytes.Length > 0);
+        }
+
+        [Fact]
+        public async Task ImageDisposeWaitsForTheNativeGate()
+        {
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            string? root = FindRepoRoot();
+            if (!TestRequirements.RepoRoot(_output, root)) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
+
+            await using var engine = new GreyCardRenderEngine();
+            var opened = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 256));
+            var image = Assert.IsType<GreyCardOpenImage>(opened);
+            object gate = engine.NativeGateForTests;
+
+            var finished = new ManualResetEventSlim();
+            var thread = new Thread(() =>
+            {
+                image.Dispose();
+                finished.Set();
+            })
+            {
+                IsBackground = true
+            };
+
+            lock (gate)
+            {
+                thread.Start();
+                // Wait until the dispose thread is actually blocked on the
+                // gate (a thread waiting on a Monitor reports WaitSleepJoin).
+                var watch = Stopwatch.StartNew();
+                while ((thread.ThreadState & System.Threading.ThreadState.WaitSleepJoin) == 0 &&
+                       watch.ElapsedMilliseconds < 10_000)
+                {
+                    Thread.Yield();
+                }
+                Assert.True(
+                    (thread.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0,
+                    $"Dispose thread is {thread.ThreadState}, not blocked on the gate.");
+                Assert.False(finished.IsSet,
+                    "Dispose released the image while a native pass held the gate.");
+            }
+
+            Assert.True(finished.Wait(TimeSpan.FromSeconds(30)));
+            thread.Join();
         }
 
         private static string Normalize(string text)

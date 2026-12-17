@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,6 +20,47 @@ namespace Fujify.Tests
             public AppSettings Settings { get; } = new();
             public void Save() { }
             public void Load() { }
+        }
+
+        private sealed class ThrowingHandler : HttpMessageHandler
+        {
+            private readonly Exception _exception;
+
+            public ThrowingHandler(Exception exception) => _exception = exception;
+
+            protected override Task<HttpResponseMessage> SendAsync(
+                HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return Task.FromException<HttpResponseMessage>(
+                        new OperationCanceledException(cancellationToken));
+                }
+                return Task.FromException<HttpResponseMessage>(_exception);
+            }
+        }
+
+        [Fact]
+        public async Task CheckForUpdateAsync_Cancelled_PropagatesOperationCanceledException()
+        {
+            using var client = new HttpClient(new ThrowingHandler(new OperationCanceledException()));
+            var service = new UpdateService(new MockSettingsService(), client);
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => service.CheckForUpdateAsync(force: true));
+        }
+
+        [Fact]
+        public async Task CheckForUpdateAsync_NetworkFailure_ReturnsFailureResult()
+        {
+            using var client = new HttpClient(new ThrowingHandler(new HttpRequestException("offline")));
+            var service = new UpdateService(new MockSettingsService(), client);
+
+            var result = await service.CheckForUpdateAsync(force: true);
+
+            Assert.False(result.Success);
+            Assert.False(result.IsUpdateAvailable);
+            Assert.Contains("Could not retrieve the update manifest", result.ErrorMessage);
         }
 
         [Theory]
@@ -75,73 +117,28 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void ParseReleaseJson_ValidGitHubPayload_ParsesReleaseAndAssets()
+        public void UpdateInfo_IsInstallerAvailable_RequiresDigest()
         {
-            string json = @"{
-                ""tag_name"": ""v2.2.0"",
-                ""name"": ""Fujifier 2.2.0 - Supercharged Performance"",
-                ""body"": ""### What's Changed\n* Added autoupdater\n* Improved DNG conversion speed"",
-                ""html_url"": ""https://github.com/ip-web/Fujifier/releases/tag/v2.2.0"",
-                ""published_at"": ""2026-10-24T12:00:00Z"",
-                ""draft"": false,
-                ""assets"": [
-                    {
-                        ""name"": ""Fujifier-v2.2.0-Setup.exe"",
-                        ""browser_download_url"": ""https://github.com/ip-web/Fujifier/releases/download/v2.2.0/Fujifier-v2.2.0-Setup.exe"",
-                        ""size"": 45000000,
-                        ""content_type"": ""application/vnd.microsoft.portable-executable""
-                    },
-                    {
-                        ""name"": ""Fujifier-v2.2.0-linux-x64.tar.gz"",
-                        ""browser_download_url"": ""https://github.com/ip-web/Fujifier/releases/download/v2.2.0/Fujifier-v2.2.0-linux-x64.tar.gz"",
-                        ""size"": 38000000,
-                        ""content_type"": ""application/gzip""
-                    }
-                ]
-            }";
-
-            var updateInfo = UpdateService.ParseReleaseJson(json);
-
-            Assert.NotNull(updateInfo);
-            Assert.Equal("v2.2.0", updateInfo.TagName);
-            Assert.Equal(new Version(2, 2, 0), updateInfo.Version);
-            Assert.Equal("2.2.0", updateInfo.VersionString);
-            Assert.Equal("Fujifier 2.2.0 - Supercharged Performance", updateInfo.Title);
-            Assert.Contains("Added autoupdater", updateInfo.ReleaseNotes);
-            Assert.Equal("https://github.com/ip-web/Fujifier/releases/tag/v2.2.0", updateInfo.ReleaseUrl);
-            Assert.NotNull(updateInfo.PublishedAt);
-            Assert.Equal(2, updateInfo.Assets.Count);
-
-            if (OperatingSystem.IsWindows())
+            var withoutDigest = new UpdateInfo
             {
-                Assert.NotNull(updateInfo.MatchingAsset);
-                Assert.Equal("Fujifier-v2.2.0-Setup.exe", updateInfo.MatchingAsset.Name);
-                Assert.True(updateInfo.IsInstallerAvailable);
-                Assert.Equal("42.9 MB", updateInfo.MatchingAsset.FormattedSize);
-            }
-        }
+                MatchingAsset = new UpdateAsset
+                {
+                    Name = "Fujifier-Setup.exe",
+                    DownloadUrl = "https://fujifier.cc/updates/Fujifier-Setup.exe"
+                }
+            };
+            Assert.False(withoutDigest.IsInstallerAvailable);
 
-        [Fact]
-        public void ParseReleaseJson_DraftRelease_IsIgnoredAndReturnsNull()
-        {
-            string draftJson = @"{
-                ""tag_name"": ""v2.2.0"",
-                ""draft"": true,
-                ""assets"": []
-            }";
-
-            var updateInfo = UpdateService.ParseReleaseJson(draftJson);
-            Assert.Null(updateInfo);
-        }
-
-        [Theory]
-        [InlineData("")]
-        [InlineData("   ")]
-        [InlineData("{ invalid json }")]
-        public void ParseReleaseJson_MalformedOrEmpty_ReturnsNull(string invalidJson)
-        {
-            var updateInfo = UpdateService.ParseReleaseJson(invalidJson);
-            Assert.Null(updateInfo);
+            var withDigest = new UpdateInfo
+            {
+                MatchingAsset = new UpdateAsset
+                {
+                    Name = "Fujifier-Setup.exe",
+                    DownloadUrl = "https://fujifier.cc/updates/Fujifier-Setup.exe",
+                    Sha256Digest = new string('a', 64)
+                }
+            };
+            Assert.True(withDigest.IsInstallerAvailable);
         }
 
         [Fact]
@@ -311,34 +308,54 @@ namespace Fujify.Tests
         {
             var settings = new MockSettingsService();
             var service = new UpdateService(settings);
+            Version assemblyVersion = typeof(UpdateService).Assembly.GetName().Version!;
+            var expected = new Version(
+                assemblyVersion.Major,
+                assemblyVersion.Minor,
+                Math.Max(0, assemblyVersion.Build));
 
-            Assert.NotNull(service.CurrentVersion);
-            Assert.True(service.CurrentVersion >= new Version(2, 0, 0));
-            Assert.False(string.IsNullOrWhiteSpace(service.CurrentVersionString));
+            Assert.Equal(expected, service.CurrentVersion);
+            Assert.Equal($"{expected.Major}.{expected.Minor}.{expected.Build}", service.CurrentVersionString);
         }
 
         [Fact]
         public void SettingsService_UpdateSettingsProperties_ArePersisted()
         {
-            var settings = new MockSettingsService();
-            Assert.True(settings.Settings.CheckForUpdatesOnStartup);
-            Assert.Null(settings.Settings.SkippedVersion);
-            Assert.Null(settings.Settings.LastUpdateCheck);
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_update_settings_{Guid.NewGuid():N}");
+            string settingsPath = Path.Combine(tempDir, "settings.json");
+            try
+            {
+                var settings = new SettingsService(settingsPath);
+                Assert.True(settings.Settings.CheckForUpdatesOnStartup);
+                Assert.Null(settings.Settings.SkippedVersion);
+                Assert.Null(settings.Settings.LastUpdateCheck);
 
-            settings.Settings.CheckForUpdatesOnStartup = false;
-            settings.Settings.SkippedVersion = "2.2.0";
-            var now = DateTime.UtcNow;
-            settings.Settings.LastUpdateCheck = now;
+                settings.Settings.CheckForUpdatesOnStartup = false;
+                settings.Settings.SkippedVersion = "2.2.0";
+                var now = DateTime.UtcNow;
+                settings.Settings.LastUpdateCheck = now;
+                settings.Save();
 
-            Assert.False(settings.Settings.CheckForUpdatesOnStartup);
-            Assert.Equal("2.2.0", settings.Settings.SkippedVersion);
-            Assert.Equal(now, settings.Settings.LastUpdateCheck);
+                var reloaded = new SettingsService(settingsPath);
+                Assert.False(reloaded.Settings.CheckForUpdatesOnStartup);
+                Assert.Equal("2.2.0", reloaded.Settings.SkippedVersion);
+                Assert.Equal(now, reloaded.Settings.LastUpdateCheck);
+            }
+            finally
+            {
+                try
+                {
+                    if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+                }
+                catch { }
+            }
         }
 
         [Fact]
         public async Task ShowUpdateAvailableModalAsync_PopulatesModalPropertiesAndLinks()
         {
-            var vm = new MainViewModel();
+            using var settings = new TempSettingsService();
+            var vm = new MainViewModel(settingsService: settings, licenseService: new MockLicenseService());
             var updateInfo = new UpdateInfo
             {
                 TagName = "v2.2.0",
@@ -384,8 +401,9 @@ namespace Fujify.Tests
         [Fact]
         public async Task ShowUpdateAvailableModalAsync_WaitsForActiveFreeTierModalToFinish()
         {
+            using var settings = new TempSettingsService();
             var mockLicense = new MockLicenseService { IsPro = false, DelaySeconds = 15 };
-            var vm = new MainViewModel(licenseService: mockLicense);
+            var vm = new MainViewModel(settingsService: settings, licenseService: mockLicense);
 
             var updateInfo = new UpdateInfo
             {
@@ -400,14 +418,12 @@ namespace Fujify.Tests
             Assert.True(vm.IsFreeTierDelayModal);
             Assert.Equal("FreeTierDelay", vm.ModalType);
 
-            // Trigger update available check in background while free tier is active
-            var updateTask = Task.Run(async () =>
-            {
-                await vm.ShowUpdateAvailableModalAsync(updateInfo);
-            });
+            // Trigger update available check while free tier is active. The call
+            // runs synchronously up to its first wait, so reaching the assertion
+            // does not depend on a timer.
+            var updateTask = vm.ShowUpdateAvailableModalAsync(updateInfo);
 
             // While delay is active, ModalType should NOT be immediately overwritten to UpdateAvailable
-            await Task.Delay(100);
             Assert.Equal("FreeTierDelay", vm.ModalType);
             Assert.True(vm.IsFreeTierDelayModal);
 
@@ -466,7 +482,7 @@ namespace Fujify.Tests
             public Task<IReadOnlyList<Fujify.Models.LicenseDeviceDto>> FetchRegisteredDevicesAsync() => Task.FromResult<IReadOnlyList<Fujify.Models.LicenseDeviceDto>>(Array.Empty<Fujify.Models.LicenseDeviceDto>());
             public Task<bool> LogoutAccountAsync() => Task.FromResult(true);
             public Task<LicenseActivationResult> VerifyCurrentLicenseAsync(bool forceNetwork = false) => Task.FromResult(new LicenseActivationResult(true));
-            public bool VerifyLicenseKey(string licenseKey, out string? email, out string? error) { email = null; error = null; return true; }
+            public bool IsLicenseKeyFormatValid(string licenseKey, out string? email, out string? error) { email = null; error = null; return true; }
         }
     }
 }

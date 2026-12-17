@@ -4,6 +4,7 @@
              xmlns:models="clr-namespace:Fujify.Models;assembly=Fujifier"
              xmlns:views="clr-namespace:Fujify.Views;assembly=Fujifier"
              xmlns:controls="clr-namespace:Fujify.Controls;assembly=Fujifier"
+             xmlns:common="using:Fujify.Common"
              xmlns:loc="using:Fujify.Localization"
              x:Class="Fujify.Views.MainView"
              x:DataType="vm:MainViewModel"
@@ -67,17 +68,17 @@
                                 IsVisible="{Binding ShowMacCaptionButtons}"
                                 WindowDecorationProperties.ElementRole="User">
                         <!-- Close Button -->
-                        <Button x:Name="MacCloseButton" Classes="mac-caption close" Click="TitleBar_Close_Click"
+                        <Button x:Name="MacCloseButton" Classes="mac-caption close" Click="TitleBar_Close_Click" AutomationProperties.Name="{loc:Loc Close}"
                                 WindowDecorationProperties.ElementRole="CloseButton">
                             <TextBlock Classes="mac-glyph" Text="✕" FontSize="7" Foreground="#4D0000"/>
                         </Button>
                         <!-- Minimize Button -->
-                        <Button x:Name="MacMinimizeButton" Classes="mac-caption minimize" Click="TitleBar_Minimize_Click"
+                        <Button x:Name="MacMinimizeButton" Classes="mac-caption minimize" Click="TitleBar_Minimize_Click" AutomationProperties.Name="{loc:Loc Minimize}"
                                 WindowDecorationProperties.ElementRole="MinimizeButton">
                             <TextBlock Classes="mac-glyph" Text="—" FontSize="8" Margin="0,-1,0,0" Foreground="#5C3B00"/>
                         </Button>
                         <!-- Maximize / Zoom Button -->
-                        <Button x:Name="MacMaximizeButton" Classes="mac-caption maximize" Click="TitleBar_Maximize_Click"
+                        <Button x:Name="MacMaximizeButton" Classes="mac-caption maximize" Click="TitleBar_Maximize_Click" AutomationProperties.Name="{loc:Loc Maximize}"
                                 WindowDecorationProperties.ElementRole="MaximizeButton">
                             <TextBlock Classes="mac-glyph" Text="+" FontSize="9" Margin="0,-1,0,0" Foreground="#0A4D14"/>
                         </Button>
@@ -92,19 +93,19 @@
                     <StackPanel x:Name="CaptionButtonsPanel" Grid.Column="2" Orientation="Horizontal" Spacing="0" VerticalAlignment="Stretch" HorizontalAlignment="Right"
                                 IsVisible="{Binding ShowWindowsCaptionButtons}">
                         <!-- Minimize Button -->
-                        <Button x:Name="TitleBarMinimizeButton" Classes="win-caption" Click="TitleBar_Minimize_Click"
+                        <Button x:Name="TitleBarMinimizeButton" Classes="win-caption" Click="TitleBar_Minimize_Click" AutomationProperties.Name="{loc:Loc Minimize}"
                                 Cursor="Arrow"
                                 WindowDecorationProperties.ElementRole="MinimizeButton">
                             <TextBlock Text="&#x2014;" FontSize="10" VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False"/>
                         </Button>
                         <!-- Maximize / Restore Button -->
-                        <Button x:Name="TitleBarMaximizeButton" Classes="win-caption" Click="TitleBar_Maximize_Click"
+                        <Button x:Name="TitleBarMaximizeButton" Classes="win-caption" Click="TitleBar_Maximize_Click" AutomationProperties.Name="{loc:Loc Maximize}"
                                 Cursor="Arrow"
                                 WindowDecorationProperties.ElementRole="MaximizeButton">
                             <TextBlock x:Name="TitleBarMaximizeGlyph" Text="&#x25A2;" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False"/>
                         </Button>
                         <!-- Close Button -->
-                        <Button x:Name="TitleBarCloseButton" Classes="win-caption close" Click="TitleBar_Close_Click"
+                        <Button x:Name="TitleBarCloseButton" Classes="win-caption close" Click="TitleBar_Close_Click" AutomationProperties.Name="{loc:Loc Close}"
                                 Cursor="Arrow"
                                 WindowDecorationProperties.ElementRole="CloseButton">
                             <TextBlock Text="&#x2715;" FontSize="10" VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False"/>
@@ -237,7 +238,7 @@
                                                         </StackPanel>
 
                                                         <!-- Remove Action -->
-                                                        <Button Grid.Column="3" Content="✕"
+                                                        <Button Grid.Column="3" Content="✕" AutomationProperties.Name="{loc:Loc RemoveFromBatch}"
                                                                 Command="{Binding RemoveCommand}"
                                                                 CommandParameter="{Binding}"
                                                                 IsVisible="{Binding !$parent[UserControl].((vm:MainViewModel)DataContext).IsMultiSelectMode}"
@@ -275,7 +276,7 @@
                                                          Foreground="{DynamicResource AppAccentBrush}"
                                                          Background="Transparent" ZIndex="10"/>
 
-                                            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8" VerticalAlignment="Center">
+                                            <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8" VerticalAlignment="Center">
                                                 <Button Grid.Column="0" Command="{Binding ToggleMobileSidebarCommand}"
                                                         Background="Transparent" BorderThickness="0" Padding="2,0"
                                                         HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Cursor="Hand"
@@ -304,11 +305,17 @@
                                                 </Button>
 
                                                 <Button Grid.Column="2" Content="{Binding ProcessButtonContent}" Command="{Binding ProcessCommand}"
-                                                        IsEnabled="{Binding CanProcessOrStop}"
-                                                        Classes.obsidian-primary="{Binding !IsProcessing}"
-                                                        Classes.stop-btn="{Binding IsProcessing}"
+                                                        IsEnabled="{Binding CanProcess}"
+                                                        Classes="obsidian-primary"
                                                         ToolTip.Tip="{Binding ProcessButtonTooltip}"
                                                         Height="36" Padding="16,0" FontSize="12.5" FontWeight="SemiBold" CornerRadius="18"
+                                                        VerticalAlignment="Center"/>
+
+                                                <Button Grid.Column="3" Content="{Binding CancelButtonContent}" Command="{Binding StopCommand}"
+                                                        IsVisible="{Binding IsProcessing}"
+                                                        Classes="stop-btn"
+                                                        ToolTip.Tip="{Binding CancelButtonTooltip}"
+                                                        Height="36" Padding="14,0" FontSize="12.5" FontWeight="SemiBold" CornerRadius="18"
                                                         VerticalAlignment="Center"/>
                                             </Grid>
                                         </Grid>
@@ -376,7 +383,7 @@
                                                         FontSize="11.5" Content="+ Folder"
                                                         ToolTip.Tip="Add folder to Library catalog"/>
 
-                                                <Button Command="{Binding Library.RefreshLibraryCommand}"
+                                                <Button Command="{Binding Library.RefreshLibraryCommand}" AutomationProperties.Name="Refresh catalog folders"
                                                         IsVisible="{Binding ShowPhoneLibraryScreen}"
                                                         Classes="obsidian-icon" Width="34" Height="34" CornerRadius="17"
                                                         ToolTip.Tip="Refresh catalog folders">
@@ -390,14 +397,14 @@
                                                         Content="{loc:Loc Clear}" FontSize="11.5"
                                                         ToolTip.Tip="{loc:Loc TooltipClearQueue}"/>
 
-                                                <Button Command="{Binding OpenAboutCommand}"
+                                                <Button Command="{Binding OpenAboutCommand}" AutomationProperties.Name="{loc:Loc About}"
                                                         Classes="obsidian-icon" Width="34" Height="34" CornerRadius="17"
                                                         ToolTip.Tip="{loc:Loc About}">
                                                     <PathIcon Data="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"
                                                               Width="15" Height="15" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                                 </Button>
 
-                                                <Button Command="{Binding OpenPreferencesCommand}"
+                                                <Button Command="{Binding OpenPreferencesCommand}" AutomationProperties.Name="{loc:Loc Settings}"
                                                         Classes="obsidian-icon" Width="34" Height="34" CornerRadius="17"
                                                         ToolTip.Tip="{loc:Loc Settings}">
                                                     <PathIcon Data="M 12 15 A 3 3 0 1 0 12 9 A 3 3 0 1 0 12 15 M 19.4 15 a 1.65 1.65 0 0 0 .33 1.82 l .06 .06 a 2 2 0 1 1 -2.83 2.83 l -.06 -.06 a 1.65 1.65 0 0 0 -1.82 -.33 1.65 1.65 0 0 0 -1 1.51 V 21 a 2 2 0 1 1 -4 0 v -.09 A 1.65 1.65 0 0 0 9 19.4 a 1.65 1.65 0 0 0 -1.82 .33 l -.06 .06 a 2 2 0 1 1 -2.83 -2.83 l .06 -.06 a 1.65 1.65 0 0 0 .33 -1.82 1.65 1.65 0 0 0 -1.51 -1 H 3 a 2 2 0 1 1 0 -4 h .09 A 1.65 1.65 0 0 0 4.6 9 a 1.65 1.65 0 0 0 -.33 -1.82 l -.06 -.06 a 2 2 0 1 1 2.83 -2.83 l .06 .06 a 1.65 1.65 0 0 0 1.82 .33 H 9 a 1.65 1.65 0 0 0 1 -1.51 V 3 a 2 2 0 1 1 4 0 v .09 a 1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82 -.33 l .06 -.06 a 2 2 0 1 1 2.83 2.83 l -.06 .06 a 1.65 1.65 0 0 0 -.33 1.82 V 9 a 1.65 1.65 0 0 0 1.51 1 H 21 a 2 2 0 1 1 0 4 h -.09 a 1.65 1.65 0 0 0 -1.51 1 Z"
@@ -408,7 +415,7 @@
 
                                         <!-- Multi-Selection Mode Header -->
                                         <Grid IsVisible="{Binding IsMultiSelectMode}" ColumnDefinitions="Auto,*,Auto,Auto" VerticalAlignment="Center">
-                                            <Button Grid.Column="0" Command="{Binding ExitMultiSelectModeCommand}"
+                                            <Button Grid.Column="0" Command="{Binding ExitMultiSelectModeCommand}" AutomationProperties.Name="Exit multi-selection"
                                                     Classes="obsidian-icon" Width="34" Height="34" CornerRadius="17">
                                                 <TextBlock Text="✕" FontSize="13" FontWeight="Bold" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                             </Button>
@@ -536,7 +543,7 @@
                                                                 <Border Grid.Column="2" Background="{DynamicResource AppGlassPillBrush}" CornerRadius="8" Padding="6,2" VerticalAlignment="Center">
                                                                     <TextBlock Text="{Binding CountLabel}" FontSize="10" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                                                 </Border>
-                                                                <Button Grid.Column="3" Content="✕" IsVisible="{Binding IsRoot}"
+                                                                <Button Grid.Column="3" Content="✕" IsVisible="{Binding IsRoot}" AutomationProperties.Name="{loc:Loc Delete}"
                                                                         Command="{Binding $parent[UserControl].((vm:LibraryViewModel)DataContext).RemoveFolderCommand}"
                                                                         CommandParameter="{Binding}"
                                                                         Background="Transparent" BorderThickness="0" Width="22" Height="22" Padding="0"
@@ -696,7 +703,7 @@
                                     <!-- Right Actions: About Button + Preferences Button + Fold Down Button -->
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                         <!-- About Button -->
-                                        <Button Command="{Binding OpenAboutCommand}"
+                                        <Button Command="{Binding OpenAboutCommand}" AutomationProperties.Name="{loc:Loc About}"
                                                 Classes="secondary" Width="30" Height="30" CornerRadius="15" Padding="0"
                                                 HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                                                 ToolTip.Tip="{loc:Loc About}">
@@ -705,7 +712,7 @@
                                         </Button>
 
                                         <!-- Preferences Cog Button -->
-                                        <Button Command="{Binding OpenPreferencesCommand}"
+                                        <Button Command="{Binding OpenPreferencesCommand}" AutomationProperties.Name="{loc:Loc Settings}"
                                                 Classes="secondary" Width="30" Height="30" CornerRadius="15" Padding="0"
                                                 HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                                                 ToolTip.Tip="{loc:Loc Settings}">
@@ -714,7 +721,7 @@
                                         </Button>
 
                                         <!-- Fold Down Button -->
-                                        <Button Command="{Binding CloseMobileSidebarCommand}"
+                                        <Button Command="{Binding CloseMobileSidebarCommand}" AutomationProperties.Name="{loc:Loc TooltipFoldSidebar}"
                                                 Classes="secondary" Width="30" Height="30" CornerRadius="15" Padding="0"
                                                 HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                                                 ToolTip.Tip="{loc:Loc TooltipFoldSidebar}">
@@ -856,7 +863,7 @@
                                                                        TextTrimming="CharacterEllipsis" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center"/>
                                                         </Grid>
                                                     </Button>
-                                                    <Button Grid.Column="1" Content="✕" Command="{Binding ClearOutputFolderCommand}"
+                                                    <Button Grid.Column="1" Content="✕" Command="{Binding ClearOutputFolderCommand}" AutomationProperties.Name="{loc:Loc ResetToSourceFolder}"
                                                             IsVisible="{Binding HasCustomOutputFolder}"
                                                             Width="20" Height="20" Padding="0" Margin="4,0,0,0"
                                                             HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
@@ -1507,7 +1514,7 @@
                                                     <DataGridTemplateColumn Width="52" CanUserResize="False">
                                                         <DataGridTemplateColumn.CellTemplate>
                                                             <DataTemplate x:DataType="models:FileItem">
-                                                                <Button Content="✕"
+                                                                <Button Content="✕" AutomationProperties.Name="{loc:Loc RemoveFromBatch}"
                                                                         Command="{Binding RemoveCommand}"
                                                                         CommandParameter="{Binding}"
                                                                         Width="20" Height="20"
@@ -1647,7 +1654,7 @@
                                                                                        HorizontalAlignment="Center" TextAlignment="Center"
                                                                                        VerticalAlignment="Center"/>
                                                                         </Button>
-                                                                        <Button HorizontalAlignment="Right" Content="✕" Command="{Binding RemoveCommand}" CommandParameter="{Binding}"
+                                                                        <Button HorizontalAlignment="Right" Content="✕" Command="{Binding RemoveCommand}" CommandParameter="{Binding}" AutomationProperties.Name="{loc:Loc RemoveFromBatch}"
                                                                                 Width="20" Height="20" Padding="0"
                                                                                 HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                                                                                 Background="Transparent" Foreground="{DynamicResource AppTextSecondaryBrush}"
@@ -1757,7 +1764,7 @@
                                                         BoxShadow="0 4 14 0 #50000000"
                                                         ClipToBounds="True"
                                                         HorizontalAlignment="Right" VerticalAlignment="Bottom">
-                                                    <Button Command="{Binding ToggleQueueFabMenuCommand}"
+                                                    <Button Command="{Binding ToggleQueueFabMenuCommand}" AutomationProperties.Name="{loc:Loc TooltipAddPhotos}"
                                                             Classes="fab" Classes.open="{Binding IsQueueFabMenuOpen}"
                                                             Width="48" Height="48" CornerRadius="24"
                                                             Padding="0"
@@ -1947,7 +1954,7 @@
                                                                                TextTrimming="CharacterEllipsis" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center"/>
                                                                 </Grid>
                                                             </Button>
-                                                            <Button Grid.Column="1" Content="✕" Command="{Binding ClearOutputFolderCommand}"
+                                                            <Button Grid.Column="1" Content="✕" Command="{Binding ClearOutputFolderCommand}" AutomationProperties.Name="{loc:Loc ResetToSourceFolder}"
                                                                     IsVisible="{Binding HasCustomOutputFolder}"
                                                                     Width="20" Height="20" Padding="0" Margin="4,0,0,0"
                                                                     HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
@@ -2209,11 +2216,10 @@
                                 <TextBlock Text="{loc:Loc ProtectedFilesNotice}" FontSize="10"
                                            Foreground="{DynamicResource AppTextSecondaryBrush}" VerticalAlignment="Center"/>
 
-                                <!-- Studio Process / Stop Batch Action Button with centered text and sparkle / stop icon -->
+                                <!-- Studio Process action plus the explicit Cancel action shown while a batch runs -->
                                 <Button Command="{Binding ProcessCommand}"
-                                        IsEnabled="{Binding CanProcessOrStop}"
-                                        Classes.primary="{Binding !IsProcessing}"
-                                        Classes.stop-btn="{Binding IsProcessing}"
+                                        IsEnabled="{Binding CanProcess}"
+                                        Classes="primary"
                                         Height="42" Padding="20,0" CornerRadius="21"
                                         VerticalAlignment="Center" ToolTip.Tip="{Binding ProcessButtonTooltip}">
                                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Center">
@@ -2224,6 +2230,11 @@
                                                   Foreground="{Binding ProcessButtonForegroundBrush}" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </Button>
+                                <Button Content="{Binding CancelButtonContent}" Command="{Binding StopCommand}"
+                                        IsVisible="{Binding IsProcessing}"
+                                        Classes="stop-btn"
+                                        Height="42" Padding="20,0" CornerRadius="21"
+                                        VerticalAlignment="Center" ToolTip.Tip="{Binding CancelButtonTooltip}"/>
                             </StackPanel>
                         </Grid>
                     </Border>
@@ -2244,14 +2255,15 @@
                 </Transitions>
             </Grid.Transitions>
 
-            <Grid x:Name="PreferencesRootGrid" RowDefinitions="Auto,*" DataContext="{Binding Preferences}">
+            <Grid x:Name="PreferencesRootGrid" RowDefinitions="Auto,*" x:DataType="vm:PreferencesViewModel"
+                  DataContext="{x:Null}">
                 <!-- Navigation Top Bar -->
                 <Border x:Name="PreferencesHeaderBar" Grid.Row="0"
                         Background="{DynamicResource AppHeaderBrush}"
                         BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1"
                         Padding="16,10">
                     <Grid ColumnDefinitions="Auto,*,Auto">
-                        <Button Grid.Column="0" Command="{Binding CancelCommand}"
+                        <Button Grid.Column="0" Command="{Binding CloseCommand}"
                                 Classes="obsidian-chip" Height="34" Padding="12,0" CornerRadius="17">
                             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                                 <TextBlock Text="‹" FontSize="17" FontWeight="Bold" Margin="0,-2,0,0" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
@@ -2303,6 +2315,13 @@
                                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                                     <TextBlock Text="{Binding NativeName}" FontWeight="SemiBold" Foreground="{DynamicResource AppTextPrimaryBrush}" VerticalAlignment="Center"/>
                                                     <TextBlock Text="{Binding DisplayName, StringFormat='({0})'}" FontSize="11" Foreground="{DynamicResource AppTextSecondaryBrush}" VerticalAlignment="Center"/>
+                                                    <Border IsVisible="{Binding IsMachineTranslated}"
+                                                            Background="{DynamicResource AppAccentSoftBrush}"
+                                                            CornerRadius="4" Padding="4,1" VerticalAlignment="Center"
+                                                            ToolTip.Tip="{loc:Loc LanguageMachineReviewPending}">
+                                                        <TextBlock Text="MT" FontSize="9" FontWeight="Bold"
+                                                                   Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                                    </Border>
                                                 </StackPanel>
                                             </DataTemplate>
                                         </ComboBox.ItemTemplate>
@@ -2779,7 +2798,7 @@
                                                                 CommandParameter="{Binding}">
                                                             <TextBlock Text="{Binding InputSpaceLabel}" FontSize="9.5" FontWeight="SemiBold"/>
                                                         </Button>
-                                                        <Button Grid.Column="2" Height="26" Width="26" Padding="0" CornerRadius="6"
+                                                        <Button Grid.Column="2" Height="26" Width="26" Padding="0" CornerRadius="6" AutomationProperties.Name="{loc:Loc Delete}"
                                                                 Background="#22EF4444" BorderThickness="0"
                                                                 Command="{Binding $parent[ItemsControl].((vm:PreferencesViewModel)DataContext).DeleteCustomLutCommand}"
                                                                 CommandParameter="{Binding}">
@@ -2843,7 +2862,7 @@
                                                                  MinHeight="36" Height="36" CornerRadius="8" Padding="8,2"
                                                                  VerticalContentAlignment="Center"/>
                                                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" IsVisible="{Binding IsNotRenaming}">
-                                                            <Button Classes="secondary" Width="36" Height="36" Padding="0" CornerRadius="8"
+                                                            <Button Classes="secondary" Width="36" Height="36" Padding="0" CornerRadius="8" AutomationProperties.Name="{loc:Loc CamSettingsRecipeRename}"
                                                                     Command="{Binding BeginRenameCommand}"
                                                                     HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
                                                                 <TextBlock Text="✎" FontSize="12"/>
@@ -2855,7 +2874,7 @@
                                                             <Button Classes="secondary" Height="36" Padding="10,0" CornerRadius="8" FontSize="11"
                                                                     Command="{Binding CancelRenameCommand}" Content="{loc:Loc Cancel}"/>
                                                         </StackPanel>
-                                                        <Button Grid.Column="2" Width="36" Height="36" Padding="0" CornerRadius="8" Margin="6,0,0,0"
+                                                        <Button Grid.Column="2" Width="36" Height="36" Padding="0" CornerRadius="8" Margin="6,0,0,0" AutomationProperties.Name="{loc:Loc Delete}"
                                                                 Background="#22EF4444" BorderThickness="0"
                                                                 Command="{Binding DeleteCommand}"
                                                                 HorizontalContentAlignment="Center" VerticalContentAlignment="Center">
@@ -3278,7 +3297,7 @@
                                                                                    ToolTip.Tip="{Binding FilePath}"/>
 
                                                                         <!-- Remove button -->
-                                                                        <Button Grid.Column="2" Content="✕"
+                                                                        <Button Grid.Column="2" Content="✕" AutomationProperties.Name="Remove container"
                                                                                 Command="{Binding RemoveCommand}"
                                                                                 Background="Transparent" BorderThickness="0"
                                                                                 Foreground="{DynamicResource AppTextSecondaryBrush}"
@@ -3546,7 +3565,7 @@
 
                         <!-- Bottom Action Buttons -->
                         <Grid ColumnDefinitions="*,*" Margin="0,8,0,16">
-                            <Button Grid.Column="0" Content="{loc:Loc Cancel}" Command="{Binding CancelCommand}" Classes="obsidian-secondary"
+                            <Button Grid.Column="0" Content="{loc:Loc Close}" Command="{Binding CloseCommand}" Classes="obsidian-secondary"
                                     Height="40" CornerRadius="20" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Margin="0,0,8,0"/>
                             <Button Grid.Column="1" Content="{loc:Loc Save}" Command="{Binding SaveCommand}" Classes="obsidian-primary"
                                     Height="40" CornerRadius="20" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Margin="8,0,0,0"/>
@@ -3596,7 +3615,7 @@
                         <StackPanel HorizontalAlignment="Center" Spacing="6">
                             <Image Source="/Assets/images/logoXL.png" Width="52" Height="52" HorizontalAlignment="Center"/>
                             <TextBlock Text="Fujifier" FontSize="19" FontWeight="SemiBold" Foreground="{DynamicResource AppTextPrimaryBrush}" HorizontalAlignment="Center"/>
-                            <TextBlock Text="Version 2.2.1 (Cross-Platform)" FontSize="11" 
+                            <TextBlock Text="{x:Static common:AppInfo.VersionText}" FontSize="11" 
                                        Foreground="{DynamicResource AppTextSecondaryBrush}" HorizontalAlignment="Center"/>
                         </StackPanel>
 
@@ -3985,11 +4004,14 @@
                                DataContext="{Binding Camera}"
                                ZIndex="450"/>
 
-        <!-- FULL-SCREEN MOBILE CAMERA GALLERY (Android / iPhone), above all phone screens -->
+        <!-- FULL-SCREEN CAMERA GALLERY (phone and tablet), above all phone screens -->
         <views:CameraGalleryView x:Name="MobileCameraGalleryView"
                                  Grid.Row="1"
-                                 IsVisible="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).ShowPhoneCameraGallery}"
+                                 IsVisible="{Binding $parent[UserControl].((vm:MainViewModel)DataContext).ShowCameraGallery}"
                                  DataContext="{Binding CameraGallery}"
                                  ZIndex="460"/>
+
+        <!-- Non-blocking save/metadata warnings, above every screen. -->
+        <controls:WarningToastHost ZIndex="1000"/>
     </Grid>
 </UserControl>

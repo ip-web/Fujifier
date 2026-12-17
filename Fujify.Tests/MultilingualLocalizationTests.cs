@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using Fujify.Localization;
@@ -173,12 +174,33 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void Fallback_ReturnsEnglishForMissingKeyInTargetLanguage()
+        public void Fallback_ReturnsTheKeyForAnUnknownKey()
         {
             LocalizationManager.Instance.SetLanguage("fr");
-            // If key is not in fr, it falls back to en
-            string res = LocalizationManager.Tr("AppTitle");
-            Assert.Equal("Fujifier", res);
+            // Every English key is translated in every language now, so the
+            // fallback chain is only observable for a key that exists nowhere.
+            Assert.Equal("__missing_key__", LocalizationManager.Tr("__missing_key__"));
+        }
+
+        [Fact]
+        public void Fallback_ReturnsEnglishWhenATargetLanguageKeyIsMissing()
+        {
+            var translations = RuntimeTranslations();
+            var french = translations["fr"];
+            const string key = "Settings";
+            Assert.True(french.TryGetValue(key, out string? original));
+
+            french.Remove(key);
+            try
+            {
+                LocalizationManager.Instance.SetLanguage("fr");
+                Assert.Equal(translations["en"][key], LocalizationManager.Tr(key));
+            }
+            finally
+            {
+                french[key] = original!;
+                LocalizationManager.Instance.SetLanguage("en");
+            }
         }
 
         [Fact]
@@ -288,7 +310,7 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void PreferencesViewModel_CancelRestoresOriginalLanguage()
+        public void PreferencesViewModel_CloseKeepsTheLiveLanguageAndPersistsIt()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), "FujifyTest_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tempDir);
@@ -306,11 +328,19 @@ namespace Fujify.Tests
                 };
                 Assert.Equal("es", LocalizationManager.Instance.CurrentLanguage);
 
-                vm.CancelCommand.Execute(null);
-                Assert.Equal("en", LocalizationManager.Instance.CurrentLanguage);
+                bool? closedWithSavedChanges = null;
+                vm.CloseAction = saved => closedWithSavedChanges = saved;
+                vm.CloseCommand.Execute(null);
+
+                // B2-002: Close is not a revert. The live language stays and the
+                // staged edit is persisted so nothing is silently discarded.
+                Assert.Equal("es", LocalizationManager.Instance.CurrentLanguage);
+                Assert.Equal("es", new SettingsService(settingsFile).Settings.Language);
+                Assert.Equal(false, closedWithSavedChanges);
             }
             finally
             {
+                LocalizationManager.Instance.SetLanguage("en");
                 if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
             }
         }
@@ -398,13 +428,30 @@ namespace Fujify.Tests
                     "Close", "Cancel", "Save", "Done", "GotIt", "GetPro", "BuyPro",
                     "NonWorkingCameras", "PartiallyWorkingCameras", "FreeTierDialogTitle",
                     "FileConflictTitle", "NewVersionAvailable", "Updates",
-                    "TrashFailedOriginalKept"
+                    "TrashFailedOriginalKept",
+                    "DownloadingUpdatePackage", "VerifyingUpdate", "UpdateVerificationFailed",
+                    "UpdateVerifiedReveal", "OpenDownloadFolder", "ViewReleasePage"
                 };
+
+                // Tr() falls back to English, so a missing translation would still
+                // return a non-empty value. Assert the key exists in the selected
+                // language dictionary itself.
+                var translationsField = typeof(LocalizationManager).GetField(
+                    "_translations",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                Assert.NotNull(translationsField);
+                var translations =
+                    (Dictionary<string, Dictionary<string, string>>)translationsField!.GetValue(LocalizationManager.Instance)!;
+                Assert.True(translations.TryGetValue(langCode, out var languageDictionary),
+                    $"Language '{langCode}' has no translation dictionary.");
 
                 foreach (var key in criticalKeys)
                 {
                     string val = LocalizationManager.Tr(key);
                     Assert.False(string.IsNullOrWhiteSpace(val), $"Key '{key}' was empty in language '{langCode}'");
+                    Assert.True(languageDictionary!.TryGetValue(key, out string? translated) &&
+                                !string.IsNullOrWhiteSpace(translated),
+                        $"Key '{key}' is missing from language '{langCode}' (English fallback is not a translation).");
                 }
             }
             finally
@@ -414,5 +461,14 @@ namespace Fujify.Tests
         }
 
         #endregion
+
+        private static Dictionary<string, Dictionary<string, string>> RuntimeTranslations()
+        {
+            var field = typeof(LocalizationManager).GetField(
+                "_translations",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.NotNull(field);
+            return (Dictionary<string, Dictionary<string, string>>)field!.GetValue(LocalizationManager.Instance)!;
+        }
     }
 }

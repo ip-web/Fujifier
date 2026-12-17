@@ -18,7 +18,9 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using Fujify.Common;
@@ -100,6 +102,181 @@ namespace Fujify.Tests
             }
         }
 
+        [Fact]
+        public void PathComparer_FollowsTheSameCaseSensitivity()
+        {
+            PathUtil.CaseSensitivityOverride = true;
+            try
+            {
+                var seen = new HashSet<string>(PathUtil.PathComparer)
+                {
+                    "/home/u/Photos/X.DNG"
+                };
+                Assert.True(seen.Add("/home/u/photos/X.DNG"));
+                Assert.False(seen.Add("/home/u/Photos/X.DNG"));
+            }
+            finally
+            {
+                PathUtil.CaseSensitivityOverride = null;
+            }
+
+            PathUtil.CaseSensitivityOverride = false;
+            try
+            {
+                var seen = new HashSet<string>(PathUtil.PathComparer)
+                {
+                    "/home/u/Photos/X.DNG"
+                };
+                Assert.False(seen.Add("/home/u/photos/X.DNG"));
+            }
+            finally
+            {
+                PathUtil.CaseSensitivityOverride = null;
+            }
+        }
+
+        [Fact]
+        public void CliCollectFiles_OnCaseSensitiveFileSystem_KeepsCaseDifferingInputs()
+        {
+            string dir = NewDir("cli");
+            string photos = Path.Combine(dir, "Photos");
+            Directory.CreateDirectory(photos);
+            string file = Path.Combine(photos, "X.DNG");
+            File.WriteAllBytes(file, Bytes("DNG"));
+            string caseDiffering = Path.Combine(dir, "photos", "X.DNG");
+            Assert.True(File.Exists(caseDiffering));
+
+            PathUtil.CaseSensitivityOverride = true;
+            try
+            {
+                List<string> collected = CliRunner.CollectFiles(new[] { file, caseDiffering });
+                Assert.Equal(2, collected.Count);
+                Assert.Equal(2, collected
+                    .Select(Path.GetFullPath)
+                    .Distinct(StringComparer.Ordinal)
+                    .Count());
+            }
+            finally
+            {
+                PathUtil.CaseSensitivityOverride = null;
+            }
+
+            PathUtil.CaseSensitivityOverride = false;
+            try
+            {
+                Assert.Single(CliRunner.CollectFiles(new[] { file, caseDiffering }));
+            }
+            finally
+            {
+                PathUtil.CaseSensitivityOverride = null;
+            }
+        }
+
+        [Fact]
+        public async Task RafPatchModel_OnCaseSensitiveFileSystem_TreatsCaseDifferingOutputAsADifferentFile()
+        {
+            string dir = NewDir("raf");
+            string photos = Path.Combine(dir, "Photos");
+            Directory.CreateDirectory(photos);
+            string source = Path.Combine(photos, "X.RAF");
+            byte[] original = Bytes("FAKE-RAF");
+            File.WriteAllBytes(source, original);
+            string output = Path.Combine(dir, "photos", "X.RAF");
+
+            PathUtil.CaseSensitivityOverride = true;
+            try
+            {
+                var service = new RafConverterService();
+                var result = await service.PatchModelAsync(source, output, "X-T5");
+
+                // The copy is attempted (the two paths are different files),
+                // and on this Windows host the case alias is the same file,
+                // so the copy fails before anything is patched.
+                Assert.False(result.Success);
+                Assert.StartsWith("Failed patching RAF model:", result.ErrorMessage);
+                Assert.Equal(original, File.ReadAllBytes(source));
+            }
+            finally
+            {
+                PathUtil.CaseSensitivityOverride = null;
+            }
+        }
+
+        [Fact]
+        public void DngMetadataEditor_OnCaseSensitiveFileSystem_DoesNotEditTheSourceInsteadOfTheOutput()
+        {
+            string dir = NewDir("dng");
+            string photos = Path.Combine(dir, "Photos");
+            Directory.CreateDirectory(photos);
+            string source = Path.Combine(photos, "X.DNG");
+            byte[] original = MinimalTiff();
+            File.WriteAllBytes(source, original);
+            string outputFolder = Path.Combine(dir, "photos");
+
+            PathUtil.CaseSensitivityOverride = true;
+            try
+            {
+                var result = DngMetadataEditor.InjectFujifilmMetadata(
+                    source,
+                    outputFolder,
+                    createBackup: false,
+                    isOriginallyDng: true,
+                    targetUniqueCameraModel: "Fujifilm X-T5");
+
+                Assert.False(result.Success);
+                Assert.Contains("Failed to prepare output file", result.ErrorMessage);
+                Assert.Equal(original, File.ReadAllBytes(source));
+            }
+            finally
+            {
+                PathUtil.CaseSensitivityOverride = null;
+            }
+        }
+
+        [Fact]
+        public void MetadataService_OnCaseSensitiveFileSystem_TreatsCaseDifferingOutputAsSeparate()
+        {
+            PathUtil.CaseSensitivityOverride = true;
+            try
+            {
+                Assert.True(MetadataService.UsesSeparateOutputPath(
+                    outputFolder: null,
+                    customOutputFilePath: "/home/u/photos/X.DNG",
+                    dngFilePath: "/home/u/Photos/X.DNG"));
+            }
+            finally
+            {
+                PathUtil.CaseSensitivityOverride = null;
+            }
+
+            PathUtil.CaseSensitivityOverride = false;
+            try
+            {
+                Assert.False(MetadataService.UsesSeparateOutputPath(
+                    outputFolder: null,
+                    customOutputFilePath: "/home/u/photos/X.DNG",
+                    dngFilePath: "/home/u/Photos/X.DNG"));
+            }
+            finally
+            {
+                PathUtil.CaseSensitivityOverride = null;
+            }
+        }
+
+        private static byte[] MinimalTiff()
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            writer.Write((byte)'I');
+            writer.Write((byte)'I');
+            writer.Write((ushort)42);
+            writer.Write((uint)8);
+            writer.Write((ushort)0);
+            writer.Write((uint)0);
+            writer.Flush();
+            return stream.ToArray();
+        }
+
         // ---- E1-004: the Android SAF heuristics stay off ordinary desktop paths ----
 
         [Fact]
@@ -179,6 +356,57 @@ namespace Fujify.Tests
 
             Assert.Equal(staging, Path.GetDirectoryName(staged));
             Assert.Equal("PHOTO", File.ReadAllText(staged));
+        }
+
+        [Fact]
+        public void GetUniqueStagingPath_ForExtensionRename_AvoidsAnExistingStagedFile()
+        {
+            string staging = NewDir("staging_rename");
+            string existing = Path.Combine(staging, "IMG_0001.NEF");
+            File.WriteAllText(existing, "EXISTING");
+
+            string unique = DialogService.GetUniqueStagingPath(staging, "IMG_0001.NEF");
+
+            Assert.NotEqual(existing, unique);
+            Assert.Equal(staging, Path.GetDirectoryName(unique));
+            Assert.EndsWith(".NEF", unique, StringComparison.OrdinalIgnoreCase);
+            Assert.False(File.Exists(unique));
+            Assert.Equal("EXISTING", File.ReadAllText(existing));
+        }
+
+        [Fact]
+        public async Task StagingDirectoryAndStagedFile_AreOwnerOnlyOnUnix()
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                TestRequirements.Platform(null, "Unix file permissions", supported: false);
+                return;
+            }
+
+            string baseDir = NewDir("staging_perms");
+            var previous = DialogService.PlatformStagingDirectoryResolver;
+            try
+            {
+                DialogService.PlatformStagingDirectoryResolver = () => baseDir;
+                string staging = DialogService.GetStagingDirectory();
+                Assert.Equal(
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                    File.GetUnixFileMode(staging));
+
+                string staged;
+                await using (var source = new MemoryStream(Bytes("PHOTO")))
+                {
+                    staged = await DialogService.StageFileAsync(source, "IMG_0001.NEF", staging);
+                }
+
+                Assert.Equal(
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                    File.GetUnixFileMode(staged));
+            }
+            finally
+            {
+                DialogService.PlatformStagingDirectoryResolver = previous;
+            }
         }
 
         // ---- E1-006: staged copies are reclaimed ----

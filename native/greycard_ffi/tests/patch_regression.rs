@@ -197,8 +197,8 @@ fn patch_0015_viewport_abi_remains() {
     let ffi = read("native/greycard_ffi/src/lib.rs");
     assert!(ffi.contains("pub mod viewport;"), "0015 lost: the module");
     assert!(
-        ffi.contains("pub const GC_ABI_VERSION: u32 = 9;"),
-        "0015 lost: the ABI, now 9 with the viewport plan, M2's masks and the region rail"
+        ffi.contains("pub const GC_ABI_VERSION: u32 = 10;"),
+        "0015 lost: the ABI, now 10 with the viewport plan, M2's masks, the region rail and the finish's byte lengths"
     );
     assert!(
         read("native/greycard_ffi/src/preview.rs").contains("pub fn fujifilm_finish("),
@@ -403,8 +403,8 @@ fn patch_0017_viewport_plan_remains() {
         assert!(viewport.contains(marker), "0017 lost: {marker}");
     }
     assert!(
-        read("native/greycard_ffi/src/lib.rs").contains("pub const GC_ABI_VERSION: u32 = 9;"),
-        "0017 lost: ABI 9"
+        read("native/greycard_ffi/src/lib.rs").contains("pub const GC_ABI_VERSION: u32 = 10;"),
+        "0017 lost: ABI 10"
     );
     assert!(patch("0017-viewport-plan.patch").contains("gc_viewport_plan"));
 }
@@ -589,4 +589,30 @@ fn patch_0026_point_color_markers_remain() {
         assert!(finish.contains(marker), "0026 lost: {marker}");
     }
     assert!(patch("0026-point-color.patch").contains("PointColorPlan"));
+}
+
+#[test]
+fn patch_0027_lens_numbers_are_validated() {
+    let db = read("native/vendor/greycard/crates/greycard-lens/src/db.rs");
+    for marker in [
+        "fn crop_factor(node: &roxmltree::Node) -> Option<f32>",
+        "c.is_finite() && (0.1..=100.0).contains(c)",
+        "number(&c, \"focal\").filter(|f| *f > 0.0)",
+    ] {
+        assert!(db.contains(marker), "0027 lost: {marker}");
+    }
+    let lens = read("native/vendor/greycard/crates/greycard-lens/src/lib.rs");
+    for marker in [
+        "pub(crate) fn sane(",
+        "sane(self.lens.crop_factor / self.crop_factor(), 1.0)",
+        "let radius_scale = sane(",
+    ] {
+        assert!(lens.contains(marker), "0027 lost: {marker}");
+    }
+    assert!(
+        read("native/vendor/greycard/crates/greycard-lens/src/lcp.rs")
+            .contains("vignetting_scale: sane(own / crop, 1.0)"),
+        "0027 lost: the LCP scales fail safe"
+    );
+    assert!(patch("0027-lens-number-validation.patch").contains("fn crop_factor("));
 }

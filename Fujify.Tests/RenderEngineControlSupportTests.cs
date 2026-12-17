@@ -1,4 +1,4 @@
-﻿/*
+/*
  * This file is part of Fujify.
  *
  * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
@@ -28,6 +28,7 @@ using Fujify.Models;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
 using Fujify.ViewModels;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -42,6 +43,13 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class RenderEngineControlSupportTests
     {
+        private readonly ITestOutputHelper _output;
+
+        public RenderEngineControlSupportTests(ITestOutputHelper output)
+        {
+            _output = output;
+        }
+
         // Camera-engine-only recipe fields: never sent to an editor render
         // engine (see RecipeSchemaNoOpTests), so they are outside the editor
         // control catalog.
@@ -105,7 +113,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task GreyCardReportsOnlyItsMappedGroups()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             await using var engine = new GreyCardRenderEngine();
             RenderEngineControls controls = engine.Capabilities.Controls;
 
@@ -170,6 +178,22 @@ namespace Fujify.Tests
                 string mapped = GreyCardEditMapper.ToJson(edit);
                 Assert.True(baseline == mapped,
                     $"{definition.Group} changed the edit sent to GreyCard:\n{baseline}\n{mapped}");
+            }
+        }
+
+        [Fact]
+        public void MapperNotesDoNotContradictTheCapabilityTable()
+        {
+            RenderEngineControls grey = GreyCardEditControls.Controls;
+
+            foreach (EditControlDefinition definition in EditControlCatalog.All)
+            {
+                if (!grey.IsEnabled(definition.Group)) continue;
+
+                string note = definition.MapperNote;
+                Assert.DoesNotContain("not available", note, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("not implemented", note, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("not mapped", note, StringComparison.OrdinalIgnoreCase);
             }
         }
 
@@ -277,7 +301,7 @@ namespace Fujify.Tests
         [Fact]
         public async Task ViewModel_DisablesUnsupportedControlsAndReportsUnappliedValues()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string dir = Path.Combine(Path.GetTempPath(), $"fujify_s18_{Guid.NewGuid():N}");
             Directory.CreateDirectory(dir);
             try
@@ -439,22 +463,5 @@ namespace Fujify.Tests
             }
         }
 
-        private sealed class NoopDialogService : IDialogService
-        {
-            public Task ShowMessageAsync(Window? owner, string title, string message, bool isSuccess = true) =>
-                Task.CompletedTask;
-            public Task<bool> ShowConfirmationAsync(Window? owner, string title, string message, string? confirmText = null, string? cancelText = null) =>
-                Task.FromResult(false);
-            public Task<FileConflictResolution> PromptFileConflictAsync(Window? owner, string destinationFilePath) =>
-                Task.FromResult(new FileConflictResolution(ConflictChoice.Skip));
-            public Task<IReadOnlyList<string>> ShowOpenFileDialogAsync(Window? owner, string title, bool allowMultiple = true) =>
-                Task.FromResult<IReadOnlyList<string>>([]);
-            public Task<IReadOnlyList<string>> ShowOpenFolderFilesDialogAsync(Window? owner, string title, IReadOnlyCollection<string>? supportedExtensions) =>
-                Task.FromResult<IReadOnlyList<string>>([]);
-            public Task<string?> ShowFolderBrowserDialogAsync(Window? owner, string title) =>
-                Task.FromResult<string?>(null);
-            public Task ShowPreferencesDialogAsync(Window? owner) => Task.CompletedTask;
-            public Task ShowAboutDialogAsync(Window? owner) => Task.CompletedTask;
-        }
     }
 }

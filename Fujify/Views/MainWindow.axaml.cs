@@ -29,8 +29,6 @@ namespace Fujify.Views
     {
         private const uint WM_ACTIVATE = 0x0006;
         private const uint WM_NCACTIVATE = 0x0086;
-        private const uint WM_NCHITTEST = 0x0084;
-        private const int HTCLIENT = 1;
 
         private const uint WM_SYSCOMMAND = 0x0112;
         private const int SC_MINIMIZE = 0xF020;
@@ -49,34 +47,9 @@ namespace Fujify.Views
         private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         private const int DWMWA_BORDER_COLOR = 34;
         private const int DWMWA_CAPTION_COLOR = 35;
-        private const int DWMWA_TEXT_COLOR = 36;
         private const uint DWMWA_COLOR_NONE = 0xFFFFFFFE;
         private const uint DWMWA_COLOR_DEFAULT = 0xFFFFFFFF;
         private const int DWMWCP_ROUND = 2;
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct POINT
-        {
-            public int X;
-            public int Y;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct RECT
-        {
-            public int Left;
-            public int Top;
-            public int Right;
-            public int Bottom;
-        }
-
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);
-
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
 
         [DllImport("user32.dll", EntryPoint = "SendMessage")]
         private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -118,6 +91,7 @@ namespace Fujify.Views
         private Avalonia.PixelPoint? _lastNormalPosition;
         private Avalonia.Size? _lastNormalSize;
         private bool _isRestoringWindowBounds;
+        private bool _closeDisposalStarted;
 
         public MainWindow()
         {
@@ -135,9 +109,12 @@ namespace Fujify.Views
             };
             Closing += (_, _) =>
             {
+                _settingsService?.FlushPendingSave();
                 SaveWindowPlacement();
                 ViewModels.MainViewModel.Instance?.PhotoEditor.CatalogService.FlushSave();
             };
+            Closing += OnClosingDisposeViewModels;
+            Deactivated += (_, _) => _settingsService?.FlushPendingSave();
             if (!App.SupportsMica)
             {
                 TransparencyLevelHint = new[] { WindowTransparencyLevel.None };
@@ -177,6 +154,37 @@ namespace Fujify.Views
                     EnsureDwmTransitionsEnabled(handle.Value);
                 }
             }
+        }
+
+        /// <summary>
+        /// H2-002: the editor and its engine are owned by this window's view
+        /// model. Closing starts their teardown, holds the close until it is
+        /// done (bounded), then closes for real; the entry point drains the
+        /// same task if the process exits another way.
+        /// </summary>
+        private async void OnClosingDisposeViewModels(object? sender, WindowClosingEventArgs e)
+        {
+            if (_closeDisposalStarted)
+            {
+                return;
+            }
+            _closeDisposalStarted = true;
+            var vm = DataContext as ViewModels.MainViewModel ?? ViewModels.MainViewModel.Instance;
+            if (vm == null)
+            {
+                return;
+            }
+
+            e.Cancel = true;
+            try
+            {
+                await App.BeginShutdownDisposal(vm).WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            catch (Exception ex)
+            {
+                Services.AppLog.Warn("App", "View-model disposal on window close failed", ex);
+            }
+            Close();
         }
 
         public void AttachAndRestoreSettings(Services.ISettingsService settingsService)

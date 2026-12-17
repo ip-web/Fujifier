@@ -21,6 +21,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Security;
+using Fujify.Common;
 
 namespace Fujify.Services
 {
@@ -206,7 +207,7 @@ namespace Fujify.Services
 	<key>CFBundleName</key>
 	<string>{safeDisplayName}</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.2.1</string>
+	<string>{AppInfo.VersionString}</string>
 	<key>NSServices</key>
 	<array>
 		<dict>

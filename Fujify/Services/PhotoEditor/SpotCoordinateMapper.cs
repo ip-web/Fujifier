@@ -169,6 +169,32 @@ namespace Fujify.Services.PhotoEditor
             return ((float)(px / geometry.PlaneWidth), (float)(py / geometry.PlaneHeight));
         }
 
+        /// <summary>
+        /// The local derivative of <see cref="PlaneToSource"/> at a plane
+        /// point: row per source axis, column per plane axis. The map is
+        /// affine under a quarter turn or a mirror and projective under a
+        /// straighten or a keystone, so a shape is carried across by this
+        /// Jacobian to the first order.
+        /// </summary>
+        public static (double Jxx, double Jxy, double Jyx, double Jyy) PlaneToSourceJacobian(
+            RawEditParameters edit, float ux, float uy, float sourceAspect)
+        {
+            Orientation geometry = Orientation.Of(edit, sourceAspect);
+            geometry.SourceJacobianPixels(
+                ux * geometry.PlaneWidth, uy * geometry.PlaneHeight,
+                out double jxx, out double jxy, out double jyx, out double jyy);
+            // Chain the pixel derivative through the normalized frames: each
+            // column scales by the plane side it differentiates (x column by
+            // PlaneWidth, y column by PlaneHeight), each row by the
+            // reciprocal of the source side it lands on (x row by
+            // SourceWidth, y row by SourceHeight).
+            return (
+                jxx * geometry.PlaneWidth / geometry.SourceWidth,
+                jxy * geometry.PlaneHeight / geometry.SourceWidth,
+                jyx * geometry.PlaneWidth / geometry.SourceHeight,
+                jyy * geometry.PlaneHeight / geometry.SourceHeight);
+        }
+
         /// <summary>A saved plane point as the native patch point: both
         /// coordinates over the source width, which is what
         /// greycard-edit's retouch reads.</summary>
@@ -282,13 +308,8 @@ namespace Fujify.Services.PhotoEditor
                 float aspect = SafeAspect(sourceAspect);
                 double w = aspect, h = 1.0;
                 int steps = Steps(edit);
-                int turns = (4 - steps) % 4;
-                bool flip = edit.FlipHorizontal;
-                if (edit.FlipVertical)
-                {
-                    flip = !flip;
-                    turns = (turns + 2) % 4;
-                }
+                var (turns, flip) = GreyCardEditMapper.ToGreyCardFacing(
+                    steps, edit.FlipHorizontal, edit.FlipVertical);
                 double pw = turns % 2 == 1 ? h : w;
                 double ph = turns % 2 == 1 ? w : h;
                 double angle = -Math.Clamp(edit.StraightenAngleDeg, -MaxAngle, MaxAngle)
@@ -417,6 +438,29 @@ namespace Fujify.Services.PhotoEditor
                 return (
                     PlaneWidth / 2.0 + ux / d,
                     PlaneHeight / 2.0 + uy / d);
+            }
+
+            /// <summary>The derivative of <see cref="ToSourcePixels"/>:
+            /// <paramref name="jXx"/> is the source x per plane x, and so
+            /// on, a row per source axis.</summary>
+            public void SourceJacobianPixels(
+                double px, double py,
+                out double jXx, out double jXy, out double jYx, out double jYy)
+            {
+                double dx = px - PlaneWidth / 2.0;
+                double dy = py - PlaneHeight / 2.0;
+                double d = Math.Max(1.0 + K0 * dx + K1 * dy, Horizon);
+                double ex = dx / d;
+                double ey = dy / d;
+                // The perspective divide's own derivative.
+                double exX = (1.0 - ex * K0) / d;
+                double exY = -ex * K1 / d;
+                double eyX = -ey * K0 / d;
+                double eyY = (1.0 - ey * K1) / d;
+                jXx = M00 * exX + M01 * eyX;
+                jXy = M00 * exY + M01 * eyY;
+                jYx = M10 * exX + M11 * eyX;
+                jYy = M10 * exY + M11 * eyY;
             }
         }
     }

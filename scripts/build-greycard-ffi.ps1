@@ -1,7 +1,7 @@
 # Builds native/greycard_ffi and copies the shared library into the layout
 # Fujify's native resolver searches. When cargo is absent the script warns and
-# succeeds, so a checkout without Rust still builds and runs with the Fujify
-# engine (GreyCard is opt-in through FUJIFY_RENDER_ENGINE).
+# succeeds, so a checkout without Rust still builds; GreyCard is the only
+# editor engine, so without greycard_ffi the editor is unavailable.
 #
 # Usage:
 #   pwsh scripts/build-greycard-ffi.ps1
@@ -22,7 +22,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $cargo = Get-Command cargo -ErrorAction SilentlyContinue
 if (-not $cargo) {
-    Write-Warning "cargo not found; skipping greycard_ffi. GreyCard stays unavailable and Fujify keeps its own engine."
+    Write-Warning "cargo not found; skipping greycard_ffi. GreyCard is the only editor engine, so the editor is unavailable."
     exit 0
 }
 

@@ -181,12 +181,7 @@ namespace Fujify.Tests
         [Fact]
         public void InstallRegistersFortySevenStocks()
         {
-            if (!FotufilmNative.IsAvailable)
-            {
-                _output.WriteLine("SKIPPED: fotufilm_ffi is unavailable (" +
-                                  (FotufilmNative.LoadError ?? "no load path") + ").");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "Fotufilm", FotufilmNative.IsAvailable, FotufilmNative.LoadError)) return;
 
             var service = new FotufilmService();
             Assert.True(service.InstallOnce(out string? error), error ?? "install returned false");
@@ -208,12 +203,7 @@ namespace Fujify.Tests
         [Fact]
         public void ComposePreviewLutIsFiniteNeutralAndDeterministic()
         {
-            if (!FotufilmNative.IsAvailable)
-            {
-                _output.WriteLine("SKIPPED: fotufilm_ffi is unavailable (" +
-                                  (FotufilmNative.LoadError ?? "no load path") + ").");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "Fotufilm", FotufilmNative.IsAvailable, FotufilmNative.LoadError)) return;
 
             var service = new FotufilmService();
             var stocks = service.Stocks();

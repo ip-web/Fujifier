@@ -91,7 +91,7 @@ until they are green twice in a row. They prove the library **loads**,
 not only that it builds: every head honors `FUJIFY_NATIVE_SELFTEST=1`
 before any UI exists, calls `gc_abi_version` and
 `gc_build_fingerprint`, prints one line and exits. The workflow asserts
-`FUJIFY_SELFTEST abi=9 fingerprint=<FINGERPRINT.txt> engine=GreyCard`.
+`FUJIFY_SELFTEST abi=10 fingerprint=<FINGERPRINT.txt> engine=GreyCard`.
 
 - `heads` (macOS): publishes the macOS arm64 head and runs the line
   headlessly. It also builds the unsigned .NET iOS device and simulator

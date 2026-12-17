@@ -17,6 +17,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -26,5 +27,12 @@ namespace Fujify.Services
     {
         (int ExitCode, string Output, string Error) Run(string fileName, string arguments);
         Task<(int ExitCode, string Output, string Error)> RunAsync(string fileName, string arguments, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Runs a process with an explicit argv list. The runtime passes each entry as one
+        /// argument without re-parsing quotes or backslashes, so paths cannot inject options.
+        /// </summary>
+        (int ExitCode, string Output, string Error) Run(string fileName, IReadOnlyList<string> arguments);
+        Task<(int ExitCode, string Output, string Error)> RunAsync(string fileName, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default);
     }
 }

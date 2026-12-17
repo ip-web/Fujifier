@@ -55,23 +55,16 @@ namespace Fujify.Tests
         [Fact]
         public async Task MaskCommands_OnTheRealGreyCardSeam_AddSelectAdjustRemove()
         {
-            if (!GreyCardNative.IsAvailable || !DngLabNative.IsAvailable)
-            {
-                _output.WriteLine("GreyCard/DngLab native unavailable; skipped.");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
             string? raw = RawPath("Nikon-Z6.NEF");
-            if (raw == null)
-            {
-                _output.WriteLine("Nikon-Z6.NEF missing; skipped.");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, raw, "Nikon-Z6.NEF")) return;
             var real = new GreyCardRenderEngine();
             await using var seam = new RecordingEngine(real);
             var vm = new PhotoEditorViewModel(
                 new NoopDialogService(),
                 new ThumbnailService(),
-                new NoopMetadataService(),
+                new NoopMetadataService("Nikon Z6"),
                 seam);
             vm.IsFullResolutionPreview = false;
 
@@ -273,9 +266,10 @@ namespace Fujify.Tests
             // The live drag proxy must reach the real engine; it used to be
             // handed a MemoryOpenImage the GreyCard engine rejects.
             Assert.True(SpinUntil(
-                () => seam.Any(r => r.Request.ImageAlreadyTransformed),
+                () => seam.Any(r => r.Request.TargetWidth > 0 &&
+                                    r.Edit.Masks.Any(m => m.Id == linearMask.Id)),
                 TimeSpan.FromSeconds(10)),
-                "the live mask proxy render must reach the real GreyCard engine. " + seam.Diagnose());
+                "the live mask proxy render must reach the real GreyCard engine at a proxy target size. " + seam.Diagnose());
             Assert.Null(seam.LastError);
 
             // ---- Remove the selected linear mask -------------------------------
@@ -297,23 +291,16 @@ namespace Fujify.Tests
         [Fact]
         public async Task HealCommands_OnTheRealGreyCardSeam_AddUndoAndPreviewChanges()
         {
-            if (!GreyCardNative.IsAvailable || !DngLabNative.IsAvailable)
-            {
-                _output.WriteLine("GreyCard/DngLab native unavailable; skipped.");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            if (!TestRequirements.Native(_output, "DngLab", DngLabNative.IsAvailable, DngLabNative.LoadError)) return;
             string? raw = RawPath("Nikon-Z6.NEF");
-            if (raw == null)
-            {
-                _output.WriteLine("Nikon-Z6.NEF missing; skipped.");
-                return;
-            }
+            if (!TestRequirements.Fixture(_output, raw, "Nikon-Z6.NEF")) return;
             var real = new GreyCardRenderEngine();
             await using var seam = new RecordingEngine(real);
             var vm = new PhotoEditorViewModel(
                 new NoopDialogService(),
                 new ThumbnailService(),
-                new NoopMetadataService(),
+                new NoopMetadataService("Nikon Z6"),
                 seam);
             vm.IsFullResolutionPreview = false;
 
@@ -491,8 +478,8 @@ namespace Fujify.Tests
 
             public Task<(int Width, int Height)> GetPreviewSizeAsync(
                 IOpenImage image, RawEditParameters edit, bool useFullResolution,
-                bool applyCrop, bool applyStraighten, CancellationToken ct = default) =>
-                _inner.GetPreviewSizeAsync(image, edit, useFullResolution, applyCrop, applyStraighten, ct);
+                bool applyCrop, CancellationToken ct = default) =>
+                _inner.GetPreviewSizeAsync(image, edit, useFullResolution, applyCrop, ct);
 
             public Task<LinearPreviewFrame?> RenderDisplayLinearAsync(
                 IOpenImage image, RawEditParameters edit, float baseLiftEv, float asShotKelvin,
@@ -514,44 +501,6 @@ namespace Fujify.Tests
             public ValueTask DisposeAsync() => _inner.DisposeAsync();
         }
 
-        private sealed class NoopMetadataService : IMetadataService
-        {
-            public string GetCameraMakeAndModel(string filePath) => "Nikon Z6";
-            public int GetOrientation(string filePath) => 1;
-            public ExifData? GetExifData(string filePath) => null;
-            public MetadataResult InjectFujifilmMetadata(
-                string dngFilePath, string? outputFolder, bool createBackup, bool isOriginallyDng,
-                string? customOutputFilePath = null, string targetUniqueCameraModel = "Fujifilm X-T5",
-                string? sourceRawFilePath = null) => throw new NotSupportedException();
-            public Task<MetadataResult> InjectFujifilmMetadataAsync(
-                string dngFilePath, string? outputFolder, bool createBackup, bool isOriginallyDng,
-                string? customOutputFilePath = null, string targetUniqueCameraModel = "Fujifilm X-T5",
-                string? sourceRawFilePath = null, CancellationToken cancellationToken = default) =>
-                throw new NotSupportedException();
-            public void CleanupTemporaryFiles(
-                string dngFilePath, bool useOutputPath, bool createBackup, bool isOriginallyDng) { }
-        }
 
-        private sealed class NoopDialogService : IDialogService
-        {
-            public Task ShowMessageAsync(Window? owner, string title, string message, bool isSuccess = true) =>
-                Task.CompletedTask;
-            public Task<bool> ShowConfirmationAsync(
-                Window? owner, string title, string message, string? confirmText = null,
-                string? cancelText = null) => Task.FromResult(false);
-            public Task<FileConflictResolution> PromptFileConflictAsync(
-                Window? owner, string destinationFilePath) =>
-                Task.FromResult(new FileConflictResolution(ConflictChoice.Skip));
-            public Task<IReadOnlyList<string>> ShowOpenFileDialogAsync(
-                Window? owner, string title, bool allowMultiple = true) =>
-                Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
-            public Task<IReadOnlyList<string>> ShowOpenFolderFilesDialogAsync(
-                Window? owner, string title, IReadOnlyCollection<string>? supportedExtensions) =>
-                Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
-            public Task<string?> ShowFolderBrowserDialogAsync(Window? owner, string title) =>
-                Task.FromResult<string?>(null);
-            public Task ShowPreferencesDialogAsync(Window? owner) => Task.CompletedTask;
-            public Task ShowAboutDialogAsync(Window? owner) => Task.CompletedTask;
-        }
     }
 }

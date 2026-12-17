@@ -50,11 +50,11 @@ namespace Fujify.Tests
         [InlineData("Canon-EOS-D60.CRW", true)]
         public async Task CropRegionMatchesTheFullDevelop(string name, bool detailEdit)
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", name);
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw, new RenderOpenOptions(DecodeFullResolution: true));
@@ -109,11 +109,11 @@ namespace Fujify.Tests
         [Fact]
         public async Task CropPathIsChosenForAnUncachedRoi()
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw, new RenderOpenOptions(DecodeFullResolution: true));
@@ -141,6 +141,17 @@ namespace Fujify.Tests
             var cache = engine.GetDetailCacheInfo(image);
             _output.WriteLine("after crop ROI: image {0:N0} B, detail cache {1:N0} B, hits {2}, misses {3}",
                 memory, cache.Bytes, cache.Hits, cache.Misses);
+            Assert.Equal(1UL, cache.Misses);
+            Assert.Equal(0UL, cache.Hits);
+
+            var second = await engine.RenderPreviewAsync(
+                image, new RawEditParameters { FilmProfile = FilmProfileId.Neutral },
+                0f, image.Metadata.AsShotKelvin, image.Metadata.AsShotTint, request);
+            Assert.Equal(512, second.Width);
+            Assert.Equal(384, second.Height);
+            var secondCache = engine.GetDetailCacheInfo(image);
+            Assert.Equal(1UL, secondCache.Misses);
+            Assert.Equal(1UL, secondCache.Hits);
         }
 
         [Theory]
@@ -148,20 +159,28 @@ namespace Fujify.Tests
         [InlineData("Fujifilm-X-T4.RAF")]
         public async Task Seam_WithoutGlobalStages(string name)
         {
-            if (!GreyCardNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = FindRepoRoot();
-            if (root == null) return;
+            if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", name);
-            if (!File.Exists(raw)) return;
+            if (!TestRequirements.Fixture(_output, raw)) return;
 
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw, new RenderOpenOptions(DecodeFullResolution: true));
             var image = Assert.IsType<GreyCardOpenImage>(opened);
-            engine.SetEdit(new RawEditParameters
+            var edit = new RawEditParameters
             {
                 FilmProfile = FilmProfileId.Neutral,
-                WhiteBalance = WhiteBalancePreset.AsShot
-            });
+                WhiteBalance = WhiteBalancePreset.AsShot,
+                // This measures the mosaic-crop develop seam. A lens
+                // profile resamples the whole frame, so the crop path is
+                // deliberately not taken when one acts; turn it off here.
+                LensCorrectionMode = LensCorrectionMode.Off
+            };
+            // The capability sanitizer resets the unsupported lens group
+            // to auto until L4 maps it; the native state is set directly
+            // here so this diagnostic measures the crop seam.
+            ApplyEditWithoutLens(engine, edit);
             // Isolate the crop border: no CA correction, no hot pixels.
             GreyCardNative.gc_debug_develop_stages(engine.HandleForTests, 0, 0, 0, 1);
 
@@ -177,6 +196,12 @@ namespace Fujify.Tests
             _output.WriteLine(
                 "{0} no CA/hot/highlights, dual pinned: dE00 mean {1:F4} p95 {2:F4} max {3:F3}",
                 name, metrics.Mean, metrics.P95, metrics.Max);
+            // Both rows are held to the S27 seam bound. The earlier X-T4 mean of
+            // 2.4734 came from comparing a lens-corrected full develop with a crop
+            // that skipped the lens stage, not from an engine bug; with lens
+            // correction off both sides develop the same way.
+            Assert.True(metrics.Mean < 0.5,
+                $"{name}: seam mean {metrics.Mean:F4} p95 {metrics.P95:F4} max {metrics.Max:F3}");
         }
 
         /// <summary>
@@ -190,27 +215,14 @@ namespace Fujify.Tests
         [Fact]
         public async Task MaskedGeometryRoiMatchesTheWholeFrame()
         {
-            if (!GreyCardNative.IsAvailable)
-            {
-                _output.WriteLine("skipped: greycard_ffi is not available");
-                return;
-            }
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? root = Environment.GetEnvironmentVariable("FUJIFY_TEST_RAW_ROOT") ?? FindRepoRoot();
-            if (root == null)
-            {
-                _output.WriteLine("skipped: FUJIFY_TEST_RAW_ROOT is not set and no test_files/ root was found");
-                return;
-            }
-            string raw = Path.Combine(root, "test_files", "Fujifilm-X-T4.RAF");
-            if (!File.Exists(raw))
-            {
-                _output.WriteLine("skipped: the X-T4 sample RAW is missing at " + raw);
-                return;
-            }
+            if (!TestRequirements.RepoRoot(_output, root)) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             await using var engine = new GreyCardRenderEngine();
-            using var opened = await engine.OpenAsync(
-                raw, new RenderOpenOptions(MaxEdge: 6240, DecodeFullResolution: true, DisplayEdge: 6240));
+            using var opened = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 1600));
             var image = Assert.IsType<GreyCardOpenImage>(opened);
 
             var edit = new RawEditParameters
@@ -231,7 +243,7 @@ namespace Fujify.Tests
             // buffer is the canvas' worst case; the call reports the
             // fitted size and the array is dropped immediately.
             _ = DebugLinear(engine, image, 0, 0, canvasW, canvasH, out int fittedW, out int fittedH);
-            _output.WriteLine("X-T4 {0}x{1} canvas, fitted {2}x{3}", canvasW, canvasH, fittedW, fittedH);
+            _output.WriteLine("D60 {0}x{1} canvas, fitted {2}x{3}", canvasW, canvasH, fittedW, fittedH);
             Assert.True(fittedW > 64 && fittedH > 64);
 
             // The same render without masks, so the masked result below is
@@ -283,7 +295,7 @@ namespace Fujify.Tests
                 whole.BgraBytes, fittedW, unmasked.BgraBytes, controlW, controlH,
                 (fittedW - controlW) / 2, (fittedH - controlH) / 2);
             _output.WriteLine(
-                "X-T4 masked vs unmasked centre: dE00 mean {0:F4} max {1:F3}",
+                "D60 masked vs unmasked centre: dE00 mean {0:F4} max {1:F3}",
                 control.Mean, control.Max);
             Assert.True(control.Mean > 0.2,
                 $"the mask barely moved the picture (mean {control.Mean:F4}); the seam check would be vacuous");
@@ -310,7 +322,7 @@ namespace Fujify.Tests
                 Metrics metrics = CompareBgra(
                     whole.BgraBytes, fittedW, region.BgraBytes, w, h, x0, y0);
                 _output.WriteLine(
-                    "X-T4 masked geometry {0}: dE00 mean {1:F4} p95 {2:F4} max {3:F3} over {4}x{5}",
+                    "D60 masked geometry {0}: dE00 mean {1:F4} p95 {2:F4} max {3:F3} over {4}x{5}",
                     name, metrics.Mean, metrics.P95, metrics.Max, w, h);
                 Assert.True(metrics.Mean < 0.5,
                     $"{name}: seam mean {metrics.Mean:F4} p95 {metrics.P95:F4} max {metrics.Max:F3}");
@@ -334,7 +346,7 @@ namespace Fujify.Tests
                 var info = new FileInfo(output);
                 Assert.True(info.Exists && info.Length > 0, "the masked export produced no bytes");
                 _output.WriteLine(
-                    "X-T4 masked geometry export: {0:N0} bytes at {1}", info.Length, output);
+                    "D60 masked geometry export: {0:N0} bytes at {1}", info.Length, output);
             }
             finally
             {

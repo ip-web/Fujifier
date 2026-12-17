@@ -19,7 +19,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -53,6 +52,12 @@ namespace Fujify.Services.PhotoEditor
     /// </summary>
     public sealed class PhotoCatalogService
     {
+        /// <summary>
+        /// Background save debounce. Edit controls update the catalog on every tick, so the
+        /// document is written once after the user pauses; close/suspend call <see cref="FlushSave"/>.
+        /// </summary>
+        public static readonly TimeSpan DefaultSaveDebounceDelay = TimeSpan.FromMilliseconds(1500);
+
         private static readonly JsonSerializerOptions SerializerOptions = new()
         {
             WriteIndented = true,
@@ -62,17 +67,102 @@ namespace Fujify.Services.PhotoEditor
             NumberHandling = JsonNumberHandling.AllowReadingFromString
         };
 
+        /// <summary>
+        /// Lookup tables over <see cref="PhotoCatalogDocument.Entries"/> so a per-file catalog
+        /// query is O(1) instead of up to four full list scans. Each bucket keeps the entries in
+        /// document order, which preserves the original first-match / unique-match semantics.
+        /// </summary>
+        private sealed class CatalogIndex
+        {
+            public Dictionary<string, List<CatalogPhotoEntry>> ByPortablePath { get; } = new(StringComparer.Ordinal);
+            public Dictionary<string, List<CatalogPhotoEntry>> ByPortablePathIgnoreCase { get; } = new(StringComparer.OrdinalIgnoreCase);
+            public Dictionary<string, List<CatalogPhotoEntry>> ByVolumeRelativePath { get; } = new(StringComparer.OrdinalIgnoreCase);
+            public Dictionary<FileNameSizeKey, List<CatalogPhotoEntry>> ByFileNameAndSize { get; } = new(FileNameSizeKeyComparer.Instance);
+
+            public void Add(CatalogPhotoEntry entry)
+            {
+                AddTo(ByPortablePath, entry.PortablePath, entry);
+                AddTo(ByPortablePathIgnoreCase, entry.PortablePath, entry);
+                AddTo(ByVolumeRelativePath, entry.VolumeRelativePath, entry);
+                if (!string.IsNullOrEmpty(entry.FileName))
+                {
+                    AddTo(ByFileNameAndSize, new FileNameSizeKey(entry.FileName, entry.FileSizeBytes), entry);
+                }
+            }
+
+            public void Remove(CatalogPhotoEntry entry)
+            {
+                RemoveFrom(ByPortablePath, entry.PortablePath, entry);
+                RemoveFrom(ByPortablePathIgnoreCase, entry.PortablePath, entry);
+                RemoveFrom(ByVolumeRelativePath, entry.VolumeRelativePath, entry);
+                if (!string.IsNullOrEmpty(entry.FileName))
+                {
+                    RemoveFrom(ByFileNameAndSize, new FileNameSizeKey(entry.FileName, entry.FileSizeBytes), entry);
+                }
+            }
+
+            private static void AddTo<TKey>(Dictionary<TKey, List<CatalogPhotoEntry>> map, TKey key, CatalogPhotoEntry entry)
+                where TKey : notnull
+            {
+                if (EqualityComparer<TKey>.Default.Equals(key, default!)) return;
+                if (!map.TryGetValue(key, out var list))
+                {
+                    list = new List<CatalogPhotoEntry>(1);
+                    map[key] = list;
+                }
+                list.Add(entry);
+            }
+
+            private static void RemoveFrom<TKey>(Dictionary<TKey, List<CatalogPhotoEntry>> map, TKey key, CatalogPhotoEntry entry)
+                where TKey : notnull
+            {
+                if (EqualityComparer<TKey>.Default.Equals(key, default!)) return;
+                if (!map.TryGetValue(key, out var list)) return;
+                list.Remove(entry);
+                if (list.Count == 0) map.Remove(key);
+            }
+        }
+
+        private readonly record struct FileNameSizeKey(string FileName, long Size);
+
+        private sealed class FileNameSizeKeyComparer : IEqualityComparer<FileNameSizeKey>
+        {
+            public static readonly FileNameSizeKeyComparer Instance = new();
+
+            public bool Equals(FileNameSizeKey x, FileNameSizeKey y) =>
+                x.Size == y.Size && string.Equals(x.FileName, y.FileName, StringComparison.OrdinalIgnoreCase);
+
+            public int GetHashCode(FileNameSizeKey obj) =>
+                HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(obj.FileName), obj.Size);
+        }
+
         private readonly object _sync = new();
         private readonly string? _catalogFilePath;
         private readonly bool _persistToDisk;
         private readonly bool _isCustomPath;
+        private readonly TimeSpan _saveDebounceDelay;
         private PhotoCatalogDocument _document = new();
+        private CatalogIndex _index = new();
         private CancellationTokenSource? _saveDebounceCts;
 
         public string? CatalogFilePath => _catalogFilePath;
 
-        public PhotoCatalogService(string? customCatalogPath = null, bool persistToDisk = true)
+        /// <summary>Raised when the catalog could not be written; the in-memory edits are kept.</summary>
+        public event Action? SaveFailed;
+
+        /// <summary>
+        /// Test seam for the debounce wait. Production uses <see cref="Task.Delay(TimeSpan, CancellationToken)"/>;
+        /// tests replace it with a wait they control so no test sleeps.
+        /// </summary>
+        internal Func<TimeSpan, CancellationToken, Task> SaveDelay { get; set; } =
+            static (delay, ct) => Task.Delay(delay, ct);
+
+        public PhotoCatalogService(
+            string? customCatalogPath = null,
+            bool persistToDisk = true,
+            TimeSpan? saveDebounceDelay = null)
         {
+            _saveDebounceDelay = saveDebounceDelay ?? DefaultSaveDebounceDelay;
             _persistToDisk = persistToDisk;
             if (!persistToDisk)
             {
@@ -268,7 +358,7 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        public bool TryGetParameters(string filePath, out RawEditParameters? restored)
+        public bool TryGetParameters(string filePath, out RawEditParameters? restored, long? knownFileSize = null)
         {
             restored = null;
             if (string.IsNullOrWhiteSpace(filePath)) return false;
@@ -276,23 +366,27 @@ namespace Fujify.Services.PhotoEditor
             string portable = NormalizePortablePath(filePath);
             string volRel = ExtractVolumeRelativePath(filePath);
             string fileName = Path.GetFileName(filePath);
-            long fileSize = TryGetFileSize(filePath);
+            long fileSize = knownFileSize is > 0 ? knownFileSize.Value : TryGetFileSize(filePath);
 
             lock (_sync)
             {
                 CatalogPhotoEntry? match = null;
+                var index = _index;
 
                 // 1. Exact portable path match (works identically across ~/User dirs and matching roots)
-                match = _document.Entries.FirstOrDefault(e =>
-                    string.Equals(e.PortablePath, portable, StringComparison.Ordinal));
-                match ??= _document.Entries.FirstOrDefault(e =>
-                    string.Equals(e.PortablePath, portable, StringComparison.OrdinalIgnoreCase));
+                if (index.ByPortablePath.TryGetValue(portable, out var exactMatches) && exactMatches.Count > 0)
+                {
+                    match = exactMatches[0];
+                }
+                else if (index.ByPortablePathIgnoreCase.TryGetValue(portable, out var caseInsensitiveMatches) && caseInsensitiveMatches.Count > 0)
+                {
+                    match = caseInsensitiveMatches[0];
+                }
 
                 // 2. Volume-relative path match (handles Windows D:\ ↔ macOS /Volumes/Drive ↔ Linux /mnt/Drive)
-                if (match == null && volRel.Contains('/'))
+                if (match == null && volRel.Contains('/') &&
+                    index.ByVolumeRelativePath.TryGetValue(volRel, out var volMatches))
                 {
-                    var volMatches = _document.Entries.Where(e =>
-                        string.Equals(e.VolumeRelativePath, volRel, StringComparison.OrdinalIgnoreCase)).ToList();
                     if (volMatches.Count == 1)
                     {
                         match = volMatches[0];
@@ -304,15 +398,11 @@ namespace Fujify.Services.PhotoEditor
                 }
 
                 // 3. Sandboxed mobile/import match by unique filename + exact byte size
-                if (match == null && !string.IsNullOrEmpty(fileName) && fileSize > 0)
+                if (match == null && !string.IsNullOrEmpty(fileName) && fileSize > 0 &&
+                    index.ByFileNameAndSize.TryGetValue(new FileNameSizeKey(fileName, fileSize), out var sizeMatches) &&
+                    sizeMatches.Count == 1)
                 {
-                    var sizeMatches = _document.Entries.Where(e =>
-                        e.FileSizeBytes == fileSize &&
-                        string.Equals(e.FileName, fileName, StringComparison.OrdinalIgnoreCase)).ToList();
-                    if (sizeMatches.Count == 1)
-                    {
-                        match = sizeMatches[0];
-                    }
+                    match = sizeMatches[0];
                 }
 
                 if (match?.EditParameters == null) return false;
@@ -334,20 +424,30 @@ namespace Fujify.Services.PhotoEditor
 
             lock (_sync)
             {
-                var existing = _document.Entries.FirstOrDefault(e =>
-                    string.Equals(e.PortablePath, portable, StringComparison.OrdinalIgnoreCase));
+                var index = _index;
+                CatalogPhotoEntry? existing = null;
 
-                if (existing == null && volRel.Contains('/'))
+                if (index.ByPortablePathIgnoreCase.TryGetValue(portable, out var portableMatches) && portableMatches.Count > 0)
                 {
-                    existing = _document.Entries.FirstOrDefault(e =>
-                        string.Equals(e.VolumeRelativePath, volRel, StringComparison.OrdinalIgnoreCase) &&
-                        (fileSize == 0 || e.FileSizeBytes == 0 || e.FileSizeBytes == fileSize));
+                    existing = portableMatches[0];
+                }
+
+                if (existing == null && volRel.Contains('/') &&
+                    index.ByVolumeRelativePath.TryGetValue(volRel, out var volMatches))
+                {
+                    existing = volMatches.FirstOrDefault(e =>
+                        fileSize == 0 || e.FileSizeBytes == 0 || e.FileSizeBytes == fileSize);
                 }
 
                 if (existing == null)
                 {
                     existing = new CatalogPhotoEntry();
                     _document.Entries.Add(existing);
+                }
+                else
+                {
+                    // Key fields change below, so drop the stale index buckets first.
+                    index.Remove(existing);
                 }
 
                 existing.PortablePath = portable;
@@ -357,6 +457,7 @@ namespace Fujify.Services.PhotoEditor
                 existing.LastPlatform = platform;
                 existing.EditParameters = parameters.Clone();
                 existing.UpdatedUtc = DateTime.UtcNow;
+                index.Add(existing);
 
                 _document.LastPlatform = platform;
             }
@@ -388,7 +489,7 @@ namespace Fujify.Services.PhotoEditor
             {
                 try
                 {
-                    await Task.Delay(350, cts.Token).ConfigureAwait(false);
+                    await SaveDelay(_saveDebounceDelay, cts.Token).ConfigureAwait(false);
                     if (!cts.Token.IsCancellationRequested)
                     {
                         SaveInternal();
@@ -464,15 +565,26 @@ namespace Fujify.Services.PhotoEditor
                         lock (_sync)
                         {
                             _document = doc;
+                            RebuildIndexLocked();
                         }
                         return;
                     }
                 }
                 catch (Exception ex)
                 {
-                    Debug.WriteLine($"[PhotoCatalogService] Failed loading '{path}': {ex.Message}");
+                    AppLog.Warn("PhotoCatalog", $"Failed loading '{path}'", ex);
                 }
             }
+        }
+
+        private void RebuildIndexLocked()
+        {
+            var index = new CatalogIndex();
+            foreach (var entry in _document.Entries)
+            {
+                index.Add(entry);
+            }
+            _index = index;
         }
 
         private void SaveInternal()
@@ -505,7 +617,10 @@ namespace Fujify.Services.PhotoEditor
                             File.Copy(_catalogFilePath, _catalogFilePath + ".bak", overwrite: true);
                         }
                     }
-                    catch { }
+                    catch (Exception ex)
+                    {
+                        AppLog.Warn("PhotoCatalog", $"Could not refresh the catalog backup '{_catalogFilePath}.bak'", ex);
+                    }
                 }
 
                 File.Move(tempPath, _catalogFilePath, overwrite: true);
@@ -515,13 +630,18 @@ namespace Fujify.Services.PhotoEditor
                     {
                         File.SetUnixFileMode(_catalogFilePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
                     }
-                    catch { }
+                    catch (Exception ex)
+                    {
+                        AppLog.Warn("PhotoCatalog", $"Could not restrict permissions on '{_catalogFilePath}'", ex);
+                    }
                 }
             }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[PhotoCatalogService] Failed saving catalog: {ex.Message}");
+                AppLog.Error("PhotoCatalog", "Failed saving the editor catalog", ex);
                 try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                try { SaveFailed?.Invoke(); } catch { }
+                UserAlerts.WarnOnce("AlertCatalogSaveFailed");
             }
         }
     }

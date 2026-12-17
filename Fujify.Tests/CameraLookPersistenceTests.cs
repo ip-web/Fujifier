@@ -29,6 +29,7 @@ using Fujify.Services.Camera.Fotufilm;
 using Fujify.Services.Camera.Spektrafilm;
 using Fujify.Services.PhotoEditor;
 using Fujify.ViewModels;
+using Xunit.Abstractions;
 using Xunit;
 
 namespace Fujify.Tests
@@ -43,9 +44,11 @@ namespace Fujify.Tests
     public sealed class CameraLookPersistenceTests : IDisposable
     {
         private readonly string _testDir;
+        private readonly ITestOutputHelper _output;
 
-        public CameraLookPersistenceTests()
+        public CameraLookPersistenceTests(ITestOutputHelper output)
         {
+            _output = output;
             _testDir = Path.Combine(Path.GetTempPath(), $"FujifyCameraLook_{Guid.NewGuid():N}");
             Directory.CreateDirectory(_testDir);
         }
@@ -280,8 +283,20 @@ namespace Fujify.Tests
             try
             {
                 Assert.True(vm.IsFotufilmEngine);
-                Assert.Equal("portra400", vm.FotufilmStock);
-                Assert.Equal("{\"push\":1}", vm.FotufilmDocument);
+                if (FotufilmNative.IsAvailable)
+                {
+                    Assert.Equal("portra400", vm.FotufilmStock);
+                    Assert.Equal("{\"push\":1}", vm.FotufilmDocument);
+                }
+                else
+                {
+                    // With the optional native runtime absent the documented restore
+                    // fallback drops the stock and its document (H1-002). Keep the
+                    // native-dependent assertions gated; the settings round-trip is
+                    // covered ungated by CameraLookSettings_RoundTripThroughATempPathSettingsService.
+                    Assert.Null(vm.FotufilmStock);
+                    Assert.Null(vm.FotufilmDocument);
+                }
                 Assert.Equal("kodak_portra_400", vm.SelectedSpektrafilmFilm);
                 Assert.Equal("kodak_2383", vm.SelectedSpektrafilmPaper);
                 Assert.Equal("{\"filmGamma\":1.2}", vm.SpektrafilmOptionsJson);
@@ -354,10 +369,12 @@ namespace Fujify.Tests
                 first.SelectRenderingEngine(RenderingEngine.Spektrafilm);
                 first.SelectSpektrafilmFilm("kodak_portra_400");
                 first.SelectSpektrafilmPaper("kodak_2383");
+                settings.FlushPendingSave();
                 Assert.Equal("Spektrafilm", new SettingsService(SettingsPath).Settings.Camera.RenderingEngine);
             }
 
-            using var second = CreateVm(new SettingsService(SettingsPath));
+            var secondSettings = new SettingsService(SettingsPath);
+            using var second = CreateVm(secondSettings);
             await second.StartCameraSessionAsync();
             try
             {
@@ -367,6 +384,7 @@ namespace Fujify.Tests
 
                 second.SelectRenderingEngine(RenderingEngine.Fotufilm);
                 second.SelectFotufilmStock("portra400");
+                secondSettings.FlushPendingSave();
                 Assert.Equal("Fotufilm", new SettingsService(SettingsPath).Settings.Camera.RenderingEngine);
             }
             finally
@@ -379,7 +397,10 @@ namespace Fujify.Tests
             try
             {
                 Assert.Equal(RenderingEngine.Fotufilm, third.RenderingEngine);
-                Assert.Equal("portra400", third.FotufilmStock);
+                if (FotufilmNative.IsAvailable)
+                {
+                    Assert.Equal("portra400", third.FotufilmStock);
+                }
             }
             finally
             {
@@ -401,6 +422,7 @@ namespace Fujify.Tests
                 vm.WbShiftRed = 3;
                 vm.WbShiftBlue = -2;
                 vm.Tint = 14f;
+                settings.FlushPendingSave();
 
                 var reloaded = new SettingsService(SettingsPath).Settings.Camera;
                 Assert.Equal("Acros", reloaded.FilmProfile);
@@ -411,6 +433,7 @@ namespace Fujify.Tests
                 Assert.Equal(14f, reloaded.Tint, 2);
 
                 vm.ResetRecipeCommand.Execute(null);
+                settings.FlushPendingSave();
                 var afterReset = new SettingsService(SettingsPath).Settings.Camera;
                 Assert.Equal("Acros", afterReset.FilmProfile);
                 Assert.Equal(100f, afterReset.LutStrength, 2);
@@ -427,9 +450,103 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task AutoWhiteBalance_DoesNotOverwriteTheSavedKelvin()
+        {
+            var settings = new SettingsService(SettingsPath);
+            var camera = settings.Settings.Camera;
+            camera.WhiteBalanceAuto = true;
+            camera.WhiteBalanceKelvin = 7000f;
+            settings.Save();
+
+            var stub = new StubCameraService();
+            using var vm = CreateVm(settings, stub);
+            await vm.StartCameraSessionAsync();
+            try
+            {
+                Assert.True(vm.IsAutoWhiteBalance);
+
+                // Changing the look under Auto WB must not persist the recipe's
+                // kelvin over the user's saved manual value.
+                vm.Tint = 10f;
+                settings.FlushPendingSave();
+
+                Assert.Equal(7000f, new SettingsService(SettingsPath).Settings.Camera.WhiteBalanceKelvin, 0);
+            }
+            finally
+            {
+                await vm.StopCameraSessionAsync();
+            }
+        }
+
+        [Fact]
+        public async Task ManualWhiteBalanceKelvin_PushesToCameraAndPersists()
+        {
+            var settings = new SettingsService(SettingsPath);
+            var camera = new StubCameraService();
+            using var vm = CreateVm(settings, camera);
+            await vm.StartCameraSessionAsync();
+            try
+            {
+                vm.IsAutoWhiteBalance = false;
+                vm.TemperatureKelvin = 7000f;
+                settings.FlushPendingSave();
+
+                Assert.Equal(7000f, camera.LastAppliedWhiteBalanceKelvin ?? 0f, 0);
+                Assert.Equal(7000f, new SettingsService(SettingsPath).Settings.Camera.WhiteBalanceKelvin, 0);
+
+                // Reset must put the recipe's WB back into the hardware settings as well.
+                vm.ResetRecipeCommand.Execute(null);
+                settings.FlushPendingSave();
+                Assert.Equal(5500f, camera.LastAppliedWhiteBalanceKelvin ?? 0f, 0);
+                Assert.Equal(5500f, new SettingsService(SettingsPath).Settings.Camera.WhiteBalanceKelvin, 0);
+            }
+            finally
+            {
+                await vm.StopCameraSessionAsync();
+            }
+        }
+
+        [Fact]
+        public async Task CameraStart_RestoresManualWhiteBalanceKelvinWithoutLosingTheSavedLook()
+        {
+            var settings = new SettingsService(SettingsPath);
+            var camera = settings.Settings.Camera;
+            camera.WhiteBalanceAuto = false;
+            camera.WhiteBalanceKelvin = 7000f;
+            camera.FilmProfile = "ClassicChrome";
+            camera.LutStrength = 42.5f;
+            camera.DynamicRange = 200;
+            camera.WbShiftR = -4;
+            camera.WbShiftB = 6;
+            camera.Tint = 12.5f;
+            settings.Save();
+
+            var stub = new StubCameraService();
+            using var vm = CreateVm(new SettingsService(SettingsPath), stub);
+            await vm.StartCameraSessionAsync();
+            try
+            {
+                Assert.False(vm.IsAutoWhiteBalance);
+                Assert.Equal(7000f, vm.TemperatureKelvin, 0);
+                Assert.Equal(7000f, stub.LastAppliedWhiteBalanceKelvin ?? 0f, 0);
+                Assert.Equal(FilmProfileId.ClassicChrome, vm.FilmProfile);
+                Assert.Equal(42.5f, vm.LutStrength, 2);
+                Assert.Equal(200, vm.DynamicRange);
+                Assert.Equal(-4, vm.WbShiftRed);
+                Assert.Equal(6, vm.WbShiftBlue);
+                Assert.Equal(12.5f, vm.Tint, 2);
+            }
+            finally
+            {
+                await vm.StopCameraSessionAsync();
+            }
+        }
+
+        [Fact]
         public void SpektrafilmTuningEdit_PersistsTheOptionsDocument()
         {
-            using var vm = CreateVm(new SettingsService(SettingsPath));
+            var settings = new SettingsService(SettingsPath);
+            using var vm = CreateVm(settings);
             vm.SelectRenderingEngine(RenderingEngine.Spektrafilm);
             vm.SelectSpektrafilmFilm("kodak_portra_400");
 
@@ -438,6 +555,7 @@ namespace Fujify.Tests
                 .First(control => control.IsDiscrete && control.Options.Count > 1);
             SpektrafilmControlOption option = item.Options.First(candidate => !candidate.IsSelected);
             option.SelectCommand.Execute(null);
+            settings.FlushPendingSave();
 
             Assert.NotNull(vm.SpektrafilmOptionsJson);
             var reloaded = new SettingsService(SettingsPath).Settings.Camera;
@@ -447,21 +565,61 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task StopCameraSession_FlushesADebouncedLookSave()
+        {
+            var settings = new SettingsService(SettingsPath);
+            Action? scheduled = null;
+            var handle = new FakeScheduledSave();
+            settings.SaveScheduler = (_, action) =>
+            {
+                scheduled = action;
+                return handle;
+            };
+
+            using var vm = CreateVm(settings);
+            await vm.StartCameraSessionAsync();
+            try
+            {
+                vm.LutStrength = 66f;
+
+                // Held by the fake scheduler: nothing was written yet.
+                Assert.NotNull(scheduled);
+                Assert.False(File.Exists(SettingsPath));
+            }
+            finally
+            {
+                await vm.StopCameraSessionAsync();
+            }
+
+            Assert.True(handle.IsDisposed);
+            Assert.Equal(66f, new SettingsService(SettingsPath).Settings.Camera.LutStrength, 2);
+        }
+
+        private sealed class FakeScheduledSave : IDisposable
+        {
+            public bool IsDisposed { get; private set; }
+
+            public void Dispose() => IsDisposed = true;
+        }
+
+        [Fact]
         public async Task FotufilmTuningEdit_PersistsAndRestoresTheStockDocument()
         {
-            if (!FotufilmNative.IsAvailable) return;
+            if (!TestRequirements.Native(_output, "Fotufilm", FotufilmNative.IsAvailable, FotufilmNative.LoadError)) return;
 
-            using (var vm = CreateVm(new SettingsService(SettingsPath)))
+            var settings = new SettingsService(SettingsPath);
+            using (var vm = CreateVm(settings))
             {
                 vm.SelectRenderingEngine(RenderingEngine.Fotufilm);
                 vm.SelectFotufilmStock("portra400");
-                Assert.True(SpinWait.SpinUntil(() => vm.HasFotufilmControls, TimeSpan.FromSeconds(20)),
-                    "the Fotufilm control panel did not load");
+                await vm.FotufilmControlsLoadTask.WaitAsync(TimeSpan.FromSeconds(20));
+                Assert.True(vm.HasFotufilmControls, "the Fotufilm control panel did not load");
 
                 FotufilmControlItem push = vm.FotufilmControlGroups
                     .SelectMany(group => group.Items)
                     .First(item => item.Field == "push");
                 push.Options[1].SelectCommand.Execute(null);
+                settings.FlushPendingSave();
                 Assert.NotNull(vm.FotufilmDocument);
 
                 var reloaded = new SettingsService(SettingsPath).Settings.Camera;
@@ -477,8 +635,8 @@ namespace Fujify.Tests
                 Assert.True(restored.IsFotufilmEngine);
                 Assert.Equal("portra400", restored.FotufilmStock);
                 Assert.NotNull(restored.FotufilmDocument);
-                Assert.True(SpinWait.SpinUntil(() => restored.HasFotufilmControls, TimeSpan.FromSeconds(20)),
-                    "the restored Fotufilm control panel did not load");
+                await restored.FotufilmControlsLoadTask.WaitAsync(TimeSpan.FromSeconds(20));
+                Assert.True(restored.HasFotufilmControls, "the restored Fotufilm control panel did not load");
             }
             finally
             {
@@ -488,6 +646,8 @@ namespace Fujify.Tests
 
         private sealed class StubCameraService : IMobileCameraService
         {
+            public float? LastAppliedWhiteBalanceKelvin { get; private set; }
+
             public event Action<byte[], int, int>? PreviewFrameReceived { add { } remove { } }
             public event Action<MobileCameraCapabilities>? CapabilitiesChanged { add { } remove { } }
             public event Action<double>? LevelAngleChanged { add { } remove { } }
@@ -505,7 +665,10 @@ namespace Fujify.Tests
             public Task<MobileCameraCapabilities> SwitchLensAsync(
                 string lensId, CancellationToken ct = default) => Task.FromResult(Capabilities());
 
-            public void ApplySettings(MobileCameraSettings settings) { }
+            public void ApplySettings(MobileCameraSettings settings)
+            {
+                LastAppliedWhiteBalanceKelvin = settings.WhiteBalanceKelvin;
+            }
 
             public Task<CameraCaptureResult> CapturePhotoAsync(
                 bool captureRaw, CancellationToken ct = default) =>
