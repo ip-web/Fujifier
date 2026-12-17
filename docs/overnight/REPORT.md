@@ -1,6 +1,6 @@
 # Overnight fix report - FujifyNET code-review plan
 
-Status: **review queue complete; owner-decision implementation in progress** at 2026-12-17 05:55 Europe/Paris. All queue batches processed; user accepted all owner-choice recommendations. Lifetime L3/L2/L1, ABI v10, UX1–UX4, vendor D6 and X-T4 follow-up merged. CI/release and remaining follow-ups in progress. Current tip: overnight/integration after docs commits.
+Status: **review queue complete; owner-decision implementation in progress** at 2026-12-17 06:26 Europe/Paris. All queue batches processed; user accepted all owner-choice recommendations. Lifetime L3/L2/L1, ABI v10, UX1–UX4, vendor D6, X-T4 follow-up and installer trust merged. Remaining: release/CI and small follow-ups. Current tip: overnight/integration after docs commits.
 
 Master was **not** modified (still `1154c28`); nothing was pushed. `overnight/integration` branches from `master` @ `1154c28` and every merged batch is a `--no-ff` merge tagged `overnight/batch-<id>`.
 
@@ -199,3 +199,10 @@ The user accepted all owner-choice recommendations on 2026-12-16 and authorised 
 - Source `2a8137b`, merge `67f61ec`, tag `owner/ux4` -> `0a0eb24`, dry tree `81c3c6fb...`. 9 files, 5 commits +170/-50.
 - Gate: Debug 0, 10 affected classes, SMOKE 140/140 (304.8 s), Native 44/44, byte 6/6; review PASS WITH COMMENTS.
 - Comments: gallery MinItemHeight 112 may clip ~120 tile; sizing changes; static-only tests; package semver assumption; scroll anchoring; manual visual check needed.
+
+### Installer trust (accepted, fail closed) — merged 06:26 (17 Dec)
+
+- Own-domain HTTPS manifest + strict parser/limits; mandatory SHA-256 + streaming/size checks; random temp dir/stale cleanup. Seam-based verification: Windows WinVerifyTrust + signer cert SHA-256 pin, macOS codesign/spctl/stapler + TeamID pin; archives/Linux reveal only; exit only when Launched; dialog and 12-language strings; generator + docs/UPDATE_TRUST.md; 60 UpdateTrustTests.
+- Source `7cea1f5`, merge `b40b61f`, tag `owner/installer-trust` -> `463c49f`, dry tree `a3d6d5f0...`; 30 files, +3028/-262.
+- Gate: Debug 0, 8 affected classes exit 0, SMOKE 140/140 (295.9 s), Native 44/44, byte6/6; review PASS WITH COMMENTS.
+- Comments: temp dir permissions, final-hash TOCTOU, signer extraction/WinVerifyTrust dual-signature nuance, evaluator default arm, ParseVersion negatives, macOS hardening, generator limit divergence. Owner-blocked: manifest hosting, Windows cert/publisher pin, Apple cert/TeamID (empty pins block launch by design).
