@@ -242,3 +242,4 @@ The user accepted all owner-choice recommendations on 2026-12-16 and authorised 
 ### IX-001 Export controller extraction — merged 14:22 (17 Dec)
 
 - First class-level split: EditorExportController (927 lines, 13-member host interface) owns export state/settings/commands/operations; VM export partial is 257 lines of forwarders; main 6797. 3 files +1061/-769; source 541cc8b, merge 1870cdb, tag owner/export-controller -> f678d3d; review PASS. 7 export classes exit0; byte6. Remaining Sections/Retouch/Masking class-level extraction.
+Post-merge strict gate after Export controller: 161/161 classes exit 0, 27 fixture/platform/GPU skips, no native skips.
