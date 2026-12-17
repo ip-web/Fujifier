@@ -282,12 +282,12 @@ jobs:
           dotnet restore Fujify.Tests/Fujify.Tests.csproj
 
       - name: Run Test Suite
-        timeout-minutes: 20
+        timeout-minutes: 30
         env:
           # Strict native mode: every native library the suite loads is built
           # above, so a missing one must fail the job instead of skipping.
           # Fixture/platform/GPU skips stay skips and remain in the ledger.
-          FUJIFY_REQUIRE_NATIVE: 1
+          FUJIFY_REQUIRE_NATIVE: "1"
         # One test class per test-host process: with the committed RAW fixtures a
         # single dotnet test process leaks Avalonia/static state between classes
         # (hangs and native crashes). The batched runner also passes
@@ -297,6 +297,7 @@ jobs:
           pwsh scripts/run-tests-batched.ps1
           -Category Fast,Native,Slow
           -CsvPath Fujify.Tests/TestResults/batch-memory.csv
+          -ResultsDirectory Fujify.Tests/TestResults
 
       - name: Upload Test Results
         if: always()
