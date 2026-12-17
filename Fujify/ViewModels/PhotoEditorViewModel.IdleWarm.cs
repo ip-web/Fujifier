@@ -94,8 +94,10 @@ namespace Fujify.ViewModels
             int viewportWidth, viewportHeight;
             lock (_ctsLock)
             {
-                viewportWidth = _viewportPhysW;
-                viewportHeight = _viewportPhysH;
+                // The same default the fit render uses before the view has
+                // measured itself, so a frame drawn then still matches.
+                viewportWidth = _viewportPhysW > 100 ? _viewportPhysW : 1600;
+                viewportHeight = _viewportPhysH > 100 ? _viewportPhysH : 1000;
             }
             return ViewportWarmPolicy.FitFrameKey(
                 imageKey!, photo.EditParameters, photo.BaseLiftEv,
