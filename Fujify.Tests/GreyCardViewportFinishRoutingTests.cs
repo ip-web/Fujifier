@@ -135,11 +135,13 @@ namespace Fujify.Tests
             public int ReadCalls;
             public int FrameCalls;
             public float LastPreparedContrast;
+            public float LastPreparedClarity;
 
             public void PrepareEdit(RawEditParameters edit, float baseLiftEv, float frameAspect)
             {
                 PrepareCalls++;
                 LastPreparedContrast = edit.Contrast;
+                LastPreparedClarity = edit.Clarity;
             }
 
             public float[]? ReadDevelopedWorkingPicture(
@@ -497,9 +499,21 @@ namespace Fujify.Tests
                 Assert.Equal(0, engine.ReadCalls);
 
                 // Clearing the stage returns the same host to the GPU path.
+                // The host's warm-failure latch is keyed by the develop key,
+                // which does not include these finish-only fields, so a
+                // render right after clearing still answers the latched CPU
+                // fallback (pre-existing behaviour, not a Part 3 regression).
+                // The explicit warm clears the latch and proves the gate is
+                // gone once the source is actually developed.
                 var neutral = new RawEditParameters();
                 Assert.True(GreyCardViewportHost.FinishIsGpuCompatible(neutral));
-                Assert.NotNull((await WarmAsync(host, Request(neutral, generation: 2))).Frame);
+                host.WarmInBackground(Request(neutral, generation: 2));
+                await host.WaitForWarmAsync();
+                ViewportHostResult cleared = await host.RenderAsync(
+                    Request(neutral, generation: 3), CancellationToken.None);
+                Assert.NotNull(cleared.Frame);
+                Assert.StartsWith("GPU:", cleared.Status);
+                Assert.Null(host.FailedReason);
             }
             finally { host.Dispose(); }
         }
@@ -601,13 +615,17 @@ namespace Fujify.Tests
             try
             {
                 host.WarmInBackground(Request(
-                    new RawEditParameters { Contrast = 1f }, generation: 1));
+                    new RawEditParameters { Clarity = 1f }, generation: 1));
                 Assert.True(api.SourceEntered.Wait(5000), "the warm did not reach the upload");
 
                 for (int i = 2; i <= 20; i++)
                 {
+                    // A real develop field, so each queued request invalidates
+                    // the warm source and the coalescing path is exercised.
+                    // Finish-only changes would be satisfied by the slot that
+                    // is already warm and would never re-develop.
                     host.WarmInBackground(Request(
-                        new RawEditParameters { Contrast = i }, generation: (ulong)i));
+                        new RawEditParameters { Clarity = i }, generation: (ulong)i));
                 }
                 api.SourceGate.Set();
                 await host.WaitForWarmAsync();
@@ -616,12 +634,12 @@ namespace Fujify.Tests
                 // intermediate requests were replaced, not queued.
                 Assert.Equal(2, engine.ReadCalls);
                 Assert.Equal(2, api.SetSourceCalls);
-                Assert.Equal(20f, engine.LastPreparedContrast);
+                Assert.Equal(20f, engine.LastPreparedClarity);
                 Assert.True(host.IsViewportWarm(ViewportHostRole.Fit));
 
                 // The slot serves the newest edit without another develop.
                 ViewportHostResult result = await host.RenderAsync(
-                    Request(new RawEditParameters { Contrast = 20f }, generation: 21),
+                    Request(new RawEditParameters { Clarity = 20f }, generation: 21),
                     CancellationToken.None);
                 Assert.NotNull(result.Frame);
                 Assert.Equal(2, engine.ReadCalls);
