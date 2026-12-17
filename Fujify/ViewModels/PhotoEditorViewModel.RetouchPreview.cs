@@ -46,7 +46,7 @@ namespace Fujify.ViewModels
     {
         private sealed class RetouchSourceFrame
         {
-            public required WriteableBitmap Bitmap { get; init; }
+            public required WriteableBitmap Bitmap { get; set; }
             public required int Width { get; init; }
             public required int Height { get; init; }
             public required string Key { get; set; }
@@ -338,6 +338,56 @@ namespace Fujify.ViewModels
             }
         }
 
+        /// <summary>A2-002: seeds a back buffer with the shown pixels so the
+        /// worker can composite one region without writing the visible bitmap.</summary>
+        private static void CopyBitmap(WriteableBitmap from, WriteableBitmap to)
+        {
+            using var src = from.Lock();
+            using var dst = to.Lock();
+            int rowBytes = Math.Min(src.RowBytes, dst.RowBytes);
+            int rows = Math.Min(src.Size.Height, dst.Size.Height);
+            byte[] row = ArrayPool<byte>.Shared.Rent(rowBytes);
+            try
+            {
+                for (int y = 0; y < rows; y++)
+                {
+                    Marshal.Copy(src.Address + y * src.RowBytes, row, 0, rowBytes);
+                    Marshal.Copy(row, 0, dst.Address + y * dst.RowBytes, rowBytes);
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(row);
+            }
+        }
+
+        /// <summary>
+        /// A2-002: publishes a worker-composited back buffer on the UI thread and
+        /// waits for that swap before the source is reused. The bitmap being shown
+        /// is never written by the worker; it is retired after the rebind.
+        /// </summary>
+        private async Task PublishRetouchSourceBitmapAsync(
+            RetouchSourceFrame source, WriteableBitmap back)
+        {
+            var swapped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            UiDispatch.Post(() =>
+            {
+                WriteableBitmap old = source.Bitmap;
+                source.Bitmap = back;
+                if (ReferenceEquals(PreviewBitmap, old))
+                {
+                    PreviewBitmap = back;
+                }
+                else
+                {
+                    OnPropertyChanged(nameof(PreviewBitmap));
+                }
+                _bitmapRetiree.RetireIfUnreferenced(old);
+                swapped.TrySetResult();
+            });
+            await swapped.Task.ConfigureAwait(false);
+        }
+
         /// <summary>S43: one low-priority whole-frame render once the
         /// editor rests, replacing an incremental result that a fresh
         /// develop makes differently.</summary>
@@ -453,14 +503,25 @@ namespace Fujify.ViewModels
                         dirty.X, dirty.Y, dirty.W, dirty.H, ct).ConfigureAwait(false);
                     if (region != null && region.Length == dirty.W * dirty.H * 4)
                     {
+                        // Double-buffer: composite into a back bitmap seeded from the
+                        // shown one, then swap on the UI thread. The shown bitmap is
+                        // never written here, so a frame being presented cannot tear.
+                        RetouchSourceFrame retouch = _retouchSource;
+                        WriteableBitmap back = new(
+                            retouch.Bitmap.PixelSize,
+                            retouch.Bitmap.Dpi,
+                            retouch.Bitmap.Format,
+                            retouch.Bitmap.AlphaFormat);
+                        CopyBitmap(retouch.Bitmap, back);
                         CompositeRetouchRegion(
-                            _retouchSource.Bitmap, dirty.X, dirty.Y, dirty.W, dirty.H, region);
+                            back, dirty.X, dirty.Y, dirty.W, dirty.H, region);
+                        await PublishRetouchSourceBitmapAsync(retouch, back).ConfigureAwait(false);
                         LastRetouchDirtyRect = dirty;
-                        _retouchSource.Key = key;
-                        _retouchSource.Edit = snapshot.Clone();
-                        _retouchSource.NeedsFullSettle = true;
+                        retouch.Key = key;
+                        retouch.Edit = snapshot.Clone();
+                        retouch.NeedsFullSettle = true;
                         ScheduleRetouchFullSettle();
-                        return (_retouchSource, null);
+                        return (retouch, null);
                     }
                 }
             }
