@@ -21,6 +21,8 @@ using System;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Fujify.Common;
 using Fujify.Services.PhotoEditor;
@@ -315,14 +317,9 @@ namespace Fujify.ViewModels
             ViewportHostRole role = ViewportHostRole.Fit)
         {
             GreyCardViewportHost host = _viewportHost!;
-            string identity = string.Create(
-                CultureInfo.InvariantCulture,
-                $"{_activeDecodedPath}|{image.Handle.ToInt64()}");
-            var request = new ViewportHostRequest(
-                image.Handle, identity,
-                image.Metadata.DisplayWidth, image.Metadata.DisplayHeight,
-                edit, baseLiftEv, targetWidth, targetHeight, zoom, centerX, centerY,
-                generation, role, _activeDecodedPath);
+            ViewportHostRequest request = BuildHostRequest(
+                image, edit, baseLiftEv, targetWidth, targetHeight, zoom,
+                centerX, centerY, generation, role, interactive: false);
             ViewportHostResult result = await host.RenderAsync(request, ct).ConfigureAwait(false);
             if (result.Superseded)
             {
@@ -337,6 +334,367 @@ namespace Fujify.ViewModels
             SetViewportHostStatus(result.Status);
             return new ViewportHostAttempt(
                 null, false, reason, result.Warming, result.Warming ? request : null, host);
+        }
+
+        private ViewportHostRequest BuildHostRequest(
+            GreyCardOpenImage image,
+            RawEditParameters edit,
+            float baseLiftEv,
+            int targetWidth,
+            int targetHeight,
+            float zoom,
+            float centerX,
+            float centerY,
+            ulong generation,
+            ViewportHostRole role,
+            bool interactive)
+        {
+            string identity = string.Create(
+                CultureInfo.InvariantCulture,
+                $"{_activeDecodedPath}|{image.Handle.ToInt64()}");
+            return new ViewportHostRequest(
+                image.Handle, identity,
+                image.Metadata.DisplayWidth, image.Metadata.DisplayHeight,
+                edit, baseLiftEv, targetWidth, targetHeight, zoom, centerX, centerY,
+                generation, role, _activeDecodedPath, interactive);
+        }
+
+        // ---- Finish-only drags on the viewport host ---------------------
+        //
+        // A slider drag normally goes to the CPU draft loop, which develops
+        // the whole picture for every frame. When the changed controls are
+        // finish-only (the host's DevelopKey is unchanged) the host can draw
+        // the same frame from its warm source, so the drag is routed there:
+        // one request in flight, a dirty flag for the latest edit, and the
+        // CPU draft only when the host refuses or cannot follow the change.
+
+        private RawEditParameters? _hostDragReferenceEdit;
+        private volatile bool _hostDragActive;
+        private volatile bool _hostDragDirty;
+        private volatile bool _hostDragRunning;
+        private bool _hostDragUsed;
+        private CancellationTokenSource? _hostDragCts;
+        private volatile Task? _hostDragTask;
+        private volatile string? _interactiveCpuReason;
+
+        internal bool HostDragActiveForTests => _hostDragActive;
+        internal bool HostDragUsedForTests => _hostDragUsed;
+        internal Task? HostDragTaskForTests => _hostDragTask;
+        internal string? InteractiveCpuReasonForTests => _interactiveCpuReason;
+
+        /// <summary>Starts a drag: the reference edit every frame is
+        /// classified against, and a clean host-drag state.</summary>
+        private void BeginHostDragTracking()
+        {
+            _hostDragReferenceEdit = SelectedPhoto?.EditParameters.Clone();
+            _hostDragUsed = false;
+            _hostDragDirty = false;
+            _hostDragActive = true;
+        }
+
+        /// <summary>Ends a drag: no more host drag requests are submitted,
+        /// and an in-flight one is cancelled (the settle request that
+        /// follows supersedes it anyway).</summary>
+        private void EndHostDragTracking()
+        {
+            _hostDragActive = false;
+            _hostDragDirty = false;
+            _hostDragReferenceEdit = null;
+            CancellationTokenSource? cts;
+            lock (_ctsLock)
+            {
+                cts = _hostDragCts;
+                _hostDragCts = null;
+            }
+            try { cts?.Cancel(); } catch { }
+        }
+
+        /// <summary>Decides whether one interactive frame can be drawn by the
+        /// host. Returns false with <see cref="_interactiveCpuReason"/> set to
+        /// the reason the CPU draft is used instead.</summary>
+        private bool TryScheduleHostDragFrame()
+        {
+            if (!_isExplicitSliderDrag || _suppressRender || SelectedPhoto == null)
+            {
+                return false;
+            }
+            if (!EnsureViewportHost() || _viewportHost == null)
+            {
+                _interactiveCpuReason = _viewportHostCpuReason ?? "GPU viewport unavailable";
+                return false;
+            }
+
+            EditorPhotoItem photo = SelectedPhoto;
+            RawEditParameters edit = photo.EditParameters;
+            _hostDragReferenceEdit ??= edit.Clone();
+            ViewportEditStage stage = ViewportStageClassifier.Classify(_hostDragReferenceEdit, edit);
+            bool finishCompatible = GreyCardViewportHost.FinishIsGpuCompatible(edit);
+            string? gate = DragHostGateReason(edit);
+            if (!ViewportStageClassifier.ShouldRouteInteractiveFrameToHost(
+                    stage, hostAvailable: true, finishCompatible, gate))
+            {
+                _interactiveCpuReason = stage == ViewportEditStage.DevelopAffecting
+                    ? "develop-affecting control"
+                    : !finishCompatible
+                        ? "dynamic-range shoulder, camera calibration or point colour"
+                        : gate ?? "the viewport is unavailable";
+                return false;
+            }
+
+            _interactiveCpuReason = null;
+            _hostDragUsed = true;
+            ScheduleHostDragFrame();
+            return true;
+        }
+
+        /// <summary>Everything that keeps a frame on the CPU preview, for the
+        /// view the drag is currently in.</summary>
+        private string? DragHostGateReason(RawEditParameters edit)
+        {
+            if (_viewportHostSuspended) return _viewportHostSuspendedReason;
+            bool zoomed = TryGetZoomRoi(out _, out _, out _, out _);
+            IOpenImage? image = zoomed ? _activeSeamFullImage : _activeSeamDisplayImage;
+            if (image == null) return "no open image";
+            string? gate = ViewportHostCpuReason(
+                image, edit, IsComparingOriginal, GetActiveMaskOverlayId(),
+                GetVisualizePointColorTarget(), false);
+            if (gate != null) return gate;
+            if (zoomed)
+            {
+                // The host develops its source at the open image's display
+                // size, so a true 100 % view (full-resolution ROI) needs a
+                // full-resolution develop the ABI does not expose.
+                if (_activeSeamFullImage is not GreyCardOpenImage greyFull ||
+                    greyFull.Width != _activeFullRaw!.Width)
+                {
+                    return "full-resolution GreyCard image unavailable";
+                }
+                return null;
+            }
+            if (ReferenceEquals(GetEffectiveDisplayRaw(), _activeFullRaw))
+            {
+                return "full-resolution fit uses CPU";
+            }
+            return image is GreyCardOpenImage ? null : "GreyCard image required";
+        }
+
+        private bool TryGetZoomRoi(out int x, out int y, out int width, out int height)
+        {
+            x = y = width = height = 0;
+            if (IsFitZoom || IsCropMode || !IsFullResolutionPreview || _activeFullRaw == null)
+            {
+                return false;
+            }
+            lock (_ctsLock)
+            {
+                x = _roiPxX;
+                y = _roiPxY;
+                width = _roiPxW;
+                height = _roiPxH;
+            }
+            return width > 8 && height > 8 &&
+                ((double)width * height) < (_activeFullRaw.Width * (double)_activeFullRaw.Height * 0.72);
+        }
+
+        private void ScheduleHostDragFrame()
+        {
+            _hostDragDirty = true;
+            if (_hostDragRunning) return;
+            _hostDragRunning = true;
+            var cts = new CancellationTokenSource();
+            lock (_ctsLock)
+            {
+                _hostDragCts = cts;
+            }
+            _hostDragTask = Task.Run(() => RunHostDragLoopAsync(cts));
+        }
+
+        /// <summary>One request in flight at a time; a frame that arrives
+        /// while one is running only marks the loop dirty, so the next
+        /// iteration submits the latest edit and no queue can grow.</summary>
+        private async Task RunHostDragLoopAsync(CancellationTokenSource cts)
+        {
+            CancellationToken ct = cts.Token;
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    _hostDragDirty = false;
+                    if (!_hostDragActive || _suppressRender || SelectedPhoto == null)
+                    {
+                        break;
+                    }
+                    if (!TryBuildHostDragRequest(
+                            out ViewportHostRequest request, out bool roiBitmap,
+                            out EditorPhotoItem? photo, out long generation))
+                    {
+                        break;
+                    }
+                    GreyCardViewportHost? host = _viewportHost;
+                    if (host == null)
+                    {
+                        break;
+                    }
+
+                    long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                    ViewportHostResult result;
+                    try
+                    {
+                        result = await host.RenderAsync(request, ct).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                    double elapsedMs =
+                        (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000.0 /
+                        System.Diagnostics.Stopwatch.Frequency;
+
+                    if (result.Superseded)
+                    {
+                        if (!_hostDragDirty) break;
+                        continue;
+                    }
+                    SetViewportHostStatus(result.Status);
+                    if (result.Frame != null)
+                    {
+                        PostHostDragFrame(
+                            result.Frame, roiBitmap, photo!, generation, elapsedMs);
+                        if (!_hostDragDirty) break;
+                        continue;
+                    }
+                    if (result.Warming)
+                    {
+                        WarmViewportInBackground(host, request);
+                        break;
+                    }
+                    // The host refuses this frame (a failure or a gate): the
+                    // CPU draft loop draws it while the status says why.
+                    _interactiveCpuReason = result.FallbackReason ?? "the viewport is unavailable";
+                    ScheduleInteractiveDraftRender();
+                    break;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"[PhotoEditor] host drag frame failed: {ex.Message}");
+            }
+            finally
+            {
+                lock (_ctsLock)
+                {
+                    if (ReferenceEquals(_hostDragCts, cts))
+                    {
+                        _hostDragCts = null;
+                    }
+                }
+                cts.Dispose();
+                _hostDragRunning = false;
+                if (_hostDragDirty && _hostDragActive)
+                {
+                    ScheduleHostDragFrame();
+                }
+            }
+        }
+
+        private bool TryBuildHostDragRequest(
+            out ViewportHostRequest request,
+            out bool roiBitmap,
+            out EditorPhotoItem? photo,
+            out long generation)
+        {
+            request = null!;
+            roiBitmap = false;
+            photo = null;
+            generation = 0;
+            EditorPhotoItem? item = SelectedPhoto;
+            if (item == null ||
+                !string.Equals(_activeDecodedPath, item.FilePath, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            int viewportWidth, viewportHeight;
+            lock (_ctsLock)
+            {
+                viewportWidth = _viewportPhysW > 100 ? _viewportPhysW : 1600;
+                viewportHeight = _viewportPhysH > 100 ? _viewportPhysH : 1000;
+            }
+            long gen = Interlocked.Read(ref _renderGeneration);
+            RawEditParameters edit = item.EditParameters.Clone();
+            float baseLift = item.BaseLiftEv;
+
+            if (TryGetZoomRoi(out int roiX, out int roiY, out int roiW, out int roiH))
+            {
+                if (_activeSeamFullImage is not GreyCardOpenImage greyFull ||
+                    greyFull.Width != _activeFullRaw!.Width)
+                {
+                    return false;
+                }
+                RoiHostView(roiW, roiH, out int targetWidth, out int targetHeight, out float zoom);
+                request = BuildHostRequest(
+                    greyFull, edit, baseLift, targetWidth, targetHeight, zoom,
+                    roiX + roiW / 2f, roiY + roiH / 2f, (ulong)gen,
+                    ViewportHostRole.Roi, interactive: true);
+                roiBitmap = true;
+            }
+            else
+            {
+                if (ReferenceEquals(GetEffectiveDisplayRaw(), _activeFullRaw) ||
+                    _activeSeamDisplayImage is not GreyCardOpenImage greyFit)
+                {
+                    return false;
+                }
+                WholeHostView(
+                    greyFit.Metadata.DisplayWidth, greyFit.Metadata.DisplayHeight,
+                    viewportWidth, viewportHeight,
+                    out int targetWidth, out int targetHeight, out float zoom);
+                request = BuildHostRequest(
+                    greyFit, edit, baseLift, targetWidth, targetHeight, zoom,
+                    greyFit.Metadata.DisplayWidth / 2f,
+                    greyFit.Metadata.DisplayHeight / 2f, (ulong)gen,
+                    ViewportHostRole.Fit, interactive: true);
+            }
+            photo = item;
+            generation = gen;
+            return true;
+        }
+
+        private void PostHostDragFrame(
+            PreviewFrame frame, bool roiBitmap, EditorPhotoItem photo,
+            long generation, double elapsedMs)
+        {
+            RenderedPhotoResult rendered = frame.ToRenderedPhotoResult();
+            Points histL = BuildHistogramPolygon(rendered.HistLuma);
+            Points histR = BuildHistogramPolygon(rendered.HistR);
+            Points histG = BuildHistogramPolygon(rendered.HistG);
+            Points histB = BuildHistogramPolygon(rendered.HistB);
+            int ms = (int)Math.Round(elapsedMs);
+            UiDispatch.Post(() =>
+            {
+                if (!_hostDragActive || SelectedPhoto != photo ||
+                    Volatile.Read(ref _renderGeneration) != generation)
+                {
+                    return;
+                }
+                WriteableBitmap bitmap = GetOrCreateDragWriteableBitmap(rendered);
+                if (roiBitmap)
+                {
+                    RoiPreviewBitmap = bitmap;
+                }
+                else
+                {
+                    PreviewBitmap = bitmap;
+                    RoiPreviewBitmap = null;
+                }
+                HistLumaPoints = histL;
+                HistRedPoints = histR;
+                HistGreenPoints = histG;
+                HistBluePoints = histB;
+                UpdateScopeSourceThrottled(rendered, interactive: true);
+                RenderTimingText = $"{ActiveFilmName} • GPU viewport {ms} ms";
+            });
         }
     }
 }

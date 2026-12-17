@@ -347,6 +347,13 @@ namespace Fujify.ViewModels
                     return true;
                 }
             }
+            foreach (WriteableBitmap? slot in _settleWbPool)
+            {
+                if (ReferenceEquals(bitmap, slot))
+                {
+                    return true;
+                }
+            }
             foreach (EditorFilmOption option in FilmOptions)
             {
                 if (ReferenceEquals(bitmap, option.ThumbnailPreview))
@@ -1867,6 +1874,29 @@ namespace Fujify.ViewModels
             {
                 RecomputeScope();
             }
+        }
+
+        internal const int InteractiveScopeIntervalMs = 100;
+        private long _lastInteractiveScopeTicks;
+
+        /// <summary>Drag frames update the scopes at a capped rate: the scope
+        /// pass reads the whole frame and must not run for every slider tick.
+        /// The settle frame after the drag updates them exactly.</summary>
+        internal void UpdateScopeSourceThrottled(RenderedPhotoResult rendered, bool interactive)
+        {
+            if (!interactive)
+            {
+                UpdateScopeSource(rendered);
+                return;
+            }
+            long now = Environment.TickCount64;
+            long previous = Interlocked.Read(ref _lastInteractiveScopeTicks);
+            if (previous != 0 && now - previous < InteractiveScopeIntervalMs)
+            {
+                return;
+            }
+            Interlocked.Exchange(ref _lastInteractiveScopeTicks, now);
+            UpdateScopeSource(rendered);
         }
 
         private CancellationTokenSource? _scopeCts;
@@ -4702,12 +4732,15 @@ namespace Fujify.ViewModels
         private volatile bool _interactiveNeedsFullSettle;
         private readonly WriteableBitmap?[] _dragWbPool = new WriteableBitmap?[2];
         private int _dragWbIdx;
+        private readonly WriteableBitmap?[] _settleWbPool = new WriteableBitmap?[2];
+        private int _settleWbIdx;
 
         public void BeginInteractiveEdit()
         {
             _isExplicitSliderDrag = true;
             _interactiveDraftScale = 1.0f;
             _interactiveSlowStreak = 0;
+            BeginHostDragTracking();
             var prevSettle = Interlocked.Exchange(ref _settleRefineCts, null);
             try { prevSettle?.Cancel(); } catch { }
         }
@@ -4716,10 +4749,15 @@ namespace Fujify.ViewModels
         {
             if (!_isExplicitSliderDrag) return;
             _isExplicitSliderDrag = false;
+            bool hostDragUsed = _hostDragUsed;
+            EndHostDragTracking();
             if (SelectedPhoto != null)
             {
                 _catalogService.UpsertEntry(SelectedPhoto.FilePath, SelectedPhoto.EditParameters, persistImmediately: false);
-                ScheduleDebouncedFullSettle(delayMs: 45);
+                // A host drag left the last frame's histogram capped and the
+                // last edit possibly unrendered: always settle it once. The
+                // CPU draft path already asks for its own settle.
+                ScheduleDebouncedFullSettle(delayMs: 45, force: hostDragUsed);
                 if (IsFilmBrowserExpanded)
                 {
                     ScheduleFilmThumbnailsRefresh(skipDebounce: false);
@@ -4835,6 +4873,10 @@ namespace Fujify.ViewModels
                     {
                         break;
                     }
+                    // The CPU draft is drawing this drag frame: say so instead
+                    // of leaving the previous GPU settle's status on screen.
+                    SetViewportHostStatus(GreyCardViewportHost.CpuStatus(
+                        _interactiveCpuReason ?? "interactive draft"));
 
                     var srcRaw = GetEffectiveDisplayRaw();
                     if (srcRaw == null) break;
@@ -4911,7 +4953,7 @@ namespace Fujify.ViewModels
                             RoiLeft = x0; RoiTop = y0; RoiWidth = cw; RoiHeight = ch;
                             RoiPreviewBitmap = CreateWriteableBitmap(rendered);
                             HistLumaPoints = histL; HistRedPoints = histR; HistGreenPoints = histG; HistBluePoints = histB;
-                            UpdateScopeSource(rendered);
+                            UpdateScopeSourceThrottled(rendered, interactive: true);
                             RenderTimingText = $"{ActiveFilmName} (ROI) • {sw.ElapsedMilliseconds} ms";
                         });
                     }
@@ -4979,7 +5021,7 @@ namespace Fujify.ViewModels
                                 ReferencePixelHeight = rendered.Height;
                             }
                             HistLumaPoints = histL; HistRedPoints = histR; HistGreenPoints = histG; HistBluePoints = histB;
-                            UpdateScopeSource(rendered);
+                            UpdateScopeSourceThrottled(rendered, interactive: true);
                             RenderTimingText = compare ? $"Original Reference • {ms} ms" : $"{ActiveFilmName} • {ms} ms";
                         });
                     }
@@ -5019,7 +5061,7 @@ namespace Fujify.ViewModels
             return _cachedHistRaw;
         }
 
-        private void ScheduleDebouncedFullSettle(int delayMs)
+        private void ScheduleDebouncedFullSettle(int delayMs, bool force = false)
         {
             var nextCts = new CancellationTokenSource();
             var prev = Interlocked.Exchange(ref _settleRefineCts, nextCts);
@@ -5032,6 +5074,24 @@ namespace Fujify.ViewModels
                 {
                     await Task.Delay(delayMs, ct).ConfigureAwait(false);
                     if (ct.IsCancellationRequested || _isExplicitSliderDrag) return;
+                    // A host drag frame may still be in flight and would
+                    // supersede this settle request; let its loop stop first.
+                    Task? hostDrag = _hostDragTask;
+                    if (hostDrag is { IsCompleted: false })
+                    {
+                        try
+                        {
+                            await hostDrag.WaitAsync(ct).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            return;
+                        }
+                        catch
+                        {
+                        }
+                    }
+                    if (ct.IsCancellationRequested) return;
                     var photo = SelectedPhoto;
                     if (!IsFitZoom && _activeFullRaw != null && IsFullResolutionPreview && !IsCropMode)
                     {
@@ -5045,7 +5105,7 @@ namespace Fujify.ViewModels
                             return;
                         }
                     }
-                    if (!_interactiveNeedsFullSettle) return;
+                    if (!force && !_interactiveNeedsFullSettle) return;
                     CancelInteractiveDraftRender();
                     long gen = Interlocked.Increment(ref _renderGeneration);
                     await RenderActivePreviewAsync(gen, useFullRes: false).ConfigureAwait(false);
@@ -5133,7 +5193,16 @@ namespace Fujify.ViewModels
             if (interactiveDrag)
             {
                 Interlocked.Increment(ref _renderGeneration);
-                ScheduleInteractiveDraftRender();
+                // A finish-only change on an explicit slider drag is drawn by
+                // the warm GPU viewport; anything else keeps the CPU draft.
+                if (_isExplicitSliderDrag && TryScheduleHostDragFrame())
+                {
+                    CancelInteractiveDraftRender();
+                }
+                else
+                {
+                    ScheduleInteractiveDraftRender();
+                }
                 ScheduleDebouncedFullSettle(delayMs: _isExplicitSliderDrag ? 200 : 120);
                 return;
             }
@@ -5523,7 +5592,7 @@ namespace Fujify.ViewModels
                 {
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen) return;
 
-                    var wb = CreateWriteableBitmap(rendered);
+                    var wb = GetOrCreateSettleWriteableBitmap(rendered);
                     RoiLeft = x0;
                     RoiTop = y0;
                     RoiWidth = wOut;
@@ -5595,6 +5664,61 @@ namespace Fujify.ViewModels
 
             return wb;
         }
+
+        /// <summary>A settle frame reuses one of two bitmap slots: a viewport
+        /// frame is megabytes, and allocating a new bitmap per settle is pure
+        /// garbage. A slot some other owner still references (the compare
+        /// cache aliases the preview) is never reused; a fresh bitmap takes
+        /// its place and the old one is retired when its owners let go.</summary>
+        private WriteableBitmap GetOrCreateSettleWriteableBitmap(RenderedPhotoResult rendered)
+        {
+            int index = _settleWbIdx;
+            _settleWbIdx ^= 1;
+            WriteableBitmap? existing = _settleWbPool[index];
+            bool reusable = existing != null &&
+                existing.PixelSize.Width == rendered.Width &&
+                existing.PixelSize.Height == rendered.Height &&
+                !IsSettleBitmapAliasedElsewhere(existing);
+            if (!reusable)
+            {
+                WriteableBitmap? old = existing;
+                existing = new WriteableBitmap(
+                    new PixelSize(rendered.Width, rendered.Height),
+                    new Vector(96, 96),
+                    PixelFormat.Bgra8888,
+                    AlphaFormat.Opaque);
+                _settleWbPool[index] = existing;
+                _bitmapRetiree.RetireIfUnreferenced(old);
+            }
+
+            using var fb = existing!.Lock();
+            int stride = fb.RowBytes;
+            int rowBytes = rendered.Width * 4;
+            if (stride == rowBytes)
+            {
+                Marshal.Copy(rendered.BgraBytes, 0, fb.Address, rendered.BgraBytes.Length);
+            }
+            else
+            {
+                for (int y = 0; y < rendered.Height; y++)
+                {
+                    Marshal.Copy(
+                        rendered.BgraBytes, y * rowBytes, fb.Address + y * stride, rowBytes);
+                }
+            }
+            return existing;
+        }
+
+        private bool IsSettleBitmapAliasedElsewhere(WriteableBitmap bitmap) =>
+            ReferenceEquals(bitmap, _previewBitmap) ||
+            ReferenceEquals(bitmap, _roiPreviewBitmap) ||
+            ReferenceEquals(bitmap, _cachedCompareBitmap) ||
+            ReferenceEquals(bitmap, _cachedGradedBitmap) ||
+            ReferenceEquals(bitmap, _scopeBitmap) ||
+            ReferenceEquals(bitmap, _beforePreviewBitmap) ||
+            ReferenceEquals(bitmap, _compareCandidateBitmap) ||
+            ReferenceEquals(bitmap, _referenceBitmap) ||
+            ReferenceEquals(bitmap, _retouchSource?.Bitmap);
 
         private async Task RenderActivePreviewAsync(
             long gen, bool useFullRes, bool forceRetouchFull = false)
@@ -5737,7 +5861,7 @@ namespace Fujify.ViewModels
                 {
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen) return;
 
-                    var wb = CreateWriteableBitmap(rendered);
+                    var wb = GetOrCreateSettleWriteableBitmap(rendered);
 
                     PreviewBitmap = wb;
                     RoiPreviewBitmap = null;
