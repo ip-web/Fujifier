@@ -1,6 +1,6 @@
 # Overnight fix report - FujifyNET code-review plan
 
-Status: **review queue complete; owner-decision implementation in progress** at 2026-12-17 07:35 Europe/Paris. All queue batches processed; user accepted all owner-choice recommendations. Lifetime L3/L2/L1, ABI v10, UX1–UX4, vendor D6, X-T4 follow-up, installer trust and FileProvider follow-up merged. Release pipeline is in review; remaining CI/test/localization and refactor accepted work. Current tip: overnight/integration after docs commits.
+Status: **review queue complete; owner-decision implementation in progress** at 2026-12-17 08:11 Europe/Paris. Merged: lifetime L3/L2/L1, ABI v10, UX1–UX4, vendor D6, X-T4 follow-up, installer trust, FileProvider follow-up, release pipeline. Remaining accepted CI/test/localization, signing configuration and refactor work. Current tip: overnight/integration after docs commits.
 
 Master was **not** modified (still `1154c28`); nothing was pushed. `overnight/integration` branches from `master` @ `1154c28` and every merged batch is a `--no-ff` merge tagged `overnight/batch-<id>`.
 
@@ -211,3 +211,10 @@ The user accepted all owner-choice recommendations on 2026-12-16 and authorised 
 
 - Narrow roots kept; FileSharePreparation (served-root predicate, collision-safe copy, age/size cleanup with 10-min min-age) + MainActivity share preparation for all 4 sites; failure Toast; camera fallback Documents; live-list snapshot; 19 tests. Source `a66c62a`, merge `45d08b8`, tag `owner/fileprovider-share` -> `0865df1`, dry tree `1794dfea...`. 7 files, +1244/-168.
 - Gate: core + Android Debug 0 warnings; 8 targeted classes exit0; SMOKE 141/141 (316.4s); post-fix targeted 8 classes exit0; byte6/6. Review PASS after min-age floor fix; remaining comments retention heuristic/10min edge, minor race, English-only new key, device verification manual.
+
+### Release pipeline non-signing fixes (accepted) — merged 08:11 (17 Dec)
+
+- Single version source in Directory.Build.props (2.2.1/11/6), scripts/projects/workflow derive, VersionSingleSourceTests; GreyCard required Windows/Linux/Apple jobs with artifact paths + desktop abi10 fingerprint self-test + iOS symbol + Android tag fail-closed; local packaging guards; SHA-pinned actions, permissions contents:read, dependabot, WorkflowHygieneTests. Source `982f470`, merge `01b9259`, tag `owner/release-pipeline` -> `ab40541`, dry tree `f4db60c2...`; 23 files +894/-128, 3 commits.
+- Review FAIL->fix PASS: Windows WinExe self-test & invocation did not wait and $LASTEXITCODE unset -> Start-Process -Wait -PassThru + guard; iOS artifact copies only .a; version guard excludes Directory.Packages.props.
+- Gate: 8 affected classes, SMOKE 143/143 branch (303.2 s), post-merge 144/144 (322.4 s), Native 44/44, byte 6/6, Debug 0.
+- Owner-blocked: branch protection/release publishing; no Android GreyCard CI build job (cargo-ndk owner decision), artifact retention 14d, heads continue-on-error, CI test job still bypasses run-tests-batched.
