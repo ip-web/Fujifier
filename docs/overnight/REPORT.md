@@ -232,3 +232,6 @@ The user accepted all owner-choice recommendations on 2026-12-16 and authorised 
 
 - 3 CC0 RAW samples committed under test_files (D60 8.59MB, X-T4 26.97MB, Z6 25.99MB; hashes match raw.pixls.us CC0 rows), provenance README, binary gitattributes, provenance tests; skip ledger 77->27. Source af08f24, merge 1e8b1cb, tag owner/fixtures-ci -> 5c7b6c4. 8 commits, 11 files +256/-21 + 61.5MB.
 - CI test-and-desktop now builds Fotufilm+Spektrafilm (and existing GreyCard artifact), asserts native set, enables FUJIFY_REQUIRE_NATIVE=1, runs batched runner Fast,Native,Slow with 30-min timeout and per-class TRX upload. Strict runner now exits 1 if any native skip remains. Review PASS after follow-up. Gate: post-merge strict 161/161 exit0, 27 fixture/platform/GPU skips, no native skip; byte 6/6. CI itself not executed locally.
+### IX-001 further slices — merged 13:11 (17 Dec)
+
+- Sections split, Retouch split, mask item VMs/CopySettingsMask/MaskingRender own files, export notification cleanup. 6 commits, 12 files +1641/-1461; source a35c613, merge 0c62cd1, tag owner/refactor-slices -> 1d8d3f2. Review PASS WITH COMMENTS (cosmetic EOF braces, stale doc name). Affected 10 classes + byte identity green. Class-level extraction continues to be deferred; this remains incremental progress, not complete god-object dissolution.
