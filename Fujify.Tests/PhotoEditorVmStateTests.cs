@@ -489,6 +489,43 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void DeletingTheFirstMaskComponent_PromotesTheNextOneToAdd_AndUndoRestores()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_maskpromote_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = NewVm(tempDir);
+                SelectWithoutDecode(vm, new EditorPhotoItem(WriteEmptyFile(tempDir, "a.NEF")));
+                vm.CreateMaskWithComponent(MaskComponentType.RadialGradient, MaskBooleanOp.Add, initializeDefaults: true);
+                vm.CreateMaskWithComponent(MaskComponentType.LinearGradient, MaskBooleanOp.Subtract, initializeDefaults: true);
+
+                Assert.Single(vm.Masks);
+                Assert.Equal(2, vm.SelectedMask!.Model.Components.Count);
+                Assert.Equal(MaskBooleanOp.Add, vm.SelectedMask.Model.Components[0].Operation);
+                Assert.Equal(MaskBooleanOp.Subtract, vm.SelectedMask.Model.Components[1].Operation);
+
+                // A leading Subtract has no base: deleting the first Add promotes
+                // the survivor so the mask still starts with an additive component.
+                vm.DeleteMaskComponentCommand.Execute(vm.ActiveMaskComponents[0]);
+
+                Assert.Single(vm.Masks);
+                Assert.Single(vm.SelectedMask!.Model.Components);
+                Assert.Equal(MaskBooleanOp.Add, vm.SelectedMask.Model.Components[0].Operation);
+                Assert.Equal(MaskBooleanOp.Add, vm.ActiveMaskComponents[0].Model.Operation);
+
+                vm.UndoCommand.Execute(null);
+                Assert.Equal(2, vm.SelectedMask!.Model.Components.Count);
+                Assert.Equal(MaskBooleanOp.Add, vm.SelectedMask.Model.Components[0].Operation);
+                Assert.Equal(MaskBooleanOp.Subtract, vm.SelectedMask.Model.Components[1].Operation);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
         public void MaskOverlayScale_FollowsTheStraightenFrameFit()
         {
             string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_scale_{Guid.NewGuid():N}");

@@ -883,11 +883,21 @@ namespace Fujify.ViewModels
             DeleteMaskComponentCommand = new RelayCommand<MaskComponentItemViewModel>(item =>
             {
                 if (item == null || SelectedMask == null || SelectedPhoto == null) return;
+                var components = SelectedMask.Model.Components;
+                int index = components.FindIndex(c => c.Id == item.Id);
+                if (index < 0) return;
                 RecordUndoBeforeMutation("DeleteMaskComp", discrete: true);
-                SelectedMask.Model.Components.RemoveAll(c => c.Id == item.Id);
-                if (SelectedMask.Model.Components.Count == 0)
+                components.RemoveAt(index);
+                if (components.Count == 0)
                 {
                     CurrentEdit.Masks.RemoveAll(m => m.Id == SelectedMask.Id);
+                }
+                else if (index == 0 && components[0].Operation != MaskBooleanOp.Add)
+                {
+                    // A leading Subtract/Intersect has no base to apply to: the
+                    // surviving first component now starts the mask, so it is
+                    // promoted to Add.
+                    components[0].Operation = MaskBooleanOp.Add;
                 }
                 RefreshMasksFromParameters();
                 ScheduleMaskRender();
