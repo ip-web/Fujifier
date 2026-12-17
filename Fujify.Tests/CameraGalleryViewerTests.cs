@@ -24,6 +24,9 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using System.Xml;
+using System.Xml.Linq;
+using Avalonia.Input;
 using Avalonia.Media.Imaging;
 using CommunityToolkit.Mvvm.Input;
 using Fujify.Localization;
@@ -153,6 +156,91 @@ public sealed class CameraGalleryViewerTests : IClassFixture<GcAfterClassFixture
     }
 
     [Fact]
+    public void HandleViewerKey_PagesOnlyWhileViewerIsOpen()
+    {
+        var gallery = CreateGallery(3);
+
+        Assert.False(gallery.HandleViewerKey(Key.Right), "The grid must not consume paging keys.");
+        Assert.Equal(-1, gallery.SelectedIndex);
+
+        gallery.SelectCommand.Execute(gallery.Items[0]);
+
+        Assert.True(gallery.HandleViewerKey(Key.Right));
+        Assert.Equal(1, gallery.SelectedIndex);
+        Assert.True(gallery.HandleViewerKey(Key.PageDown));
+        Assert.Equal(2, gallery.SelectedIndex);
+        Assert.True(gallery.HandleViewerKey(Key.Left));
+        Assert.Equal(1, gallery.SelectedIndex);
+        Assert.True(gallery.HandleViewerKey(Key.PageUp));
+        Assert.Equal(0, gallery.SelectedIndex);
+
+        Assert.False(gallery.HandleViewerKey(Key.Escape));
+    }
+
+    [Theory]
+    [InlineData("MainView.axaml")]
+    [InlineData("PhotoEditorView.axaml")]
+    [InlineData("CameraGalleryView.axaml")]
+    [InlineData("PreferencesWindow.axaml")]
+    [InlineData("QuickProcessWindow.axaml")]
+    [InlineData("PhotoCameraView.axaml")]
+    public void IconOnlyButtons_HaveAccessibleName(string fileName)
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "TestContent", fileName);
+        Assert.True(File.Exists(path), $"TestContent/{fileName} is missing from the test output.");
+
+        XDocument doc = XDocument.Load(path);
+        XNamespace ns = "https://github.com/avaloniaui";
+        var unnamed = new List<string>();
+        int index = 0;
+        foreach (XElement button in doc.Descendants(ns + "Button"))
+        {
+            index++;
+            if (!IsIconOnlyButton(button, ns))
+            {
+                continue;
+            }
+
+            string? name = (string?)button.Attribute("AutomationProperties.Name");
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                var lineInfo = (IXmlLineInfo)button;
+                unnamed.Add($"button #{index} (line {lineInfo.LineNumber})");
+            }
+        }
+
+        Assert.True(unnamed.Count == 0,
+            $"{fileName}: icon-only buttons need AutomationProperties.Name: {string.Join(", ", unnamed)}");
+    }
+
+    /// <summary>
+    /// A button is icon-only when it renders something (icon path or glyph) but exposes no
+    /// letter/digit text. Glyph-only content such as "✕" still counts as an icon.
+    /// </summary>
+    private static bool IsIconOnlyButton(XElement button, XNamespace ns)
+    {
+        static bool IsMeaningfulText(string text) =>
+            text.Any(char.IsLetterOrDigit)
+            || text.Contains("{loc:", StringComparison.Ordinal)
+            || text.Contains("{Binding", StringComparison.Ordinal);
+
+        string content = (string?)button.Attribute("Content") ?? string.Empty;
+        var texts = button.Descendants(ns + "TextBlock")
+            .Select(t => (string?)t.Attribute("Text") ?? string.Empty)
+            .ToList();
+
+        if (IsMeaningfulText(content) || texts.Any(IsMeaningfulText))
+        {
+            return false;
+        }
+
+        bool hasVisual = button.Descendants(ns + "PathIcon").Any()
+            || content.Length > 0
+            || texts.Count > 0;
+        return hasVisual;
+    }
+
+    [Fact]
     public void CloseDetail_ClosesViewerButKeepsGridSelectionCleared()
     {
         var gallery = CreateGallery(2);
@@ -260,6 +348,32 @@ public sealed class CameraGalleryViewerTests : IClassFixture<GcAfterClassFixture
         Assert.False(vm.IsCameraGalleryOpen);
         Assert.True(vm.IsCameraActive);
         Assert.False(vm.IsPhotoEditorActive);
+    }
+
+    [Fact]
+    public void GalleryPresentation_IsVisibleOnTabletLayout()
+    {
+        var vm = new MainViewModel(settingsService: new InMemorySettingsService());
+        vm.UpdateLayoutMode(1024, 768);
+        Assert.False(vm.IsPhoneLayout);
+
+        vm.OpenCameraGalleryCommand.Execute(null);
+
+        Assert.True(vm.IsCameraGalleryOpen);
+        Assert.True(vm.ShowCameraGallery,
+            "Tablets reuse the full-screen gallery presentation instead of hiding it behind a phone-only check.");
+    }
+
+    [Fact]
+    public void GalleryPresentation_IsVisibleOnPhoneLayout()
+    {
+        var vm = new MainViewModel(settingsService: new InMemorySettingsService());
+        vm.UpdateLayoutMode(390, 844);
+        Assert.True(vm.IsPhoneLayout);
+
+        vm.OpenCameraGalleryCommand.Execute(null);
+
+        Assert.True(vm.ShowCameraGallery);
     }
 
     [Fact]

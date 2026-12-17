@@ -28,6 +28,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Avalonia.Input;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.Input;
@@ -605,6 +606,32 @@ namespace Fujify.ViewModels
             if (CanGoPrevious)
             {
                 OpenViewer(_selectedIndex - 1, CameraGalleryTransitionDirection.Previous);
+            }
+        }
+
+        /// <summary>
+        /// Keyboard paging for the full-screen viewer. Returns true when the key was consumed so the
+        /// view can mark the event handled.
+        /// </summary>
+        public bool HandleViewerKey(Key key)
+        {
+            if (!IsDetailOpen)
+            {
+                return false;
+            }
+
+            switch (key)
+            {
+                case Key.Left:
+                case Key.PageUp:
+                    Previous();
+                    return true;
+                case Key.Right:
+                case Key.PageDown:
+                    Next();
+                    return true;
+                default:
+                    return false;
             }
         }
 
