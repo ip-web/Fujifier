@@ -1,6 +1,6 @@
 # Overnight fix report - FujifyNET code-review plan
 
-Status: **review queue complete; owner-decision implementation in progress** at 2026-12-17 02:42 Europe/Paris. All queue batches processed; user accepted all owner-choice recommendations. Lifetime L3, L2, L1, ABI v10, UX1 and vendored D6-002 merged. Accepted UX U2–U4, CI/release and follow-up decisions remain. Current tip: overnight/integration after docs commits.
+Status: **review queue complete; owner-decision implementation in progress** at 2026-12-17 03:55 Europe/Paris. All queue batches processed; user accepted all owner-choice recommendations. Lifetime L3, L2, L1, ABI v10, UX1, vendored D6-002 and UX2 merged. Accepted UX U3–U4, CI/release and follow-up decisions remain. Current tip: overnight/integration after docs commits.
 
 Master was **not** modified (still `1154c28`); nothing was pushed. `overnight/integration` branches from `master` @ `1154c28` and every merged batch is a `--no-ff` merge tagged `overnight/batch-<id>`.
 
@@ -173,3 +173,11 @@ The user accepted all owner-choice recommendations on 2026-12-16 and authorised 
 - Source `cbb259f`, merge `b91f689`, tag `owner/vendor-d6` -> `6613821`; dry-check exit 0, tree `768162c9...`. 12 files, 1 commit.
 - Gate: 54 greycard-lens tests; greycard_ffi 100 passed/2 ignored + patch_regression 28; lens snapshot counts unchanged; 8 targeted classes exit 0; SMOKE 137/137 (318.4 s); byte identity 6/6; independent review PASS WITH COMMENTS.
 - Comments: LCP parse still accepts some non-finite dims/factor; unreachable crop_factor fallback; brittle fixture equalities; pre-existing greycard-viewport test target compile break (unrelated).
+
+### UX2 (accepted decisions) — merged 03:55 (17 Dec)
+
+- B1-003 device-pixel zoom, B1-005 pinch; A1-004 Ultra HDR format gating + effective export settings; A1-008 remove dead inspector state; A1-009 honor full-res preview toggle; A1-010 sharpness clamp notify; V1B-004 Auto WB Kelvin; A2-009 leading Subtract promotion; A2-007 rename undo; A2-002 retouch double-buffer.
+- Review failed once on Ultra HDR + preserved 2048/P3 causing export throw; fix 4e64ee2 forces effective 0/Srgb in BuildExportSettings and preserves user choices; re-review PASS WITH COMMENTS. Also fixed pinch re-anchor, zoom ceiling direction, ROI/retouch proxy gates, swap guards, rename undo ids.
+- Source `4e64ee2`, merge `052df63`, tag `owner/ux2` -> `f060e06`; dry-check exit 0, tree `e3294326...`. 14 files, 10 commits, +833/-93.
+- Gate: Debug 0, 12 affected classes exit 0, SMOKE 138/138 exit 0 (317.3 s), post-merge integration SMOKE 138/138 (341.7 s) + Native TRX 44/44, byte identity 6/6.
+- Comments: S40 retouch path full raw vs Proxy label; ReleaseRetouchSource UI gate; in-flight retouch source reassign; pinch test manual only; Ultra HDR settings tested not export.
