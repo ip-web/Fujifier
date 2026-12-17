@@ -40,6 +40,7 @@ namespace Fujify.Services.PhotoEditor
                     !Encoding.ASCII.GetString(heic, 4, 4).Equals("ftyp", StringComparison.Ordinal) ||
                     tiffExif == null || tiffExif.Length < 8)
                 {
+                    UserAlerts.WarnOnce("AlertExportMetadataFailed");
                     return heic ?? Array.Empty<byte>();
                 }
 
@@ -47,6 +48,7 @@ namespace Fujify.Services.PhotoEditor
                 var meta = top.Find(b => b.Type == "meta");
                 if (meta == null || meta.Size < 12)
                 {
+                    UserAlerts.WarnOnce("AlertExportMetadataFailed");
                     return heic;
                 }
 
@@ -59,6 +61,7 @@ namespace Fujify.Services.PhotoEditor
                 var iref = children.Find(b => b.Type == "iref");
                 if (pitm == null || iinf == null || iloc == null)
                 {
+                    UserAlerts.WarnOnce("AlertExportMetadataFailed");
                     return heic;
                 }
 
@@ -131,6 +134,7 @@ namespace Fujify.Services.PhotoEditor
             catch (Exception ex)
             {
                 AppLog.Warn("HeifExif", "Could not embed EXIF into the HEIC output", ex);
+                UserAlerts.WarnOnce("AlertExportMetadataFailed");
                 return heic;
             }
         }
