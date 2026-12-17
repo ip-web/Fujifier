@@ -56,7 +56,7 @@ namespace Fujify.Views
                 actionBar.Margin = new Thickness(16 + leftInset, 0, 16 + rightInset, floatingNavClearance);
             }
 
-            var itemsCtrl = this.FindControl<ItemsControl>("MobileLibraryItemsControl");
+            var itemsCtrl = this.FindControl<ItemsRepeater>("MobileLibraryItemsControl");
             if (itemsCtrl != null)
             {
                 itemsCtrl.Margin = new Thickness(16 + _mobileLeftInset, _mobileTopClearance, 16 + _mobileRightInset, _mobileFloatingClearance + 74);

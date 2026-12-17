@@ -167,19 +167,19 @@
 
                 <ScrollViewer IsVisible="{Binding HasPhotos}" Padding="10,8"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                    <ItemsControl ItemsSource="{Binding FilteredPhotos}">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <WrapPanel HorizontalAlignment="Left"/>
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
+                    <ItemsRepeater ItemsSource="{Binding FilteredPhotos}" HorizontalAlignment="Stretch">
+                        <ItemsRepeater.Layout>
+                            <UniformGridLayout MinItemWidth="118" MinItemHeight="120"
+                                               MinColumnSpacing="6" MinRowSpacing="6"
+                                               ItemsJustification="Start" ItemsStretch="Fill"/>
+                        </ItemsRepeater.Layout>
+                        <ItemsRepeater.ItemTemplate>
                             <DataTemplate x:DataType="vm:LibraryPhotoItem">
                                 <Border Classes="lib-photo"
                                         Classes.selected="{Binding IsSelected}"
                                         PointerPressed="LibraryPhoto_PointerPressed"
                                         DoubleTapped="LibraryPhoto_DoubleTapped"
-                                        Width="118" Margin="0,0,6,6" Padding="5">
+                                        Padding="5">
                                     <Border.ContextMenu>
                                         <ContextMenu x:DataType="vm:LibraryPhotoItem">
                                             <MenuItem Header="Open in Photo Editor"
@@ -219,8 +219,8 @@
                                     </StackPanel>
                                 </Border>
                             </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
+                        </ItemsRepeater.ItemTemplate>
+                    </ItemsRepeater>
                 </ScrollViewer>
             </Panel>
 
@@ -278,20 +278,20 @@
                           VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled"
                           IsScrollInertiaEnabled="True">
-                <ItemsControl x:Name="MobileLibraryItemsControl" ItemsSource="{Binding FilteredPhotos}" Margin="16,156,16,164">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <UniformGrid Columns="3"/>
-                        </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
+                <ItemsRepeater x:Name="MobileLibraryItemsControl" ItemsSource="{Binding FilteredPhotos}" Margin="16,156,16,164">
+                    <ItemsRepeater.Layout>
+                        <UniformGridLayout MinItemWidth="96" MinItemHeight="112"
+                                           MinColumnSpacing="8" MinRowSpacing="8"
+                                           ItemsJustification="Start" ItemsStretch="Fill"/>
+                    </ItemsRepeater.Layout>
+                    <ItemsRepeater.ItemTemplate>
                         <DataTemplate x:DataType="vm:LibraryPhotoItem">
                             <Border Classes="mobile-lib-tile"
                                     Classes.selected="{Binding IsSelected}"
                                     PointerPressed="LibraryPhoto_PointerPressed"
                                     PointerReleased="LibraryPhoto_PointerReleased"
                                     DoubleTapped="LibraryPhoto_DoubleTapped"
-                                    Margin="4" Height="112" Cursor="Hand">
+                                    Cursor="Hand">
                                 <Border.ContextMenu>
                                     <ContextMenu x:DataType="vm:LibraryPhotoItem">
                                         <MenuItem Header="Open in Photo Editor"
@@ -346,8 +346,8 @@
                                 </Grid>
                             </Border>
                         </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
+                    </ItemsRepeater.ItemTemplate>
+                </ItemsRepeater>
             </ScrollViewer>
 
             <!-- Contextual Send-to Glass Pill (Docked cleanly above Floating Bottom Pill Nav) -->
