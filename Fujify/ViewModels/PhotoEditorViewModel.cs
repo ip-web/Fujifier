@@ -434,6 +434,8 @@ namespace Fujify.ViewModels
             // The seam is created once: a caller that supplies an engine
             // (tests, alternate hosts) must not leave a factory engine behind.
             _renderEngineSeam = renderEngineSeam ?? RenderEngineFactory.Create(_settingsService?.Settings);
+            _sections = new EditorSectionsController(this);
+            _sections.PropertyChanged += OnSectionsPropertyChanged;
             _export = new EditorExportController(this);
             _export.PropertyChanged += OnExportPropertyChanged;
             _export.LoadExportDefaultsFromSettings();
@@ -2043,20 +2045,6 @@ namespace Fujify.ViewModels
                 if (SetProperty(ref _isFilmBrowserExpanded, value) && value)
                 {
                     ScheduleFilmThumbnailsRefresh(skipDebounce: true);
-                }
-            }
-        }
-
-        private bool _isRecipesSectionExpanded = true;
-        public bool IsRecipesSectionExpanded
-        {
-            get => _isRecipesSectionExpanded;
-            set
-            {
-                if (SetProperty(ref _isRecipesSectionExpanded, value))
-                {
-                    OnPropertyChanged(nameof(HasAnySectionExpanded));
-                    OnPropertyChanged(nameof(FoldAllButtonLabel));
                 }
             }
         }
