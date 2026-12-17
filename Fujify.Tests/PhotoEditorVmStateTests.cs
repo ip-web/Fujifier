@@ -279,6 +279,50 @@ namespace Fujify.Tests
             }
         }
 
+        [Fact]
+        public void ExportUltraHdr_IsGatedByFormatAndKeepsSizeAndColorSpace()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_hdr_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = NewVm(tempDir);
+                vm.ExportFormat = PhotoExportFormat.Jpeg;
+                vm.ExportLongEdge = 2048;
+                vm.SelectedExportColorSpace = ExportColorSpace.DisplayP3;
+
+                // Enabling Ultra HDR no longer discards the user's size/color choices.
+                vm.ExportUltraHdr = true;
+                Assert.True(vm.ExportUltraHdr);
+                Assert.True(vm.CanExportUltraHdr);
+                Assert.True(vm.IsUltraHdrEffective);
+                Assert.Equal(2048, vm.ExportLongEdge);
+                Assert.Equal(ExportColorSpace.DisplayP3, vm.SelectedExportColorSpace);
+
+                // TIFF cannot carry the gainmap: the option turns off, settings stay.
+                vm.ExportFormat = PhotoExportFormat.Tiff;
+                Assert.False(vm.ExportUltraHdr);
+                Assert.False(vm.CanExportUltraHdr);
+                Assert.False(vm.IsUltraHdrEffective);
+                Assert.Equal(2048, vm.ExportLongEdge);
+                Assert.Equal(ExportColorSpace.DisplayP3, vm.SelectedExportColorSpace);
+
+                // It cannot be turned back on until a JPEG format is selected.
+                vm.ExportUltraHdr = true;
+                Assert.False(vm.ExportUltraHdr);
+
+                vm.ExportFormat = PhotoExportFormat.Jpeg;
+                Assert.False(vm.ExportUltraHdr); // switching back does not silently re-enable it
+                Assert.True(vm.CanExportUltraHdr);
+                Assert.Equal(2048, vm.ExportLongEdge);
+                Assert.Equal(ExportColorSpace.DisplayP3, vm.SelectedExportColorSpace);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
         [Theory]
         [InlineData(PhotoExportFormat.Tiff, ".tif", "tif")]
         [InlineData(PhotoExportFormat.Heic, ".heic", "heic")]

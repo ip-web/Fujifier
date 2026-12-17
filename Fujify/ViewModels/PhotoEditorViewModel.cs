@@ -1789,8 +1789,16 @@ namespace Fujify.ViewModels
                     OnPropertyChanged(nameof(IsExportColorSpaceVisible));
                     OnPropertyChanged(nameof(IsOutputSharpeningVisible));
                     OnPropertyChanged(nameof(IsOutputSharpeningActive));
+                    OnPropertyChanged(nameof(CanExportUltraHdr));
+                    OnPropertyChanged(nameof(IsUltraHdrEffective));
                     OnPropertyChanged(nameof(ExportPreviousSummary));
                     RefreshExportEngineNote();
+                    // Ultra HDR is a JPEG-only payload. Leaving the format turns the
+                    // option off, but the user's long-edge and color-space choices stay.
+                    if (!CanExportUltraHdr && _exportUltraHdr)
+                    {
+                        ExportUltraHdr = false;
+                    }
                 }
             }
         }
@@ -1832,15 +1840,13 @@ namespace Fujify.ViewModels
             get => _exportUltraHdr;
             set
             {
-                if (SetProperty(ref _exportUltraHdr, value))
+                bool effective = value && CanExportUltraHdr;
+                if (SetProperty(ref _exportUltraHdr, effective))
                 {
-                    if (value)
-                    {
-                        ExportLongEdge = 0;
-                        SelectedExportColorSpace = ExportColorSpace.Srgb;
-                    }
+                    OnPropertyChanged(nameof(IsUltraHdrEffective));
                     OnPropertyChanged(nameof(IsExportSizeVisible));
                     OnPropertyChanged(nameof(IsExportColorSpaceVisible));
+                    OnPropertyChanged(nameof(IsOutputSharpeningVisible));
                     OnPropertyChanged(nameof(IsOutputSharpeningActive));
                     OnPropertyChanged(nameof(ExportPreviousSummary));
                     RefreshExportEngineNote();
@@ -1848,10 +1854,12 @@ namespace Fujify.ViewModels
             }
         }
 
+        public bool CanExportUltraHdr => _exportFormat == PhotoExportFormat.Jpeg;
+        public bool IsUltraHdrEffective => CanExportUltraHdr && _exportUltraHdr;
         public bool IsExportRasterFormat => _exportFormat is PhotoExportFormat.Jpeg or PhotoExportFormat.Png or PhotoExportFormat.Heic or PhotoExportFormat.Tiff;
-        public bool IsExportSizeVisible => IsExportRasterFormat && !ExportUltraHdr;
-        public bool IsExportColorSpaceVisible => IsExportRasterFormat && !ExportUltraHdr && _exportFormat != PhotoExportFormat.Heic;
-        public bool IsOutputSharpeningVisible => IsExportRasterFormat && !ExportUltraHdr;
+        public bool IsExportSizeVisible => IsExportRasterFormat && !IsUltraHdrEffective;
+        public bool IsExportColorSpaceVisible => IsExportRasterFormat && !IsUltraHdrEffective && _exportFormat != PhotoExportFormat.Heic;
+        public bool IsOutputSharpeningVisible => IsExportRasterFormat && !IsUltraHdrEffective;
         public bool IsOutputSharpeningActive => IsOutputSharpeningVisible && _exportLongEdge > 0;
 
         private int _exportLongEdge;
@@ -1950,7 +1958,7 @@ namespace Fujify.ViewModels
             ColorSpace = _selectedExportColorSpace,
             OutputSharpening = _exportOutputSharpening,
             Author = _exportAuthor?.Trim(),
-            UltraHdr = _exportUltraHdr
+            UltraHdr = IsUltraHdrEffective
         };
 
         private bool _isExportModalOpen;
