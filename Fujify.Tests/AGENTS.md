@@ -14,7 +14,7 @@ Extends root. xUnit on net10.0; references `Fujify` as `Library` with `Internals
 
 ## Conventions & caveats
 - Tests are headless: no real `Dispatcher.UIThread` message loop. Avoid code that blocks on UI dispatch under test (see `PhotoCameraViewModel` guards). 11 visual-inspection tests are `[Fact(Skip=…)]` (WindowDecorations/ScreenshotVerification/RightSidebarScroll) — they need a platform runner / manual artifacts; do not unskip in CI.
-- Optional dependencies must go through `TestRequirements` (`Native`, `Fixture`, `RepoRoot`, `DirectoryExists`, `Platform`, `Gpu`, `Decoded`) instead of a silent `return;`. Each call records a reason in the process ledger and writes `SKIP: …` when the class has an `ITestOutputHelper`. xUnit 2 has no dynamic skip, so this is the only way to tell "passed" from "never ran"; real `[Fact(Skip=…)]` stays reserved for manual visual tests.
+- Optional dependencies must go through `TestRequirements` (`Native`, `Fixture`, `RepoRoot`, `DirectoryExists`, `Platform`, `Gpu`) instead of a silent `return;`. Each call records a reason in the process ledger and writes `SKIP: …` when the class has an `ITestOutputHelper`. xUnit 2 has no dynamic skip, so this is the only way to tell "passed" from "never ran"; real `[Fact(Skip=…)]` stays reserved for manual visual tests.
 - `SettingsService` has a custom-path ctor for isolated persistence tests. Use it; never write to the real `{AppData}/Fujifier`.
 - Add tests beside the relevant area (`PhotoEditorTests`, `MetadataAndConversionTests`, `CameraModeFixTests`, `SettingsPersistenceTests`, …). Match existing naming `Feature_ShouldExpectation`.
 - No `.runsettings`/`xunit.runner.json`; configuration is via the CLI args above.

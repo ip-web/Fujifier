@@ -159,18 +159,6 @@ namespace Fujify.Tests
             return Unavailable(output, "gpu", WithDetail(name, detail));
         }
 
-        /// <summary>Guards a decode that is expected to work once its native guard passed.</summary>
-        internal static bool Decoded(
-            ITestOutputHelper? output, bool ok, string name, string? error = null)
-        {
-            if (ok)
-            {
-                return true;
-            }
-
-            return Unavailable(output, "native", WithDetail(name + " decode", error));
-        }
-
         private static bool Unavailable(
             ITestOutputHelper? output, string kind, string reason)
         {
