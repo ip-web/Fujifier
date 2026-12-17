@@ -915,17 +915,19 @@
 
                     <!-- Multi-Photo Survey Culling Grid -->
                     <ScrollViewer IsVisible="{Binding IsSurveyViewMode}" Background="#14151E" Padding="14">
-                        <ItemsControl ItemsSource="{Binding Photos}">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate><WrapPanel HorizontalAlignment="Center"/></ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                            <ItemsControl.ItemTemplate>
+                        <ItemsRepeater ItemsSource="{Binding Photos}">
+                            <ItemsRepeater.Layout>
+                                <UniformGridLayout MinItemWidth="210"
+                                                   MinColumnSpacing="12" MinRowSpacing="12"
+                                                   ItemsJustification="Center" ItemsStretch="None"/>
+                            </ItemsRepeater.Layout>
+                            <ItemsRepeater.ItemTemplate>
                                 <DataTemplate x:DataType="vm:EditorPhotoItem">
                                     <Border Classes="film-pill filmstrip-tile"
                                             Classes.selected="{Binding IsSelected}"
                                             Classes.active-primary="{Binding IsActive}"
                                             PointerPressed="FilmstripItem_PointerPressed"
-                                            Width="210" Margin="6" Padding="6" CornerRadius="10">
+                                            Width="210" Padding="6" CornerRadius="10">
                                         <Grid RowDefinitions="140,Auto">
                                             <Border Grid.Row="0" Background="Transparent" CornerRadius="6" ClipToBounds="True">
                                                 <Image Source="{Binding Thumbnail}" Stretch="Uniform"/>
@@ -937,8 +939,8 @@
                                         </Grid>
                                     </Border>
                                 </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
+                            </ItemsRepeater.ItemTemplate>
+                        </ItemsRepeater>
                     </ScrollViewer>
 
                     <!-- Mobile Floating Live Histogram Pill (Lightroom Mobile Overlay) -->
@@ -1094,13 +1096,11 @@
                         <ScrollViewer x:Name="FilmstripScrollViewer" Padding="10,2,10,7"
                                       IsVisible="{Binding IsFilmstripContentVisible}"
                                       HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-                        <ItemsControl ItemsSource="{Binding Photos}">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate>
-                                    <StackPanel Orientation="Horizontal" Spacing="8"/>
-                                </ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                            <ItemsControl.ItemTemplate>
+                        <ItemsRepeater ItemsSource="{Binding Photos}">
+                            <ItemsRepeater.Layout>
+                                <StackLayout Orientation="Horizontal" Spacing="8"/>
+                            </ItemsRepeater.Layout>
+                            <ItemsRepeater.ItemTemplate>
                                 <DataTemplate x:DataType="vm:EditorPhotoItem">
                                     <Border Classes="film-pill filmstrip-tile"
                                             Classes.selected="{Binding IsSelected}"
@@ -1123,8 +1123,8 @@
                                         </Grid>
                                     </Border>
                                 </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
+                            </ItemsRepeater.ItemTemplate>
+                        </ItemsRepeater>
                         </ScrollViewer>
                     </StackPanel>
                     </Panel>
