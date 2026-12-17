@@ -67,6 +67,17 @@ pub enum Error {
 /// against.
 pub(crate) const FULL_FRAME_DIAGONAL: f32 = 43.266_6;
 
+/// `v` when it is a finite positive number, else `fallback`: a crop
+/// factor or shape read from a file that would make a radius scale
+/// infinite or NaN fails safe instead.
+pub(crate) fn sane(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() && v > 0.0 {
+        v
+    } else {
+        fallback
+    }
+}
+
 /// A lens found for a file, with the body when that was found too.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Profile<'a> {
@@ -258,14 +269,17 @@ impl Profile<'_> {
     /// The crop factor of the sensor the picture was made on: the
     /// body's, or the lens's own format when the body is unknown.
     pub fn crop_factor(&self) -> f32 {
-        self.camera.map_or(self.lens.crop_factor, |c| c.crop_factor)
+        sane(
+            self.camera.map_or(self.lens.crop_factor, |c| c.crop_factor),
+            1.0,
+        )
     }
 
     /// How far the picture's corner reaches in the calibration's half
     /// diagonals: the vignetting's radius scale, one when the two
     /// sensors are one size.
     pub fn reach(&self) -> f32 {
-        self.lens.crop_factor / self.crop_factor()
+        sane(self.lens.crop_factor / self.crop_factor(), 1.0)
     }
 
     /// Whether the calibration was made on a sensor smaller than the
@@ -299,22 +313,30 @@ impl Profile<'_> {
         wanted: Wanted,
     ) -> LensCorrection {
         let (w, h) = (width as f32, height as f32);
-        let aspect = w.max(h) / w.min(h).max(1.0);
+        let aspect = sane(w.max(h) / w.min(h).max(1.0), 1.5);
         let crop = self.crop_factor();
         let lens = self.lens;
         // The picture's radius in half shorter sides to the
         // calibration's: the two sensors' shorter sides, from their
         // crop factors and shapes.
-        let shorter =
-            |crop: f32, aspect: f32| FULL_FRAME_DIAGONAL / crop / (1.0 + aspect * aspect).sqrt();
-        let radius_scale = shorter(crop, aspect) / shorter(lens.crop_factor, lens.aspect_ratio);
+        let shorter = |crop: f32, aspect: f32| {
+            FULL_FRAME_DIAGONAL / sane(crop, 1.0) / (1.0 + aspect * aspect).sqrt()
+        };
+        let radius_scale = sane(
+            shorter(crop, aspect) / shorter(lens.crop_factor, lens.aspect_ratio),
+            1.0,
+        );
         // lensfun's `pa` radius is one at the calibration sensor's
         // corner whatever its shape: the half diagonals, from the crop
         // factors alone.
         let vignetting_scale = self.reach();
         let focal = shot
             .focal_length
-            .unwrap_or_else(|| lens.focal_range().map_or(50.0, |(lo, hi)| (lo + hi) / 2.0));
+            .filter(|f| f.is_finite() && *f > 0.0)
+            .unwrap_or_else(|| {
+                lens.focal_range()
+                    .map_or(50.0, |(lo, hi)| sane((lo + hi) / 2.0, 50.0))
+            });
         let distortion = if wanted.distortion {
             distortion_at(lens, focal).map(|(model, real_focal)| match model {
                 DistortionModel::Poly3 { k1 } => Distortion::Poly3 { k1 },
@@ -325,7 +347,10 @@ impl Profile<'_> {
                     // Half the shorter side in millimeters over the
                     // focal length, for a radius already taken to the
                     // calibration's units.
-                    focal_scale: shorter(crop, aspect) / 2.0 / real_focal / radius_scale,
+                    focal_scale: shorter(crop, aspect)
+                        / 2.0
+                        / sane(real_focal, focal)
+                        / radius_scale,
                 },
             })
         } else {
@@ -680,6 +705,35 @@ mod tests {
         f.shot.lens_model = None;
         assert!(db.profile(&f).is_none());
         assert!(db.lookup(&f).camera.is_some());
+    }
+
+    #[test]
+    fn a_bad_crop_factor_makes_a_finite_correction() {
+        let db = db();
+        let f = frame("EOS R6", "RF50mm F1.8 STM", 50.0, 2.5);
+        let p = db.profile(&f).unwrap();
+        let mut camera = p.camera.unwrap().clone();
+        for crop in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            let mut lens = p.lens.clone();
+            lens.crop_factor = crop;
+            let q = Profile {
+                lens: &lens,
+                camera: None,
+                from_body: false,
+            };
+            let c = q.correction(6000, 4000, &f.shot, Wanted::ALL);
+            assert_eq!(c.radius_scale, 1.0, "lens crop {crop}");
+            assert_eq!(c.vignetting_scale, 1.0, "lens crop {crop}");
+            camera.crop_factor = crop;
+            let q = Profile {
+                lens: p.lens,
+                camera: Some(&camera),
+                from_body: false,
+            };
+            let c = q.correction(6000, 4000, &f.shot, Wanted::ALL);
+            assert_eq!(c.radius_scale, 1.0, "camera crop {crop}");
+            assert_eq!(c.vignetting_scale, 1.0, "camera crop {crop}");
+        }
     }
 
     /// Compacts as lensfun has them: each body on a mount of its own
