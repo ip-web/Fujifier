@@ -512,5 +512,40 @@ namespace Fujify.Tests
 
             Assert.False(idle.Vm.IsIdleWarmPendingForTests);
         }
+
+        [Fact]
+        public async Task ADisplayStateChangeInvalidatesTheCachedFitFrameAndReturningRestoresIt()
+        {
+            EnsureAvalonia();
+            using var inline = new InlineUiDispatch();
+            using var idle = CreateVm(zoomed: true);
+
+            await idle.Vm.WarmViewportSlotsAtIdleForTestsAsync();
+            Assert.True(idle.Vm.IsFitFrameCacheValidForTests);
+            WriteableBitmap? cached = idle.Vm.FitFrameBitmapForTests;
+            Assert.NotNull(cached);
+            Assert.Equal(MaskOverlayStyle.Tint, idle.Vm.MaskOverlayStyleMode);
+
+            // No render may replace the cache while this test asserts what the
+            // zoom-out apply does with the cache that exists now.
+            SetField(idle.Vm, "_suppressRender", true);
+
+            // A different overlay style draws a different bitmap for the same
+            // edit, so the cached frame must not be applied on zoom-out.
+            idle.Vm.MaskOverlayStyleMode = MaskOverlayStyle.TintOnBw;
+            Assert.False(idle.Vm.IsFitFrameCacheValidForTests);
+            idle.Vm.ZoomFitCommand.Execute(null);
+            Assert.True(idle.Vm.IsFitZoom);
+            Assert.NotSame(cached, idle.Vm.PreviewBitmap);
+
+            // Returning to the drawn state makes the very same frame valid
+            // again: the key is a state identity, not a one-way invalidation.
+            SetField(idle.Vm, "_isFitZoom", false);
+            idle.Vm.MaskOverlayStyleMode = MaskOverlayStyle.Tint;
+            Assert.True(idle.Vm.IsFitFrameCacheValidForTests);
+            idle.Vm.ZoomFitCommand.Execute(null);
+            Assert.True(idle.Vm.IsFitZoom);
+            Assert.Same(cached, idle.Vm.PreviewBitmap);
+        }
     }
 }
