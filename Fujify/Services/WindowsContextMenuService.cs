@@ -21,8 +21,6 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
-using Microsoft.Win32;
 
 namespace Fujify.Services
 {
@@ -37,6 +35,24 @@ namespace Fujify.Services
             ".raf", ".rw2", ".pef", ".srw", ".srf", ".sr2", ".3fr", ".erf",
             ".kdc", ".dcs", ".dcr", ".iiq", ".mos", ".mef", ".mrw"
         };
+
+        private static IRegistryProvider _provider = Win32RegistryProvider.Instance;
+
+        /// <summary>
+        /// Registry backend used by every member of this service. Tests replace it
+        /// with an in-memory provider inside a scope; production always uses Win32.
+        /// </summary>
+        internal static IRegistryProvider Provider
+        {
+            get => _provider;
+            set => _provider = value ?? throw new ArgumentNullException(nameof(value));
+        }
+
+        /// <summary>
+        /// True when registry operations can run: Windows with the real provider, or
+        /// any OS when a test provider has been substituted.
+        /// </summary>
+        private static bool HasRegistryAccess => OperatingSystem.IsWindows() || Provider is not Win32RegistryProvider;
 
         [DllImport("shell32.dll", CharSet = CharSet.Auto, SetLastError = true)]
         private static extern void SHChangeNotify(uint wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
@@ -71,13 +87,13 @@ namespace Fujify.Services
 
         public static bool IsContextMenuRegistered()
         {
-            if (!OperatingSystem.IsWindows()) return false;
+            if (!HasRegistryAccess) return false;
 
             try
             {
                 string exePath = GetExecutablePath();
-                using var key = Registry.CurrentUser.OpenSubKey(@"Software\Classes\SystemFileAssociations\.arw\shell\Fujifier\shell\01_convert_previous\command")
-                             ?? Registry.CurrentUser.OpenSubKey(@"Software\Classes\SystemFileAssociations\.arw\shell\Fujifier\shell\01_queue\command");
+                using var key = Provider.OpenSubKey(RegistryRoot.CurrentUser, @"Software\Classes\SystemFileAssociations\.arw\shell\Fujifier\shell\01_convert_previous\command")
+                             ?? Provider.OpenSubKey(RegistryRoot.CurrentUser, @"Software\Classes\SystemFileAssociations\.arw\shell\Fujifier\shell\01_queue\command");
                 if (key != null)
                 {
                     var cmdVal = key.GetValue(null)?.ToString();
@@ -97,13 +113,13 @@ namespace Fujify.Services
 
         public static bool IsOpenWithRegistered()
         {
-            if (!OperatingSystem.IsWindows()) return false;
+            if (!HasRegistryAccess) return false;
 
             try
             {
                 string exePath = GetExecutablePath();
                 string exeName = Path.GetFileName(exePath);
-                using var key = Registry.CurrentUser.OpenSubKey($@"Software\Classes\Applications\{exeName}\shell\open\command");
+                using var key = Provider.OpenSubKey(RegistryRoot.CurrentUser, $@"Software\Classes\Applications\{exeName}\shell\open\command");
                 if (key != null)
                 {
                     var val = key.GetValue(null)?.ToString();
@@ -123,7 +139,7 @@ namespace Fujify.Services
 
         public static bool RegisterOpenWith()
         {
-            if (!OperatingSystem.IsWindows()) return false;
+            if (!HasRegistryAccess) return false;
 
             try
             {
@@ -133,7 +149,7 @@ namespace Fujify.Services
                 string openCommand = $"\"{exePath}\" \"%1\"";
 
                 // 1. HKCU\Software\Classes\Applications\<exeName>
-                using (var appKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\Applications\{exeName}", true))
+                using (var appKey = Provider.CreateSubKey(RegistryRoot.CurrentUser, $@"Software\Classes\Applications\{exeName}", true))
                 {
                     if (appKey != null)
                     {
@@ -158,7 +174,7 @@ namespace Fujify.Services
                 }
 
                 // 2. ProgID: HKCU\Software\Classes\Fujifier.RAW
-                using (var progIdKey = Registry.CurrentUser.CreateSubKey(@"Software\Classes\Fujifier.RAW", true))
+                using (var progIdKey = Provider.CreateSubKey(RegistryRoot.CurrentUser, @"Software\Classes\Fujifier.RAW", true))
                 {
                     if (progIdKey != null)
                     {
@@ -178,12 +194,12 @@ namespace Fujify.Services
                 {
                     try
                     {
-                        using var owlKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{ext}\OpenWithList\{exeName}", true);
-                        using var owpKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{ext}\OpenWithProgids", true);
+                        using var owlKey = Provider.CreateSubKey(RegistryRoot.CurrentUser, $@"Software\Classes\{ext}\OpenWithList\{exeName}", true);
+                        using var owpKey = Provider.CreateSubKey(RegistryRoot.CurrentUser, $@"Software\Classes\{ext}\OpenWithProgids", true);
                         owpKey?.SetValue("Fujifier.RAW", string.Empty);
 
-                        using var sfaOwlKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\SystemFileAssociations\{ext}\OpenWithList\{exeName}", true);
-                        using var sfaOwpKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\SystemFileAssociations\{ext}\OpenWithProgids", true);
+                        using var sfaOwlKey = Provider.CreateSubKey(RegistryRoot.CurrentUser, $@"Software\Classes\SystemFileAssociations\{ext}\OpenWithList\{exeName}", true);
+                        using var sfaOwpKey = Provider.CreateSubKey(RegistryRoot.CurrentUser, $@"Software\Classes\SystemFileAssociations\{ext}\OpenWithProgids", true);
                         sfaOwpKey?.SetValue("Fujifier.RAW", string.Empty);
                     }
                     catch (Exception ex)
@@ -204,34 +220,34 @@ namespace Fujify.Services
 
         public static bool UnregisterOpenWith()
         {
-            if (!OperatingSystem.IsWindows()) return false;
+            if (!HasRegistryAccess) return false;
 
             try
             {
                 string exePath = GetExecutablePath();
                 string exeName = Path.GetFileName(exePath);
 
-                Registry.CurrentUser.DeleteSubKeyTree($@"Software\Classes\Applications\{exeName}", throwOnMissingSubKey: false);
-                Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\Applications\Fujifier.exe", throwOnMissingSubKey: false);
-                Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\Applications\Fujify.exe", throwOnMissingSubKey: false);
-                Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\Fujifier.RAW", throwOnMissingSubKey: false);
-                Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\Fujify.RAW", throwOnMissingSubKey: false);
+                Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, $@"Software\Classes\Applications\{exeName}", throwOnMissingSubKey: false);
+                Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, @"Software\Classes\Applications\Fujifier.exe", throwOnMissingSubKey: false);
+                Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, @"Software\Classes\Applications\Fujify.exe", throwOnMissingSubKey: false);
+                Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, @"Software\Classes\Fujifier.RAW", throwOnMissingSubKey: false);
+                Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, @"Software\Classes\Fujify.RAW", throwOnMissingSubKey: false);
 
                 foreach (var ext in RawExtensions)
                 {
                     try
                     {
-                        Registry.CurrentUser.DeleteSubKeyTree($@"Software\Classes\{ext}\OpenWithList\{exeName}", throwOnMissingSubKey: false);
-                        Registry.CurrentUser.DeleteSubKeyTree($@"Software\Classes\{ext}\OpenWithList\Fujifier.exe", throwOnMissingSubKey: false);
-                        Registry.CurrentUser.DeleteSubKeyTree($@"Software\Classes\{ext}\OpenWithList\Fujify.exe", throwOnMissingSubKey: false);
-                        using var owp = Registry.CurrentUser.OpenSubKey($@"Software\Classes\{ext}\OpenWithProgids", true);
+                        Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, $@"Software\Classes\{ext}\OpenWithList\{exeName}", throwOnMissingSubKey: false);
+                        Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, $@"Software\Classes\{ext}\OpenWithList\Fujifier.exe", throwOnMissingSubKey: false);
+                        Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, $@"Software\Classes\{ext}\OpenWithList\Fujify.exe", throwOnMissingSubKey: false);
+                        using var owp = Provider.OpenSubKey(RegistryRoot.CurrentUser, $@"Software\Classes\{ext}\OpenWithProgids", true);
                         owp?.DeleteValue("Fujifier.RAW", throwOnMissingValue: false);
                         owp?.DeleteValue("Fujify.RAW", throwOnMissingValue: false);
 
-                        Registry.CurrentUser.DeleteSubKeyTree($@"Software\Classes\SystemFileAssociations\{ext}\OpenWithList\{exeName}", throwOnMissingSubKey: false);
-                        Registry.CurrentUser.DeleteSubKeyTree($@"Software\Classes\SystemFileAssociations\{ext}\OpenWithList\Fujifier.exe", throwOnMissingSubKey: false);
-                        Registry.CurrentUser.DeleteSubKeyTree($@"Software\Classes\SystemFileAssociations\{ext}\OpenWithList\Fujify.exe", throwOnMissingSubKey: false);
-                        using var sfaOwp = Registry.CurrentUser.OpenSubKey($@"Software\Classes\SystemFileAssociations\{ext}\OpenWithProgids", true);
+                        Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, $@"Software\Classes\SystemFileAssociations\{ext}\OpenWithList\{exeName}", throwOnMissingSubKey: false);
+                        Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, $@"Software\Classes\SystemFileAssociations\{ext}\OpenWithList\Fujifier.exe", throwOnMissingSubKey: false);
+                        Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, $@"Software\Classes\SystemFileAssociations\{ext}\OpenWithList\Fujify.exe", throwOnMissingSubKey: false);
+                        using var sfaOwp = Provider.OpenSubKey(RegistryRoot.CurrentUser, $@"Software\Classes\SystemFileAssociations\{ext}\OpenWithProgids", true);
                         sfaOwp?.DeleteValue("Fujifier.RAW", throwOnMissingValue: false);
                         sfaOwp?.DeleteValue("Fujify.RAW", throwOnMissingValue: false);
                     }
@@ -241,27 +257,27 @@ namespace Fujify.Services
                 // If running elevated (e.g. uninstaller), also clean up HKLM
                 try
                 {
-                    Registry.LocalMachine.DeleteSubKeyTree($@"Software\Classes\Applications\{exeName}", throwOnMissingSubKey: false);
-                    Registry.LocalMachine.DeleteSubKeyTree(@"Software\Classes\Applications\Fujifier.exe", throwOnMissingSubKey: false);
-                    Registry.LocalMachine.DeleteSubKeyTree(@"Software\Classes\Applications\Fujify.exe", throwOnMissingSubKey: false);
-                    Registry.LocalMachine.DeleteSubKeyTree(@"Software\Classes\Fujifier.RAW", throwOnMissingSubKey: false);
-                    Registry.LocalMachine.DeleteSubKeyTree(@"Software\Classes\Fujify.RAW", throwOnMissingSubKey: false);
+                    Provider.DeleteSubKeyTree(RegistryRoot.LocalMachine, $@"Software\Classes\Applications\{exeName}", throwOnMissingSubKey: false);
+                    Provider.DeleteSubKeyTree(RegistryRoot.LocalMachine, @"Software\Classes\Applications\Fujifier.exe", throwOnMissingSubKey: false);
+                    Provider.DeleteSubKeyTree(RegistryRoot.LocalMachine, @"Software\Classes\Applications\Fujify.exe", throwOnMissingSubKey: false);
+                    Provider.DeleteSubKeyTree(RegistryRoot.LocalMachine, @"Software\Classes\Fujifier.RAW", throwOnMissingSubKey: false);
+                    Provider.DeleteSubKeyTree(RegistryRoot.LocalMachine, @"Software\Classes\Fujify.RAW", throwOnMissingSubKey: false);
 
                     foreach (var ext in RawExtensions)
                     {
                         try
                         {
-                            Registry.LocalMachine.DeleteSubKeyTree($@"Software\Classes\{ext}\OpenWithList\{exeName}", throwOnMissingSubKey: false);
-                            Registry.LocalMachine.DeleteSubKeyTree($@"Software\Classes\{ext}\OpenWithList\Fujifier.exe", throwOnMissingSubKey: false);
-                            Registry.LocalMachine.DeleteSubKeyTree($@"Software\Classes\{ext}\OpenWithList\Fujify.exe", throwOnMissingSubKey: false);
-                            using var owp = Registry.LocalMachine.OpenSubKey($@"Software\Classes\{ext}\OpenWithProgids", true);
+                            Provider.DeleteSubKeyTree(RegistryRoot.LocalMachine, $@"Software\Classes\{ext}\OpenWithList\{exeName}", throwOnMissingSubKey: false);
+                            Provider.DeleteSubKeyTree(RegistryRoot.LocalMachine, $@"Software\Classes\{ext}\OpenWithList\Fujifier.exe", throwOnMissingSubKey: false);
+                            Provider.DeleteSubKeyTree(RegistryRoot.LocalMachine, $@"Software\Classes\{ext}\OpenWithList\Fujify.exe", throwOnMissingSubKey: false);
+                            using var owp = Provider.OpenSubKey(RegistryRoot.LocalMachine, $@"Software\Classes\{ext}\OpenWithProgids", true);
                             owp?.DeleteValue("Fujifier.RAW", throwOnMissingValue: false);
                             owp?.DeleteValue("Fujify.RAW", throwOnMissingValue: false);
 
-                            Registry.LocalMachine.DeleteSubKeyTree($@"Software\Classes\SystemFileAssociations\{ext}\OpenWithList\{exeName}", throwOnMissingSubKey: false);
-                            Registry.LocalMachine.DeleteSubKeyTree($@"Software\Classes\SystemFileAssociations\{ext}\OpenWithList\Fujifier.exe", throwOnMissingSubKey: false);
-                            Registry.LocalMachine.DeleteSubKeyTree($@"Software\Classes\SystemFileAssociations\{ext}\OpenWithList\Fujify.exe", throwOnMissingSubKey: false);
-                            using var sfaOwp = Registry.LocalMachine.OpenSubKey($@"Software\Classes\SystemFileAssociations\{ext}\OpenWithProgids", true);
+                            Provider.DeleteSubKeyTree(RegistryRoot.LocalMachine, $@"Software\Classes\SystemFileAssociations\{ext}\OpenWithList\{exeName}", throwOnMissingSubKey: false);
+                            Provider.DeleteSubKeyTree(RegistryRoot.LocalMachine, $@"Software\Classes\SystemFileAssociations\{ext}\OpenWithList\Fujifier.exe", throwOnMissingSubKey: false);
+                            Provider.DeleteSubKeyTree(RegistryRoot.LocalMachine, $@"Software\Classes\SystemFileAssociations\{ext}\OpenWithList\Fujify.exe", throwOnMissingSubKey: false);
+                            using var sfaOwp = Provider.OpenSubKey(RegistryRoot.LocalMachine, $@"Software\Classes\SystemFileAssociations\{ext}\OpenWithProgids", true);
                             sfaOwp?.DeleteValue("Fujifier.RAW", throwOnMissingValue: false);
                             sfaOwp?.DeleteValue("Fujify.RAW", throwOnMissingValue: false);
                         }
@@ -299,12 +315,11 @@ namespace Fujify.Services
         /// Windows deep-sleep / hibernation cycles, where the OS can silently
         /// discard HKCU\Software\Classes\SystemFileAssociations shell sub-keys.
         /// </summary>
-        [SupportedOSPlatform("windows")]
         private static void SetLogonAutoRestore(bool enable)
         {
             try
             {
-                using var runKey = Registry.CurrentUser.OpenSubKey(LogonRunKeyPath, writable: true);
+                using var runKey = Provider.OpenSubKey(RegistryRoot.CurrentUser, LogonRunKeyPath, writable: true);
                 if (runKey == null) return;
 
                 if (enable)
@@ -325,7 +340,7 @@ namespace Fujify.Services
 
         public static bool RegisterContextMenu()
         {
-            if (!OperatingSystem.IsWindows()) return false;
+            if (!HasRegistryAccess) return false;
 
             try
             {
@@ -335,10 +350,10 @@ namespace Fujify.Services
                 // 1. Clean up any stale * shell verb or centralized menu from previous versions to eliminate duplicate entries
                 try
                 {
-                    Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\*\shell\" + VerbName, throwOnMissingSubKey: false);
-                    Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\*\shell\Fujify", throwOnMissingSubKey: false);
-                    Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\Fujifier.Menu", throwOnMissingSubKey: false);
-                    Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\Fujify.Menu", throwOnMissingSubKey: false);
+                    Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, @"Software\Classes\*\shell\" + VerbName, throwOnMissingSubKey: false);
+                    Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, @"Software\Classes\*\shell\Fujify", throwOnMissingSubKey: false);
+                    Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, @"Software\Classes\Fujifier.Menu", throwOnMissingSubKey: false);
+                    Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, @"Software\Classes\Fujify.Menu", throwOnMissingSubKey: false);
                 }
                 catch { }
 
@@ -370,17 +385,17 @@ namespace Fujify.Services
 
         public static bool UnregisterContextMenu()
         {
-            if (!OperatingSystem.IsWindows()) return false;
+            if (!HasRegistryAccess) return false;
 
             try
             {
                 // Remove centralized menu key
-                Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\Fujifier.Menu", throwOnMissingSubKey: false);
-                Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\Fujify.Menu", throwOnMissingSubKey: false);
+                Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, @"Software\Classes\Fujifier.Menu", throwOnMissingSubKey: false);
+                Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, @"Software\Classes\Fujify.Menu", throwOnMissingSubKey: false);
 
                 // Remove * shell verb
-                Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\*\shell\" + VerbName, throwOnMissingSubKey: false);
-                Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\*\shell\Fujify", throwOnMissingSubKey: false);
+                Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, @"Software\Classes\*\shell\" + VerbName, throwOnMissingSubKey: false);
+                Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, @"Software\Classes\*\shell\Fujify", throwOnMissingSubKey: false);
 
                 foreach (var ext in RawExtensions)
                 {
@@ -394,17 +409,17 @@ namespace Fujify.Services
                 // If running elevated (e.g. uninstaller), also clean up HKLM
                 try
                 {
-                    Registry.LocalMachine.DeleteSubKeyTree(@"Software\Classes\Fujifier.Menu", throwOnMissingSubKey: false);
-                    Registry.LocalMachine.DeleteSubKeyTree(@"Software\Classes\Fujify.Menu", throwOnMissingSubKey: false);
-                    Registry.LocalMachine.DeleteSubKeyTree(@"Software\Classes\*\shell\" + VerbName, throwOnMissingSubKey: false);
-                    Registry.LocalMachine.DeleteSubKeyTree(@"Software\Classes\*\shell\Fujify", throwOnMissingSubKey: false);
+                    Provider.DeleteSubKeyTree(RegistryRoot.LocalMachine, @"Software\Classes\Fujifier.Menu", throwOnMissingSubKey: false);
+                    Provider.DeleteSubKeyTree(RegistryRoot.LocalMachine, @"Software\Classes\Fujify.Menu", throwOnMissingSubKey: false);
+                    Provider.DeleteSubKeyTree(RegistryRoot.LocalMachine, @"Software\Classes\*\shell\" + VerbName, throwOnMissingSubKey: false);
+                    Provider.DeleteSubKeyTree(RegistryRoot.LocalMachine, @"Software\Classes\*\shell\Fujify", throwOnMissingSubKey: false);
 
                     foreach (var ext in RawExtensions)
                     {
-                        Registry.LocalMachine.DeleteSubKeyTree($@"Software\Classes\SystemFileAssociations\{ext}\shell\{VerbName}", throwOnMissingSubKey: false);
-                        Registry.LocalMachine.DeleteSubKeyTree($@"Software\Classes\SystemFileAssociations\{ext}\shell\Fujify", throwOnMissingSubKey: false);
-                        Registry.LocalMachine.DeleteSubKeyTree($@"Software\Classes\{ext}\shell\{VerbName}", throwOnMissingSubKey: false);
-                        Registry.LocalMachine.DeleteSubKeyTree($@"Software\Classes\{ext}\shell\Fujify", throwOnMissingSubKey: false);
+                        Provider.DeleteSubKeyTree(RegistryRoot.LocalMachine, $@"Software\Classes\SystemFileAssociations\{ext}\shell\{VerbName}", throwOnMissingSubKey: false);
+                        Provider.DeleteSubKeyTree(RegistryRoot.LocalMachine, $@"Software\Classes\SystemFileAssociations\{ext}\shell\Fujify", throwOnMissingSubKey: false);
+                        Provider.DeleteSubKeyTree(RegistryRoot.LocalMachine, $@"Software\Classes\{ext}\shell\{VerbName}", throwOnMissingSubKey: false);
+                        Provider.DeleteSubKeyTree(RegistryRoot.LocalMachine, $@"Software\Classes\{ext}\shell\Fujify", throwOnMissingSubKey: false);
                     }
                 }
                 catch { }
@@ -419,18 +434,17 @@ namespace Fujify.Services
             }
         }
 
-        [SupportedOSPlatform("windows")]
         private static void EnsureMultipleInvokePromptMinimum()
         {
             try
             {
-                using var expKey = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer", true);
+                using var expKey = Provider.CreateSubKey(RegistryRoot.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Explorer", true);
                 if (expKey != null)
                 {
                     var current = expKey.GetValue("MultipleInvokePromptMinimum");
                     if (current == null || (current is int val && val < 1000))
                     {
-                        expKey.SetValue("MultipleInvokePromptMinimum", 1000, RegistryValueKind.DWord);
+                        expKey.SetValue("MultipleInvokePromptMinimum", 1000, RegistryValueType.DWord);
                     }
                 }
             }
@@ -440,7 +454,6 @@ namespace Fujify.Services
             }
         }
 
-        [SupportedOSPlatform("windows")]
         private static void RegisterSystemFileAssociationVerb(string basePath, string exePath, string iconValue)
         {
             try
@@ -448,7 +461,7 @@ namespace Fujify.Services
                 UnregisterExtensionVerb(basePath);
 
                 string verbKeyPath = $@"{basePath}\shell\{VerbName}";
-                using var verbKey = Registry.CurrentUser.CreateSubKey(verbKeyPath, true);
+                using var verbKey = Provider.CreateSubKey(RegistryRoot.CurrentUser, verbKeyPath, true);
                 if (verbKey != null)
                 {
                     // Important for Windows Shell cascading menus:
@@ -471,8 +484,7 @@ namespace Fujify.Services
             }
         }
 
-        [SupportedOSPlatform("windows")]
-        private static void PopulateSubCommands(RegistryKey shellKey, string exePath, string iconValue)
+        private static void PopulateSubCommands(IRegistryKey shellKey, string exePath, string iconValue)
         {
             // Remove any legacy subkeys from previous versions
             string[] legacyKeys = new[] { "01_queue", "02_process", "03_processto" };
@@ -506,15 +518,14 @@ namespace Fujify.Services
             }
         }
 
-        [SupportedOSPlatform("windows")]
         private static void UnregisterExtensionVerb(string basePath)
         {
             try
             {
                 string verbKeyPath = $@"{basePath}\shell\{VerbName}";
-                Registry.CurrentUser.DeleteSubKeyTree(verbKeyPath, throwOnMissingSubKey: false);
+                Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, verbKeyPath, throwOnMissingSubKey: false);
                 // Also clean up legacy Fujify key if present
-                Registry.CurrentUser.DeleteSubKeyTree($@"{basePath}\shell\Fujify", throwOnMissingSubKey: false);
+                Provider.DeleteSubKeyTree(RegistryRoot.CurrentUser, $@"{basePath}\shell\Fujify", throwOnMissingSubKey: false);
             }
             catch (Exception ex)
             {
@@ -524,6 +535,10 @@ namespace Fujify.Services
 
         private static void NotifyShell()
         {
+            // A substituted provider means no real registry entry changed; never
+            // poke the shell for test-only sandbox state.
+            if (Provider is not Win32RegistryProvider) return;
+
             // Avoid hanging headless CI environments (GitHub Actions, etc.) where explorer.exe is not running and SHChangeNotify hangs
             if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CI")) ||
                 !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")))
