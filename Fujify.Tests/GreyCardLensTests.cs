@@ -49,7 +49,7 @@ namespace Fujify.Tests
         {
             if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = Raw("Fujifilm-X-T4.RAF");
-            if (!TestRequirements.Fixture(_output, raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Fujifilm-X-T4.RAF")) return;
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw);
             var image = Assert.IsType<GreyCardOpenImage>(opened);
@@ -69,7 +69,7 @@ namespace Fujify.Tests
         {
             if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = Raw("Panasonic-G9.RW2");
-            if (!TestRequirements.Fixture(_output, raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Panasonic-G9.RW2")) return;
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw);
             var image = Assert.IsType<GreyCardOpenImage>(opened);
@@ -93,7 +93,7 @@ namespace Fujify.Tests
         {
             if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = Raw("Fujifilm-X-T4.RAF");
-            if (!TestRequirements.Fixture(_output, raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Fujifilm-X-T4.RAF")) return;
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw);
             var image = Assert.IsType<GreyCardOpenImage>(opened);
@@ -111,7 +111,7 @@ namespace Fujify.Tests
         {
             if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = Raw("Fujifilm-X-T4.RAF");
-            if (!TestRequirements.Fixture(_output, raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Fujifilm-X-T4.RAF")) return;
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw);
             var image = Assert.IsType<GreyCardOpenImage>(opened);
@@ -127,7 +127,7 @@ namespace Fujify.Tests
         {
             if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = Raw("DJI-Mavic-3-Pro.DNG");
-            if (!TestRequirements.Fixture(_output, raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "DJI-Mavic-3-Pro.DNG")) return;
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw);
             var image = Assert.IsType<GreyCardOpenImage>(opened);
@@ -143,7 +143,7 @@ namespace Fujify.Tests
         {
             if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = Raw("Canon-EOS-D60.CRW");
-            if (!TestRequirements.Fixture(_output, raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw);
             var image = Assert.IsType<GreyCardOpenImage>(opened);
@@ -156,7 +156,7 @@ namespace Fujify.Tests
         {
             if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = Raw("Fujifilm-X-T4.RAF");
-            if (!TestRequirements.Fixture(_output, raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Fujifilm-X-T4.RAF")) return;
             await using var engine = new GreyCardRenderEngine();
             using var opened = await engine.OpenAsync(raw);
             var image = Assert.IsType<GreyCardOpenImage>(opened);
@@ -229,7 +229,7 @@ namespace Fujify.Tests
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
             while (dir != null)
             {
-                if (Directory.Exists(Path.Combine(dir.FullName, "test_files")) &&
+                if (Directory.Exists(Path.Combine(dir.FullName)) &&
                     File.Exists(Path.Combine(dir.FullName, "FujifyNET.sln")))
                 {
                     return dir.FullName;

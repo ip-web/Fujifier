@@ -50,7 +50,7 @@ namespace Fujify.Tests
             string? root = GreyCardGroundTruthSupport.FindRepoRoot();
             if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!TestRequirements.Fixture(_output, raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             const long budget = 48L * 1024 * 1024;
             await using var engine = new GreyCardRenderEngine(budget);
@@ -76,7 +76,7 @@ namespace Fujify.Tests
             string? root = GreyCardGroundTruthSupport.FindRepoRoot();
             if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!TestRequirements.Fixture(_output, raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             await using var engine = new GreyCardRenderEngine();
             using var image = await engine.OpenAsync(

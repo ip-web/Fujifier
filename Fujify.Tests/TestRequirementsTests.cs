@@ -191,7 +191,10 @@ namespace Fujify.Tests
             {
                 WithEnvironmentVariable(TestRequirements.LedgerPathVariable, ledger, () =>
                 {
-                    TestRequirements.Native(null, "LedgerProbe", available: false);
+                    WithEnvironmentVariable(TestRequirements.RequireNativeVariable, null, () =>
+                    {
+                        TestRequirements.Native(null, "LedgerProbe", available: false);
+                    });
                 });
 
                 string[] lines = File.ReadAllLines(ledger);
@@ -205,12 +208,24 @@ namespace Fujify.Tests
         }
 
         [Fact]
-        public void DumpSummary_WithoutRecords_WritesNothing()
+        public void DumpSummary_WritesTheAggregatedCounts()
         {
-            // The ledger is shared by the whole process, so this only checks
-            // that the call is safe; the recorded-ledger path is covered by
-            // the tests above and by the runner aggregation test.
-            TestRequirements.DumpSummary();
+            TestRequirements.Native(new CapturingOutput(), "SummaryProbe", available: false);
+
+            TextWriter originalOut = Console.Out;
+            var captured = new StringWriter();
+            Console.SetOut(captured);
+            try
+            {
+                TestRequirements.DumpSummary();
+            }
+            finally
+            {
+                Console.SetOut(originalOut);
+            }
+
+            Assert.Contains("[skip-ledger]", captured.ToString(), StringComparison.Ordinal);
+            Assert.Contains("native:SummaryProbe", captured.ToString(), StringComparison.Ordinal);
         }
     }
 }

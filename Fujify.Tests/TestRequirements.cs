@@ -208,8 +208,10 @@ namespace Fujify.Tests
         }
 
         /// <summary>
-        /// Writes the ledger summary to stdout/stderr and the ledger file. Also
-        /// callable from tests; the ProcessExit hook invokes it once.
+        /// Writes the ledger summary to stdout and the ledger file. The VSTest
+        /// console logger only forwards it with detailed verbosity; the batched
+        /// runner reads the ledger file instead. Also callable from tests; the
+        /// ProcessExit hook invokes it once.
         /// </summary>
         internal static void DumpSummary()
         {
@@ -235,14 +237,6 @@ namespace Fujify.Tests
             {
                 Console.Out.WriteLine(summary);
                 Console.Out.Flush();
-            }
-            catch
-            {
-            }
-            try
-            {
-                Console.Error.WriteLine(summary);
-                Console.Error.Flush();
             }
             catch
             {

@@ -49,7 +49,7 @@ namespace Fujify.Tests
             string? root = FindRepoRoot();
             if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!TestRequirements.Fixture(_output, raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             using var cacheEngine = new GreyCardRenderEngine();
             using IOpenImage cacheImage = await cacheEngine.OpenAsync(
@@ -109,7 +109,7 @@ namespace Fujify.Tests
             string? root = FindRepoRoot();
             if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!TestRequirements.Fixture(_output, raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             using var engine = new GreyCardRenderEngine();
             using IOpenImage image = await engine.OpenAsync(
@@ -152,7 +152,7 @@ namespace Fujify.Tests
             string? root = FindRepoRoot();
             if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!TestRequirements.Fixture(_output, raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             using var engine = new GreyCardRenderEngine();
             using IOpenImage image = await engine.OpenAsync(
@@ -200,7 +200,7 @@ namespace Fujify.Tests
             string? root = FindRepoRoot();
             if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!TestRequirements.Fixture(_output, raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             using var engine = new GreyCardRenderEngine();
             using IOpenImage image = await engine.OpenAsync(
@@ -427,7 +427,7 @@ namespace Fujify.Tests
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
             while (dir != null)
             {
-                if (Directory.Exists(Path.Combine(dir.FullName, "test_files")) &&
+                if (Directory.Exists(Path.Combine(dir.FullName)) &&
                     File.Exists(Path.Combine(dir.FullName, "FujifyNET.sln")))
                 {
                     return dir.FullName;

@@ -73,7 +73,7 @@ namespace Fujify.Tests
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
             while (dir != null)
             {
-                if (Directory.Exists(Path.Combine(dir.FullName, "test_files")) &&
+                if (Directory.Exists(Path.Combine(dir.FullName)) &&
                     File.Exists(Path.Combine(dir.FullName, "FujifyNET.sln")))
                 {
                     return dir.FullName;

@@ -53,7 +53,7 @@ namespace Fujify.Tests
         {
             if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = RawPath("Canon-EOS-D60.CRW");
-            if (!TestRequirements.Fixture(_output, raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             await using var engine = new GreyCardRenderEngine();
             using IOpenImage image = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 320));
@@ -75,7 +75,7 @@ namespace Fujify.Tests
         {
             if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = RawPath("Canon-EOS-D60.CRW");
-            if (!TestRequirements.Fixture(_output, raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             await using var engine = new GreyCardRenderEngine();
             using IOpenImage image = await engine.OpenAsync(raw, new RenderOpenOptions(MaxEdge: 320));
@@ -110,7 +110,7 @@ namespace Fujify.Tests
         {
             if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
             string? raw = RawPath("Canon-EOS-D60.CRW");
-            if (!TestRequirements.Fixture(_output, raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             await using var engine = new GreyCardRenderEngine();
             string? notice = null;
@@ -175,7 +175,7 @@ namespace Fujify.Tests
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
             while (dir != null)
             {
-                if (Directory.Exists(Path.Combine(dir.FullName, "test_files")) &&
+                if (Directory.Exists(Path.Combine(dir.FullName)) &&
                     File.Exists(Path.Combine(dir.FullName, "FujifyNET.sln")))
                 {
                     return dir.FullName;

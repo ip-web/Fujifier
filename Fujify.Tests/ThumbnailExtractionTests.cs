@@ -48,7 +48,7 @@ namespace Fujify.Tests
         public void RealNikonNef_ShouldExtractEmbeddedThumbnail()
         {
             string? rawPath = TestPaths.TestFile("Nikon-Z6.NEF");
-            if (!TestRequirements.Fixture(_output, rawPath)) return;
+            if (!TestRequirements.Fixture(_output, rawPath, "Nikon-Z6.NEF")) return;
 
             var jpegBytes = ThumbnailService.TryExtractEmbeddedJpeg(rawPath);
             Assert.NotNull(jpegBytes);
@@ -321,7 +321,7 @@ namespace Fujify.Tests
         public void RealCanonD60_ShouldExtractEmbeddedJpegPreview()
         {
             string? d60Path = TestPaths.TestFile("Canon-EOS-D60.CRW");
-            if (!TestRequirements.Fixture(_output, d60Path)) return;
+            if (!TestRequirements.Fixture(_output, d60Path, "Canon-EOS-D60.CRW")) return;
 
             var jpegBytes = ThumbnailService.TryExtractEmbeddedJpeg(d60Path);
             Assert.NotNull(jpegBytes);

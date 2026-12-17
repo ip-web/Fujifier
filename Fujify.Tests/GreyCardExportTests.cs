@@ -220,7 +220,7 @@ namespace Fujify.Tests
             string? root = FindRepoRoot();
             if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!TestRequirements.Fixture(_output, raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             string dir = Path.Combine(Path.GetTempPath(), $"gc_ct_cancel_{Guid.NewGuid():N}");
             Directory.CreateDirectory(dir);
@@ -266,7 +266,7 @@ namespace Fujify.Tests
             string? root = FindRepoRoot();
             if (!TestRequirements.RepoRoot(_output, root)) return;
             string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
-            if (!TestRequirements.Fixture(_output, raw)) return;
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
 
             string dir = Path.Combine(Path.GetTempPath(), $"gc_s26_race_{Guid.NewGuid():N}");
             Directory.CreateDirectory(dir);
@@ -771,7 +771,7 @@ namespace Fujify.Tests
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
             while (dir != null)
             {
-                if (Directory.Exists(Path.Combine(dir.FullName, "test_files")) &&
+                if (Directory.Exists(Path.Combine(dir.FullName)) &&
                     File.Exists(Path.Combine(dir.FullName, "FujifyNET.sln")))
                 {
                     return dir.FullName;
