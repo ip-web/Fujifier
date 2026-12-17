@@ -598,6 +598,12 @@ namespace Fujify.Services.PhotoEditor
         private readonly Dictionary<int, WarmFailure> _warmFailures = new();
         private Task? _warmTask;
         private bool _warmRunning;
+        private ViewportHostRequest? _warmInFlight;
+        // Bumped by CancelWarm. A warm work item carries the epoch it was
+        // started with and stops at the next checkpoint (before the develop,
+        // after it, before the upload) when the epoch moved: idle warm must
+        // never delay a frame or keep a source the user already left.
+        private int _warmEpoch;
         private long _lastUsed;
         private long _evictions;
         private string? _lastEvictionNote;
@@ -948,11 +954,45 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
+        /// <summary>Drop every queued warm and stop the in-flight one at its
+        /// next checkpoint. Called on user interaction, a new edit, a
+        /// selection change, suspend and dispose: warm is speculative work
+        /// and must yield to anything the user asked for. The native develop
+        /// already running cannot be interrupted, but it will not upload its
+        /// source or start another role once the epoch moved.</summary>
+        public void CancelWarm()
+        {
+            lock (_warmStateLock)
+            {
+                _warmQueue.Clear();
+                _warmEpoch++;
+            }
+        }
+
+        /// <summary>The current warm epoch; a test can hold it to prove a warm
+        /// stopped at a checkpoint.</summary>
+        internal int WarmEpoch => Volatile.Read(ref _warmEpoch);
+
+        /// <summary>True while a warm item is queued or the warm loop runs.
+        /// Awaiting <see cref="WaitForWarmAsync"/> is how a test synchronizes
+        /// without a sleep.</summary>
+        internal bool IsWarmActive
+        {
+            get
+            {
+                lock (_warmStateLock)
+                {
+                    return _warmRunning || _warmQueue.Count > 0;
+                }
+            }
+        }
+
         private void WarmLoop()
         {
             while (true)
             {
                 WarmWork? work = null;
+                int epoch;
                 lock (_warmStateLock)
                 {
                     if (_disposed || _failedReason != null || _suspended || _session.IsTripped)
@@ -974,6 +1014,8 @@ namespace Fujify.Services.PhotoEditor
                         _warmTask = null;
                         return;
                     }
+                    epoch = _warmEpoch;
+                    _warmInFlight = work.Request;
                 }
 
                 bool stop = false;
@@ -981,7 +1023,7 @@ namespace Fujify.Services.PhotoEditor
                 {
                     try
                     {
-                        WarmLocked(work.Request);
+                        WarmLocked(work.Request, epoch);
                     }
                     catch (Exception ex)
                     {
@@ -990,6 +1032,13 @@ namespace Fujify.Services.PhotoEditor
                     }
                     finally
                     {
+                        lock (_warmStateLock)
+                        {
+                            if (ReferenceEquals(_warmInFlight, work.Request))
+                            {
+                                _warmInFlight = null;
+                            }
+                        }
                         // Dispose could not take the lock while this warm held
                         // it. The slots belong to the lock, so this is the
                         // last place that can destroy them before the image
@@ -1002,10 +1051,56 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        private void WarmLocked(ViewportHostRequest request)
+        /// <summary>
+        /// Whether the warm in flight or queued for this request's role is
+        /// developing exactly the source the request needs. Such a warm is
+        /// the frame's own warm-up: cancelling it would only repeat the
+        /// develop, so a frame waits for it instead.
+        /// </summary>
+        private bool IsWarmMatching(ViewportHostRequest request)
+        {
+            string developKey = DevelopKey(request);
+            string imageKey = ImageKeyOf(request);
+            ViewportHostRole role = NormalizeRole(request.Role);
+            lock (_warmStateLock)
+            {
+                ViewportHostRequest? candidate =
+                    _warmQueue.TryGetValue((int)role, out WarmWork? queued)
+                        ? queued.Request
+                        : _warmInFlight;
+                if (candidate == null || NormalizeRole(candidate.Role) != role)
+                {
+                    return false;
+                }
+                return string.Equals(ImageKeyOf(candidate), imageKey, StringComparison.Ordinal) &&
+                    string.Equals(candidate.SourceIdentity, request.SourceIdentity, StringComparison.Ordinal) &&
+                    candidate.SourceWidth == request.SourceWidth &&
+                    candidate.SourceHeight == request.SourceHeight &&
+                    candidate.BaseLiftEv == request.BaseLiftEv &&
+                    string.Equals(DevelopKey(candidate), developKey, StringComparison.Ordinal);
+            }
+        }
+
+        /// <summary>True when the warm that started at
+        /// <paramref name="epoch"/> was cancelled meanwhile: an interaction,
+        /// a new edit or a newer warm request for the same role superseded
+        /// it.</summary>
+        private bool IsWarmSuperseded(int epoch, ViewportHostRole role)
+        {
+            if (Volatile.Read(ref _warmEpoch) != epoch) return true;
+            lock (_warmStateLock)
+            {
+                // A newer warm request for this role is queued; do not
+                // upload this slower source, the loop will do the newer one.
+                return _warmQueue.ContainsKey((int)role);
+            }
+        }
+
+        private void WarmLocked(ViewportHostRequest request, int epoch)
         {
             if (_disposed || _failedReason != null || _suspended || _session.IsTripped) return;
             if (_engine.HasMasks) return;
+            if (IsWarmSuperseded(epoch, NormalizeRole(request.Role))) return;
             if (_engine.Handle == IntPtr.Zero)
             {
                 RecordWarmFailure(request, "the GreyCard engine is not initialized");
@@ -1099,17 +1194,14 @@ namespace Fujify.Services.PhotoEditor
                     $"the viewport source could not be developed: {developError ?? "empty picture"}");
                 return;
             }
+            // The develop is the long native step and cannot be interrupted,
+            // but its result is not uploaded once the warm was cancelled.
+            if (IsWarmSuperseded(epoch, role)) return;
             string? actualSourceLimit = SourceLimitRejection(sourceW, sourceH, adapter!);
             if (actualSourceLimit != null)
             {
                 Fail(actualSourceLimit);
                 return;
-            }
-            lock (_warmStateLock)
-            {
-                // A newer warm request for this role is queued; do not
-                // upload this slower source, the loop will do the newer one.
-                if (_warmQueue.ContainsKey((int)role)) return;
             }
             if (_disposed) return;
 
@@ -1283,7 +1375,20 @@ namespace Fujify.Services.PhotoEditor
             // now instead of waiting behind its develop.
             if (!Monitor.TryEnter(_renderLock))
             {
-                return ViewportHostResult.WarmingResult;
+                // A frame outranks speculative warm, unless that warm is
+                // developing exactly this frame's source: then it is the
+                // frame's own warm-up and cancelling it would repeat the
+                // develop. Either way the wait stays bounded: the native
+                // develop already running cannot be interrupted, so the
+                // caller still falls back to its last frame.
+                if (!IsWarmMatching(request))
+                {
+                    CancelWarm();
+                }
+                if (!Monitor.TryEnter(_renderLock, 50))
+                {
+                    return ViewportHostResult.WarmingResult;
+                }
             }
             ViewportHostResult? early;
             FrameWork? work;
