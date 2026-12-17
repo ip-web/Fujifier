@@ -84,6 +84,10 @@ namespace Fujify.ViewModels
         public ICommand SetExportColorSpaceCommand { get; private set; } = null!;
         public ICommand SetExportOutputSharpeningCommand { get; private set; } = null!;
 
+        public string ExportSelectedScopeLabel => $"Selected photos ({SelectedPhotosCount})";
+        public string ContextExportLabel => HasMultiSelection ? $"Export Selected ({SelectedPhotosCount})..." : "Export...";
+        public string ContextExportPreviousLabel => HasMultiSelection ? $"Export Selected w/ Previous ({SelectedPhotosCount})" : "Export w/ Previous";
+
         private bool _isExporting;
         public bool IsExporting
         {
@@ -869,6 +873,22 @@ namespace Fujify.ViewModels
             {
                 IsExporting = false;
             }
+        }
+
+        private void NotifyExportCommandStates()
+        {
+            (ExportCurrentCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+            (ExportAllCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+            (OpenExportModalCommand as RelayCommand)?.NotifyCanExecuteChanged();
+            (ConfirmExportModalCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+            (ExportWithPreviousCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+        }
+
+        private void NotifyExportLabelProperties()
+        {
+            OnPropertyChanged(nameof(ExportSelectedScopeLabel));
+            OnPropertyChanged(nameof(ContextExportLabel));
+            OnPropertyChanged(nameof(ContextExportPreviousLabel));
         }
     }
 }

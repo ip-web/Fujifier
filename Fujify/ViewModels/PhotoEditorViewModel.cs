@@ -938,9 +938,6 @@ namespace Fujify.ViewModels
         public bool HasMultiSelection => SelectedPhotosCount > 1;
         public string FilmstripSelectionLabel => HasMultiSelection ? $"{SelectedPhotosCount} selected" : string.Empty;
         public string SyncButtonLabel => HasMultiSelection ? $"Sync Selected ({SelectedPhotosCount})" : "Sync All";
-        public string ExportSelectedScopeLabel => $"Selected photos ({SelectedPhotosCount})";
-        public string ContextExportLabel => HasMultiSelection ? $"Export Selected ({SelectedPhotosCount})..." : "Export...";
-        public string ContextExportPreviousLabel => HasMultiSelection ? $"Export Selected w/ Previous ({SelectedPhotosCount})" : "Export w/ Previous";
         public string ContextSyncSettingsLabel => HasMultiSelection ? $"Sync Settings to Selected ({SelectedPhotosCount})..." : "Sync Settings...";
         public string ContextResetEditsLabel => HasMultiSelection ? $"Reset Selected Edits ({SelectedPhotosCount})" : "Reset All Adjustments";
         public string ContextRemoveLabel => HasMultiSelection ? $"Remove Selected ({SelectedPhotosCount})" : "Remove from Filmstrip";
@@ -965,9 +962,7 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(HasMultiSelection));
             OnPropertyChanged(nameof(FilmstripSelectionLabel));
             OnPropertyChanged(nameof(SyncButtonLabel));
-            OnPropertyChanged(nameof(ExportSelectedScopeLabel));
-            OnPropertyChanged(nameof(ContextExportLabel));
-            OnPropertyChanged(nameof(ContextExportPreviousLabel));
+            NotifyExportLabelProperties();
             OnPropertyChanged(nameof(ContextSyncSettingsLabel));
             OnPropertyChanged(nameof(ContextResetEditsLabel));
             OnPropertyChanged(nameof(ContextRemoveLabel));
@@ -6781,11 +6776,7 @@ namespace Fujify.ViewModels
             (OpenImportTextRecipeModalCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
             (ApplyImportedTextRecipeCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (SaveAndApplyImportedTextRecipeCommand as RelayCommand)?.NotifyCanExecuteChanged();
-            (ExportCurrentCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
-            (ExportAllCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
-            (OpenExportModalCommand as RelayCommand)?.NotifyCanExecuteChanged();
-            (ConfirmExportModalCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
-            (ExportWithPreviousCommand as AsyncRelayCommand)?.NotifyCanExecuteChanged();
+            NotifyExportCommandStates();
             (ToggleCropModeCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (SetCropAspectPresetCommand as RelayCommand<string>)?.NotifyCanExecuteChanged();
             (FlipCropAspectCommand as RelayCommand)?.NotifyCanExecuteChanged();
