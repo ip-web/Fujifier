@@ -239,3 +239,6 @@ The user accepted all owner-choice recommendations on 2026-12-16 and authorised 
 
 - Strict Fast+Native+Slow after merge: 161/161 classes exit 0, 27 fixture/platform/GPU skips, 0 native skips (owner-refactor2-final-strict.csv). Native TRX 44/44. Debug/Release 0 warnings; byte 6/6; dry-check exit 0; main clean at 1154c28.
 - Remaining accepted direction: class-level IX-001 extraction beyond mechanical slices (main partial 6795 lines, Masking 1166); all other accepted decisions merged, plus owner-blocked certificates/manifest/branch protection/Android GreyCard CI.
+### IX-001 Export controller extraction — merged 14:22 (17 Dec)
+
+- First class-level split: EditorExportController (927 lines, 13-member host interface) owns export state/settings/commands/operations; VM export partial is 257 lines of forwarders; main 6797. 3 files +1061/-769; source 541cc8b, merge 1870cdb, tag owner/export-controller -> f678d3d; review PASS. 7 export classes exit0; byte6. Remaining Sections/Retouch/Masking class-level extraction.
