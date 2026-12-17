@@ -7,6 +7,11 @@ on:
   pull_request:
     branches: [ master, main ]
   workflow_dispatch:
+    inputs:
+      android_x86_64:
+        description: "Also build the GreyCard Android x86_64 library (emulator testing)"
+        type: boolean
+        default: false
 
 # Least privilege: every job only reads the repository. Artifact upload and
 # download use the Actions token, not GITHUB_TOKEN scopes.
@@ -223,6 +228,101 @@ jobs:
         with:
           name: greycard-ffi-ios-arm64
           path: stage/ios-arm64/
+          retention-days: 7
+
+  # Android GreyCard native library for the APK. Tags and manual dispatches
+  # only: normal pushes keep the APK build's warning-only check. The cargo
+  # invocation is the one in scripts/build-greycard-ffi-android.ps1 (NDK 27,
+  # API 26); the workflow additionally verifies the exports before upload.
+  greycard-android:
+    name: GreyCard native (Android)
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: "1.99.1"
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust, LLVM tools and the Android targets
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component llvm-tools
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-linux-android
+          if [ "${{ github.event.inputs.android_x86_64 }}" = "true" ]; then
+            rustup target add --toolchain "$RUSTUP_TOOLCHAIN" x86_64-linux-android
+          fi
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native/greycard_ffi
+          key: android
+
+      # The runner image rotates its default NDK, so pin the 27.x directory
+      # explicitly instead of trusting the "ndk-bundle"/default alias.
+      - name: Pin the runner's NDK 27
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          NDK=$(ls -d "$SDK"/ndk/27.* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$NDK" ]; then
+            echo "::error::No NDK 27.x installed under $SDK/ndk"
+            ls "$SDK/ndk" || true
+            exit 1
+          fi
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK" >> "$GITHUB_ENV"
+          echo "Using NDK $NDK"
+
+      # A cached prebuilt install: cargo-ndk is compiled once, then restored
+      # from the cache on later runs.
+      - name: Cache cargo-ndk
+        id: cargo-ndk
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: ${{ runner.os }}-cargo-ndk-4.1.2
+
+      - name: Install cargo-ndk
+        if: steps.cargo-ndk.outputs.cache-hit != 'true'
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Snapshot check
+        run: pwsh -NoProfile -File scripts/check-greycard-snapshot.ps1
+
+      - name: Build greycard_ffi (Android arm64-v8a)
+        working-directory: native/greycard_ffi
+        run: cargo ndk -t arm64-v8a -P 26 -o ../../Fujify.Android/libs build --release --locked
+
+      - name: Build greycard_ffi (Android x86_64, emulator)
+        if: ${{ github.event.inputs.android_x86_64 == 'true' }}
+        working-directory: native/greycard_ffi
+        run: cargo ndk -t x86_64 -P 26 -o ../../Fujify.Android/libs build --release --locked
+
+      - name: Verify the Android library
+        run: |
+          python3 scripts/ci/verify-greycard-android.py \
+            --library Fujify.Android/libs/arm64-v8a/libgreycard_ffi.so --machine aarch64
+          if [ "${{ github.event.inputs.android_x86_64 }}" = "true" ]; then
+            python3 scripts/ci/verify-greycard-android.py \
+              --library Fujify.Android/libs/x86_64/libgreycard_ffi.so --machine x86_64
+          fi
+
+      - name: Upload Android arm64 artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: greycard-ffi-android-arm64
+          path: Fujify.Android/libs/arm64-v8a/
+          retention-days: 7
+
+      - name: Upload Android x86_64 artifact
+        if: ${{ github.event.inputs.android_x86_64 == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: greycard-ffi-android-x86_64
+          path: Fujify.Android/libs/x86_64/
           retention-days: 7
 
   # -------------------------------------------------------------
@@ -527,7 +627,10 @@ jobs:
   # -------------------------------------------------------------
   build-android:
     name: Build Android App (APK)
-    needs: [version]
+    needs: [version, greycard-android]
+    # greycard-android is skipped on normal pushes, so this job must still run
+    # then; on tags and manual runs it waits for (and requires) the library.
+    if: ${{ !cancelled() && needs.version.result == 'success' && (needs.greycard-android.result == 'success' || needs.greycard-android.result == 'skipped') }}
     runs-on: ubuntu-latest
     env:
       # Owner-supplied Android upload keystore. Empty secrets are allowed on
@@ -544,6 +647,15 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # The csproj globs libs/<abi>/*.so as AndroidNativeLibrary, so the
+      # library only has to land in the arm64-v8a directory.
+      - name: Download GreyCard native (Android arm64)
+        if: needs.greycard-android.result == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: greycard-ffi-android-arm64
+          path: Fujify.Android/libs/arm64-v8a
 
       - name: Setup Java (JDK 17)
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
@@ -672,19 +784,20 @@ jobs:
             grep "Signer #1 certificate DN" "$CERTS"
           fi
 
-      # GreyCard is the only editor engine. Building the Android native library
-      # in CI (cargo-ndk) is an owner-blocked decision, so a release tag fails
-      # closed instead of publishing an APK without it; normal runs warn.
+      # GreyCard is the only editor engine. On tags (and manual runs) the
+      # library comes from the greycard-android job, so a release tag still
+      # fails closed instead of publishing an APK without it; normal runs
+      # have no GreyCard job and only warn.
       - name: Assert GreyCard in the Android APK
         run: |
           APK="${{ steps.build.outputs.apk }}"
           if unzip -l "$APK" | grep -q "lib/arm64-v8a/libgreycard_ffi.so"; then
             echo "GreyCard native library is packaged in the APK."
           elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            echo "GreyCard native library is missing from the Android APK; the Android CI build (cargo-ndk) is an owner-blocked decision." >&2
+            echo "GreyCard native library is missing from the Android APK; the greycard-android job must provide it." >&2
             exit 1
           else
-            echo "::warning::GreyCard native library is not in the Android APK (Android CI build is owner-blocked)."
+            echo "::warning::GreyCard native library is not in the Android APK (it is built on tags and workflow_dispatch only)."
           fi
 
       - name: Upload Android APK
