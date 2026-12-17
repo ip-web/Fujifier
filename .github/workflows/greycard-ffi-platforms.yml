@@ -1,9 +1,9 @@
 name: GreyCard FFI platforms
 
 # Builds native/greycard_ffi for every platform the app ships on.
-# Runner images are pinned (ubuntu-24.04, macos-26, windows-2025) and actions
-# use their current major tags (checkout@v4, cache@v4, upload-artifact@v4,
-# download-artifact@v4, setup-dotnet@v4). Rust is pinned to 1.99.1.
+# Runner images are pinned (ubuntu-24.04, macos-26, windows-2025) and every
+# action is pinned to a commit SHA (the trailing comment names its release tag;
+# .github/dependabot.yml keeps them current). Rust is pinned to 1.99.1.
 # Required jobs: linux, linux-arm64, apple, windows. Optional, non-required jobs
 # are marked in their names and may fail without masking the required verdict.
 
@@ -41,7 +41,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust, LLVM tools, and native build headers
         run: |
@@ -51,7 +51,7 @@ jobs:
           sudo apt-get install -y pkg-config libfontconfig1-dev
 
       - name: Cache cargo and greycard_ffi target
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry/index
@@ -80,7 +80,7 @@ jobs:
           python3 scripts/ci/verify-greycard-library.py --load stage/linux-x64/libgreycard_ffi.so
 
       - name: Upload linux-x64 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: greycard-ffi-linux-x64
           path: stage/linux-x64/
@@ -91,7 +91,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust, LLVM tools, and native build headers
         run: |
@@ -101,7 +101,7 @@ jobs:
           sudo apt-get install -y pkg-config libfontconfig1-dev
 
       - name: Cache cargo and greycard_ffi target
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry/index
@@ -130,7 +130,7 @@ jobs:
           python3 scripts/ci/verify-greycard-library.py --load stage/linux-arm64/libgreycard_ffi.so
 
       - name: Upload linux-arm64 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: greycard-ffi-linux-arm64
           path: stage/linux-arm64/
@@ -141,7 +141,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 75
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust, LLVM tools, and Apple targets
         run: |
@@ -151,7 +151,7 @@ jobs:
             aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
 
       - name: Cache cargo and greycard_ffi target
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry/index
@@ -217,42 +217,42 @@ jobs:
           python3 scripts/ci/verify-greycard-library.py stage/iossim-universal/libgreycard_ffi.a
 
       - name: Upload macOS arm64 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: greycard-ffi-osx-arm64
           path: stage/osx-arm64/
           retention-days: 14
 
       - name: Upload macOS x64 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: greycard-ffi-osx-x64
           path: stage/osx-x64/
           retention-days: 14
 
       - name: Upload macOS universal artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: greycard-ffi-osx-universal
           path: stage/osx-universal/
           retention-days: 14
 
       - name: Upload iOS device artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: greycard-ffi-ios-arm64
           path: stage/ios-arm64/
           retention-days: 14
 
       - name: Upload iOS simulator artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: greycard-ffi-iossim-universal
           path: stage/iossim-universal/
           retention-days: 14
 
       - name: Upload iOS xcframework artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: greycard-ffi-ios-xcframework
           path: stage/ios-xcframework/
@@ -263,7 +263,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust, LLVM tools, and Windows targets
         run: |
@@ -282,7 +282,7 @@ jobs:
           fi
 
       - name: Cache cargo and greycard_ffi target
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry/index
@@ -317,14 +317,14 @@ jobs:
           python scripts/ci/verify-greycard-library.py stage/win-arm64/greycard_ffi.dll
 
       - name: Upload win-x64 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: greycard-ffi-win-x64
           path: stage/win-x64/
           retention-days: 14
 
       - name: Upload win-arm64 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: greycard-ffi-win-arm64
           path: stage/win-arm64/
@@ -337,18 +337,18 @@ jobs:
     continue-on-error: true
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Download greycard artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: greycard-ffi-osx-arm64
           path: artifacts/osx-arm64
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: greycard-ffi-ios-arm64
           path: artifacts/ios-arm64
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: greycard-ffi-iossim-universal
           path: artifacts/iossim-universal
@@ -362,7 +362,7 @@ jobs:
           ls -l Fujify/libs/osx-arm64 Fujify.iOS/Frameworks
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: "10.0.x"
 
@@ -521,10 +521,10 @@ jobs:
     continue-on-error: true
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Download greycard-ffi-linux-x64
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: greycard-ffi-linux-x64
           path: artifacts/linux-x64
@@ -536,7 +536,7 @@ jobs:
           ls -l Fujify/libs/linux-x64
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: "10.0.x"
 
@@ -564,10 +564,10 @@ jobs:
     continue-on-error: true
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Download greycard-ffi-win-x64
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: greycard-ffi-win-x64
           path: artifacts/win-x64
@@ -579,7 +579,7 @@ jobs:
           ls -l Fujify/libs/win-x64
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: "10.0.x"
 
@@ -607,10 +607,10 @@ jobs:
     continue-on-error: true
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Download greycard-ffi-win-arm64
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: greycard-ffi-win-arm64
           path: artifacts/win-arm64
@@ -622,7 +622,7 @@ jobs:
           ls -l Fujify/libs/win-arm64
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: "10.0.x"
 
