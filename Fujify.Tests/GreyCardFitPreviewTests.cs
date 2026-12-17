@@ -84,6 +84,45 @@ seam);
             Assert.All(previews, image => Assert.Same(seam.Reduced, image));
         }
 
+        [Fact]
+        public async Task TogglingFullResolutionOff_RendersTheFitPreviewFromTheReducedOpen()
+        {
+            if (!DngLabNative.IsAvailable) return;
+            using var dispatch = new InlineUiDispatch();
+            EnsureAvalonia();
+            var seam = new GreyCardSeam();
+            var vm = new PhotoEditorViewModel(
+                new NoopDialogService(),
+                new ThumbnailService(),
+                new NoopMetadataService(),
+                seam);
+            vm.SetViewportPhysicalSize(1600, 1000);
+
+            var path = PathWithExtension();
+            if (path == null) return;
+            var item = new EditorPhotoItem(path);
+            vm.Photos.Add(item);
+            vm.SelectedPhoto = item;
+
+            await seam.WaitForAsync(
+                () => seam.FullOpened &&
+                      ReferenceEquals(GetField(vm, "_activeFullOpenImage"), seam.Full) &&
+                      seam.PreviewCount > 0,
+                TimeSpan.FromSeconds(10));
+            Assert.Same(seam.Full, GetField(vm, "_activeSeamFullImage"));
+
+            // A1-009: turning the full-resolution preview off must flip the display
+            // pipeline (and therefore the seam request) back to the reduced open.
+            seam.ClearPreviews();
+            vm.IsFullResolutionPreview = false;
+            await seam.WaitForAsync(() => seam.PreviewCount > 0, TimeSpan.FromSeconds(10));
+
+            IOpenImage[] previews = seam.SnapshotPreviews();
+            Assert.NotEmpty(previews);
+            Assert.All(previews, image => Assert.Same(seam.Reduced, image));
+            Assert.Contains("(Proxy)", vm.ImageDimensionsText);
+        }
+
         private static object? GetField(object target, string name)
         {
             var field = target.GetType().GetField(
@@ -106,6 +145,12 @@ seam);
 
         private static string? PathWithExtension()
         {
+            string? envRoot = Environment.GetEnvironmentVariable("FUJIFY_TEST_RAW_ROOT");
+            if (!string.IsNullOrWhiteSpace(envRoot))
+            {
+                string envCandidate = Path.Combine(envRoot, "test_files", "Nikon-Z6.NEF");
+                if (File.Exists(envCandidate)) return envCandidate;
+            }
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
             while (dir != null)
             {

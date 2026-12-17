@@ -661,6 +661,20 @@ namespace Fujify.Tests
             Assert.Equal(6.0, Views.PhotoEditorView.ComputeFitScale(1000, 800, 10, 10, isCropMode: false), 5);
             Assert.Equal(1.0, Views.PhotoEditorView.ComputeFitScale(1000, 800, 0, 300, isCropMode: false), 5);
 
+            // B1-003: 100% means one image pixel per device pixel, so the DIP
+            // transform scale is the zoom divided by the render scaling.
+            Assert.Equal(1.0, Views.PhotoEditorView.ComputeDipScale(1.0, 1.0), 5);
+            Assert.Equal(0.5, Views.PhotoEditorView.ComputeDipScale(1.0, 2.0), 5);
+            Assert.Equal(2.0, Views.PhotoEditorView.ComputeDipScale(1.0, 0.5), 5);
+            Assert.Equal(1.0, Views.PhotoEditorView.ComputeDipScale(2.0, 2.0), 5);
+            Assert.Equal(1.0, Views.PhotoEditorView.ComputeDipScale(1.0, double.NaN), 5);
+            Assert.Equal(1.0, Views.PhotoEditorView.ComputeZoomLevel(0.5, 2.0), 5);
+
+            // B1-005: the pinch scale is cumulative, so it multiplies the start scale.
+            Assert.Equal(1.5, Views.PhotoEditorView.ComputePinchDipScale(1.0, 1.5), 5);
+            Assert.Equal(0.75, Views.PhotoEditorView.ComputePinchDipScale(0.5, 1.5), 5);
+            Assert.Equal(0.5, Views.PhotoEditorView.ComputePinchDipScale(0.5, double.NaN), 5);
+
             // Smaller-than-viewport images are centred.
             double panX = 123, panY = -456;
             Views.PhotoEditorView.ClampPanOffset(1000, 800, 400, 300, 1.0, ref panX, ref panY);
@@ -1896,7 +1910,6 @@ namespace Fujify.Tests
                     new MetadataService(),
                     settingsService: settings2);
 
-                Assert.True(vm1.IsInspectorExpanded);
                 Assert.True(vm1.IsFilmstripExpanded);
                 Assert.True(vm1.IsWbSectionExpanded);
                 Assert.False(vm1.IsHslSectionExpanded);
@@ -2338,7 +2351,6 @@ namespace Fujify.Tests
                 new MetadataService(),
                 settingsService: settingsSvc);
 
-            Assert.True(vm.IsInspectorExpanded);
             Assert.True(vm.IsInspectorContainerVisible);
             Assert.Equal(PhotoEditorViewModel.MaxInspectorWidth, vm.InspectorWidth, 2);
 

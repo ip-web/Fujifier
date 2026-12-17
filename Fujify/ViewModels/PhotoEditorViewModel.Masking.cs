@@ -431,11 +431,16 @@ namespace Fujify.ViewModels
             get => SelectedMask?.Model.Name ?? string.Empty;
             set
             {
-                if (SelectedMask != null && !string.IsNullOrWhiteSpace(value) && SelectedMask.Model.Name != value)
+                if (SelectedMask == null || string.IsNullOrWhiteSpace(value)) return;
+                string trimmed = value.Trim();
+                if (SelectedMask.Model.Name != trimmed)
                 {
-                    SelectedMask.Model.Name = value.Trim();
+                    // Non-discrete: a typing burst coalesces into one undo step.
+                    RecordUndoBeforeMutation($"MaskRename_{SelectedMask.Id}");
+                    SelectedMask.Model.Name = trimmed;
                     SelectedMask.RefreshSummary();
                     OnPropertyChanged();
+                    PersistMaskRenameToCatalog();
                 }
             }
         }
@@ -445,13 +450,30 @@ namespace Fujify.ViewModels
             get => SelectedMaskComponent?.TypeLabel ?? string.Empty;
             set
             {
-                if (SelectedMaskComponent != null && SelectedMaskComponent.Model.Name != value)
+                if (SelectedMaskComponent == null) return;
+                string trimmed = value?.Trim() ?? string.Empty;
+                if (SelectedMaskComponent.Model.Name != trimmed)
                 {
-                    SelectedMaskComponent.Model.Name = value?.Trim() ?? string.Empty;
+                    // Non-discrete: a typing burst coalesces into one undo step.
+                    RecordUndoBeforeMutation($"MaskCompRename_{SelectedMaskComponent.Id}");
+                    SelectedMaskComponent.Model.Name = trimmed;
                     SelectedMaskComponent.RefreshLabels();
                     SelectedMask?.RefreshSummary();
                     OnPropertyChanged();
+                    PersistMaskRenameToCatalog();
                 }
+            }
+        }
+
+        /// <summary>
+        /// Keeps the editor catalogue in step with a rename. The catalogue service
+        /// debounces the disk write, so typing does not hit the file per keystroke.
+        /// </summary>
+        private void PersistMaskRenameToCatalog()
+        {
+            if (SelectedPhoto != null)
+            {
+                _catalogService.UpsertEntry(SelectedPhoto.FilePath, SelectedPhoto.EditParameters, persistImmediately: false);
             }
         }
 
@@ -883,11 +905,21 @@ namespace Fujify.ViewModels
             DeleteMaskComponentCommand = new RelayCommand<MaskComponentItemViewModel>(item =>
             {
                 if (item == null || SelectedMask == null || SelectedPhoto == null) return;
+                var components = SelectedMask.Model.Components;
+                int index = components.FindIndex(c => c.Id == item.Id);
+                if (index < 0) return;
                 RecordUndoBeforeMutation("DeleteMaskComp", discrete: true);
-                SelectedMask.Model.Components.RemoveAll(c => c.Id == item.Id);
-                if (SelectedMask.Model.Components.Count == 0)
+                components.RemoveAt(index);
+                if (components.Count == 0)
                 {
                     CurrentEdit.Masks.RemoveAll(m => m.Id == SelectedMask.Id);
+                }
+                else if (index == 0 && components[0].Operation != MaskBooleanOp.Add)
+                {
+                    // A leading Subtract/Intersect has no base to apply to: the
+                    // surviving first component now starts the mask, so it is
+                    // promoted to Add.
+                    components[0].Operation = MaskBooleanOp.Add;
                 }
                 RefreshMasksFromParameters();
                 ScheduleMaskRender();

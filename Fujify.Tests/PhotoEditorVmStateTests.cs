@@ -24,7 +24,9 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia;
 using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using CommunityToolkit.Mvvm.Input;
 using Fujify.Models;
 using Fujify.Services;
@@ -95,6 +97,14 @@ namespace Fujify.Tests
             typeof(PhotoEditorViewModel)
                 .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!
                 .SetValue(vm, value);
+        }
+
+        private static object? Invoke(PhotoEditorViewModel vm, string name)
+        {
+            var method = typeof(PhotoEditorViewModel).GetMethod(
+                name, BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new MissingMethodException(name);
+            return method.Invoke(vm, null);
         }
 
         private static DecodedLinearRaw TinyRaw() =>
@@ -279,6 +289,85 @@ namespace Fujify.Tests
             }
         }
 
+        [Fact]
+        public void BuildExportSettings_UltraHdrForcesFullResolutionSrgbWithoutLosingUserChoices()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_exporthdr_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = NewVm(tempDir);
+                vm.ExportFormat = PhotoExportFormat.Jpeg;
+                vm.ExportLongEdge = 2048;
+                vm.SelectedExportColorSpace = ExportColorSpace.DisplayP3;
+                vm.ExportUltraHdr = true;
+
+                // Ultra HDR is full-resolution sRGB only: the settings handed to
+                // the engine must satisfy that even though the controls are hidden.
+                var hdr = (PhotoExportSettings)Invoke(vm, "BuildExportSettings")!;
+                Assert.True(hdr.UltraHdr);
+                Assert.Equal(0, hdr.LongEdge);
+                Assert.Equal(ExportColorSpace.Srgb, hdr.ColorSpace);
+                // The user's preserved choices survive for after Ultra HDR.
+                Assert.Equal(2048, vm.ExportLongEdge);
+                Assert.Equal(ExportColorSpace.DisplayP3, vm.SelectedExportColorSpace);
+
+                vm.ExportUltraHdr = false;
+                var plain = (PhotoExportSettings)Invoke(vm, "BuildExportSettings")!;
+                Assert.False(plain.UltraHdr);
+                Assert.Equal(2048, plain.LongEdge);
+                Assert.Equal(ExportColorSpace.DisplayP3, plain.ColorSpace);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void ExportUltraHdr_IsGatedByFormatAndKeepsSizeAndColorSpace()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_hdr_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = NewVm(tempDir);
+                vm.ExportFormat = PhotoExportFormat.Jpeg;
+                vm.ExportLongEdge = 2048;
+                vm.SelectedExportColorSpace = ExportColorSpace.DisplayP3;
+
+                // Enabling Ultra HDR no longer discards the user's size/color choices.
+                vm.ExportUltraHdr = true;
+                Assert.True(vm.ExportUltraHdr);
+                Assert.True(vm.CanExportUltraHdr);
+                Assert.True(vm.IsUltraHdrEffective);
+                Assert.Equal(2048, vm.ExportLongEdge);
+                Assert.Equal(ExportColorSpace.DisplayP3, vm.SelectedExportColorSpace);
+
+                // TIFF cannot carry the gainmap: the option turns off, settings stay.
+                vm.ExportFormat = PhotoExportFormat.Tiff;
+                Assert.False(vm.ExportUltraHdr);
+                Assert.False(vm.CanExportUltraHdr);
+                Assert.False(vm.IsUltraHdrEffective);
+                Assert.Equal(2048, vm.ExportLongEdge);
+                Assert.Equal(ExportColorSpace.DisplayP3, vm.SelectedExportColorSpace);
+
+                // It cannot be turned back on until a JPEG format is selected.
+                vm.ExportUltraHdr = true;
+                Assert.False(vm.ExportUltraHdr);
+
+                vm.ExportFormat = PhotoExportFormat.Jpeg;
+                Assert.False(vm.ExportUltraHdr); // switching back does not silently re-enable it
+                Assert.True(vm.CanExportUltraHdr);
+                Assert.Equal(2048, vm.ExportLongEdge);
+                Assert.Equal(ExportColorSpace.DisplayP3, vm.SelectedExportColorSpace);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
         [Theory]
         [InlineData(PhotoExportFormat.Tiff, ".tif", "tif")]
         [InlineData(PhotoExportFormat.Heic, ".heic", "heic")]
@@ -319,12 +408,25 @@ namespace Fujify.Tests
                 var vm = NewVm(tempDir);
                 SelectWithoutDecode(vm, new EditorPhotoItem(WriteEmptyFile(tempDir, "a.NEF")));
 
+                int sharpnessChanges = 0;
+                vm.PropertyChanged += (_, e) =>
+                {
+                    if (e.PropertyName == nameof(PhotoEditorViewModel.FujiSharpnessStep)) sharpnessChanges++;
+                };
+
+                // Negative steps are unsupported: the value clamps to 0 and the
+                // bound control must be told so it snaps back instead of showing -2.
                 vm.FujiSharpnessStep = -2;
                 Assert.Equal(0, vm.FujiSharpnessStep);
                 Assert.Equal(0f, vm.Sharpness);
+                Assert.Equal(1, sharpnessChanges);
                 vm.FujiSharpnessStep = 9;
                 Assert.Equal(4, vm.FujiSharpnessStep);
                 Assert.Equal(80f, vm.Sharpness);
+                Assert.Equal(2, sharpnessChanges);
+                vm.FujiSharpnessStep = 9; // already clamped at 4: still re-raises the clamped value
+                Assert.Equal(4, vm.FujiSharpnessStep);
+                Assert.Equal(3, sharpnessChanges);
 
                 vm.FujiNoiseReductionStep = -1;
                 Assert.Equal(0, vm.FujiNoiseReductionStep);
@@ -337,6 +439,66 @@ namespace Fujify.Tests
             {
                 try { Directory.Delete(tempDir, true); } catch { }
             }
+        }
+
+        [Fact]
+        public void FullResolutionPreviewToggleOff_SwitchesDisplayRawReferenceAndDimensions()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_fullres_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = NewVm(tempDir);
+                SelectWithoutDecode(vm, new EditorPhotoItem(WriteEmptyFile(tempDir, "a.NEF")));
+
+                var preview = TinyRaw(); // 64x64
+                var full = new DecodedLinearRaw(
+                    new float[128 * 96 * 3], 128, 96,
+                    new[] { 1f, 1f, 1f, 1f },
+                    new[] { 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f },
+                    0f, 1, false);
+                SetField(vm, "_activePreviewRaw", preview);
+                SetField(vm, "_activeDisplayRaw", full);
+                SetField(vm, "_activeFullRaw", full);
+                SetField(vm, "_activeDecodedRaw", full);
+                SetField(vm, "_referencePixelWidth", 128);
+                SetField(vm, "_referencePixelHeight", 96);
+                SetField(vm, "_imageDimensionsText", "128×96 px");
+                SetField(vm, "_roiPreviewBitmap", new WriteableBitmap(
+                    new PixelSize(2, 2), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Opaque));
+                using var roiCts = new CancellationTokenSource();
+                SetField(vm, "_zoomRoiRefreshCts", roiCts);
+
+                // The full-resolution upgrade landed, then the user turns it off:
+                // the display source, reference canvas and dimensions become the proxy.
+                vm.IsFullResolutionPreview = false;
+                Assert.Same(preview, InvokeGetEffectiveDisplayRaw(vm));
+                Assert.Equal(64, vm.ReferencePixelWidth);
+                Assert.Equal(64, vm.ReferencePixelHeight);
+                Assert.Contains("(Proxy)", vm.ImageDimensionsText);
+                Assert.Null(vm.RoiPreviewBitmap);
+                // The queued full-resolution region refresh is cancelled, not just
+                // its bitmap cleared, so it cannot reappear after the toggle.
+                Assert.True(roiCts.IsCancellationRequested);
+
+                vm.IsFullResolutionPreview = true;
+                Assert.Same(full, InvokeGetEffectiveDisplayRaw(vm));
+                Assert.Equal(128, vm.ReferencePixelWidth);
+                Assert.Equal(96, vm.ReferencePixelHeight);
+                Assert.Equal("128×96 px", vm.ImageDimensionsText);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        private static object? InvokeGetEffectiveDisplayRaw(PhotoEditorViewModel vm)
+        {
+            var method = typeof(PhotoEditorViewModel).GetMethod(
+                "GetEffectiveDisplayRaw", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new MissingMethodException("GetEffectiveDisplayRaw");
+            return method.Invoke(vm, null);
         }
 
         [Fact]
@@ -371,6 +533,122 @@ namespace Fujify.Tests
                 Assert.False(vm.HasSelectedMask);
                 Assert.True(hasSelectedMaskRaised);
                 Assert.True(invalidations > 0);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void DeletingTheFirstMaskComponent_PromotesTheNextOneToAdd_AndUndoRestores()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_maskpromote_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = NewVm(tempDir);
+                SelectWithoutDecode(vm, new EditorPhotoItem(WriteEmptyFile(tempDir, "a.NEF")));
+                vm.CreateMaskWithComponent(MaskComponentType.RadialGradient, MaskBooleanOp.Add, initializeDefaults: true);
+                vm.CreateMaskWithComponent(MaskComponentType.LinearGradient, MaskBooleanOp.Subtract, initializeDefaults: true);
+
+                Assert.Single(vm.Masks);
+                Assert.Equal(2, vm.SelectedMask!.Model.Components.Count);
+                Assert.Equal(MaskBooleanOp.Add, vm.SelectedMask.Model.Components[0].Operation);
+                Assert.Equal(MaskBooleanOp.Subtract, vm.SelectedMask.Model.Components[1].Operation);
+
+                // A leading Subtract has no base: deleting the first Add promotes
+                // the survivor so the mask still starts with an additive component.
+                vm.DeleteMaskComponentCommand.Execute(vm.ActiveMaskComponents[0]);
+
+                Assert.Single(vm.Masks);
+                Assert.Single(vm.SelectedMask!.Model.Components);
+                Assert.Equal(MaskBooleanOp.Add, vm.SelectedMask.Model.Components[0].Operation);
+                Assert.Equal(MaskBooleanOp.Add, vm.ActiveMaskComponents[0].Model.Operation);
+
+                vm.UndoCommand.Execute(null);
+                Assert.Equal(2, vm.SelectedMask!.Model.Components.Count);
+                Assert.Equal(MaskBooleanOp.Add, vm.SelectedMask.Model.Components[0].Operation);
+                Assert.Equal(MaskBooleanOp.Subtract, vm.SelectedMask.Model.Components[1].Operation);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void RenamingMaskAndComponent_CoalescesTypingIntoOneUndoStep()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_rename_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = NewVm(tempDir);
+                string rawPath = WriteEmptyFile(tempDir, "a.NEF");
+                SelectWithoutDecode(vm, new EditorPhotoItem(rawPath));
+                vm.CreateMaskWithComponent(MaskComponentType.RadialGradient, MaskBooleanOp.Add, initializeDefaults: true);
+                vm.SelectedMask!.Model.Name = "Mask A";
+                vm.SelectedMaskComponent!.Model.Name = "Comp A";
+                vm.SelectedMask.RefreshSummary();
+                vm.SelectedMaskComponent.RefreshLabels();
+
+                int undoBefore = vm.SelectedPhoto!.UndoHistory.Count;
+
+                // One typing burst, one undo step.
+                vm.SelectedMaskName = "Mask A1";
+                vm.SelectedMaskName = "Mask A12";
+                vm.SelectedMaskName = "Mask A123";
+                Assert.Equal("Mask A123", vm.SelectedMask!.Model.Name);
+                Assert.Equal(undoBefore + 1, vm.SelectedPhoto.UndoHistory.Count);
+                Assert.True(vm.CatalogService.TryGetParameters(rawPath, out var cataloged));
+                Assert.Equal("Mask A123", cataloged!.Masks[0].Name);
+
+                vm.SelectedComponentName = "Comp A1";
+                vm.SelectedComponentName = "Comp A12";
+                Assert.Equal("Comp A12", vm.SelectedMaskComponent!.Model.Name);
+                Assert.Equal(undoBefore + 2, vm.SelectedPhoto.UndoHistory.Count);
+
+                vm.UndoCommand.Execute(null);
+                Assert.Equal("Comp A", vm.SelectedMaskComponent!.Model.Name);
+                Assert.Equal("Mask A123", vm.SelectedMask!.Model.Name);
+                vm.UndoCommand.Execute(null);
+                Assert.Equal("Mask A", vm.SelectedMask!.Model.Name);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [Fact]
+        public void RenamingTwoDifferentMasks_DoesNotCoalesceIntoOneUndoStep()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"fujify_vmstate_rename2_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var vm = NewVm(tempDir);
+                SelectWithoutDecode(vm, new EditorPhotoItem(WriteEmptyFile(tempDir, "a.NEF")));
+                vm.CreateMaskWithComponent(MaskComponentType.RadialGradient, MaskBooleanOp.Add, initializeDefaults: true);
+                vm.CreateMaskWithComponent(MaskComponentType.LinearGradient, MaskBooleanOp.Add, initializeDefaults: true);
+                MaskItemViewModel first = vm.Masks[0];
+                MaskItemViewModel second = vm.Masks[1];
+                first.Model.Name = "First";
+                second.Model.Name = "Second";
+                int undoBefore = vm.SelectedPhoto!.UndoHistory.Count;
+
+                // Rapid renames of different entities must each keep their own step.
+                vm.SelectMaskItemCommand.Execute(first);
+                vm.SelectedMaskName = "First renamed";
+                vm.SelectMaskItemCommand.Execute(second);
+                vm.SelectedMaskName = "Second renamed";
+                Assert.Equal(undoBefore + 2, vm.SelectedPhoto.UndoHistory.Count);
+
+                vm.UndoCommand.Execute(null);
+                Assert.Equal("Second", vm.Masks.Single(m => m.Id == second.Id).Model.Name);
+                vm.UndoCommand.Execute(null);
+                Assert.Equal("First", vm.Masks.Single(m => m.Id == first.Id).Model.Name);
             }
             finally
             {

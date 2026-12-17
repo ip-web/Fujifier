@@ -26,6 +26,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Fujify.Common;
 using Fujify.Models;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
@@ -49,7 +50,7 @@ namespace Fujify.Tests
         public PhotoEditorRetouchRegionVmTests(ITestOutputHelper output) => _output = output;
 
         [Fact]
-        public void MovingASpotChangesOnlyTheDirtyRectOfTheSameBitmap()
+        public void MovingASpotChangesOnlyTheDirtyRectOfTheSwappedBitmap()
         {
             if (!GreyCardNative.IsAvailable) return;
             string? root = FindRepoRoot();
@@ -92,14 +93,37 @@ namespace Fujify.Tests
                 vm.SelectedPhoto!.EditParameters.Spots[0].Points =
                     [new MaskStrokePoint(0.43f, 0.44f)];
                 var sw = Stopwatch.StartNew();
-                Run(vm);
+                // Capture the shown bitmap whenever a UI action is posted: until
+                // the swap runs it must still be the untouched front buffer.
+                var frontSnapshots = new System.Collections.Generic.List<byte[]>();
+                UiDispatch.PostOverrideForTests = action =>
+                {
+                    WriteableBitmap? shown = vm.PreviewBitmap;
+                    if (shown != null && ReferenceEquals(shown, before))
+                    {
+                        frontSnapshots.Add(ReadBitmap(shown));
+                    }
+                    Dispatcher.UIThread.Post(action);
+                };
+                try
+                {
+                    Run(vm);
+                }
+                finally
+                {
+                    UiDispatch.PostOverrideForTests = null;
+                }
                 sw.Stop();
                 WriteableBitmap after = vm.PreviewBitmap!;
                 (int X, int Y, int W, int H)? dirty = vm.LastRetouchDirtyRect;
 
                 Assert.Equal(1, engine.RetouchRegionRenders);
                 Assert.NotNull(dirty);
-                Assert.Same(before, after);
+                // The worker composites into a back buffer and swaps it in on the
+                // UI thread: the front bitmap was never written before that swap.
+                Assert.NotSame(before, after);
+                Assert.NotEmpty(frontSnapshots);
+                Assert.All(frontSnapshots, snapshot => Assert.Equal(beforeBytes, snapshot));
                 byte[] afterBytes = ReadBitmap(after);
                 long changed = 0;
                 long changedOutside = 0;
@@ -206,6 +230,8 @@ engine);
 
         private static string? FindRepoRoot()
         {
+            string? envRoot = Environment.GetEnvironmentVariable("FUJIFY_TEST_RAW_ROOT");
+            if (!string.IsNullOrWhiteSpace(envRoot)) return envRoot;
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
             while (dir != null)
             {

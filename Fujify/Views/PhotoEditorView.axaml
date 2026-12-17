@@ -3779,12 +3779,12 @@
                     </StackPanel>
 
                     <!-- UltraHDR Gainmap (JPG) -->
-                    <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding IsExportFormatJpeg}">
+                    <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding CanExportUltraHdr}">
                         <StackPanel VerticalAlignment="Center" Spacing="1">
                             <TextBlock Text="UltraHDR Gainmap" FontWeight="SemiBold" FontSize="11.5" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                             <TextBlock Text="Embed ISO 21496-1 HDR gainmap for HDR displays" FontSize="10" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                         </StackPanel>
-                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding ExportUltraHdr}" OnContent="" OffContent=""/>
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding ExportUltraHdr}" IsEnabled="{Binding CanExportUltraHdr}" OnContent="" OffContent=""/>
                     </Grid>
 
                     <!-- Author / Creator -->

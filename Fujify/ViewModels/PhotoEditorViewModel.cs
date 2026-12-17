@@ -511,8 +511,8 @@ namespace Fujify.ViewModels
             });
             ToggleCompareCommand = new RelayCommand(() => IsComparingOriginal = !IsComparingOriginal, () => _activeDecodedRaw != null);
 
-            ZoomInCommand = new RelayCommand(() => SetCustomZoom(EffectiveZoomScale * 1.25));
-            ZoomOutCommand = new RelayCommand(() => SetCustomZoom(EffectiveZoomScale / 1.25));
+            ZoomInCommand = new RelayCommand(() => StepZoom(1.25));
+            ZoomOutCommand = new RelayCommand(() => StepZoom(1.0 / 1.25));
             ZoomFitCommand = new RelayCommand(() => IsFitZoom = true);
             Zoom100Command = new RelayCommand(() => SetCustomZoom(1.0));
 
@@ -1225,7 +1225,7 @@ namespace Fujify.ViewModels
             }
             ScheduleFitPreviewForViewportChange(prevLong, nextLong);
 
-            if (grewSignificantly && _activeFullRaw != null && IsFitZoom && SelectedPhoto != null &&
+            if (grewSignificantly && IsFullResolutionPreview && _activeFullRaw != null && IsFitZoom && SelectedPhoto != null &&
                 !_isExplicitSliderDrag && !IsGreyCardPreviewActive)
             {
                 int target = GetDisplayTargetLongEdge();
@@ -1259,7 +1259,15 @@ namespace Fujify.ViewModels
             return Math.Clamp(vpLong > 100 ? vpLong : 1920, 1600, 3200);
         }
 
-        private DecodedLinearRaw? GetEffectiveDisplayRaw() => _activeDisplayRaw ?? _activePreviewRaw ?? _activeDecodedRaw;
+        /// <summary>
+        /// A1-009: the display pipeline follows the full-resolution preview toggle.
+        /// Full-resolution consumers (export, zoom ROI, retouch source) keep reading
+        /// <see cref="_activeFullRaw"/> directly.
+        /// </summary>
+        private DecodedLinearRaw? GetEffectiveDisplayRaw() =>
+            IsFullResolutionPreview
+                ? _activeDisplayRaw ?? _activePreviewRaw ?? _activeDecodedRaw
+                : _activePreviewRaw ?? _activeDisplayRaw ?? _activeDecodedRaw;
 
         /// <summary>GreyCard is the only engine and serves the open image
         /// itself.</summary>
@@ -1615,28 +1623,74 @@ namespace Fujify.ViewModels
             get => _isFullResolutionPreview;
             set
             {
-                if (SetProperty(ref _isFullResolutionPreview, value) && SelectedPhoto != null)
+                if (!SetProperty(ref _isFullResolutionPreview, value) || SelectedPhoto == null)
                 {
-                    if (value)
+                    return;
+                }
+
+                if (value)
+                {
+                    if (_activeFullRaw != null)
                     {
-                        if (_activeFullRaw != null)
-                        {
-                            _activeDecodedRaw = _activeFullRaw;
-                            ImageDimensionsText = $"{_activeFullRaw.Width}×{_activeFullRaw.Height} px";
-                            ScheduleRender(immediate: true, saveToCatalog: false);
-                        }
-                        else
-                        {
-                            _ = LoadFullResolutionUpgradeAsync(SelectedPhoto);
-                        }
-                    }
-                    else if (_activePreviewRaw != null)
-                    {
-                        _activeDecodedRaw = _activePreviewRaw;
-                        ImageDimensionsText = $"{_activePreviewRaw.Width}×{_activePreviewRaw.Height} px (Proxy)";
+                        _activeDecodedRaw = _activeFullRaw;
+                        UpdateReferenceForPreviewResolution(_activeFullRaw, isProxy: false);
                         ScheduleRender(immediate: true, saveToCatalog: false);
                     }
+                    else
+                    {
+                        _ = LoadFullResolutionUpgradeAsync(SelectedPhoto);
+                    }
                 }
+                else
+                {
+                    if (_activePreviewRaw != null)
+                    {
+                        _activeDecodedRaw = _activePreviewRaw;
+                        UpdateReferenceForPreviewResolution(_activePreviewRaw, isProxy: true);
+                    }
+                    // The zoom ROI is a full-resolution artifact; drop it and let
+                    // the fit preview re-render from the effective display source.
+                    RoiPreviewBitmap = null;
+                    // A region refresh queued for the full-resolution view must not
+                    // publish a stale ROI after the display source flipped to proxy.
+                    CancellationTokenSource? roiRefresh = Interlocked.Exchange(ref _zoomRoiRefreshCts, null);
+                    try { roiRefresh?.Cancel(); } catch { }
+                    // The retouch source is a full-resolution artifact too: stop
+                    // its render and release it so it cannot rebind the full canvas
+                    // over the proxy state.
+                    CancellationTokenSource? retouchCts;
+                    lock (_ctsLock)
+                    {
+                        retouchCts = _retouchPreviewCts;
+                    }
+                    try { retouchCts?.Cancel(); } catch { }
+                    ReleaseRetouchSource();
+                    ScheduleRender(immediate: true, saveToCatalog: false);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Keeps the dimensions text, the reference canvas and the ROI source in
+        /// step with the raw the display pipeline will actually render.
+        /// </summary>
+        private void UpdateReferenceForPreviewResolution(DecodedLinearRaw raw, bool isProxy)
+        {
+            ImageDimensionsText = isProxy
+                ? $"{raw.Width}×{raw.Height} px (Proxy)"
+                : $"{raw.Width}×{raw.Height} px";
+            if (!isProxy && IsGreyCardPreviewActive && SelectedPhoto != null &&
+                SelectedPhoto.EditParameters.Spots.Count > 0)
+            {
+                // With a retouch the reference frame is the full display canvas
+                // (crop and turn applied), not the sensor frame.
+                (ReferencePixelWidth, ReferencePixelHeight) = SpotCoordinateMapper.CanvasSize(
+                    SelectedPhoto.EditParameters, raw.Width, raw.Height);
+            }
+            else
+            {
+                ReferencePixelWidth = raw.Width;
+                ReferencePixelHeight = raw.Height;
             }
         }
 
@@ -1664,7 +1718,27 @@ namespace Fujify.ViewModels
         }
 
         private double _measuredFitScale = 1.0;
-        public double EffectiveZoomScale => IsFitZoom ? _measuredFitScale : ZoomLevel;
+        private double _devicePixelScale = 1.0;
+
+        /// <summary>
+        /// B1-003: device pixels per DIP as reported by the view. 100% zoom means
+        /// one image pixel per device pixel, so the DIP transform scale is
+        /// <see cref="ZoomLevel"/> divided by this value.
+        /// </summary>
+        public double DevicePixelScale => _devicePixelScale;
+
+        public void SetDevicePixelScale(double scale)
+        {
+            double normalized = double.IsFinite(scale) && scale > 0.1 ? scale : 1.0;
+            if (Math.Abs(_devicePixelScale - normalized) < 1e-6) return;
+            _devicePixelScale = normalized;
+            if (IsFitZoom)
+            {
+                OnPropertyChanged(nameof(EffectiveZoomScale));
+            }
+        }
+
+        public double EffectiveZoomScale => IsFitZoom ? _measuredFitScale * _devicePixelScale : ZoomLevel;
 
         public void SetMeasuredFitScale(double fitScale)
         {
@@ -1707,6 +1781,24 @@ namespace Fujify.ViewModels
             if (wasFit || scaleChanged)
             {
                 ScheduleZoomedRegionRefreshIfNeeded();
+            }
+        }
+
+        /// <summary>
+        /// Steps the user-facing zoom in one direction. The zoom range is clamped to
+        /// 0.05..6.0, so a fit scale above the ceiling would otherwise make "zoom in"
+        /// clamp down to 6.0 and move the wrong way; in that case the step is a no-op.
+        /// </summary>
+        private void StepZoom(double factor)
+        {
+            double current = EffectiveZoomScale;
+            double target = Math.Clamp(current * factor, 0.05, 6.0);
+            bool movesInRequestedDirection = factor > 1.0
+                ? target > current + 1e-6
+                : target < current - 1e-6;
+            if (movesInRequestedDirection)
+            {
+                SetCustomZoom(target);
             }
         }
 
@@ -1789,8 +1881,16 @@ namespace Fujify.ViewModels
                     OnPropertyChanged(nameof(IsExportColorSpaceVisible));
                     OnPropertyChanged(nameof(IsOutputSharpeningVisible));
                     OnPropertyChanged(nameof(IsOutputSharpeningActive));
+                    OnPropertyChanged(nameof(CanExportUltraHdr));
+                    OnPropertyChanged(nameof(IsUltraHdrEffective));
                     OnPropertyChanged(nameof(ExportPreviousSummary));
                     RefreshExportEngineNote();
+                    // Ultra HDR is a JPEG-only payload. Leaving the format turns the
+                    // option off, but the user's long-edge and color-space choices stay.
+                    if (!CanExportUltraHdr && _exportUltraHdr)
+                    {
+                        ExportUltraHdr = false;
+                    }
                 }
             }
         }
@@ -1832,15 +1932,13 @@ namespace Fujify.ViewModels
             get => _exportUltraHdr;
             set
             {
-                if (SetProperty(ref _exportUltraHdr, value))
+                bool effective = value && CanExportUltraHdr;
+                if (SetProperty(ref _exportUltraHdr, effective))
                 {
-                    if (value)
-                    {
-                        ExportLongEdge = 0;
-                        SelectedExportColorSpace = ExportColorSpace.Srgb;
-                    }
+                    OnPropertyChanged(nameof(IsUltraHdrEffective));
                     OnPropertyChanged(nameof(IsExportSizeVisible));
                     OnPropertyChanged(nameof(IsExportColorSpaceVisible));
+                    OnPropertyChanged(nameof(IsOutputSharpeningVisible));
                     OnPropertyChanged(nameof(IsOutputSharpeningActive));
                     OnPropertyChanged(nameof(ExportPreviousSummary));
                     RefreshExportEngineNote();
@@ -1848,10 +1946,12 @@ namespace Fujify.ViewModels
             }
         }
 
+        public bool CanExportUltraHdr => _exportFormat == PhotoExportFormat.Jpeg;
+        public bool IsUltraHdrEffective => CanExportUltraHdr && _exportUltraHdr;
         public bool IsExportRasterFormat => _exportFormat is PhotoExportFormat.Jpeg or PhotoExportFormat.Png or PhotoExportFormat.Heic or PhotoExportFormat.Tiff;
-        public bool IsExportSizeVisible => IsExportRasterFormat && !ExportUltraHdr;
-        public bool IsExportColorSpaceVisible => IsExportRasterFormat && !ExportUltraHdr && _exportFormat != PhotoExportFormat.Heic;
-        public bool IsOutputSharpeningVisible => IsExportRasterFormat && !ExportUltraHdr;
+        public bool IsExportSizeVisible => IsExportRasterFormat && !IsUltraHdrEffective;
+        public bool IsExportColorSpaceVisible => IsExportRasterFormat && !IsUltraHdrEffective && _exportFormat != PhotoExportFormat.Heic;
+        public bool IsOutputSharpeningVisible => IsExportRasterFormat && !IsUltraHdrEffective;
         public bool IsOutputSharpeningActive => IsOutputSharpeningVisible && _exportLongEdge > 0;
 
         private int _exportLongEdge;
@@ -1942,16 +2042,22 @@ namespace Fujify.ViewModels
         public bool IsOutputSharpeningStandard => _exportOutputSharpening == OutputSharpeningLevel.Standard;
         public bool IsOutputSharpeningHigh => _exportOutputSharpening == OutputSharpeningLevel.High;
 
-        private PhotoExportSettings BuildExportSettings() => new()
+        private PhotoExportSettings BuildExportSettings()
         {
-            Format = _exportFormat,
-            Quality = _exportJpegQuality,
-            LongEdge = _exportLongEdge,
-            ColorSpace = _selectedExportColorSpace,
-            OutputSharpening = _exportOutputSharpening,
-            Author = _exportAuthor?.Trim(),
-            UltraHdr = _exportUltraHdr
-        };
+            bool ultraHdr = IsUltraHdrEffective;
+            return new PhotoExportSettings
+            {
+                Format = _exportFormat,
+                Quality = _exportJpegQuality,
+                // Ultra HDR requires full-resolution sRGB. The user's own size and
+                // color-space properties are preserved for when it is disabled.
+                LongEdge = ultraHdr ? 0 : _exportLongEdge,
+                ColorSpace = ultraHdr ? ExportColorSpace.Srgb : _selectedExportColorSpace,
+                OutputSharpening = _exportOutputSharpening,
+                Author = _exportAuthor?.Trim(),
+                UltraHdr = ultraHdr
+            };
+        }
 
         private bool _isExportModalOpen;
         public bool IsExportModalOpen
@@ -2809,6 +2915,7 @@ namespace Fujify.ViewModels
             set
             {
                 int stepped = Math.Clamp(value, 0, 4);
+                bool clamped = stepped != value;
                 float mapped = stepped > 0 ? stepped * 20f : 0f;
                 if (MathF.Abs(CurrentEdit.Sharpness - mapped) > 0.1f)
                 {
@@ -2817,6 +2924,13 @@ namespace Fujify.ViewModels
                     OnPropertyChanged(nameof(FujiSharpnessStep));
                     OnPropertyChanged(nameof(Sharpness));
                     ScheduleRender();
+                }
+                else if (clamped)
+                {
+                    // Negative sharpness steps are not supported and the step is
+                    // clamped to 0..4. The bound control still shows the value it
+                    // asked for, so raise the clamped one back to snap it into range.
+                    OnPropertyChanged(nameof(FujiSharpnessStep));
                 }
             }
         }
@@ -5102,7 +5216,11 @@ namespace Fujify.ViewModels
                 try
                 {
                     await Task.Delay(75, ct).ConfigureAwait(false);
-                    if (ct.IsCancellationRequested || IsFitZoom || IsCropMode || _isExplicitSliderDrag) return;
+                    if (ct.IsCancellationRequested || IsFitZoom || IsCropMode || _isExplicitSliderDrag ||
+                        !IsFullResolutionPreview || _activeFullRaw == null)
+                    {
+                        return;
+                    }
                     int rx, ry, rw, rh;
                     lock (_ctsLock)
                     {
@@ -5210,7 +5328,7 @@ namespace Fujify.ViewModels
                         rx = _roiPxX; ry = _roiPxY; rw = _roiPxW; rh = _roiPxH;
                     }
 
-                    bool useFullRoi = !IsFitZoom && !IsCropMode && _activeFullRaw != null &&
+                    bool useFullRoi = !IsFitZoom && !IsCropMode && IsFullResolutionPreview && _activeFullRaw != null &&
                         rw > 8 && rh > 8 &&
                         ((double)rw * rh) < (_activeFullRaw.Width * (double)_activeFullRaw.Height * 0.72);
 
@@ -6104,12 +6222,14 @@ namespace Fujify.ViewModels
                     // PreviewImage stretches cleanly across the canonical frame without zooming in/out mid-slider!
                     bool sameAspect = ReferencePixelWidth > 0 && ReferencePixelHeight > 0 &&
                         Math.Abs(((float)ReferencePixelWidth / ReferencePixelHeight) - ((float)rendered.Width / Math.Max(1, rendered.Height))) < 0.025f;
-                    bool keepCanonicalFullResDims = !useFullRes && !IsCropMode && sameAspect && ReferencePixelWidth > rendered.Width;
+                    bool keepCanonicalFullResDims = IsFullResolutionPreview && !useFullRes && !IsCropMode && sameAspect && ReferencePixelWidth > rendered.Width;
                     if (!keepCanonicalFullResDims)
                     {
                         if (ReferencePixelWidth != rendered.Width) ReferencePixelWidth = rendered.Width;
                         if (ReferencePixelHeight != rendered.Height) ReferencePixelHeight = rendered.Height;
-                        ImageDimensionsText = $"{rendered.Width}×{rendered.Height} px";
+                        ImageDimensionsText = IsFullResolutionPreview
+                            ? $"{rendered.Width}×{rendered.Height} px"
+                            : $"{rendered.Width}×{rendered.Height} px (Proxy)";
                     }
                     OnPropertyChanged(nameof(CropDimensionsDisplay));
                     HistLumaPoints = histL;
