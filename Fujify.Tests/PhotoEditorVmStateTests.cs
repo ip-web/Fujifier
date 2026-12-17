@@ -319,12 +319,25 @@ namespace Fujify.Tests
                 var vm = NewVm(tempDir);
                 SelectWithoutDecode(vm, new EditorPhotoItem(WriteEmptyFile(tempDir, "a.NEF")));
 
+                int sharpnessChanges = 0;
+                vm.PropertyChanged += (_, e) =>
+                {
+                    if (e.PropertyName == nameof(PhotoEditorViewModel.FujiSharpnessStep)) sharpnessChanges++;
+                };
+
+                // Negative steps are unsupported: the value clamps to 0 and the
+                // bound control must be told so it snaps back instead of showing -2.
                 vm.FujiSharpnessStep = -2;
                 Assert.Equal(0, vm.FujiSharpnessStep);
                 Assert.Equal(0f, vm.Sharpness);
+                Assert.Equal(1, sharpnessChanges);
                 vm.FujiSharpnessStep = 9;
                 Assert.Equal(4, vm.FujiSharpnessStep);
                 Assert.Equal(80f, vm.Sharpness);
+                Assert.Equal(2, sharpnessChanges);
+                vm.FujiSharpnessStep = 9; // already clamped at 4: still re-raises the clamped value
+                Assert.Equal(4, vm.FujiSharpnessStep);
+                Assert.Equal(3, sharpnessChanges);
 
                 vm.FujiNoiseReductionStep = -1;
                 Assert.Equal(0, vm.FujiNoiseReductionStep);

@@ -2809,6 +2809,7 @@ namespace Fujify.ViewModels
             set
             {
                 int stepped = Math.Clamp(value, 0, 4);
+                bool clamped = stepped != value;
                 float mapped = stepped > 0 ? stepped * 20f : 0f;
                 if (MathF.Abs(CurrentEdit.Sharpness - mapped) > 0.1f)
                 {
@@ -2817,6 +2818,13 @@ namespace Fujify.ViewModels
                     OnPropertyChanged(nameof(FujiSharpnessStep));
                     OnPropertyChanged(nameof(Sharpness));
                     ScheduleRender();
+                }
+                else if (clamped)
+                {
+                    // Negative sharpness steps are not supported and the step is
+                    // clamped to 0..4. The bound control still shows the value it
+                    // asked for, so raise the clamped one back to snap it into range.
+                    OnPropertyChanged(nameof(FujiSharpnessStep));
                 }
             }
         }
