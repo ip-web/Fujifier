@@ -395,6 +395,16 @@ jobs:
     needs: [version, greycard-apple]
     # Apple Silicon, so the osx-arm64 head self-test can run natively.
     runs-on: macos-26
+    env:
+      # Owner-supplied Apple signing credentials. Empty secrets mean the
+      # archive is ad-hoc signed and named -adhoc (never a release); a tag build
+      # fails closed inside package_macos.sh. Never echo these values.
+      # See docs/RELEASE_SIGNING.md.
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_NOTARY_PROFILE: ${{ secrets.APPLE_NOTARY_PROFILE }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -435,6 +445,17 @@ jobs:
           chmod +x ./package_macos.sh
           ./package_macos.sh
 
+      - name: Resolve macOS artifact suffix
+        id: mac_signing
+        run: |
+          mode="$(cat dist/macos-signing-mode.txt)"
+          if [ "$mode" = "developer-id" ]; then
+            echo "suffix=" >> "$GITHUB_OUTPUT"
+          else
+            echo "suffix=-adhoc" >> "$GITHUB_OUTPUT"
+          fi
+          echo "macOS signing mode: $mode"
+
       - name: Assert GreyCard in the macOS artifacts
         run: |
           for RID in osx-arm64 osx-x64; do
@@ -454,14 +475,16 @@ jobs:
       - name: Upload macOS Apple Silicon Artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Fujifier-v${{ needs.version.outputs.version }}-macOS-AppleSilicon
-          path: release/Fujifier-v${{ needs.version.outputs.version }}-macOS-AppleSilicon.zip
+          name: Fujifier-v${{ needs.version.outputs.version }}-macOS-AppleSilicon${{ steps.mac_signing.outputs.suffix }}
+          path: release/Fujifier-v${{ needs.version.outputs.version }}-macOS-AppleSilicon${{ steps.mac_signing.outputs.suffix }}.zip
+          if-no-files-found: error
 
       - name: Upload macOS Intel Artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Fujifier-v${{ needs.version.outputs.version }}-macOS-Intel
-          path: release/Fujifier-v${{ needs.version.outputs.version }}-macOS-Intel.zip
+          name: Fujifier-v${{ needs.version.outputs.version }}-macOS-Intel${{ steps.mac_signing.outputs.suffix }}
+          path: release/Fujifier-v${{ needs.version.outputs.version }}-macOS-Intel${{ steps.mac_signing.outputs.suffix }}.zip
+          if-no-files-found: error
 
   # -------------------------------------------------------------
   # 3. Android App (APK & AAB)
@@ -470,6 +493,18 @@ jobs:
     name: Build Android App (APK)
     needs: [version]
     runs-on: ubuntu-latest
+    env:
+      # Owner-supplied Android upload keystore. Empty secrets are allowed on
+      # normal builds (the APK is then debug-signed and clearly named); a tag
+      # build fails closed. Never echo these values.
+      # See docs/RELEASE_SIGNING.md.
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      # Optional SHA-256 of the upload certificate; when set, the built APK's
+      # signer must match it exactly.
+      ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -491,15 +526,114 @@ jobs:
       - name: Restore Android Project
         run: dotnet restore Fujify.Android/Fujify.Android.csproj
 
-      - name: Build Android APK
+      - name: Prepare Android signing
+        id: signing
+        shell: bash
         run: |
+          set -euo pipefail
+          is_release=false
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            is_release=true
+          fi
+          echo "is_release=$is_release" >> "$GITHUB_OUTPUT"
+
+          missing=""
+          [ -n "$ANDROID_KEYSTORE_BASE64" ] || missing="$missing ANDROID_KEYSTORE_BASE64"
+          [ -n "$ANDROID_KEYSTORE_PASSWORD" ] || missing="$missing ANDROID_KEYSTORE_PASSWORD"
+          [ -n "$ANDROID_KEY_ALIAS" ] || missing="$missing ANDROID_KEY_ALIAS"
+          [ -n "$ANDROID_KEY_PASSWORD" ] || missing="$missing ANDROID_KEY_PASSWORD"
+
+          if [ -n "$missing" ]; then
+            if [ "$is_release" = "true" ]; then
+              echo "::error::Release tag builds require Android signing secrets:$missing. See docs/RELEASE_SIGNING.md."
+              exit 1
+            fi
+            echo "::warning::Android signing secrets are missing ($missing); the APK will be debug-signed and named -debug-signed."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "suffix=-debug-signed" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          KEYSTORE="$RUNNER_TEMP/fujifier-upload.keystore"
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          echo "suffix=" >> "$GITHUB_OUTPUT"
+          echo "keystore=$KEYSTORE" >> "$GITHUB_OUTPUT"
+
+      - name: Build Android APK
+        id: build
+        shell: bash
+        env:
+          # MSBuild reads these from the environment, so the passwords never
+          # appear in the dotnet command line. AndroidKeyStore is a standard
+          # .NET Android property; the project needs no extra configuration.
+          AndroidKeyStore: ${{ steps.signing.outputs.signed }}
+          AndroidSigningKeyStore: ${{ steps.signing.outputs.keystore }}
+          AndroidSigningStorePass: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          AndroidSigningKeyAlias: ${{ secrets.ANDROID_KEY_ALIAS }}
+          AndroidSigningKeyPass: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
           mkdir -p ./publish-android
           dotnet build Fujify.Android/Fujify.Android.csproj -c Release -r android-arm64 -p:AndroidPackageFormat=apk
-          SIGNED_APK=$(find Fujify.Android/bin/Release -name "*Signed.apk" | head -n 1)
-          if [ -n "$SIGNED_APK" ]; then
-            cp "$SIGNED_APK" ./publish-android/Fujify-v${{ needs.version.outputs.version }}-Android-arm64.apk
-          else
-            cp $(find Fujify.Android/bin/Release -name "*.apk" | head -n 1) ./publish-android/Fujify-v${{ needs.version.outputs.version }}-Android-arm64.apk
+          SIGNED_APK=$(find Fujify.Android/bin/Release -name "*Signed.apk" -print -quit)
+          if [ -z "$SIGNED_APK" ]; then
+            echo "::error::The Android build produced no signed APK."
+            exit 1
+          fi
+          APK="./publish-android/Fujifier-v${{ needs.version.outputs.version }}-Android-arm64${{ steps.signing.outputs.suffix }}.apk"
+          cp "$SIGNED_APK" "$APK"
+          echo "apk=$APK" >> "$GITHUB_OUTPUT"
+
+      - name: Verify Android APK signature
+        shell: bash
+        env:
+          SIGNED: ${{ steps.signing.outputs.signed }}
+          IS_RELEASE: ${{ steps.signing.outputs.is_release }}
+          APK: ${{ steps.build.outputs.apk }}
+          EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER=""
+          if [ -n "$SDK" ] && [ -d "$SDK/build-tools" ]; then
+            APKSIGNER=$(find "$SDK/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          fi
+          if [ -z "$APKSIGNER" ]; then
+            if [ "$IS_RELEASE" = "true" ] || [ "$SIGNED" = "true" ]; then
+              echo "::error::apksigner was not found, so the APK signature cannot be verified."
+              exit 1
+            fi
+            echo "::warning::apksigner was not found; skipping the debug-signature check."
+            exit 0
+          fi
+          CERTS="$RUNNER_TEMP/apk-certs.txt"
+          if ! "$APKSIGNER" verify --print-certs "$APK" > "$CERTS" 2>&1; then
+            if [ "$IS_RELEASE" = "true" ] || [ "$SIGNED" = "true" ]; then
+              echo "::error::apksigner could not verify $APK."
+              exit 1
+            fi
+            echo "::warning::apksigner could not verify $APK; the APK is not release-signed."
+            exit 0
+          fi
+          ACTUAL_CERT_SHA256=$(awk '/^Signer #1 certificate SHA-256 digest:/{print $NF; exit}' "$CERTS" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+          EXPECTED_CERT_SHA256_NORMALIZED=$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d ' :' | tr '[:upper:]' '[:lower:]')
+          if [ -n "$EXPECTED_CERT_SHA256_NORMALIZED" ]; then
+            if [ -z "$ACTUAL_CERT_SHA256" ] || [ "$ACTUAL_CERT_SHA256" != "$EXPECTED_CERT_SHA256_NORMALIZED" ]; then
+              echo "::error::APK signer certificate SHA-256 ($ACTUAL_CERT_SHA256) does not match the configured upload certificate."
+              exit 1
+            fi
+            echo "APK signer certificate matches the configured upload certificate."
+          fi
+          if grep -q "CN=Android Debug" "$CERTS"; then
+            if [ "$IS_RELEASE" = "true" ] || [ "$SIGNED" = "true" ]; then
+              echo "::error::$APK is signed with the Android debug key (androiddebugkey); refusing a release-signed artifact."
+              exit 1
+            fi
+            echo "::warning::$APK is signed with the Android debug key; it is named -debug-signed."
+          elif grep -q "Signer #1 certificate DN" "$CERTS"; then
+            grep "Signer #1 certificate DN" "$CERTS"
           fi
 
       # GreyCard is the only editor engine. Building the Android native library
@@ -507,10 +641,10 @@ jobs:
       # closed instead of publishing an APK without it; normal runs warn.
       - name: Assert GreyCard in the Android APK
         run: |
-          APK=./publish-android/Fujify-v${{ needs.version.outputs.version }}-Android-arm64.apk
+          APK="${{ steps.build.outputs.apk }}"
           if unzip -l "$APK" | grep -q "lib/arm64-v8a/libgreycard_ffi.so"; then
             echo "GreyCard native library is packaged in the APK."
-          elif [ "${{ github.event_name }}" = "push" ] && [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             echo "GreyCard native library is missing from the Android APK; the Android CI build (cargo-ndk) is an owner-blocked decision." >&2
             exit 1
           else
@@ -520,8 +654,9 @@ jobs:
       - name: Upload Android APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: fujify-android-apk
-          path: ./publish-android/Fujify-v${{ needs.version.outputs.version }}-Android-arm64.apk
+          name: fujify-android-apk${{ steps.signing.outputs.suffix }}
+          path: ${{ steps.build.outputs.apk }}
+          if-no-files-found: error
 
   # -------------------------------------------------------------
   # 3. iOS App (iPhone & iPad)
@@ -678,11 +813,17 @@ jobs:
           ls -la ./publish/Payload/*.app/Frameworks/ || true
           file ./publish/Payload/*.app/Fujify.iOS || true
           cd ./publish
-          zip -r -y Fujify-v${{ needs.version.outputs.version }}-iOS.ipa Payload
+          # The IPA is unsigned (EnableCodeSigning=false): name it so it can
+          # never be mistaken for a release artifact.
+          zip -r -y Fujifier-v${{ needs.version.outputs.version }}-iOS-unsigned.ipa Payload
           cd ..
+
+      - name: Note the unsigned iOS artifact
+        run: echo "::warning::The iOS IPA is unsigned (EnableCodeSigning=false); it is named -unsigned and is not a release artifact."
 
       - name: Upload iOS IPA Artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: fujify-ios-ipa
-          path: ./publish/Fujify-v${{ needs.version.outputs.version }}-iOS.ipa
+          name: fujify-ios-ipa-unsigned
+          path: ./publish/Fujifier-v${{ needs.version.outputs.version }}-iOS-unsigned.ipa
+          if-no-files-found: error

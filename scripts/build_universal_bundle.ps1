@@ -7,7 +7,9 @@ param(
     [string]$OutputAabPath,
     [string]$KeystorePath,
     [string]$KeystorePass = $(if ($env:KEYSTORE_PASSWORD) { $env:KEYSTORE_PASSWORD } else { "" }),
-    [string]$KeyAlias = "fujifier"
+    [string]$KeyAlias = "fujifier",
+    # Local inspection only: permits an unsigned output bundle.
+    [switch]$AllowUnsigned = $false
 )
 
 $ErrorActionPreference = "Stop"
@@ -82,15 +84,34 @@ try {
         throw "bundletool validate failed with exit code $LASTEXITCODE"
     }
 
-    if ($KeystorePath -and (Test-Path $KeystorePath)) {
+    $hasReleaseKey = [bool]($KeystorePath -and (Test-Path $KeystorePath) -and $KeystorePass)
+    if (-not $hasReleaseKey -and -not $AllowUnsigned) {
+        throw "The universal AAB would be unsigned and cannot be uploaded to Google Play. Pass -KeystorePath and KEYSTORE_PASSWORD, or -AllowUnsigned for local inspection only."
+    }
+
+    if ($hasReleaseKey) {
         Write-Host "Signing Universal AAB with release upload key ($KeystorePath)..." -ForegroundColor Yellow
-        & jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 -keystore $KeystorePath -storepass $KeystorePass $OutputAabPath $KeyAlias | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            throw "jarsigner failed to sign Universal AAB"
+        # The password travels through the environment, never the command line.
+        $previousStorePass = $env:KEYSTORE_PASSWORD
+        $previousKeyPass = $env:KEY_PASSWORD
+        $env:KEYSTORE_PASSWORD = $KeystorePass
+        $env:KEY_PASSWORD = $KeystorePass
+        try {
+            & jarsigner -sigalg SHA256withRSA -digestalg SHA-256 -keystore $KeystorePath -storepass:env KEYSTORE_PASSWORD -keypass:env KEY_PASSWORD $OutputAabPath $KeyAlias | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "jarsigner failed to sign Universal AAB"
+            }
+            & jarsigner -verify $OutputAabPath | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "jarsigner verification failed for the Universal AAB"
+            }
+        } finally {
+            if ($null -eq $previousStorePass) { Remove-Item Env:KEYSTORE_PASSWORD -ErrorAction SilentlyContinue } else { $env:KEYSTORE_PASSWORD = $previousStorePass }
+            if ($null -eq $previousKeyPass) { Remove-Item Env:KEY_PASSWORD -ErrorAction SilentlyContinue } else { $env:KEY_PASSWORD = $previousKeyPass }
         }
         Write-Host "[OK] Universal AAB signed with release key '$KeyAlias'." -ForegroundColor Green
     } else {
-        Write-Warning "Keystore not found. Universal AAB left unsigned."
+        Write-Warning "Universal AAB left UNSIGNED (-AllowUnsigned). It cannot be uploaded to Google Play."
     }
 
     $sizeMb = [math]::Round((Get-Item $OutputAabPath).Length / 1MB, 2)
@@ -101,4 +122,3 @@ finally {
         Remove-Item -Path $tempCombine -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
-

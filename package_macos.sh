@@ -5,13 +5,78 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PUBLISH_DIR="$REPO_ROOT/publish"
 DIST_DIR="$REPO_ROOT/dist"
 RELEASE_DIR="$REPO_ROOT/release"
-VERSION="$(dotnet msbuild "$REPO_ROOT/Fujify/Fujify.csproj" -getProperty:Version -nologo | tr -d '\r' | tail -n 1 | tr -d '[:space:]')"
+ENTITLEMENTS_FILE="$REPO_ROOT/scripts/macos/Fujifier.entitlements"
+
+# Directory.Build.props is the single version source; reuse the shared helper
+# instead of a second dotnet-msbuild query. A Mac without PowerShell falls back
+# to reading the same property.
+VERSION=""
+if command -v pwsh >/dev/null 2>&1; then
+    if ! VERSION="$(pwsh -NoProfile -File "$REPO_ROOT/scripts/get-version.ps1" | tr -d '[:space:]')"; then
+        VERSION=""
+    fi
+fi
 if [ -z "$VERSION" ]; then
-    echo "Could not read Version from Directory.Build.props (dotnet msbuild failed)." >&2
+    VERSION_LINE=""
+    if ! VERSION_LINE="$(grep -m1 '<Version>' "$REPO_ROOT/Directory.Build.props")"; then
+        VERSION_LINE=""
+    fi
+    VERSION="$(printf '%s\n' "$VERSION_LINE" | sed -n 's:.*<Version>\([^<]*\)</Version>.*:\1:p' | tr -d '[:space:]')"
+    if [ -z "$VERSION" ]; then
+        echo "Could not read Version from Directory.Build.props." >&2
+        exit 1
+    fi
+fi
+echo "=== Fujifier version: $VERSION ==="
+
+mkdir -p "$DIST_DIR" "$RELEASE_DIR" "$PUBLISH_DIR"
+
+# ---------------------------------------------------------------------------
+# Signing & notarization configuration. Credentials come only from the
+# environment (CI secrets or the owner's shell); nothing is stored in the
+# repository. Without them the app is ad-hoc signed for local use and the
+# archive is named "-adhoc" so it can never be mistaken for a release. A tag
+# build fails closed. See docs/RELEASE_SIGNING.md.
+# ---------------------------------------------------------------------------
+SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:-}"
+NOTARY_PROFILE="${APPLE_NOTARY_PROFILE:-}"
+NOTARY_APPLE_ID="${APPLE_ID:-}"
+NOTARY_TEAM_ID="${APPLE_TEAM_ID:-}"
+NOTARY_PASSWORD="${APPLE_APP_SPECIFIC_PASSWORD:-}"
+
+IS_RELEASE="false"
+if [ "${FUJIFY_RELEASE:-0}" = "1" ] || [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+    IS_RELEASE="true"
+fi
+
+CAN_NOTARIZE="false"
+if [ -n "$NOTARY_PROFILE" ]; then
+    CAN_NOTARIZE="true"
+elif [ -n "$NOTARY_APPLE_ID" ] && [ -n "$NOTARY_TEAM_ID" ] && [ -n "$NOTARY_PASSWORD" ]; then
+    CAN_NOTARIZE="true"
+fi
+
+SIGNING_MODE="adhoc"
+if [ -n "$SIGNING_IDENTITY" ] && [ "$CAN_NOTARIZE" = "true" ]; then
+    SIGNING_MODE="developer-id"
+fi
+
+if [ "$IS_RELEASE" = "true" ] && [ "$SIGNING_MODE" != "developer-id" ]; then
+    echo "Refusing to build a release artifact without Developer ID signing and notarization." >&2
+    echo "Set APPLE_SIGNING_IDENTITY plus APPLE_NOTARY_PROFILE (or APPLE_ID, APPLE_TEAM_ID and APPLE_APP_SPECIFIC_PASSWORD)." >&2
+    echo "See docs/RELEASE_SIGNING.md; certificates are owner-supplied and never committed." >&2
     exit 1
 fi
 
-mkdir -p "$DIST_DIR" "$RELEASE_DIR" "$PUBLISH_DIR"
+echo "$SIGNING_MODE" > "$DIST_DIR/macos-signing-mode.txt"
+if [ "$SIGNING_MODE" = "developer-id" ]; then
+    echo "=== macOS signing: Developer ID ($SIGNING_IDENTITY) + notarization ==="
+else
+    echo "=== macOS signing: ad-hoc only; archives will be named -adhoc ===" >&2
+    if [ -n "$SIGNING_IDENTITY" ] || [ "$CAN_NOTARIZE" = "true" ]; then
+        echo "Incomplete signing credentials: both an identity and notarization credentials are required." >&2
+    fi
+fi
 
 # 1. Build native dnglab_ffi for both aarch64 and x86_64
 echo "=== Building native dnglab_ffi dylib for macOS ==="
@@ -96,6 +161,99 @@ for RID in osx-arm64 osx-x64; do
         exit 1
     fi
 done
+
+# Sign every nested Mach-O binary first, then the bundle itself. --deep is
+# deliberately avoided: it signs in the wrong order and hides missing nested
+# signatures.
+sign_nested_code() {
+    local APP_DIR="$1"
+    local IDENTITY="$2"
+    # package_app always writes CFBundleExecutable=Fujifier.
+    local MAIN_EXECUTABLE="$APP_DIR/Contents/MacOS/Fujifier"
+    local BINARY
+    local FILE_TYPE
+    while IFS= read -r -d '' BINARY; do
+        FILE_TYPE="$(file -b "$BINARY")"
+        if [[ "$FILE_TYPE" == *Mach-O* ]]; then
+            if [ "$BINARY" = "$MAIN_EXECUTABLE" ]; then
+                codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS_FILE" --sign "$IDENTITY" "$BINARY"
+                continue
+            fi
+            codesign --force --options runtime --timestamp --sign "$IDENTITY" "$BINARY"
+        fi
+    done < <(find "$APP_DIR/Contents" -type f -print0)
+}
+
+sign_and_notarize() {
+    local APP_DIR="$1"
+    local APP_NAME="$2"
+    local NOTARIZE_ZIP="$DIST_DIR/$APP_NAME-notarize.zip"
+    local NOTARY_OUTPUT
+    local ENTITLEMENTS_OUTPUT
+    local TARGET
+
+    if [ ! -f "$ENTITLEMENTS_FILE" ]; then
+        echo "Missing entitlements file: $ENTITLEMENTS_FILE" >&2
+        exit 1
+    fi
+    sign_nested_code "$APP_DIR" "$SIGNING_IDENTITY"
+    codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS_FILE" --sign "$SIGNING_IDENTITY" "$APP_DIR"
+    codesign --verify --strict --verbose=2 "$APP_DIR"
+
+    # The hardened runtime plus a JITting .NET runtime requires allow-jit.
+    for TARGET in "$APP_DIR" "$APP_DIR/Contents/MacOS/Fujifier"; do
+        ENTITLEMENTS_OUTPUT=""
+        if ! ENTITLEMENTS_OUTPUT="$(codesign -d --entitlements :- "$TARGET" 2>/dev/null)"; then
+            echo "Could not read the code signature entitlements from $TARGET." >&2
+            exit 1
+        fi
+        if ! printf '%s' "$ENTITLEMENTS_OUTPUT" | grep -q "com.apple.security.cs.allow-jit"; then
+            echo "The signed code at $TARGET is missing com.apple.security.cs.allow-jit." >&2
+            exit 1
+        fi
+    done
+
+    rm -f "$NOTARIZE_ZIP"
+    ( cd "$DIST_DIR" && ditto -c -k --keepParent "$APP_NAME.app" "$NOTARIZE_ZIP" )
+
+    if [ -n "$NOTARY_PROFILE" ]; then
+        if ! NOTARY_OUTPUT="$(xcrun notarytool submit "$NOTARIZE_ZIP" --keychain-profile "$NOTARY_PROFILE" --wait 2>&1)"; then
+            printf '%s\n' "$NOTARY_OUTPUT" >&2
+            echo "Notarization submission failed for $APP_NAME." >&2
+            exit 1
+        fi
+    else
+        if ! NOTARY_OUTPUT="$(xcrun notarytool submit "$NOTARIZE_ZIP" --apple-id "$NOTARY_APPLE_ID" --team-id "$NOTARY_TEAM_ID" --password "$NOTARY_PASSWORD" --wait 2>&1)"; then
+            printf '%s\n' "$NOTARY_OUTPUT" >&2
+            echo "Notarization submission failed for $APP_NAME." >&2
+            exit 1
+        fi
+    fi
+    printf '%s\n' "$NOTARY_OUTPUT"
+    if ! printf '%s\n' "$NOTARY_OUTPUT" | grep -q "status: Accepted"; then
+        echo "Notarization was not accepted for $APP_NAME (expected status: Accepted)." >&2
+        exit 1
+    fi
+    rm -f "$NOTARIZE_ZIP"
+
+    xcrun stapler staple "$APP_DIR"
+    xcrun stapler validate "$APP_DIR"
+    codesign --verify --strict --verbose=2 "$APP_DIR"
+    spctl --assess --type execute --verbose=2 "$APP_DIR"
+}
+
+sign_adhoc() {
+    local APP_DIR="$1"
+    local BINARY
+    local FILE_TYPE
+    while IFS= read -r -d '' BINARY; do
+        FILE_TYPE="$(file -b "$BINARY")"
+        if [[ "$FILE_TYPE" == *Mach-O* ]]; then
+            codesign --force --sign - "$BINARY"
+        fi
+    done < <(find "$APP_DIR/Contents" -type f -print0)
+    codesign --force --sign - "$APP_DIR"
+}
 
 # 3. Helper function to create .app bundle
 package_app() {
@@ -264,12 +422,20 @@ EOF
     chmod +x "$APP_DIR/Contents/Frameworks/"*.dylib || true
     chmod -R u+w,a+rx "$APP_DIR/Contents/MacOS" || true
 
-    # Ad-hoc code sign dylibs and the app bundle
-    find "$APP_DIR/Contents/Frameworks" -name "*.dylib" -exec codesign --force -s - {} + 2>/dev/null || true
-    codesign --force --deep -s - "$APP_DIR" || true
+    # Sign before archiving: Developer ID + notarization when credentials are
+    # configured, otherwise ad-hoc for local use only (archive named -adhoc).
+    if [ "$SIGNING_MODE" = "developer-id" ]; then
+        sign_and_notarize "$APP_DIR" "$APP_NAME"
+    else
+        sign_adhoc "$APP_DIR"
+    fi
 
     # Create Zip
-    local ZIP_PATH="$RELEASE_DIR/Fujifier-v$VERSION-macOS-$ARCH_NAME.zip"
+    local ARTIFACT_SUFFIX=""
+    if [ "$SIGNING_MODE" != "developer-id" ]; then
+        ARTIFACT_SUFFIX="-adhoc"
+    fi
+    local ZIP_PATH="$RELEASE_DIR/Fujifier-v$VERSION-macOS-$ARCH_NAME$ARTIFACT_SUFFIX.zip"
     rm -f "$ZIP_PATH"
     (cd "$DIST_DIR" && zip -r -y "$ZIP_PATH" "$APP_NAME.app")
     echo "Created Archive: $ZIP_PATH"
