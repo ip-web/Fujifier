@@ -116,10 +116,19 @@ sharpen move re-runs only B; a tone, white balance, colour or Fujifilm
 
 Pass A draws only when its key changes. The key is the view with the
 geometry set to the identity and the fields only pass B reads cleared
-(curves, grain, output sharpen, warn, canvas, masks): a pan, a zoom, a
-curve or the display table does not draw it again. Renderer-state
-changes (source, guide, detail, frame range) set `redraw`, which
-invalidates the cache. Pass A's draw count is exposed for the tests.
+(curves, grain, output sharpen, warn, canvas, masks, a display-place
+vignette), plus a generation of the renderer state pass A reads (source,
+guide, detail planes, range sample, Fujifilm table): a pan, a zoom, a
+curve, the look table, the display table or the output matrix does not
+draw it again, and a source upload does even under an unchanged view.
+The `redraw` flag still redraws pass B; it no longer drops pass A.
+
+Stage 2 also limits pass A's draw to the source the target shows, plus a
+halo derived from the reads' kernels and some overscan: at 100 % in a
+1600x1000 window on a 60 MP source, pass A shades about 2.8 MP instead of
+60 MP. The region is cached, so a small pan draws nothing and a far one
+redraws only the new region. Fit views (the whole source shown) keep the
+full-source path. Pass A's draw count is exposed for the tests.
 
 The split refuses, and the caller draws the single pass, when the
 view has local adjustments, a shown mask, a crop/turn/perspective

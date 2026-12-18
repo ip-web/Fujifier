@@ -616,3 +616,24 @@ fn patch_0027_lens_numbers_are_validated() {
     );
     assert!(patch("0027-lens-number-validation.patch").contains("fn crop_factor("));
 }
+
+#[test]
+fn patch_0028_pass_a_is_keyed_and_region_limited() {
+    let draw = read("native/vendor/greycard/crates/greycard-viewport/src/render/draw.rs");
+    for marker in [
+        "struct PassARegion",
+        "const PASS_A_OVERSCAN_DIV: u32 = 8;",
+        "fn pass_a_halo(&self, v: &View) -> u32",
+        "vignette: if v.vignette.on_display()",
+    ] {
+        assert!(draw.contains(marker), "0028 lost: {marker}");
+    }
+    let state = read("native/vendor/greycard/crates/greycard-viewport/src/render/mod.rs");
+    for marker in [
+        "develop_gen: u64",
+        "split_region: Option<(u32, u32, u32, u32)>",
+    ] {
+        assert!(state.contains(marker), "0028 lost: {marker}");
+    }
+    assert!(patch("0028-viewport-pass-a-cache-and-roi.patch").contains("PassARegion"));
+}
