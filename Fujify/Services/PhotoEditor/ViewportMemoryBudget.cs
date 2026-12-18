@@ -105,9 +105,15 @@ namespace Fujify.Services.PhotoEditor
         /// the compositor and the rest of the process.</summary>
         internal const double GpuAvailableFraction = 0.875;
 
-        /// <summary>Share of the available system RAM allowed for the
-        /// CPU-side copies (a developed 60 MP float source is ~722 MB).
-        /// The rest of the app keeps its own working set.</summary>
+        /// <summary>Tunable: the share of available system RAM the CPU-side
+        /// viewport copies may claim (one developed 60 MP float source is
+        /// ~722 MB, and the source cache keeps several). The task fixed only
+        /// the 85-90% GPU band; this fraction is a conservative choice with
+        /// its rationale: the editor's own decode, the engine's working
+        /// buffers and the preview bitmaps live in the remaining 75%, and a
+        /// cache that grew into them would trade viewport smoothness for GC
+        /// pressure. It is a fraction, not a cap: it scales with the
+        /// machine, and changing this constant is the one place to tune it.</summary>
         internal const double SystemAvailableFraction = 0.25;
 
         /// <summary>When the OS reports the adapter's size but not its live

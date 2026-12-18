@@ -565,11 +565,18 @@ namespace Fujify.Services.PhotoEditor
             public string DevelopKey = string.Empty;
             public float BaseLiftEv;
             /// <summary>The source has been uploaded to the viewport.
-            /// The developed float array is not retained: the upload copies
-            /// it into the GPU texture, so only the size stays for the
-            /// resident-bytes budget.</summary>
+            /// The developed float array is not retained by the slot: the
+            /// upload copies it into the GPU texture. When the developed-source
+            /// cache keeps that same array, the cache is what charges it to
+            /// the budget (<see cref="SourceChargedToCache"/>), so SourceBytes
+            /// is only a conservative charge for a source nothing retains.</summary>
             public bool HasSource;
             public long SourceBytes;
+            /// <summary>The developed float array is owned by the
+            /// developed-source cache: counting it here as well would charge
+            /// the same bytes twice and evict viewports earlier than the real
+            /// footprint requires.</summary>
+            public bool SourceChargedToCache;
             public long GpuBytes;
             public long LastUsed;
         }
@@ -1273,6 +1280,7 @@ namespace Fujify.Services.PhotoEditor
             int sourceW = 0, sourceH = 0;
             string? developError = null;
             float[] linear;
+            bool sourceChargedToCache = false;
             // Stage 4c: a source developed for this image before (the previous
             // filmstrip image, a return to this one) is reused instead of
             // re-running the native develop. The cache is bounded by the
@@ -1288,6 +1296,7 @@ namespace Fujify.Services.PhotoEditor
                 linear = cached;
                 sourceW = cachedW;
                 sourceH = cachedH;
+                sourceChargedToCache = true;
             }
             else
             {
@@ -1318,7 +1327,8 @@ namespace Fujify.Services.PhotoEditor
                 // this image wants.
                 if (cacheKey != null)
                 {
-                    _sourceCache!.Store(cacheKey, imageKey, linear, sourceW, sourceH);
+                    sourceChargedToCache =
+                        _sourceCache!.Store(cacheKey, imageKey, linear, sourceW, sourceH);
                 }
             }
             // The develop is the long native step and cannot be interrupted,
@@ -1399,6 +1409,7 @@ namespace Fujify.Services.PhotoEditor
             slot.BaseLiftEv = request.BaseLiftEv;
             slot.HasSource = true;
             slot.SourceBytes = (long)linear.LongLength * sizeof(float);
+            slot.SourceChargedToCache = sourceChargedToCache;
             slot.LastUsed = ++_lastUsed;
             _lastProducedRole = role;
             slot.GpuBytes = _api.QueryMemory(slot.Viewport);
@@ -1963,6 +1974,7 @@ namespace Fujify.Services.PhotoEditor
                     // to upload the newly developed source again.
                     slot.HasSource = false;
                     slot.SourceBytes = 0;
+                    slot.SourceChargedToCache = false;
                     slot.DevelopKey = string.Empty;
                     slot.BaseLiftEv = request.BaseLiftEv;
                 }
@@ -2046,6 +2058,7 @@ namespace Fujify.Services.PhotoEditor
             if (_oversizedKeepLoggedRole == role) _oversizedKeepLoggedRole = null;
             slot.HasSource = false;
             slot.SourceBytes = 0;
+            slot.SourceChargedToCache = false;
             if (slot.Viewport != IntPtr.Zero)
             {
                 _api.Destroy(slot.Viewport);
@@ -2122,8 +2135,11 @@ namespace Fujify.Services.PhotoEditor
             teardown?.TrySetResult();
         }
 
+        /// <summary>The bytes one slot charges to the budget. A source the
+        /// developed-source cache owns is charged there, not here: the cache
+        /// bytes are added separately by <see cref="EnforceBudgetLocked"/>.</summary>
         private static long SlotResidentBytes(ViewportSlot slot) =>
-            slot.SourceBytes + slot.GpuBytes;
+            (slot.SourceChargedToCache ? 0 : slot.SourceBytes) + slot.GpuBytes;
 
         private long TotalResidentBytesLocked()
         {

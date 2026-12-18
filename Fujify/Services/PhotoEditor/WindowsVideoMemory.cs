@@ -185,6 +185,10 @@ namespace Fujify.Services.PhotoEditor
                 }
                 int best = -1;
                 int bestLength = 0;
+                bool bestAgrees = false;
+                bool typeKnown = adapterType is
+                    GreyCardViewportAdapterType.Discrete or GreyCardViewportAdapterType.Integrated;
+                bool wantsDiscrete = adapterType == GreyCardViewportAdapterType.Discrete;
                 for (int i = 0; i < adapters.Count; i++)
                 {
                     string name = adapters[i].Name;
@@ -192,12 +196,25 @@ namespace Fujify.Services.PhotoEditor
                     bool matches =
                         name.Contains(wanted, StringComparison.OrdinalIgnoreCase) ||
                         wanted.Contains(name, StringComparison.OrdinalIgnoreCase);
-                    if (matches && name.Length > bestLength)
+                    if (!matches) continue;
+                    // The adapter type the FFI reported must agree with the
+                    // DXGI adapter's dedicated memory: a short name can match
+                    // both the iGPU and a longer-named discrete adapter of
+                    // the same vendor, and the wrong one would be a wrong
+                    // budget. An agreeing candidate always beats a longer
+                    // disagreeing one.
+                    bool agrees = !typeKnown ||
+                        (adapters[i].Dedicated > 256L * 1024 * 1024) == wantsDiscrete;
+                    if (best < 0 || (agrees && !bestAgrees) ||
+                        (agrees == bestAgrees && name.Length > bestLength))
                     {
                         best = i;
                         bestLength = name.Length;
+                        bestAgrees = agrees;
                     }
                 }
+                // An agreeing candidate was already preferred; with none, the
+                // longest name is still the best name evidence there is.
                 if (best >= 0) return best;
             }
 

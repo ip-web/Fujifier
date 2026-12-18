@@ -96,6 +96,9 @@ namespace Fujify.Tests
             public uint LastCreateMode;
             public uint LastSourceWidth;
             public uint LastSourceHeight;
+            // Weak on purpose: a fake that held the uploaded array would keep
+            // it alive and break AnUploadedSourceIsNotRetainedByTheSlot.
+            public WeakReference? LastSourceRgb;
             public int LastTargetWidth;
             public int LastTargetHeight;
             public float LastZoom;
@@ -176,6 +179,7 @@ namespace Fujify.Tests
                 SetSourceCalls++;
                 LastSourceWidth = (uint)width;
                 LastSourceHeight = (uint)height;
+                LastSourceRgb = new WeakReference(rgb);
                 SourceEntered?.Set();
                 SourceGate?.Wait(5000);
                 if (FailSourceOnce > 0)
@@ -1943,7 +1947,7 @@ namespace Fujify.Tests
             var cache = new ViewportSourceCache(1024 * 1024);
             using var host = new GreyCardViewportHost(
                 api, engine, preferTwoPass: false, ViewportRenderingPreference.Gpu,
-                memoryBudgetBytes: 450L * 1024, session: new ViewportSessionSafety(),
+                memoryBudgetBytes: 256L * 1024, session: new ViewportSessionSafety(),
                 sourceCache: cache);
             try
             {
@@ -1951,8 +1955,9 @@ namespace Fujify.Tests
                     host, RoleRequest(ViewportHostRole.Fit, "fit", 100, 80))).Frame);
                 Assert.NotNull((await WarmRenderAsync(
                     host, RoleRequest(ViewportHostRole.Roi, "roi", 100, 80))).Frame);
-                // Both 196 KiB slots fit the 450 KiB budget, the cached
-                // source does not: the cache goes first and the viewports stay.
+                // The two 100 KiB viewports fit the 256 KiB budget; the cached
+                // source (charged once, at the cache) does not: the cache goes
+                // first and the viewports stay.
                 Assert.True(cache.Count == 0,
                     $"count={cache.Count} bytes={cache.Bytes} budget={cache.BudgetBytes} " +
                     $"resident={host.ResidentBytes} hostBudget={host.MemoryBudgetBytes} " +
@@ -1960,6 +1965,42 @@ namespace Fujify.Tests
                 Assert.Equal(0, host.Evictions);
                 Assert.True(host.IsViewportWarm(ViewportHostRole.Fit));
                 Assert.True(host.IsViewportWarm(ViewportHostRole.Roi));
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task ACacheHitReusesTheDevelopedSourceWithoutDevelopingAgain()
+        {
+            var api = new FakeApi();
+            var engine = new FakeEngine();
+            var cache = new ViewportSourceCache(1024 * 1024);
+            using var host = new GreyCardViewportHost(
+                api, engine, preferTwoPass: false, ViewportRenderingPreference.Gpu,
+                memoryBudgetBytes: 0, session: new ViewportSessionSafety(),
+                memoryProbe: new FakeMemoryProbe
+                {
+                    Snapshot = new ViewportMemorySnapshot(8 * Gib, 1 * Gib, 16 * Gib, "fake")
+                },
+                sourceCache: cache);
+            try
+            {
+                var first = RoleRequest(ViewportHostRole.Fit, "fit", 100, 80);
+                Assert.NotNull((await WarmRenderAsync(host, first)).Frame);
+                Assert.Equal(1, engine.ReadCalls);
+                Assert.Equal(1, cache.Count);
+                float[] developed = (float[])api.LastSourceRgb!.Target!;
+                Assert.NotNull(developed);
+
+                // The same file reopened: a new source identity, the same
+                // image, size and development, so the cached source is the
+                // one to upload.
+                var reopened = first with { SourceIdentity = "fit-reopened" };
+                Assert.NotNull((await WarmRenderAsync(host, reopened)).Frame);
+
+                Assert.Equal(1, engine.ReadCalls); // no second develop
+                Assert.Equal(1, cache.Hits);
+                Assert.Same(developed, api.LastSourceRgb!.Target);
             }
             finally { host.Dispose(); }
         }

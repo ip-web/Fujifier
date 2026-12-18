@@ -186,6 +186,34 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void AContainmentMatchThatAgreesWithTheTypeBeatsALongerOne()
+        {
+            // Both names contain the reported one. The longer adapter is
+            // integrated, the shorter is discrete: the type must decide.
+            var adapters = new List<(string Name, ulong Luid, long Budget, long Used, long Dedicated)>
+            {
+                ("Vendor Graphics A", 1, 100, 10, 8 * Gib),
+                ("Vendor Graphics Integrated", 2, 100, 10, 128L * 1024 * 1024),
+            };
+            Assert.Equal(
+                0,
+                WindowsVideoMemory.ChooseAdapter(
+                    adapters, "Vendor Graphics",
+                    GreyCardNative.GreyCardViewportAdapterType.Discrete));
+            Assert.Equal(
+                1,
+                WindowsVideoMemory.ChooseAdapter(
+                    adapters, "Vendor Graphics",
+                    GreyCardNative.GreyCardViewportAdapterType.Integrated));
+            // An unclassified adapter keeps the longest-name rule.
+            Assert.Equal(
+                1,
+                WindowsVideoMemory.ChooseAdapter(
+                    adapters, "Vendor Graphics",
+                    GreyCardNative.GreyCardViewportAdapterType.Other));
+        }
+
+        [Fact]
         public void OneAdapterIsUsedWhateverTheName()
         {
             var adapters = new List<(string Name, ulong Luid, long Budget, long Used, long Dedicated)>
