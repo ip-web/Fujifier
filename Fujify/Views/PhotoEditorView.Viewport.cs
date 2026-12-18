@@ -23,15 +23,14 @@ using Avalonia.Controls;
 using Avalonia.Threading;
 using Fujify.Diagnostics;
 using Fujify.Services.PhotoEditor;
-using Fujify.ViewModels;
 
 namespace Fujify.Views
 {
     /// <summary>
-    /// Display-refresh pump for pan and slider gestures. Pointer moves only
-    /// update the target pan; the stage matrix and the viewport ROI are
-    /// advanced once per composition tick. Slider drag frames are submitted
-    /// from the same tick through the view model.
+    /// Display-refresh pump for pan gestures. Pointer moves only update the
+    /// target pan; the stage matrix and the viewport ROI are advanced once per
+    /// composition tick. Slider drag frames run their own host latest-wins loop
+    /// and do not use this pump.
     /// </summary>
     public partial class PhotoEditorView
     {
@@ -67,7 +66,6 @@ namespace Fujify.Views
                 // Headless/no visual tree: keep a deterministic inline path.
                 _viewportPumpActive = false;
                 FlushViewportStageTarget();
-                _boundVm.OnViewportRefreshTick();
                 return;
             }
             // The diagnostics build already owns a continuous display-refresh
@@ -108,8 +106,7 @@ namespace Fujify.Views
 
         private void PumpViewportFrame()
         {
-            PhotoEditorViewModel? vm = _boundVm;
-            if (vm == null)
+            if (_boundVm == null)
             {
                 _viewportPumpActive = false;
                 return;
@@ -125,7 +122,6 @@ namespace Fujify.Views
             {
                 _viewportHost?.InvalidateVisual();
             }
-            vm.OnViewportRefreshTick();
 
             // The pump belongs to pan only. Slider drags run their own host
             // latest-wins loop; keeping a refresh-frame pump alive during a

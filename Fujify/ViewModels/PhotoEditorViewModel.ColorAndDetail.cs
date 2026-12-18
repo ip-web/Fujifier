@@ -365,6 +365,8 @@ namespace Fujify.ViewModels
             {
                 if (SetProperty(ref _visualizePointColorRange, value))
                 {
+                    // The point-colour preview changes what a frame shows.
+                    ResetViewportPresentationEpoch();
                     ScheduleRender(immediate: false, skipDebounce: true);
                 }
             }
@@ -378,6 +380,10 @@ namespace Fujify.ViewModels
             {
                 if (SetProperty(ref _selectedPointColorSwatch, value))
                 {
+                    if (VisualizePointColorRange)
+                    {
+                        ResetViewportPresentationEpoch();
+                    }
                     foreach (var sw in PointColorSwatches)
                     {
                         sw.IsSelected = ReferenceEquals(sw, value);

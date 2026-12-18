@@ -84,7 +84,7 @@ namespace Fujify.ViewModels
             CancelQuietly(retouchPreview);
             CancelQuietly(draft);
             CancelQuietly(Interlocked.Exchange(ref _settleRefineCts, null));
-            CancelQuietly(Interlocked.Exchange(ref _zoomRoiRefreshCts, null));
+            CancelZoomedRegionRefresh();
             CancelQuietly(Interlocked.Exchange(ref _maskRefineCts, null));
             CancelQuietly(Interlocked.Exchange(ref _fitViewportCts, null));
             CancellationTokenSource? retouchSettle = Interlocked.Exchange(ref _retouchSettleCts, null);
@@ -95,6 +95,9 @@ namespace Fujify.ViewModels
             // keeps reporting cancellation after dispose.
             lutPrewarm?.Dispose();
             CancelIdleWarm(abortHostWarm: true);
+            // The host drag loop owns a claim and may be awaiting the host:
+            // stop it so its finally releases the claim before teardown.
+            EndHostDragTracking();
 
             // 2. The viewport device reads the engine and the open image:
             // tear it down and chain its teardown task instead of blocking.
@@ -104,9 +107,11 @@ namespace Fujify.ViewModels
             Task? decodeTask = _decodeTask; _decodeTask = null;
             Task? draftTask = _interactiveDraftTask; _interactiveDraftTask = null;
             Task? retouchTask = _retouchSettleTask; _retouchSettleTask = null;
+            Task? hostDragTask = _hostDragTask; _hostDragTask = null;
             await AwaitQuietlyAsync(decodeTask);
             await AwaitQuietlyAsync(draftTask);
             await AwaitQuietlyAsync(retouchTask);
+            await AwaitQuietlyAsync(hostDragTask);
             await AwaitQuietlyAsync(viewportTeardown);
             // The developed-source cache outlives the hosts, not the editor.
             _viewportSourceCache.Clear();
