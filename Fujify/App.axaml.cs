@@ -363,6 +363,8 @@ public partial class App : Application
             PlatformSettings.ColorValuesChanged += (s, e) =>
             {
                 UpdateAccentBrush();
+                // A high-contrast change must also drop or restore backdrop blur.
+                Controls.BackdropBlur.Configure(settingsService.Settings.BackdropBlur);
                 var currentTheme = settingsService.Settings.ThemeMode;
                 if (currentTheme.Equals("Automatic", System.StringComparison.OrdinalIgnoreCase) ||
                     currentTheme.Equals("Auto", System.StringComparison.OrdinalIgnoreCase))
@@ -372,9 +374,24 @@ public partial class App : Application
             };
         }
 
-        Localization.LocalizationManager.Instance.SetLanguage(settingsService.Settings.Language);
+        string? platformPreferredLanguage = null;
+        try
+        {
+            platformPreferredLanguage = PlatformSettings?.PreferredApplicationLanguage;
+        }
+        catch
+        {
+            // A platform without a language preference keeps English.
+        }
+        Localization.LocalizationManager.Instance.SetLanguage(
+            Localization.LocalizationManager.ResolveStartupLanguage(
+                settingsService.Settings.Language, platformPreferredLanguage));
         ApplyTheme(settingsService.Settings.ThemeMode);
         UpdateAccentBrush();
+        // Backdrop blur is a policy: user setting (null = platform default),
+        // system high contrast, and the live-image exclusion guard decide per
+        // overlay at layout time. Unsupported renderers are a silent no-op.
+        Controls.BackdropBlur.Configure(settingsService.Settings.BackdropBlur);
 
         // Reclaim staged import copies left over from earlier sessions (SAF sources are copied
         // into the staging directory and would otherwise accumulate forever).
@@ -617,9 +634,16 @@ public partial class App : Application
                 mainWindow.Loaded += async (s, e) =>
                 {
                     await System.Threading.Tasks.Task.Delay(500);
+                    var prefsVm = new ViewModels.PreferencesViewModel(settingsService, licenseService, updateService: null, dialogService);
+                    // Screenshot runs can ask for one tab, e.g. FUJIFIER_SCREENSHOT_PREFS_TAB=Editor.
+                    if (System.Environment.GetEnvironmentVariable("FUJIFIER_SCREENSHOT_PREFS_TAB") is { Length: > 0 } tabName &&
+                        System.Enum.TryParse<ViewModels.PreferencesTab>(tabName, ignoreCase: true, out var tab))
+                    {
+                        prefsVm.SelectTab(tab);
+                    }
                     var prefsWin = new PreferencesWindow
                     {
-                        DataContext = new ViewModels.PreferencesViewModel(settingsService, licenseService, updateService: null, dialogService)
+                        DataContext = prefsVm
                     };
                     prefsWin.Loaded += async (s2, e2) =>
                     {

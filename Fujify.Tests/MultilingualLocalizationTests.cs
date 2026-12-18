@@ -98,6 +98,20 @@ namespace Fujify.Tests
             Assert.Equal(expected, normalized);
         }
 
+        [Theory]
+        [InlineData("fr", "de-DE", "fr")]      // an explicit saved choice always wins
+        [InlineData("en", "ja-JP", "en")]      // legacy files saved "en": keep it
+        [InlineData(null, "de-DE", "de")]      // first run follows the OS language
+        [InlineData(null, "pt-BR", "pt")]
+        [InlineData(null, null, "en")]         // platform without a preference
+        [InlineData(null, "xx-YY", "en")]      // unsupported OS language -> English
+        [InlineData("", "es-ES", "es")]        // an empty saved value counts as unset
+        public void ResolveStartupLanguage_PrefersTheSavedChoiceThenThePlatform(
+            string? saved, string? platformPreferred, string expected)
+        {
+            Assert.Equal(expected, LocalizationManager.ResolveStartupLanguage(saved, platformPreferred));
+        }
+
         [Fact]
         public void Translations_EnglishReturnsExpectedStrings()
         {

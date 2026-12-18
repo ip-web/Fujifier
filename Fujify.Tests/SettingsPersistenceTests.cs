@@ -75,6 +75,36 @@ namespace Fujify.Tests
             }
         }
 
+        [Fact]
+        public void SettingsService_BackdropBlur_RoundTripsAndStaysNullWhenUnset()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), $"settings_test_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tempDir);
+            string settingsFile = Path.Combine(tempDir, "settings.json");
+
+            try
+            {
+                var service = new SettingsService(settingsFile);
+                // Unset means "platform default": the value must stay null rather
+                // than materializing a choice the user never made.
+                Assert.Null(service.Settings.BackdropBlur);
+                service.Save();
+                Assert.Null(new SettingsService(settingsFile).Settings.BackdropBlur);
+
+                service.Settings.BackdropBlur = true;
+                service.Save();
+                Assert.True(new SettingsService(settingsFile).Settings.BackdropBlur);
+
+                service.Settings.BackdropBlur = false;
+                service.Save();
+                Assert.False(new SettingsService(settingsFile).Settings.BackdropBlur);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
+
         private sealed class FakeScheduledSave : IDisposable
         {
             public bool IsDisposed { get; private set; }

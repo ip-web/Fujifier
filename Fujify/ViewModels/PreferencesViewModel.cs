@@ -87,6 +87,8 @@ namespace Fujify.ViewModels
         private string? _rafContainerPath;
         private bool _exportFailedConversionsLog;
         private bool _editorCompactView;
+        private bool _backdropBlur = Controls.BackdropBlur.DefaultEnabled;
+        private bool _backdropBlurDirty;
         private int _viewportRenderingIndex = 2;
         private bool _viewportRenderingDirty;
         private string _editorExportFormat = "Jpeg";
@@ -868,6 +870,20 @@ namespace Fujify.ViewModels
         {
             get => _editorCompactView;
             set => SetProperty(ref _editorCompactView, value);
+        }
+
+        /// <summary>Native backdrop blur on glass overlays. Applies to newly
+        /// laid-out overlays immediately; the viewport is always excluded.</summary>
+        public bool BackdropBlur
+        {
+            get => _backdropBlur;
+            set
+            {
+                if (SetProperty(ref _backdropBlur, value))
+                {
+                    _backdropBlurDirty = true;
+                }
+            }
         }
 
         public string[] ViewportRenderingOptions
@@ -1745,7 +1761,9 @@ namespace Fujify.ViewModels
             _devicesChangedHandler = (s, e) => UpdateRegisteredDevicesCollection();
             _licenseService.DevicesChanged += _devicesChangedHandler;
 
-            _language = LocalizationManager.NormalizeLanguageCode(settings.Language);
+            _language = settings.Language is { Length: > 0 } savedLanguage
+                ? LocalizationManager.NormalizeLanguageCode(savedLanguage)
+                : LocalizationManager.ActiveLanguageCode;
             _themeMode = string.IsNullOrEmpty(settings.ThemeMode)
                 ? (settings.IsDarkTheme ? "Dark" : "Light")
                 : settings.ThemeMode;
@@ -1788,6 +1806,8 @@ namespace Fujify.ViewModels
             LoadContainersFromSetting(settings.RafContainerPath);
             _exportFailedConversionsLog = settings.ExportFailedConversionsLog;
             _editorCompactView = settings.EditorCompactView;
+            _backdropBlur = settings.BackdropBlur ?? Controls.BackdropBlur.DefaultEnabled;
+            _backdropBlurDirty = false;
             LoadViewportRendering(settings);
             _editorExportFormat = NormalizeExportFormatKey(settings.EditorExportFormat);
             _editorExportQuality = Math.Clamp(settings.EditorExportQuality, 50, 100);
@@ -2261,6 +2281,13 @@ namespace Fujify.ViewModels
             s.ExportFailedConversionsLog = _exportFailedConversionsLog;
             s.CheckForUpdatesOnStartup = _checkForUpdatesOnStartup;
             s.EditorCompactView = _editorCompactView;
+            // A never-chosen preference stays null (platform default) until the
+            // user actually flips the row, like ViewportRendering above.
+            if (_backdropBlurDirty)
+            {
+                s.BackdropBlur = _backdropBlur;
+                Controls.BackdropBlur.Configure(_backdropBlur);
+            }
             // A never-chosen preference stays null (absent from settings.json)
             // until the user actually changes the row in this dialog.
             if (_viewportRenderingDirty)
@@ -2335,7 +2362,9 @@ namespace Fujify.ViewModels
         {
             var settings = _settingsService.Settings;
             _checkForUpdatesOnStartup = settings.CheckForUpdatesOnStartup;
-            _language = LocalizationManager.NormalizeLanguageCode(settings.Language);
+            _language = settings.Language is { Length: > 0 } savedLanguage
+                ? LocalizationManager.NormalizeLanguageCode(savedLanguage)
+                : LocalizationManager.ActiveLanguageCode;
             _themeMode = string.IsNullOrEmpty(settings.ThemeMode)
                 ? (settings.IsDarkTheme ? "Dark" : "Light")
                 : settings.ThemeMode;
@@ -2378,6 +2407,8 @@ namespace Fujify.ViewModels
             LoadContainersFromSetting(settings.RafContainerPath);
             _exportFailedConversionsLog = settings.ExportFailedConversionsLog;
             _editorCompactView = settings.EditorCompactView;
+            _backdropBlur = settings.BackdropBlur ?? Controls.BackdropBlur.DefaultEnabled;
+            _backdropBlurDirty = false;
             LoadViewportRendering(settings);
             _editorExportFormat = NormalizeExportFormatKey(settings.EditorExportFormat);
             _editorExportQuality = Math.Clamp(settings.EditorExportQuality, 50, 100);
