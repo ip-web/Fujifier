@@ -216,14 +216,14 @@ namespace Fujify.Controls
         {
             for (Visual? parent = target.GetVisualParent(); parent != null; parent = parent.GetVisualParent())
             {
-                if (GetBlocks(parent))
+                if (GetBlocks(parent) && parent.IsEffectivelyVisible)
                 {
                     return true;
                 }
             }
 
             Visual root = GetVisualRoot(target);
-            if (!TryGetRect(target, root, out Rect targetRect))
+            if (!TryGetRect(target, out Rect targetRect))
             {
                 return false;
             }
@@ -235,7 +235,7 @@ namespace Fujify.Controls
                     continue;
                 }
 
-                if (TryGetRect(blocker, root, out Rect blockerRect) && blockerRect.Intersects(targetRect))
+                if (TryGetRect(blocker, out Rect blockerRect) && blockerRect.Intersects(targetRect))
                 {
                     return true;
                 }
@@ -255,21 +255,24 @@ namespace Fujify.Controls
             return root;
         }
 
-        private static bool TryGetRect(Visual visual, Visual relativeTo, out Rect rect)
+        private static bool TryGetRect(Visual visual, out Rect rect)
         {
             rect = default;
-            if (visual.Bounds.Width <= 0 || visual.Bounds.Height <= 0)
+            if (!visual.IsEffectivelyVisible || visual.Bounds.Width <= 0 || visual.Bounds.Height <= 0)
             {
                 return false;
             }
 
-            Point? origin = visual.TranslatePoint(default, relativeTo);
-            if (origin is not { } point)
+            // TransformedBounds carries the full local-to-global transform, so a
+            // rotated or scaled live-image surface (camera HUD, render-transformed
+            // viewport) yields its real axis-aligned box instead of the raw layout
+            // rect placed at a transformed origin.
+            if (visual.GetTransformedBounds() is not { } transformed)
             {
                 return false;
             }
 
-            rect = new Rect(point, visual.Bounds.Size);
+            rect = transformed.Bounds.TransformToAABB(transformed.Transform);
             return true;
         }
 

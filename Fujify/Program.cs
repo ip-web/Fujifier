@@ -218,7 +218,8 @@ sealed class Program
         // latency independent flips on Windows, but it needs an opaque ANGLE/EGL
         // surface (our Mica/transparency path defeats the benefit) and a failure
         // throws RenderTargetCorruptedException with no framework fallback.
-        if (Environment.GetEnvironmentVariable("FUJIFY_WIN32_COMPOSITION_SWAPCHAIN") == "1")
+        if (OperatingSystem.IsWindows() &&
+            Environment.GetEnvironmentVariable("FUJIFY_WIN32_COMPOSITION_SWAPCHAIN") == "1")
         {
             builder = builder.With(new Win32PlatformOptions { UseCompositionSwapChain = true });
         }

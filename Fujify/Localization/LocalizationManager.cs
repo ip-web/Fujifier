@@ -68,8 +68,8 @@ namespace Fujify.Localization
             {
                 if (_currentLanguage != value)
                 {
-                _currentLanguage = value;
-                _activeLanguageCode = value;
+                    _currentLanguage = value;
+                    _activeLanguageCode = value;
                     OnLanguageChanged();
                 }
             }

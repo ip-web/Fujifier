@@ -183,6 +183,54 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void HiddenLiveImageSurface_DoesNotBlock()
+        {
+            var canvas = new Canvas { Width = 200, Height = 200 };
+            Border target = CreateTarget();
+            Canvas.SetLeft(target, 0);
+            Canvas.SetTop(target, 0);
+
+            var viewport = new Border { Width = 100, Height = 100, IsVisible = false };
+            BackdropBlur.SetBlocks(viewport, true);
+            Canvas.SetLeft(viewport, 0);
+            Canvas.SetTop(viewport, 0);
+
+            canvas.Children.Add(target);
+            canvas.Children.Add(viewport);
+            canvas.Measure(new Size(200, 200));
+            canvas.Arrange(new Rect(0, 0, 200, 200));
+
+            Assert.NotNull(target.BackdropEffect);
+        }
+
+        [Fact]
+        public void RenderTransformedLiveImageSurface_BlocksAtItsDrawnPosition()
+        {
+            var canvas = new Canvas { Width = 200, Height = 200 };
+            Border target = CreateTarget();
+            Canvas.SetLeft(target, 0);
+            Canvas.SetTop(target, 0);
+
+            // Laid out far to the right, but drawn 100 px to the left over the target.
+            var viewport = new Border
+            {
+                Width = 50,
+                Height = 50,
+                RenderTransform = new TranslateTransform(-100, 0)
+            };
+            BackdropBlur.SetBlocks(viewport, true);
+            Canvas.SetLeft(viewport, 120);
+            Canvas.SetTop(viewport, 0);
+
+            canvas.Children.Add(target);
+            canvas.Children.Add(viewport);
+            canvas.Measure(new Size(200, 200));
+            canvas.Arrange(new Rect(0, 0, 200, 200));
+
+            Assert.Null(target.BackdropEffect);
+        }
+
+        [Fact]
         public void DefaultIsOnForDesktopAndOffForMobile()
         {
             Assert.Equal(

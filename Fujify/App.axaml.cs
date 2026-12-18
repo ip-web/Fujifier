@@ -363,6 +363,8 @@ public partial class App : Application
             PlatformSettings.ColorValuesChanged += (s, e) =>
             {
                 UpdateAccentBrush();
+                // A high-contrast change must also drop or restore backdrop blur.
+                Controls.BackdropBlur.Configure(settingsService.Settings.BackdropBlur);
                 var currentTheme = settingsService.Settings.ThemeMode;
                 if (currentTheme.Equals("Automatic", System.StringComparison.OrdinalIgnoreCase) ||
                     currentTheme.Equals("Auto", System.StringComparison.OrdinalIgnoreCase))
