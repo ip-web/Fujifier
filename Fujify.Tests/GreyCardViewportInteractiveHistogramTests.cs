@@ -29,12 +29,14 @@ using Xunit;
 namespace Fujify.Tests
 {
     /// <summary>
-    /// Part 3: the host's interactive frame contract. A slider frame may
-    /// reuse the last histogram while it is younger than the cap (the cap is
-    /// a ~10 Hz budget), but every settle frame recomputes it exactly. The
-    /// read-back scratch is checked out for one frame and returned, and the
-    /// pool evicts the least recently used size instead of clearing every
-    /// buffer when a fifth size appears.
+    /// Part 3: the host's frame and histogram contract. The frame is handed
+    /// over with the last histogram; its own bins are made off the frame's
+    /// path from the released buffer and arrive through HistogramReady. A
+    /// slider frame may reuse the last bins while they are younger than the
+    /// cap (a ~10 Hz budget), but every settle frame gets its exact ones. The
+    /// read-back scratch is checked out for one frame and returned by
+    /// ReleaseFrame, and the pool evicts the least recently used size instead
+    /// of clearing every buffer when a fifth size appears.
     /// </summary>
     [Trait("Category", "Fast")]
     public class GreyCardViewportInteractiveHistogramTests
@@ -90,21 +92,22 @@ namespace Fujify.Tests
                 return true;
             }
 
-            public int Render(IntPtr viewport, IntPtr engine, byte[] rgba, out int width, out int height,
+            public int Render(IntPtr viewport, IntPtr engine, byte[] frame, out int width, out int height,
                 long readbackBytes, out string error)
             {
                 RenderCalls++;
-                RgbaBuffers.Add(rgba);
-                // A flat pattern that differs per render, so a reused
-                // histogram is distinguishable from an exact one.
-                for (int i = 0; i + 3 < rgba.Length; i += 4)
+                RgbaBuffers.Add(frame);
+                // The native shader writes the bitmap's BGRA order. A flat
+                // pattern that differs per render, so a reused histogram is
+                // distinguishable from an exact one.
+                for (int i = 0; i + 3 < frame.Length; i += 4)
                 {
-                    rgba[i] = (byte)(RenderCalls * 53);
-                    rgba[i + 1] = (byte)(RenderCalls * 97);
-                    rgba[i + 2] = (byte)(RenderCalls * 131);
-                    rgba[i + 3] = 255;
+                    frame[i] = (byte)(RenderCalls * 53);
+                    frame[i + 1] = (byte)(RenderCalls * 97);
+                    frame[i + 2] = (byte)(RenderCalls * 131);
+                    frame[i + 3] = 255;
                 }
-                LastRgbaSnapshot = (byte[])rgba.Clone();
+                LastRgbaSnapshot = (byte[])frame.Clone();
                 width = LastTargetWidth;
                 height = LastTargetHeight;
                 error = string.Empty;
@@ -135,14 +138,14 @@ namespace Fujify.Tests
                 IGreyCardViewportApi api, IntPtr viewport,
                 RawEditParameters edit, float baseLiftEv, float frameAspect,
                 int targetWidth, int targetHeight, float zoom, float centerX, float centerY,
-                byte[] rgba, long readbackBytes)
+                byte[] frame, long readbackBytes)
             {
                 if (!api.SetView(viewport, targetWidth, targetHeight, zoom, centerX, centerY,
                         out string viewError))
                 {
                     return new ViewportFrameOutcome(GreyCardNative.Ok, 0, 0, viewError, true);
                 }
-                int code = api.Render(viewport, Handle, rgba, out int width, out int height,
+                int code = api.Render(viewport, Handle, frame, out int width, out int height,
                     readbackBytes, out string renderError);
                 return new ViewportFrameOutcome(code, width, height, renderError, false);
             }
@@ -172,17 +175,19 @@ namespace Fujify.Tests
             host.WaitForWarmAsync().GetAwaiter().GetResult();
         }
 
-        private static byte[] BgraOf(byte[] rgba)
+        /// <summary>The next histogram the host's worker makes.</summary>
+        private static Task<HistogramData> NextHistogram(GreyCardViewportHost host)
         {
-            var bgra = new byte[rgba.Length];
-            for (int i = 0; i + 3 < rgba.Length; i += 4)
+            var tcs = new TaskCompletionSource<HistogramData>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            Action<HistogramData, ulong, ViewportHostRole>? handler = null;
+            handler = (histogram, _, _) =>
             {
-                bgra[i] = rgba[i + 2];
-                bgra[i + 1] = rgba[i + 1];
-                bgra[i + 2] = rgba[i];
-                bgra[i + 3] = 255;
-            }
-            return bgra;
+                host.HistogramReady -= handler;
+                tcs.TrySetResult(histogram);
+            };
+            host.HistogramReady += handler;
+            return tcs.Task;
         }
 
         [Fact]
@@ -199,31 +204,39 @@ namespace Fujify.Tests
                 api, new FakeEngine(), preferTwoPass: false, ViewportRenderingPreference.Gpu);
             Warm(host, Request(interactive: false));
 
+            Task<HistogramData> firstBins = NextHistogram(host);
             ViewportHostResult first = await host.RenderAsync(
                 Request(interactive: true, generation: 2), CancellationToken.None);
             Assert.NotNull(first.Frame);
+            host.ReleaseFrame(first.Frame!, interactive: true, ViewportHostRole.Fit);
+            HistogramData exactFirst = await firstBins;
+            Assert.Equal(
+                GreyCardRenderEngine.BuildHistogram(api.LastRgbaSnapshot!).Luma, exactFirst.Luma);
 
             // A second interactive frame inside the cap reuses the first
             // histogram even though its pixels differ.
-            SetField(host, "_lastInteractiveHistogramTicks", Environment.TickCount64);
             ViewportHostResult second = await host.RenderAsync(
                 Request(interactive: true, generation: 3), CancellationToken.None);
             Assert.NotNull(second.Frame);
-            Assert.Same(first.Frame!.Histogram, second.Frame!.Histogram);
+            Assert.Same(exactFirst, second.Frame!.Histogram);
+            host.ReleaseFrame(second.Frame!, interactive: true, ViewportHostRole.Fit);
             Assert.NotEqual(
-                GreyCardRenderEngine.BuildHistogram(BgraOf(api.LastRgbaSnapshot!)).Luma,
+                GreyCardRenderEngine.BuildHistogram(api.LastRgbaSnapshot!).Luma,
                 second.Frame.Histogram.Luma);
 
             // Past the cap the next interactive frame is exact again.
-            SetField(host, "_lastInteractiveHistogramTicks",
+            SetField(host, "_lastHistogramTicks",
                 Environment.TickCount64 - GreyCardViewportHost.InteractiveHistogramIntervalMs - 1);
+            Task<HistogramData> thirdBins = NextHistogram(host);
             ViewportHostResult third = await host.RenderAsync(
                 Request(interactive: true, generation: 4), CancellationToken.None);
             Assert.NotNull(third.Frame);
-            Assert.NotSame(first.Frame.Histogram, third.Frame!.Histogram);
-            HistogramData exact = GreyCardRenderEngine.BuildHistogram(BgraOf(api.LastRgbaSnapshot!));
-            Assert.Equal(exact.Luma, third.Frame.Histogram.Luma);
-            Assert.Equal(exact.R, third.Frame.Histogram.R);
+            host.ReleaseFrame(third.Frame!, interactive: true, ViewportHostRole.Fit);
+            HistogramData exactThird = await thirdBins;
+            Assert.NotSame(exactFirst, exactThird);
+            HistogramData exact = GreyCardRenderEngine.BuildHistogram(api.LastRgbaSnapshot!);
+            Assert.Equal(exact.Luma, exactThird.Luma);
+            Assert.Equal(exact.R, exactThird.R);
         }
 
         [Fact]
@@ -240,17 +253,20 @@ namespace Fujify.Tests
 
             // The settle request right after the drag is not interactive: it
             // must not reuse the capped drag histogram.
-            SetField(host, "_lastInteractiveHistogramTicks", Environment.TickCount64);
+            SetField(host, "_lastHistogramTicks", Environment.TickCount64);
+            Task<HistogramData> settleBins = NextHistogram(host);
             ViewportHostResult settle = await host.RenderAsync(
                 Request(interactive: false, generation: 3), CancellationToken.None);
             Assert.NotNull(settle.Frame);
-            Assert.NotSame(interactive.Frame!.Histogram, settle.Frame!.Histogram);
+            host.ReleaseFrame(settle.Frame!, interactive: false, ViewportHostRole.Fit);
+            HistogramData settleHistogram = await settleBins;
+            Assert.NotSame(interactive.Frame!.Histogram, settleHistogram);
 
-            HistogramData exact = GreyCardRenderEngine.BuildHistogram(BgraOf(api.LastRgbaSnapshot!));
-            Assert.Equal(exact.Luma, settle.Frame.Histogram.Luma);
-            Assert.Equal(exact.R, settle.Frame.Histogram.R);
-            Assert.Equal(exact.G, settle.Frame.Histogram.G);
-            Assert.Equal(exact.B, settle.Frame.Histogram.B);
+            HistogramData exact = GreyCardRenderEngine.BuildHistogram(api.LastRgbaSnapshot!);
+            Assert.Equal(exact.Luma, settleHistogram.Luma);
+            Assert.Equal(exact.R, settleHistogram.R);
+            Assert.Equal(exact.G, settleHistogram.G);
+            Assert.Equal(exact.B, settleHistogram.B);
         }
 
         [Fact]
@@ -261,8 +277,12 @@ namespace Fujify.Tests
                 api, new FakeEngine(), preferTwoPass: false, ViewportRenderingPreference.Gpu);
             Warm(host, Request(interactive: false));
 
-            await host.RenderAsync(Request(interactive: false, generation: 2), CancellationToken.None);
-            await host.RenderAsync(Request(interactive: false, generation: 3), CancellationToken.None);
+            ViewportHostResult first = await host.RenderAsync(
+                Request(interactive: false, generation: 2), CancellationToken.None);
+            host.ReleaseFrame(first.Frame!, interactive: false, ViewportHostRole.Fit);
+            ViewportHostResult second = await host.RenderAsync(
+                Request(interactive: false, generation: 3), CancellationToken.None);
+            host.ReleaseFrame(second.Frame!, interactive: false, ViewportHostRole.Fit);
 
             Assert.Equal(2, api.RgbaBuffers.Count);
             Assert.Same(api.RgbaBuffers[0], api.RgbaBuffers[1]);
@@ -278,20 +298,44 @@ namespace Fujify.Tests
 
             for (int i = 0; i < 5; i++)
             {
-                await host.RenderAsync(
+                ViewportHostResult result = await host.RenderAsync(
                     Request(interactive: false, targetWidth: 40 + i * 10, targetHeight: 30,
                         generation: (ulong)(2 + i)),
                     CancellationToken.None);
+                host.ReleaseFrame(result.Frame!, interactive: false, ViewportHostRole.Fit);
             }
 
             // The fifth size evicts only the oldest (the first) size; the
             // second size is still pooled and is reused.
-            await host.RenderAsync(
+            ViewportHostResult reused = await host.RenderAsync(
                 Request(interactive: false, targetWidth: 50, targetHeight: 30, generation: 10),
                 CancellationToken.None);
+            host.ReleaseFrame(reused.Frame!, interactive: false, ViewportHostRole.Fit);
             Assert.Equal(6, api.RgbaBuffers.Count);
             Assert.Same(api.RgbaBuffers[1], api.RgbaBuffers[5]);
             Assert.NotSame(api.RgbaBuffers[0], api.RgbaBuffers[5]);
+        }
+
+        [Fact]
+        public async Task AFrameIsHandedOverBeforeItsHistogram()
+        {
+            var api = new FakeApi();
+            using var host = new GreyCardViewportHost(
+                api, new FakeEngine(), preferTwoPass: false, ViewportRenderingPreference.Gpu);
+            Warm(host, Request(interactive: false));
+
+            Task<HistogramData> bins = NextHistogram(host);
+            ViewportHostResult result = await host.RenderAsync(
+                Request(interactive: false, generation: 2), CancellationToken.None);
+            Assert.NotNull(result.Frame);
+            // The frame is back while its bins are still to be made: it
+            // carries the last histogram, not its own, so the caller is
+            // never held for the compute.
+            host.ReleaseFrame(result.Frame!, interactive: false, ViewportHostRole.Fit);
+            HistogramData made = await bins;
+            Assert.NotSame(result.Frame.Histogram, made);
+            Assert.Equal(
+                GreyCardRenderEngine.BuildHistogram(api.LastRgbaSnapshot!).Luma, made.Luma);
         }
     }
 }

@@ -399,10 +399,12 @@ namespace Fujify.ViewModels
                     if (IsDisposed || ct.IsCancellationRequested ||
                         !string.Equals(CurrentFitFrameKey(), key, StringComparison.Ordinal))
                     {
+                        host.ReleaseFrame(frame, interactive: false, ViewportHostRole.Fit);
                         return;
                     }
                     WriteableBitmap bitmap = CreateWriteableBitmap(rendered);
                     StoreFitFrame(bitmap, key, histL, histR, histG, histB);
+                    host.ReleaseFrame(frame, interactive: false, ViewportHostRole.Fit);
                     if (IsFitZoom)
                     {
                         PreviewBitmap = bitmap;

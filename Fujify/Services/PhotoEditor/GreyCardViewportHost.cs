@@ -290,7 +290,10 @@ namespace Fujify.Services.PhotoEditor
         bool SetView(IntPtr viewport, int targetWidth, int targetHeight, float zoom,
             float centerX, float centerY, out string error);
 
-        int Render(IntPtr viewport, IntPtr engine, byte[] rgba, out int width, out int height,
+        /// <summary>Draws one frame into <paramref name="frame"/>: the native
+        /// shader writes the bitmap's BGRA order, so the buffer is the
+        /// bitmap's bytes already.</summary>
+        int Render(IntPtr viewport, IntPtr engine, byte[] frame, out int width, out int height,
             long readbackBytes, out string error);
 
         /// <summary>Estimated resident GPU bytes the native viewport
@@ -373,7 +376,7 @@ namespace Fujify.Services.PhotoEditor
             return code == GreyCardNative.Ok;
         }
 
-        public int Render(IntPtr viewport, IntPtr engine, byte[] rgba, out int width, out int height,
+        public int Render(IntPtr viewport, IntPtr engine, byte[] frame, out int width, out int height,
             long readbackBytes, out string error)
         {
             var info = new GreyCardNative.GcViewportInfo
@@ -382,15 +385,24 @@ namespace Fujify.Services.PhotoEditor
                 AbiVersion = GreyCardNative.AbiVersion
             };
             byte[] buffer = new byte[1024];
-            var pin = GCHandle.Alloc(rgba, GCHandleType.Pinned);
+            var pin = GCHandle.Alloc(frame, GCHandleType.Pinned);
             try
             {
                 int code = GreyCardNative.gc_viewport_render(
-                    viewport, engine, pin.AddrOfPinnedObject(), (UIntPtr)rgba.Length,
+                    viewport, engine, pin.AddrOfPinnedObject(), (UIntPtr)frame.Length,
                     ref info, buffer, (UIntPtr)buffer.Length);
                 width = (int)info.Width;
                 height = (int)info.Height;
                 error = code == GreyCardNative.Ok ? string.Empty : GreyCardNative.ErrorText(buffer);
+                if (code == GreyCardNative.Ok &&
+                    info.Format != GreyCardNative.ViewportPixelFormatBgra8)
+                {
+                    // The host's bitmap is Bgra8888 and its channel swap is
+                    // gone: a native library that still writes RGBA would
+                    // show red and blue exchanged, so refuse the frame.
+                    error = $"the viewport frame is format {info.Format}, not BGRA8";
+                    return GreyCardNative.ErrAbi;
+                }
                 if (code == GreyCardNative.Ok && info.RequiredSize > (ulong)readbackBytes)
                 {
                     error = "the viewport frame is larger than the requested target";
@@ -460,7 +472,7 @@ namespace Fujify.Services.PhotoEditor
             IGreyCardViewportApi api, IntPtr viewport,
             RawEditParameters edit, float baseLiftEv, float frameAspect,
             int targetWidth, int targetHeight, float zoom, float centerX, float centerY,
-            byte[] rgba, long readbackBytes);
+            byte[] frame, long readbackBytes);
     }
 
     internal sealed class GreyCardViewportEngine : IViewportHostEngine
@@ -494,10 +506,10 @@ namespace Fujify.Services.PhotoEditor
             IGreyCardViewportApi api, IntPtr viewport,
             RawEditParameters edit, float baseLiftEv, float frameAspect,
             int targetWidth, int targetHeight, float zoom, float centerX, float centerY,
-            byte[] rgba, long readbackBytes) =>
+            byte[] frame, long readbackBytes) =>
             _engine.RenderViewportFrame(
                 api, viewport, edit, baseLiftEv, frameAspect,
-                targetWidth, targetHeight, zoom, centerX, centerY, rgba, readbackBytes);
+                targetWidth, targetHeight, zoom, centerX, centerY, frame, readbackBytes);
     }
 
     /// <summary>
@@ -623,22 +635,35 @@ namespace Fujify.Services.PhotoEditor
         private bool _retryTwoPassForSinglePlan;
         private GreyCardViewportMode _lastMode;
 
-        // Size-keyed RGBA read-back scratch. A buffer is checked out for the
-        // native render and the channel swap, then returned: the render lock
-        // is not held while the BGRA copy and the histogram run. The BGRA
-        // frame and the histogram are handed to the caller, so they cannot
-        // be pooled without an ownership contract.
+        // Size-keyed frame scratch. The shader writes BGRA straight into the
+        // checked-out buffer, so it is the frame the caller reads: no channel
+        // swap and no second allocation per frame. The caller returns it with
+        // ReleaseFrame once it has copied the frame into its bitmap, and the
+        // histogram (when it runs) is made before the buffer goes back.
         private readonly Dictionary<int, byte[]> _frameScratch = new();
         private readonly List<int> _frameScratchOrder = new();
         private readonly object _frameScratchLock = new();
         private const int FrameScratchLimit = 4;
 
-        // An interactive frame reuses the last histogram while it is younger
-        // than the cap; the settle request after the drag computes it exactly.
+        // The histogram runs off the frame's path: a released frame queues its
+        // buffer, one worker computes the newest queued one (latest wins), and
+        // the buffer returns to the pool after the bins are made. An
+        // interactive frame is skipped while the last one is younger than the
+        // cap; the settle request after the drag always makes the exact one.
         internal const int InteractiveHistogramIntervalMs = 100;
-        private readonly object _histogramLock = new();
-        private HistogramData? _lastInteractiveHistogram;
-        private long _lastInteractiveHistogramTicks;
+        private readonly object _histogramQueueLock = new();
+        private HistogramWork? _histogramPending;
+        private bool _histogramWorkerRunning;
+        private HistogramData? _lastHistogram;
+        private long _lastHistogramTicks;
+        private static readonly HistogramData EmptyHistogram = new(
+            new int[256], new int[256], new int[256], new int[256]);
+
+        /// <summary>Raised on the histogram worker when a released frame's
+        /// bins are ready: the bins, the frame's generation and its role.
+        /// The frame itself has already been delivered; this updates the
+        /// histogram display a frame later, never the frame.</summary>
+        public event Action<HistogramData, ulong, ViewportHostRole>? HistogramReady;
 
         private long _submitted;
         private long _rendered;
@@ -1327,6 +1352,12 @@ namespace Fujify.Services.PhotoEditor
                 {
                     if (_suspended || _disposed)
                     {
+                        if (result.Frame != null)
+                        {
+                            ReturnFrameScratch(
+                                result.Frame.Width * result.Frame.Height * 4,
+                                result.Frame.BgraBytes);
+                        }
                         result = ViewportHostResult.SupersededResult;
                     }
                 }
@@ -1334,22 +1365,31 @@ namespace Fujify.Services.PhotoEditor
                 {
                     Interlocked.Increment(ref _rendered);
                 }
-                tcs.TrySetResult(result);
+                if (!tcs.TrySetResult(result) && result.Frame != null)
+                {
+                    // The request was cancelled while it rendered: nobody
+                    // will read this frame, so its buffer goes back now.
+                    ReturnFrameScratch(
+                        result.Frame.Width * result.Frame.Height * 4,
+                        result.Frame.BgraBytes);
+                }
                 await Task.Yield();
             }
         }
 
-        /// <summary>One read-back frame whose native draw is done: the RGBA
-        /// buffer is owned by the caller until the channel swap returns it.</summary>
+        /// <summary>One read-back frame whose native draw is done: the BGRA
+        /// buffer is owned by the caller until ReleaseFrame returns it.</summary>
         private readonly record struct FrameWork(
-            byte[] Rgba,
+            byte[] Buffer,
             int Width,
             int Height,
+            int Bytes,
             GreyCardViewportMode Mode,
             GreyCardViewportBackend Backend,
             string? AdapterName,
             ulong Generation,
-            bool Interactive);
+            bool Interactive,
+            ViewportHostRole Role);
 
         private ViewportHostResult RenderCore(ViewportHostRequest request)
         {
@@ -1555,57 +1595,120 @@ namespace Fujify.Services.PhotoEditor
             EnforceBudgetLocked();
 
             return (null, new FrameWork(
-                rgba, width, height, slot.Mode,
+                rgba, width, height, bytes, slot.Mode,
                 adapter?.Backend ?? GreyCardViewportBackend.Unknown, adapter?.Name,
-                request.Generation, request.Interactive));
+                request.Generation, request.Interactive, role));
         }
 
-        /// <summary>The post-render work, outside the render lock: swap the
-        /// channels for the UI, compute the histogram and hand the frame
-        /// over. The RGBA read-back is returned to the scratch pool as soon
-        /// as it has been swapped.</summary>
+        /// <summary>The post-render work, outside the render lock: hand the
+        /// frame over. The shader already wrote the bitmap's BGRA order, so
+        /// nothing is converted; the histogram is the last one made, and this
+        /// frame's own arrives from the histogram worker after the caller has
+        /// the frame.</summary>
         private ViewportHostResult CompleteFrame(FrameWork work)
         {
-            int bytes = checked(work.Width * work.Height * 4);
-            byte[] bgra = new byte[bytes];
-            try
-            {
-                PixelFormatConvert.RgbaToBgra(work.Rgba.AsSpan(0, bytes), bgra);
-            }
-            finally
-            {
-                ReturnFrameScratch(bytes, work.Rgba);
-            }
-            HistogramData histogram = NextHistogram(bgra, work.Interactive);
             Interlocked.Increment(ref _frames);
             return new ViewportHostResult(
                 new PreviewFrame(
-                    bgra, work.Width, work.Height, work.Width * 4, 0, 0,
-                    work.Width, work.Height, 1.0, histogram, null, work.Generation),
-                work.Mode, bytes, false, null, work.Backend, work.AdapterName);
+                    work.Buffer, work.Width, work.Height, work.Width * 4, 0, 0,
+                    work.Width, work.Height, 1.0, LastHistogram(), null, work.Generation),
+                work.Mode, work.Bytes, false, null, work.Backend, work.AdapterName);
         }
 
-        /// <summary>A settle frame gets the exact histogram; an interactive
-        /// frame reuses the last one while it is younger than the cap, so a
-        /// slider drag spends a bounded share of its frames on it.</summary>
-        private HistogramData NextHistogram(byte[] bgra, bool interactive)
+        private HistogramData LastHistogram()
         {
-            if (!interactive)
+            lock (_histogramQueueLock)
             {
-                return GreyCardRenderEngine.BuildHistogram(bgra);
+                return _lastHistogram ?? EmptyHistogram;
             }
-            long now = Environment.TickCount64;
-            lock (_histogramLock)
+        }
+
+        /// <summary>The caller has copied a frame's bytes into its bitmap:
+        /// the buffer can go back to the pool. Before it does, the frame's
+        /// histogram is queued for the worker (latest wins), unless this is
+        /// an interactive frame inside the ~10 Hz cap or a settle frame's
+        /// exact histogram is still queued - the settle one is what the drag
+        /// ends on and is never pushed out by a slider tick.</summary>
+        public void ReleaseFrame(PreviewFrame frame, bool interactive, ViewportHostRole role)
+        {
+            if (frame == null) return;
+            int bytes = checked(frame.Width * frame.Height * 4);
+            // No subscriber, no reader of the bins: the frame's histogram
+            // would be made for nobody, so the buffer goes straight back.
+            if (HistogramReady == null)
             {
-                if (_lastInteractiveHistogram != null &&
-                    now - _lastInteractiveHistogramTicks < InteractiveHistogramIntervalMs)
+                ReturnFrameScratch(bytes, frame.BgraBytes);
+                return;
+            }
+            HistogramWork? replaced = null;
+            bool queued = false;
+            lock (_histogramQueueLock)
+            {
+                long now = Environment.TickCount64;
+                bool capped = interactive && _lastHistogramTicks != 0 &&
+                    now - _lastHistogramTicks < InteractiveHistogramIntervalMs;
+                bool behindSettle = interactive && _histogramPending is { Interactive: false };
+                if (!capped && !behindSettle)
                 {
-                    return _lastInteractiveHistogram;
+                    _lastHistogramTicks = now;
+                    replaced = _histogramPending;
+                    _histogramPending = new HistogramWork(
+                        frame.BgraBytes, bytes, frame.Width, frame.Height,
+                        frame.Generation, NormalizeRole(role), interactive);
+                    queued = true;
+                    if (!_histogramWorkerRunning)
+                    {
+                        _histogramWorkerRunning = true;
+                        _ = Task.Run(HistogramLoop);
+                    }
                 }
-                HistogramData histogram = GreyCardRenderEngine.BuildHistogram(bgra);
-                _lastInteractiveHistogram = histogram;
-                _lastInteractiveHistogramTicks = now;
-                return histogram;
+            }
+            if (replaced != null) ReturnFrameScratch(replaced.Bytes, replaced.Buffer);
+            if (!queued) ReturnFrameScratch(bytes, frame.BgraBytes);
+        }
+
+        /// <summary>A released frame waiting for its histogram: its buffer is
+        /// held until the bins are made, so no render can overwrite it under
+        /// the reader.</summary>
+        private sealed record HistogramWork(
+            byte[] Buffer, int Bytes, int Width, int Height,
+            ulong Generation, ViewportHostRole Role, bool Interactive);
+
+        private void HistogramLoop()
+        {
+            while (true)
+            {
+                HistogramWork? work;
+                lock (_histogramQueueLock)
+                {
+                    work = _histogramPending;
+                    _histogramPending = null;
+                    if (work == null)
+                    {
+                        _histogramWorkerRunning = false;
+                        return;
+                    }
+                }
+                try
+                {
+                    HistogramData histogram = GreyCardRenderEngine.BuildHistogram(work.Buffer);
+                    lock (_histogramQueueLock)
+                    {
+                        _lastHistogram = histogram;
+                    }
+                    try
+                    {
+                        HistogramReady?.Invoke(histogram, work.Generation, work.Role);
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"[GreyCardViewportHost] histogram handler failed: {ex.Message}");
+                    }
+                }
+                finally
+                {
+                    ReturnFrameScratch(work.Bytes, work.Buffer);
+                }
             }
         }
 

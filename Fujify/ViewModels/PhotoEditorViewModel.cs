@@ -1893,7 +1893,20 @@ namespace Fujify.ViewModels
 
         internal void UpdateScopeSource(RenderedPhotoResult rendered)
         {
-            _lastScopeBgra = rendered.BgraBytes;
+            // The histogram scope reads the bins, not the pixels, and the
+            // viewport host reuses its frame buffer once the frame is shown:
+            // only a scope that draws the picture keeps the pixels, and it
+            // owns a copy of them.
+            if (_scopeMode == ScopeKind.Histogram)
+            {
+                _lastScopeBgra = null;
+            }
+            else
+            {
+                byte[] copy = new byte[rendered.BgraBytes.Length];
+                Buffer.BlockCopy(rendered.BgraBytes, 0, copy, 0, copy.Length);
+                _lastScopeBgra = copy;
+            }
             _lastScopeWidth = rendered.Width;
             _lastScopeHeight = rendered.Height;
             if (_scopeMode != ScopeKind.Histogram)
@@ -5640,6 +5653,7 @@ namespace Fujify.ViewModels
                 EnsureViewportHost();
                 PreviewFrame frame;
                 bool hosted = false;
+                GreyCardViewportHost? frameHost = null;
                 // The rect the posted bitmap covers. It is the visible ROI for
                 // a host frame and the (larger) overscan rect for a CPU frame.
                 int overlayX = x0, overlayY = y0;
@@ -5667,6 +5681,7 @@ namespace Fujify.ViewModels
                     if (attempt.Frame != null)
                     {
                         frame = attempt.Frame;
+                        frameHost = attempt.Host;
                     }
                     else
                     {
@@ -5723,7 +5738,11 @@ namespace Fujify.ViewModels
                 var rendered = frame.ToRenderedPhotoResult();
                 sw.Stop();
 
-                if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen) return;
+                if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
+                {
+                    frameHost?.ReleaseFrame(frame, interactive: false, ViewportHostRole.Roi);
+                    return;
+                }
 
                 var histL = BuildHistogramPolygon(rendered.HistLuma);
                 var histR = BuildHistogramPolygon(rendered.HistR);
@@ -5732,7 +5751,11 @@ namespace Fujify.ViewModels
 
                 UiDispatch.Post(() =>
                 {
-                    if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen) return;
+                    if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
+                    {
+                        frameHost?.ReleaseFrame(frame, interactive: false, ViewportHostRole.Roi);
+                        return;
+                    }
 
                     var wb = GetOrCreateSettleWriteableBitmap(rendered);
                     RoiLeft = overlayX;
@@ -5750,6 +5773,10 @@ namespace Fujify.ViewModels
                     HistGreenPoints = histG;
                     HistBluePoints = histB;
                     UpdateScopeSource(rendered);
+                    // Copied into the bitmap (and the scope source, if it
+                    // kept the pixels): the buffer can go back, and its
+                    // exact histogram is made from it off this thread.
+                    frameHost?.ReleaseFrame(frame, interactive: false, ViewportHostRole.Roi);
                     RenderTimingText = compare
                         ? $"Original Crop • {sw.ElapsedMilliseconds} ms"
                         : hosted
@@ -6003,6 +6030,7 @@ namespace Fujify.ViewModels
                 EnsureViewportHost();
                 PreviewFrame frame;
                 bool hosted = false;
+                GreyCardViewportHost? frameHost = null;
                 string? hostCpuReason = ViewportHostCpuReason(
                     seamImage, snapshot, compare, overlayMaskId, visualizePointColor, false);
                 GreyCardOpenImage? greyImage = seamImage as GreyCardOpenImage;
@@ -6027,6 +6055,7 @@ namespace Fujify.ViewModels
                     if (attempt.Frame != null)
                     {
                         frame = attempt.Frame;
+                        frameHost = attempt.Host;
                     }
                     else
                     {
@@ -6052,7 +6081,11 @@ namespace Fujify.ViewModels
                 var rendered = frame.ToRenderedPhotoResult();
                 sw.Stop();
 
-                if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen) return;
+                if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
+                {
+                    frameHost?.ReleaseFrame(frame, interactive: false, ViewportHostRole.Fit);
+                    return;
+                }
 
                 var histL = BuildHistogramPolygon(rendered.HistLuma);
                 var histR = BuildHistogramPolygon(rendered.HistR);
@@ -6073,7 +6106,11 @@ namespace Fujify.ViewModels
 
                 UiDispatch.Post(() =>
                 {
-                    if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen) return;
+                    if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
+                    {
+                        frameHost?.ReleaseFrame(frame, interactive: false, ViewportHostRole.Fit);
+                        return;
+                    }
 
                     var wb = GetOrCreateSettleWriteableBitmap(rendered);
 
@@ -6106,6 +6143,7 @@ namespace Fujify.ViewModels
                     HistGreenPoints = histG;
                     HistBluePoints = histB;
                     UpdateScopeSource(rendered);
+                    frameHost?.ReleaseFrame(frame, interactive: false, ViewportHostRole.Fit);
                     RenderTimingText = compare
                         ? $"Original Reference • {sw.ElapsedMilliseconds} ms"
                         : hosted

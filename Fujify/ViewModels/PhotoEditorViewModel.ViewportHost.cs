@@ -94,6 +94,11 @@ namespace Fujify.ViewModels
             }
 
             _viewportHost = host;
+            Action<HistogramData, ulong, ViewportHostRole> handler =
+                (histogram, generation, role) =>
+                    OnViewportHistogramReady(host, histogram, generation, role);
+            _viewportHistogramHandler = handler;
+            host.HistogramReady += handler;
             _viewportHostCpuReason = null;
             return true;
         }
@@ -122,9 +127,53 @@ namespace Fujify.ViewModels
             _viewportHostResolved = false;
             _viewportHostCpuReason = null;
             if (host == null) return Task.CompletedTask;
+            if (_viewportHistogramHandler != null)
+            {
+                host.HistogramReady -= _viewportHistogramHandler;
+                _viewportHistogramHandler = null;
+            }
             host.Dispose();
             return host.TeardownTask;
         }
+
+        /// <summary>One histogram from the viewport host's worker. The frame
+        /// it is of has already been posted, so this only updates the display
+        /// a frame later. Bins from a host the editor has left are dropped;
+        /// during a drag a slightly older frame's bins are still the newest
+        /// ones made and replace the capped reuse.</summary>
+        private void OnViewportHistogramReady(
+            GreyCardViewportHost host,
+            HistogramData histogram, ulong generation, ViewportHostRole role)
+        {
+            Points histL = BuildHistogramPolygon(histogram.Luma);
+            Points histR = BuildHistogramPolygon(histogram.R);
+            Points histG = BuildHistogramPolygon(histogram.G);
+            Points histB = BuildHistogramPolygon(histogram.B);
+            UiDispatch.Post(() =>
+            {
+                if (!ReferenceEquals(_viewportHost, host))
+                {
+                    return;
+                }
+                HistLumaPoints = histL;
+                HistRedPoints = histR;
+                HistGreenPoints = histG;
+                HistBluePoints = histB;
+                // The fit frame cache is what a zoom-out shows: its
+                // histogram is only replaced when it is the same frame's,
+                // so a later view's bins never land in it.
+                if (role == ViewportHostRole.Fit && _fitFrameKey != null &&
+                    generation == (ulong)Interlocked.Read(ref _renderGeneration))
+                {
+                    _fitFrameHistL = histL;
+                    _fitFrameHistR = histR;
+                    _fitFrameHistG = histG;
+                    _fitFrameHistB = histB;
+                }
+            });
+        }
+
+        private Action<HistogramData, ulong, ViewportHostRole>? _viewportHistogramHandler;
 
         public void SuspendViewportHost(string reason = "viewport suspended")
         {
@@ -339,7 +388,7 @@ namespace Fujify.ViewModels
             if (result.Frame != null)
             {
                 SetViewportHostStatus(result.Status);
-                return new ViewportHostAttempt(result.Frame, false, null);
+                return new ViewportHostAttempt(result.Frame, false, null, Host: host);
             }
             string reason = result.FallbackReason ?? "the viewport is unavailable";
             SetViewportHostStatus(result.Status);
@@ -589,7 +638,7 @@ namespace Fujify.ViewModels
                     if (result.Frame != null)
                     {
                         PostHostDragFrame(
-                            result.Frame, roiBitmap, roiRect, photo!, generation, elapsedMs);
+                            host, result.Frame, roiBitmap, roiRect, photo!, generation, elapsedMs);
                         if (!_hostDragDirty) break;
                         continue;
                     }
@@ -719,7 +768,7 @@ namespace Fujify.ViewModels
         }
 
         private void PostHostDragFrame(
-            PreviewFrame frame, bool roiBitmap,
+            GreyCardViewportHost host, PreviewFrame frame, bool roiBitmap,
             (int X, int Y, int Width, int Height) roiRect, EditorPhotoItem photo,
             long generation, double elapsedMs)
         {
@@ -729,11 +778,13 @@ namespace Fujify.ViewModels
             Points histG = BuildHistogramPolygon(rendered.HistG);
             Points histB = BuildHistogramPolygon(rendered.HistB);
             int ms = (int)Math.Round(elapsedMs);
+            ViewportHostRole role = roiBitmap ? ViewportHostRole.Roi : ViewportHostRole.Fit;
             UiDispatch.Post(() =>
             {
                 if (!_hostDragActive || SelectedPhoto != photo ||
                     Volatile.Read(ref _renderGeneration) != generation)
                 {
+                    host.ReleaseFrame(frame, interactive: true, role);
                     return;
                 }
                 WriteableBitmap bitmap = GetOrCreateDragWriteableBitmap(rendered);
@@ -756,6 +807,10 @@ namespace Fujify.ViewModels
                 HistGreenPoints = histG;
                 HistBluePoints = histB;
                 UpdateScopeSourceThrottled(rendered, interactive: true);
+                // The bytes are in the bitmap (and the scope source, if it
+                // kept them): the frame buffer can go back, and its exact
+                // histogram is made from it off this thread.
+                host.ReleaseFrame(frame, interactive: true, role);
                 RenderTimingText = $"{ActiveFilmName} • GPU viewport {ms} ms";
             });
         }

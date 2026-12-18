@@ -393,22 +393,20 @@ namespace Fujify.Tests
                     }
                     Assert.Equal(GreyCardNative.Ok, code);
                     Assert.Equal((ulong)(width * height * 4), info.RequiredSize);
+                    Assert.Equal(GreyCardNative.ViewportPixelFormatBgra8, info.Format);
 
-                    var gpuBgra = new byte[gpu.Length];
+                    // The shader writes the bitmap's BGRA order: the frame
+                    // is compared to the CPU's BGRA as it is.
                     int max = 0;
                     for (int i = 0; i < gpu.Length; i += 4)
                     {
-                        gpuBgra[i] = gpu[i + 2];
-                        gpuBgra[i + 1] = gpu[i + 1];
-                        gpuBgra[i + 2] = gpu[i];
-                        gpuBgra[i + 3] = 255;
                         for (int k = 0; k < 3; k++)
                         {
-                            max = Math.Max(max, Math.Abs(gpuBgra[i + k] - cpu[i + k]));
+                            max = Math.Max(max, Math.Abs(gpu[i + k] - cpu[i + k]));
                         }
                     }
                     var (mean, _, maxDelta) = ImageMetrics.DeltaE2000WithMax(
-                        gpuBgra, cpu, width, height);
+                        gpu, cpu, width, height);
                     _output.WriteLine(
                         "X-T4 {0}: dE00 mean {1:F4} max {2:F4}, ch max {3}",
                         c.Name, mean, maxDelta, max);
