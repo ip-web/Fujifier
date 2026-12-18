@@ -538,14 +538,14 @@ namespace Fujify.Tests
                 return viewport;
             }
 
-            byte[] Render(IntPtr viewport)
+            byte[] Render(IntPtr viewport, int tw, int th)
             {
                 var info = new GreyCardNative.GcViewportInfo
                 {
                     StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportInfo>(),
                     AbiVersion = GreyCardNative.AbiVersion
                 };
-                var pixels = new byte[width * height * 4];
+                var pixels = new byte[tw * th * 4];
                 var pin = GCHandle.Alloc(pixels, GCHandleType.Pinned);
                 try
                 {
@@ -561,14 +561,14 @@ namespace Fujify.Tests
                 return pixels;
             }
 
-            void SetView(IntPtr viewport, float zoom, float cx, float cy, uint flags)
+            void SetView(IntPtr viewport, float zoom, float cx, float cy, uint flags, int tw, int th)
             {
                 var view = new GreyCardNative.GcViewportView
                 {
                     StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportView>(),
                     AbiVersion = GreyCardNative.AbiVersion,
-                    TargetWidth = (uint)width,
-                    TargetHeight = (uint)height,
+                    TargetWidth = (uint)tw,
+                    TargetHeight = (uint)th,
                     Zoom = zoom,
                     CenterX = cx,
                     CenterY = cy,
@@ -620,31 +620,51 @@ namespace Fujify.Tests
                 Assert.True(twoMemory.IntermediateBytes >= twoMemory.SourceBytes);
                 Assert.True(twoMemory.TotalBytes > singleMemory.TotalBytes);
 
-                int max = MaxCode(Render(single), Render(two));
+                int max = MaxCode(Render(single, width, height), Render(two, width, height));
                 _output.WriteLine("base view: two-pass vs single-pass max {0} codes", max);
                 Assert.True(max <= 1, $"base view differs by {max} codes");
 
-                SetView(single, 1f, width / 2f + 16f, height / 2f - 12f, 0);
-                SetView(two, 1f, width / 2f + 16f, height / 2f - 12f, 0);
-                max = MaxCode(Render(single), Render(two));
+                SetView(single, 1f, width / 2f + 16f, height / 2f - 12f, 0, width, height);
+                SetView(two, 1f, width / 2f + 16f, height / 2f - 12f, 0, width, height);
+                max = MaxCode(Render(single, width, height), Render(two, width, height));
                 _output.WriteLine("whole-pixel pan: two-pass vs single-pass max {0} codes", max);
                 Assert.True(max <= 1, $"pan differs by {max} codes");
 
                 SetView(single, 2f, width / 2f + 5f, height / 2f + 3f,
-                    GreyCardNative.ViewportViewBlocks);
+                    GreyCardNative.ViewportViewBlocks, width, height);
                 SetView(two, 2f, width / 2f + 5f, height / 2f + 3f,
-                    GreyCardNative.ViewportViewBlocks);
-                max = MaxCode(Render(single), Render(two));
+                    GreyCardNative.ViewportViewBlocks, width, height);
+                max = MaxCode(Render(single, width, height), Render(two, width, height));
                 _output.WriteLine("2:1 magnified block: two-pass vs single-pass max {0} codes", max);
                 Assert.True(max <= 1, $"zoom differs by {max} codes");
 
-                SetView(single, 1f, width / 2f, height / 2f, 0);
-                SetView(two, 1f, width / 2f, height / 2f, 0);
+                SetView(single, 1f, width / 2f, height / 2f, 0, width, height);
+                SetView(two, 1f, width / 2f, height / 2f, 0, width, height);
                 edit.ExposureEv += 0.4f;
                 Assert.Equal(GreyCardNative.Ok, SetEdit(edit));
-                max = MaxCode(Render(single), Render(two));
+                max = MaxCode(Render(single, width, height), Render(two, width, height));
                 _output.WriteLine("exposure +0.4: two-pass vs single-pass max {0} codes", max);
                 Assert.True(max <= 1, $"develop change differs by {max} codes");
+
+                // A window smaller than the source: pass A shades the
+                // region the window shows, not the whole picture, and
+                // still agrees with the single pass. Whole-pixel centers,
+                // the exact-sampling gate: a half-pixel one differs by the
+                // split's documented composition order, not by the region.
+                float cx = MathF.Round(width / 2f);
+                float cy = MathF.Round(height / 2f);
+                SetView(single, 1f, cx, cy, 0, 800, 600);
+                SetView(two, 1f, cx, cy, 0, 800, 600);
+                max = MaxCode(Render(single, 800, 600), Render(two, 800, 600));
+                _output.WriteLine("window smaller than the source: two-pass vs single-pass max {0} codes", max);
+                Assert.True(max <= 1, $"the window differs by {max} codes");
+
+                // A far pan leaves the region pass A shaded: it is drawn again.
+                SetView(single, 1f, cx + 420f, cy + 210f, 0, 800, 600);
+                SetView(two, 1f, cx + 420f, cy + 210f, 0, 800, 600);
+                max = MaxCode(Render(single, 800, 600), Render(two, 800, 600));
+                _output.WriteLine("far pan at the window: two-pass vs single-pass max {0} codes", max);
+                Assert.True(max <= 1, $"the panned window differs by {max} codes");
             }
             finally
             {
