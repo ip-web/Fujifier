@@ -60,6 +60,7 @@ namespace Fujify.Localization
         };
 
         private string _currentLanguage = "en";
+        private static string _activeLanguageCode = "en";
         public string CurrentLanguage
         {
             get => _currentLanguage;
@@ -67,7 +68,8 @@ namespace Fujify.Localization
             {
                 if (_currentLanguage != value)
                 {
-                    _currentLanguage = value;
+                _currentLanguage = value;
+                _activeLanguageCode = value;
                     OnLanguageChanged();
                 }
             }
@@ -146,6 +148,11 @@ namespace Fujify.Localization
             if (lower.StartsWith("pl")) return "pl";
             return "en";
         }
+
+        /// <summary>Language the running application currently shows. Static
+        /// so callers that only need the active code do not take a dependency
+        /// on the singleton.</summary>
+        public static string ActiveLanguageCode => _activeLanguageCode;
 
         /// <summary>
         /// Language used at startup: the user's saved choice when there is one,

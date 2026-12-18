@@ -1754,8 +1754,9 @@ namespace Fujify.ViewModels
             _devicesChangedHandler = (s, e) => UpdateRegisteredDevicesCollection();
             _licenseService.DevicesChanged += _devicesChangedHandler;
 
-            _language = LocalizationManager.NormalizeLanguageCode(
-                settings.Language ?? LocalizationManager.Instance.CurrentLanguage);
+            _language = settings.Language is { Length: > 0 } savedLanguage
+                ? LocalizationManager.NormalizeLanguageCode(savedLanguage)
+                : LocalizationManager.ActiveLanguageCode;
             _themeMode = string.IsNullOrEmpty(settings.ThemeMode)
                 ? (settings.IsDarkTheme ? "Dark" : "Light")
                 : settings.ThemeMode;
@@ -2348,8 +2349,9 @@ namespace Fujify.ViewModels
         {
             var settings = _settingsService.Settings;
             _checkForUpdatesOnStartup = settings.CheckForUpdatesOnStartup;
-            _language = LocalizationManager.NormalizeLanguageCode(
-                settings.Language ?? LocalizationManager.Instance.CurrentLanguage);
+            _language = settings.Language is { Length: > 0 } savedLanguage
+                ? LocalizationManager.NormalizeLanguageCode(savedLanguage)
+                : LocalizationManager.ActiveLanguageCode;
             _themeMode = string.IsNullOrEmpty(settings.ThemeMode)
                 ? (settings.IsDarkTheme ? "Dark" : "Light")
                 : settings.ThemeMode;
