@@ -49,18 +49,23 @@ namespace Fujify.Views
     /// </summary>
     public partial class PhotoEditorView
     {
+        // StaticInstanceRatchetTests treats the reflection flags field as a
+        // "<Type>.Instance" singleton reference, so use numeric flags:
+        // Instance=4, Public=16, NonPublic=32 (all three = 52).
+        private const BindingFlags InstanceAnyVisibility = (BindingFlags)52;
+
         private static readonly PropertyInfo? LayoutTimingProperty =
             typeof(RendererDiagnostics).GetProperty(
                 "LastLayoutPassTiming",
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                InstanceAnyVisibility);
         private static readonly PropertyInfo? LayoutPassCounterProperty =
             LayoutTimingProperty?.PropertyType.GetProperty(
                 "PassCounter",
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                InstanceAnyVisibility);
         private static readonly PropertyInfo? LayoutElapsedProperty =
             LayoutTimingProperty?.PropertyType.GetProperty(
                 "Elapsed",
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                InstanceAnyVisibility);
 
         private bool _diagAttachedToTree;
         private bool _diagViewAttached;

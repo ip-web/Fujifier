@@ -254,34 +254,51 @@ namespace Fujify.Diagnostics
         {
             try
             {
-                string? raw = Environment.GetEnvironmentVariable(SwitchVariable);
-                bool enabled = IsTruthy(raw);
-                if (enabled)
+                // Normalize (trim, strip shell quotes) before deciding truthiness,
+                // so a quoted "off"/"false"/"0" is still off.
+                string raw = NormalizeEnvValue(Environment.GetEnvironmentVariable(SwitchVariable));
+                if (IsTruthy(raw))
                 {
-                    string value = (raw ?? string.Empty).Trim().Trim('"');
-                    LogPath = ResolveLogPath(value);
-                    ControlPath = ResolveControlPath(value, LogPath);
+                    LogPath = ResolveLogPath(raw);
+                    ControlPath = ResolveControlPath(LogPath);
                     Enabled = LogPath != null;
                 }
 
                 FpsOverlayRequested = IsTruthy(Environment.GetEnvironmentVariable(FpsOverlayVariable));
                 OpenEditorRequested = IsTruthy(Environment.GetEnvironmentVariable(OpenEditorVariable));
-
-                if (Enabled)
-                {
-                    string? forcedMarkers = Environment.GetEnvironmentVariable(MarkersVariable);
-                    if (forcedMarkers != null)
-                    {
-                        string trimmed = forcedMarkers.Trim().Trim('"');
-                        ControlPath = IsFalsy(trimmed) || trimmed.Length == 0 ? null : trimmed;
-                    }
-                }
             }
             catch
             {
                 Enabled = false;
                 LogPath = null;
                 ControlPath = null;
+                return;
+            }
+
+            if (!Enabled) return;
+            string? forcedMarkers = Environment.GetEnvironmentVariable(MarkersVariable);
+            if (forcedMarkers != null)
+            {
+                string trimmed = NormalizeEnvValue(forcedMarkers);
+                if (IsFalsy(trimmed) || trimmed.Length == 0)
+                {
+                    ControlPath = null;
+                }
+                else
+                {
+                    try
+                    {
+                        // Always hand the watcher an absolute path so a relative
+                        // override resolves against the process working directory
+                        // once, not per refresh.
+                        ControlPath = Path.GetFullPath(trimmed);
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"[ViewportDiagnostics] invalid {MarkersVariable}='{forcedMarkers}': {ex.Message}");
+                        ControlPath = null;
+                    }
+                }
             }
         }
 
@@ -308,15 +325,8 @@ namespace Fujify.Diagnostics
             return Path.Combine(Path.GetFullPath(value), LogFileName);
         }
 
-        private static string? ResolveControlPath(string value, string? logPath)
+        private static string? ResolveControlPath(string? logPath)
         {
-            string? explicitPath = Environment.GetEnvironmentVariable(MarkersVariable);
-            if (explicitPath != null)
-            {
-                string trimmed = explicitPath.Trim().Trim('"');
-                if (IsFalsy(trimmed) || trimmed.Length == 0) return null;
-                return Path.GetFullPath(trimmed);
-            }
             if (logPath == null) return null;
             if (logPath.EndsWith(LogFileName, StringComparison.OrdinalIgnoreCase))
             {
@@ -325,10 +335,13 @@ namespace Fujify.Diagnostics
             return Path.ChangeExtension(logPath, ".control.txt");
         }
 
+        private static string NormalizeEnvValue(string? value) =>
+            (value ?? string.Empty).Trim().Trim('"');
+
         private static bool IsTruthy(string? value)
         {
-            if (string.IsNullOrWhiteSpace(value)) return false;
-            string v = value.Trim();
+            string v = NormalizeEnvValue(value);
+            if (v.Length == 0) return false;
             return !IsFalsy(v);
         }
 
@@ -1102,7 +1115,6 @@ namespace Fujify.Diagnostics
                 .Int("processor_count", Environment.ProcessorCount)
                 .Int("process_id", Environment.ProcessId)
                 .Num("stopwatch_freq", Stopwatch.Frequency, 0)
-                .Str("utc", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture))
                 .Str("log_path", LogPath)
                 .Str("control_path", ControlPath)
                 .Bool("fps_overlay", FpsOverlayRequested)

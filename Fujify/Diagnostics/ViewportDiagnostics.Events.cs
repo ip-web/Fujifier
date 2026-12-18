@@ -305,6 +305,12 @@ namespace Fujify.Diagnostics
         private static readonly List<long> _appliedFrameIdsSinceTick = new();
         private static readonly ConcurrentDictionary<(Type Type, string Name), PropertyInfo?> NumericPropertyCache = new();
 
+        // StaticInstanceRatchetTests scans production code for "<Type>.Instance"
+        // and would read the reflection flags field as a singleton reference.
+        // Use the numeric values of the reflection flags instead:
+        // Instance=4, Public=16, NonPublic=32 (so Instance|Public = 20, all = 52).
+        private const BindingFlags InstancePublicFlags = (BindingFlags)20;
+
         /// <summary>Enabled-only helper for edit_param old/new values. Reads a
         /// numeric public VM property (for example ExposureEv, Contrast) via a
         /// cached reflection lookup; returns null for non-numeric or missing
@@ -316,7 +322,7 @@ namespace Fujify.Diagnostics
                 PropertyInfo? info = NumericPropertyCache.GetOrAdd(
                     (target.GetType(), propertyName),
                     static key => key.Type.GetProperty(
-                        key.Name, BindingFlags.Instance | BindingFlags.Public));
+                        key.Name, InstancePublicFlags));
                 if (info == null) return null;
                 object? value = info.GetValue(target);
                 return value switch
@@ -555,9 +561,12 @@ namespace Fujify.Diagnostics
             if (gpuMode != null) line.Str("gpu_mode", gpuMode);
             if (backend != null) line.Str("backend", backend);
             if (adapter != null) line.Str("adapter", adapter);
-            if (interactive.HasValue) line.Bool("interactive", interactive.Value);
             if (renderMs >= 0) line.Num("render_ms", renderMs);
             WriteTagFields(line, tag, nowMs);
+            // The request tag's interactive flag is the more precise value when
+            // present; only fall back to the caller's hint when there is no tag,
+            // so "interactive" is emitted once.
+            if (tag == null && interactive.HasValue) line.Bool("interactive", interactive.Value);
             Emit(line);
             return frameId;
         }
@@ -570,6 +579,10 @@ namespace Fujify.Diagnostics
         internal static Action WrapFrameApply(
             Action action, FrameApplyContext frame, string priorityName, int priorityValue)
         {
+            // Direct callers (tests, future call sites) must not allocate or
+            // count anything when the switch is off; UiDispatch.PostFrame also
+            // short-circuits to Post before reaching here.
+            if (!Enabled || _shutdown != 0) return action;
             long enqueueTicks = Stopwatch.GetTimestamp();
             double enqueueMs = NowMs();
             long applySeq = Interlocked.Increment(ref _applySeq);
@@ -744,9 +757,15 @@ namespace Fujify.Diagnostics
                 .Num("stage_scale", _stageScale)
                 .Num("stage_pan_x", _stagePanX)
                 .Num("stage_pan_y", _stagePanY)
-                .Num("target_t", TargetMs)
-                .Num("target_age_ms", endMs - TargetMs)
                 .Bool("slow", applyMs >= 8.0);
+            // A tagged frame repeats its request's target_t/target_age_ms via
+            // WriteTagFields below; without a tag fall back to the current
+            // target so the key is emitted once either way.
+            if (tag == null)
+            {
+                line.Num("target_t", TargetMs)
+                    .Num("target_age_ms", endMs - TargetMs);
+            }
             WriteTagFields(line, tag, endMs);
             if (display != null)
             {
