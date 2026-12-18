@@ -1,6 +1,6 @@
 # Rebases the vendored GreyCard copy onto a newer source checkout and
 # re-applies patches 0001, 0002, 0004, 0005, 0006, 0010, 0013, 0014,
-# 0016, 0018–0028. Patches 0003, 0007, 0008, 0009, 0011, 0012, 0015 and
+# 0016, 0018–0029. Patches 0003, 0007, 0008, 0009, 0011, 0012, 0015 and
 # 0017 are the FFI's own plumbing and are not applied to the vendored
 # crates.
 #
@@ -77,7 +77,8 @@ $patches = @(
     "0025-camera-calibration.patch",
     "0026-point-color.patch",
     "0027-lens-number-validation.patch",
-    "0028-viewport-pass-a-cache-and-roi.patch"
+    "0028-viewport-pass-a-cache-and-roi.patch",
+    "0029-viewport-bgra-output-and-readback-reuse.patch"
 )
 foreach ($name in $patches) {
     $patch = Join-Path $root "native/greycard_ffi/patches/$name"

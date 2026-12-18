@@ -288,6 +288,11 @@ struct Params {
     // sRGB-encoded LUT output after the strength blend, before the
     // decode and the curves (`fujifilm::apply_color_chrome`).
     fuji_cc: vec4<f32>,
+    // In x 1 when the target is read back in BGRA order: the host's
+    // bitmap is Bgra8888, so the fragment entries swap the red and
+    // blue lanes at their final writes (`GcViewportInfo.format` 2).
+    // Zero for every other draw, whose read is RGBA.
+    out_bgra: vec4<f32>,
 };
 
 // A local adjustment: its look's parameters as the global ones are
@@ -1327,7 +1332,11 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (p.tile.w > 0.5 && !overlaid) {
         discard;
     }
-    return vec4<f32>(d, scope_weight(count, weights));
+    var out = d;
+    if (p.out_bgra.x > 0.5) {
+        out = d.bgr;
+    }
+    return vec4<f32>(out, scope_weight(count, weights));
 }
 // [fs-main-end]
 // The two-pass viewport's second pass: the view and the final look on
@@ -1487,7 +1496,7 @@ fn fs_split(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (p.tile.w > 0.5 && !overlaid) {
         discard;
     }
-    return vec4<f32>(d, 1.0);
+    return vec4<f32>(select(d, d.bgr, p.out_bgra.x > 0.5), 1.0);
 }
 
 // The scopes weighed by a mask: its coverage in the alpha, which the

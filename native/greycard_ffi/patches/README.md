@@ -242,10 +242,27 @@ vendored tree is the copy's current state with these patches already applied.
   unchanged. Regression tests in `split_tests.rs`; the vendored sweep's
   two dropped-field patterns (S24/S26) are repaired so the crate's tests
   build again.
+- `0029-viewport-bgra-output-and-readback-reuse.patch` — the viewport
+  frame comes back in the host bitmap's BGRA order, and the read-back
+  staging buffer is reused. `greycard-viewport` adds `out_bgra` to the
+  shader's `Params` (a vec4 at the end, x the flag) and swaps red and blue
+  at the two final fragment writes (`fs_main` after the develop marker and
+  `fs_split`; the intermediate and the sharpen's luminance target are not
+  swapped). `Renderer::set_out_bgra` marks the target for a redraw when it
+  changes; `read_back_into_within` maps one persistent staging buffer into
+  the caller's rows, so no per-frame buffer or intermediate image is
+  allocated. FFI: `gc_viewport_render` sets the flag, advertises
+  `GcViewportInfo.format = 2` (`GC_VIEWPORT_PIXEL_FORMAT_BGRA8`) and fills
+  the caller's buffer directly. The ABI version stays 10: the struct
+  layout and every signature are unchanged. `format` is the contract a
+  host reads; one that ignores it and treats the bytes as RGBA would show
+  red and blue exchanged, so the C# mirror refuses a frame whose format is
+  not 2. Regression tests in `bgra_tests.rs` (the swap and the reused
+  staging buffer).
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013, 0014, 0015,
-0016, 0017, 0018, 0019, 0020, 0021, 0022, 0023, 0024, 0025, 0026, 0027 or 0028 loses its marker on an upstream bump. 0003,
+0016, 0017, 0018, 0019, 0020, 0021, 0022, 0023, 0024, 0025, 0026, 0027, 0028 or 0029 loses its marker on an upstream bump. 0003,
 0007, 0008, 0009, 0011, 0012, 0015 and 0017 are the FFI itself and are
 covered by their exports and markers; 0013, 0014, 0018, 0019, 0020, 0021, 0022 and
 0023 carry both vendored-crate and FFI changes.
