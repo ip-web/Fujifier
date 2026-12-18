@@ -830,6 +830,8 @@ namespace Fujify.ViewModels
                 var prev = _selectedPhoto;
                 if (SetProperty(ref _selectedPhoto, value))
                 {
+                    // Frames still in flight belong to the previous photo.
+                    ResetViewportPresentationEpoch();
                     // Undo coalescing is per photo. Without this reset a
                     // same-named edit on the newly selected photo could fall
                     // inside the previous photo's 600 ms group window, skip
@@ -4838,6 +4840,7 @@ namespace Fujify.ViewModels
         private CancellationTokenSource? _zoomRoiRefreshCts;
         private volatile bool _roiRefreshInFlight;
         private volatile bool _roiRefreshPending;
+        private long _lastPanChromeTicks;
         private (int X, int Y, int Width, int Height)? _lastRoiFrameRect;
         internal (int X, int Y, int Width, int Height)? LastRoiFrameRectForTests =>
             _lastRoiFrameRect;
@@ -5214,6 +5217,8 @@ namespace Fujify.ViewModels
                                 ViewportDiagnostics.MarkApplyDropped("stale_generation");
                                 return;
                             }
+                            _viewportPresentationGate.MarkPresented(
+                                Volatile.Read(ref _viewportEpoch), gen);
                             RoiLeft = x0; RoiTop = y0; RoiWidth = cw; RoiHeight = ch;
                             long diagBmpStart = ViewportDiagnostics.BeginBitmapWrite();
                             RoiPreviewBitmap = CreateWriteableBitmap(rendered);
@@ -5321,6 +5326,8 @@ namespace Fujify.ViewModels
                                 ViewportDiagnostics.MarkApplyDropped("stale_generation");
                                 return;
                             }
+                            _viewportPresentationGate.MarkPresented(
+                                Volatile.Read(ref _viewportEpoch), gen);
                             long diagBmpStart = ViewportDiagnostics.BeginBitmapWrite();
                             PreviewBitmap = GetOrCreateDragWriteableBitmap(rendered);
                             ViewportDiagnostics.EndBitmapWrite(diagBmpStart);
@@ -5796,6 +5803,7 @@ namespace Fujify.ViewModels
                 _lastRoiFrameRect = null;
                 return;
             }
+            long viewEpoch = Volatile.Read(ref _viewportEpoch);
             var raw = _activeFullRaw;
             var photo = SelectedPhoto;
             if (raw == null || photo == null || !string.Equals(_activeDecodedPath, photo.FilePath, StringComparison.OrdinalIgnoreCase))
@@ -6021,10 +6029,20 @@ namespace Fujify.ViewModels
                     return;
                 }
 
-                var histL = BuildHistogramPolygon(rendered.HistLuma);
-                var histR = BuildHistogramPolygon(rendered.HistR);
-                var histG = BuildHistogramPolygon(rendered.HistG);
-                var histB = BuildHistogramPolygon(rendered.HistB);
+                // Pan frames are view-only: histogram polygons, scopes and the
+                // timing strip are rate-capped and the final exact frame (or a
+                // slow-enough interval) refreshes them.
+                long chromeTicks = Environment.TickCount64;
+                bool updateChrome = !viewOnly || chromeTicks - Volatile.Read(ref _lastPanChromeTicks) >= 100;
+                Points? histL = null, histR = null, histG = null, histB = null;
+                if (updateChrome)
+                {
+                    histL = BuildHistogramPolygon(rendered.HistLuma);
+                    histR = BuildHistogramPolygon(rendered.HistR);
+                    histG = BuildHistogramPolygon(rendered.HistG);
+                    histB = BuildHistogramPolygon(rendered.HistB);
+                    Interlocked.Exchange(ref _lastPanChromeTicks, chromeTicks);
+                }
 
                 FrameApplyContext diagApply = default;
                 if (ViewportDiagnostics.Enabled)
@@ -6035,11 +6053,35 @@ namespace Fujify.ViewModels
                 }
                 UiDispatch.PostFrame(() =>
                 {
-                    if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
+                    if (SelectedPhoto != photo)
                     {
                         ViewportDiagnostics.MarkApplyDropped("stale_generation");
-                        frameHost?.ReleaseFrame(frame, interactive: false, ViewportHostRole.Roi);
+                        frameHost?.ReleaseFrame(frame, interactive: viewOnly, ViewportHostRole.Roi);
                         return;
+                    }
+                    if (viewOnly)
+                    {
+                        // A view-only (pan) frame is useful even though the
+                        // pointer moved on: it is anchored at its own ROI and
+                        // the stage matrix supplies the exact shift. Reject it
+                        // only if a newer view frame was already presented.
+                        if (!_viewportPresentationGate.TryAccept(viewEpoch, gen))
+                        {
+                            ViewportDiagnostics.MarkApplyDropped("stale_generation");
+                            frameHost?.ReleaseFrame(frame, interactive: true, ViewportHostRole.Roi);
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
+                        {
+                            ViewportDiagnostics.MarkApplyDropped("stale_generation");
+                            frameHost?.ReleaseFrame(frame, interactive: false, ViewportHostRole.Roi);
+                            return;
+                        }
+                        _viewportPresentationGate.MarkPresented(
+                            Volatile.Read(ref _viewportEpoch), gen);
                     }
 
                     long diagBmpStart = ViewportDiagnostics.BeginBitmapWrite();
@@ -6059,22 +6101,56 @@ namespace Fujify.ViewModels
                     {
                         ViewportDiagnostics.NoteApplyDisplay(CreateApplyDisplayInfo(
                             "roi", overlayX, overlayY, overlayWidth, overlayHeight,
-                            rendered.Width, rendered.Height));
+                        rendered.Width, rendered.Height));
                     }
-                    HistLumaPoints = histL;
-                    HistRedPoints = histR;
-                    HistGreenPoints = histG;
-                    HistBluePoints = histB;
-                    UpdateScopeSource(rendered);
+                    int curX, curY, curW, curH;
+                    lock (_ctsLock)
+                    {
+                        curX = _roiPxX; curY = _roiPxY; curW = _roiPxW; curH = _roiPxH;
+                    }
+                    bool exactView = viewOnly && !overscanned && !IsFitZoom &&
+                                     overlayX == curX && overlayY == curY &&
+                                     overlayWidth == curW && overlayHeight == curH;
+                    if (!updateChrome && exactView)
+                    {
+                        // The idle exact frame finishes the rate-capped panel
+                        // even when it arrives inside the 100 ms window.
+                        histL = BuildHistogramPolygon(rendered.HistLuma);
+                        histR = BuildHistogramPolygon(rendered.HistR);
+                        histG = BuildHistogramPolygon(rendered.HistG);
+                        histB = BuildHistogramPolygon(rendered.HistB);
+                        updateChrome = true;
+                        Interlocked.Exchange(ref _lastPanChromeTicks, Environment.TickCount64);
+                    }
+                    if (updateChrome && histL != null && histR != null && histG != null && histB != null)
+                    {
+                        HistLumaPoints = histL;
+                        HistRedPoints = histR;
+                        HistGreenPoints = histG;
+                        HistBluePoints = histB;
+                        UpdateScopeSource(rendered);
+                    }
                     // Copied into the bitmap (and the scope source, if it
                     // kept the pixels): the buffer can go back, and its
                     // exact histogram is made from it off this thread.
-                    frameHost?.ReleaseFrame(frame, interactive: false, ViewportHostRole.Roi);
-                    RenderTimingText = compare
-                        ? $"Original Crop • {sw.ElapsedMilliseconds} ms"
-                        : hosted
-                            ? $"{ActiveFilmName} (GPU viewport) • {sw.ElapsedMilliseconds} ms"
-                            : $"{ActiveFilmName} (Viewport) • {sw.ElapsedMilliseconds} ms";
+                    frameHost?.ReleaseFrame(
+                        frame, interactive: viewOnly && !exactView, ViewportHostRole.Roi);
+                    if (updateChrome && !viewOnly)
+                    {
+                        RenderTimingText = compare
+                            ? $"Original Crop • {sw.ElapsedMilliseconds} ms"
+                            : hosted
+                                ? $"{ActiveFilmName} (GPU viewport) • {sw.ElapsedMilliseconds} ms"
+                                : $"{ActiveFilmName} (Viewport) • {sw.ElapsedMilliseconds} ms";
+                    }
+                    else if (updateChrome && viewOnly && exactView)
+                    {
+                        RenderTimingText = compare
+                            ? $"Original Crop • {sw.ElapsedMilliseconds} ms"
+                            : hosted
+                                ? $"{ActiveFilmName} (GPU viewport) • {sw.ElapsedMilliseconds} ms"
+                                : $"{ActiveFilmName} (Viewport) • {sw.ElapsedMilliseconds} ms";
+                    }
                 }, diagApply);
             }
             catch (OperationCanceledException) { }
@@ -6460,6 +6536,8 @@ namespace Fujify.ViewModels
                         frameHost?.ReleaseFrame(frame, interactive: false, ViewportHostRole.Fit);
                         return;
                     }
+                    _viewportPresentationGate.MarkPresented(
+                        Volatile.Read(ref _viewportEpoch), gen);
 
                     long diagBmpStart = ViewportDiagnostics.BeginBitmapWrite();
                     var wb = GetOrCreateSettleWriteableBitmap(rendered);

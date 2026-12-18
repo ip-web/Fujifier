@@ -194,6 +194,7 @@ namespace Fujify.Views
                     ViewportDiagnostics.RafTick(
                         tick, interval, clock.TotalMilliseconds,
                         _diagLayoutPassCounter, _diagLayoutLastMs);
+                    OnDiagViewportTick();
                 }
             }
             catch (Exception ex)

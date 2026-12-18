@@ -45,30 +45,28 @@ namespace Fujify.Common
             Dispatcher.UIThread.Post(action);
         }
 
-        /// <summary>Posts a frame-apply action with the same dispatcher
-        /// priority <see cref="Post"/> has always used. With diagnostics off
-        /// this is exactly <see cref="Post"/>; with them on it only wraps the
-        /// action to log enqueue/queue delay/apply timing around the unchanged
-        /// dispatch. The priority is logged (Avalonia 12's
-        /// <c>Dispatcher.Post(Action)</c> uses <c>default(DispatcherPriority)</c>,
-        /// which is <see cref="DispatcherPriority.Default"/>, value 0) and is
-        /// never modified by diagnostics.</summary>
+        /// <summary>Posts a frame-apply action at <see cref="DispatcherPriority.Normal"/>
+        /// so pointer input (Input=-1) and background work cannot starve the
+        /// presentation of a completed frame. With diagnostics off the original
+        /// action is posted unchanged; with them on the action is wrapped only
+        /// to log enqueue/queue delay/apply timing.</summary>
         internal static void PostFrame(Action action, in FrameApplyContext frame)
         {
+            Action<Action>? post = PostOverrideForTests;
             if (!ViewportDiagnostics.Enabled)
             {
-                Post(action);
+                if (post != null) post(action);
+                else Dispatcher.UIThread.Post(action, DispatcherPriority.Normal);
                 return;
             }
             Action wrapped = ViewportDiagnostics.WrapFrameApply(
-                action, frame, DispatcherPriority.Default.ToString(), DispatcherPriority.Default.Value);
-            Action<Action>? post = PostOverrideForTests;
+                action, frame, DispatcherPriority.Normal.ToString(), DispatcherPriority.Normal.Value);
             if (post != null)
             {
                 post(wrapped);
                 return;
             }
-            Dispatcher.UIThread.Post(wrapped);
+            Dispatcher.UIThread.Post(wrapped, DispatcherPriority.Normal);
         }
 
         internal static Task InvokeAsync(Action action)

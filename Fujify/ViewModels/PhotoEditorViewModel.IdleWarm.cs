@@ -530,6 +530,9 @@ namespace Fujify.ViewModels
             HistRedPoints = _fitFrameHistR;
             HistGreenPoints = _fitFrameHistG;
             HistBluePoints = _fitFrameHistB;
+            _viewportPresentationGate.MarkPresented(
+                Volatile.Read(ref _viewportEpoch),
+                Interlocked.Read(ref _renderGeneration));
             if (ViewportDiagnostics.Enabled)
             {
                 ViewportDiagnostics.FitCacheApplied(

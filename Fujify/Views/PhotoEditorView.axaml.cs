@@ -190,12 +190,14 @@ namespace Fujify.Views
                 onBeginSlide: () =>
                 {
                     _boundVm?.BeginInteractiveEdit();
+                    RequestViewportRefresh();
                     EnterSliderSoloMode(_sliderScrollGuard?.ActiveSlider);
                 },
                 onEndSlide: () =>
                 {
                     ExitSliderSoloMode();
                     _boundVm?.EndInteractiveEdit();
+                    RequestViewportRefresh();
                 });
             AddHandler(PointerPressedEvent, InspectorSlider_PointerPressed, RoutingStrategies.Tunnel);
             AddHandler(PointerReleasedEvent, InspectorSlider_PointerReleased, RoutingStrategies.Tunnel);
@@ -343,6 +345,7 @@ namespace Fujify.Views
             if (e.ClickCount != 2)
             {
                 _boundVm?.BeginInteractiveEdit();
+                RequestViewportRefresh();
                 if (e.Pointer.Type != PointerType.Touch)
                 {
                     EnterSliderSoloMode(slider);
@@ -363,12 +366,14 @@ namespace Fujify.Views
         {
             ExitSliderSoloMode();
             _boundVm?.EndInteractiveEdit();
+            RequestViewportRefresh();
         }
 
         private void InspectorSlider_PointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
         {
             ExitSliderSoloMode();
             _boundVm?.EndInteractiveEdit();
+            RequestViewportRefresh();
         }
 
         private void EnterSliderSoloMode(Slider? slider)
@@ -663,6 +668,7 @@ namespace Fujify.Views
 
         private void OnDataContextChanged(object? sender, EventArgs e)
         {
+            _boundVm?.SetViewportRefreshRequester(null);
             if (_boundVm != null)
             {
                 _boundVm.PropertyChanged -= OnViewModelPropertyChanged;
@@ -673,6 +679,7 @@ namespace Fujify.Views
             {
                 _boundVm.PropertyChanged += OnViewModelPropertyChanged;
                 _boundVm.MaskOverlayInvalidated += UpdateMaskOverlay;
+                _boundVm.SetViewportRefreshRequester(RequestViewportRefresh);
             }
             _lastRefWidth = 0;
             _lastRefHeight = 0;
@@ -703,7 +710,7 @@ namespace Fujify.Views
             }
             else if (e.PropertyName is nameof(PhotoEditorViewModel.PreviewBitmap))
             {
-                if (IsEffectivelyVisible)
+                if (IsEffectivelyVisible && (_boundVm == null || !_boundVm.IsInteractiveViewportActive))
                 {
                     SyncViewportTransform(anchorToCenterOnZoomChange: false);
                 }
@@ -1650,8 +1657,7 @@ namespace Fujify.Views
                 double dy = Math.Abs(e.Delta.Y) > 1e-4 ? e.Delta.Y : e.Delta.X;
                 _panY += dy * scrollStep;
                 ClampPan(vpW, vpH, refW, refH, _appliedScale);
-                ApplyMatrix(_appliedScale, _panX, _panY, refreshImageOverlays: false);
-                NotifyViewportRoi(vpW, vpH, refW, refH, _appliedScale);
+                MarkViewportPanTarget(_panX, _panY);
                 e.Handled = true;
                 return;
             }
@@ -1661,8 +1667,7 @@ namespace Fujify.Views
                 double dx = Math.Abs(e.Delta.X) > Math.Abs(e.Delta.Y) ? e.Delta.X : e.Delta.Y;
                 _panX += dx * scrollStep;
                 ClampPan(vpW, vpH, refW, refH, _appliedScale);
-                ApplyMatrix(_appliedScale, _panX, _panY, refreshImageOverlays: false);
-                NotifyViewportRoi(vpW, vpH, refW, refH, _appliedScale);
+                MarkViewportPanTarget(_panX, _panY);
                 e.Handled = true;
                 return;
             }
@@ -1837,6 +1842,7 @@ namespace Fujify.Views
             }
 
             if (!_panGesture.TryBegin(e.Pointer.Id, vpPos, _panX, _panY)) return;
+            RequestViewportRefresh();
             // Capture on press, before the three-pixel drag threshold, so a short
             // press released outside the viewport still delivers its release here.
             e.Pointer.Capture(_viewportHost);
@@ -2089,8 +2095,7 @@ namespace Fujify.Views
             _panX = panX;
             _panY = panY;
             ClampPan(vpW, vpH, refWPan, refHPan, _appliedScale);
-            ApplyMatrix(_appliedScale, _panX, _panY, refreshImageOverlays: false);
-            NotifyViewportRoi(vpW, vpH, refWPan, refHPan, _appliedScale);
+            MarkViewportPanTarget(_panX, _panY);
             e.Handled = true;
         }
 
@@ -2164,7 +2169,12 @@ namespace Fujify.Views
             var finishedHandle = _activeCropHandle;
             bool wasCropDrag = finishedHandle != CropDragHandle.None;
             bool wasActive = _panGesture.IsPointerDown || wasCropDrag;
+            if (_panGesture.IsPointerDown || _viewportStageDirty)
+            {
+                FlushViewportStageTarget();
+            }
             _panGesture.Reset();
+            if (wasActive) RequestViewportRefresh();
             _activeCropHandle = CropDragHandle.None;
             SetViewportCursor(Cursor.Default);
             if (wasActive && pointer != null)
