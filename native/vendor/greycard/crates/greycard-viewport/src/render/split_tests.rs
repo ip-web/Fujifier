@@ -465,9 +465,10 @@ fn pass_a_shades_the_shown_region_at_100_percent() {
 /// The region-limited pass A draws the same picture as the full-source
 /// one. The full-source reference is the same view into a target large
 /// enough that the whole source is shown (no region is taken), the
-/// window compared where the two map to the same source position: at
-/// 1:1 the target pixels are whole source pixels, so they are the same
-/// arithmetic.
+/// window compared where the two map to the same source position, so
+/// pass B reads the same intermediate positions: exact bilinear
+/// sampling, the minified footprint, a magnified block and cubic taps,
+/// and a region clamped at the source's edges.
 #[test]
 fn the_region_limited_pass_a_is_the_full_one() {
     let Some((device, queue)) = crate::testing::device("the pass A region parity check") else {
@@ -477,28 +478,48 @@ fn the_region_limited_pass_a_is_the_full_one() {
     let (w, h) = (image.width as u32, image.height as u32);
     let fujifilm = Arc::new(FujifilmFinish::new(synthetic_table(17), 0.85, true));
     let base = view_of(&image, &Edit::default(), fujifilm);
-    let mut split = Renderer::new(&device, &queue);
-    split.upload(&Halves::from_image(&image, None));
     let (tw, th) = (80u32, 60u32);
-    for (name, center) in [
-        ("centered", (w as f32 / 2.0, h as f32 / 2.0)),
-        ("corner", (12.0, 8.0)),
-        ("other corner", (w as f32 - 5.0, h as f32 - 3.0)),
-    ] {
+    // The exact views first, then the resampled ones whose reads reach
+    // past one intermediate texel: the footprint mean below 1:1, the
+    // magnified block's snap, and cubic sampling.
+    let cases = [
+        ("centered", 1.0, false, false, (w as f32 / 2.0, h as f32 / 2.0)),
+        ("corner", 1.0, false, false, (12.0, 8.0)),
+        ("other corner", 1.0, false, false, (w as f32 - 5.0, h as f32 - 3.0)),
+        ("minified 0.75", 0.75, false, false, (w as f32 / 2.0 + 0.5, h as f32 / 2.0 + 0.5)),
+        ("2:1 block", 2.0, true, false, (w as f32 / 2.0 + 0.5, h as f32 / 2.0 - 0.5)),
+        ("cubic", 1.0, false, true, (w as f32 / 2.0 + 0.5, h as f32 / 2.0 + 0.5)),
+    ];
+    for (name, zoom, blocks, cubic, center) in cases {
+        // A fresh renderer a case: an earlier case's whole-source
+        // intermediate would satisfy the key (the center is not in it)
+        // and the window would not draw pass A at all.
+        let mut split = Renderer::new(&device, &queue);
+        split.upload(&Halves::from_image(&image, None));
         let view = View {
+            zoom,
+            blocks,
+            cubic,
             center,
             ..base.clone()
         };
-        // Big enough that the source is wholly shown: no region is taken.
-        let bw = 2 * (center.0.max(w as f32 - center.0).ceil() as u32) + 2;
-        let bh = 2 * (center.1.max(h as f32 - center.1).ceil() as u32) + 2;
         let (small, _) = split
             .render_split(tw, th, &view)
             .expect("the split takes the window");
+        assert_eq!(split.split_a_draws(), 1, "{name}: pass A drew once");
+        let region = split.split_a_region().expect("a region");
+        assert!(
+            region.2 < w && region.3 < h,
+            "{name}: pass A shaded the whole source: {region:?}"
+        );
         let small_px = read(&split, &small);
+        // Big enough that the source is wholly shown: no region is taken.
+        let bw = 2 * (center.0.max(w as f32 - center.0) * zoom).ceil() as u32 + 2;
+        let bh = 2 * (center.1.max(h as f32 - center.1) * zoom).ceil() as u32 + 2;
         let (big, _) = split
             .render_split(bw, bh, &view)
             .expect("the split takes the whole source");
+        assert_eq!(split.split_a_draws(), 2, "{name}: the reference drew pass A");
         assert_eq!(
             split.split_a_region(),
             Some((0, 0, w, h)),

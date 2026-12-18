@@ -1,5 +1,5 @@
 diff --git a/greycard-master/crates/greycard-viewport/src/render/draw.rs b/greycard-master/crates/greycard-viewport/src/render/draw.rs
-index 93086d0..275c23f 100644
+index 93086d0..397dd48 100644
 --- a/greycard-master/crates/greycard-viewport/src/render/draw.rs
 +++ b/greycard-master/crates/greycard-viewport/src/render/draw.rs
 @@ -5,6 +5,24 @@ use super::*;
@@ -56,7 +56,7 @@ index 93086d0..275c23f 100644
      fn pass_a_view(v: &View, w: u32, h: u32) -> View {
          View {
              zoom: 1.0,
-@@ -1475,26 +1497,133 @@ impl Renderer {
+@@ -1475,26 +1497,135 @@ impl Renderer {
              mask_alone: false,
              weigh_by: None,
              source_turn: 0,
@@ -136,8 +136,10 @@ index 93086d0..275c23f 100644
 +    /// - `local_ab`'s 5x5 box (`MEAN_RADIUS = 2`) reads `floor(s) - 2` to
 +    ///   `floor(s) + 2`, so up to 3 source pixels from `s`;
 +    /// - the picture's bilinear read reaches 1;
-+    /// - the guide, detail, sharpen and range planes are read at the
-+    ///   pixel and the Fujifilm LUT by node: pointwise, no halo.
++    /// - the guide, detail, sharpen and range planes are separate
++    ///   full-size textures, point-sampled at the pixel (the guide and
++    ///   planes bilinearly, one texel at most); the Fujifilm LUT is read
++    ///   by node. None of them is the intermediate, so none needs halo.
 +    ///
 +    /// Pass B, on the intermediate:
 +    /// - its bilinear read reaches 1;
@@ -192,7 +194,7 @@ index 93086d0..275c23f 100644
          let texture = self.device.create_texture(&gpu::TextureDescriptor {
              label: Some("viewport developed"),
              size: gpu::Extent3d {
-@@ -1517,10 +1646,13 @@ impl Renderer {
+@@ -1517,10 +1648,13 @@ impl Renderer {
              // submission: one render covering the whole of a large
              // frame can stall a mobile driver's queue with no error,
              // and every strip is the same arithmetic over its rows.
@@ -210,7 +212,7 @@ index 93086d0..275c23f 100644
                  let mut encoder =
                      self.device
                          .create_command_encoder(&gpu::CommandEncoderDescriptor {
-@@ -1533,7 +1665,7 @@ impl Renderer {
+@@ -1533,7 +1667,7 @@ impl Renderer {
                      Some((source, (w, h))),
                      Through::AfterDisplay,
                      Part {
@@ -219,7 +221,7 @@ index 93086d0..275c23f 100644
                          layer: Layer::Both,
                          tile: (0, 0),
                          view: Some((w, h)),
-@@ -1546,7 +1678,8 @@ impl Renderer {
+@@ -1546,7 +1680,8 @@ impl Renderer {
          }
          self.split_a_draws += 1;
          self.split_tex = Some(texture.clone());
@@ -229,7 +231,7 @@ index 93086d0..275c23f 100644
          Some(texture)
      }
  
-@@ -1555,6 +1688,12 @@ impl Renderer {
+@@ -1555,6 +1690,12 @@ impl Renderer {
          self.split_a_draws
      }
  
@@ -242,7 +244,7 @@ index 93086d0..275c23f 100644
      /// Whether the single-pass stage was built: false for
      /// [`Renderer::new_split`], whose only path is the two passes.
      pub fn has_single_pass(&self) -> bool {
-@@ -1582,7 +1721,6 @@ impl Renderer {
+@@ -1582,7 +1723,6 @@ impl Renderer {
              return None;
          }
          self.sync_fujifilm(v);
@@ -250,7 +252,7 @@ index 93086d0..275c23f 100644
          let same = !self.redraw
              && self
                  .drawn
-@@ -1593,9 +1731,6 @@ impl Renderer {
+@@ -1593,9 +1733,6 @@ impl Renderer {
          }
          self.redraw = false;
          self.drawn = Some((width, height, v.clone()));
@@ -260,7 +262,7 @@ index 93086d0..275c23f 100644
          let target = match &self.target {
              Some(t) if t.width() == width && t.height() == height => t.clone(),
              _ => {
-@@ -1604,7 +1739,7 @@ impl Renderer {
+@@ -1604,7 +1741,7 @@ impl Renderer {
                  t
              }
          };
@@ -387,10 +389,10 @@ index ee3004d..0e30779 100644
              sampler,
              source: None,
 diff --git a/greycard-master/crates/greycard-viewport/src/render/split_tests.rs b/greycard-master/crates/greycard-viewport/src/render/split_tests.rs
-index fb9d120..1ae1888 100644
+index fb9d120..6164d63 100644
 --- a/greycard-master/crates/greycard-viewport/src/render/split_tests.rs
 +++ b/greycard-master/crates/greycard-viewport/src/render/split_tests.rs
-@@ -348,3 +348,175 @@ fn the_strips_of_a_tall_frame_are_the_single_pass() {
+@@ -348,3 +348,196 @@ fn the_strips_of_a_tall_frame_are_the_single_pass() {
      eprintln!("tall frame in strips: max {max} codes, mean {mean:.4}");
      assert!(max <= 1, "the strips differ by {max} codes (mean {mean:.4})");
  }
@@ -511,9 +513,10 @@ index fb9d120..1ae1888 100644
 +/// The region-limited pass A draws the same picture as the full-source
 +/// one. The full-source reference is the same view into a target large
 +/// enough that the whole source is shown (no region is taken), the
-+/// window compared where the two map to the same source position: at
-+/// 1:1 the target pixels are whole source pixels, so they are the same
-+/// arithmetic.
++/// window compared where the two map to the same source position, so
++/// pass B reads the same intermediate positions: exact bilinear
++/// sampling, the minified footprint, a magnified block and cubic taps,
++/// and a region clamped at the source's edges.
 +#[test]
 +fn the_region_limited_pass_a_is_the_full_one() {
 +    let Some((device, queue)) = crate::testing::device("the pass A region parity check") else {
@@ -523,28 +526,48 @@ index fb9d120..1ae1888 100644
 +    let (w, h) = (image.width as u32, image.height as u32);
 +    let fujifilm = Arc::new(FujifilmFinish::new(synthetic_table(17), 0.85, true));
 +    let base = view_of(&image, &Edit::default(), fujifilm);
-+    let mut split = Renderer::new(&device, &queue);
-+    split.upload(&Halves::from_image(&image, None));
 +    let (tw, th) = (80u32, 60u32);
-+    for (name, center) in [
-+        ("centered", (w as f32 / 2.0, h as f32 / 2.0)),
-+        ("corner", (12.0, 8.0)),
-+        ("other corner", (w as f32 - 5.0, h as f32 - 3.0)),
-+    ] {
++    // The exact views first, then the resampled ones whose reads reach
++    // past one intermediate texel: the footprint mean below 1:1, the
++    // magnified block's snap, and cubic sampling.
++    let cases = [
++        ("centered", 1.0, false, false, (w as f32 / 2.0, h as f32 / 2.0)),
++        ("corner", 1.0, false, false, (12.0, 8.0)),
++        ("other corner", 1.0, false, false, (w as f32 - 5.0, h as f32 - 3.0)),
++        ("minified 0.75", 0.75, false, false, (w as f32 / 2.0 + 0.5, h as f32 / 2.0 + 0.5)),
++        ("2:1 block", 2.0, true, false, (w as f32 / 2.0 + 0.5, h as f32 / 2.0 - 0.5)),
++        ("cubic", 1.0, false, true, (w as f32 / 2.0 + 0.5, h as f32 / 2.0 + 0.5)),
++    ];
++    for (name, zoom, blocks, cubic, center) in cases {
++        // A fresh renderer a case: an earlier case's whole-source
++        // intermediate would satisfy the key (the center is not in it)
++        // and the window would not draw pass A at all.
++        let mut split = Renderer::new(&device, &queue);
++        split.upload(&Halves::from_image(&image, None));
 +        let view = View {
++            zoom,
++            blocks,
++            cubic,
 +            center,
 +            ..base.clone()
 +        };
-+        // Big enough that the source is wholly shown: no region is taken.
-+        let bw = 2 * (center.0.max(w as f32 - center.0).ceil() as u32) + 2;
-+        let bh = 2 * (center.1.max(h as f32 - center.1).ceil() as u32) + 2;
 +        let (small, _) = split
 +            .render_split(tw, th, &view)
 +            .expect("the split takes the window");
++        assert_eq!(split.split_a_draws(), 1, "{name}: pass A drew once");
++        let region = split.split_a_region().expect("a region");
++        assert!(
++            region.2 < w && region.3 < h,
++            "{name}: pass A shaded the whole source: {region:?}"
++        );
 +        let small_px = read(&split, &small);
++        // Big enough that the source is wholly shown: no region is taken.
++        let bw = 2 * (center.0.max(w as f32 - center.0) * zoom).ceil() as u32 + 2;
++        let bh = 2 * (center.1.max(h as f32 - center.1) * zoom).ceil() as u32 + 2;
 +        let (big, _) = split
 +            .render_split(bw, bh, &view)
 +            .expect("the split takes the whole source");
++        assert_eq!(split.split_a_draws(), 2, "{name}: the reference drew pass A");
 +        assert_eq!(
 +            split.split_a_region(),
 +            Some((0, 0, w, h)),

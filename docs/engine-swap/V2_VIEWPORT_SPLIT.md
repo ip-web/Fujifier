@@ -125,7 +125,7 @@ The `redraw` flag still redraws pass B; it no longer drops pass A.
 
 Stage 2 also limits pass A's draw to the source the target shows, plus a
 halo derived from the reads' kernels and some overscan: at 100 % in a
-1600x1000 window on a 60 MP source, pass A shades about 2.8 MP instead of
+1600x1000 window on a 60 MP source, pass A shades about 2.54 MP (2012x1262) instead of
 60 MP. The region is cached, so a small pan draws nothing and a far one
 redraws only the new region. Fit views (the whole source shown) keep the
 full-source path. Pass A's draw count is exposed for the tests.

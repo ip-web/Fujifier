@@ -1573,8 +1573,10 @@ impl Renderer {
     /// - `local_ab`'s 5x5 box (`MEAN_RADIUS = 2`) reads `floor(s) - 2` to
     ///   `floor(s) + 2`, so up to 3 source pixels from `s`;
     /// - the picture's bilinear read reaches 1;
-    /// - the guide, detail, sharpen and range planes are read at the
-    ///   pixel and the Fujifilm LUT by node: pointwise, no halo.
+    /// - the guide, detail, sharpen and range planes are separate
+    ///   full-size textures, point-sampled at the pixel (the guide and
+    ///   planes bilinearly, one texel at most); the Fujifilm LUT is read
+    ///   by node. None of them is the intermediate, so none needs halo.
     ///
     /// Pass B, on the intermediate:
     /// - its bilinear read reaches 1;
