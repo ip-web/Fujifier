@@ -40,6 +40,8 @@ namespace Fujify.Tests
     [Trait("Category", "Fast")]
     public class GreyCardViewportHostTests
     {
+        private const long Gib = 1024L * 1024 * 1024;
+
         private static GreyCardNative.GreyCardViewportPlan Plan(
             GreyCardNative.GreyCardViewportMode mode, string reason = "test reason",
             GreyCardNative.GreyCardViewportIntermediate? intermediate = null)
@@ -72,6 +74,8 @@ namespace Fujify.Tests
             public bool SourceOk = true;
             public bool ViewOk = true;
             public int FailCreateSingleOnce;
+            public int FailCreateOnce;
+            public int FailSourceOnce;
 
             public int AdapterCalls;
             public int PlanCalls;
@@ -92,6 +96,9 @@ namespace Fujify.Tests
             public uint LastCreateMode;
             public uint LastSourceWidth;
             public uint LastSourceHeight;
+            // Weak on purpose: a fake that held the uploaded array would keep
+            // it alive and break AnUploadedSourceIsNotRetainedByTheSlot.
+            public WeakReference? LastSourceRgb;
             public int LastTargetWidth;
             public int LastTargetHeight;
             public float LastZoom;
@@ -126,6 +133,13 @@ namespace Fujify.Tests
             {
                 CreateCalls++;
                 LastCreateMode = mode;
+                if (FailCreateOnce > 0)
+                {
+                    FailCreateOnce--;
+                    viewport = IntPtr.Zero;
+                    error = "out of device memory";
+                    return GreyCardNative.ErrNotImplemented;
+                }
                 if (FailCreateSingleOnce > 0 && mode == (uint)GreyCardNative.GreyCardViewportMode.SinglePass)
                 {
                     FailCreateSingleOnce--;
@@ -165,8 +179,15 @@ namespace Fujify.Tests
                 SetSourceCalls++;
                 LastSourceWidth = (uint)width;
                 LastSourceHeight = (uint)height;
+                LastSourceRgb = new WeakReference(rgb);
                 SourceEntered?.Set();
                 SourceGate?.Wait(5000);
+                if (FailSourceOnce > 0)
+                {
+                    FailSourceOnce--;
+                    error = "out of device memory";
+                    return false;
+                }
                 error = string.Empty;
                 return SourceOk;
             }
@@ -294,10 +315,41 @@ namespace Fujify.Tests
             public void Dispose() => _disposed.TrySetResult();
         }
 
+        /// <summary>Stage 4a: fixed memory numbers and how often the host
+        /// asked for them.</summary>
+        private sealed class FakeMemoryProbe : IViewportMemoryProbe
+        {
+            public ViewportMemorySnapshot Snapshot = new(0, 0, 0, "fake");
+            public int Calls;
+            public string? LastAdapterName;
+            public GreyCardNative.GreyCardViewportAdapterType LastAdapterType;
+
+            public ViewportMemorySnapshot Query(
+                string? adapterName,
+                GreyCardNative.GreyCardViewportBackend backend,
+                GreyCardNative.GreyCardViewportAdapterType adapterType)
+            {
+                Calls++;
+                LastAdapterName = adapterName;
+                LastAdapterType = adapterType;
+                return Snapshot;
+            }
+        }
+
         private static void SetField(object target, string name, object? value) =>
             target.GetType()
                 .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!
                 .SetValue(target, value);
+
+        private static string DescribeCache(ViewportSourceCache cache)
+        {
+            var parts = new List<string>();
+            foreach (var entry in cache.SnapshotForTests())
+            {
+                parts.Add($"{entry.Key}={entry.Bytes}B@{entry.LastUsed}");
+            }
+            return string.Join(" | ", parts);
+        }
 
         private static void ReplaceActiveImages(
             PhotoEditorViewModel vm, IOpenImage preview, IOpenImage full) =>
@@ -1660,18 +1712,26 @@ namespace Fujify.Tests
         }
 
         /// <summary>
-        /// Part 2: the default resident budget is the remaining safety net now
-        /// that the source caps are gone, so it must cover a 61 MP source on a
-        /// desktop GPU (at least 3 GiB discrete) and still be useful on an
-        /// integrated adapter (at least 1.5 GiB).
+        /// Stage 4a: the live budget covers a 60 MP source on a desktop GPU
+        /// (well past the old 3 GiB discrete / 1.5 GiB integrated defaults)
+        /// and comes from the injected memory snapshot, not a constant.
         /// </summary>
         [Theory]
-        [InlineData(2, 3221225472L)] // discrete: 3 GiB
-        [InlineData(1, 1610612736L)] // integrated: 1.5 GiB
-        public async Task TheDefaultMemoryBudgetCoversTheLargeSource(
-            int typeCode, long atLeastBytes)
+        [InlineData(2, 10871635968L)] // discrete: 87.5% of 7 GiB free + 25% of 16 GiB
+        [InlineData(1, 6576668672L)]  // integrated: 87.5% of min(7, 16) GiB
+        public async Task TheLiveMemoryBudgetCoversTheLargeSource(
+            int typeCode, long expectedBytes)
         {
-            var (host, api, _) = Create(preference: ViewportRenderingPreference.Gpu);
+            var api = new FakeApi();
+            var engine = new FakeEngine();
+            var probe = new FakeMemoryProbe
+            {
+                Snapshot = new ViewportMemorySnapshot(8 * Gib, 1 * Gib, 16 * Gib, "fake")
+            };
+            using var host = new GreyCardViewportHost(
+                api, engine, preferTwoPass: false, ViewportRenderingPreference.Gpu,
+                memoryBudgetBytes: 0, session: new ViewportSessionSafety(),
+                memoryProbe: probe);
             api.Adapter = api.Adapter! with
             {
                 Type = (GreyCardNative.GreyCardViewportAdapterType)typeCode
@@ -1679,9 +1739,268 @@ namespace Fujify.Tests
             try
             {
                 Assert.NotNull((await WarmRenderAsync(host, Request())).Frame);
-                Assert.True(host.MemoryBudgetBytes >= atLeastBytes,
-                    $"the adapter type {typeCode} resolved a {host.MemoryBudgetBytes} byte budget, " +
-                    $"expected at least {atLeastBytes}");
+                Assert.Equal(expectedBytes, host.MemoryBudgetBytes);
+                Assert.Equal("fake", host.MemoryBudgetSource);
+                Assert.Equal(1, probe.Calls);
+                Assert.Equal("Fake GPU", probe.LastAdapterName);
+                Assert.Equal(
+                    (GreyCardNative.GreyCardViewportAdapterType)typeCode,
+                    probe.LastAdapterType);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task TheMemoryQueryRunsOncePerHostLifetime()
+        {
+            var api = new FakeApi();
+            var engine = new FakeEngine();
+            var probe = new FakeMemoryProbe
+            {
+                Snapshot = new ViewportMemorySnapshot(8 * Gib, 1 * Gib, 16 * Gib, "fake")
+            };
+            using var host = new GreyCardViewportHost(
+                api, engine, preferTwoPass: false, ViewportRenderingPreference.Gpu,
+                memoryBudgetBytes: 0, session: new ViewportSessionSafety(),
+                memoryProbe: probe);
+            try
+            {
+                Assert.NotNull((await WarmRenderAsync(
+                    host, RoleRequest(ViewportHostRole.Fit, "fit", 100, 80))).Frame);
+                Assert.NotNull((await WarmRenderAsync(
+                    host, RoleRequest(ViewportHostRole.Roi, "roi", 100, 80))).Frame);
+                Assert.NotNull((await WarmRenderAsync(host, Request())).Frame);
+                Assert.Equal(1, probe.Calls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task TheMemoryQueryIsRepeatedAfterEvictionPressure()
+        {
+            var api = new FakeApi { MemoryPerViewport = 100L * 1024 };
+            var engine = new FakeEngine();
+            var probe = new FakeMemoryProbe
+            {
+                // 300 KiB of slots plus the CPU share: two 100 KiB viewports
+                // with their sources are already over it, so the second warm
+                // evicts.
+                Snapshot = new ViewportMemorySnapshot(200L * 1024, 0, 0, "fake")
+            };
+            using var host = new GreyCardViewportHost(
+                api, engine, preferTwoPass: false, ViewportRenderingPreference.Gpu,
+                memoryBudgetBytes: 0, session: new ViewportSessionSafety(),
+                memoryProbe: probe);
+            try
+            {
+                Assert.NotNull((await WarmRenderAsync(
+                    host, RoleRequest(ViewportHostRole.Fit, "fit", 100, 80))).Frame);
+                int callsAfterFirst = probe.Calls;
+                Assert.Equal(1, callsAfterFirst);
+                Assert.NotNull((await WarmRenderAsync(
+                    host, RoleRequest(ViewportHostRole.Roi, "roi", 200, 160))).Frame);
+                Assert.True(host.Evictions >= 1);
+                // The next enforce re-reads the live picture; the throttle
+                // keeps it off every frame, so wait it out first.
+                await Task.Delay(GreyCardViewportHost.BudgetRefreshMinIntervalMs + 100);
+                Assert.NotNull((await WarmRenderAsync(host, Request())).Frame);
+                Assert.True(probe.Calls > callsAfterFirst,
+                    $"the budget was not re-queried after eviction pressure: calls={probe.Calls} " +
+                    $"queries={host.BudgetQueries} pending={host.BudgetRefreshPendingForTests} " +
+                    $"source={host.MemoryBudgetSource} evictions={host.Evictions}");
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task TheOldDefaultsRemainOnlyWhenNothingIsQueryable()
+        {
+            var api = new FakeApi();
+            var engine = new FakeEngine();
+            var probe = new FakeMemoryProbe { Snapshot = ViewportMemorySnapshot.Unknown };
+            using var host = new GreyCardViewportHost(
+                api, engine, preferTwoPass: false, ViewportRenderingPreference.Gpu,
+                memoryBudgetBytes: 0, session: new ViewportSessionSafety(),
+                memoryProbe: probe);
+            try
+            {
+                Assert.NotNull((await WarmRenderAsync(host, Request())).Frame);
+                Assert.Equal(
+                    ViewportMemoryBudget.Fallback(
+                        GreyCardNative.GreyCardViewportAdapterType.Discrete),
+                    host.MemoryBudgetBytes);
+                Assert.Equal("fallback", host.MemoryBudgetSource);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task ACreateFailureEvictsTheOtherViewportAndRetriesOnce()
+        {
+            var api = new FakeApi();
+            var engine = new FakeEngine();
+            using var host = new GreyCardViewportHost(
+                api, engine, preferTwoPass: false, ViewportRenderingPreference.Gpu,
+                memoryBudgetBytes: 0, session: new ViewportSessionSafety(),
+                memoryProbe: new FakeMemoryProbe
+                {
+                    Snapshot = new ViewportMemorySnapshot(8 * Gib, 1 * Gib, 16 * Gib, "fake")
+                });
+            try
+            {
+                Assert.NotNull((await WarmRenderAsync(
+                    host, RoleRequest(ViewportHostRole.Fit, "fit", 100, 80))).Frame);
+                api.FailCreateOnce = 1;
+                ViewportHostResult retried = await WarmRenderAsync(
+                    host, RoleRequest(ViewportHostRole.Roi, "roi", 200, 160));
+                Assert.True(retried.Frame != null,
+                    $"frame null: fallback={retried.FallbackReason} warming={retried.Warming} " +
+                    $"superseded={retried.Superseded} pressure={host.PressureEvictions} " +
+                    $"retries={host.AllocationRetries} creates={api.CreateCalls} " +
+                    $"destroys={api.DestroyCalls} source={api.SetSourceCalls} " +
+                    $"failed={host.FailedReason}");
+                Assert.Equal(1, host.PressureEvictions);
+                Assert.Equal(1, host.AllocationRetries);
+                Assert.Equal(1, host.AllocationRetrySuccesses);
+                Assert.Contains("allocation failed", host.LastPressureEvictionNote);
+                Assert.True(host.IsViewportWarm(ViewportHostRole.Roi));
+                Assert.False(host.IsViewportWarm(ViewportHostRole.Fit));
+                Assert.Null(host.FailedReason);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task AnUploadFailureEvictsTheOtherViewportAndRetriesOnce()
+        {
+            var api = new FakeApi();
+            var engine = new FakeEngine();
+            using var host = new GreyCardViewportHost(
+                api, engine, preferTwoPass: false, ViewportRenderingPreference.Gpu,
+                memoryBudgetBytes: 0, session: new ViewportSessionSafety(),
+                memoryProbe: new FakeMemoryProbe
+                {
+                    Snapshot = new ViewportMemorySnapshot(8 * Gib, 1 * Gib, 16 * Gib, "fake")
+                });
+            try
+            {
+                Assert.NotNull((await WarmRenderAsync(
+                    host, RoleRequest(ViewportHostRole.Fit, "fit", 100, 80))).Frame);
+                api.FailSourceOnce = 1;
+                ViewportHostResult retried = await WarmRenderAsync(
+                    host, RoleRequest(ViewportHostRole.Roi, "roi", 200, 160));
+                Assert.True(retried.Frame != null,
+                    $"frame null: fallback={retried.FallbackReason} warming={retried.Warming} " +
+                    $"superseded={retried.Superseded} pressure={host.PressureEvictions} " +
+                    $"retries={host.AllocationRetries} creates={api.CreateCalls} " +
+                    $"destroys={api.DestroyCalls} source={api.SetSourceCalls} " +
+                    $"failed={host.FailedReason}");
+                Assert.Equal(1, host.PressureEvictions);
+                Assert.Equal(1, host.AllocationRetries);
+                Assert.Equal(1, host.AllocationRetrySuccesses);
+                Assert.True(host.IsViewportWarm(ViewportHostRole.Roi));
+                Assert.False(host.IsViewportWarm(ViewportHostRole.Fit));
+                Assert.Null(host.FailedReason);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task AFailureWithNothingToEvictKeepsThePerImageLatch()
+        {
+            var api = new FakeApi();
+            var engine = new FakeEngine();
+            using var host = new GreyCardViewportHost(
+                api, engine, preferTwoPass: false, ViewportRenderingPreference.Gpu,
+                memoryBudgetBytes: 0, session: new ViewportSessionSafety(),
+                memoryProbe: new FakeMemoryProbe
+                {
+                    Snapshot = new ViewportMemorySnapshot(8 * Gib, 1 * Gib, 16 * Gib, "fake")
+                });
+            try
+            {
+                // No other slot exists to free: no retry, the per-image latch
+                // answers the next render without touching the engine.
+                api.FailSourceOnce = 1;
+                ViewportHostResult first =
+                    await WarmRenderAsync(host, Request(), CancellationToken.None);
+                Assert.Null(first.Frame);
+                Assert.Contains("could not be uploaded", first.FallbackReason);
+                Assert.Equal(0, host.PressureEvictions);
+                Assert.Equal(0, host.AllocationRetries);
+                int reads = engine.ReadCalls;
+                // The latch was consumed by that answer: the next frame asks
+                // for a warm instead of drawing, and does not develop.
+                ViewportHostResult second =
+                    await host.RenderAsync(Request(), CancellationToken.None);
+                Assert.True(second.Warming);
+                Assert.Equal(reads, engine.ReadCalls);
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task TheDevelopedSourceCacheIsEvictedBeforeAViewport()
+        {
+            var api = new FakeApi { MemoryPerViewport = 100L * 1024 };
+            var engine = new FakeEngine();
+            var cache = new ViewportSourceCache(1024 * 1024);
+            using var host = new GreyCardViewportHost(
+                api, engine, preferTwoPass: false, ViewportRenderingPreference.Gpu,
+                memoryBudgetBytes: 256L * 1024, session: new ViewportSessionSafety(),
+                sourceCache: cache);
+            try
+            {
+                Assert.NotNull((await WarmRenderAsync(
+                    host, RoleRequest(ViewportHostRole.Fit, "fit", 100, 80))).Frame);
+                Assert.NotNull((await WarmRenderAsync(
+                    host, RoleRequest(ViewportHostRole.Roi, "roi", 100, 80))).Frame);
+                // The two 100 KiB viewports fit the 256 KiB budget; the cached
+                // source (charged once, at the cache) does not: the cache goes
+                // first and the viewports stay.
+                Assert.True(cache.Count == 0,
+                    $"count={cache.Count} bytes={cache.Bytes} budget={cache.BudgetBytes} " +
+                    $"resident={host.ResidentBytes} hostBudget={host.MemoryBudgetBytes} " +
+                    $"entries={DescribeCache(cache)}");
+                Assert.Equal(0, host.Evictions);
+                Assert.True(host.IsViewportWarm(ViewportHostRole.Fit));
+                Assert.True(host.IsViewportWarm(ViewportHostRole.Roi));
+            }
+            finally { host.Dispose(); }
+        }
+
+        [Fact]
+        public async Task ACacheHitReusesTheDevelopedSourceWithoutDevelopingAgain()
+        {
+            var api = new FakeApi();
+            var engine = new FakeEngine();
+            var cache = new ViewportSourceCache(1024 * 1024);
+            using var host = new GreyCardViewportHost(
+                api, engine, preferTwoPass: false, ViewportRenderingPreference.Gpu,
+                memoryBudgetBytes: 0, session: new ViewportSessionSafety(),
+                memoryProbe: new FakeMemoryProbe
+                {
+                    Snapshot = new ViewportMemorySnapshot(8 * Gib, 1 * Gib, 16 * Gib, "fake")
+                },
+                sourceCache: cache);
+            try
+            {
+                var first = RoleRequest(ViewportHostRole.Fit, "fit", 100, 80);
+                Assert.NotNull((await WarmRenderAsync(host, first)).Frame);
+                Assert.Equal(1, engine.ReadCalls);
+                Assert.Equal(1, cache.Count);
+                float[] developed = (float[])api.LastSourceRgb!.Target!;
+                Assert.NotNull(developed);
+
+                // The same file reopened: a new source identity, the same
+                // image, size and development, so the cached source is the
+                // one to upload.
+                var reopened = first with { SourceIdentity = "fit-reopened" };
+                Assert.NotNull((await WarmRenderAsync(host, reopened)).Frame);
+
+                Assert.Equal(1, engine.ReadCalls); // no second develop
+                Assert.Equal(1, cache.Hits);
+                Assert.Same(developed, api.LastSourceRgb!.Target);
             }
             finally { host.Dispose(); }
         }

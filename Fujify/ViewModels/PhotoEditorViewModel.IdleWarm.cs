@@ -18,6 +18,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
@@ -46,6 +47,7 @@ namespace Fujify.ViewModels
         private int _idleWarmRuns;
         private int _idleWarmSkips;
         private int _idleWarmRunning;
+        private long _neighborPrefetchTouches;
 
         // The last fit-view frame and the exact state it was drawn for. The
         // bitmap is an owner like the preview: the retiree never releases it
@@ -71,6 +73,8 @@ namespace Fujify.ViewModels
         internal Task? IdleWarmTaskForTests => _idleWarmTask;
         internal int IdleWarmRunsForTests => Volatile.Read(ref _idleWarmRuns);
         internal int IdleWarmSkipsForTests => Volatile.Read(ref _idleWarmSkips);
+        internal long NeighborPrefetchTouchesForTests =>
+            Interlocked.Read(ref _neighborPrefetchTouches);
         internal string? FitFrameKeyForTests => _fitFrameKey;
         internal WriteableBitmap? FitFrameBitmapForTests => _fitFrameBitmap;
 
@@ -341,13 +345,61 @@ namespace Fujify.ViewModels
                     generation, ViewportHostRole.Roi, interactive: false);
                 host.WarmInBackground(roiRequest);
                 await host.WaitForWarmAsync().WaitAsync(ct).ConfigureAwait(false);
+
+                // Stage 4c: the neighbours' already-developed sources are
+                // kept resident (and evicted first under pressure) while
+                // the user stays idle.
+                RetainNeighborViewportSources(host, ct);
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[PhotoEditor] idle warm failed: {ex.Message}");
+            }
         }
-        catch (OperationCanceledException) { }
-        catch (ObjectDisposedException) { }
-        catch (Exception ex)
+
+        /// <summary>
+        /// Stage 4c: marks the previous and next filmstrip images' cached
+        /// developed sources as recently used, so switching to a neighbour
+        /// finds its source resident instead of re-developing it. Only what
+        /// was already developed can be prefetched: a neighbour is not open,
+        /// and opening/decoding it on the idle path would compete with the
+        /// slider frames for the native gate. The touch runs inside the idle
+        /// warm task, so any interaction cancels it through the warm token.
+        /// </summary>
+        private void RetainNeighborViewportSources(
+            GreyCardViewportHost host, CancellationToken ct)
         {
-            Debug.WriteLine($"[PhotoEditor] idle warm failed: {ex.Message}");
-        }
+            if (ct.IsCancellationRequested) return;
+            EditorPhotoItem? photo = SelectedPhoto;
+            if (photo == null) return;
+            int index = Photos.IndexOf(photo);
+            if (index < 0) return;
+            if (!ViewportPrefetchPolicy.ShouldRetainNeighbors(
+                    hostAvailable: true,
+                    suspended: _viewportHostSuspended,
+                    hasSelection: true,
+                    decoding: IsDecoding,
+                    dragging: _isExplicitSliderDrag,
+                    cropMode: IsCropMode,
+                    comparing: IsComparingOriginal,
+                    beforeAfter: IsBeforeAfterActive,
+                    disposed: IsDisposed))
+            {
+                return;
+            }
+            var keys = new List<string>(Photos.Count);
+            foreach (EditorPhotoItem item in Photos) keys.Add(item.FilePath);
+            IReadOnlyList<string> neighbors =
+                ViewportPrefetchPolicy.NeighborImageKeys(keys, index);
+            if (neighbors.Count == 0) return;
+            // No live budget, no prefetch: the retention never outgrows what
+            // the host's memory query allowed the cache.
+            ViewportSourceCache? cache = host.SourceCacheForTests;
+            if (cache == null || cache.BudgetBytes <= 0) return;
+            int touched = cache.TouchImages(neighbors);
+            if (touched > 0) Interlocked.Add(ref _neighborPrefetchTouches, touched);
         }
 
         /// <summary>Renders the fit view through the host and stores it in the

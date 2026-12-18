@@ -43,6 +43,9 @@ namespace Fujify.ViewModels
     {
         private GreyCardViewportHost? _viewportHost;
         private bool _viewportHostResolved;
+        // Stage 4c: developed sources survive image switches (the host does
+        // not), so the previous/next filmstrip images can be warmed from it.
+        private readonly ViewportSourceCache _viewportSourceCache = new();
         private string _viewportHostStatus = string.Empty;
         private string? _viewportHostCpuReason;
         private bool _viewportHostSuspended;
@@ -65,6 +68,7 @@ namespace Fujify.ViewModels
         public bool HasViewportHostStatus => !string.IsNullOrEmpty(_viewportHostStatus);
 
         internal GreyCardViewportHost? ViewportHostForTests => _viewportHost;
+        internal ViewportSourceCache ViewportSourceCacheForTests => _viewportSourceCache;
 
         private bool EnsureViewportHost()
         {
@@ -86,7 +90,8 @@ namespace Fujify.ViewModels
             }
 
             GreyCardViewportHost? host = GreyCardViewportHost.TryCreate(
-                _renderEngineSeam, _settingsService?.Settings);
+                _renderEngineSeam, _settingsService?.Settings,
+                sourceCache: _viewportSourceCache);
             if (host == null)
             {
                 _viewportHostCpuReason = "GreyCard engine unavailable";
