@@ -190,14 +190,12 @@ namespace Fujify.Views
                 onBeginSlide: () =>
                 {
                     _boundVm?.BeginInteractiveEdit();
-                    RequestViewportRefresh();
                     EnterSliderSoloMode(_sliderScrollGuard?.ActiveSlider);
                 },
                 onEndSlide: () =>
                 {
                     ExitSliderSoloMode();
                     _boundVm?.EndInteractiveEdit();
-                    RequestViewportRefresh();
                 });
             AddHandler(PointerPressedEvent, InspectorSlider_PointerPressed, RoutingStrategies.Tunnel);
             AddHandler(PointerReleasedEvent, InspectorSlider_PointerReleased, RoutingStrategies.Tunnel);
@@ -345,7 +343,6 @@ namespace Fujify.Views
             if (e.ClickCount != 2)
             {
                 _boundVm?.BeginInteractiveEdit();
-                RequestViewportRefresh();
                 if (e.Pointer.Type != PointerType.Touch)
                 {
                     EnterSliderSoloMode(slider);
@@ -366,14 +363,12 @@ namespace Fujify.Views
         {
             ExitSliderSoloMode();
             _boundVm?.EndInteractiveEdit();
-            RequestViewportRefresh();
         }
 
         private void InspectorSlider_PointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
         {
             ExitSliderSoloMode();
             _boundVm?.EndInteractiveEdit();
-            RequestViewportRefresh();
         }
 
         private void EnterSliderSoloMode(Slider? slider)

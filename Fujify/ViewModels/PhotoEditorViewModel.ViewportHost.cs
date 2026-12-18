@@ -532,6 +532,7 @@ namespace Fujify.ViewModels
         private readonly object _hostDragTickLock = new();
         private TaskCompletionSource<bool>? _hostDragTickWaiter;
         private long _lastHostDragChromeTicks;
+        private long _latestCompletedHostDragGeneration = long.MinValue;
 
         internal bool HostDragActiveForTests => _hostDragActive;
         internal bool HostDragUsedForTests => _hostDragUsed;
@@ -553,6 +554,7 @@ namespace Fujify.ViewModels
             _hostDragActive = true;
             Interlocked.Exchange(ref _lastHostDragChromeTicks, 0);
             Interlocked.Exchange(ref _hostDragTickCount, 0);
+            Interlocked.Exchange(ref _latestCompletedHostDragGeneration, long.MinValue);
             lock (_hostDragTickLock)
             {
                 _hostDragTickWaiter = null;
@@ -939,6 +941,12 @@ namespace Fujify.ViewModels
             }
             int ms = (int)Math.Round(elapsedMs);
             ViewportHostRole role = roiBitmap ? ViewportHostRole.Roi : ViewportHostRole.Fit;
+            // Keep only the newest completed frame among those waiting for
+            // the UI thread. Older queued callbacks skip the bitmap copy and
+            // release their buffer immediately; this prevents a burst of
+            // stale applies between two render passes (which made the slider
+            // thumb and the image stutter once every frame was accepted).
+            Interlocked.Exchange(ref _latestCompletedHostDragGeneration, generation);
             FrameApplyContext diagApply = default;
             if (ViewportDiagnostics.Enabled)
             {
@@ -950,6 +958,12 @@ namespace Fujify.ViewModels
             }
             UiDispatch.PostFrame(() =>
             {
+                if (generation < Volatile.Read(ref _latestCompletedHostDragGeneration))
+                {
+                    ViewportDiagnostics.MarkApplyDropped("superseded_completed");
+                    host.ReleaseFrame(frame, interactive: true, role);
+                    return;
+                }
                 // An interactive tick bumps the content generation before the
                 // frame completes; that is expected. Accept the newest completed
                 // frame instead of discarding it, and let a newer presentation

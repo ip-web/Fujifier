@@ -91,10 +91,9 @@ namespace Fujify.Views
             PostViewportPump();
         }
 
-        /// <summary>Runs the pump after the animation-frame callback returns,
-        /// below the Render priority so it does not start GPU host work in the
-        /// middle of the compositor's pass, but above idle work so it is not
-        /// starved by the next frame.</summary>
+        /// <summary>Runs the pan pump after the animation-frame callback
+        /// returns, below the Render priority so it does not start host work
+        /// in the middle of the compositor's pass.</summary>
         private void PostViewportPump()
         {
             if (_viewportPumpPosted) return;
@@ -104,14 +103,7 @@ namespace Fujify.Views
                 _viewportPumpPosted = false;
                 PumpViewportFrame();
             }
-            if (Dispatcher.UIThread.CheckAccess())
-            {
-                Dispatcher.UIThread.Post(Run, DispatcherPriority.Loaded);
-            }
-            else
-            {
-                Dispatcher.UIThread.Post(Run, DispatcherPriority.Loaded);
-            }
+            Dispatcher.UIThread.Post(Run, DispatcherPriority.Loaded);
         }
 
         private void PumpViewportFrame()
@@ -135,11 +127,10 @@ namespace Fujify.Views
             }
             vm.OnViewportRefreshTick();
 
-            bool keep =
-                _viewportStageDirty ||
-                _panGesture.IsPointerDown ||
-                vm.IsInteractiveViewportActive ||
-                vm.HasPendingViewportRefreshWork;
+            // The pump belongs to pan only. Slider drags run their own host
+            // latest-wins loop; keeping a refresh-frame pump alive during a
+            // slider added dispatcher work and made the thumb itself lag.
+            bool keep = _viewportStageDirty || _panGesture.IsPointerDown;
             if (!keep)
             {
                 _viewportPumpActive = false;
@@ -149,14 +140,12 @@ namespace Fujify.Views
         }
 
         /// <summary>One display-refresh tick from the diagnostics RAF loop.
-        /// Runs the same pump as the production callback so pan and slider
-        /// stay tick-driven when the live trace is enabled.</summary>
+        /// Runs the same pan pump as the production callback so pan stays
+        /// tick-driven when the live trace is enabled.</summary>
         private void OnDiagViewportTick()
         {
             if (!_diagViewAttached || _boundVm == null) return;
             if (!_viewportPumpActive && !_panGesture.IsPointerDown &&
-                !_boundVm.IsInteractiveViewportActive &&
-                !_boundVm.HasPendingViewportRefreshWork &&
                 !_viewportStageDirty)
             {
                 return;
