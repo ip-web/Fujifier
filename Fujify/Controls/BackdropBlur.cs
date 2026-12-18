@@ -148,7 +148,15 @@ namespace Fujify.Controls
             if (GetBlocks(visual))
             {
                 Register(Blockers, visual);
-                WatchBounds(visual, static _ => ReapplyAll());
+                WatchBounds(visual, static changed =>
+                {
+                    // The handler stays subscribed after Blocks is cleared, so
+                    // re-check instead of trusting the registration.
+                    if (GetBlocks(changed))
+                    {
+                        ReapplyAll();
+                    }
+                });
             }
             else
             {
