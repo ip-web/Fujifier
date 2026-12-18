@@ -1,0 +1,580 @@
+/*
+ * This file is part of Fujify.
+ *
+ * Copyright (C) 2024 Isidore Paulin contact@ipweb.dev
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+using System;
+using Fujify.Services.PhotoEditor;
+using Fujify.Views;
+using Xunit;
+
+namespace Fujify.Tests
+{
+    /// <summary>
+    /// Stage 2: the pure viewport view arithmetic. Snapping rounds to whole
+    /// device pixels half away from zero; ROI derivation floors the origin and
+    /// ceils the far edge and stays identical to the existing view oracle;
+    /// frames carry the view they were drawn for and an ROI placement keeps
+    /// the rectangle it was rendered at while the stage matrix supplies the
+    /// exact pan difference. No Avalonia, no timers.
+    /// </summary>
+    [Trait("Category", "Fast")]
+    public class ViewportFrameMathTests
+    {
+        // ---- device pixel rounding ----------------------------------------
+
+        [Theory]
+        [InlineData(0.0, 1.0, 0.0)]
+        [InlineData(0.5, 1.0, 1.0)]
+        [InlineData(-0.5, 1.0, -1.0)]
+        [InlineData(1.5, 1.0, 2.0)]
+        [InlineData(2.5, 1.0, 3.0)]
+        [InlineData(-2.5, 1.0, -3.0)]
+        [InlineData(0.25, 2.0, 0.5)]
+        [InlineData(-0.25, 2.0, -0.5)]
+        [InlineData(0.75, 2.0, 1.0)]
+        [InlineData(1.25, 2.0, 1.5)]
+        [InlineData(0.25, 4.0, 0.25)]
+        [InlineData(1.0, 0.5, 2.0)]
+        [InlineData(1.0, 2.0, 1.0)]
+        [InlineData(1.0, 1.0, 1.0)]
+        public void SnapPan_RoundsHalfAwayFromZero_ToWholeDevicePixels(
+            double pan, double dpiScale, double expected)
+        {
+            Assert.Equal(expected, ViewportFrameMath.SnapPan(pan, dpiScale));
+            Assert.Equal(expected, ViewportFrameMath.SnapToDevicePixels(pan, dpiScale));
+        }
+
+        [Theory]
+        [InlineData(0.5, 1.0, 1)]
+        [InlineData(-0.5, 1.0, -1)]
+        [InlineData(1.5, 1.0, 2)]
+        [InlineData(2.5, 1.0, 3)]
+        [InlineData(-2.5, 1.0, -3)]
+        [InlineData(0.25, 2.0, 1)]
+        [InlineData(-0.25, 2.0, -1)]
+        [InlineData(0.75, 2.0, 2)]
+        [InlineData(1.25, 2.0, 3)]
+        [InlineData(-1.25, 2.0, -3)]
+        [InlineData(1.0, 0.5, 1)]
+        [InlineData(0.1, 1.0, 0)]
+        [InlineData(0.9, 1.0, 1)]
+        [InlineData(1.5, 2.0, 3)]
+        [InlineData(-1.5, 2.0, -3)]
+        public void DevicePixels_UsesTheSameHalfAwayFromZeroRule(
+            double dip, double dpiScale, int expected)
+        {
+            Assert.Equal(expected, ViewportFrameMath.DevicePixels(dip, dpiScale));
+        }
+
+        [Fact]
+        public void SnapPan_IsIdempotent_AndAgreesWithDevicePixels()
+        {
+            double[] values = { -3.3, -1.25, -0.5, -0.1, 0.0, 0.1, 0.5, 1.25, 2.5, 3.7 };
+            double[] scales = { 1.0, 2.0, 4.0 };
+            foreach (double dpi in scales)
+            {
+                foreach (double value in values)
+                {
+                    double snapped = ViewportFrameMath.SnapPan(value, dpi);
+                    Assert.Equal(snapped, ViewportFrameMath.SnapPan(snapped, dpi));
+                    Assert.Equal(
+                        ViewportFrameMath.DevicePixels(value, dpi),
+                        ViewportFrameMath.DevicePixels(snapped, dpi));
+                }
+            }
+        }
+
+        [Fact]
+        public void SnapAndDevicePixels_GuardNonFiniteInputsAndDegenerateDpi()
+        {
+            double[] badDpi = { 0.0, 0.01, -1.0, double.NaN, double.PositiveInfinity };
+            foreach (double dpi in badDpi)
+            {
+                Assert.Equal(1.25, ViewportFrameMath.SnapPan(1.25, dpi));
+                Assert.Equal(1.25, ViewportFrameMath.SnapToDevicePixels(1.25, dpi));
+                Assert.Equal(0, ViewportFrameMath.DevicePixels(1.25, dpi));
+            }
+
+            Assert.True(double.IsNaN(ViewportFrameMath.SnapPan(double.NaN, 1.0)));
+            Assert.True(double.IsNaN(ViewportFrameMath.SnapToDevicePixels(double.NaN, 1.0)));
+            Assert.Equal(double.PositiveInfinity, ViewportFrameMath.SnapPan(double.PositiveInfinity, 1.0));
+            Assert.Equal(double.NegativeInfinity, ViewportFrameMath.SnapPan(double.NegativeInfinity, 1.0));
+            Assert.Equal(0, ViewportFrameMath.DevicePixels(double.NaN, 1.0));
+            Assert.Equal(0, ViewportFrameMath.DevicePixels(double.PositiveInfinity, 1.0));
+        }
+
+        [Fact]
+        public void IntegerPansStayExactOnEveryWholeDpiScale()
+        {
+            foreach (double dpi in new[] { 1.0, 2.0, 3.0, 4.0 })
+            {
+                for (int pan = -8; pan <= 8; pan++)
+                {
+                    Assert.Equal(pan, ViewportFrameMath.SnapPan(pan, dpi));
+                    Assert.Equal((int)(pan * dpi), ViewportFrameMath.DevicePixels(pan, dpi));
+                }
+            }
+        }
+
+        // ---- residual source/device shift ---------------------------------
+
+        [Theory]
+        [InlineData(0.5, 1.0, 1)]
+        [InlineData(-0.5, 1.0, -1)]
+        [InlineData(2.5, 1.0, 3)]
+        [InlineData(-2.5, 1.0, -3)]
+        [InlineData(0.25, 2.0, 1)]
+        [InlineData(-0.25, 2.0, -1)]
+        [InlineData(0.75, 2.0, 2)]
+        [InlineData(-0.75, 2.0, -2)]
+        [InlineData(2.0, 1.25, 3)]
+        [InlineData(-2.0, 1.25, -3)]
+        [InlineData(1.0, 1.25, 1)]
+        [InlineData(1.0, 0.0, 0)]
+        [InlineData(0.5, 0.5, 0)]
+        public void RoundSourceDeltaToDevice_UsesTheUserZoomAndAwayFromZeroRounding(
+            double sourceDelta, double zoom, int expected)
+        {
+            Assert.Equal(expected, ViewportFrameMath.RoundSourceDeltaToDevice(sourceDelta, zoom));
+        }
+
+        [Fact]
+        public void RoundSourceDeltaToDevice_GuardsNonFiniteValues()
+        {
+            Assert.Equal(0, ViewportFrameMath.RoundSourceDeltaToDevice(double.NaN, 1.0));
+            Assert.Equal(0, ViewportFrameMath.RoundSourceDeltaToDevice(double.PositiveInfinity, 1.0));
+            Assert.Equal(0, ViewportFrameMath.RoundSourceDeltaToDevice(double.NegativeInfinity, 1.0));
+            Assert.Equal(0, ViewportFrameMath.RoundSourceDeltaToDevice(1.0, double.NaN));
+            Assert.Equal(0, ViewportFrameMath.RoundSourceDeltaToDevice(1.0, double.PositiveInfinity));
+        }
+
+        // ---- view delta and composition -----------------------------------
+
+        [Fact]
+        public void Between_ReportsScaleRatioAndDipPanOffset()
+        {
+            var from = new ViewportStageView(2.0, -40.0, 12.0, 1000.0, 800.0, 2.0);
+            var to = new ViewportStageView(3.0, -10.5, 5.0, 1000.0, 800.0, 2.0);
+
+            ViewportViewDelta delta = ViewportFrameMath.Between(from, to);
+
+            Assert.Equal(1.5, delta.ScaleRatio, 12);
+            Assert.Equal(29.5, delta.OffsetX, 12);
+            Assert.Equal(-7.0, delta.OffsetY, 12);
+            Assert.Equal(59, delta.DeviceX);
+            Assert.Equal(-14, delta.DeviceY);
+        }
+
+        [Fact]
+        public void Between_RoundsAHalfDeviceOffset_AwayFromZero()
+        {
+            var from = new ViewportStageView(1.0, 0.0, 0.0, 1000.0, 800.0, 2.0);
+            var to = new ViewportStageView(1.0, -0.25, 0.25, 1000.0, 800.0, 2.0);
+
+            ViewportViewDelta delta = ViewportFrameMath.Between(from, to);
+
+            Assert.Equal(-0.25, delta.OffsetX, 12);
+            Assert.Equal(0.25, delta.OffsetY, 12);
+            Assert.Equal(-1, delta.DeviceX);
+            Assert.Equal(1, delta.DeviceY);
+        }
+
+        [Fact]
+        public void Between_FallsBackForANonPositiveFromScaleOrDegenerateTargetDpi()
+        {
+            var zeroScale = new ViewportStageView(0.0, 4.0, -6.0, 1000.0, 800.0, 1.0);
+            var to = new ViewportStageView(2.0, 4.5, -5.5, 1000.0, 800.0, 1.0);
+            ViewportViewDelta delta = ViewportFrameMath.Between(zeroScale, to);
+            Assert.Equal(1.0, delta.ScaleRatio, 12);
+            Assert.Equal(0.5, delta.OffsetX, 12);
+            Assert.Equal(0.5, delta.OffsetY, 12);
+            Assert.Equal(1, delta.DeviceX);
+            Assert.Equal(1, delta.DeviceY);
+
+            // A target without a usable DPI scale uses DIPs as device pixels:
+            // +0.5 DIP rounds to one device pixel under half-away-from-zero.
+            var badDpi = new ViewportStageView(1.0, 0.0, 0.0, 1000.0, 800.0, 0.0);
+            var badTarget = new ViewportStageView(1.0, 0.5, -0.5, 1000.0, 800.0, 0.0);
+            ViewportViewDelta fallback = ViewportFrameMath.Between(badDpi, badTarget);
+            Assert.Equal(1, fallback.DeviceX);
+            Assert.Equal(-1, fallback.DeviceY);
+        }
+
+        [Fact]
+        public void Apply_ReconstructsTheTargetView_AndPreservesTheViewportFrame()
+        {
+            var from = new ViewportStageView(2.0, -40.0, 12.0, 1000.0, 800.0, 2.0);
+            var to = new ViewportStageView(3.0, -10.5, 5.0, 1000.0, 800.0, 2.0);
+
+            ViewportStageView applied = ViewportFrameMath.Apply(from, ViewportFrameMath.Between(from, to));
+
+            Assert.Equal(to.Scale, applied.Scale, 10);
+            Assert.Equal(to.PanX, applied.PanX, 10);
+            Assert.Equal(to.PanY, applied.PanY, 10);
+            Assert.Equal(from.ViewportW, applied.ViewportW);
+            Assert.Equal(from.ViewportH, applied.ViewportH);
+            Assert.Equal(from.DpiScale, applied.DpiScale);
+
+            // Identity delta: 1.0 ratio, zero offset, zero device shift.
+            ViewportViewDelta identity = ViewportFrameMath.Between(from, from);
+            Assert.Equal(1.0, identity.ScaleRatio, 12);
+            Assert.Equal(0.0, identity.OffsetX, 12);
+            Assert.Equal(0.0, identity.OffsetY, 12);
+            Assert.Equal(0, identity.DeviceX);
+            Assert.Equal(0, identity.DeviceY);
+            Assert.Equal(from, ViewportFrameMath.Apply(from, identity));
+        }
+
+        [Fact]
+        public void ConsecutiveViewDeltas_ComposeIntoTheDirectDelta()
+        {
+            var a = new ViewportStageView(1.25, -30.0, 18.0, 1600.0, 1000.0, 2.0);
+            var b = new ViewportStageView(2.5, -64.5, 9.5, 1600.0, 1000.0, 2.0);
+            var c = new ViewportStageView(1.0, 12.0, -22.0, 1600.0, 1000.0, 2.0);
+
+            ViewportViewDelta ab = ViewportFrameMath.Between(a, b);
+            ViewportViewDelta bc = ViewportFrameMath.Between(b, c);
+            ViewportViewDelta ac = ViewportFrameMath.Between(a, c);
+
+            ViewportStageView viaB = ViewportFrameMath.Apply(ViewportFrameMath.Apply(a, ab), bc);
+            ViewportStageView direct = ViewportFrameMath.Apply(a, ac);
+
+            Assert.Equal(direct.Scale, viaB.Scale, 10);
+            Assert.Equal(direct.PanX, viaB.PanX, 10);
+            Assert.Equal(direct.PanY, viaB.PanY, 10);
+            Assert.Equal(a.Scale * ab.ScaleRatio * bc.ScaleRatio, a.Scale * ac.ScaleRatio, 10);
+            Assert.Equal(ab.OffsetX + bc.OffsetX, ac.OffsetX, 10);
+            Assert.Equal(ab.OffsetY + bc.OffsetY, ac.OffsetY, 10);
+        }
+
+        // ---- ROI / clamp parity with the view oracle ----------------------
+
+        [Theory]
+        [InlineData(1000.0, 800.0, 4000, 3000, -100.0, -100.0, 1.0)]
+        [InlineData(1000.0, 800.0, 400, 300, 300.0, 250.0, 2.45)]
+        [InlineData(1000.0, 800.0, 4000, 3000, -300.0, -200.0, 4.0)]
+        [InlineData(1000.0, 800.0, 4000, 3000, -12.5, -33.25, 2.75)]
+        [InlineData(1600.0, 1000.0, 6000, 4000, -733.25, -120.5, 1.875)]
+        [InlineData(1000.0, 800.0, 400, 300, 200.0, 100.0, 5.0)]
+        [InlineData(1000.0, 800.0, 4000, 3000, 0.0, 0.0, 0.75)]
+        [InlineData(1000.0, 800.0, 4000, 3000, 1000.0, 800.0, 2.0)]
+        public void ComputeViewportRoi_MatchesTheExistingViewOracle_ForFractionalViews(
+            double vpW, double vpH, int refW, int refH,
+            double panX, double panY, double scale)
+        {
+            Assert.Equal(
+                PhotoEditorView.ComputeViewportRoi(vpW, vpH, refW, refH, panX, panY, scale),
+                ViewportFrameMath.ComputeViewportRoi(vpW, vpH, refW, refH, panX, panY, scale));
+        }
+
+        [Fact]
+        public void ComputeViewportRoi_FloorsTheOriginAndCeilsTheFarEdge()
+        {
+            // Window: x [5.2, 55.2), y [10.3, 50.3) in source pixels.
+            (int X, int Y, int Width, int Height) roi =
+                ViewportFrameMath.ComputeViewportRoi(100.0, 80.0, 1000, 800, -10.4, -20.6, 2.0);
+            Assert.Equal((5, 10, 51, 41), roi);
+
+            // Fit window: the whole image is the ROI, not a rounded subset.
+            double fit = PhotoEditorView.ComputeFitScale(1000, 800, 400, 300, isCropMode: false);
+            double fitPanX = (1000 - 400 * fit) * 0.5;
+            double fitPanY = (800 - 300 * fit) * 0.5;
+            Assert.Equal((0, 0, 400, 300),
+                ViewportFrameMath.ComputeViewportRoi(1000, 800, 400, 300, fitPanX, fitPanY, fit));
+
+            Assert.Equal((0, 0, 0, 0), ViewportFrameMath.ComputeViewportRoi(1000, 800, 0, 300, 0, 0, 1));
+            Assert.Equal((0, 0, 0, 0), ViewportFrameMath.ComputeViewportRoi(1000, 800, 400, 0, 0, 0, 1));
+            Assert.Equal((0, 0, 0, 0), ViewportFrameMath.ComputeViewportRoi(1000, 800, 400, 300, 0, 0, 0));
+        }
+
+        [Theory]
+        [InlineData(1000.0, 800.0, 400, 300, 123.0, -456.0, 1.0)]
+        [InlineData(1000.0, 800.0, 2000, 1000, 50.0, -500.0, 1.0)]
+        [InlineData(1000.0, 800.0, 2000, 1000, -5000.0, 5000.0, 1.0)]
+        [InlineData(1600.0, 1000.0, 4000, 3000, -733.25, -120.5, 1.875)]
+        [InlineData(1600.0, 1000.0, 4000, 3000, 20.0, -40.0, 0.75)]
+        [InlineData(1000.0, 800.0, 400, 300, 0.0, 0.0, 5.0)]
+        public void ClampPanOffset_MatchesTheExistingViewOracle(
+            double vpW, double vpH, int refW, int refH, double panX, double panY, double scale)
+        {
+            double oracleX = panX, oracleY = panY;
+            PhotoEditorView.ClampPanOffset(vpW, vpH, refW, refH, scale, ref oracleX, ref oracleY);
+            double mathX = panX, mathY = panY;
+            ViewportFrameMath.ClampPanOffset(vpW, vpH, refW, refH, scale, ref mathX, ref mathY);
+
+            Assert.Equal(oracleX, mathX);
+            Assert.Equal(oracleY, mathY);
+        }
+
+        [Fact]
+        public void ClampPanOffset_CentresASmallerImage_AndStopsAtTheImageEdges()
+        {
+            double x = 123, y = -456;
+            ViewportFrameMath.ClampPanOffset(1000, 800, 400, 300, 1.0, ref x, ref y);
+            Assert.Equal(300.0, x);
+            Assert.Equal(250.0, y);
+
+            x = 1.0;
+            y = 1.0;
+            ViewportFrameMath.ClampPanOffset(1000, 800, 2000, 1000, 1.0, ref x, ref y);
+            Assert.Equal(0.0, x);
+            Assert.Equal(0.0, y);
+
+            x = -5000.0;
+            y = 5000.0;
+            ViewportFrameMath.ClampPanOffset(1000, 800, 2000, 1000, 1.0, ref x, ref y);
+            Assert.Equal(-1000.0, x);
+            Assert.Equal(0.0, y);
+
+            x = 1000.0;
+            y = -5000.0;
+            ViewportFrameMath.ClampPanOffset(1000, 800, 2000, 1000, 1.0, ref x, ref y);
+            Assert.Equal(0.0, x);
+            Assert.Equal(-200.0, y);
+
+            // At exactly the viewport size the image is centred at zero.
+            x = 77;
+            y = -77;
+            ViewportFrameMath.ClampPanOffset(1000, 800, 1000, 800, 1.0, ref x, ref y);
+            Assert.Equal(0.0, x);
+            Assert.Equal(0.0, y);
+        }
+
+        // ---- view tags -----------------------------------------------------
+
+        [Fact]
+        public void FitAndRoiFactories_PopulateTheRenderedGeometryOfTheView()
+        {
+            ViewportViewTag fit = ViewportViewTag.Fit(
+                targetW: 640, targetH: 480, viewportPhysW: 1600, viewportPhysH: 1000,
+                zoom: 0.25, centerX: 3000, centerY: 2000,
+                editSeq: 7, requestSeq: 11, epoch: 3);
+
+            Assert.Equal(ViewportViewKind.Fit, fit.Kind);
+            Assert.Equal(0, fit.RoiX);
+            Assert.Equal(0, fit.RoiY);
+            Assert.Equal(640, fit.RoiW);
+            Assert.Equal(480, fit.RoiH);
+            Assert.Equal(640, fit.TargetW);
+            Assert.Equal(480, fit.TargetH);
+            Assert.Equal(0.25, fit.Zoom);
+            Assert.Equal(3000, fit.CenterX);
+            Assert.Equal(2000, fit.CenterY);
+            Assert.Equal(1600, fit.ViewportPhysW);
+            Assert.Equal(1000, fit.ViewportPhysH);
+            Assert.Equal(7, fit.EditSeq);
+            Assert.Equal(11, fit.RequestSeq);
+            Assert.Equal(3, fit.Epoch);
+
+            ViewportViewTag roi = ViewportViewTag.Roi(
+                roiX: 100, roiY: 200, roiW: 320, roiH: 240,
+                targetW: 640, targetH: 480,
+                viewportPhysW: 1600, viewportPhysH: 1000,
+                zoom: 0.5, centerX: 260, centerY: 320,
+                editSeq: 7, requestSeq: 12, epoch: 3);
+
+            Assert.Equal(ViewportViewKind.Roi, roi.Kind);
+            Assert.Equal(100, roi.RoiX);
+            Assert.Equal(200, roi.RoiY);
+            Assert.Equal(320, roi.RoiW);
+            Assert.Equal(240, roi.RoiH);
+            Assert.Equal(640, roi.TargetW);
+            Assert.Equal(480, roi.TargetH);
+            Assert.Equal(0.5, roi.Zoom);
+            Assert.Equal(260, roi.CenterX);
+            Assert.Equal(320, roi.CenterY);
+            Assert.Equal(1600, roi.ViewportPhysW);
+            Assert.Equal(1000, roi.ViewportPhysH);
+            Assert.Equal(7, roi.EditSeq);
+            Assert.Equal(12, roi.RequestSeq);
+            Assert.Equal(3, roi.Epoch);
+        }
+
+        [Fact]
+        public void SameFrameView_ComparesTheDrawnView_NotItsRequestIdentity()
+        {
+            ViewportViewTag baseline = ViewportViewTag.Roi(
+                100, 200, 320, 240, 640, 480, 1600, 1000, 0.5, 260, 320, 7, 12, 3);
+
+            Assert.True(baseline.SameFrameView(baseline));
+
+            // Request/edit/epoch identity is checked by IsExact / tracked by
+            // the scheduler; the frame view itself is the same.
+            Assert.True(baseline.SameFrameView(baseline with { RequestSeq = 13 }));
+            Assert.True(baseline.SameFrameView(baseline with { EditSeq = 8 }));
+            Assert.True(baseline.SameFrameView(baseline with { Epoch = 4 }));
+            Assert.True(baseline.SameFrameView(baseline with { CenterX = 999, CenterY = -999 }));
+
+            Assert.False(baseline.SameFrameView(baseline with { Kind = ViewportViewKind.Fit }));
+            Assert.False(baseline.SameFrameView(baseline with { RoiX = 101 }));
+            Assert.False(baseline.SameFrameView(baseline with { RoiY = 201 }));
+            Assert.False(baseline.SameFrameView(baseline with { RoiW = 321 }));
+            Assert.False(baseline.SameFrameView(baseline with { RoiH = 241 }));
+            Assert.False(baseline.SameFrameView(baseline with { TargetW = 641 }));
+            Assert.False(baseline.SameFrameView(baseline with { TargetH = 481 }));
+            Assert.False(baseline.SameFrameView(baseline with { Zoom = 0.50001 }));
+            Assert.False(baseline.SameFrameView(baseline with { ViewportPhysW = 1601 }));
+            Assert.False(baseline.SameFrameView(baseline with { ViewportPhysH = 1001 }));
+        }
+
+        [Fact]
+        public void SameFrameView_AllowsAZoomDifferenceInsideTheTolerance_AndRejectsPastIt()
+        {
+            ViewportViewTag baseline = ViewportViewTag.Fit(
+                640, 480, 1600, 1000, 0.5, 3000, 2000, 1, 2, 0);
+
+            Assert.True(baseline.SameFrameView(baseline with { Zoom = 0.5 + 5e-7 }));
+            Assert.False(baseline.SameFrameView(baseline with { Zoom = 0.5 + 5e-6 }));
+        }
+
+        [Fact]
+        public void SameView_MatchesGeometryAcrossSequences_ButStillChecksTheKind()
+        {
+            ViewportViewTag a = ViewportViewTag.Roi(
+                100, 200, 320, 240, 640, 480, 1600, 1000, 0.5, 260, 320, 1, 1, 0);
+            ViewportViewTag b = a with { EditSeq = 9, RequestSeq = 44, Epoch = 2, CenterX = 0, CenterY = 0 };
+
+            Assert.True(ViewportFrameMath.SameView(a, b));
+            Assert.False(ViewportFrameMath.SameView(a, b with { RoiX = 101 }));
+            Assert.False(ViewportFrameMath.SameView(a, b with { Zoom = 0.6 }));
+            Assert.False(ViewportFrameMath.SameView(a, b with { Kind = ViewportViewKind.Fit }));
+
+            ViewportViewTag fitA = ViewportViewTag.Fit(
+                640, 480, 1600, 1000, 0.5, 3000, 2000, 1, 1, 0);
+            ViewportViewTag fitB = fitA with { EditSeq = 5, RequestSeq = 8 };
+            Assert.True(ViewportFrameMath.SameView(fitA, fitB));
+
+            // A fit and an ROI that happen to cover the same target pixels are
+            // still different view kinds: the ROI overlay rect differs.
+            ViewportViewTag roiSameSize = ViewportViewTag.Roi(
+                0, 0, 640, 480, 640, 480, 1600, 1000, 0.5, 3000, 2000, 1, 2, 0);
+            Assert.False(fitA.SameFrameView(roiSameSize));
+            Assert.False(ViewportFrameMath.SameView(fitA, roiSameSize));
+        }
+
+        [Fact]
+        public void IsExact_RequiresEpochEditSequenceAndTheSameFrameView_ButNotRequestSeq()
+        {
+            ViewportViewTag target = ViewportViewTag.Roi(
+                100, 200, 320, 240, 640, 480, 1600, 1000, 0.5, 260, 320, 7, 20, 3);
+            ViewportViewTag frame = target with { RequestSeq = 12 };
+
+            Assert.True(ViewportFrameMath.IsExact(frame, target));
+
+            Assert.False(ViewportFrameMath.IsExact(frame with { Epoch = 2 }, target));
+            Assert.False(ViewportFrameMath.IsExact(frame with { EditSeq = 8 }, target));
+            Assert.False(ViewportFrameMath.IsExact(frame with { RoiX = 101 }, target));
+            Assert.False(ViewportFrameMath.IsExact(frame with { RoiY = 201 }, target));
+            Assert.False(ViewportFrameMath.IsExact(frame with { RoiW = 321 }, target));
+            Assert.False(ViewportFrameMath.IsExact(frame with { RoiH = 241 }, target));
+            Assert.False(ViewportFrameMath.IsExact(frame with { TargetW = 641 }, target));
+            Assert.False(ViewportFrameMath.IsExact(frame with { TargetH = 481 }, target));
+            Assert.False(ViewportFrameMath.IsExact(frame with { Zoom = 0.50001 }, target));
+            Assert.False(ViewportFrameMath.IsExact(frame with { ViewportPhysW = 1601 }, target));
+            Assert.False(ViewportFrameMath.IsExact(frame with { ViewportPhysH = 1001 }, target));
+
+            // A frame from an older edit has the same geometry but is not exact.
+            Assert.True(ViewportFrameMath.SameView(frame with { EditSeq = 6 }, target));
+            Assert.False(ViewportFrameMath.IsExact(frame with { EditSeq = 6 }, target));
+        }
+
+        // ---- frame placement under a newer view ---------------------------
+
+        [Fact]
+        public void PlaceFrame_KeepsTheRenderedRoi_AndReportsTheResidualShift()
+        {
+            ViewportViewTag frame = ViewportViewTag.Roi(
+                100, 200, 320, 240, 640, 480, 1600, 1000, 0.5, 260, 320, 7, 12, 3);
+            ViewportViewTag target = ViewportViewTag.Roi(
+                110, 190, 320, 240, 640, 480, 1600, 1000, 0.5, 270, 310, 7, 13, 3);
+
+            ViewportFramePlacement placement = ViewportFrameMath.PlaceFrame(frame, target, 1.0);
+
+            Assert.Equal(100, placement.Left);
+            Assert.Equal(200, placement.Top);
+            Assert.Equal(320, placement.Width);
+            Assert.Equal(240, placement.Height);
+            Assert.Equal(-10.0, placement.ShiftSourceX);
+            Assert.Equal(10.0, placement.ShiftSourceY);
+            Assert.Equal(-10, placement.ShiftDeviceX);
+            Assert.Equal(10, placement.ShiftDeviceY);
+        }
+
+        [Fact]
+        public void PlaceFrame_RoundsTheResidualDeviceShift_HalfAwayFromZero_AndUsesThePassedZoom()
+        {
+            ViewportViewTag frame = ViewportViewTag.Roi(
+                100, 200, 320, 240, 640, 480, 1600, 1000, 0.5, 260, 320, 7, 12, 3);
+
+            // -1 source pixel at 1.5 device pixels per source pixel: -1.5
+            // rounds away from zero to -2 device pixels. The target's own
+            // Zoom field is not the placement zoom.
+            ViewportViewTag half = ViewportViewTag.Roi(
+                101, 200, 320, 240, 640, 480, 1600, 1000, 0.25, 261, 320, 7, 13, 3);
+            ViewportFramePlacement p = ViewportFrameMath.PlaceFrame(frame, half, 1.5);
+            Assert.Equal(-1.0, p.ShiftSourceX);
+            Assert.Equal(0.0, p.ShiftSourceY);
+            Assert.Equal(-2, p.ShiftDeviceX);
+            Assert.Equal(0, p.ShiftDeviceY);
+
+            // -3 source pixels at 2.5: -7.5 rounds away from zero to -8.
+            ViewportViewTag far = ViewportViewTag.Roi(
+                103, 201, 320, 240, 640, 480, 1600, 1000, 0.5, 263, 321, 7, 14, 3);
+            ViewportFramePlacement q = ViewportFrameMath.PlaceFrame(frame, far, 2.5);
+            Assert.Equal(-3.0, q.ShiftSourceX);
+            Assert.Equal(-1.0, q.ShiftSourceY);
+            Assert.Equal(-8, q.ShiftDeviceX);
+            Assert.Equal(-3, q.ShiftDeviceY);
+
+            // +1 source pixel at 0.5 device pixels per source pixel: +0.5
+            // rounds away from zero to +1 device pixel.
+            ViewportViewTag closer = ViewportViewTag.Roi(
+                99, 200, 320, 240, 640, 480, 1600, 1000, 0.5, 259, 320, 7, 15, 3);
+            ViewportFramePlacement r = ViewportFrameMath.PlaceFrame(frame, closer, 0.5);
+            Assert.Equal(1.0, r.ShiftSourceX);
+            Assert.Equal(1, r.ShiftDeviceX);
+        }
+
+        [Fact]
+        public void PlaceFrame_AFitFrameCoversItsWholeTarget_EvenUnderAnRoiTarget()
+        {
+            ViewportViewTag fit = ViewportViewTag.Fit(
+                640, 480, 1600, 1000, 0.25, 3000, 2000, 7, 12, 3);
+            ViewportViewTag roi = ViewportViewTag.Roi(
+                10, 20, 100, 80, 320, 240, 1600, 1000, 0.5, 60, 60, 7, 13, 3);
+
+            ViewportFramePlacement placement = ViewportFrameMath.PlaceFrame(fit, roi, 2.0);
+
+            Assert.Equal(0, placement.Left);
+            Assert.Equal(0, placement.Top);
+            Assert.Equal(640, placement.Width);
+            Assert.Equal(480, placement.Height);
+            Assert.Equal(0.0, placement.ShiftSourceX);
+            Assert.Equal(0.0, placement.ShiftSourceY);
+            Assert.Equal(0, placement.ShiftDeviceX);
+            Assert.Equal(0, placement.ShiftDeviceY);
+
+            ViewportViewTag otherFit = ViewportViewTag.Fit(
+                320, 240, 1600, 1000, 0.125, 3000, 2000, 7, 13, 3);
+            ViewportFramePlacement fitOverFit = ViewportFrameMath.PlaceFrame(fit, otherFit, 0.5);
+            Assert.Equal(640, fitOverFit.Width);
+            Assert.Equal(480, fitOverFit.Height);
+            Assert.Equal(0.0, fitOverFit.ShiftSourceX);
+        }
+    }
+}
