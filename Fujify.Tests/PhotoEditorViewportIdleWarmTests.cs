@@ -19,6 +19,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -423,6 +424,47 @@ namespace Fujify.Tests
             await warm.WaitAsync(TimeSpan.FromSeconds(10));
 
             Assert.Equal(0, idle.Vm.NeighborPrefetchTouchesForTests);
+        }
+
+        [Fact]
+        public async Task AnInteractionDuringTheWarmStopsTheNeighbourRetentionImmediately()
+        {
+            EnsureAvalonia();
+            using var inline = new InlineUiDispatch();
+            using var idle = CreateVm(zoomed: true);
+            EditorPhotoItem next = new(Path.Combine(idle.Directory, "next.NEF"));
+            idle.Vm.Photos.Add(next);
+            ViewportSourceCache cache = idle.Vm.ViewportSourceCacheForTests;
+            cache.BudgetBytes = 1024 * 1024;
+            string neighborKey = ViewportSourceCache.KeyFor(
+                next.FilePath, 10, 8, 0f, "develop");
+            Assert.True(cache.Store(
+                neighborKey, next.FilePath, new float[10 * 8 * 3], 10, 8));
+            long neighborStamp = cache.SnapshotForTests()
+                .Single(entry => entry.Key == neighborKey).LastUsed;
+
+            idle.Engine.ReadEntered = new ManualResetEventSlim(false);
+            idle.Engine.ReadGate = new ManualResetEventSlim(false);
+            int warmEpoch = idle.Host.WarmEpoch;
+            Task warm = idle.Vm.WarmViewportSlotsAtIdleForTestsAsync();
+            Assert.True(idle.Engine.ReadEntered.Wait(5000), "the warm develop did not start");
+
+            // A slider drag is an interaction: it cancels the warm token and
+            // the host warm at once instead of waiting for the develop.
+            idle.Vm.BeginInteractiveEdit();
+            Assert.True(
+                idle.Host.WarmEpoch > warmEpoch,
+                "the interaction did not cancel the host warm");
+
+            idle.Engine.ReadGate.Set();
+            await warm.WaitAsync(TimeSpan.FromSeconds(10));
+
+            // The drag state refuses the retention, and the neighbour source
+            // was neither touched nor evicted.
+            Assert.Equal(0, idle.Vm.NeighborPrefetchTouchesForTests);
+            Assert.Contains(
+                cache.SnapshotForTests(),
+                entry => entry.Key == neighborKey && entry.LastUsed == neighborStamp);
         }
 
         [Fact]
