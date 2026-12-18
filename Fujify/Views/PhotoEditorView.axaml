@@ -702,7 +702,8 @@
                 </Border>
 
                 <!-- 2. Darkroom Image Viewport -->
-                <Grid x:Name="EditorViewportSection" Grid.Row="1" RowDefinitions="*,Auto" Background="{DynamicResource AppBackgroundBrush}" ClipToBounds="True">
+                <Grid x:Name="EditorViewportSection" Grid.Row="1" RowDefinitions="*,Auto" Background="{DynamicResource AppBackgroundBrush}" ClipToBounds="True"
+                      controls:BackdropBlur.Blocks="True">
                     <Grid Grid.Row="0" ClipToBounds="True">
                     <!-- Empty State -->
                     <StackPanel IsVisible="{Binding !HasSelectedPhoto}" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12" Margin="24">
@@ -945,6 +946,7 @@
 
                     <!-- Mobile Floating Live Histogram Pill (Lightroom Mobile Overlay) -->
                     <Border IsVisible="{Binding ShowMobileFloatingHistogram}"
+                            controls:BackdropBlur.Blocks="True"
                             HorizontalAlignment="Right" VerticalAlignment="Top" Margin="10"
                             CornerRadius="10" Background="#B80C0D14" BorderBrush="#26FFFFFF" BorderThickness="1"
                             Padding="6,5" Width="136" Height="50" IsHitTestVisible="False">
@@ -1229,6 +1231,7 @@
 
                 <!-- 1.5 Live RGB + Luminance Histogram (Desktop Full Editor only) -->
                 <Border Grid.Row="1" Classes="hist-card" CornerRadius="0" BorderBrush="{DynamicResource AppEdgeBrush}" BorderThickness="0,0,0,1" Background="#12131B"
+                        controls:BackdropBlur.Blocks="True"
                         IsVisible="{Binding IsDesktopHistogramVisible}">
                     <Grid RowDefinitions="Auto,Auto,Auto">
                         <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,4">

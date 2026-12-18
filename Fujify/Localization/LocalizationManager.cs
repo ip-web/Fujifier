@@ -60,6 +60,7 @@ namespace Fujify.Localization
         };
 
         private string _currentLanguage = "en";
+        private static string _activeLanguageCode = "en";
         public string CurrentLanguage
         {
             get => _currentLanguage;
@@ -68,6 +69,7 @@ namespace Fujify.Localization
                 if (_currentLanguage != value)
                 {
                     _currentLanguage = value;
+                    _activeLanguageCode = value;
                     OnLanguageChanged();
                 }
             }
@@ -145,6 +147,22 @@ namespace Fujify.Localization
             if (lower.StartsWith("ru")) return "ru";
             if (lower.StartsWith("pl")) return "pl";
             return "en";
+        }
+
+        /// <summary>Language the running application currently shows. Static
+        /// so callers that only need the active code do not take a dependency
+        /// on the singleton.</summary>
+        public static string ActiveLanguageCode => _activeLanguageCode;
+
+        /// <summary>
+        /// Language used at startup: the user's saved choice when there is one,
+        /// otherwise the OS preferred application language, normalized to one of
+        /// our shipped languages (English when the platform reports none).
+        /// </summary>
+        public static string ResolveStartupLanguage(string? savedLanguage, string? platformPreferredLanguage)
+        {
+            if (!string.IsNullOrWhiteSpace(savedLanguage)) return NormalizeLanguageCode(savedLanguage);
+            return NormalizeLanguageCode(platformPreferredLanguage);
         }
 
         private void OnLanguageChanged()
@@ -678,6 +696,8 @@ namespace Fujify.Localization
                 ["EditorTab"] = "Editor",
                 ["EditorAppearanceHeader"] = "Inspector Layout & Density",
                 ["EditorCompactView"] = "Compact inspector view",
+                ["BackdropBlur"] = "Backdrop blur",
+                ["BackdropBlurDesc"] = "Blur the content behind floating glass panels. Never applied over the photo viewport.",
                 ["EditorCompactViewDesc"] = "Reduce spacing, slider heights, and padding in the photo editor sidebar (Lightroom style) to fit more tools on screen with less scrolling.",
                 ["EditorViewportRendering"] = "Viewport rendering",
                 ["EditorViewportRenderingDesc"] = "Choose how the editor draws fitted and zoomed previews: CPU is safest, Auto uses the GPU when supported and is the default on Windows x64, GPU forces it. Choose CPU here or set FUJIFY_VIEWPORT_HOST=cpu to force the CPU preview.",
@@ -1547,6 +1567,8 @@ namespace Fujify.Localization
             fr["EditorTab"] = "Éditeur";
             fr["EditorAppearanceHeader"] = "Disposition et densité de l'inspecteur";
             fr["EditorCompactView"] = "Vue compacte de l'inspecteur";
+            fr["BackdropBlur"] = "Flou d'arrière-plan";
+            fr["BackdropBlurDesc"] = "Floute le contenu derrière les panneaux de verre flottants. Jamais appliqué sur la zone d'aperçu de la photo.";
             fr["EditorCompactViewDesc"] = "Réduire l'espacement, la hauteur des curseurs et les marges dans la barre latérale de l'éditeur photo (style Lightroom) pour afficher plus d'outils à l'écran avec moins de défilement.";
             fr["EditorFilmBrowserTooltip"] = "Afficher / masquer les aperçus miniatures des simulations de film sur la photo active";
             fr["EditorSavedRecipes"] = "RECETTES ENREGISTRÉES";
@@ -2275,6 +2297,8 @@ namespace Fujify.Localization
             es["EditorTab"] = "Editor";
             es["EditorAppearanceHeader"] = "Disposición y densidad del inspector";
             es["EditorCompactView"] = "Vista compacta del inspector";
+            es["BackdropBlur"] = "Desenfoque de fondo";
+            es["BackdropBlurDesc"] = "Desenfoca el contenido detrás de los paneles de cristal flotantes. Nunca se aplica sobre el visor de la foto.";
             es["EditorCompactViewDesc"] = "Reduce el espaciado, la altura de los controles deslizantes y el relleno en la barra lateral del editor de fotos (estilo Lightroom) para que quepan más herramientas en pantalla con menos desplazamiento.";
             es["EditorFilmBrowserTooltip"] = "Mostrar u ocultar las vistas previas en miniatura de las simulaciones de película en la foto activa";
             es["EditorSavedRecipes"] = "RECETAS GUARDADAS";
@@ -3003,6 +3027,8 @@ namespace Fujify.Localization
             de["EditorTab"] = "Editor";
             de["EditorAppearanceHeader"] = "Inspector-Layout & -Dichte";
             de["EditorCompactView"] = "Kompakte Inspector-Ansicht";
+            de["BackdropBlur"] = "Hintergrundunschärfe";
+            de["BackdropBlurDesc"] = "Macht den Inhalt hinter schwebenden Glasflächen unscharf. Wird nie über der Fotoansicht angewendet.";
             de["EditorCompactViewDesc"] = "Abstände, Reglerhöhen und Innenabstände in der Seitenleiste des Foto-Editors (Lightroom-Stil) verringern, damit mehr Werkzeuge mit weniger Scrollen auf den Bildschirm passen.";
             de["EditorFilmBrowserTooltip"] = "Miniaturvorschauen der Filmsimulationen am aktiven Foto ein-/ausblenden";
             de["EditorSavedRecipes"] = "GESPEICHERTE REZEPTE";

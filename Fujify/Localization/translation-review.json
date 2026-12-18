@@ -816,7 +816,9 @@
         "EditorCustomSectionHeader",
         "SettingsCustomLutsTitle",
         "SettingsCustomLutsDesc",
-        "SettingsImportCubeBtn"
+        "SettingsImportCubeBtn",
+        "BackdropBlur",
+        "BackdropBlurDesc"
       ]
     },
     "es": {
@@ -1589,7 +1591,9 @@
         "EditorCustomSectionHeader",
         "SettingsCustomLutsTitle",
         "SettingsCustomLutsDesc",
-        "SettingsImportCubeBtn"
+        "SettingsImportCubeBtn",
+        "BackdropBlur",
+        "BackdropBlurDesc"
       ]
     },
     "de": {
@@ -2362,7 +2366,9 @@
         "EditorCustomSectionHeader",
         "SettingsCustomLutsTitle",
         "SettingsCustomLutsDesc",
-        "SettingsImportCubeBtn"
+        "SettingsImportCubeBtn",
+        "BackdropBlur",
+        "BackdropBlurDesc"
       ]
     },
     "it": {
@@ -3135,7 +3141,9 @@
         "EditorCustomSectionHeader",
         "SettingsCustomLutsTitle",
         "SettingsCustomLutsDesc",
-        "SettingsImportCubeBtn"
+        "SettingsImportCubeBtn",
+        "BackdropBlur",
+        "BackdropBlurDesc"
       ]
     },
     "ja": {
@@ -3908,7 +3916,9 @@
         "EditorCustomSectionHeader",
         "SettingsCustomLutsTitle",
         "SettingsCustomLutsDesc",
-        "SettingsImportCubeBtn"
+        "SettingsImportCubeBtn",
+        "BackdropBlur",
+        "BackdropBlurDesc"
       ]
     },
     "zh": {
@@ -4681,7 +4691,9 @@
         "EditorCustomSectionHeader",
         "SettingsCustomLutsTitle",
         "SettingsCustomLutsDesc",
-        "SettingsImportCubeBtn"
+        "SettingsImportCubeBtn",
+        "BackdropBlur",
+        "BackdropBlurDesc"
       ]
     },
     "pt": {
@@ -5454,7 +5466,9 @@
         "EditorCustomSectionHeader",
         "SettingsCustomLutsTitle",
         "SettingsCustomLutsDesc",
-        "SettingsImportCubeBtn"
+        "SettingsImportCubeBtn",
+        "BackdropBlur",
+        "BackdropBlurDesc"
       ]
     },
     "ko": {
@@ -6227,7 +6241,9 @@
         "EditorCustomSectionHeader",
         "SettingsCustomLutsTitle",
         "SettingsCustomLutsDesc",
-        "SettingsImportCubeBtn"
+        "SettingsImportCubeBtn",
+        "BackdropBlur",
+        "BackdropBlurDesc"
       ]
     },
     "nl": {
@@ -7000,7 +7016,9 @@
         "EditorCustomSectionHeader",
         "SettingsCustomLutsTitle",
         "SettingsCustomLutsDesc",
-        "SettingsImportCubeBtn"
+        "SettingsImportCubeBtn",
+        "BackdropBlur",
+        "BackdropBlurDesc"
       ]
     },
     "ru": {
@@ -7773,7 +7791,9 @@
         "EditorCustomSectionHeader",
         "SettingsCustomLutsTitle",
         "SettingsCustomLutsDesc",
-        "SettingsImportCubeBtn"
+        "SettingsImportCubeBtn",
+        "BackdropBlur",
+        "BackdropBlurDesc"
       ]
     },
     "pl": {
@@ -8546,7 +8566,9 @@
         "EditorCustomSectionHeader",
         "SettingsCustomLutsTitle",
         "SettingsCustomLutsDesc",
-        "SettingsImportCubeBtn"
+        "SettingsImportCubeBtn",
+        "BackdropBlur",
+        "BackdropBlurDesc"
       ]
     }
   }

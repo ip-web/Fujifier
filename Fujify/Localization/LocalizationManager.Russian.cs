@@ -670,6 +670,8 @@ namespace Fujify.Localization
             dict["EditorTab"] = "Редактор";
             dict["EditorAppearanceHeader"] = "Макет и плотность инспектора";
             dict["EditorCompactView"] = "Компактный вид инспектора";
+            dict["BackdropBlur"] = "Размытие фона";
+            dict["BackdropBlurDesc"] = "Размывает содержимое за плавающими стеклянными панелями. Никогда не применяется поверх просмотра фото.";
             dict["EditorCompactViewDesc"] = "Уменьшить отступы, высоту ползунков и поля в боковой панели фоторедактора (в стиле Lightroom), чтобы на экране помещалось больше инструментов при меньшей прокрутке.";
             dict["EditorFilmBrowserTooltip"] = "Показать / скрыть миниатюрные предпросмотры плёночных симуляций на активной фотографии";
             dict["EditorSavedRecipes"] = "СОХРАНЁННЫЕ РЕЦЕПТЫ";

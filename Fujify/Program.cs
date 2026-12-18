@@ -208,8 +208,22 @@ sealed class Program
 
     // Avalonia configuration, don't remove; also used by visual designer.
     public static AppBuilder BuildAvaloniaApp()
-        => AppBuilder.Configure<App>()
+    {
+        AppBuilder builder = AppBuilder.Configure<App>()
             .UsePlatformDetect()
             .WithInterFont()
             .LogToTrace();
+
+        // Opt-in developer switch only: a composition swap chain can allow lower
+        // latency independent flips on Windows, but it needs an opaque ANGLE/EGL
+        // surface (our Mica/transparency path defeats the benefit) and a failure
+        // throws RenderTargetCorruptedException with no framework fallback.
+        if (OperatingSystem.IsWindows() &&
+            Environment.GetEnvironmentVariable("FUJIFY_WIN32_COMPOSITION_SWAPCHAIN") == "1")
+        {
+            builder = builder.With(new Win32PlatformOptions { UseCompositionSwapChain = true });
+        }
+
+        return builder;
+    }
 }
