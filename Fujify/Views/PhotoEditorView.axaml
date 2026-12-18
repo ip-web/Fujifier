@@ -648,10 +648,10 @@
                                     <Button Command="{Binding ZoomOutCommand}" Background="Transparent" BorderThickness="0" Width="22" Height="22" Padding="0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" AutomationProperties.Name="Zoom out">
                                         <TextBlock Text="−" FontSize="12" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                     </Button>
-                                    <Button Command="{Binding ZoomFitCommand}" Background="Transparent" BorderThickness="0" Padding="6,0" Height="22" VerticalContentAlignment="Center" ToolTip.Tip="Fit to view">
+                                    <Button Command="{Binding ZoomFitCommand}" Background="Transparent" BorderThickness="0" Padding="6,0" Height="22" VerticalContentAlignment="Center" ToolTip.Tip="Fit to view" AutomationProperties.Name="Zoom fit">
                                         <TextBlock Text="{Binding ZoomLabel}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                     </Button>
-                                    <Button Command="{Binding Zoom100Command}" Background="Transparent" BorderThickness="0" Padding="5,0" Height="22" VerticalContentAlignment="Center" ToolTip.Tip="{loc:Loc EditorZoom100Tooltip}">
+                                    <Button Command="{Binding Zoom100Command}" Background="Transparent" BorderThickness="0" Padding="5,0" Height="22" VerticalContentAlignment="Center" ToolTip.Tip="{loc:Loc EditorZoom100Tooltip}" AutomationProperties.Name="Zoom 100%">
                                         <TextBlock Text="1:1" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                     </Button>
                                     <Button Command="{Binding ZoomInCommand}" Background="Transparent" BorderThickness="0" Width="22" Height="22" Padding="0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" AutomationProperties.Name="Zoom in">
@@ -2377,7 +2377,7 @@
                                     <TextBlock Text="{loc:Loc EditorExposure}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                     <TextBlock Grid.Column="1" Text="{Binding ExposureEv, StringFormat='{}{0:+0.00;-0.00;0.00} EV'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                                 </Grid>
-                                <Slider Classes="editor-slider" Minimum="-3" Maximum="3" Value="{Binding ExposureEv}"/>
+                                <Slider Classes="editor-slider" Minimum="-3" Maximum="3" Value="{Binding ExposureEv}" AutomationProperties.Name="Recipe exposure slider"/>
 
                                 <Grid ColumnDefinitions="*,Auto">
                                     <TextBlock Text="{loc:Loc EditorHighlightTone}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
@@ -2552,13 +2552,13 @@
                                 <TextBlock Text="{loc:Loc EditorExposure}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                 <TextBlock Grid.Column="1" Text="{Binding ExposureEv, StringFormat='{}{0:+0.00;-0.00;0.00} EV'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                             </Grid>
-                            <Slider Classes="editor-slider" Minimum="-5" Maximum="5" Value="{Binding ExposureEv}"/>
+                            <Slider Classes="editor-slider" Minimum="-5" Maximum="5" Value="{Binding ExposureEv}" AutomationProperties.Name="Exposure slider"/>
 
                             <Grid ColumnDefinitions="*,Auto">
                                 <TextBlock Text="{loc:Loc EditorContrast}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
                                 <TextBlock Grid.Column="1" Text="{Binding Contrast, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
                             </Grid>
-                            <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding Contrast}"/>
+                            <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding Contrast}" AutomationProperties.Name="Contrast slider"/>
 
                             <Grid ColumnDefinitions="*,Auto">
                                 <TextBlock Text="{loc:Loc EditorHighlights}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>

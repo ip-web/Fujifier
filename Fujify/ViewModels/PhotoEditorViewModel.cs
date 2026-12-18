@@ -36,6 +36,7 @@ using Avalonia.Platform;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.Input;
 using Fujify.Common;
+using Fujify.Diagnostics;
 using Fujify.Localization;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
@@ -1165,18 +1166,39 @@ namespace Fujify.ViewModels
 
         public void SetViewportRoi(int x, int y, int width, int height)
         {
+            int oldX, oldY, oldW, oldH;
             bool changed;
             lock (_ctsLock)
             {
+                oldX = _roiPxX;
+                oldY = _roiPxY;
+                oldW = _roiPxW;
+                oldH = _roiPxH;
                 changed = _roiPxX != x || _roiPxY != y || _roiPxW != width || _roiPxH != height;
                 _roiPxX = x;
                 _roiPxY = y;
                 _roiPxW = width;
                 _roiPxH = height;
             }
-            if (changed && !IsFitZoom && !IsCropMode && _activeFullRaw != null)
+            bool willSchedule = changed && !IsFitZoom && !IsCropMode && _activeFullRaw != null;
+            if (willSchedule && ViewportDiagnostics.Enabled)
+            {
+                ViewportDiagnostics.ViewportRoi(
+                    x, y, width, height, oldX, oldY, oldW, oldH,
+                    changed, IsFitZoom, IsCropMode, _activeFullRaw != null, "scheduled_roi_refresh");
+                ViewportDiagnostics.NoteTargetChanged(0, "viewport_roi", "scheduled_roi_refresh");
+            }
+            if (willSchedule)
             {
                 ScheduleZoomedRegionRefreshIfNeeded();
+            }
+            if (changed && !willSchedule && ViewportDiagnostics.Enabled)
+            {
+                string effect = IsFitZoom ? "ignored_fit" : IsCropMode ? "ignored_crop" : "ignored_no_full_raw";
+                ViewportDiagnostics.ViewportRoi(
+                    x, y, width, height, oldX, oldY, oldW, oldH,
+                    changed, IsFitZoom, IsCropMode, _activeFullRaw != null, effect);
+                ViewportDiagnostics.NoteTargetChanged(0, "viewport_roi", effect);
             }
             if (changed)
             {
@@ -1551,7 +1573,16 @@ namespace Fujify.ViewModels
         public string RenderTimingText
         {
             get => _renderTimingText;
-            private set => SetProperty(ref _renderTimingText, value);
+            private set
+            {
+                string old = _renderTimingText;
+                if (SetProperty(ref _renderTimingText, value) && ViewportDiagnostics.Enabled)
+                {
+                    ViewportDiagnostics.StatusChange(
+                        "timing", old, value,
+                        Interlocked.Read(ref _renderGeneration), SelectedPhoto?.FilePath);
+                }
+            }
         }
 
         private bool _isComparingOriginal;
@@ -3761,7 +3792,25 @@ namespace Fujify.ViewModels
         private void UpdateEditParam(Action<RawEditParameters> setter, string propertyName)
         {
             if (SelectedPhoto == null) return;
+            bool diag = ViewportDiagnostics.Enabled;
+            long diagStart = 0, diagMark = 0, diagAllocStart = 0;
+            double diagUndo = 0, diagNotify = 0, diagSchedule = 0, diagSync = 0;
+            double? diagOld = null;
+            long diagGenBefore = 0;
+            if (diag)
+            {
+                diagStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                diagGenBefore = Interlocked.Read(ref _renderGeneration);
+                diagOld = ViewportDiagnostics.ReadNumericProperty(this, propertyName);
+                diagAllocStart = GC.GetAllocatedBytesForCurrentThread();
+                diagMark = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
             RecordUndoBeforeMutation(propertyName);
+            if (diag)
+            {
+                diagUndo = ViewportDiagnostics.DurationMs(diagMark, System.Diagnostics.Stopwatch.GetTimestamp());
+                diagMark = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
             setter(SelectedPhoto.EditParameters);
             OnPropertyChanged(propertyName);
 
@@ -3787,8 +3836,29 @@ namespace Fujify.ViewModels
                     break;
             }
 
+            if (diag)
+            {
+                diagNotify = ViewportDiagnostics.DurationMs(diagMark, System.Diagnostics.Stopwatch.GetTimestamp());
+                diagMark = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
             ScheduleRender();
+            if (diag)
+            {
+                diagSchedule = ViewportDiagnostics.DurationMs(diagMark, System.Diagnostics.Stopwatch.GetTimestamp());
+                diagMark = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
             PropagateAutoSyncIfEnabled();
+            if (diag)
+            {
+                diagSync = ViewportDiagnostics.DurationMs(diagMark, System.Diagnostics.Stopwatch.GetTimestamp());
+                long diagAlloc = Math.Max(0, GC.GetAllocatedBytesForCurrentThread() - diagAllocStart);
+                ViewportDiagnostics.EditParam(
+                    SelectedPhoto?.FilePath, propertyName, diagOld,
+                    ViewportDiagnostics.ReadNumericProperty(this, propertyName),
+                    diagStart, diagUndo, diagNotify, diagSchedule, diagSync,
+                    _isExplicitSliderDrag, diagGenBefore, Interlocked.Read(ref _renderGeneration),
+                    SelectedPhoto != null, diagAlloc);
+            }
         }
 
         private void SelectFilmProfile(FilmProfileId id, string? customLutId = null)
@@ -4791,6 +4861,12 @@ namespace Fujify.ViewModels
             CancelIdleWarm(abortHostWarm: true);
             var prevSettle = Interlocked.Exchange(ref _settleRefineCts, null);
             try { prevSettle?.Cancel(); } catch { }
+            if (ViewportDiagnostics.Enabled)
+            {
+                ViewportDiagnostics.InteractiveEdit(
+                    true, _zoomLevel, _isFitZoom, Interlocked.Read(ref _renderGeneration),
+                    SelectedPhoto?.FilePath);
+            }
         }
 
         public void EndInteractiveEdit()
@@ -4811,6 +4887,12 @@ namespace Fujify.ViewModels
                     ScheduleFilmThumbnailsRefresh(skipDebounce: false);
                 }
                 NoteIdleWarmActivity(abortHostWarm: false);
+            }
+            if (ViewportDiagnostics.Enabled)
+            {
+                ViewportDiagnostics.InteractiveEdit(
+                    false, _zoomLevel, _isFitZoom, Interlocked.Read(ref _renderGeneration),
+                    SelectedPhoto?.FilePath);
             }
         }
 
@@ -4843,6 +4925,13 @@ namespace Fujify.ViewModels
                 if (_roiRefreshInFlight)
                 {
                     _roiRefreshPending = true;
+                    if (ViewportDiagnostics.Enabled)
+                    {
+                        var pendingRoi = ViewportRoiForDiag;
+                        ViewportDiagnostics.RoiRefreshSchedule(
+                            Interlocked.Read(ref _renderGeneration), true, covered, 0, true, true,
+                            pendingRoi.X, pendingRoi.Y, pendingRoi.Width, pendingRoi.Height, true, !covered);
+                    }
                     return;
                 }
                 _roiRefreshInFlight = true;
@@ -4853,6 +4942,13 @@ namespace Fujify.ViewModels
             try { prev?.Cancel(); } catch { }
             var ct = nextCts.Token;
             int delayMs = hostCanDraw ? 0 : covered ? 300 : 75;
+            if (ViewportDiagnostics.Enabled)
+            {
+                var scheduleRoi = ViewportRoiForDiag;
+                ViewportDiagnostics.RoiRefreshSchedule(
+                    Interlocked.Read(ref _renderGeneration), hostCanDraw, covered, delayMs, false, false,
+                    scheduleRoi.X, scheduleRoi.Y, scheduleRoi.Width, scheduleRoi.Height, true, !covered);
+            }
             _ = Task.Run(async () =>
             {
                 try
@@ -5055,6 +5151,34 @@ namespace Fujify.ViewModels
                             ViewportWidth: vpW,
                             ViewportHeight: vpH,
                             Generation: (ulong)gen));
+                        if (ViewportDiagnostics.Enabled)
+                        {
+                            ViewportDiagnostics.RenderRequest(new RenderRequestInfo
+                            {
+                                Generation = (ulong)gen,
+                                Path = ViewportDiagPaths.CpuDraftRoi,
+                                Role = "roi",
+                                Interactive = true,
+                                TargetWidth = cw,
+                                TargetHeight = ch,
+                                Zoom = 1.0,
+                                CenterX = x0 + cw / 2.0,
+                                CenterY = y0 + ch / 2.0,
+                                RoiX = rx,
+                                RoiY = ry,
+                                RoiW = rw,
+                                RoiH = rh,
+                                RenderRoiX = x0,
+                                RenderRoiY = y0,
+                                RenderRoiW = cw,
+                                RenderRoiH = ch,
+                                SourceWidth = _activeFullRaw.Width,
+                                SourceHeight = _activeFullRaw.Height,
+                                ViewportWidth = vpW,
+                                ViewportHeight = vpH,
+                                Note = "interactive_cpu_draft_roi"
+                            });
+                        }
                         var roiFrame = _renderEngineSeam.RenderPreviewAsync(
                             roiImage, snapshot, baseLift, asShotK, asShotTint, roiRequest,
                             ct).GetAwaiter().GetResult();
@@ -5063,19 +5187,46 @@ namespace Fujify.ViewModels
                         _interactiveNeedsFullSettle = true;
 
                         if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen) break;
+                        double diagReadyMs = 0;
+                        if (ViewportDiagnostics.Enabled)
+                        {
+                            diagReadyMs = ViewportDiagnostics.NowMs();
+                            ViewportDiagnostics.FrameReady(
+                                (ulong)gen, ViewportDiagPaths.CpuDraftRoi, "roi",
+                                rendered.Width, rendered.Height, rendered.BgraBytes.Length, "cpu",
+                                interactive: true, renderMs: sw.Elapsed.TotalMilliseconds);
+                        }
                         var histL = BuildHistogramPolygon(rendered.HistLuma);
                         var histR = BuildHistogramPolygon(rendered.HistR);
                         var histG = BuildHistogramPolygon(rendered.HistG);
                         var histB = BuildHistogramPolygon(rendered.HistB);
-                        UiDispatch.Post(() =>
+                        FrameApplyContext diagApply = default;
+                        if (ViewportDiagnostics.Enabled)
                         {
-                            if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen) return;
+                            diagApply = new FrameApplyContext(
+                                (ulong)gen, ViewportDiagPaths.CpuDraftRoi, "roi",
+                                rendered.Width, rendered.Height, diagReadyMs, true, "cpu");
+                        }
+                        UiDispatch.PostFrame(() =>
+                        {
+                            if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen)
+                            {
+                                ViewportDiagnostics.MarkApplyDropped("stale_generation");
+                                return;
+                            }
                             RoiLeft = x0; RoiTop = y0; RoiWidth = cw; RoiHeight = ch;
+                            long diagBmpStart = ViewportDiagnostics.BeginBitmapWrite();
                             RoiPreviewBitmap = CreateWriteableBitmap(rendered);
+                            ViewportDiagnostics.EndBitmapWrite(diagBmpStart);
+                            if (ViewportDiagnostics.Enabled)
+                            {
+                                ViewportDiagnostics.NoteApplyDisplay(CreateApplyDisplayInfo(
+                                    "roi", x0, y0, cw, ch, rendered.Width, rendered.Height));
+                            }
                             HistLumaPoints = histL; HistRedPoints = histR; HistGreenPoints = histG; HistBluePoints = histB;
                             UpdateScopeSourceThrottled(rendered, interactive: true);
                             RenderTimingText = $"{ActiveFilmName} (ROI) • {sw.ElapsedMilliseconds} ms";
-                        });
+                        }, diagApply);
                     }
                     else
                     {
@@ -5103,6 +5254,23 @@ namespace Fujify.ViewModels
                             IsInteractiveDraft: true,
                             DraftMaxEdge: usedReducedDraft ? targetEdge : 0,
                             Generation: (ulong)gen));
+                        if (ViewportDiagnostics.Enabled)
+                        {
+                            var draftPhysical = ViewportPhysicalSizeForDiag;
+                            ViewportDiagnostics.RenderRequest(new RenderRequestInfo
+                            {
+                                Generation = (ulong)gen,
+                                Path = ViewportDiagPaths.CpuDraftFit,
+                                Role = "fit",
+                                Interactive = true,
+                                DraftEdge = usedReducedDraft ? targetEdge : 0,
+                                SourceWidth = draftImage.Width,
+                                SourceHeight = draftImage.Height,
+                                ViewportWidth = draftPhysical.Width,
+                                ViewportHeight = draftPhysical.Height,
+                                Note = "interactive_cpu_draft_fit"
+                            });
+                        }
                         var draftFrame = _renderEngineSeam.RenderPreviewAsync(
                             draftImage, snapshot, baseLift, asShotK, asShotTint, draftRequest,
                             ct).GetAwaiter().GetResult();
@@ -5126,24 +5294,51 @@ namespace Fujify.ViewModels
                         _interactiveNeedsFullSettle = usedReducedDraft || snapshot.RemoveHotPixels || snapshot.NoiseReduction > 0.5f || snapshot.ColorNoiseReduction > 0.5f;
 
                         if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen) break;
+                        double diagReadyMs = 0;
+                        if (ViewportDiagnostics.Enabled)
+                        {
+                            diagReadyMs = ViewportDiagnostics.NowMs();
+                            ViewportDiagnostics.FrameReady(
+                                (ulong)gen, ViewportDiagPaths.CpuDraftFit, "fit",
+                                rendered.Width, rendered.Height, rendered.BgraBytes.Length, "cpu",
+                                interactive: true, renderMs: sw.Elapsed.TotalMilliseconds);
+                        }
                         var histL = BuildHistogramPolygon(rendered.HistLuma);
                         var histR = BuildHistogramPolygon(rendered.HistR);
                         var histG = BuildHistogramPolygon(rendered.HistG);
                         var histB = BuildHistogramPolygon(rendered.HistB);
-                        UiDispatch.Post(() =>
+                        FrameApplyContext diagApply = default;
+                        if (ViewportDiagnostics.Enabled)
                         {
-                            if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen) return;
+                            diagApply = new FrameApplyContext(
+                                (ulong)gen, ViewportDiagPaths.CpuDraftFit, "fit",
+                                rendered.Width, rendered.Height, diagReadyMs, true, "cpu");
+                        }
+                        UiDispatch.PostFrame(() =>
+                        {
+                            if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen)
+                            {
+                                ViewportDiagnostics.MarkApplyDropped("stale_generation");
+                                return;
+                            }
+                            long diagBmpStart = ViewportDiagnostics.BeginBitmapWrite();
                             PreviewBitmap = GetOrCreateDragWriteableBitmap(rendered);
+                            ViewportDiagnostics.EndBitmapWrite(diagBmpStart);
                             RoiPreviewBitmap = null;
                             if (ReferencePixelWidth <= 0 || ReferencePixelHeight <= 0)
                             {
                                 ReferencePixelWidth = rendered.Width;
                                 ReferencePixelHeight = rendered.Height;
                             }
+                            if (ViewportDiagnostics.Enabled)
+                            {
+                                ViewportDiagnostics.NoteApplyDisplay(CreateApplyDisplayInfo(
+                                    "fit", 0, 0, 0, 0, rendered.Width, rendered.Height));
+                            }
                             HistLumaPoints = histL; HistRedPoints = histR; HistGreenPoints = histG; HistBluePoints = histB;
                             UpdateScopeSourceThrottled(rendered, interactive: true);
                             RenderTimingText = compare ? $"Original Reference • {ms} ms" : $"{ActiveFilmName} • {ms} ms";
-                        });
+                        }, diagApply);
                     }
                 }
             }
@@ -5659,6 +5854,8 @@ namespace Fujify.ViewModels
                 int overlayX = x0, overlayY = y0;
                 int overlayWidth = wOut, overlayHeight = hOut;
                 bool overscanned = false;
+                string diagFramePath = ViewportDiagPaths.GpuHostRoi;
+                bool diagLogCpuFrameReady = false;
                 string? hostCpuReason = ViewportHostCpuReason(
                     seamImage, snapshot, compare, overlayMaskId, visualizePointColor, false);
                 GreyCardOpenImage? greyImage = seamImage as GreyCardOpenImage;
@@ -5675,7 +5872,7 @@ namespace Fujify.ViewModels
                     ViewportHostAttempt attempt = await RenderViewportHostAsync(
                         greyImage, snapshot, baseLift, hostWidth, hostHeight, hostZoom,
                         x0 + wOut / 2f, y0 + hOut / 2f,
-                        (ulong)gen, ct, ViewportHostRole.Roi).ConfigureAwait(false);
+                        (ulong)gen, ct, ViewportHostRole.Roi, viewOnly).ConfigureAwait(false);
                     if (attempt.Superseded) return;
                     hosted = attempt.Frame != null;
                     if (attempt.Frame != null)
@@ -5707,6 +5904,40 @@ namespace Fujify.ViewModels
                                     x0, y0, wOut, hOut, vpW, vpH, snapshot, compare,
                                     overlayMaskId, visualizePointColor)
                                 : (x0, y0, wOut, hOut, false);
+                        diagFramePath = overscanned
+                            ? ViewportDiagPaths.CpuRoiOverscan
+                            : ViewportDiagPaths.CpuRoiExact;
+                        diagLogCpuFrameReady = true;
+                        if (ViewportDiagnostics.Enabled)
+                        {
+                            ViewportDiagnostics.RenderRequest(new RenderRequestInfo
+                            {
+                                Generation = (ulong)gen,
+                                Path = diagFramePath,
+                                Role = "roi",
+                                Interactive = false,
+                                ViewOnly = viewOnly,
+                                TargetWidth = overlayWidth,
+                                TargetHeight = overlayHeight,
+                                Zoom = 1.0,
+                                CenterX = overlayX + overlayWidth / 2.0,
+                                CenterY = overlayY + overlayHeight / 2.0,
+                                RoiX = x0,
+                                RoiY = y0,
+                                RoiW = wOut,
+                                RoiH = hOut,
+                                RenderRoiX = overlayX,
+                                RenderRoiY = overlayY,
+                                RenderRoiW = overlayWidth,
+                                RenderRoiH = overlayHeight,
+                                Overscan = overscanned,
+                                SourceWidth = raw.Width,
+                                SourceHeight = raw.Height,
+                                ViewportWidth = vpW,
+                                ViewportHeight = vpH,
+                                Note = "cpu_fallback_from_host"
+                            });
+                        }
                         frame = await _renderEngineSeam.RenderPreviewAsync(
                             seamImage, snapshot, baseLift, asShotK, asShotTint,
                             BuildRegionRequest(
@@ -5726,6 +5957,40 @@ namespace Fujify.ViewModels
                                 x0, y0, wOut, hOut, vpW, vpH, snapshot, compare,
                                 overlayMaskId, visualizePointColor)
                             : (x0, y0, wOut, hOut, false);
+                    diagFramePath = overscanned
+                        ? ViewportDiagPaths.CpuRoiOverscan
+                        : ViewportDiagPaths.CpuRoiExact;
+                    diagLogCpuFrameReady = true;
+                    if (ViewportDiagnostics.Enabled)
+                    {
+                        ViewportDiagnostics.RenderRequest(new RenderRequestInfo
+                        {
+                            Generation = (ulong)gen,
+                            Path = diagFramePath,
+                            Role = "roi",
+                            Interactive = false,
+                            ViewOnly = viewOnly,
+                            TargetWidth = overlayWidth,
+                            TargetHeight = overlayHeight,
+                            Zoom = 1.0,
+                            CenterX = overlayX + overlayWidth / 2.0,
+                            CenterY = overlayY + overlayHeight / 2.0,
+                            RoiX = x0,
+                            RoiY = y0,
+                            RoiW = wOut,
+                            RoiH = hOut,
+                            RenderRoiX = overlayX,
+                            RenderRoiY = overlayY,
+                            RenderRoiW = overlayWidth,
+                            RenderRoiH = overlayHeight,
+                            Overscan = overscanned,
+                            SourceWidth = raw.Width,
+                            SourceHeight = raw.Height,
+                            ViewportWidth = vpW,
+                            ViewportHeight = vpH,
+                            Note = hostCpuReason == null ? "cpu_fallback" : "cpu_gate"
+                        });
+                    }
                     frame = await _renderEngineSeam.RenderPreviewAsync(
                         seamImage, snapshot, baseLift, asShotK, asShotTint,
                         BuildRegionRequest(
@@ -5737,6 +6002,18 @@ namespace Fujify.ViewModels
                 }
                 var rendered = frame.ToRenderedPhotoResult();
                 sw.Stop();
+                double diagReadyMs = 0;
+                if (ViewportDiagnostics.Enabled)
+                {
+                    diagReadyMs = ViewportDiagnostics.NowMs();
+                    if (diagLogCpuFrameReady)
+                    {
+                        ViewportDiagnostics.FrameReady(
+                            (ulong)gen, diagFramePath, "roi",
+                            rendered.Width, rendered.Height, rendered.BgraBytes.Length, "cpu",
+                            interactive: false, renderMs: sw.Elapsed.TotalMilliseconds);
+                    }
+                }
 
                 if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
                 {
@@ -5749,15 +6026,25 @@ namespace Fujify.ViewModels
                 var histG = BuildHistogramPolygon(rendered.HistG);
                 var histB = BuildHistogramPolygon(rendered.HistB);
 
-                UiDispatch.Post(() =>
+                FrameApplyContext diagApply = default;
+                if (ViewportDiagnostics.Enabled)
+                {
+                    diagApply = new FrameApplyContext(
+                        (ulong)gen, diagFramePath, "roi", frame.Width, frame.Height, diagReadyMs,
+                        false, hosted ? "gpu_host" : "cpu");
+                }
+                UiDispatch.PostFrame(() =>
                 {
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
                     {
+                        ViewportDiagnostics.MarkApplyDropped("stale_generation");
                         frameHost?.ReleaseFrame(frame, interactive: false, ViewportHostRole.Roi);
                         return;
                     }
 
+                    long diagBmpStart = ViewportDiagnostics.BeginBitmapWrite();
                     var wb = GetOrCreateSettleWriteableBitmap(rendered);
+                    ViewportDiagnostics.EndBitmapWrite(diagBmpStart);
                     RoiLeft = overlayX;
                     RoiTop = overlayY;
                     RoiWidth = overlayWidth;
@@ -5768,6 +6055,12 @@ namespace Fujify.ViewModels
                         ? (overlayX, overlayY, overlayWidth, overlayHeight)
                         : null;
                     RoiPreviewBitmap = wb;
+                    if (ViewportDiagnostics.Enabled)
+                    {
+                        ViewportDiagnostics.NoteApplyDisplay(CreateApplyDisplayInfo(
+                            "roi", overlayX, overlayY, overlayWidth, overlayHeight,
+                            rendered.Width, rendered.Height));
+                    }
                     HistLumaPoints = histL;
                     HistRedPoints = histR;
                     HistGreenPoints = histG;
@@ -5782,7 +6075,7 @@ namespace Fujify.ViewModels
                         : hosted
                             ? $"{ActiveFilmName} (GPU viewport) • {sw.ElapsedMilliseconds} ms"
                             : $"{ActiveFilmName} (Viewport) • {sw.ElapsedMilliseconds} ms";
-                });
+                }, diagApply);
             }
             catch (OperationCanceledException) { }
             catch (FileNotFoundException)
@@ -6031,6 +6324,8 @@ namespace Fujify.ViewModels
                 PreviewFrame frame;
                 bool hosted = false;
                 GreyCardViewportHost? frameHost = null;
+                string diagFramePath = ViewportDiagPaths.GpuHostFit;
+                bool diagLogCpuFrameReady = false;
                 string? hostCpuReason = ViewportHostCpuReason(
                     seamImage, snapshot, compare, overlayMaskId, visualizePointColor, false);
                 GreyCardOpenImage? greyImage = seamImage as GreyCardOpenImage;
@@ -6059,6 +6354,23 @@ namespace Fujify.ViewModels
                     }
                     else
                     {
+                        diagFramePath = ViewportDiagPaths.CpuFit;
+                        diagLogCpuFrameReady = true;
+                        if (ViewportDiagnostics.Enabled)
+                        {
+                            ViewportDiagnostics.RenderRequest(new RenderRequestInfo
+                            {
+                                Generation = (ulong)gen,
+                                Path = diagFramePath,
+                                Role = "fit",
+                                Interactive = false,
+                                SourceWidth = raw.Width,
+                                SourceHeight = raw.Height,
+                                ViewportWidth = fitVpW,
+                                ViewportHeight = fitVpH,
+                                Note = "cpu_fallback_from_host"
+                            });
+                        }
                         frame = await _renderEngineSeam.RenderPreviewAsync(
                             seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct)
                             .ConfigureAwait(false);
@@ -6074,12 +6386,41 @@ namespace Fujify.ViewModels
                 else
                 {
                     SetViewportHostStatus(GreyCardViewportHost.CpuStatus(hostCpuReason!));
+                    diagFramePath = ViewportDiagPaths.CpuFit;
+                    diagLogCpuFrameReady = true;
+                    if (ViewportDiagnostics.Enabled)
+                    {
+                        ViewportDiagnostics.RenderRequest(new RenderRequestInfo
+                        {
+                            Generation = (ulong)gen,
+                            Path = diagFramePath,
+                            Role = "fit",
+                            Interactive = false,
+                            SourceWidth = raw.Width,
+                            SourceHeight = raw.Height,
+                            ViewportWidth = fitVpW,
+                            ViewportHeight = fitVpH,
+                            Note = "cpu_gate"
+                        });
+                    }
                     frame = await _renderEngineSeam.RenderPreviewAsync(
                         seamImage, snapshot, baseLift, asShotK, asShotTint, request, ct)
                         .ConfigureAwait(false);
                 }
                 var rendered = frame.ToRenderedPhotoResult();
                 sw.Stop();
+                double diagReadyMs = 0;
+                if (ViewportDiagnostics.Enabled)
+                {
+                    diagReadyMs = ViewportDiagnostics.NowMs();
+                    if (diagLogCpuFrameReady)
+                    {
+                        ViewportDiagnostics.FrameReady(
+                            (ulong)gen, diagFramePath, "fit",
+                            rendered.Width, rendered.Height, rendered.BgraBytes.Length, "cpu",
+                            interactive: false, renderMs: sw.Elapsed.TotalMilliseconds);
+                    }
+                }
 
                 if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
                 {
@@ -6104,18 +6445,33 @@ namespace Fujify.ViewModels
                             MaskOverlayStyleMode, IsBeforeAfterActive, IsCropMode))
                     : null;
 
-                UiDispatch.Post(() =>
+                FrameApplyContext diagApply = default;
+                if (ViewportDiagnostics.Enabled)
+                {
+                    diagApply = new FrameApplyContext(
+                        (ulong)gen, diagFramePath, "fit", frame.Width, frame.Height, diagReadyMs,
+                        false, hosted ? "gpu_host" : "cpu");
+                }
+                UiDispatch.PostFrame(() =>
                 {
                     if (ct.IsCancellationRequested || Interlocked.Read(ref _renderGeneration) != gen)
                     {
+                        ViewportDiagnostics.MarkApplyDropped("stale_generation");
                         frameHost?.ReleaseFrame(frame, interactive: false, ViewportHostRole.Fit);
                         return;
                     }
 
+                    long diagBmpStart = ViewportDiagnostics.BeginBitmapWrite();
                     var wb = GetOrCreateSettleWriteableBitmap(rendered);
+                    ViewportDiagnostics.EndBitmapWrite(diagBmpStart);
 
                     PreviewBitmap = wb;
                     RoiPreviewBitmap = null;
+                    if (ViewportDiagnostics.Enabled)
+                    {
+                        ViewportDiagnostics.NoteApplyDisplay(CreateApplyDisplayInfo(
+                            "fit", 0, 0, 0, 0, rendered.Width, rendered.Height));
+                    }
                     if (fitCacheKey != null)
                     {
                         StoreFitFrame(wb, fitCacheKey, histL, histR, histG, histB);
@@ -6149,7 +6505,7 @@ namespace Fujify.ViewModels
                         : hosted
                             ? $"{ActiveFilmName} • GPU viewport {sw.ElapsedMilliseconds} ms"
                             : $"{ActiveFilmName} • {sw.ElapsedMilliseconds} ms";
-                });
+                }, diagApply);
             }
             catch (OperationCanceledException) { }
             catch (FileNotFoundException)

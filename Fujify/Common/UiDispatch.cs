@@ -20,6 +20,7 @@
 using System;
 using System.Threading.Tasks;
 using Avalonia.Threading;
+using Fujify.Diagnostics;
 
 namespace Fujify.Common
 {
@@ -42,6 +43,32 @@ namespace Fujify.Common
                 return;
             }
             Dispatcher.UIThread.Post(action);
+        }
+
+        /// <summary>Posts a frame-apply action with the same dispatcher
+        /// priority <see cref="Post"/> has always used. With diagnostics off
+        /// this is exactly <see cref="Post"/>; with them on it only wraps the
+        /// action to log enqueue/queue delay/apply timing around the unchanged
+        /// dispatch. The priority is logged (Avalonia 12's
+        /// <c>Dispatcher.Post(Action)</c> uses <c>default(DispatcherPriority)</c>,
+        /// which is <see cref="DispatcherPriority.Default"/>, value 0) and is
+        /// never modified by diagnostics.</summary>
+        internal static void PostFrame(Action action, in FrameApplyContext frame)
+        {
+            if (!ViewportDiagnostics.Enabled)
+            {
+                Post(action);
+                return;
+            }
+            Action wrapped = ViewportDiagnostics.WrapFrameApply(
+                action, frame, DispatcherPriority.Default.ToString(), DispatcherPriority.Default.Value);
+            Action<Action>? post = PostOverrideForTests;
+            if (post != null)
+            {
+                post(wrapped);
+                return;
+            }
+            Dispatcher.UIThread.Post(wrapped);
         }
 
         internal static Task InvokeAsync(Action action)

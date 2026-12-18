@@ -25,6 +25,7 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Media.Imaging;
 using Fujify.Common;
+using Fujify.Diagnostics;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
 
@@ -529,6 +530,14 @@ namespace Fujify.ViewModels
             HistRedPoints = _fitFrameHistR;
             HistGreenPoints = _fitFrameHistG;
             HistBluePoints = _fitFrameHistB;
+            if (ViewportDiagnostics.Enabled)
+            {
+                ViewportDiagnostics.FitCacheApplied(
+                    (ulong)Interlocked.Read(ref _renderGeneration),
+                    CurrentFitFrameKey(),
+                    _fitFrameBitmap?.PixelSize.Width ?? 0,
+                    _fitFrameBitmap?.PixelSize.Height ?? 0);
+            }
             return true;
         }
 
