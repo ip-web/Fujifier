@@ -19,6 +19,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -112,6 +113,8 @@ namespace Fujify.Tests
             public bool HasMasks => false;
             public int ReadCalls;
             public int PrepareCalls;
+            public ManualResetEventSlim? ReadEntered;
+            public ManualResetEventSlim? ReadGate;
 
             public void PrepareEdit(RawEditParameters edit, float baseLiftEv, float frameAspect) =>
                 PrepareCalls++;
@@ -121,6 +124,8 @@ namespace Fujify.Tests
                 out int width, out int height, out string? error)
             {
                 ReadCalls++;
+                ReadEntered?.Set();
+                ReadGate?.Wait(5000);
                 width = Math.Max(1, displayWidth);
                 height = Math.Max(1, displayHeight);
                 error = null;
@@ -318,7 +323,8 @@ namespace Fujify.Tests
             var api = new FakeApi();
             var engine = new FakeEngine();
             var host = new GreyCardViewportHost(
-                api, engine, preferTwoPass: false, ViewportRenderingPreference.Gpu);
+                api, engine, preferTwoPass: false, ViewportRenderingPreference.Gpu,
+                sourceCache: vm.ViewportSourceCacheForTests);
             SetField(vm, "_viewportHost", host);
             SetField(vm, "_viewportHostResolved", true);
 
@@ -366,6 +372,99 @@ namespace Fujify.Tests
             Assert.Equal(1, idle.Vm.IdleWarmSkipsForTests);
             Assert.Equal(0, idle.Api.SetSourceCalls);
             Assert.False(idle.Host.IsViewportWarm(ViewportHostRole.Fit));
+        }
+
+        [Fact]
+        public async Task TheIdleWarmKeepsTheNeighbourSourcesResident()
+        {
+            EnsureAvalonia();
+            using var inline = new InlineUiDispatch();
+            using var idle = CreateVm(zoomed: true);
+            EditorPhotoItem previous = new(Path.Combine(idle.Directory, "prev.NEF"));
+            EditorPhotoItem next = new(Path.Combine(idle.Directory, "next.NEF"));
+            idle.Vm.Photos.Insert(0, previous);
+            idle.Vm.Photos.Add(next);
+            ViewportSourceCache cache = idle.Vm.ViewportSourceCacheForTests;
+            cache.BudgetBytes = 1024 * 1024;
+            foreach (EditorPhotoItem item in new[] { previous, next })
+            {
+                Assert.True(cache.Store(
+                    ViewportSourceCache.KeyFor(item.FilePath, 10, 8, 0f, "develop"),
+                    item.FilePath, new float[10 * 8 * 3], 10, 8));
+            }
+
+            await idle.Vm.WarmViewportSlotsAtIdleForTestsAsync();
+
+            // The previous and the next image are the neighbours of the
+            // selection: their sources are the ones kept.
+            Assert.Equal(2, idle.Vm.NeighborPrefetchTouchesForTests);
+        }
+
+        [Fact]
+        public async Task ACancelledWarmNeverTouchesTheNeighbourSources()
+        {
+            EnsureAvalonia();
+            using var inline = new InlineUiDispatch();
+            using var idle = CreateVm(zoomed: true);
+            EditorPhotoItem next = new(Path.Combine(idle.Directory, "next.NEF"));
+            idle.Vm.Photos.Add(next);
+            ViewportSourceCache cache = idle.Vm.ViewportSourceCacheForTests;
+            cache.BudgetBytes = 1024 * 1024;
+            Assert.True(cache.Store(
+                ViewportSourceCache.KeyFor(next.FilePath, 10, 8, 0f, "develop"),
+                next.FilePath, new float[10 * 8 * 3], 10, 8));
+
+            idle.Engine.ReadEntered = new ManualResetEventSlim(false);
+            idle.Engine.ReadGate = new ManualResetEventSlim(false);
+            using var cts = new CancellationTokenSource();
+            Task warm = idle.Vm.WarmViewportSlotsAtIdleForTestsAsync(cts.Token);
+            Assert.True(idle.Engine.ReadEntered.Wait(5000), "the warm develop did not start");
+            cts.Cancel();
+            idle.Engine.ReadGate.Set();
+            await warm.WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.Equal(0, idle.Vm.NeighborPrefetchTouchesForTests);
+        }
+
+        [Fact]
+        public async Task AnInteractionDuringTheWarmStopsTheNeighbourRetentionImmediately()
+        {
+            EnsureAvalonia();
+            using var inline = new InlineUiDispatch();
+            using var idle = CreateVm(zoomed: true);
+            EditorPhotoItem next = new(Path.Combine(idle.Directory, "next.NEF"));
+            idle.Vm.Photos.Add(next);
+            ViewportSourceCache cache = idle.Vm.ViewportSourceCacheForTests;
+            cache.BudgetBytes = 1024 * 1024;
+            string neighborKey = ViewportSourceCache.KeyFor(
+                next.FilePath, 10, 8, 0f, "develop");
+            Assert.True(cache.Store(
+                neighborKey, next.FilePath, new float[10 * 8 * 3], 10, 8));
+            long neighborStamp = cache.SnapshotForTests()
+                .Single(entry => entry.Key == neighborKey).LastUsed;
+
+            idle.Engine.ReadEntered = new ManualResetEventSlim(false);
+            idle.Engine.ReadGate = new ManualResetEventSlim(false);
+            int warmEpoch = idle.Host.WarmEpoch;
+            Task warm = idle.Vm.WarmViewportSlotsAtIdleForTestsAsync();
+            Assert.True(idle.Engine.ReadEntered.Wait(5000), "the warm develop did not start");
+
+            // A slider drag is an interaction: it cancels the warm token and
+            // the host warm at once instead of waiting for the develop.
+            idle.Vm.BeginInteractiveEdit();
+            Assert.True(
+                idle.Host.WarmEpoch > warmEpoch,
+                "the interaction did not cancel the host warm");
+
+            idle.Engine.ReadGate.Set();
+            await warm.WaitAsync(TimeSpan.FromSeconds(10));
+
+            // The drag state refuses the retention, and the neighbour source
+            // was neither touched nor evicted.
+            Assert.Equal(0, idle.Vm.NeighborPrefetchTouchesForTests);
+            Assert.Contains(
+                cache.SnapshotForTests(),
+                entry => entry.Key == neighborKey && entry.LastUsed == neighborStamp);
         }
 
         [Fact]

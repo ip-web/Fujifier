@@ -25,6 +25,7 @@ using Avalonia;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Fujify.Common;
+using Fujify.Diagnostics;
 using Fujify.Services.PhotoEditor;
 using static Fujify.Services.PhotoEditor.GreyCardNative;
 
@@ -43,10 +44,54 @@ namespace Fujify.ViewModels
     {
         private GreyCardViewportHost? _viewportHost;
         private bool _viewportHostResolved;
+        // Stage 4c: developed sources survive image switches (the host does
+        // not), so the previous/next filmstrip images can be warmed from it.
+        private readonly ViewportSourceCache _viewportSourceCache = new();
         private string _viewportHostStatus = string.Empty;
         private string? _viewportHostCpuReason;
         private bool _viewportHostSuspended;
         private string _viewportHostSuspendedReason = "viewport suspended";
+        private Action? _viewportRefreshRequester;
+        private long _viewportEpoch;
+        private readonly ViewportPresentationGate _viewportPresentationGate = new();
+
+        /// <summary>The view installs its display-refresh pump here. While it
+        /// is present, interactive host-drag requests are started from the
+        /// refresh tick instead of a background loop; headless tests leave it
+        /// null and keep the deterministic inline pump.</summary>
+        internal void SetViewportRefreshRequester(Action? requester)
+        {
+            _viewportRefreshRequester = requester;
+        }
+
+        internal bool IsInteractiveViewportActive => _isExplicitSliderDrag;
+
+        internal bool HasPendingViewportRefreshWork =>
+            _isExplicitSliderDrag ||
+            (_hostDragActive && (_hostDragDirty || _hostDragRunning));
+
+        internal void ResetViewportPresentationEpoch()
+        {
+            _viewportEpoch++;
+            _viewportPresentationGate.BeginEpoch(_viewportEpoch);
+        }
+
+        internal void OnViewportRefreshTick()
+        {
+            Interlocked.Increment(ref _hostDragTickCount);
+            TaskCompletionSource<bool>? waiter;
+            lock (_hostDragTickLock)
+            {
+                waiter = _hostDragTickWaiter;
+                _hostDragTickWaiter = null;
+            }
+            waiter?.TrySetResult(true);
+            if (!_isExplicitSliderDrag || !_hostDragActive || _hostDragRunning || !_hostDragDirty)
+            {
+                return;
+            }
+            StartHostDragLoopCore();
+        }
 
         /// <summary>The host's path and its fallback, shown in the
         /// timing strip. Empty when the developer setting is off.</summary>
@@ -55,8 +100,15 @@ namespace Fujify.ViewModels
             get => _viewportHostStatus;
             private set
             {
+                string old = _viewportHostStatus;
                 if (SetProperty(ref _viewportHostStatus, value))
                 {
+                    if (ViewportDiagnostics.Enabled)
+                    {
+                        ViewportDiagnostics.StatusChange(
+                            "host", old, value,
+                            Interlocked.Read(ref _renderGeneration), SelectedPhoto?.FilePath);
+                    }
                     OnPropertyChanged(nameof(HasViewportHostStatus));
                 }
             }
@@ -65,6 +117,7 @@ namespace Fujify.ViewModels
         public bool HasViewportHostStatus => !string.IsNullOrEmpty(_viewportHostStatus);
 
         internal GreyCardViewportHost? ViewportHostForTests => _viewportHost;
+        internal ViewportSourceCache ViewportSourceCacheForTests => _viewportSourceCache;
 
         private bool EnsureViewportHost()
         {
@@ -86,7 +139,8 @@ namespace Fujify.ViewModels
             }
 
             GreyCardViewportHost? host = GreyCardViewportHost.TryCreate(
-                _renderEngineSeam, _settingsService?.Settings);
+                _renderEngineSeam, _settingsService?.Settings,
+                sourceCache: _viewportSourceCache);
             if (host == null)
             {
                 _viewportHostCpuReason = "GreyCard engine unavailable";
@@ -94,6 +148,11 @@ namespace Fujify.ViewModels
             }
 
             _viewportHost = host;
+            Action<HistogramData, ulong, ViewportHostRole> handler =
+                (histogram, generation, role) =>
+                    OnViewportHistogramReady(host, histogram, generation, role);
+            _viewportHistogramHandler = handler;
+            host.HistogramReady += handler;
             _viewportHostCpuReason = null;
             return true;
         }
@@ -122,9 +181,63 @@ namespace Fujify.ViewModels
             _viewportHostResolved = false;
             _viewportHostCpuReason = null;
             if (host == null) return Task.CompletedTask;
+            if (_viewportHistogramHandler != null)
+            {
+                host.HistogramReady -= _viewportHistogramHandler;
+                _viewportHistogramHandler = null;
+            }
             host.Dispose();
             return host.TeardownTask;
         }
+
+        /// <summary>One histogram from the viewport host's worker. The frame
+        /// it is of has already been posted, so this only updates the display
+        /// a frame later. Bins from a host the editor has left are dropped;
+        /// during a drag a slightly older frame's bins are still the newest
+        /// ones made and replace the capped reuse.</summary>
+        private void OnViewportHistogramReady(
+            GreyCardViewportHost host,
+            HistogramData histogram, ulong generation, ViewportHostRole role)
+        {
+            Points histL = BuildHistogramPolygon(histogram.Luma);
+            Points histR = BuildHistogramPolygon(histogram.R);
+            Points histG = BuildHistogramPolygon(histogram.G);
+            Points histB = BuildHistogramPolygon(histogram.B);
+            UiDispatch.Post(() =>
+            {
+                if (!ReferenceEquals(_viewportHost, host))
+                {
+                    return;
+                }
+                // The worker is FIFO, but "newest queued" is not necessarily
+                // the current view: a superseded frame's bins must never
+                // overwrite a newer frame's. Generations only go forward, so
+                // an older event is dropped.
+                if (generation < _lastHistogramGeneration)
+                {
+                    return;
+                }
+                _lastHistogramGeneration = generation;
+                HistLumaPoints = histL;
+                HistRedPoints = histR;
+                HistGreenPoints = histG;
+                HistBluePoints = histB;
+                // The fit frame cache is what a zoom-out shows: its
+                // histogram is only replaced when it is the same frame's,
+                // so a later view's bins never land in it.
+                if (role == ViewportHostRole.Fit && _fitFrameKey != null &&
+                    generation == (ulong)Interlocked.Read(ref _renderGeneration))
+                {
+                    _fitFrameHistL = histL;
+                    _fitFrameHistR = histR;
+                    _fitFrameHistG = histG;
+                    _fitFrameHistB = histB;
+                }
+            });
+        }
+
+        private Action<HistogramData, ulong, ViewportHostRole>? _viewportHistogramHandler;
+        private ulong _lastHistogramGeneration;
 
         public void SuspendViewportHost(string reason = "viewport suspended")
         {
@@ -325,12 +438,40 @@ namespace Fujify.ViewModels
             float centerY,
             ulong generation,
             CancellationToken ct,
-            ViewportHostRole role = ViewportHostRole.Fit)
+            ViewportHostRole role = ViewportHostRole.Fit,
+            bool viewOnly = false)
         {
             GreyCardViewportHost host = _viewportHost!;
             ViewportHostRequest request = BuildHostRequest(
                 image, edit, baseLiftEv, targetWidth, targetHeight, zoom,
                 centerX, centerY, generation, role, interactive: false);
+            if (ViewportDiagnostics.Enabled)
+            {
+                bool isRoi = role == ViewportHostRole.Roi;
+                var physical = ViewportPhysicalSizeForDiag;
+                var roi = ViewportRoiForDiag;
+                ViewportDiagnostics.RenderRequest(new RenderRequestInfo
+                {
+                    Generation = generation,
+                    Path = isRoi ? ViewportDiagPaths.GpuHostRoi : ViewportDiagPaths.GpuHostFit,
+                    Role = isRoi ? "roi" : "fit",
+                    Interactive = false,
+                    ViewOnly = viewOnly,
+                    TargetWidth = request.TargetWidth,
+                    TargetHeight = request.TargetHeight,
+                    Zoom = request.Zoom,
+                    CenterX = request.CenterX,
+                    CenterY = request.CenterY,
+                    RoiX = isRoi ? roi.X : 0,
+                    RoiY = isRoi ? roi.Y : 0,
+                    RoiW = isRoi ? roi.Width : 0,
+                    RoiH = isRoi ? roi.Height : 0,
+                    SourceWidth = request.SourceWidth,
+                    SourceHeight = request.SourceHeight,
+                    ViewportWidth = physical.Width,
+                    ViewportHeight = physical.Height
+                });
+            }
             ViewportHostResult result = await host.RenderAsync(request, ct).ConfigureAwait(false);
             if (result.Superseded)
             {
@@ -339,7 +480,7 @@ namespace Fujify.ViewModels
             if (result.Frame != null)
             {
                 SetViewportHostStatus(result.Status);
-                return new ViewportHostAttempt(result.Frame, false, null);
+                return new ViewportHostAttempt(result.Frame, false, null, Host: host);
             }
             string reason = result.FallbackReason ?? "the viewport is unavailable";
             SetViewportHostStatus(result.Status);
@@ -387,6 +528,11 @@ namespace Fujify.ViewModels
         private CancellationTokenSource? _hostDragCts;
         private volatile Task? _hostDragTask;
         private volatile string? _interactiveCpuReason;
+        private long _hostDragTickCount;
+        private readonly object _hostDragTickLock = new();
+        private TaskCompletionSource<bool>? _hostDragTickWaiter;
+        private long _lastHostDragChromeTicks;
+        private long _latestCompletedHostDragGeneration = long.MinValue;
 
         internal bool HostDragActiveForTests => _hostDragActive;
         internal bool HostDragUsedForTests => _hostDragUsed;
@@ -406,6 +552,13 @@ namespace Fujify.ViewModels
             _hostDragUsed = false;
             _hostDragDirty = false;
             _hostDragActive = true;
+            Interlocked.Exchange(ref _lastHostDragChromeTicks, 0);
+            Interlocked.Exchange(ref _hostDragTickCount, 0);
+            Interlocked.Exchange(ref _latestCompletedHostDragGeneration, long.MinValue);
+            lock (_hostDragTickLock)
+            {
+                _hostDragTickWaiter = null;
+            }
         }
 
         /// <summary>Ends a drag: no more host drag requests are submitted,
@@ -529,6 +682,12 @@ namespace Fujify.ViewModels
         {
             _hostDragDirty = true;
             if (_hostDragRunning) return;
+            StartHostDragLoopCore();
+        }
+
+        private void StartHostDragLoopCore()
+        {
+            if (_hostDragRunning) return;
             _hostDragRunning = true;
             var cts = new CancellationTokenSource();
             lock (_ctsLock)
@@ -536,6 +695,18 @@ namespace Fujify.ViewModels
                 _hostDragCts = cts;
             }
             _hostDragTask = Task.Run(() => RunHostDragLoopAsync(cts));
+        }
+
+        private async Task WaitForHostDragTickAsync(CancellationToken ct)
+        {
+            TaskCompletionSource<bool> waiter;
+            lock (_hostDragTickLock)
+            {
+                _hostDragTickWaiter = new TaskCompletionSource<bool>(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                waiter = _hostDragTickWaiter;
+            }
+            await waiter.Task.WaitAsync(ct).ConfigureAwait(false);
         }
 
         /// <summary>One request in flight at a time; a frame that arrives
@@ -567,6 +738,32 @@ namespace Fujify.ViewModels
                     }
 
                     long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                    if (ViewportDiagnostics.Enabled)
+                    {
+                        bool isRoiRequest = request.Role == ViewportHostRole.Roi;
+                        var physical = ViewportPhysicalSizeForDiag;
+                        ViewportDiagnostics.RenderRequest(new RenderRequestInfo
+                        {
+                            Generation = request.Generation,
+                            Path = isRoiRequest ? ViewportDiagPaths.GpuHostDragRoi : ViewportDiagPaths.GpuHostDragFit,
+                            Role = isRoiRequest ? "roi" : "fit",
+                            Interactive = true,
+                            TargetWidth = request.TargetWidth,
+                            TargetHeight = request.TargetHeight,
+                            Zoom = request.Zoom,
+                            CenterX = request.CenterX,
+                            CenterY = request.CenterY,
+                            RoiX = roiBitmap ? roiRect.X : 0,
+                            RoiY = roiBitmap ? roiRect.Y : 0,
+                            RoiW = roiBitmap ? roiRect.Width : 0,
+                            RoiH = roiBitmap ? roiRect.Height : 0,
+                            SourceWidth = request.SourceWidth,
+                            SourceHeight = request.SourceHeight,
+                            ViewportWidth = physical.Width,
+                            ViewportHeight = physical.Height,
+                            Note = "interactive_host_drag"
+                        });
+                    }
                     ViewportHostResult result;
                     try
                     {
@@ -588,8 +785,9 @@ namespace Fujify.ViewModels
                     SetViewportHostStatus(result.Status);
                     if (result.Frame != null)
                     {
+                        double diagReadyMs = ViewportDiagnostics.Enabled ? ViewportDiagnostics.NowMs() : 0;
                         PostHostDragFrame(
-                            result.Frame, roiBitmap, roiRect, photo!, generation, elapsedMs);
+                            host, result.Frame, roiBitmap, roiRect, photo!, generation, elapsedMs, diagReadyMs);
                         if (!_hostDragDirty) break;
                         continue;
                     }
@@ -719,24 +917,68 @@ namespace Fujify.ViewModels
         }
 
         private void PostHostDragFrame(
-            PreviewFrame frame, bool roiBitmap,
+            GreyCardViewportHost host, PreviewFrame frame, bool roiBitmap,
             (int X, int Y, int Width, int Height) roiRect, EditorPhotoItem photo,
-            long generation, double elapsedMs)
+            long generation, double elapsedMs, double readyAtMs)
         {
             RenderedPhotoResult rendered = frame.ToRenderedPhotoResult();
-            Points histL = BuildHistogramPolygon(rendered.HistLuma);
-            Points histR = BuildHistogramPolygon(rendered.HistR);
-            Points histG = BuildHistogramPolygon(rendered.HistG);
-            Points histB = BuildHistogramPolygon(rendered.HistB);
-            int ms = (int)Math.Round(elapsedMs);
-            UiDispatch.Post(() =>
+            // Histogram polygons/scope/status are heavy and are not visible
+            // per-frame while dragging: update them at most ten times a second
+            // during the gesture and once more for the last frame. The settle
+            // that follows always updates them exactly.
+            long nowTicks = Environment.TickCount64;
+            long previousChrome = Interlocked.Read(ref _lastHostDragChromeTicks);
+            bool updateChrome = !_hostDragActive || previousChrome == 0 ||
+                                nowTicks - previousChrome >= 100;
+            Points? histL = null, histR = null, histG = null, histB = null;
+            if (updateChrome)
             {
-                if (!_hostDragActive || SelectedPhoto != photo ||
-                    Volatile.Read(ref _renderGeneration) != generation)
+                histL = BuildHistogramPolygon(rendered.HistLuma);
+                histR = BuildHistogramPolygon(rendered.HistR);
+                histG = BuildHistogramPolygon(rendered.HistG);
+                histB = BuildHistogramPolygon(rendered.HistB);
+                Interlocked.Exchange(ref _lastHostDragChromeTicks, nowTicks);
+            }
+            int ms = (int)Math.Round(elapsedMs);
+            ViewportHostRole role = roiBitmap ? ViewportHostRole.Roi : ViewportHostRole.Fit;
+            // Keep only the newest completed frame among those waiting for
+            // the UI thread. Older queued callbacks skip the bitmap copy and
+            // release their buffer immediately; this prevents a burst of
+            // stale applies between two render passes (which made the slider
+            // thumb and the image stutter once every frame was accepted).
+            Interlocked.Exchange(ref _latestCompletedHostDragGeneration, generation);
+            FrameApplyContext diagApply = default;
+            if (ViewportDiagnostics.Enabled)
+            {
+                diagApply = new FrameApplyContext(
+                    (ulong)generation,
+                    roiBitmap ? ViewportDiagPaths.GpuHostDragRoi : ViewportDiagPaths.GpuHostDragFit,
+                    roiBitmap ? "roi" : "fit",
+                    frame.Width, frame.Height, readyAtMs, true, "gpu_host");
+            }
+            UiDispatch.PostFrame(() =>
+            {
+                if (generation < Volatile.Read(ref _latestCompletedHostDragGeneration))
                 {
+                    ViewportDiagnostics.MarkApplyDropped("superseded_completed");
+                    host.ReleaseFrame(frame, interactive: true, role);
                     return;
                 }
+                // An interactive tick bumps the content generation before the
+                // frame completes; that is expected. Accept the newest completed
+                // frame instead of discarding it, and let a newer presentation
+                // (a later drag frame or the settle) supersede it monotonically.
+                if (SelectedPhoto != photo ||
+                    !_viewportPresentationGate.TryAccept(
+                        Volatile.Read(ref _viewportEpoch), generation))
+                {
+                    ViewportDiagnostics.MarkApplyDropped("stale_generation");
+                    host.ReleaseFrame(frame, interactive: true, role);
+                    return;
+                }
+                long diagBmpStart = ViewportDiagnostics.BeginBitmapWrite();
                 WriteableBitmap bitmap = GetOrCreateDragWriteableBitmap(rendered);
+                ViewportDiagnostics.EndBitmapWrite(diagBmpStart);
                 if (roiBitmap)
                 {
                     RoiLeft = roiRect.X;
@@ -751,13 +993,31 @@ namespace Fujify.ViewModels
                     PreviewBitmap = bitmap;
                     RoiPreviewBitmap = null;
                 }
-                HistLumaPoints = histL;
-                HistRedPoints = histR;
-                HistGreenPoints = histG;
-                HistBluePoints = histB;
-                UpdateScopeSourceThrottled(rendered, interactive: true);
-                RenderTimingText = $"{ActiveFilmName} • GPU viewport {ms} ms";
-            });
+                if (ViewportDiagnostics.Enabled)
+                {
+                    ViewportDiagnostics.NoteApplyDisplay(CreateApplyDisplayInfo(
+                        roiBitmap ? "roi" : "fit",
+                        roiBitmap ? roiRect.X : 0, roiBitmap ? roiRect.Y : 0,
+                        roiBitmap ? roiRect.Width : 0, roiBitmap ? roiRect.Height : 0,
+                        frame.Width, frame.Height));
+                }
+                if (histL != null && histR != null && histG != null && histB != null)
+                {
+                    HistLumaPoints = histL;
+                    HistRedPoints = histR;
+                    HistGreenPoints = histG;
+                    HistBluePoints = histB;
+                    UpdateScopeSourceThrottled(rendered, interactive: true);
+                }
+                // The bytes are in the bitmap (and the scope source, if it
+                // kept them): the frame buffer can go back, and its exact
+                // histogram is made from it off this thread.
+                host.ReleaseFrame(frame, interactive: true, role);
+                if (updateChrome)
+                {
+                    RenderTimingText = $"{ActiveFilmName} • GPU viewport {ms} ms";
+                }
+            }, diagApply);
         }
     }
 }

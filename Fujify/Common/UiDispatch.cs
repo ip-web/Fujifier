@@ -20,6 +20,7 @@
 using System;
 using System.Threading.Tasks;
 using Avalonia.Threading;
+using Fujify.Diagnostics;
 
 namespace Fujify.Common
 {
@@ -42,6 +43,31 @@ namespace Fujify.Common
                 return;
             }
             Dispatcher.UIThread.Post(action);
+        }
+
+        /// <summary>Posts a frame-apply action at the default dispatcher
+        /// priority (below Render/DataBind so a continuous stream of frame
+        /// applies cannot starve compositor work or the slider thumb, matching
+        /// the proven Stage 1 posting priority). With diagnostics off the
+        /// original action is posted unchanged; with them on the action is
+        /// wrapped only to log enqueue/queue delay/apply timing.</summary>
+        internal static void PostFrame(Action action, in FrameApplyContext frame)
+        {
+            Action<Action>? post = PostOverrideForTests;
+            if (!ViewportDiagnostics.Enabled)
+            {
+                if (post != null) post(action);
+                else Dispatcher.UIThread.Post(action, DispatcherPriority.Default);
+                return;
+            }
+            Action wrapped = ViewportDiagnostics.WrapFrameApply(
+                action, frame, DispatcherPriority.Default.ToString(), DispatcherPriority.Default.Value);
+            if (post != null)
+            {
+                post(wrapped);
+                return;
+            }
+            Dispatcher.UIThread.Post(wrapped, DispatcherPriority.Default);
         }
 
         internal static Task InvokeAsync(Action action)

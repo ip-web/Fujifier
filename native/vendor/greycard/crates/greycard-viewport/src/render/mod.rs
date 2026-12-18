@@ -23,6 +23,8 @@ mod draw;
 mod inputs;
 mod lend;
 #[cfg(test)]
+mod bgra_tests;
+#[cfg(test)]
 mod fujifilm_tests;
 #[cfg(test)]
 mod lend_tests;
@@ -335,12 +337,23 @@ pub struct Renderer {
     pipeline_a: gpu::RenderPipeline,
     pipeline_split: gpu::RenderPipeline,
     split_tex: Option<gpu::Texture>,
-    /// The look the pass A texture holds and its size, to know when the
-    /// develop changed and the view did not.
-    split_key: Option<(u32, u32, View)>,
+    /// The look the pass A texture holds and its size, with the
+    /// generation of the renderer state pass A reads: the develop key.
+    /// A finish-only change of that state leaves it as it was.
+    split_key: Option<(u32, u32, View, u64)>,
+    /// The source rectangle the pass A texture holds for `split_key`:
+    /// the source the target shows, its halo and overscan, or the
+    /// whole source. A view inside it leaves pass A as it was.
+    split_region: Option<(u32, u32, u32, u32)>,
     /// How many times pass A has drawn: a pan or a zoom leaves it, a
     /// develop re-runs it. Read by the tests and the timing study.
     split_a_draws: u64,
+    /// The generation of the renderer state pass A reads: the source,
+    /// the guide plane, the detail planes, the range sample and the
+    /// Fujifilm table. Every setter of those bumps it, and nothing
+    /// pass B alone reads does (the look table, the display table, the
+    /// output matrix), so a finish-only change keeps pass A's cache.
+    develop_gen: u64,
     layout: gpu::BindGroupLayout,
     sampler: gpu::Sampler,
     source: Option<gpu::Texture>,
@@ -440,6 +453,22 @@ pub struct Renderer {
     /// card for a model's run, a stand-in drawn meanwhile
     /// ([`Renderer::lend`]).
     lent: Option<lend::Lent>,
+    /// Whether the target's bytes are handed back in BGRA order for a
+    /// host whose bitmap is Bgra8888 ([`Renderer::set_out_bgra`]).
+    out_bgra: bool,
+    /// The staging buffer the last read back mapped, with its size: a
+    /// steady host reuses it instead of allocating one a frame. Cleared
+    /// when a wait fails, since a buffer whose mapping is still pending
+    /// cannot be mapped again.
+    readback: std::sync::Mutex<Option<(u64, gpu::Buffer)>>,
+    /// How many staging buffers the read backs made: one for the first,
+    /// none after while its size holds. The tests read it.
+    #[cfg(test)]
+    readback_allocs: std::sync::atomic::AtomicU64,
+    /// How many two-pass intermediates were made: one for the first pass A,
+    /// none after while the source size holds. The tests read it.
+    #[cfg(test)]
+    pass_a_allocs: std::sync::atomic::AtomicU64,
 }
 
 /// The scopes: the whole image drawn small through the same shader,
@@ -891,6 +920,12 @@ impl Renderer {
             most_taps: minify::MOST_TAPS,
             osharp,
             lent: None,
+            out_bgra: false,
+            readback: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            readback_allocs: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            pass_a_allocs: std::sync::atomic::AtomicU64::new(0),
             device: device.clone(),
             queue: queue.clone(),
             pipeline,
@@ -898,7 +933,9 @@ impl Renderer {
             pipeline_split,
             split_tex: None,
             split_key: None,
+            split_region: None,
             split_a_draws: 0,
+            develop_gen: 0,
             layout,
             sampler,
             source: None,

@@ -108,6 +108,8 @@ namespace Fujify.ViewModels
             await AwaitQuietlyAsync(draftTask);
             await AwaitQuietlyAsync(retouchTask);
             await AwaitQuietlyAsync(viewportTeardown);
+            // The developed-source cache outlives the hosts, not the editor.
+            _viewportSourceCache.Clear();
             retouchSettle?.Dispose();
 
             // 4. Release the retouch source and every open image. The

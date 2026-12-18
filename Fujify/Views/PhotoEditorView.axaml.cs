@@ -30,6 +30,7 @@ using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.VisualTree;
+using Fujify.Diagnostics;
 using Fujify.Services.PhotoEditor;
 using Fujify.ViewModels;
 
@@ -199,6 +200,10 @@ namespace Fujify.Views
             AddHandler(PointerPressedEvent, InspectorSlider_PointerPressed, RoutingStrategies.Tunnel);
             AddHandler(PointerReleasedEvent, InspectorSlider_PointerReleased, RoutingStrategies.Tunnel);
             AddHandler(PointerCaptureLostEvent, InspectorSlider_PointerCaptureLost, RoutingStrategies.Tunnel);
+            if (ViewportDiagnostics.Enabled)
+            {
+                AttachInputDiagnostics();
+            }
             _filmstripScrollViewer = this.FindControl<ScrollViewer>("FilmstripScrollViewer");
             _filmstripScrollViewer?.AddHandler(PointerWheelChangedEvent, Filmstrip_PointerWheelChanged, RoutingStrategies.Tunnel);
             AddHandler(DragDrop.DragOverEvent, OnDragOver);
@@ -246,6 +251,7 @@ namespace Fujify.Views
                 {
                     SyncViewportTransform(anchorToCenterOnZoomChange: false);
                     UpdateSplitWipeOverlay();
+                    if (ViewportDiagnostics.Enabled) OnDiagViewportSizeChanged();
                 };
                 _viewportHost.AddHandler(PointerWheelChangedEvent, Viewport_PointerWheelChanged, RoutingStrategies.Tunnel);
                 _viewportHost.PointerExited += Viewport_PointerExited;
@@ -261,6 +267,10 @@ namespace Fujify.Views
         private void OnControlPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
         {
             if (e.Property != IsVisibleProperty && e.Property != Visual.BoundsProperty) return;
+            if (ViewportDiagnostics.Enabled && e.Property == IsVisibleProperty)
+            {
+                UpdateViewDiagnosticsAttachment();
+            }
 
             // Size changes are handled by OnViewSizeChanged (responsive layout)
             // and the viewport's own SizeChanged (transform sync). Only visibility
@@ -510,6 +520,11 @@ namespace Fujify.Views
                     win.PropertyChanged += TopLevel_WindowPropertyChanged;
                 }
             }
+            if (ViewportDiagnostics.Enabled)
+            {
+                _diagAttachedToTree = true;
+                UpdateViewDiagnosticsAttachment();
+            }
             UpdateViewportHostSuspension();
         }
 
@@ -526,6 +541,11 @@ namespace Fujify.Views
                 }
                 _hookedTopLevel.ScalingChanged -= TopLevel_ScalingChanged;
                 _hookedTopLevel = null;
+            }
+            if (ViewportDiagnostics.Enabled)
+            {
+                _diagAttachedToTree = false;
+                StopViewDiagnostics();
             }
             _isAltEraseHeld = false;
             _boundVm?.SuspendViewportHost("view hidden");
@@ -643,6 +663,7 @@ namespace Fujify.Views
 
         private void OnDataContextChanged(object? sender, EventArgs e)
         {
+            _boundVm?.SetViewportRefreshRequester(null);
             if (_boundVm != null)
             {
                 _boundVm.PropertyChanged -= OnViewModelPropertyChanged;
@@ -653,6 +674,7 @@ namespace Fujify.Views
             {
                 _boundVm.PropertyChanged += OnViewModelPropertyChanged;
                 _boundVm.MaskOverlayInvalidated += UpdateMaskOverlay;
+                _boundVm.SetViewportRefreshRequester(RequestViewportRefresh);
             }
             _lastRefWidth = 0;
             _lastRefHeight = 0;
@@ -666,9 +688,10 @@ namespace Fujify.Views
             SyncViewportTransform(anchorToCenterOnZoomChange: false);
             UpdateMaskOverlay();
             UpdateViewportHostSuspension();
+            if (ViewportDiagnostics.Enabled) OnDataContextChangedDiagnostics();
         }
 
-        private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+        private void OnViewModelPropertyChangedCore(object? sender, PropertyChangedEventArgs e)
         {
             if (e.PropertyName is nameof(PhotoEditorViewModel.SelectedPhoto))
             {
@@ -682,7 +705,7 @@ namespace Fujify.Views
             }
             else if (e.PropertyName is nameof(PhotoEditorViewModel.PreviewBitmap))
             {
-                if (IsEffectivelyVisible)
+                if (IsEffectivelyVisible && (_boundVm == null || !_boundVm.IsInteractiveViewportActive))
                 {
                     SyncViewportTransform(anchorToCenterOnZoomChange: false);
                 }
@@ -909,8 +932,19 @@ namespace Fujify.Views
         private void NotifyViewportRoi(double vpW, double vpH, int refW, int refH, double scale)
         {
             if (_boundVm == null || refW <= 0 || refH <= 0 || scale <= 0) return;
+            long diagStart = ViewportDiagnostics.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             var roi = ComputeViewportRoi(vpW, vpH, refW, refH, _panX, _panY, scale);
+            if (ViewportDiagnostics.Enabled)
+            {
+                ViewportDiagnostics.UpdateStageView(
+                    scale, _panX, _panY, _boundVm.ZoomLevel, _boundVm.IsFitZoom,
+                    roi.X, roi.Y, roi.Width, roi.Height, _boundVm.RenderGenerationForDiag);
+            }
             _boundVm.SetViewportRoi(roi.X, roi.Y, roi.Width, roi.Height);
+            if (ViewportDiagnostics.Enabled)
+            {
+                ViewportDiagnostics.AddMoveSegment(PointerMoveSegment.SetViewportRoi, diagStart);
+            }
         }
 
         internal static (int X, int Y, int Width, int Height) ComputeViewportRoi(
@@ -956,17 +990,33 @@ namespace Fujify.Views
         private void ApplyMatrix(double scale, double panX, double panY, bool refreshImageOverlays = true)
         {
             if (_imageStageCanvas == null) return;
+            long diagSegment = ViewportDiagnostics.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             _imageStageCanvas.RenderTransformOrigin = RelativePoint.TopLeft;
             _imageStageCanvas.RenderTransform = new MatrixTransform(new Matrix(scale, 0.0, 0.0, scale, panX, panY));
+            if (ViewportDiagnostics.Enabled)
+            {
+                ViewportDiagnostics.AddMoveSegment(PointerMoveSegment.ApplyMatrix, diagSegment);
+                UpdateStageViewDiag(scale, panX, panY);
+            }
             // The crop/mask/spot overlays live inside the transformed stage, and
             // their image-space geometry depends only on the scale. Pan-only
             // matrices therefore do not need to rebuild them.
             if (refreshImageOverlays)
             {
+                long overlayStart = ViewportDiagnostics.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 UpdateCropOverlay();
                 UpdateMaskOverlay();
+                if (ViewportDiagnostics.Enabled)
+                {
+                    ViewportDiagnostics.AddMoveSegment(PointerMoveSegment.OverlayUpdates, overlayStart);
+                }
             }
+            long splitStart = ViewportDiagnostics.Enabled ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             UpdateSplitWipeOverlay();
+            if (ViewportDiagnostics.Enabled)
+            {
+                ViewportDiagnostics.AddMoveSegment(PointerMoveSegment.OverlayUpdates, splitStart);
+            }
         }
 
         private void UpdateCropPreviewRotationTransform()
@@ -1602,8 +1652,7 @@ namespace Fujify.Views
                 double dy = Math.Abs(e.Delta.Y) > 1e-4 ? e.Delta.Y : e.Delta.X;
                 _panY += dy * scrollStep;
                 ClampPan(vpW, vpH, refW, refH, _appliedScale);
-                ApplyMatrix(_appliedScale, _panX, _panY, refreshImageOverlays: false);
-                NotifyViewportRoi(vpW, vpH, refW, refH, _appliedScale);
+                MarkViewportPanTarget(_panX, _panY);
                 e.Handled = true;
                 return;
             }
@@ -1613,8 +1662,7 @@ namespace Fujify.Views
                 double dx = Math.Abs(e.Delta.X) > Math.Abs(e.Delta.Y) ? e.Delta.X : e.Delta.Y;
                 _panX += dx * scrollStep;
                 ClampPan(vpW, vpH, refW, refH, _appliedScale);
-                ApplyMatrix(_appliedScale, _panX, _panY, refreshImageOverlays: false);
-                NotifyViewportRoi(vpW, vpH, refW, refH, _appliedScale);
+                MarkViewportPanTarget(_panX, _panY);
                 e.Handled = true;
                 return;
             }
@@ -1789,6 +1837,7 @@ namespace Fujify.Views
             }
 
             if (!_panGesture.TryBegin(e.Pointer.Id, vpPos, _panX, _panY)) return;
+            RequestViewportRefresh();
             // Capture on press, before the three-pixel drag threshold, so a short
             // press released outside the viewport still delivers its release here.
             e.Pointer.Capture(_viewportHost);
@@ -2041,8 +2090,7 @@ namespace Fujify.Views
             _panX = panX;
             _panY = panY;
             ClampPan(vpW, vpH, refWPan, refHPan, _appliedScale);
-            ApplyMatrix(_appliedScale, _panX, _panY, refreshImageOverlays: false);
-            NotifyViewportRoi(vpW, vpH, refWPan, refHPan, _appliedScale);
+            MarkViewportPanTarget(_panX, _panY);
             e.Handled = true;
         }
 
@@ -2116,7 +2164,12 @@ namespace Fujify.Views
             var finishedHandle = _activeCropHandle;
             bool wasCropDrag = finishedHandle != CropDragHandle.None;
             bool wasActive = _panGesture.IsPointerDown || wasCropDrag;
+            if (_panGesture.IsPointerDown || _viewportStageDirty)
+            {
+                FlushViewportStageTarget();
+            }
             _panGesture.Reset();
+            if (wasActive) RequestViewportRefresh();
             _activeCropHandle = CropDragHandle.None;
             SetViewportCursor(Cursor.Default);
             if (wasActive && pointer != null)

@@ -274,6 +274,9 @@ impl Renderer {
     /// `texture` the source, a stand-in or the picture again, of the
     /// picture's own size as it was.
     fn show_source(&mut self, texture: gpu::Texture) {
+        // A new source texture, even of the same picture: pass A is not
+        // asked to tell them apart.
+        self.develop_gen += 1;
         self.source = Some(texture);
         self.encoded = false;
         self.scopes.pixels = None;

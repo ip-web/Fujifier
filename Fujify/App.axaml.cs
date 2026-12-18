@@ -2,6 +2,7 @@ using System.Linq;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using Fujify.Diagnostics;
 using Fujify.ViewModels;
 using Fujify.Views;
 
@@ -355,6 +356,7 @@ public partial class App : Application
     {
         var settingsService = new Services.SettingsService();
         Services.SettingsService.Shared = settingsService;
+        ViewportDiagnostics.Initialize(settingsService.Settings);
 
         if (PlatformSettings != null)
         {
@@ -478,6 +480,63 @@ public partial class App : Application
             if (startupFiles.Count > 0)
             {
                 Avalonia.Threading.Dispatcher.UIThread.Post(async () => await vm.AddFilesAsync(startupFiles));
+            }
+
+            if (ViewportDiagnostics.Enabled)
+            {
+                ViewportDiagnostics.ExitHandler = () =>
+                {
+                    if (Avalonia.Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime lifetime &&
+                        lifetime.MainWindow != null)
+                    {
+                        lifetime.MainWindow.Close();
+                    }
+                    else
+                    {
+                        System.Environment.Exit(0);
+                    }
+                };
+                mainWindow.Closed += (_, _) => ViewportDiagnostics.Shutdown("main_window_closed");
+                if (ViewportDiagnostics.OpenEditorRequested)
+                {
+                    var diagFiles = new System.Collections.Generic.List<string>();
+                    string? diagEnv = System.Environment.GetEnvironmentVariable("FUJIFY_VIEWPORT_DIAG_FILES");
+                    if (!string.IsNullOrWhiteSpace(diagEnv))
+                    {
+                        foreach (string part in diagEnv.Split(new[] { ';' }, System.StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            string path = part.Trim().Trim('"');
+                            if (path.Length > 0 && System.IO.File.Exists(path))
+                            {
+                                diagFiles.Add(System.IO.Path.GetFullPath(path));
+                            }
+                        }
+                    }
+                    if (diagFiles.Count == 0) diagFiles.AddRange(startupFiles);
+                    Avalonia.Threading.Dispatcher.UIThread.Post(async () =>
+                    {
+                        try
+                        {
+                            // Let the window finish opening before switching workspace.
+                            await System.Threading.Tasks.Task.Delay(300);
+                            vm.IsPhotoEditorActive = true;
+                            if (diagFiles.Count > 0)
+                            {
+                                vm.PhotoEditor.OpenPaths(diagFiles, selectFirst: true);
+                            }
+                            ViewportDiagnostics.OpenEditorEvent(
+                                diagFiles, true, diagFiles.Count > 0 ? "opened" : "no_files");
+                        }
+                        catch (System.Exception ex)
+                        {
+                            ViewportDiagnostics.OpenEditorEvent(diagFiles, true, "error", ex.Message);
+                        }
+                    });
+                }
+                else
+                {
+                    ViewportDiagnostics.OpenEditorEvent(startupFiles, false, "not_requested");
+                }
             }
 
             // Automated verification screenshot captures

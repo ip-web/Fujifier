@@ -18,12 +18,14 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Media.Imaging;
 using Fujify.Common;
+using Fujify.Diagnostics;
 using Fujify.Services;
 using Fujify.Services.PhotoEditor;
 
@@ -46,6 +48,7 @@ namespace Fujify.ViewModels
         private int _idleWarmRuns;
         private int _idleWarmSkips;
         private int _idleWarmRunning;
+        private long _neighborPrefetchTouches;
 
         // The last fit-view frame and the exact state it was drawn for. The
         // bitmap is an owner like the preview: the retiree never releases it
@@ -71,6 +74,8 @@ namespace Fujify.ViewModels
         internal Task? IdleWarmTaskForTests => _idleWarmTask;
         internal int IdleWarmRunsForTests => Volatile.Read(ref _idleWarmRuns);
         internal int IdleWarmSkipsForTests => Volatile.Read(ref _idleWarmSkips);
+        internal long NeighborPrefetchTouchesForTests =>
+            Interlocked.Read(ref _neighborPrefetchTouches);
         internal string? FitFrameKeyForTests => _fitFrameKey;
         internal WriteableBitmap? FitFrameBitmapForTests => _fitFrameBitmap;
 
@@ -341,13 +346,61 @@ namespace Fujify.ViewModels
                     generation, ViewportHostRole.Roi, interactive: false);
                 host.WarmInBackground(roiRequest);
                 await host.WaitForWarmAsync().WaitAsync(ct).ConfigureAwait(false);
+
+                // Stage 4c: the neighbours' already-developed sources are
+                // kept resident (and evicted first under pressure) while
+                // the user stays idle.
+                RetainNeighborViewportSources(host, ct);
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[PhotoEditor] idle warm failed: {ex.Message}");
+            }
         }
-        catch (OperationCanceledException) { }
-        catch (ObjectDisposedException) { }
-        catch (Exception ex)
+
+        /// <summary>
+        /// Stage 4c: marks the previous and next filmstrip images' cached
+        /// developed sources as recently used, so switching to a neighbour
+        /// finds its source resident instead of re-developing it. Only what
+        /// was already developed can be prefetched: a neighbour is not open,
+        /// and opening/decoding it on the idle path would compete with the
+        /// slider frames for the native gate. The touch runs inside the idle
+        /// warm task, so any interaction cancels it through the warm token.
+        /// </summary>
+        private void RetainNeighborViewportSources(
+            GreyCardViewportHost host, CancellationToken ct)
         {
-            Debug.WriteLine($"[PhotoEditor] idle warm failed: {ex.Message}");
-        }
+            if (ct.IsCancellationRequested) return;
+            EditorPhotoItem? photo = SelectedPhoto;
+            if (photo == null) return;
+            int index = Photos.IndexOf(photo);
+            if (index < 0) return;
+            if (!ViewportPrefetchPolicy.ShouldRetainNeighbors(
+                    hostAvailable: true,
+                    suspended: _viewportHostSuspended,
+                    hasSelection: true,
+                    decoding: IsDecoding,
+                    dragging: _isExplicitSliderDrag,
+                    cropMode: IsCropMode,
+                    comparing: IsComparingOriginal,
+                    beforeAfter: IsBeforeAfterActive,
+                    disposed: IsDisposed))
+            {
+                return;
+            }
+            var keys = new List<string>(Photos.Count);
+            foreach (EditorPhotoItem item in Photos) keys.Add(item.FilePath);
+            IReadOnlyList<string> neighbors =
+                ViewportPrefetchPolicy.NeighborImageKeys(keys, index);
+            if (neighbors.Count == 0) return;
+            // No live budget, no prefetch: the retention never outgrows what
+            // the host's memory query allowed the cache.
+            ViewportSourceCache? cache = host.SourceCacheForTests;
+            if (cache == null || cache.BudgetBytes <= 0) return;
+            int touched = cache.TouchImages(neighbors);
+            if (touched > 0) Interlocked.Add(ref _neighborPrefetchTouches, touched);
         }
 
         /// <summary>Renders the fit view through the host and stores it in the
@@ -374,45 +427,59 @@ namespace Fujify.ViewModels
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 ViewportHostResult result = await host.RenderAsync(fitRequest, ct).ConfigureAwait(false);
-                if (result.Superseded || ct.IsCancellationRequested)
-                {
-                    return;
-                }
-                if (result.Warming)
-                {
-                    host.WarmInBackground(fitRequest);
-                    await host.WaitForWarmAsync().WaitAsync(ct).ConfigureAwait(false);
-                    continue;
-                }
                 PreviewFrame? frame = result.Frame;
-                if (frame == null)
+                try
                 {
-                    return;
-                }
-                RenderedPhotoResult rendered = frame.ToRenderedPhotoResult();
-                Points histL = BuildHistogramPolygon(rendered.HistLuma);
-                Points histR = BuildHistogramPolygon(rendered.HistR);
-                Points histG = BuildHistogramPolygon(rendered.HistG);
-                Points histB = BuildHistogramPolygon(rendered.HistB);
-                await UiDispatch.InvokeAsync(() =>
-                {
-                    if (IsDisposed || ct.IsCancellationRequested ||
-                        !string.Equals(CurrentFitFrameKey(), key, StringComparison.Ordinal))
+                    if (result.Superseded || ct.IsCancellationRequested)
                     {
                         return;
                     }
-                    WriteableBitmap bitmap = CreateWriteableBitmap(rendered);
-                    StoreFitFrame(bitmap, key, histL, histR, histG, histB);
-                    if (IsFitZoom)
+                    if (result.Warming)
                     {
-                        PreviewBitmap = bitmap;
-                        HistLumaPoints = histL;
-                        HistRedPoints = histR;
-                        HistGreenPoints = histG;
-                        HistBluePoints = histB;
+                        host.WarmInBackground(fitRequest);
+                        await host.WaitForWarmAsync().WaitAsync(ct).ConfigureAwait(false);
+                        continue;
                     }
-                }).ConfigureAwait(false);
-                return;
+                    if (frame == null)
+                    {
+                        return;
+                    }
+                    RenderedPhotoResult rendered = frame.ToRenderedPhotoResult();
+                    Points histL = BuildHistogramPolygon(rendered.HistLuma);
+                    Points histR = BuildHistogramPolygon(rendered.HistR);
+                    Points histG = BuildHistogramPolygon(rendered.HistG);
+                    Points histB = BuildHistogramPolygon(rendered.HistB);
+                    await UiDispatch.InvokeAsync(() =>
+                    {
+                        if (IsDisposed || ct.IsCancellationRequested ||
+                            !string.Equals(CurrentFitFrameKey(), key, StringComparison.Ordinal))
+                        {
+                            return;
+                        }
+                        WriteableBitmap bitmap = CreateWriteableBitmap(rendered);
+                        StoreFitFrame(bitmap, key, histL, histR, histG, histB);
+                        if (IsFitZoom)
+                        {
+                            PreviewBitmap = bitmap;
+                            HistLumaPoints = histL;
+                            HistRedPoints = histR;
+                            HistGreenPoints = histG;
+                            HistBluePoints = histB;
+                        }
+                    }).ConfigureAwait(false);
+                    return;
+                }
+                finally
+                {
+                    // RenderAsync can hand back a frame just before ct is
+                    // cancelled, and the UI callback may return early or
+                    // throw: the pooled buffer is returned exactly once,
+                    // here.
+                    if (frame != null)
+                    {
+                        host.ReleaseFrame(frame, interactive: false, ViewportHostRole.Fit);
+                    }
+                }
             }
         }
 
@@ -463,6 +530,17 @@ namespace Fujify.ViewModels
             HistRedPoints = _fitFrameHistR;
             HistGreenPoints = _fitFrameHistG;
             HistBluePoints = _fitFrameHistB;
+            _viewportPresentationGate.MarkPresented(
+                Volatile.Read(ref _viewportEpoch),
+                Interlocked.Read(ref _renderGeneration));
+            if (ViewportDiagnostics.Enabled)
+            {
+                ViewportDiagnostics.FitCacheApplied(
+                    (ulong)Interlocked.Read(ref _renderGeneration),
+                    CurrentFitFrameKey(),
+                    _fitFrameBitmap?.PixelSize.Width ?? 0,
+                    _fitFrameBitmap?.PixelSize.Height ?? 0);
+            }
             return true;
         }
 

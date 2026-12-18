@@ -5,6 +5,24 @@ use super::*;
 /// error; the strips are the same arithmetic, one submission each.
 const PASS_A_STRIP: u32 = 512;
 
+/// How much of a visible side pass A shades past it, so a small pan stays
+/// inside the cached region: an eighth of the side, held between the two
+/// bounds. Overscan is develop work done before it is shown; it buys pans
+/// that do not recompute.
+const PASS_A_OVERSCAN_DIV: u32 = 8;
+const PASS_A_OVERSCAN_MIN: u32 = 32;
+const PASS_A_OVERSCAN_MAX: u32 = 512;
+
+/// The source rectangles pass A must have for a view: what the target's
+/// reads need, and what to shade when that is not cached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PassARegion {
+    /// The shown source and the halo its reads reach into.
+    needed: (u32, u32, u32, u32),
+    /// `needed` plus overscan, so a small pan stays inside it.
+    shaded: (u32, u32, u32, u32),
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Params {
@@ -190,6 +208,10 @@ struct Params {
     /// sRGB-encoded LUT output after the strength blend, before the
     /// decode and the curves.
     fuji_cc: [f32; 4],
+    /// In x 1 when the target is read back in BGRA order, for a host
+    /// whose bitmap is Bgra8888: the fragment entries swap red and blue
+    /// at their final writes. Zero for every other draw.
+    out_bgra: [f32; 4],
 }
 
 /// What of the picture and its overlays (the clipping paint, the
@@ -661,6 +683,7 @@ impl Renderer {
             fuji_to,
             fuji_from,
             fuji_cc,
+            out_bgra: [if self.out_bgra { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
         };
         // The output sharpen on the developed picture drawn whole: not
         // on the camera's JPEG, nor a compare view's tile.
@@ -938,6 +961,7 @@ impl Renderer {
     /// [`Self::set_source`] of a texture that stands for a picture of
     /// `full`: one [`Self::developed`] gave back, reduced from it.
     pub fn set_source_sized(&mut self, texture: gpu::Texture, full: (u32, u32)) {
+        self.develop_gen += 1;
         self.full = full;
         if (texture.width(), texture.height()) == full {
             self.reduced_said = None;
@@ -1125,6 +1149,7 @@ impl Renderer {
     }
 
     fn put_up(&mut self, image: &Halves, shared: Option<&Arc<Halves>>) {
+        self.develop_gen += 1;
         self.redraw = true;
         let full = (image.width, image.height);
         let k = reduce::factor(full.0, full.1, self.most_side);
@@ -1357,6 +1382,35 @@ impl Renderer {
         self.read_back_waiting(texture, |device| crate::lost::wait(device, deadline))
     }
 
+    /// Say whether the target's bytes are handed back in BGRA order, for a
+    /// host whose bitmap is Bgra8888: the fragment entries swap red and
+    /// blue at their final writes. A change redraws the target, since the
+    /// drawn cache is keyed on the view alone.
+    pub fn set_out_bgra(&mut self, bgra: bool) {
+        if self.out_bgra != bgra {
+            self.out_bgra = bgra;
+            self.redraw = true;
+        }
+    }
+
+    /// Whether the target is handed back in BGRA order.
+    pub fn out_bgra(&self) -> bool {
+        self.out_bgra
+    }
+
+    /// [`Self::read_back_within`] into the caller's own buffer, tight rows
+    /// (width times four a row): the host's frame is copied straight out of
+    /// the mapped staging buffer, with no intermediate image. The staging
+    /// buffer is kept and reused, so a steady host allocates none a frame.
+    pub fn read_back_into_within(
+        &self,
+        texture: &gpu::Texture,
+        out: &mut [u8],
+        deadline: std::time::Duration,
+    ) -> std::result::Result<(), crate::lost::WaitError> {
+        self.read_into_waiting(texture, out, |device| crate::lost::wait(device, deadline))
+    }
+
     fn read_back_waiting<W>(
         &self,
         texture: &gpu::Texture,
@@ -1367,13 +1421,33 @@ impl Renderer {
     {
         use crate::lost::WaitError;
         let (w, h) = (texture.width(), texture.height());
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        self.read_into_waiting(texture, &mut out, wait)?;
+        image::RgbaImage::from_raw(w, h, out)
+            .ok_or_else(|| WaitError::Other("read back size".into()))
+    }
+
+    /// The texture's rows into `out`, tight, waiting with `wait`. The
+    /// staging buffer is the renderer's, reused while it is large enough;
+    /// a buffer whose mapping may still be pending is forgotten rather
+    /// than reused.
+    fn read_into_waiting<W>(
+        &self,
+        texture: &gpu::Texture,
+        out: &mut [u8],
+        wait: W,
+    ) -> std::result::Result<(), crate::lost::WaitError>
+    where
+        W: FnOnce(&gpu::Device) -> std::result::Result<(), crate::lost::WaitError>,
+    {
+        use crate::lost::WaitError;
+        let (w, h) = (texture.width(), texture.height());
+        let tight = (w * 4) as usize;
+        if out.len() < tight * h as usize {
+            return Err(WaitError::Other("read back buffer is too small".into()));
+        }
         let row = (w * 4).div_ceil(256) * 256;
-        let buffer = self.device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("read back"),
-            size: (row * h) as u64,
-            usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let buffer = self.readback_buffer((row * h) as u64);
         let mut encoder = self
             .device
             .create_command_encoder(&gpu::CommandEncoderDescriptor {
@@ -1406,21 +1480,77 @@ impl Renderer {
         slice.map_async(gpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        wait(&self.device)?;
-        rx.recv()
-            .map_err(|e| WaitError::Other(format!("map callback: {e}")))?
-            .map_err(|e| WaitError::Other(format!("mapping the read back buffer: {e}")))?;
-        let data = slice
-            .get_mapped_range()
-            .map_err(|e| WaitError::Other(format!("reading the read back buffer: {e}")))?;
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
-        for y in 0..h {
-            out.extend_from_slice(&data[(y * row) as usize..(y * row + w * 4) as usize]);
+        if let Err(e) = wait(&self.device) {
+            self.forget_readback();
+            return Err(e);
+        }
+        let mapped = rx
+            .recv()
+            .map_err(|e| WaitError::Other(format!("map callback: {e}")))
+            .and_then(|r| {
+                r.map_err(|e| WaitError::Other(format!("mapping the read back buffer: {e}")))
+            });
+        if let Err(e) = mapped {
+            self.forget_readback();
+            return Err(e);
+        }
+        let data = match slice.get_mapped_range() {
+            Ok(data) => data,
+            Err(e) => {
+                self.forget_readback();
+                return Err(WaitError::Other(format!(
+                    "reading the read back buffer: {e}"
+                )));
+            }
+        };
+        for y in 0..h as usize {
+            let start = y * row as usize;
+            out[y * tight..(y + 1) * tight].copy_from_slice(&data[start..start + tight]);
         }
         drop(data);
         buffer.unmap();
-        image::RgbaImage::from_raw(w, h, out)
-            .ok_or_else(|| WaitError::Other("read back size".into()))
+        Ok(())
+    }
+
+    /// The staging buffer for a read back of `size` bytes: the last one
+    /// when it is large enough, else a new one kept in its place.
+    fn readback_buffer(&self, size: u64) -> gpu::Buffer {
+        let mut slot = match self.readback.lock() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some((capacity, buffer)) = slot.as_ref()
+            && *capacity >= size
+        {
+            return buffer.clone();
+        }
+        let buffer = self.device.create_buffer(&gpu::BufferDescriptor {
+            label: Some("read back"),
+            size,
+            usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        #[cfg(test)]
+        self.readback_allocs
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        *slot = Some((size, buffer.clone()));
+        buffer
+    }
+
+    /// How many staging buffers the read backs made: the tests' check
+    /// that a steady frame reuses one.
+    #[cfg(test)]
+    pub fn readback_allocations(&self) -> u64 {
+        self.readback_allocs.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Let go of the kept staging buffer: its mapping may still be on its
+    /// way, and a buffer cannot be mapped twice.
+    fn forget_readback(&self) {
+        match self.readback.lock() {
+            Ok(mut slot) => *slot = None,
+            Err(poisoned) => *poisoned.into_inner() = None,
+        }
     }
     /// V2: whether this view can run in two passes here. The first
     /// pass works at the source's own pixels with no view: it needs an
@@ -1450,8 +1580,10 @@ impl Renderer {
 
     /// The look pass A draws: the view with its geometry set to the
     /// identity and the fields only the final look reads cleared, so a
-    /// pan, a zoom, a curve, a grain amount or the display table does
-    /// not draw it again.
+    /// pan, a zoom, a curve, a grain amount, a display-place vignette or
+    /// the display table does not draw it again. Everything kept here is
+    /// read above the develop marker (`viewport.wgsl`, `[develop-end]`);
+    /// everything cleared is read below it alone.
     fn pass_a_view(v: &View, w: u32, h: u32) -> View {
         View {
             zoom: 1.0,
@@ -1475,52 +1607,178 @@ impl Renderer {
             mask_alone: false,
             weigh_by: None,
             source_turn: 0,
+            // On the picture as shown the vignette is pass B's alone: it
+            // is read above the marker only in the exposure, so a
+            // display-place one leaves pass A's color as it was.
+            vignette: if v.vignette.on_display() {
+                Vignette::default()
+            } else {
+                v.vignette
+            },
             ..v.clone()
         }
+    }
+
+    /// The source rectangles pass A must have for `v` at a `width` by
+    /// `height` target: the one the target's reads need (the shown source
+    /// and the halo), and the one to shade when they are not cached (that
+    /// plus overscan, so a small pan stays inside). `None` for the whole
+    /// source, where a region would save nothing (the fit view) or the
+    /// view's geometry is not the identity's.
+    fn pass_a_region(&self, v: &View, width: u32, height: u32) -> Option<PassARegion> {
+        let (w, h) = (self.full.0, self.full.1);
+        if w == 0 || h == 0 || !(v.zoom.is_finite() && v.zoom > 0.0) {
+            return None;
+        }
+        // The source under the target: `frame_at` with the identity
+        // geometry `splittable` guarantees, a target pixel's center at a
+        // time, rounded outward.
+        let half_w = width as f32 * 0.5 / v.zoom;
+        let half_h = height as f32 * 0.5 / v.zoom;
+        let left = (v.center.0 - half_w).floor().max(0.0);
+        let top = (v.center.1 - half_h).floor().max(0.0);
+        let right = (v.center.0 + half_w).ceil().clamp(0.0, w as f32);
+        let bottom = (v.center.1 + half_h).ceil().clamp(0.0, h as f32);
+        let (left, top, right, bottom) =
+            (left as u32, top as u32, right as u32, bottom as u32);
+        if right <= left || bottom <= top {
+            // Nothing of the source is shown, so the whole target is
+            // canvas: one texel is all pass B can read.
+            let x = (v.center.0.floor().max(0.0) as u32).min(w - 1);
+            let y = (v.center.1.floor().max(0.0) as u32).min(h - 1);
+            return Some(PassARegion {
+                needed: (x, y, 1, 1),
+                shaded: (x, y, 1, 1),
+            });
+        }
+        let halo = self.pass_a_halo(v);
+        let left = left.saturating_sub(halo);
+        let top = top.saturating_sub(halo);
+        let right = right.saturating_add(halo).min(w);
+        let bottom = bottom.saturating_add(halo).min(h);
+        if right - left >= w && bottom - top >= h {
+            return None;
+        }
+        let over = |side: u32| {
+            (side / PASS_A_OVERSCAN_DIV).clamp(PASS_A_OVERSCAN_MIN, PASS_A_OVERSCAN_MAX)
+        };
+        let margin_x = over(right - left);
+        let margin_y = over(bottom - top);
+        let (sx, sy) = (left.saturating_sub(margin_x), top.saturating_sub(margin_y));
+        Some(PassARegion {
+            needed: (left, top, right - left, bottom - top),
+            shaded: (
+                sx,
+                sy,
+                right.saturating_add(margin_x).min(w) - sx,
+                bottom.saturating_add(margin_y).min(h) - sy,
+            ),
+        })
+    }
+
+    /// The source pixels around a shown one that the draws read, derived
+    /// from the kernels rather than guessed.
+    ///
+    /// Pass A, at the source's pixels:
+    /// - `local_ab`'s 5x5 box (`MEAN_RADIUS = 2`) reads `floor(s) - 2` to
+    ///   `floor(s) + 2`, so up to 3 source pixels from `s`;
+    /// - the picture's bilinear read reaches 1;
+    /// - the guide, detail, sharpen and range planes are separate
+    ///   full-size textures, point-sampled at the pixel (the guide and
+    ///   planes bilinearly, one texel at most); the Fujifilm LUT is read
+    ///   by node. None of them is the intermediate, so none needs halo.
+    ///
+    /// Pass B, on the intermediate:
+    /// - its bilinear read reaches 1;
+    /// - `sample_cubic`'s 4x4 taps, `floor(s - 0.5) - 1` to `+ 2`, reach 3;
+    /// - `footprint_mean`'s taps lie within half a frame pixel, which is
+    ///   `0.5 / zoom` source pixels, and each is a bilinear read: + 1;
+    /// - a magnified block snaps to a picture pixel's center, at most half
+    ///   of `pixel` away, then reads bilinearly.
+    fn pass_a_halo(&self, v: &View) -> u32 {
+        let pass_a = 3;
+        let mut pass_b = 1;
+        if v.cubic {
+            pass_b = pass_b.max(3);
+        }
+        pass_b = pass_b.max((0.5 / v.zoom).ceil() as u32 + 1);
+        if magnify::blocked(v.zoom, v.pixel, v.blocks) {
+            // The snap moves the read position, then the same taps read
+            // about it: the reaches add.
+            pass_b += (v.pixel * 0.5).ceil() as u32;
+        }
+        pass_a + pass_b
     }
 
     /// Draw pass A when the develop changed, and hand back the
     /// intermediate: the develop and the display transform at the
     /// source's own pixels, in `INTERMEDIATE_FORMAT`.
-    fn pass_a(&mut self, v: &View) -> Option<gpu::Texture> {
+    fn pass_a(&mut self, v: &View, width: u32, height: u32) -> Option<gpu::Texture> {
         let (w, h) = {
             let source = self.source.as_ref()?;
             (source.width(), source.height())
         };
         let look = Self::pass_a_view(v, w, h);
-        if let (Some((kw, kh, k)), Some(tex)) = (&self.split_key, &self.split_tex)
+        let region = self.pass_a_region(v, width, height);
+        let shown = region.map_or((0, 0, w, h), |r| r.needed);
+        let shaded = region.map_or((0, 0, w, h), |r| r.shaded);
+        if let (Some((kw, kh, k, made)), Some(tex), Some(cached)) =
+            (&self.split_key, &self.split_tex, self.split_region)
             && *kw == w
             && *kh == h
+            && *made == self.develop_gen
             && k == &look
+            && shown.0 >= cached.0
+            && shown.1 >= cached.1
+            && shown.0 + shown.2 <= cached.0 + cached.2
+            && shown.1 + shown.3 <= cached.1 + cached.3
         {
             return Some(tex.clone());
         }
-        let texture = self.device.create_texture(&gpu::TextureDescriptor {
-            label: Some("viewport developed"),
-            size: gpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: gpu::TextureDimension::D2,
-            format: INTERMEDIATE_FORMAT,
-            usage: gpu::TextureUsages::RENDER_ATTACHMENT
-                | gpu::TextureUsages::TEXTURE_BINDING
-                | gpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
+        let (rx, ry, rw, rh) = shaded;
+        // The intermediate is the source's size whatever the view, so the
+        // one already held is reused when it is the same size: only the
+        // region pass B can read is drawn again, the rest of it is stale
+        // and read by nothing (the halo above is the proof). Allocating a
+        // new one per pass-A miss costs the source's bytes twice over
+        // (the old one lives until the new one is stored).
+        let texture = match &self.split_tex {
+            Some(t) if t.width() == w && t.height() == h => t.clone(),
+            _ => {
+                #[cfg(test)]
+                self.pass_a_allocs
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.device.create_texture(&gpu::TextureDescriptor {
+                    label: Some("viewport developed"),
+                    size: gpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: gpu::TextureDimension::D2,
+                    format: INTERMEDIATE_FORMAT,
+                    usage: gpu::TextureUsages::RENDER_ATTACHMENT
+                        | gpu::TextureUsages::TEXTURE_BINDING
+                        | gpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                })
+            }
+        };
         {
             let source = self.source.as_ref()?;
             // The develop at the source's pixels, a strip of rows a
             // submission: one render covering the whole of a large
             // frame can stall a mobile driver's queue with no error,
             // and every strip is the same arithmetic over its rows.
-            let strip = PASS_A_STRIP.min(h.max(1));
-            let mut y = 0;
-            while y < h {
-                let rows = strip.min(h - y);
+            // Only the region the target can show is drawn (plus its
+            // halo and overscan); the rest of the intermediate is left
+            // as it was and read by nothing.
+            let strip = PASS_A_STRIP.min(rh.max(1));
+            let mut y = ry;
+            while y < ry + rh {
+                let rows = strip.min(ry + rh - y);
                 let mut encoder =
                     self.device
                         .create_command_encoder(&gpu::CommandEncoderDescriptor {
@@ -1533,7 +1791,7 @@ impl Renderer {
                     Some((source, (w, h))),
                     Through::AfterDisplay,
                     Part {
-                        rect: Some((0, y, w, rows)),
+                        rect: Some((rx, y, rw, rows)),
                         layer: Layer::Both,
                         tile: (0, 0),
                         view: Some((w, h)),
@@ -1546,13 +1804,28 @@ impl Renderer {
         }
         self.split_a_draws += 1;
         self.split_tex = Some(texture.clone());
-        self.split_key = Some((w, h, look));
+        self.split_region = Some((rx, ry, rw, rh));
+        self.split_key = Some((w, h, look, self.develop_gen));
         Some(texture)
     }
 
     /// How many times pass A has drawn, over this renderer's life.
     pub fn split_a_draws(&self) -> u64 {
         self.split_a_draws
+    }
+
+    /// How many two-pass intermediates pass A made: the tests' check that
+    /// a redraw reuses the one held.
+    #[cfg(test)]
+    pub fn pass_a_allocations(&self) -> u64 {
+        self.pass_a_allocs
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The source rectangle the pass A texture holds, for the tests:
+    /// none before the first pass A.
+    pub fn split_a_region(&self) -> Option<(u32, u32, u32, u32)> {
+        self.split_region
     }
 
     /// Whether the single-pass stage was built: false for
@@ -1582,7 +1855,6 @@ impl Renderer {
             return None;
         }
         self.sync_fujifilm(v);
-        let invalidated = self.redraw;
         let same = !self.redraw
             && self
                 .drawn
@@ -1593,9 +1865,6 @@ impl Renderer {
         }
         self.redraw = false;
         self.drawn = Some((width, height, v.clone()));
-        if invalidated {
-            self.split_key = None;
-        }
         let target = match &self.target {
             Some(t) if t.width() == width && t.height() == height => t.clone(),
             _ => {
@@ -1604,7 +1873,7 @@ impl Renderer {
                 t
             }
         };
-        let intermediate = self.pass_a(v)?;
+        let intermediate = self.pass_a(v, width, height)?;
         let full = (intermediate.width(), intermediate.height());
         let mut encoder = self
             .device

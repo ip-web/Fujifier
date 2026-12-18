@@ -25,6 +25,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Fujify.Diagnostics;
 using static Fujify.Services.PhotoEditor.GreyCardNative;
 
 namespace Fujify.Services.PhotoEditor
@@ -225,6 +226,22 @@ namespace Fujify.Services.PhotoEditor
         Roi = 1
     }
 
+    /// <summary>Stage 4: one resident slot's accounted memory, for the
+    /// measurement report. <see cref="GpuBytes"/> is the total
+    /// <c>gc_viewport_memory</c> reports (source, target, LUT, transfer and
+    /// the two-pass intermediate).</summary>
+    internal readonly record struct ViewportSlotMemory(
+        ViewportHostRole Role,
+        GreyCardViewportMode Mode,
+        string ImageKey,
+        int DevelopedWidth,
+        int DevelopedHeight,
+        long SourceBytes,
+        long GpuBytes)
+    {
+        public long ResidentBytes => SourceBytes + GpuBytes;
+    }
+
     /// <summary>V3: what one request produced. A superseded or cancelled
     /// request has no frame and must not be shown.</summary>
     internal sealed record ViewportHostResult(
@@ -290,7 +307,10 @@ namespace Fujify.Services.PhotoEditor
         bool SetView(IntPtr viewport, int targetWidth, int targetHeight, float zoom,
             float centerX, float centerY, out string error);
 
-        int Render(IntPtr viewport, IntPtr engine, byte[] rgba, out int width, out int height,
+        /// <summary>Draws one frame into <paramref name="frame"/>: the native
+        /// shader writes the bitmap's BGRA order, so the buffer is the
+        /// bitmap's bytes already.</summary>
+        int Render(IntPtr viewport, IntPtr engine, byte[] frame, out int width, out int height,
             long readbackBytes, out string error);
 
         /// <summary>Estimated resident GPU bytes the native viewport
@@ -373,7 +393,7 @@ namespace Fujify.Services.PhotoEditor
             return code == GreyCardNative.Ok;
         }
 
-        public int Render(IntPtr viewport, IntPtr engine, byte[] rgba, out int width, out int height,
+        public int Render(IntPtr viewport, IntPtr engine, byte[] frame, out int width, out int height,
             long readbackBytes, out string error)
         {
             var info = new GreyCardNative.GcViewportInfo
@@ -382,15 +402,24 @@ namespace Fujify.Services.PhotoEditor
                 AbiVersion = GreyCardNative.AbiVersion
             };
             byte[] buffer = new byte[1024];
-            var pin = GCHandle.Alloc(rgba, GCHandleType.Pinned);
+            var pin = GCHandle.Alloc(frame, GCHandleType.Pinned);
             try
             {
                 int code = GreyCardNative.gc_viewport_render(
-                    viewport, engine, pin.AddrOfPinnedObject(), (UIntPtr)rgba.Length,
+                    viewport, engine, pin.AddrOfPinnedObject(), (UIntPtr)frame.Length,
                     ref info, buffer, (UIntPtr)buffer.Length);
                 width = (int)info.Width;
                 height = (int)info.Height;
                 error = code == GreyCardNative.Ok ? string.Empty : GreyCardNative.ErrorText(buffer);
+                if (code == GreyCardNative.Ok &&
+                    info.Format != GreyCardNative.ViewportPixelFormatBgra8)
+                {
+                    // The host's bitmap is Bgra8888 and its channel swap is
+                    // gone: a native library that still writes RGBA would
+                    // show red and blue exchanged, so refuse the frame.
+                    error = $"the viewport frame is format {info.Format}, not BGRA8";
+                    return GreyCardNative.ErrAbi;
+                }
                 if (code == GreyCardNative.Ok && info.RequiredSize > (ulong)readbackBytes)
                 {
                     error = "the viewport frame is larger than the requested target";
@@ -460,7 +489,7 @@ namespace Fujify.Services.PhotoEditor
             IGreyCardViewportApi api, IntPtr viewport,
             RawEditParameters edit, float baseLiftEv, float frameAspect,
             int targetWidth, int targetHeight, float zoom, float centerX, float centerY,
-            byte[] rgba, long readbackBytes);
+            byte[] frame, long readbackBytes);
     }
 
     internal sealed class GreyCardViewportEngine : IViewportHostEngine
@@ -494,10 +523,10 @@ namespace Fujify.Services.PhotoEditor
             IGreyCardViewportApi api, IntPtr viewport,
             RawEditParameters edit, float baseLiftEv, float frameAspect,
             int targetWidth, int targetHeight, float zoom, float centerX, float centerY,
-            byte[] rgba, long readbackBytes) =>
+            byte[] frame, long readbackBytes) =>
             _engine.RenderViewportFrame(
                 api, viewport, edit, baseLiftEv, frameAspect,
-                targetWidth, targetHeight, zoom, centerX, centerY, rgba, readbackBytes);
+                targetWidth, targetHeight, zoom, centerX, centerY, frame, readbackBytes);
     }
 
     /// <summary>
@@ -537,11 +566,18 @@ namespace Fujify.Services.PhotoEditor
             public string DevelopKey = string.Empty;
             public float BaseLiftEv;
             /// <summary>The source has been uploaded to the viewport.
-            /// The developed float array is not retained: the upload copies
-            /// it into the GPU texture, so only the size stays for the
-            /// resident-bytes budget.</summary>
+            /// The developed float array is not retained by the slot: the
+            /// upload copies it into the GPU texture. When the developed-source
+            /// cache keeps that same array, the cache is what charges it to
+            /// the budget (<see cref="SourceChargedToCache"/>), so SourceBytes
+            /// is only a conservative charge for a source nothing retains.</summary>
             public bool HasSource;
             public long SourceBytes;
+            /// <summary>The developed float array is owned by the
+            /// developed-source cache: counting it here as well would charge
+            /// the same bytes twice and evict viewports earlier than the real
+            /// footprint requires.</summary>
+            public bool SourceChargedToCache;
             public long GpuBytes;
             public long LastUsed;
         }
@@ -571,6 +607,8 @@ namespace Fujify.Services.PhotoEditor
         private readonly ViewportSessionSafety _session;
         private readonly bool _forceTwoPass;
         private readonly long _memoryBudgetOverride;
+        private readonly IViewportMemoryProbe? _memoryProbe;
+        private readonly ViewportSourceCache? _sourceCache;
         private readonly object _queueLock = new();
         private readonly object _renderLock = new();
         private readonly object _teardownLock = new();
@@ -609,6 +647,16 @@ namespace Fujify.Services.PhotoEditor
         private string? _lastEvictionNote;
         private long _residentBytes;
         private long _memoryBudgetBytes;
+        private string _memoryBudgetSource = "unresolved";
+        private ViewportMemorySnapshot _memorySnapshot = ViewportMemorySnapshot.Unknown;
+        private IViewportMemoryProbe? _resolvedMemoryProbe;
+        private long _budgetQueries;
+        private bool _budgetRefreshPending;
+        private long _lastBudgetQueryTicks;
+        private long _pressureEvictions;
+        private long _allocationRetries;
+        private long _allocationRetrySuccesses;
+        private string? _lastPressureEvictionNote;
         private bool _budgetResolved;
         // The viewport the last warm or frame produced. It is the last resort
         // for the memory budget, so an oversized slot can stay resident.
@@ -623,22 +671,39 @@ namespace Fujify.Services.PhotoEditor
         private bool _retryTwoPassForSinglePlan;
         private GreyCardViewportMode _lastMode;
 
-        // Size-keyed RGBA read-back scratch. A buffer is checked out for the
-        // native render and the channel swap, then returned: the render lock
-        // is not held while the BGRA copy and the histogram run. The BGRA
-        // frame and the histogram are handed to the caller, so they cannot
-        // be pooled without an ownership contract.
+        // Size-keyed frame scratch. The shader writes BGRA straight into the
+        // checked-out buffer, so it is the frame the caller reads: no channel
+        // swap and no second allocation per frame. The caller returns it with
+        // ReleaseFrame once it has copied the frame into its bitmap, and the
+        // histogram (when it runs) is made before the buffer goes back.
         private readonly Dictionary<int, byte[]> _frameScratch = new();
         private readonly List<int> _frameScratchOrder = new();
+        // The frame buffers currently out of the pool. A release takes one
+        // out, so releasing the same frame twice cannot pool a buffer the
+        // histogram worker (or a later frame) still holds.
+        private readonly HashSet<byte[]> _framesOut = new();
         private readonly object _frameScratchLock = new();
         private const int FrameScratchLimit = 4;
 
-        // An interactive frame reuses the last histogram while it is younger
-        // than the cap; the settle request after the drag computes it exactly.
+        // The histogram runs off the frame's path: a released frame queues its
+        // buffer, one worker computes the newest queued one (latest wins), and
+        // the buffer returns to the pool after the bins are made. An
+        // interactive frame is skipped while the last one is younger than the
+        // cap; the settle request after the drag always makes the exact one.
         internal const int InteractiveHistogramIntervalMs = 100;
-        private readonly object _histogramLock = new();
-        private HistogramData? _lastInteractiveHistogram;
-        private long _lastInteractiveHistogramTicks;
+        private readonly object _histogramQueueLock = new();
+        private HistogramWork? _histogramPending;
+        private bool _histogramWorkerRunning;
+        private HistogramData? _lastHistogram;
+        private long _lastHistogramTicks;
+        private static readonly HistogramData EmptyHistogram = new(
+            new int[256], new int[256], new int[256], new int[256]);
+
+        /// <summary>Raised on the histogram worker when a released frame's
+        /// bins are ready: the bins, the frame's generation and its role.
+        /// The frame itself has already been delivered; this updates the
+        /// histogram display a frame later, never the frame.</summary>
+        public event Action<HistogramData, ulong, ViewportHostRole>? HistogramReady;
 
         private long _submitted;
         private long _rendered;
@@ -649,8 +714,10 @@ namespace Fujify.Services.PhotoEditor
 
         internal const ulong IntegratedSourceCapPixels = 26_000_000;
         internal const ulong GeneralSourceCapPixels = 80_000_000;
-        internal const long IntegratedMemoryBudgetBytes = 1536L * 1024 * 1024;
-        internal const long DiscreteMemoryBudgetBytes = 3L * 1024 * 1024 * 1024;
+        /// <summary>How often the live memory query may run again after
+        /// eviction pressure, so a tight device cannot make every frame
+        /// re-enumerate the adapters.</summary>
+        internal const int BudgetRefreshMinIntervalMs = 1000;
 
         internal static string CpuStatus(string reason) => $"CPU: {reason}";
 
@@ -674,7 +741,9 @@ namespace Fujify.Services.PhotoEditor
         public GreyCardViewportHost(
             IGreyCardViewportApi api, IViewportHostEngine engine, bool preferTwoPass,
             ViewportRenderingPreference preference = ViewportRenderingPreference.Gpu,
-            long memoryBudgetBytes = 0, ViewportSessionSafety? session = null)
+            long memoryBudgetBytes = 0, ViewportSessionSafety? session = null,
+            IViewportMemoryProbe? memoryProbe = null,
+            ViewportSourceCache? sourceCache = null)
         {
             _api = api ?? throw new ArgumentNullException(nameof(api));
             _engine = engine ?? throw new ArgumentNullException(nameof(engine));
@@ -682,13 +751,18 @@ namespace Fujify.Services.PhotoEditor
             _preference = preference;
             _session = session ?? ViewportSessionSafety.Shared;
             _memoryBudgetOverride = Math.Max(0, memoryBudgetBytes);
+            _memoryProbe = memoryProbe;
+            _sourceCache = sourceCache;
         }
 
         /// <summary>Null when the effective preference is CPU, when the
         /// session safety net has tripped, when the seam is not the
         /// GreyCard engine, or when its native library is unavailable.
         /// The view model then keeps the CPU preview.</summary>
-        public static GreyCardViewportHost? TryCreate(IRenderEngine seam, AppSettings? settings)
+        public static GreyCardViewportHost? TryCreate(
+            IRenderEngine seam, AppSettings? settings,
+            IViewportMemoryProbe? memoryProbe = null,
+            ViewportSourceCache? sourceCache = null)
         {
             if (ViewportSessionSafety.Shared.IsTripped) return null;
             ViewportHostOptions options = ViewportHostOptions.Resolve(settings);
@@ -699,7 +773,8 @@ namespace Fujify.Services.PhotoEditor
 
             return new GreyCardViewportHost(
                 new GreyCardViewportApi(), new GreyCardViewportEngine(engine),
-                options.ForceTwoPass, options.Preference);
+                options.ForceTwoPass, options.Preference,
+                memoryProbe: memoryProbe, sourceCache: sourceCache);
         }
 
         internal static string? AdapterRejection(
@@ -784,6 +859,33 @@ namespace Fujify.Services.PhotoEditor
         internal string? LastEvictionNote => _lastEvictionNote;
         internal long ResidentBytes => Interlocked.Read(ref _residentBytes);
         internal long MemoryBudgetBytes => _memoryBudgetBytes;
+        internal string MemoryBudgetSource => _memoryBudgetSource;
+        internal ViewportMemorySnapshot MemorySnapshot => _memorySnapshot;
+        internal long BudgetQueries => Interlocked.Read(ref _budgetQueries);
+        internal bool BudgetRefreshPendingForTests => _budgetRefreshPending;
+        internal long PressureEvictions => Interlocked.Read(ref _pressureEvictions);
+        internal long AllocationRetries => Interlocked.Read(ref _allocationRetries);
+        internal long AllocationRetrySuccesses => Interlocked.Read(ref _allocationRetrySuccesses);
+        internal string? LastPressureEvictionNote => _lastPressureEvictionNote;
+        internal ViewportSourceCache? SourceCacheForTests => _sourceCache;
+
+        /// <summary>Stage 4: the resident slots' memory numbers.</summary>
+        internal ViewportSlotMemory[] SlotMemoryForTests()
+        {
+            lock (_renderLock)
+            {
+                var list = new List<ViewportSlotMemory>(_slots.Length);
+                for (int i = 0; i < _slots.Length; i++)
+                {
+                    ViewportSlot? slot = _slots[i];
+                    if (slot == null) continue;
+                    list.Add(new ViewportSlotMemory(
+                        slot.Role, slot.Mode, slot.ImageKey, slot.DevelopedWidth,
+                        slot.DevelopedHeight, slot.SourceBytes, slot.GpuBytes));
+                }
+                return list.ToArray();
+            }
+        }
         internal long OversizedKeepNotes => Interlocked.Read(ref _oversizedKeepNotes);
         internal string? LastOversizedKeepNote => _lastOversizedKeepNote;
 
@@ -1178,26 +1280,57 @@ namespace Fujify.Services.PhotoEditor
             float aspect = (float)request.SourceWidth / Math.Max(1, request.SourceHeight);
             int sourceW = 0, sourceH = 0;
             string? developError = null;
-            float[]? linear;
-            try
+            float[] linear;
+            bool sourceChargedToCache = false;
+            // Stage 4c: a source developed for this image before (the previous
+            // filmstrip image, a return to this one) is reused instead of
+            // re-running the native develop. The cache is bounded by the
+            // CPU-side share of the live memory budget.
+            string? cacheKey = _sourceCache == null
+                ? null
+                : ViewportSourceCache.KeyFor(
+                    imageKey, request.SourceWidth, request.SourceHeight,
+                    request.BaseLiftEv, developKey);
+            if (cacheKey != null &&
+                _sourceCache!.TryGet(cacheKey, out float[] cached, out int cachedW, out int cachedH))
             {
-                linear = _engine.DevelopWorkingPicture(
-                    request.Edit, request.BaseLiftEv, aspect,
-                    request.ImageHandle, request.SourceWidth, request.SourceHeight,
-                    out sourceW, out sourceH, out developError);
+                linear = cached;
+                sourceW = cachedW;
+                sourceH = cachedH;
+                sourceChargedToCache = true;
             }
-            catch (Exception ex)
+            else
             {
-                RecordWarmFailure(
-                    request, $"the viewport edit could not be applied: {ex.Message}");
-                return;
-            }
-            if (linear == null || sourceW <= 0 || sourceH <= 0)
-            {
-                RecordWarmFailure(
-                    request,
-                    $"the viewport source could not be developed: {developError ?? "empty picture"}");
-                return;
+                float[]? developed;
+                try
+                {
+                    developed = _engine.DevelopWorkingPicture(
+                        request.Edit, request.BaseLiftEv, aspect,
+                        request.ImageHandle, request.SourceWidth, request.SourceHeight,
+                        out sourceW, out sourceH, out developError);
+                }
+                catch (Exception ex)
+                {
+                    RecordWarmFailure(
+                        request, $"the viewport edit could not be applied: {ex.Message}");
+                    return;
+                }
+                if (developed == null || sourceW <= 0 || sourceH <= 0)
+                {
+                    RecordWarmFailure(
+                        request,
+                        $"the viewport source could not be developed: {developError ?? "empty picture"}");
+                    return;
+                }
+                linear = developed;
+                // Kept even when the warm is cancelled below: the develop is
+                // the expensive step and its result is what a later warm of
+                // this image wants.
+                if (cacheKey != null)
+                {
+                    sourceChargedToCache =
+                        _sourceCache!.Store(cacheKey, imageKey, linear, sourceW, sourceH);
+                }
             }
             // The develop is the long native step and cannot be interrupted,
             // but its result is not uploaded once the warm was cancelled.
@@ -1216,8 +1349,24 @@ namespace Fujify.Services.PhotoEditor
                         role, wantedMode, planned.Choice, out GreyCardViewportMode actualMode,
                         out string createError))
                 {
-                    Fail(createError, request, ViewportFailureKind.CreateFailed);
-                    return;
+                    // Stage 4b: a create failure is the allocation failure
+                    // this ABI exposes (the native side could not make the
+                    // device textures). Free the other resident viewport and
+                    // retry once before the per-image latch.
+                    if (!EvictLeastRecentlyUsedForAllocationLocked(role))
+                    {
+                        Fail(createError, request, ViewportFailureKind.CreateFailed);
+                        return;
+                    }
+                    Interlocked.Increment(ref _allocationRetries);
+                    if (!CreateSlotLocked(
+                            role, wantedMode, planned.Choice,
+                            out actualMode, out createError))
+                    {
+                        Fail(createError, request, ViewportFailureKind.CreateFailed);
+                        return;
+                    }
+                    Interlocked.Increment(ref _allocationRetrySuccesses);
                 }
                 slot = _slots[(int)role]!;
                 wantedMode = actualMode;
@@ -1225,10 +1374,30 @@ namespace Fujify.Services.PhotoEditor
 
             if (!_api.SetSource(slot.Viewport, linear, sourceW, sourceH, out string sourceError))
             {
-                DropSlotLocked(role);
-                RecordWarmFailure(
-                    request, $"the viewport source could not be uploaded: {sourceError}");
-                return;
+                // Stage 4b: the upload is the second allocation failure
+                // signal (the source texture did not fit). Evict the other
+                // viewport and retry the upload once.
+                string firstError = sourceError;
+                if (!EvictLeastRecentlyUsedForAllocationLocked(role))
+                {
+                    DropSlotLocked(role);
+                    RecordWarmFailure(
+                        request,
+                        $"the viewport source could not be uploaded: {firstError}");
+                    return;
+                }
+                Interlocked.Increment(ref _allocationRetries);
+                if (!_api.SetSource(
+                        slot.Viewport, linear, sourceW, sourceH, out sourceError))
+                {
+                    DropSlotLocked(role);
+                    RecordWarmFailure(
+                        request,
+                        $"the viewport source could not be uploaded: {firstError}; " +
+                        $"after eviction: {sourceError}");
+                    return;
+                }
+                Interlocked.Increment(ref _allocationRetrySuccesses);
             }
 
             slot.ImageKey = imageKey;
@@ -1241,6 +1410,7 @@ namespace Fujify.Services.PhotoEditor
             slot.BaseLiftEv = request.BaseLiftEv;
             slot.HasSource = true;
             slot.SourceBytes = (long)linear.LongLength * sizeof(float);
+            slot.SourceChargedToCache = sourceChargedToCache;
             slot.LastUsed = ++_lastUsed;
             _lastProducedRole = role;
             slot.GpuBytes = _api.QueryMemory(slot.Viewport);
@@ -1327,6 +1497,12 @@ namespace Fujify.Services.PhotoEditor
                 {
                     if (_suspended || _disposed)
                     {
+                        if (result.Frame != null)
+                        {
+                            ReturnFrame(
+                                result.Frame.Width * result.Frame.Height * 4,
+                                result.Frame.BgraBytes);
+                        }
                         result = ViewportHostResult.SupersededResult;
                     }
                 }
@@ -1334,22 +1510,31 @@ namespace Fujify.Services.PhotoEditor
                 {
                     Interlocked.Increment(ref _rendered);
                 }
-                tcs.TrySetResult(result);
+                if (!tcs.TrySetResult(result) && result.Frame != null)
+                {
+                    // The request was cancelled while it rendered: nobody
+                    // will read this frame, so its buffer goes back now.
+                    ReturnFrame(
+                        result.Frame.Width * result.Frame.Height * 4,
+                        result.Frame.BgraBytes);
+                }
                 await Task.Yield();
             }
         }
 
-        /// <summary>One read-back frame whose native draw is done: the RGBA
-        /// buffer is owned by the caller until the channel swap returns it.</summary>
+        /// <summary>One read-back frame whose native draw is done: the BGRA
+        /// buffer is owned by the caller until ReleaseFrame returns it.</summary>
         private readonly record struct FrameWork(
-            byte[] Rgba,
+            byte[] Buffer,
             int Width,
             int Height,
+            int Bytes,
             GreyCardViewportMode Mode,
             GreyCardViewportBackend Backend,
             string? AdapterName,
             ulong Generation,
-            bool Interactive);
+            bool Interactive,
+            ViewportHostRole Role);
 
         private ViewportHostResult RenderCore(ViewportHostRequest request)
         {
@@ -1499,6 +1684,7 @@ namespace Fujify.Services.PhotoEditor
             // render cannot interleave with a CPU preview/export on the
             // same engine.
             ViewportFrameOutcome frame;
+            long diagDrawStart = ViewportDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
             try
             {
                 frame = _engine.RenderViewportFrame(
@@ -1552,60 +1738,186 @@ namespace Fujify.Services.PhotoEditor
             _lastProducedRole = role;
             slot.GpuBytes = _api.QueryMemory(slot.Viewport);
             _lastMode = slot.Mode;
+            if (ViewportDiagnostics.Enabled)
+            {
+                ViewportDiagnostics.GpuDraw(
+                    request.Generation,
+                    role == ViewportHostRole.Roi ? "roi" : "fit",
+                    request.TargetWidth, request.TargetHeight, request.Zoom,
+                    request.CenterX, request.CenterY,
+                    request.SourceWidth, request.SourceHeight,
+                    slot.Mode == GreyCardViewportMode.TwoPass ? "two-pass" : "single-pass",
+                    adapter?.Backend.ToString() ?? "unknown",
+                    adapter?.Name,
+                    ViewportDiagnostics.DurationMs(diagDrawStart, Stopwatch.GetTimestamp()),
+                    request.Interactive);
+            }
             EnforceBudgetLocked();
 
             return (null, new FrameWork(
-                rgba, width, height, slot.Mode,
+                rgba, width, height, bytes, slot.Mode,
                 adapter?.Backend ?? GreyCardViewportBackend.Unknown, adapter?.Name,
-                request.Generation, request.Interactive));
+                request.Generation, request.Interactive, role));
         }
 
-        /// <summary>The post-render work, outside the render lock: swap the
-        /// channels for the UI, compute the histogram and hand the frame
-        /// over. The RGBA read-back is returned to the scratch pool as soon
-        /// as it has been swapped.</summary>
+        /// <summary>The post-render work, outside the render lock: hand the
+        /// frame over. The shader already wrote the bitmap's BGRA order, so
+        /// nothing is converted; the histogram is the last one made, and this
+        /// frame's own arrives from the histogram worker after the caller has
+        /// the frame.</summary>
         private ViewportHostResult CompleteFrame(FrameWork work)
         {
-            int bytes = checked(work.Width * work.Height * 4);
-            byte[] bgra = new byte[bytes];
+            Interlocked.Increment(ref _frames);
+            if (ViewportDiagnostics.Enabled)
+            {
+                ViewportDiagnostics.FrameReady(
+                    work.Generation,
+                    ViewportDiagPaths.GpuHostFrame,
+                    work.Role == ViewportHostRole.Roi ? "roi" : "fit",
+                    work.Width, work.Height, work.Bytes, "gpu_host",
+                    gpuMode: work.Mode == GreyCardViewportMode.TwoPass ? "two-pass" : "single-pass",
+                    backend: work.Backend.ToString(),
+                    adapter: work.AdapterName,
+                    interactive: work.Interactive);
+            }
+            return new ViewportHostResult(
+                new PreviewFrame(
+                    work.Buffer, work.Width, work.Height, work.Width * 4, 0, 0,
+                    work.Width, work.Height, 1.0, LastHistogram(), null, work.Generation),
+                work.Mode, work.Bytes, false, null, work.Backend, work.AdapterName);
+        }
+
+        private HistogramData LastHistogram()
+        {
+            lock (_histogramQueueLock)
+            {
+                return _lastHistogram ?? EmptyHistogram;
+            }
+        }
+
+        /// <summary>The caller has copied a frame's bytes into its bitmap:
+        /// the buffer can go back to the pool. Before it does, the frame's
+        /// histogram is queued for the worker (latest wins), unless this is
+        /// an interactive frame inside the ~10 Hz cap or a settle frame's
+        /// exact histogram is still queued - the settle one is what the drag
+        /// ends on and is never pushed out by a slider tick.</summary>
+        public void ReleaseFrame(PreviewFrame frame, bool interactive, ViewportHostRole role)
+        {
+            if (frame == null) return;
+            int bytes = checked(frame.Width * frame.Height * 4);
+            lock (_frameScratchLock)
+            {
+                if (!_framesOut.Remove(frame.BgraBytes))
+                {
+                    // Already released: the buffer may belong to the
+                    // histogram worker or to a newer frame now.
+                    return;
+                }
+            }
+            // No subscriber, no reader of the bins: the frame's histogram
+            // would be made for nobody, so the buffer goes straight back.
+            if (HistogramReady == null)
+            {
+                ReturnFrameScratch(bytes, frame.BgraBytes);
+                return;
+            }
+            HistogramWork? replaced = null;
+            bool queued = false;
+            lock (_histogramQueueLock)
+            {
+                long now = Environment.TickCount64;
+                bool capped = interactive && _lastHistogramTicks != 0 &&
+                    now - _lastHistogramTicks < InteractiveHistogramIntervalMs;
+                bool behindSettle = interactive && _histogramPending is { Interactive: false };
+                if (!capped && !behindSettle)
+                {
+                    _lastHistogramTicks = now;
+                    replaced = _histogramPending;
+                    _histogramPending = new HistogramWork(
+                        frame.BgraBytes, bytes, frame.Width, frame.Height,
+                        frame.Generation, NormalizeRole(role), interactive);
+                    queued = true;
+                    if (!_histogramWorkerRunning)
+                    {
+                        _histogramWorkerRunning = true;
+                        _ = Task.Run(HistogramLoop);
+                    }
+                }
+            }
+            if (replaced != null) ReturnFrameScratch(replaced.Bytes, replaced.Buffer);
+            if (!queued) ReturnFrameScratch(bytes, frame.BgraBytes);
+        }
+
+        /// <summary>A released frame waiting for its histogram: its buffer is
+        /// held until the bins are made, so no render can overwrite it under
+        /// the reader.</summary>
+        private sealed record HistogramWork(
+            byte[] Buffer, int Bytes, int Width, int Height,
+            ulong Generation, ViewportHostRole Role, bool Interactive);
+
+        private void HistogramLoop()
+        {
             try
             {
-                PixelFormatConvert.RgbaToBgra(work.Rgba.AsSpan(0, bytes), bgra);
+                while (true)
+                {
+                    HistogramWork? work;
+                    lock (_histogramQueueLock)
+                    {
+                        work = _histogramPending;
+                        _histogramPending = null;
+                        if (work == null)
+                        {
+                            return;
+                        }
+                    }
+                    try
+                    {
+                        HistogramData histogram = GreyCardRenderEngine.BuildHistogram(work.Buffer);
+                        lock (_histogramQueueLock)
+                        {
+                            _lastHistogram = histogram;
+                        }
+                        try
+                        {
+                            HistogramReady?.Invoke(histogram, work.Generation, work.Role);
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.WriteLine(
+                                $"[GreyCardViewportHost] histogram handler failed: {ex.Message}");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        // One malformed frame must not stop the worker: the
+                        // next one still gets its bins.
+                        Debug.WriteLine(
+                            $"[GreyCardViewportHost] histogram failed: {ex.Message}");
+                    }
+                    finally
+                    {
+                        ReturnFrameScratch(work.Bytes, work.Buffer);
+                    }
+                }
             }
             finally
             {
-                ReturnFrameScratch(bytes, work.Rgba);
-            }
-            HistogramData histogram = NextHistogram(bgra, work.Interactive);
-            Interlocked.Increment(ref _frames);
-            return new ViewportHostResult(
-                new PreviewFrame(
-                    bgra, work.Width, work.Height, work.Width * 4, 0, 0,
-                    work.Width, work.Height, 1.0, histogram, null, work.Generation),
-                work.Mode, bytes, false, null, work.Backend, work.AdapterName);
-        }
-
-        /// <summary>A settle frame gets the exact histogram; an interactive
-        /// frame reuses the last one while it is younger than the cap, so a
-        /// slider drag spends a bounded share of its frames on it.</summary>
-        private HistogramData NextHistogram(byte[] bgra, bool interactive)
-        {
-            if (!interactive)
-            {
-                return GreyCardRenderEngine.BuildHistogram(bgra);
-            }
-            long now = Environment.TickCount64;
-            lock (_histogramLock)
-            {
-                if (_lastInteractiveHistogram != null &&
-                    now - _lastInteractiveHistogramTicks < InteractiveHistogramIntervalMs)
+                // Whatever ended the loop, the flag must not stay set: no
+                // later frame would ever get a histogram and its buffer
+                // would strand. Work queued in the meantime is handed to a
+                // fresh worker.
+                bool restart = false;
+                lock (_histogramQueueLock)
                 {
-                    return _lastInteractiveHistogram;
+                    _histogramWorkerRunning = false;
+                    if (_histogramPending != null)
+                    {
+                        _histogramWorkerRunning = true;
+                        restart = true;
+                    }
                 }
-                HistogramData histogram = GreyCardRenderEngine.BuildHistogram(bgra);
-                _lastInteractiveHistogram = histogram;
-                _lastInteractiveHistogramTicks = now;
-                return histogram;
+                if (restart) _ = Task.Run(HistogramLoop);
             }
         }
 
@@ -1620,10 +1932,25 @@ namespace Fujify.Services.PhotoEditor
                 {
                     _frameScratch.Remove(bytes);
                     _frameScratchOrder.Remove(bytes);
+                    _framesOut.Add(buffer);
                     return buffer;
                 }
-                return new byte[bytes];
+                byte[] made = new byte[bytes];
+                _framesOut.Add(made);
+                return made;
             }
+        }
+
+        /// <summary>Returns a frame buffer the host itself still owns (a
+        /// frame that could not be delivered), forgetting its checkout so a
+        /// later release of the same frame is ignored.</summary>
+        private void ReturnFrame(int bytes, byte[] buffer)
+        {
+            lock (_frameScratchLock)
+            {
+                _framesOut.Remove(buffer);
+            }
+            ReturnFrameScratch(bytes, buffer);
         }
 
         /// <summary>Returns a read-back buffer to the size-keyed pool. The
@@ -1675,6 +2002,7 @@ namespace Fujify.Services.PhotoEditor
                     // to upload the newly developed source again.
                     slot.HasSource = false;
                     slot.SourceBytes = 0;
+                    slot.SourceChargedToCache = false;
                     slot.DevelopKey = string.Empty;
                     slot.BaseLiftEv = request.BaseLiftEv;
                 }
@@ -1758,6 +2086,7 @@ namespace Fujify.Services.PhotoEditor
             if (_oversizedKeepLoggedRole == role) _oversizedKeepLoggedRole = null;
             slot.HasSource = false;
             slot.SourceBytes = 0;
+            slot.SourceChargedToCache = false;
             if (slot.Viewport != IntPtr.Zero)
             {
                 _api.Destroy(slot.Viewport);
@@ -1771,6 +2100,40 @@ namespace Fujify.Services.PhotoEditor
             {
                 DropSlotLocked((ViewportHostRole)i);
             }
+        }
+
+        /// <summary>
+        /// Stage 4b: makes room after an allocation failure by dropping the
+        /// least recently used viewport that is not the one being allocated.
+        /// Returns whether something was dropped (the caller retries once).
+        /// This is not the budget eviction: it runs only when a native
+        /// create or source upload already failed.
+        /// </summary>
+        private bool EvictLeastRecentlyUsedForAllocationLocked(ViewportHostRole keepRole)
+        {
+            ViewportSlot? victim = null;
+            long least = long.MaxValue;
+            for (int i = 0; i < _slots.Length; i++)
+            {
+                ViewportSlot? candidate = _slots[i];
+                if (candidate == null || candidate.Role == keepRole) continue;
+                if (candidate.LastUsed < least)
+                {
+                    least = candidate.LastUsed;
+                    victim = candidate;
+                }
+            }
+            if (victim == null) return false;
+            long bytes = SlotResidentBytes(victim);
+            string roleName = victim.Role == ViewportHostRole.Fit ? "fit" : "roi";
+            DropSlotLocked(victim.Role);
+            Interlocked.Increment(ref _pressureEvictions);
+            _lastPressureEvictionNote = string.Create(
+                CultureInfo.InvariantCulture,
+                $"allocation failed: dropped LRU {roleName} viewport ({bytes / (1024 * 1024)} MiB) " +
+                $"to retry once");
+            Debug.WriteLine($"[GreyCardViewportHost] {_lastPressureEvictionNote}");
+            return true;
         }
 
         private void DropAllSlotsAndCompleteTeardownLocked()
@@ -1800,8 +2163,11 @@ namespace Fujify.Services.PhotoEditor
             teardown?.TrySetResult();
         }
 
+        /// <summary>The bytes one slot charges to the budget. A source the
+        /// developed-source cache owns is charged there, not here: the cache
+        /// bytes are added separately by <see cref="EnforceBudgetLocked"/>.</summary>
         private static long SlotResidentBytes(ViewportSlot slot) =>
-            slot.SourceBytes + slot.GpuBytes;
+            (slot.SourceChargedToCache ? 0 : slot.SourceBytes) + slot.GpuBytes;
 
         private long TotalResidentBytesLocked()
         {
@@ -1819,28 +2185,89 @@ namespace Fujify.Services.PhotoEditor
             if (_memoryBudgetOverride > 0)
             {
                 _memoryBudgetBytes = _memoryBudgetOverride;
+                _memoryBudgetSource = "override";
                 _budgetResolved = true;
                 return _memoryBudgetBytes;
             }
-            if (_budgetResolved) return _memoryBudgetBytes;
-            // A full-resolution source keeps its CPU floats and its GPU
-            // texture resident: 20 bytes a pixel (12 for the developed
-            // float RGB, 8 for the RGBA16F upload), plus the two-pass
-            // intermediate. The desktop budgets hold a 60 MP source on
-            // either adapter kind; the adapter query reports per-allocation
-            // limits, not memory size, so these stay fixed defaults and the
-            // LRU eviction below is the safety net for a tight device.
-            _memoryBudgetBytes = _adapter?.Type == GreyCardViewportAdapterType.Integrated
-                ? IntegratedMemoryBudgetBytes
-                : DiscreteMemoryBudgetBytes;
+            if (_budgetResolved && !_budgetRefreshPending) return _memoryBudgetBytes;
+            long now = Environment.TickCount64;
+            if (_budgetResolved && now - _lastBudgetQueryTicks < BudgetRefreshMinIntervalMs)
+            {
+                return _memoryBudgetBytes;
+            }
+            _budgetRefreshPending = false;
+            _lastBudgetQueryTicks = now;
+            // Stage 4a: the budget is what the OS says is available now, not
+            // a fixed constant. The query runs once per host lifetime and
+            // again after eviction pressure (see EnforceBudgetLocked), never
+            // per frame. An adapter type the FFI could not classify falls to
+            // the discrete formula (the GPU part plus the system part).
+            _memorySnapshot = QueryMemorySnapshot();
+            GreyCardViewportAdapterType type =
+                _adapter?.Type ?? GreyCardViewportAdapterType.Other;
+            long computed = ViewportMemoryBudget.Compute(_memorySnapshot, type);
+            if (computed > 0)
+            {
+                _memoryBudgetBytes = computed;
+                _memoryBudgetSource = _memorySnapshot.Source;
+            }
+            else
+            {
+                // Nothing queryable (an old OS, a refused adapter, a fake
+                // API): the pre-Stage-4 defaults are the last resort.
+                _memoryBudgetBytes = ViewportMemoryBudget.Fallback(type);
+                _memoryBudgetSource = "fallback";
+            }
+            // The developed-source cache is the CPU-side share of the same
+            // picture; it never claims the GPU part.
+            if (_sourceCache != null)
+            {
+                _sourceCache.BudgetBytes =
+                    ViewportMemoryBudget.ComputeCpuSide(_memorySnapshot, type);
+            }
+            Interlocked.Increment(ref _budgetQueries);
             _budgetResolved = true;
+            AppLog.Info(
+                "GreyCardViewportHost",
+                $"viewport memory budget {_memoryBudgetBytes / (1024 * 1024)} MiB " +
+                $"from {_memoryBudgetSource} ({_memorySnapshot.Describe()})");
             return _memoryBudgetBytes;
+        }
+
+        private ViewportMemorySnapshot QueryMemorySnapshot()
+        {
+            try
+            {
+                _resolvedMemoryProbe ??= _memoryProbe ?? new ViewportMemoryProbe();
+                return _resolvedMemoryProbe.Query(
+                    _adapter?.Name,
+                    _adapter?.Backend ?? GreyCardViewportBackend.Unknown,
+                    _adapter?.Type ?? GreyCardViewportAdapterType.Other);
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine(
+                    $"[GreyCardViewportHost] memory query failed: {ex.Message}");
+                return ViewportMemorySnapshot.Unknown;
+            }
         }
 
         private void EnforceBudgetLocked()
         {
             long budget = ResolveBudgetLocked();
-            long total = TotalResidentBytesLocked();
+            bool evicted = false;
+            long total = TotalResidentBytesLocked() + (_sourceCache?.Bytes ?? 0);
+            if (_sourceCache != null)
+            {
+                // Stage 4c: the neighbour/prefetch sources are the first thing
+                // evicted under pressure: a viewport is what the user sees,
+                // the cache only makes a later one cheaper.
+                while (total > budget && _sourceCache.EvictOldest() > 0)
+                {
+                    evicted = true;
+                    total = TotalResidentBytesLocked() + _sourceCache.Bytes;
+                }
+            }
             while (total > budget)
             {
                 int resident = 0;
@@ -1879,14 +2306,23 @@ namespace Fujify.Services.PhotoEditor
                 string roleName = victim.Role == ViewportHostRole.Fit ? "fit" : "roi";
                 DropSlotLocked(victim.Role);
                 Interlocked.Increment(ref _evictions);
+                evicted = true;
                 _lastEvictionNote = string.Create(
                     CultureInfo.InvariantCulture,
                     $"memory budget {budget / (1024 * 1024)} MiB exceeded: dropped LRU {roleName} viewport " +
                     $"({bytes / (1024 * 1024)} MiB, {total / (1024 * 1024)} MiB resident)");
                 Debug.WriteLine($"[GreyCardViewportHost] {_lastEvictionNote}");
-                total = TotalResidentBytesLocked();
+                total = TotalResidentBytesLocked() + (_sourceCache?.Bytes ?? 0);
             }
-            Interlocked.Exchange(ref _residentBytes, total);
+            Interlocked.Exchange(ref _residentBytes, TotalResidentBytesLocked());
+            if (evicted)
+            {
+                // The memory picture that forced an eviction is stale: the
+                // next enforce re-reads the live budget once (throttled), so
+                // a shrinking adapter budget is followed instead of evicting
+                // against a number from the host's first frame.
+                _budgetRefreshPending = true;
+            }
         }
 
         /// <summary>Records the one oversized slot that was kept as the only

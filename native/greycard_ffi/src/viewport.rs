@@ -4,7 +4,8 @@
 // V1.4: the GPU viewport behind ABI 6. A caller hands over the
 // CPU-developed picture at the display size (or a 100 % ROI tile), the
 // engine's edit names the finish, and the viewport draws it 1:1 into a
-// caller-owned RGBA8 buffer. No window handle is involved: the frame is
+// caller-owned BGRA8 buffer (the host bitmap's order; `GcViewportInfo`
+// names it). No window handle is involved: the frame is
 // read back, so a caller can wrap it in whatever it shows pictures in.
 //
 // The device is the viewport's own, made once per viewport. Every entry
@@ -255,6 +256,13 @@ pub const GC_VIEWPORT_ADAPTER_CPU: u32 = 4;
 pub const GC_VIEWPORT_FORMAT_NONE: u32 = 0;
 pub const GC_VIEWPORT_FORMAT_RGBA16FLOAT: u32 = 1;
 pub const GC_VIEWPORT_FORMAT_RGBA32FLOAT: u32 = 2;
+
+/// `GcViewportInfo::format`: the byte order of the frame in the caller's
+/// buffer. 1 is RGBA8, the order every draw wrote before the BGRA output;
+/// 2 is BGRA8, the host bitmap's own order, which `gc_viewport_render`
+/// writes (the fragment entries swap the red and blue lanes).
+pub const GC_VIEWPORT_PIXEL_FORMAT_RGBA8: u32 = 1;
+pub const GC_VIEWPORT_PIXEL_FORMAT_BGRA8: u32 = 2;
 
 /// The adapter a capability query made, without rendering: what the
 /// host binds its path choice to. `flags` carries
@@ -998,6 +1006,9 @@ pub unsafe extern "C" fn gc_viewport_render(
         };
         let (tw, th) = viewport.target;
         let required = tw as u64 * th as u64 * 4;
+        // The host bitmap is Bgra8888: the shader writes that order, so
+        // no per-frame channel swap runs on the CPU.
+        viewport.renderer.set_out_bgra(true);
         let info = GcViewportInfo {
             struct_size: std::mem::size_of::<GcViewportInfo>() as u32,
             abi_version: GC_ABI_VERSION,
@@ -1005,7 +1016,7 @@ pub unsafe extern "C" fn gc_viewport_render(
             width: tw,
             height: th,
             stride: tw * 4,
-            format: 1, // RGBA8
+            format: GC_VIEWPORT_PIXEL_FORMAT_BGRA8,
         };
         if !out_info.is_null() {
             unsafe { *out_info = info };
@@ -1048,27 +1059,23 @@ pub unsafe extern "C" fn gc_viewport_render(
                 return GC_ERR_VIEWPORT_UNAVAILABLE;
             }
         };
-        let frame = match viewport
+        // Straight into the caller's buffer: the staging buffer is the
+        // renderer's and is reused, and no intermediate image is made.
+        let out = unsafe { std::slice::from_raw_parts_mut(dst, required as usize) };
+        if let Err(e) = viewport
             .renderer
-            .read_back_within(&target, GC_VIEWPORT_FRAME_DEADLINE)
+            .read_back_into_within(&target, out, GC_VIEWPORT_FRAME_DEADLINE)
         {
-            Ok(f) => f,
-            Err(e) => {
-                let code = frame_failure_status(&e);
-                let mut why = format!("viewport frame: {e}");
-                if let Ok(reason) = LOST_REASON.lock() {
-                    if let Some(reason) = reason.as_ref() {
-                        why.push_str(&format!(" ({reason})"));
-                    }
+            let code = frame_failure_status(&e);
+            let mut why = format!("viewport frame: {e}");
+            if let Ok(reason) = LOST_REASON.lock() {
+                if let Some(reason) = reason.as_ref() {
+                    why.push_str(&format!(" ({reason})"));
                 }
-                viewport.failed = Some((code, why.clone()));
-                unsafe { set_error(error, error_len, &why) };
-                return code;
             }
-        };
-        let bytes = frame.as_raw();
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+            viewport.failed = Some((code, why.clone()));
+            unsafe { set_error(error, error_len, &why) };
+            return code;
         }
         crate::GC_OK
     }));
@@ -1867,6 +1874,10 @@ mod tests {
         };
         assert_eq!(code, crate::GC_OK, "render: {}", error_text(&error));
         assert_eq!(out.required_size, (w * h * 4) as u64);
+        assert_eq!(
+            out.format, GC_VIEWPORT_PIXEL_FORMAT_BGRA8,
+            "the host bitmap's order"
+        );
 
         let mut memory = GcViewportMemory {
             struct_size: 0,
@@ -1890,7 +1901,9 @@ mod tests {
         for i in 0..w * h {
             for k in 0..3 {
                 let code = (cpu[i * 3 + k].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                let d = (pixels[i * 4 + k] as i32 - code as i32).abs();
+                // The frame is BGRA and the CPU finish RGB: compare the
+                // same channel of the picture.
+                let d = (pixels[i * 4 + [2, 1, 0][k]] as i32 - code as i32).abs();
                 max = max.max(d);
                 sum += d as i64;
             }

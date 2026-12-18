@@ -393,22 +393,20 @@ namespace Fujify.Tests
                     }
                     Assert.Equal(GreyCardNative.Ok, code);
                     Assert.Equal((ulong)(width * height * 4), info.RequiredSize);
+                    Assert.Equal(GreyCardNative.ViewportPixelFormatBgra8, info.Format);
 
-                    var gpuBgra = new byte[gpu.Length];
+                    // The shader writes the bitmap's BGRA order: the frame
+                    // is compared to the CPU's BGRA as it is.
                     int max = 0;
                     for (int i = 0; i < gpu.Length; i += 4)
                     {
-                        gpuBgra[i] = gpu[i + 2];
-                        gpuBgra[i + 1] = gpu[i + 1];
-                        gpuBgra[i + 2] = gpu[i];
-                        gpuBgra[i + 3] = 255;
                         for (int k = 0; k < 3; k++)
                         {
-                            max = Math.Max(max, Math.Abs(gpuBgra[i + k] - cpu[i + k]));
+                            max = Math.Max(max, Math.Abs(gpu[i + k] - cpu[i + k]));
                         }
                     }
                     var (mean, _, maxDelta) = ImageMetrics.DeltaE2000WithMax(
-                        gpuBgra, cpu, width, height);
+                        gpu, cpu, width, height);
                     _output.WriteLine(
                         "X-T4 {0}: dE00 mean {1:F4} max {2:F4}, ch max {3}",
                         c.Name, mean, maxDelta, max);
@@ -538,14 +536,14 @@ namespace Fujify.Tests
                 return viewport;
             }
 
-            byte[] Render(IntPtr viewport)
+            byte[] Render(IntPtr viewport, int tw, int th)
             {
                 var info = new GreyCardNative.GcViewportInfo
                 {
                     StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportInfo>(),
                     AbiVersion = GreyCardNative.AbiVersion
                 };
-                var pixels = new byte[width * height * 4];
+                var pixels = new byte[tw * th * 4];
                 var pin = GCHandle.Alloc(pixels, GCHandleType.Pinned);
                 try
                 {
@@ -561,14 +559,14 @@ namespace Fujify.Tests
                 return pixels;
             }
 
-            void SetView(IntPtr viewport, float zoom, float cx, float cy, uint flags)
+            void SetView(IntPtr viewport, float zoom, float cx, float cy, uint flags, int tw, int th)
             {
                 var view = new GreyCardNative.GcViewportView
                 {
                     StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportView>(),
                     AbiVersion = GreyCardNative.AbiVersion,
-                    TargetWidth = (uint)width,
-                    TargetHeight = (uint)height,
+                    TargetWidth = (uint)tw,
+                    TargetHeight = (uint)th,
                     Zoom = zoom,
                     CenterX = cx,
                     CenterY = cy,
@@ -620,37 +618,403 @@ namespace Fujify.Tests
                 Assert.True(twoMemory.IntermediateBytes >= twoMemory.SourceBytes);
                 Assert.True(twoMemory.TotalBytes > singleMemory.TotalBytes);
 
-                int max = MaxCode(Render(single), Render(two));
+                int max = MaxCode(Render(single, width, height), Render(two, width, height));
                 _output.WriteLine("base view: two-pass vs single-pass max {0} codes", max);
                 Assert.True(max <= 1, $"base view differs by {max} codes");
 
-                SetView(single, 1f, width / 2f + 16f, height / 2f - 12f, 0);
-                SetView(two, 1f, width / 2f + 16f, height / 2f - 12f, 0);
-                max = MaxCode(Render(single), Render(two));
+                SetView(single, 1f, width / 2f + 16f, height / 2f - 12f, 0, width, height);
+                SetView(two, 1f, width / 2f + 16f, height / 2f - 12f, 0, width, height);
+                max = MaxCode(Render(single, width, height), Render(two, width, height));
                 _output.WriteLine("whole-pixel pan: two-pass vs single-pass max {0} codes", max);
                 Assert.True(max <= 1, $"pan differs by {max} codes");
 
                 SetView(single, 2f, width / 2f + 5f, height / 2f + 3f,
-                    GreyCardNative.ViewportViewBlocks);
+                    GreyCardNative.ViewportViewBlocks, width, height);
                 SetView(two, 2f, width / 2f + 5f, height / 2f + 3f,
-                    GreyCardNative.ViewportViewBlocks);
-                max = MaxCode(Render(single), Render(two));
+                    GreyCardNative.ViewportViewBlocks, width, height);
+                max = MaxCode(Render(single, width, height), Render(two, width, height));
                 _output.WriteLine("2:1 magnified block: two-pass vs single-pass max {0} codes", max);
                 Assert.True(max <= 1, $"zoom differs by {max} codes");
 
-                SetView(single, 1f, width / 2f, height / 2f, 0);
-                SetView(two, 1f, width / 2f, height / 2f, 0);
+                SetView(single, 1f, width / 2f, height / 2f, 0, width, height);
+                SetView(two, 1f, width / 2f, height / 2f, 0, width, height);
                 edit.ExposureEv += 0.4f;
                 Assert.Equal(GreyCardNative.Ok, SetEdit(edit));
-                max = MaxCode(Render(single), Render(two));
+                max = MaxCode(Render(single, width, height), Render(two, width, height));
                 _output.WriteLine("exposure +0.4: two-pass vs single-pass max {0} codes", max);
                 Assert.True(max <= 1, $"develop change differs by {max} codes");
+
+                // A window smaller than the source: pass A shades the
+                // region the window shows, not the whole picture, and
+                // still agrees with the single pass. Whole-pixel centers,
+                // the exact-sampling gate: a half-pixel one differs by the
+                // split's documented composition order, not by the region.
+                float cx = MathF.Round(width / 2f);
+                float cy = MathF.Round(height / 2f);
+                SetView(single, 1f, cx, cy, 0, 800, 600);
+                SetView(two, 1f, cx, cy, 0, 800, 600);
+                max = MaxCode(Render(single, 800, 600), Render(two, 800, 600));
+                _output.WriteLine("window smaller than the source: two-pass vs single-pass max {0} codes", max);
+                Assert.True(max <= 1, $"the window differs by {max} codes");
+
+                // A far pan leaves the region pass A shaded: it is drawn again.
+                SetView(single, 1f, cx + 420f, cy + 210f, 0, 800, 600);
+                SetView(two, 1f, cx + 420f, cy + 210f, 0, 800, 600);
+                max = MaxCode(Render(single, 800, 600), Render(two, 800, 600));
+                _output.WriteLine("far pan at the window: two-pass vs single-pass max {0} codes", max);
+                Assert.True(max <= 1, $"the panned window differs by {max} codes");
             }
             finally
             {
                 GreyCardNative.gc_viewport_destroy(single);
                 GreyCardNative.gc_viewport_destroy(two);
             }
+        }
+
+        /// <summary>Stage 3: the shader's final writes carry the host
+        /// bitmap's BGRA order (<c>GcViewportInfo.format</c> = 2), proved on
+        /// a synthetic red/blue source with no RAW fixture and no official
+        /// LUT: the red half of the source lands in the frame's red slot
+        /// (byte 2) and the blue half in byte 0. An RGBA frame would put
+        /// them the other way round, so this is the channel-order contract
+        /// the host's removed CPU swap relied on.</summary>
+        [Fact]
+        public async Task TheViewportFrameIsTheBitmapBgraOrder()
+        {
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            var adapter = GreyCardNative.QueryViewportAdapter();
+            if (adapter == null || !TestRequirements.Gpu(
+                    _output, "usable viewport adapter",
+                    adapter.Present && adapter.ShaderCompiled)) return;
+
+            await using var engine = new GreyCardRenderEngine();
+            Assert.True(engine.Capabilities.IsAvailable);
+
+            const int w = 16, h = 8;
+            var source = new float[w * h * 3];
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int i = (y * w + x) * 3;
+                    bool red = x < w / 2;
+                    source[i] = red ? 0.8f : 0.05f;
+                    source[i + 1] = 0.05f;
+                    source[i + 2] = red ? 0.05f : 0.8f;
+                }
+            }
+
+            Assert.Equal(GreyCardNative.Ok, SetSyntheticEdit(engine.HandleForTests,
+                new RawEditParameters { FilmProfile = FilmProfileId.Neutral, LutStrength = 0f },
+                (float)w / h));
+            IntPtr viewport = CreateSyntheticViewport(engine.HandleForTests, mode: 1);
+            try
+            {
+                UploadSyntheticSource(viewport, source, w, h);
+                SetSyntheticView(viewport, w, h, 1f, w / 2f, h / 2f, 0);
+                var info = new GreyCardNative.GcViewportInfo
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportInfo>(),
+                    AbiVersion = GreyCardNative.AbiVersion
+                };
+                var frame = new byte[w * h * 4];
+                Assert.Equal(GreyCardNative.Ok,
+                    RenderSynthetic(viewport, engine.HandleForTests, frame, ref info));
+                Assert.Equal((ulong)(w * h * 4), info.RequiredSize);
+                // The host bitmap is Bgra8888: the FFI names that order, and
+                // the old RGBA order is the one the host now refuses.
+                Assert.Equal(GreyCardNative.ViewportPixelFormatBgra8, info.Format);
+                Assert.NotEqual(GreyCardNative.ViewportPixelFormatRgba8, info.Format);
+
+                (double Blue, double Red) Mean(int x0, int x1)
+                {
+                    double blue = 0, red = 0;
+                    int n = 0;
+                    for (int y = 0; y < h; y++)
+                    {
+                        for (int x = x0; x < x1; x++)
+                        {
+                            int i = (y * w + x) * 4;
+                            blue += frame[i];
+                            red += frame[i + 2];
+                            n++;
+                        }
+                    }
+                    return (blue / n, red / n);
+                }
+
+                var redSource = Mean(0, w / 2);
+                var blueSource = Mean(w / 2, w);
+                _output.WriteLine(
+                    "red source half: B {0:F1} R {1:F1}; blue source half: B {2:F1} R {3:F1}",
+                    redSource.Blue, redSource.Red, blueSource.Blue, blueSource.Red);
+                // BGRA in the caller's buffer: byte 0 is blue, byte 2 is red.
+                Assert.True(redSource.Red > redSource.Blue + 20,
+                    $"a red source wrote R {redSource.Red:F1} vs B {redSource.Blue:F1}");
+                Assert.True(blueSource.Blue > blueSource.Red + 20,
+                    $"a blue source wrote B {blueSource.Blue:F1} vs R {blueSource.Red:F1}");
+            }
+            finally
+            {
+                GreyCardNative.gc_viewport_destroy(viewport);
+            }
+        }
+
+        /// <summary>Stage 3 follow-up: a pass-A redraw keeps the
+        /// intermediate it already holds. The vendored Rust test
+        /// <c>a_pass_a_redraw_reuses_the_intermediate</c> counts the
+        /// allocations; the C# side cannot see the transient, so this pins
+        /// what the ABI does expose: the reported intermediate and total GPU
+        /// bytes stay flat across pass-A misses instead of accumulating with
+        /// every redraw.</summary>
+        [Fact]
+        public async Task APassARedrawKeepsTheReportedIntermediateStable()
+        {
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            var adapter = GreyCardNative.QueryViewportAdapter();
+            if (adapter == null || !TestRequirements.Gpu(
+                    _output, "usable two-pass viewport adapter",
+                    adapter.Present && adapter.ShaderCompiled &&
+                    adapter.Float16Renderable && adapter.Float16Filterable)) return;
+
+            await using var engine = new GreyCardRenderEngine();
+            Assert.True(engine.Capabilities.IsAvailable);
+            const int w = 128, h = 96;
+            var source = new float[w * h * 3];
+            for (int i = 0; i < source.Length; i++) source[i] = 0.02f + (i % 61) * 0.01f;
+
+            var edit = new RawEditParameters { FilmProfile = FilmProfileId.Neutral, LutStrength = 0f };
+            Assert.Equal(GreyCardNative.Ok,
+                SetSyntheticEdit(engine.HandleForTests, edit, (float)w / h));
+            IntPtr viewport = CreateSyntheticViewport(engine.HandleForTests, mode: 2);
+            try
+            {
+                UploadSyntheticSource(viewport, source, w, h);
+                SetSyntheticView(viewport, w, h, 1f, w / 2f, h / 2f, 0);
+                var info = new GreyCardNative.GcViewportInfo
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportInfo>(),
+                    AbiVersion = GreyCardNative.AbiVersion
+                };
+                var frame = new byte[w * h * 4];
+                Assert.Equal(GreyCardNative.Ok,
+                    RenderSynthetic(viewport, engine.HandleForTests, frame, ref info));
+                GreyCardNative.GcViewportMemory first = QuerySyntheticMemory(viewport);
+                Assert.True(first.IntermediateBytes > 0, "the two-pass viewport has no intermediate");
+                _output.WriteLine(
+                    "intermediate {0} B, total {1} B after the first two-pass frame",
+                    first.IntermediateBytes, first.TotalBytes);
+
+                // The report tracks the intermediate itself: a source of
+                // another size needs another one, so the flat numbers below
+                // are not a constant the query always returns.
+                const int halfW = 64, halfH = 48;
+                var smaller = new float[halfW * halfH * 3];
+                for (int i = 0; i < smaller.Length; i++) smaller[i] = 0.02f + (i % 43) * 0.01f;
+                UploadSyntheticSource(viewport, smaller, halfW, halfH);
+                SetSyntheticView(viewport, halfW, halfH, 1f, halfW / 2f, halfH / 2f, 0);
+                Assert.Equal(GreyCardNative.Ok,
+                    RenderSynthetic(viewport, engine.HandleForTests, new byte[halfW * halfH * 4], ref info));
+                GreyCardNative.GcViewportMemory resized = QuerySyntheticMemory(viewport);
+                Assert.NotEqual(first.IntermediateBytes, resized.IntermediateBytes);
+
+                UploadSyntheticSource(viewport, source, w, h);
+                SetSyntheticView(viewport, w, h, 1f, w / 2f, h / 2f, 0);
+                Assert.Equal(GreyCardNative.Ok,
+                    RenderSynthetic(viewport, engine.HandleForTests, frame, ref info));
+                Assert.Equal(first.IntermediateBytes, QuerySyntheticMemory(viewport).IntermediateBytes);
+
+                // Exposure is a look field pass A keeps: each step is a
+                // pass-A cache miss and a redraw of the intermediate.
+                for (int i = 1; i <= 4; i++)
+                {
+                    edit.ExposureEv = 0.1f * i;
+                    Assert.Equal(GreyCardNative.Ok,
+                        SetSyntheticEdit(engine.HandleForTests, edit, (float)w / h));
+                    Assert.Equal(GreyCardNative.Ok,
+                        RenderSynthetic(viewport, engine.HandleForTests, frame, ref info));
+                    GreyCardNative.GcViewportMemory next = QuerySyntheticMemory(viewport);
+                    _output.WriteLine(
+                        "after pass-A miss {0}: intermediate {1} B, total {2} B",
+                        i, next.IntermediateBytes, next.TotalBytes);
+                    Assert.Equal(first.IntermediateBytes, next.IntermediateBytes);
+                    Assert.Equal(first.TotalBytes, next.TotalBytes);
+                }
+            }
+            finally
+            {
+                GreyCardNative.gc_viewport_destroy(viewport);
+            }
+        }
+
+        /// <summary>Stage 3: the viewport's frame is the CPU single-pass
+        /// preview in the host bitmap's order, on a tiny image. The native
+        /// shader writes BGRA, so the two byte arrays compare as they are
+        /// (the pre-Stage-3 test had to swap the GPU's channels first).</summary>
+        [Fact]
+        public async Task TheViewportBgraFrameMatchesTheCpuPreviewOnATinyImage()
+        {
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            var adapter = GreyCardNative.QueryViewportAdapter();
+            if (adapter == null || !TestRequirements.Gpu(
+                    _output, "usable viewport adapter",
+                    adapter.Present && adapter.ShaderCompiled)) return;
+            string? root = Environment.GetEnvironmentVariable("FUJIFY_ASSET_ROOT");
+            if (string.IsNullOrWhiteSpace(root) ||
+                !Directory.Exists(Path.Combine(root, "test_files")))
+            {
+                root = FindRepoRoot();
+            }
+            if (!TestRequirements.RepoRoot(_output, root)) return;
+            string raw = Path.Combine(root, "test_files", "Fujifilm-X-T4.RAF");
+            if (!TestRequirements.Fixture(_output, raw, "Fujifilm-X-T4.RAF")) return;
+
+            await using var engine = new GreyCardRenderEngine();
+            using var opened = await engine.OpenAsync(
+                raw, new RenderOpenOptions(MaxEdge: 64, DecodeFullResolution: false));
+            var image = Assert.IsType<GreyCardOpenImage>(opened);
+            int width = image.Width;
+            int height = image.Height;
+
+            float[] linear = ReadLinear(engine.HandleForTests, image, width, height);
+            byte[] cpu = RenderCpu(engine.HandleForTests, image, width, height);
+
+            IntPtr viewport = CreateSyntheticViewport(engine.HandleForTests, mode: 1);
+            try
+            {
+                UploadSyntheticSource(viewport, linear, width, height);
+                SetSyntheticView(viewport, width, height, 1f, width / 2f, height / 2f, 0);
+                var info = new GreyCardNative.GcViewportInfo
+                {
+                    StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportInfo>(),
+                    AbiVersion = GreyCardNative.AbiVersion
+                };
+                var gpu = new byte[width * height * 4];
+                Assert.Equal(GreyCardNative.Ok,
+                    RenderSynthetic(viewport, engine.HandleForTests, gpu, ref info));
+                Assert.Equal(GreyCardNative.ViewportPixelFormatBgra8, info.Format);
+
+                int max = 0;
+                for (int i = 0; i < gpu.Length; i += 4)
+                {
+                    for (int k = 0; k < 3; k++)
+                    {
+                        max = Math.Max(max, Math.Abs(gpu[i + k] - cpu[i + k]));
+                    }
+                }
+                var (mean, _, maxDelta) = ImageMetrics.DeltaE2000WithMax(gpu, cpu, width, height);
+                _output.WriteLine(
+                    "tiny {0}x{1} viewport vs CPU preview: dE00 mean {2:F4} max {3:F4}, ch max {4}",
+                    width, height, mean, maxDelta, max);
+                Assert.True(max <= 1, $"the viewport differs from the CPU preview by {max} codes");
+            }
+            finally
+            {
+                GreyCardNative.gc_viewport_destroy(viewport);
+            }
+        }
+
+        private static int SetSyntheticEdit(
+            IntPtr engine, RawEditParameters edit, float frameAspect)
+        {
+            string json = GreyCardEditMapper.ToJson(edit, baseLiftEv: 0f, frameAspect: frameAspect);
+            byte[] jsonBytes = Encoding.UTF8.GetBytes(json);
+            byte[] error = new byte[2048];
+            return GreyCardNative.gc_edit_set_json(
+                engine, jsonBytes, (UIntPtr)jsonBytes.Length,
+                error, (UIntPtr)error.Length);
+        }
+
+        private static IntPtr CreateSyntheticViewport(IntPtr engine, uint mode)
+        {
+            byte[] error = new byte[2048];
+            var create = new GreyCardNative.GcViewportCreate
+            {
+                StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportCreate>(),
+                AbiVersion = GreyCardNative.AbiVersion,
+                Mode = mode
+            };
+            int code = GreyCardNative.gc_viewport_create(
+                engine, ref create, out IntPtr viewport, error, (UIntPtr)error.Length);
+            Assert.Equal(GreyCardNative.Ok, code);
+            Assert.NotEqual(IntPtr.Zero, viewport);
+            return viewport;
+        }
+
+        private static void UploadSyntheticSource(
+            IntPtr viewport, float[] rgb, int width, int height)
+        {
+            byte[] error = new byte[2048];
+            var source = new GreyCardNative.GcViewportSource
+            {
+                StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportSource>(),
+                AbiVersion = GreyCardNative.AbiVersion,
+                Width = (uint)width,
+                Height = (uint)height,
+                Role = 0
+            };
+            var pin = GCHandle.Alloc(rgb, GCHandleType.Pinned);
+            try
+            {
+                int code = GreyCardNative.gc_viewport_set_source(
+                    viewport, ref source, pin.AddrOfPinnedObject(),
+                    (UIntPtr)(rgb.Length * sizeof(float)), error, (UIntPtr)error.Length);
+                Assert.Equal(GreyCardNative.Ok, code);
+            }
+            finally
+            {
+                pin.Free();
+            }
+        }
+
+        private static void SetSyntheticView(
+            IntPtr viewport, int targetWidth, int targetHeight, float zoom,
+            float centerX, float centerY, uint flags)
+        {
+            byte[] error = new byte[2048];
+            var view = new GreyCardNative.GcViewportView
+            {
+                StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportView>(),
+                AbiVersion = GreyCardNative.AbiVersion,
+                TargetWidth = (uint)targetWidth,
+                TargetHeight = (uint)targetHeight,
+                Zoom = zoom,
+                CenterX = centerX,
+                CenterY = centerY,
+                Flags = flags
+            };
+            int code = GreyCardNative.gc_viewport_set_view(
+                viewport, ref view, error, (UIntPtr)error.Length);
+            Assert.Equal(GreyCardNative.Ok, code);
+        }
+
+        private static int RenderSynthetic(
+            IntPtr viewport, IntPtr engine, byte[] pixels,
+            ref GreyCardNative.GcViewportInfo info)
+        {
+            byte[] error = new byte[2048];
+            var pin = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+            try
+            {
+                return GreyCardNative.gc_viewport_render(
+                    viewport, engine, pin.AddrOfPinnedObject(), (UIntPtr)pixels.Length,
+                    ref info, error, (UIntPtr)error.Length);
+            }
+            finally
+            {
+                pin.Free();
+            }
+        }
+
+        private static GreyCardNative.GcViewportMemory QuerySyntheticMemory(IntPtr viewport)
+        {
+            var memory = new GreyCardNative.GcViewportMemory
+            {
+                StructSize = (uint)Marshal.SizeOf<GreyCardNative.GcViewportMemory>(),
+                AbiVersion = GreyCardNative.AbiVersion
+            };
+            Assert.Equal(GreyCardNative.Ok, GreyCardNative.gc_viewport_memory(viewport, ref memory));
+            return memory;
         }
 
         private static float[] ReadLinear(IntPtr engine, GreyCardOpenImage image, int width, int height)

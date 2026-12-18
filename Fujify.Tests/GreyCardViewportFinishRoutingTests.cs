@@ -662,10 +662,14 @@ namespace Fujify.Tests
             {
                 for (int i = 0; i < 3; i++)
                 {
-                    Assert.NotNull((await WarmAsync(
-                        host, fit with { Generation = (ulong)(10 + i * 2) })).Frame);
-                    Assert.NotNull((await WarmAsync(
-                        host, roi with { Generation = (ulong)(11 + i * 2) })).Frame);
+                    ViewportHostResult fitFrame = await WarmAsync(
+                        host, fit with { Generation = (ulong)(10 + i * 2) });
+                    Assert.NotNull(fitFrame.Frame);
+                    host.ReleaseFrame(fitFrame.Frame!, interactive: false, ViewportHostRole.Fit);
+                    ViewportHostResult roiFrame = await WarmAsync(
+                        host, roi with { Generation = (ulong)(11 + i * 2) });
+                    Assert.NotNull(roiFrame.Frame);
+                    host.ReleaseFrame(roiFrame.Frame!, interactive: false, ViewportHostRole.Roi);
                 }
 
                 Assert.Equal(6, api.RgbaBuffers.Count);
@@ -685,15 +689,18 @@ namespace Fujify.Tests
             {
                 for (int i = 0; i < 5; i++)
                 {
-                    Assert.NotNull((await WarmAsync(host, Request(
-                        targetWidth: 40 + i * 10, targetHeight: 30))).Frame);
+                    ViewportHostResult result = await WarmAsync(host, Request(
+                        targetWidth: 40 + i * 10, targetHeight: 30));
+                    Assert.NotNull(result.Frame);
+                    host.ReleaseFrame(result.Frame!, interactive: false, ViewportHostRole.Fit);
                 }
                 Assert.Equal(5, api.RgbaBuffers.Count);
                 // The fifth size cleared the four-entry pool.
                 Assert.NotSame(api.RgbaBuffers[0], api.RgbaBuffers[4]);
 
-                Assert.NotNull((await WarmAsync(host, Request(
-                    targetWidth: 40, targetHeight: 30, generation: 9))).Frame);
+                ViewportHostResult again = await WarmAsync(host, Request(
+                    targetWidth: 40, targetHeight: 30, generation: 9));
+                Assert.NotNull(again.Frame);
                 Assert.NotSame(api.RgbaBuffers[0], api.RgbaBuffers[5]);
             }
             finally { host.Dispose(); }

@@ -541,7 +541,7 @@ namespace Fujify.Services.PhotoEditor
             IGreyCardViewportApi api, IntPtr viewport,
             RawEditParameters edit, float baseLiftEv, float frameAspect,
             int targetWidth, int targetHeight, float zoom, float centerX, float centerY,
-            byte[] rgba, long readbackBytes)
+            byte[] frame, long readbackBytes)
         {
             int code = GreyCardNative.Ok, width = 0, height = 0;
             string error = string.Empty;
@@ -558,7 +558,7 @@ namespace Fujify.Services.PhotoEditor
                     return;
                 }
                 code = api.Render(
-                    viewport, _engine, rgba, out width, out height, readbackBytes,
+                    viewport, _engine, frame, out width, out height, readbackBytes,
                     out string renderError);
                 error = renderError;
             });
