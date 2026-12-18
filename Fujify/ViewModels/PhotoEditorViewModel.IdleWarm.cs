@@ -485,7 +485,7 @@ namespace Fujify.ViewModels
 
         private bool IsViewportRenderBusy()
         {
-            if (_roiRefreshInFlight)
+            if (_roiRefreshClaim.IsHeld)
             {
                 return true;
             }

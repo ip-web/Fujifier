@@ -523,6 +523,7 @@ namespace Fujify.ViewModels
             ScheduleRender(immediate, skipDebounce, saveToCatalog);
 
         void IEditorMaskHost.ScheduleMaskRender() => ScheduleMaskRender();
+        void IEditorMaskHost.InvalidateViewportPresentation() => ResetViewportPresentationEpoch();
 
         void IEditorMaskHost.RecordUndoBeforeMutation(string groupKey, bool discrete) =>
             RecordUndoBeforeMutation(groupKey, discrete);

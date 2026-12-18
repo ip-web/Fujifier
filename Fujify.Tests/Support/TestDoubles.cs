@@ -157,7 +157,16 @@ namespace Fujify.Tests
         private readonly object _gate = new();
         private readonly List<PreviewRecord> _records = new();
 
-        public RenderEngineKind Kind => RenderEngineKind.GreyCard;
+        public const byte NeutralPixel = 17;
+        public const byte GradedPixel = 221;
+
+        /// <summary>Defaults to the GreyCard seam behaviour; a compare-cache
+        /// test can set this to <see cref="RenderEngineKind.Fujify"/> so the
+        /// compare-original toggle takes the render/JPEG-cache path instead of
+        /// the GreyCard scheduled-render path.</summary>
+        public RenderEngineKind KindOverride = RenderEngineKind.GreyCard;
+
+        public RenderEngineKind Kind => KindOverride;
 
         public RenderEngineCapabilities Capabilities { get; } = new(
             RenderEngineKind.GreyCard,
@@ -188,9 +197,24 @@ namespace Fujify.Tests
             }
         }
 
+        /// <summary>Optional gate for <see cref="OpenAsync"/>: a photo-switch
+        /// test that keeps its own viewport fixture can hold the decode pending
+        /// until the view model cancels it, instead of letting a real open
+        /// replace the active raw/image state.</summary>
+        public Func<CancellationToken, Task<IOpenImage>>? OpenOverride;
+
+        /// <summary>Optional gate for an interactive CPU draft render: the
+        /// request signals <see cref="InteractiveRenderEntered"/> and waits for
+        /// <see cref="InteractiveRenderGate"/> before producing a frame, so a
+        /// test can change the presentation epoch while the draft is in flight.</summary>
+        public ManualResetEventSlim? InteractiveRenderEntered;
+        public ManualResetEventSlim? InteractiveRenderGate;
+
         public Task<IOpenImage> OpenAsync(
             string path, RenderOpenOptions? options = null, CancellationToken ct = default) =>
-            Task.FromResult<IOpenImage>(new FakeOpenImage());
+            OpenOverride != null
+                ? OpenOverride(ct)
+                : Task.FromResult<IOpenImage>(new FakeOpenImage());
 
         public void SetEdit(RawEditParameters edit) { }
         public RawEditParameters GetEdit() => new();
@@ -203,6 +227,12 @@ namespace Fujify.Tests
             CancellationToken ct = default)
         {
             ct.ThrowIfCancellationRequested();
+            if (request.IsInteractiveDraft && InteractiveRenderGate != null)
+            {
+                InteractiveRenderEntered?.Set();
+                InteractiveRenderGate.Wait(TimeSpan.FromSeconds(20));
+                ct.ThrowIfCancellationRequested();
+            }
             RawEditParameters mapped = request.ForceNeutralCompare ? NeutralOf(edit) : edit.Clone();
             lock (_gate)
             {
@@ -213,7 +243,7 @@ namespace Fujify.Tests
             int w = request.HasRoi ? Math.Max(1, request.RoiW) : 16;
             int h = request.HasRoi ? Math.Max(1, request.RoiH) : 16;
             byte[] bgra = new byte[w * h * 4];
-            Array.Fill(bgra, request.ForceNeutralCompare ? (byte)17 : (byte)221);
+            Array.Fill(bgra, request.ForceNeutralCompare ? NeutralPixel : GradedPixel);
             var hist = new HistogramData(new int[256], new int[256], new int[256], new int[256]);
             return Task.FromResult(new PreviewFrame(
                 bgra, w, h, w * 4,

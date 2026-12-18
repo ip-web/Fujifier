@@ -663,7 +663,6 @@ namespace Fujify.Views
 
         private void OnDataContextChanged(object? sender, EventArgs e)
         {
-            _boundVm?.SetViewportRefreshRequester(null);
             if (_boundVm != null)
             {
                 _boundVm.PropertyChanged -= OnViewModelPropertyChanged;
@@ -674,7 +673,6 @@ namespace Fujify.Views
             {
                 _boundVm.PropertyChanged += OnViewModelPropertyChanged;
                 _boundVm.MaskOverlayInvalidated += UpdateMaskOverlay;
-                _boundVm.SetViewportRefreshRequester(RequestViewportRefresh);
             }
             _lastRefWidth = 0;
             _lastRefHeight = 0;

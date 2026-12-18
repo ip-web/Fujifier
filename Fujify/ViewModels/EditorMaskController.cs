@@ -52,6 +52,7 @@ namespace Fujify.ViewModels
         void RaiseToolVisibilityProperties();
         void ScheduleRender(bool immediate, bool skipDebounce, bool saveToCatalog);
         void ScheduleMaskRender();
+        void InvalidateViewportPresentation();
         void RecordUndoBeforeMutation(string groupKey, bool discrete);
         void UpsertCatalogEntry();
         void RaiseMaskOverlayInvalidated();
@@ -86,6 +87,7 @@ namespace Fujify.ViewModels
                 if (value && !_host.Controls.MasksEnabled) return;
                 if (SetProperty(ref _isMaskMode, value))
                 {
+                    _host.InvalidateViewportPresentation();
                     if (value)
                     {
                         if (_host.IsCropMode) _host.IsCropMode = false;
@@ -114,6 +116,12 @@ namespace Fujify.ViewModels
             {
                 if (SetProperty(ref _showMaskOverlay, value))
                 {
+                    if (IsMaskMode)
+                    {
+                        // Host frames embed the mask overlay; a replacement
+                        // render is scheduled just below for this state.
+                        _host.InvalidateViewportPresentation();
+                    }
                     OnPropertyChanged(nameof(IsShowingActiveMaskOverlay));
                     if (IsMaskMode)
                     {
@@ -157,6 +165,7 @@ namespace Fujify.ViewModels
             {
                 if (SetProperty(ref _showAllMaskOverlays, value))
                 {
+                    _host.InvalidateViewportPresentation();
                     if (value && !ShowMaskOverlay) SetMaskOverlayVisibleSilently(true);
                     _host.ScheduleRender(immediate: true, skipDebounce: true, saveToCatalog: false);
                 }
@@ -171,6 +180,12 @@ namespace Fujify.ViewModels
             {
                 if (SetProperty(ref _maskOverlayStyleMode, value))
                 {
+                    if (IsMaskMode && ShowMaskOverlay)
+                    {
+                        // Host frames embed the overlay style; a replacement
+                        // render is scheduled just below for this state.
+                        _host.InvalidateViewportPresentation();
+                    }
                     OnPropertyChanged(nameof(MaskOverlayStyleLabel));
                     if (IsMaskMode && ShowMaskOverlay)
                     {
@@ -223,6 +238,12 @@ namespace Fujify.ViewModels
                 var prev = _selectedMask;
                 if (SetProperty(ref _selectedMask, value))
                 {
+                    if (IsMaskMode && ShowMaskOverlay)
+                    {
+                        // Host frames embed the selected mask overlay; a
+                        // replacement render is scheduled just below.
+                        _host.InvalidateViewportPresentation();
+                    }
                     if (prev != null) prev.IsSelected = false;
                     if (value != null) value.IsSelected = true;
                     RefreshActiveMaskComponents();

@@ -300,18 +300,60 @@ namespace Fujify.Tests
             }
         }
 
+        /// <summary>UI dispatcher for one test whose first post from the host
+        /// drag loop throws, so the loop unwinds through its exception path.
+        /// Other posts run inline. The throw is limited to the drag loop's own
+        /// stack so a histogram-worker post cannot consume it first.</summary>
+        private sealed class ThrowingDragPost : IDisposable
+        {
+            private readonly Action<Action>? _previousPost = UiDispatch.PostOverrideForTests;
+            private readonly Func<Action, Task>? _previousInvoke = UiDispatch.InvokeAsyncOverrideForTests;
+            private int _thrown;
+
+            public ThrowingDragPost()
+            {
+                UiDispatch.PostOverrideForTests = action =>
+                {
+                    if (Volatile.Read(ref _thrown) == 0 && IsOnDragLoop())
+                    {
+                        Interlocked.Exchange(ref _thrown, 1);
+                        throw new InvalidOperationException(
+                            "test: the drag loop's frame post failed");
+                    }
+                    action();
+                };
+                UiDispatch.InvokeAsyncOverrideForTests = action =>
+                {
+                    action();
+                    return Task.CompletedTask;
+                };
+            }
+
+            public bool Thrown => Volatile.Read(ref _thrown) != 0;
+
+            private static bool IsOnDragLoop() =>
+                new System.Diagnostics.StackTrace().ToString()
+                    .Contains("RunHostDragLoopAsync", StringComparison.Ordinal);
+
+            public void Dispose()
+            {
+                UiDispatch.PostOverrideForTests = _previousPost;
+                UiDispatch.InvokeAsyncOverrideForTests = _previousInvoke;
+            }
+        }
+
         private sealed class FrameVm : IDisposable
         {
             public required PhotoEditorViewModel Vm;
             public required GreyCardViewportHost Host;
             public required FrameApi Api;
             public required FrameEngine Engine;
+            public required RecordingFakeSeam Seam;
             public required EditorPhotoItem Item;
             public required string Directory;
 
             public void Dispose()
             {
-                try { Vm.SetViewportRefreshRequester(null); } catch { }
                 Api.ReleaseAll();
                 try { Vm.EndInteractiveEdit(); } catch { }
                 try { Vm.BeginInteractiveEdit(); } catch { }
@@ -346,6 +388,12 @@ namespace Fujify.Tests
         private static ViewportPresentationGate Gate(PhotoEditorViewModel vm) =>
             (ViewportPresentationGate)GetField(vm, "_viewportPresentationGate")!;
 
+        private static ViewportInFlightClaim HostDragClaim(PhotoEditorViewModel vm) =>
+            (ViewportInFlightClaim)GetField(vm, "_hostDragClaim")!;
+
+        private static ViewportInFlightClaim RoiRefreshClaim(PhotoEditorViewModel vm) =>
+            (ViewportInFlightClaim)GetField(vm, "_roiRefreshClaim")!;
+
         private static long Generation(PhotoEditorViewModel vm) =>
             Convert.ToInt64(GetField(vm, "_renderGeneration"));
 
@@ -365,6 +413,23 @@ namespace Fujify.Tests
                 0f,
                 1,
                 false);
+
+        /// <summary>Holds a fake-seam open pending until the view model cancels
+        /// its decode, so switching photos cannot replace the active fixture.</summary>
+        private static async Task<IOpenImage> WaitForCancellationAsync(CancellationToken ct)
+        {
+            await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false);
+            return null!;
+        }
+
+        private static EditorPhotoItem AddSecondPhoto(FrameVm frame)
+        {
+            string path = Path.Combine(frame.Directory, "b.NEF");
+            System.IO.File.WriteAllBytes(path, Array.Empty<byte>());
+            var second = new EditorPhotoItem(path);
+            frame.Vm.Photos.Add(second);
+            return second;
+        }
 
         private static FrameVm CreateVm(bool zoomed)
         {
@@ -441,6 +506,7 @@ namespace Fujify.Tests
                 Host = host,
                 Api = api,
                 Engine = engine,
+                Seam = seam,
                 Item = item,
                 Directory = directory
             };
@@ -604,21 +670,24 @@ namespace Fujify.Tests
                 Assert.Equal(1L, Generation(frame.Vm));
                 Assert.Null(frame.Vm.RoiPreviewBitmap);
 
-                // Zoom-out to the cached fit frame presents that frame and
-                // marks the current content generation as presented.
+                // Zoom-out to the cached fit frame advances the view mode
+                // epoch and marks the current content generation as presented
+                // in that new epoch.
                 frame.Vm.ZoomFitCommand.Execute(null);
                 Assert.True(frame.Vm.IsFitZoom);
                 Assert.Same(cachedFit, frame.Vm.PreviewBitmap);
                 Assert.Null(frame.Vm.RoiPreviewBitmap);
+                Assert.Equal(1L, Gate(frame.Vm).Epoch);
                 Assert.Equal(1L, Gate(frame.Vm).LastPresentedSeq);
                 int roiChangesAfterFit = Volatile.Read(ref roiChanges);
 
-                // The older pan frame completes after the fit frame. Its
-                // sequence (1) is not newer than the mark (1), so the gate
-                // rejects it and the cached fit frame stays on screen.
+                // The older pan frame completes after the fit frame. It was
+                // requested in epoch 0 and its sequence (1) is not newer than
+                // the mark (1) in the current epoch, so the gate rejects it and
+                // the cached fit frame stays on screen.
                 frame.Api.Release(1);
                 Assert.True(SpinWait.SpinUntil(
-                    () => !(bool)GetField(frame.Vm, "_roiRefreshInFlight")!,
+                    () => !RoiRefreshClaim(frame.Vm).IsHeld,
                     TimeSpan.FromSeconds(10)), "the pan frame did not finish");
 
                 Assert.Same(cachedFit, frame.Vm.PreviewBitmap);
@@ -655,7 +724,7 @@ namespace Fujify.Tests
 
                 frame.Api.Release(1);
                 Assert.True(SpinWait.SpinUntil(
-                    () => !(bool)GetField(frame.Vm, "_roiRefreshInFlight")!,
+                    () => !RoiRefreshClaim(frame.Vm).IsHeld,
                     TimeSpan.FromSeconds(10)), "the old-epoch pan frame did not finish");
 
                 // The frame was requested and captured in epoch 0; its
@@ -906,19 +975,17 @@ namespace Fujify.Tests
             }
         }
 
-        // ---- host drag stays immediate with the refresh requester installed ----
+        // ---- host drag is its own immediate latest-wins loop ----
 
         [Fact]
-        public async Task HostDrag_WithRefreshRequester_StartsAndContinuesImmediately_WithoutATick()
+        public async Task HostDrag_StartsAndContinuesImmediately_OnTheLatestPendingEdit()
         {
             EnsureAvalonia();
             using var inline = new InlineUiDispatch();
             using var frame = CreateVm(zoomed: false);
-            // The visible view installs its display-refresh pump here. The
-            // slider drag loop is deliberately not gated on that pump: GPU
-            // host draws wait for no compositor tick, so the frame starts at
-            // once and a completion starts the pending target at once.
-            frame.Vm.SetViewportRefreshRequester(() => { });
+            // The host-drag loop is not gated on a display-refresh pump: GPU
+            // host draws wait for no compositor tick, so the first frame starts
+            // at once and a completion starts the pending latest target at once.
             frame.Api.Block(0);
             frame.Api.Block(1);
             try
@@ -927,16 +994,15 @@ namespace Fujify.Tests
                 frame.Vm.Contrast = 10f;
 
                 Assert.True(frame.Api.Entered(0).Wait(TimeSpan.FromSeconds(10)),
-                    "the drag frame did not start without a display tick");
+                    "the drag frame did not start");
                 Assert.Equal(1, frame.Api.RenderCalls);
                 Assert.NotNull(frame.Vm.HostDragTaskForTests);
                 Assert.True(frame.Vm.IsInteractiveViewportActive);
                 Assert.True(frame.Vm.HasPendingViewportRefreshWork);
 
                 frame.Vm.Contrast = 20f;
-                // A refresh tick while the first request is in flight cannot
-                // start a second concurrent request.
-                frame.Vm.OnViewportRefreshTick();
+                // No second concurrent request may start while the first one
+                // is still drawing.
                 Assert.Equal(1, frame.Api.RenderCalls);
                 frame.Api.Release(0);
 
@@ -962,18 +1028,16 @@ namespace Fujify.Tests
             }
             finally
             {
-                frame.Vm.SetViewportRefreshRequester(null);
                 frame.Api.ReleaseAll();
             }
         }
 
         [Fact]
-        public async Task HostDrag_MultiplePendingEditsCollapseToTheLatest_AndTicksDoNotStartExtraFrames()
+        public async Task HostDrag_MultiplePendingEditsCollapseToTheLatest_AndNoExtraFramesStart()
         {
             EnsureAvalonia();
             using var inline = new InlineUiDispatch();
             using var frame = CreateVm(zoomed: false);
-            frame.Vm.SetViewportRefreshRequester(() => { });
             frame.Api.Block(0);
             frame.Api.Block(1);
             try
@@ -989,8 +1053,6 @@ namespace Fujify.Tests
                 frame.Vm.Contrast = 20f;
                 frame.Vm.Contrast = 30f;
                 frame.Vm.Contrast = 40f;
-                frame.Vm.OnViewportRefreshTick();
-                frame.Vm.OnViewportRefreshTick();
                 Assert.Equal(1, frame.Api.RenderCalls);
 
                 frame.Api.Release(0);
@@ -1012,8 +1074,498 @@ namespace Fujify.Tests
             }
             finally
             {
-                frame.Vm.SetViewportRefreshRequester(null);
                 frame.Api.ReleaseAll();
+            }
+        }
+
+        // ---- the in-flight claim is released when the drag loop unwinds ----
+
+        [Fact]
+        public async Task HostDrag_WhenAFrameApplyThrows_ReleasesTheClaimAndTheNextDragStarts()
+        {
+            EnsureAvalonia();
+            using var dragPost = new ThrowingDragPost();
+            using var frame = CreateVm(zoomed: false);
+            frame.Api.Block(0);
+            try
+            {
+                frame.Vm.BeginInteractiveEdit();
+                frame.Vm.Contrast = 10f;
+                Assert.True(frame.Api.Entered(0).Wait(TimeSpan.FromSeconds(10)),
+                    "the drag frame did not start");
+                frame.Api.Release(0);
+                Task? failed = frame.Vm.HostDragTaskForTests;
+                Assert.NotNull(failed);
+                await failed!.WaitAsync(TimeSpan.FromSeconds(10));
+
+                Assert.True(dragPost.Thrown,
+                    "the drag loop did not hit the throwing frame post");
+                Assert.False(HostDragClaim(frame.Vm).IsHeld);
+                Assert.Null(frame.Vm.PreviewBitmap);
+
+                // The lane is reusable: the exception path released the claim,
+                // so a fresh edit starts another loop and its frame is shown.
+                frame.Vm.Contrast = 20f;
+                Assert.True(frame.Api.Entered(1).Wait(TimeSpan.FromSeconds(10)),
+                    "the drag loop did not restart after the exception");
+                Task? next = frame.Vm.HostDragTaskForTests;
+                Assert.NotNull(next);
+                Assert.NotSame(failed, next);
+                await next!.WaitAsync(TimeSpan.FromSeconds(10));
+
+                Assert.Equal(2, frame.Api.RenderCalls);
+                Assert.NotNull(frame.Vm.PreviewBitmap);
+                Assert.Equal(FrameApi.PixelFor(1), FirstByte(frame.Vm.PreviewBitmap!));
+                Assert.Equal(2L, Gate(frame.Vm).LastPresentedSeq);
+            }
+            finally
+            {
+                frame.Api.ReleaseAll();
+            }
+        }
+
+        // ---- an A -> B -> A photo switch rejects the queued frame from A ----
+
+        [Fact]
+        public async Task HostDragFrame_QueuedBeforeSwitchingAwayAndBackToTheSamePhoto_IsRejected_AndANewEpochFrameIsAccepted()
+        {
+            EnsureAvalonia();
+            using var deferred = new DeferredUiDispatch();
+            using var frame = CreateVm(zoomed: false);
+            EditorPhotoItem second = AddSecondPhoto(frame);
+            frame.Seam.OpenOverride = WaitForCancellationAsync;
+            var seen = new List<byte>();
+            void OnChanged(object? sender, PropertyChangedEventArgs e)
+            {
+                if (e.PropertyName == nameof(PhotoEditorViewModel.PreviewBitmap) &&
+                    frame.Vm.PreviewBitmap != null)
+                {
+                    byte pixel = FirstByte(frame.Vm.PreviewBitmap);
+                    lock (seen) seen.Add(pixel);
+                }
+            }
+
+            try
+            {
+                frame.Vm.PropertyChanged += OnChanged;
+                frame.Vm.BeginInteractiveEdit();
+                frame.Vm.Contrast = 10f;
+                Task? drag = frame.Vm.HostDragTaskForTests;
+                Assert.NotNull(drag);
+                await drag!.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(1, frame.Api.RenderCalls);
+                Assert.Equal(0L, Gate(frame.Vm).Epoch);
+                byte stalePixel = FrameApi.PixelFor(0);
+                Assert.True(deferred.Count >= 1, "the frame apply was not deferred");
+
+                // Leave photo A for B and return to the same A item while the
+                // apply sits queued on the UI dispatcher. SelectedPhoto is the
+                // same reference again, so only the epoch can reject the frame.
+                frame.Vm.SelectedPhoto = second;
+                frame.Vm.SelectedPhoto = frame.Item;
+                Assert.Same(frame.Item, frame.Vm.SelectedPhoto);
+                Assert.Equal(2L, Gate(frame.Vm).Epoch);
+                Assert.Equal(0L, Gate(frame.Vm).LastPresentedSeq);
+
+                deferred.RunAll();
+
+                Assert.Null(frame.Vm.PreviewBitmap);
+                Assert.Equal(0L, Gate(frame.Vm).LastPresentedSeq);
+                lock (seen) Assert.Empty(seen);
+
+                // A frame requested after returning to A carries the new epoch
+                // and is accepted and presented normally.
+                frame.Vm.BeginInteractiveEdit();
+                frame.Vm.Contrast = 20f;
+                Task? nextDrag = frame.Vm.HostDragTaskForTests;
+                Assert.NotNull(nextDrag);
+                await nextDrag!.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(2, frame.Api.RenderCalls);
+                deferred.RunAll();
+
+                Assert.NotNull(frame.Vm.PreviewBitmap);
+                Assert.Equal(FrameApi.PixelFor(1), FirstByte(frame.Vm.PreviewBitmap!));
+                Assert.Equal(2L, Gate(frame.Vm).Epoch);
+                Assert.Equal(Generation(frame.Vm), Gate(frame.Vm).LastPresentedSeq);
+                lock (seen) Assert.Equal(new[] { FrameApi.PixelFor(1) }, seen.ToArray());
+                Assert.NotEqual(stalePixel, FirstByte(frame.Vm.PreviewBitmap!));
+            }
+            finally
+            {
+                frame.Vm.PropertyChanged -= OnChanged;
+                frame.Seam.OpenOverride = null;
+                // Cancels the blocked decode for A started when A was reselected.
+                frame.Vm.SelectedPhoto = null;
+                frame.Api.ReleaseAll();
+            }
+        }
+
+        // ---- the photo reference check remains a second guard ----
+
+        [Fact]
+        public async Task QueuedHostDragFrame_ForThePreviousPhoto_IsRejectedByThePhotoIdentityGuard()
+        {
+            EnsureAvalonia();
+            using var deferred = new DeferredUiDispatch();
+            using var frame = CreateVm(zoomed: false);
+            EditorPhotoItem second = AddSecondPhoto(frame);
+            try
+            {
+                frame.Vm.BeginInteractiveEdit();
+                frame.Vm.Contrast = 10f;
+                Task? drag = frame.Vm.HostDragTaskForTests;
+                Assert.NotNull(drag);
+                await drag!.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(1, frame.Api.RenderCalls);
+                Assert.True(deferred.Count >= 1, "the frame apply was not deferred");
+
+                // Bypass the SelectedPhoto setter/epoch bump so only the photo
+                // object identity can reject the queued frame from photo A.
+                SetField(frame.Vm, "_selectedPhoto", second);
+                Assert.Same(second, frame.Vm.SelectedPhoto);
+
+                deferred.RunAll();
+
+                Assert.Null(frame.Vm.PreviewBitmap);
+                Assert.Equal(0L, Gate(frame.Vm).LastPresentedSeq);
+            }
+            finally
+            {
+                SetField(frame.Vm, "_selectedPhoto", frame.Item);
+                frame.Api.ReleaseAll();
+            }
+        }
+
+        // ---- a mode change rejects a queued frame from the previous mode ----
+
+        [Theory]
+        [InlineData("fit")]
+        [InlineData("crop")]
+        [InlineData("compare")]
+        public async Task ModeChange_RejectsAQueuedHostDragFrameFromBeforeIt_AndAFrameRequestedAfterItIsAccepted(string mode)
+        {
+            EnsureAvalonia();
+            using var deferred = new DeferredUiDispatch();
+            using var frame = CreateVm(zoomed: false);
+            var seen = new List<byte>();
+            void OnChanged(object? sender, PropertyChangedEventArgs e)
+            {
+                if (e.PropertyName == nameof(PhotoEditorViewModel.PreviewBitmap) &&
+                    frame.Vm.PreviewBitmap != null)
+                {
+                    byte pixel = FirstByte(frame.Vm.PreviewBitmap);
+                    lock (seen) seen.Add(pixel);
+                }
+            }
+
+            try
+            {
+                frame.Vm.PropertyChanged += OnChanged;
+                frame.Vm.BeginInteractiveEdit();
+                frame.Vm.Contrast = 10f;
+                Task? drag = frame.Vm.HostDragTaskForTests;
+                Assert.NotNull(drag);
+                await drag!.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(1, frame.Api.RenderCalls);
+                long epochBefore = Gate(frame.Vm).Epoch;
+                byte stalePixel = FrameApi.PixelFor(0);
+                Assert.True(deferred.Count >= 1, "the frame apply was not deferred");
+
+                // The mode setters schedule a CPU settle; suppress it so the
+                // only queued frame is the pre-change host-drag frame whose
+                // rejection is under test.
+                SetField(frame.Vm, "_suppressRender", true);
+                try
+                {
+                    switch (mode)
+                    {
+                        case "fit":
+                            frame.Vm.SetCustomZoom(2.0);
+                            break;
+                        case "crop":
+                            frame.Vm.IsCropMode = true;
+                            break;
+                        case "compare":
+                            frame.Vm.IsComparingOriginal = true;
+                            break;
+                    }
+                }
+                finally
+                {
+                    SetField(frame.Vm, "_suppressRender", false);
+                }
+
+                deferred.RunAll();
+
+                // The queued frame was requested before the mode change: it
+                // must not be presented even though it was the newest completed
+                // drag frame for the previous mode.
+                Assert.Null(frame.Vm.PreviewBitmap);
+                Assert.Equal(0L, Gate(frame.Vm).LastPresentedSeq);
+                lock (seen) Assert.DoesNotContain(stalePixel, seen);
+                Assert.True(Gate(frame.Vm).Epoch > epochBefore,
+                    $"the {mode} mode transition did not advance the presentation epoch");
+
+                // Return to a host-eligible loupe/fit view and request a frame
+                // in the new epoch: it is accepted and presented.
+                SetField(frame.Vm, "_suppressRender", true);
+                try
+                {
+                    if (mode == "crop") frame.Vm.IsCropMode = false;
+                    if (mode == "compare") frame.Vm.IsComparingOriginal = false;
+                }
+                finally
+                {
+                    SetField(frame.Vm, "_suppressRender", false);
+                }
+
+                frame.Vm.Contrast = 20f;
+                Task? nextDrag = frame.Vm.HostDragTaskForTests;
+                Assert.NotNull(nextDrag);
+                await nextDrag!.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(2, frame.Api.RenderCalls);
+                deferred.RunAll();
+
+                Assert.NotNull(frame.Vm.PreviewBitmap);
+                Assert.Equal(FrameApi.PixelFor(1), FirstByte(frame.Vm.PreviewBitmap!));
+                Assert.Equal(Generation(frame.Vm), Gate(frame.Vm).LastPresentedSeq);
+                lock (seen) Assert.Equal(new[] { FrameApi.PixelFor(1) }, seen.ToArray());
+            }
+            finally
+            {
+                frame.Vm.PropertyChanged -= OnChanged;
+                frame.Api.ReleaseAll();
+            }
+        }
+
+        // ---- an interactive CPU draft from the old epoch cannot overwrite compare ----
+
+        [Fact]
+        public async Task InteractiveCpuDraft_RequestedBeforeTogglingCompareOriginal_IsRejectedInsteadOfOverwritingTheCachedCompareBitmap()
+        {
+            EnsureAvalonia();
+            using var deferred = new DeferredUiDispatch();
+            using var frame = CreateVm(zoomed: false);
+            // Let the compare-original toggle use the render + JPEG cache path
+            // instead of the GreyCard scheduled-render path, so the second
+            // toggle hits the cached compare bitmap without advancing the
+            // content generation.
+            frame.Seam.KindOverride = RenderEngineKind.Fujify;
+            var entered = new ManualResetEventSlim(false);
+            var gate = new ManualResetEventSlim(false);
+            try
+            {
+                frame.Vm.BeginInteractiveEdit();
+                frame.Vm.Contrast = 10f;
+                Task? drag = frame.Vm.HostDragTaskForTests;
+                Assert.NotNull(drag);
+                await drag!.WaitAsync(TimeSpan.FromSeconds(10));
+                deferred.RunAll();
+                Assert.NotNull(frame.Vm.PreviewBitmap);
+                Assert.Equal(FrameApi.PixelFor(0), FirstByte(frame.Vm.PreviewBitmap!));
+
+                // First compare-original toggle: snapshots the graded bitmap and
+                // fills the compare cache.
+                frame.Vm.IsComparingOriginal = true;
+                Assert.True(SpinWait.SpinUntil(
+                    () => GetField(frame.Vm, "_cachedCompareBitmap") != null &&
+                          frame.Vm.PreviewBitmap != null &&
+                          FirstByte(frame.Vm.PreviewBitmap) == RecordingFakeSeam.NeutralPixel,
+                    TimeSpan.FromSeconds(10)), "the compare-original cache was not filled");
+                WriteableBitmap cachedCompare = frame.Vm.PreviewBitmap!;
+                Assert.Equal(RecordingFakeSeam.NeutralPixel, FirstByte(cachedCompare));
+
+                // Leaving compare restores the graded cache without rendering.
+                frame.Vm.IsComparingOriginal = false;
+                Assert.NotNull(frame.Vm.PreviewBitmap);
+                Assert.Equal(FrameApi.PixelFor(0), FirstByte(frame.Vm.PreviewBitmap!));
+
+                // A develop-affecting drag is drawn by the interactive CPU draft.
+                frame.Seam.InteractiveRenderEntered = entered;
+                frame.Seam.InteractiveRenderGate = gate;
+                frame.Vm.Clarity = 20f;
+                Assert.True(entered.Wait(TimeSpan.FromSeconds(10)),
+                    "the interactive CPU draft did not start");
+                long epochBefore = Gate(frame.Vm).Epoch;
+
+                // Toggle compare-original while the draft is blocked. Its cache
+                // key ignores Clarity, so this is an instant cached-compare
+                // presentation with the same content generation as the draft.
+                frame.Vm.IsComparingOriginal = true;
+                Assert.True(Gate(frame.Vm).Epoch > epochBefore,
+                    "toggling compare-original did not advance the presentation epoch");
+                Assert.Same(cachedCompare, frame.Vm.PreviewBitmap);
+                Assert.Equal(RecordingFakeSeam.NeutralPixel, FirstByte(frame.Vm.PreviewBitmap!));
+                Assert.Equal((long)Generation(frame.Vm), Gate(frame.Vm).LastPresentedSeq);
+
+                // Let the draft finish: its apply must be rejected because it
+                // was requested in the epoch before the compare change.
+                gate.Set();
+                Assert.True(SpinWait.SpinUntil(
+                    () => !(bool)GetField(frame.Vm, "_interactiveDraftRunning")!,
+                    TimeSpan.FromSeconds(10)), "the interactive CPU draft did not finish");
+                deferred.RunAll();
+
+                Assert.Same(cachedCompare, frame.Vm.PreviewBitmap);
+                Assert.Equal(RecordingFakeSeam.NeutralPixel, FirstByte(frame.Vm.PreviewBitmap!));
+                Assert.Equal((long)Generation(frame.Vm), Gate(frame.Vm).LastPresentedSeq);
+            }
+            finally
+            {
+                gate.Set();
+                frame.Seam.InteractiveRenderEntered = null;
+                frame.Seam.InteractiveRenderGate = null;
+                frame.Api.ReleaseAll();
+            }
+        }
+
+        // ---- the pan ROI claim hands one pending target to one next render ----
+
+        [Fact]
+        public async Task PendingPanRefresh_AfterTheBlockedFrame_StartsExactlyOneMoreHostRenderAndReleasesTheClaim()
+        {
+            EnsureAvalonia();
+            using var inline = new InlineUiDispatch();
+            using var frame = CreateVm(zoomed: true);
+            frame.Api.Block(1);
+            frame.Api.Block(2);
+            try
+            {
+                frame.Vm.SetViewportRoi(34, 22, 100, 80);
+                Assert.True(frame.Api.Entered(1).Wait(TimeSpan.FromSeconds(10)),
+                    "the first pan frame did not start");
+                Assert.True(RoiRefreshClaim(frame.Vm).IsHeld);
+
+                // A second target arrives while the host request is blocked:
+                // it only marks the lane pending, never starts a second render.
+                frame.Vm.SetViewportRoi(36, 24, 100, 80);
+                Assert.Equal(2, frame.Api.RenderCalls);
+
+                frame.Api.Release(1);
+                Assert.True(frame.Api.Entered(2).Wait(TimeSpan.FromSeconds(10)),
+                    "the pending pan target did not start after the blocked frame completed");
+                Assert.Equal(3, frame.Api.RenderCalls);
+                Assert.True(RoiRefreshClaim(frame.Vm).IsHeld);
+                Assert.Equal(1L, Gate(frame.Vm).LastPresentedSeq);
+
+                frame.Api.Release(2);
+                Assert.True(SpinWait.SpinUntil(
+                    () => !RoiRefreshClaim(frame.Vm).IsHeld,
+                    TimeSpan.FromSeconds(10)), "the pending pan refresh did not release the claim");
+                Assert.Equal(3, frame.Api.RenderCalls);
+                Assert.NotNull(frame.Vm.RoiPreviewBitmap);
+                Assert.Equal(FrameApi.PixelFor(2), FirstByte(frame.Vm.RoiPreviewBitmap!));
+                Assert.Equal(36d, frame.Vm.RoiLeft);
+                Assert.Equal(24d, frame.Vm.RoiTop);
+                Assert.Equal(2L, Gate(frame.Vm).LastPresentedSeq);
+            }
+            finally
+            {
+                frame.Api.ReleaseAll();
+            }
+        }
+
+        // ---- a photo switch cancels the pan ROI claim and closes its epoch ----
+
+        [Fact]
+        public async Task PhotoSwitch_CancelsAnInFlightPan_ReleasesTheRoiClaim_AndAPanAfterReturningIsAccepted()
+        {
+            EnsureAvalonia();
+            using var inline = new InlineUiDispatch();
+            using var frame = CreateVm(zoomed: true);
+            EditorPhotoItem second = AddSecondPhoto(frame);
+            frame.Seam.OpenOverride = WaitForCancellationAsync;
+            frame.Api.Block(1);
+            try
+            {
+                frame.Vm.SetViewportRoi(34, 22, 100, 80);
+                Assert.True(frame.Api.Entered(1).Wait(TimeSpan.FromSeconds(10)),
+                    "the pan frame did not start");
+                Assert.True(RoiRefreshClaim(frame.Vm).IsHeld);
+                Assert.Equal(0L, Gate(frame.Vm).Epoch);
+
+                // A second pan target is pending when the photo switch
+                // arrives: it belongs to the old photo and must be dropped.
+                frame.Vm.SetViewportRoi(36, 24, 100, 80);
+                Assert.Equal(2, frame.Api.RenderCalls);
+
+                frame.Vm.SelectedPhoto = second;
+                Assert.Equal(1L, Gate(frame.Vm).Epoch);
+                // The host request is blocked in the fake API, so its task is
+                // still in flight; the cancel it saw drops the pending target.
+                Assert.True(RoiRefreshClaim(frame.Vm).IsHeld);
+
+                frame.Api.Release(1);
+                Assert.True(SpinWait.SpinUntil(
+                    () => !RoiRefreshClaim(frame.Vm).IsHeld,
+                    TimeSpan.FromSeconds(10)), "the photo switch did not release the ROI claim");
+                Assert.Null(frame.Vm.RoiPreviewBitmap);
+                Assert.Equal(0L, Gate(frame.Vm).LastPresentedSeq);
+                Assert.Equal(2, frame.Api.RenderCalls);
+
+                frame.Vm.SelectedPhoto = frame.Item;
+                Assert.Equal(2L, Gate(frame.Vm).Epoch);
+
+                frame.Vm.SetViewportRoi(38, 26, 100, 80);
+                Assert.True(RoiRefreshClaim(frame.Vm).IsHeld);
+                Assert.True(frame.Api.Entered(2).Wait(TimeSpan.FromSeconds(10)),
+                    "the post-switch pan frame did not start");
+                Assert.True(SpinWait.SpinUntil(
+                    () => !RoiRefreshClaim(frame.Vm).IsHeld,
+                    TimeSpan.FromSeconds(10)), "the post-switch pan did not release the claim");
+                Assert.Equal(3, frame.Api.RenderCalls);
+                Assert.NotNull(frame.Vm.RoiPreviewBitmap);
+                Assert.Equal(FrameApi.PixelFor(2), FirstByte(frame.Vm.RoiPreviewBitmap!));
+                Assert.Equal(38d, frame.Vm.RoiLeft);
+                Assert.Equal(26d, frame.Vm.RoiTop);
+                Assert.Equal(2L, Gate(frame.Vm).LastPresentedSeq);
+                Assert.Equal(2L, Gate(frame.Vm).Epoch);
+            }
+            finally
+            {
+                frame.Seam.OpenOverride = null;
+                frame.Vm.SelectedPhoto = null;
+                frame.Api.ReleaseAll();
+                SpinWait.SpinUntil(
+                    () => !RoiRefreshClaim(frame.Vm).IsHeld, TimeSpan.FromSeconds(5));
+            }
+        }
+
+        // ---- disposing the editor cancels the pan ROI claim ----
+
+        [Fact]
+        public async Task DisposingTheViewModel_CancelsAnInFlightPan_AndReleasesTheRoiClaim()
+        {
+            EnsureAvalonia();
+            using var inline = new InlineUiDispatch();
+            using var frame = CreateVm(zoomed: true);
+            frame.Api.Block(1);
+            Task? disposing = null;
+            try
+            {
+                frame.Vm.SetViewportRoi(34, 22, 100, 80);
+                Assert.True(frame.Api.Entered(1).Wait(TimeSpan.FromSeconds(10)),
+                    "the pan frame did not start");
+                Assert.True(RoiRefreshClaim(frame.Vm).IsHeld);
+
+                disposing = frame.Vm.DisposeAsync().AsTask();
+                Assert.True(SpinWait.SpinUntil(
+                    () => !RoiRefreshClaim(frame.Vm).IsHeld,
+                    TimeSpan.FromSeconds(10)), "dispose did not release the ROI claim");
+
+                // The host worker is still blocked in the fake API; dispose's
+                // teardown waits for it, so let it finish and then await dispose.
+                frame.Api.ReleaseAll();
+                await disposing.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.False(RoiRefreshClaim(frame.Vm).IsHeld);
+            }
+            finally
+            {
+                frame.Api.ReleaseAll();
+                if (disposing != null)
+                {
+                    try { await disposing.WaitAsync(TimeSpan.FromSeconds(10)); } catch { }
+                }
             }
         }
     }

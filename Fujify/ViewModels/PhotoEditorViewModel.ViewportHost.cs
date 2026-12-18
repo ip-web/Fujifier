@@ -51,46 +51,27 @@ namespace Fujify.ViewModels
         private string? _viewportHostCpuReason;
         private bool _viewportHostSuspended;
         private string _viewportHostSuspendedReason = "viewport suspended";
-        private Action? _viewportRefreshRequester;
         private long _viewportEpoch;
         private readonly ViewportPresentationGate _viewportPresentationGate = new();
-
-        /// <summary>The view installs its display-refresh pump here. While it
-        /// is present, interactive host-drag requests are started from the
-        /// refresh tick instead of a background loop; headless tests leave it
-        /// null and keep the deterministic inline pump.</summary>
-        internal void SetViewportRefreshRequester(Action? requester)
-        {
-            _viewportRefreshRequester = requester;
-        }
 
         internal bool IsInteractiveViewportActive => _isExplicitSliderDrag;
 
         internal bool HasPendingViewportRefreshWork =>
             _isExplicitSliderDrag ||
-            (_hostDragActive && (_hostDragDirty || _hostDragRunning));
+            (_hostDragActive && (_hostDragDirty || _hostDragClaim.IsHeld));
 
+        /// <summary>
+        /// Advances the presentation epoch and closes every frame requested
+        /// before the change. Called for a photo switch and for a view/display
+        /// mode change that schedules a replacement main render (fit, crop,
+        /// compare, full-resolution proxy, mask overlay or point-colour
+        /// preview), so an in-flight frame drawn for the old mode can never be
+        /// applied after it.
+        /// </summary>
         internal void ResetViewportPresentationEpoch()
         {
-            _viewportEpoch++;
-            _viewportPresentationGate.BeginEpoch(_viewportEpoch);
-        }
-
-        internal void OnViewportRefreshTick()
-        {
-            Interlocked.Increment(ref _hostDragTickCount);
-            TaskCompletionSource<bool>? waiter;
-            lock (_hostDragTickLock)
-            {
-                waiter = _hostDragTickWaiter;
-                _hostDragTickWaiter = null;
-            }
-            waiter?.TrySetResult(true);
-            if (!_isExplicitSliderDrag || !_hostDragActive || _hostDragRunning || !_hostDragDirty)
-            {
-                return;
-            }
-            StartHostDragLoopCore();
+            long epoch = Interlocked.Increment(ref _viewportEpoch);
+            _viewportPresentationGate.BeginEpoch(epoch);
         }
 
         /// <summary>The host's path and its fallback, shown in the
@@ -523,14 +504,11 @@ namespace Fujify.ViewModels
         private RawEditParameters? _hostDragReferenceEdit;
         private volatile bool _hostDragActive;
         private volatile bool _hostDragDirty;
-        private volatile bool _hostDragRunning;
+        private readonly ViewportInFlightClaim _hostDragClaim = new();
         private bool _hostDragUsed;
         private CancellationTokenSource? _hostDragCts;
         private volatile Task? _hostDragTask;
         private volatile string? _interactiveCpuReason;
-        private long _hostDragTickCount;
-        private readonly object _hostDragTickLock = new();
-        private TaskCompletionSource<bool>? _hostDragTickWaiter;
         private long _lastHostDragChromeTicks;
         private long _latestCompletedHostDragGeneration = long.MinValue;
 
@@ -553,12 +531,7 @@ namespace Fujify.ViewModels
             _hostDragDirty = false;
             _hostDragActive = true;
             Interlocked.Exchange(ref _lastHostDragChromeTicks, 0);
-            Interlocked.Exchange(ref _hostDragTickCount, 0);
             Interlocked.Exchange(ref _latestCompletedHostDragGeneration, long.MinValue);
-            lock (_hostDragTickLock)
-            {
-                _hostDragTickWaiter = null;
-            }
         }
 
         /// <summary>Ends a drag: no more host drag requests are submitted,
@@ -681,40 +654,50 @@ namespace Fujify.ViewModels
         private void ScheduleHostDragFrame()
         {
             _hostDragDirty = true;
-            if (_hostDragRunning) return;
             StartHostDragLoopCore();
         }
 
+        /// <summary>Starts the drag loop when the in-flight claim is free. The
+        /// atomic claim is the single winner test for every starter path.</summary>
         private void StartHostDragLoopCore()
         {
-            if (_hostDragRunning) return;
-            _hostDragRunning = true;
-            var cts = new CancellationTokenSource();
-            lock (_ctsLock)
+            if (!_hostDragClaim.TryAcquire()) return;
+            CancellationTokenSource cts;
+            try
             {
-                _hostDragCts = cts;
+                cts = new CancellationTokenSource();
             }
-            _hostDragTask = Task.Run(() => RunHostDragLoopAsync(cts));
-        }
-
-        private async Task WaitForHostDragTickAsync(CancellationToken ct)
-        {
-            TaskCompletionSource<bool> waiter;
-            lock (_hostDragTickLock)
+            catch
             {
-                _hostDragTickWaiter = new TaskCompletionSource<bool>(
-                    TaskCreationOptions.RunContinuationsAsynchronously);
-                waiter = _hostDragTickWaiter;
+                _hostDragClaim.Release();
+                throw;
             }
-            await waiter.Task.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                lock (_ctsLock)
+                {
+                    _hostDragCts = cts;
+                }
+                CancellationToken token = cts.Token;
+                _hostDragTask = Task.Run(() => RunHostDragLoopAsync(cts, token));
+            }
+            catch
+            {
+                lock (_ctsLock)
+                {
+                    if (ReferenceEquals(_hostDragCts, cts)) _hostDragCts = null;
+                }
+                cts.Dispose();
+                _hostDragClaim.Release();
+                throw;
+            }
         }
 
         /// <summary>One request in flight at a time; a frame that arrives
         /// while one is running only marks the loop dirty, so the next
         /// iteration submits the latest edit and no queue can grow.</summary>
-        private async Task RunHostDragLoopAsync(CancellationTokenSource cts)
+        private async Task RunHostDragLoopAsync(CancellationTokenSource cts, CancellationToken ct)
         {
-            CancellationToken ct = cts.Token;
             try
             {
                 while (!ct.IsCancellationRequested)
@@ -727,7 +710,7 @@ namespace Fujify.ViewModels
                     if (!TryBuildHostDragRequest(
                             out ViewportHostRequest request, out bool roiBitmap,
                             out (int X, int Y, int Width, int Height) roiRect,
-                            out EditorPhotoItem? photo, out long generation))
+                            out EditorPhotoItem? photo, out long generation, out long viewEpoch))
                     {
                         break;
                     }
@@ -787,7 +770,8 @@ namespace Fujify.ViewModels
                     {
                         double diagReadyMs = ViewportDiagnostics.Enabled ? ViewportDiagnostics.NowMs() : 0;
                         PostHostDragFrame(
-                            host, result.Frame, roiBitmap, roiRect, photo!, generation, elapsedMs, diagReadyMs);
+                            host, result.Frame, roiBitmap, roiRect, photo!, generation,
+                            viewEpoch, elapsedMs, diagReadyMs);
                         if (!_hostDragDirty) break;
                         continue;
                     }
@@ -835,7 +819,10 @@ namespace Fujify.ViewModels
                     }
                 }
                 cts.Dispose();
-                _hostDragRunning = false;
+                // Release before re-checking the dirty flag: a request that
+                // sets dirty and then tries to acquire either wins the claim
+                // itself or is observed by this check, so no wakeup is lost.
+                _hostDragClaim.Release();
                 if (_hostDragDirty && _hostDragActive)
                 {
                     ScheduleHostDragFrame();
@@ -848,13 +835,15 @@ namespace Fujify.ViewModels
             out bool roiBitmap,
             out (int X, int Y, int Width, int Height) roiRect,
             out EditorPhotoItem? photo,
-            out long generation)
+            out long generation,
+            out long viewEpoch)
         {
             request = null!;
             roiBitmap = false;
             roiRect = default;
             photo = null;
             generation = 0;
+            viewEpoch = 0;
             EditorPhotoItem? item = SelectedPhoto;
             if (item == null ||
                 !string.Equals(_activeDecodedPath, item.FilePath, StringComparison.OrdinalIgnoreCase))
@@ -869,6 +858,7 @@ namespace Fujify.ViewModels
                 viewportHeight = _viewportPhysH > 100 ? _viewportPhysH : 1000;
             }
             long gen = Interlocked.Read(ref _renderGeneration);
+            long epoch = Volatile.Read(ref _viewportEpoch);
             RawEditParameters edit = item.EditParameters.Clone();
             float baseLift = item.BaseLiftEv;
 
@@ -913,13 +903,14 @@ namespace Fujify.ViewModels
             }
             photo = item;
             generation = gen;
+            viewEpoch = epoch;
             return true;
         }
 
         private void PostHostDragFrame(
             GreyCardViewportHost host, PreviewFrame frame, bool roiBitmap,
             (int X, int Y, int Width, int Height) roiRect, EditorPhotoItem photo,
-            long generation, double elapsedMs, double readyAtMs)
+            long generation, long viewEpoch, double elapsedMs, double readyAtMs)
         {
             RenderedPhotoResult rendered = frame.ToRenderedPhotoResult();
             // Histogram polygons/scope/status are heavy and are not visible
@@ -970,7 +961,7 @@ namespace Fujify.ViewModels
                 // (a later drag frame or the settle) supersede it monotonically.
                 if (SelectedPhoto != photo ||
                     !_viewportPresentationGate.TryAccept(
-                        Volatile.Read(ref _viewportEpoch), generation))
+                        viewEpoch, generation))
                 {
                     ViewportDiagnostics.MarkApplyDropped("stale_generation");
                     host.ReleaseFrame(frame, interactive: true, role);
