@@ -155,6 +155,15 @@ namespace Fujify.ViewModels
                 {
                     return;
                 }
+                // The worker is FIFO, but "newest queued" is not necessarily
+                // the current view: a superseded frame's bins must never
+                // overwrite a newer frame's. Generations only go forward, so
+                // an older event is dropped.
+                if (generation < _lastHistogramGeneration)
+                {
+                    return;
+                }
+                _lastHistogramGeneration = generation;
                 HistLumaPoints = histL;
                 HistRedPoints = histR;
                 HistGreenPoints = histG;
@@ -174,6 +183,7 @@ namespace Fujify.ViewModels
         }
 
         private Action<HistogramData, ulong, ViewportHostRole>? _viewportHistogramHandler;
+        private ulong _lastHistogramGeneration;
 
         public void SuspendViewportHost(string reason = "viewport suspended")
         {

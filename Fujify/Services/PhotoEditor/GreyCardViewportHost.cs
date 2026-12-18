@@ -642,6 +642,10 @@ namespace Fujify.Services.PhotoEditor
         // histogram (when it runs) is made before the buffer goes back.
         private readonly Dictionary<int, byte[]> _frameScratch = new();
         private readonly List<int> _frameScratchOrder = new();
+        // The frame buffers currently out of the pool. A release takes one
+        // out, so releasing the same frame twice cannot pool a buffer the
+        // histogram worker (or a later frame) still holds.
+        private readonly HashSet<byte[]> _framesOut = new();
         private readonly object _frameScratchLock = new();
         private const int FrameScratchLimit = 4;
 
@@ -1354,7 +1358,7 @@ namespace Fujify.Services.PhotoEditor
                     {
                         if (result.Frame != null)
                         {
-                            ReturnFrameScratch(
+                            ReturnFrame(
                                 result.Frame.Width * result.Frame.Height * 4,
                                 result.Frame.BgraBytes);
                         }
@@ -1369,7 +1373,7 @@ namespace Fujify.Services.PhotoEditor
                 {
                     // The request was cancelled while it rendered: nobody
                     // will read this frame, so its buffer goes back now.
-                    ReturnFrameScratch(
+                    ReturnFrame(
                         result.Frame.Width * result.Frame.Height * 4,
                         result.Frame.BgraBytes);
                 }
@@ -1633,6 +1637,15 @@ namespace Fujify.Services.PhotoEditor
         {
             if (frame == null) return;
             int bytes = checked(frame.Width * frame.Height * 4);
+            lock (_frameScratchLock)
+            {
+                if (!_framesOut.Remove(frame.BgraBytes))
+                {
+                    // Already released: the buffer may belong to the
+                    // histogram worker or to a newer frame now.
+                    return;
+                }
+            }
             // No subscriber, no reader of the bins: the frame's histogram
             // would be made for nobody, so the buffer goes straight back.
             if (HistogramReady == null)
@@ -1676,39 +1689,67 @@ namespace Fujify.Services.PhotoEditor
 
         private void HistogramLoop()
         {
-            while (true)
+            try
             {
-                HistogramWork? work;
-                lock (_histogramQueueLock)
+                while (true)
                 {
-                    work = _histogramPending;
-                    _histogramPending = null;
-                    if (work == null)
-                    {
-                        _histogramWorkerRunning = false;
-                        return;
-                    }
-                }
-                try
-                {
-                    HistogramData histogram = GreyCardRenderEngine.BuildHistogram(work.Buffer);
+                    HistogramWork? work;
                     lock (_histogramQueueLock)
                     {
-                        _lastHistogram = histogram;
+                        work = _histogramPending;
+                        _histogramPending = null;
+                        if (work == null)
+                        {
+                            return;
+                        }
                     }
                     try
                     {
-                        HistogramReady?.Invoke(histogram, work.Generation, work.Role);
+                        HistogramData histogram = GreyCardRenderEngine.BuildHistogram(work.Buffer);
+                        lock (_histogramQueueLock)
+                        {
+                            _lastHistogram = histogram;
+                        }
+                        try
+                        {
+                            HistogramReady?.Invoke(histogram, work.Generation, work.Role);
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.WriteLine(
+                                $"[GreyCardViewportHost] histogram handler failed: {ex.Message}");
+                        }
                     }
                     catch (Exception ex)
                     {
-                        Debug.WriteLine($"[GreyCardViewportHost] histogram handler failed: {ex.Message}");
+                        // One malformed frame must not stop the worker: the
+                        // next one still gets its bins.
+                        Debug.WriteLine(
+                            $"[GreyCardViewportHost] histogram failed: {ex.Message}");
+                    }
+                    finally
+                    {
+                        ReturnFrameScratch(work.Bytes, work.Buffer);
                     }
                 }
-                finally
+            }
+            finally
+            {
+                // Whatever ended the loop, the flag must not stay set: no
+                // later frame would ever get a histogram and its buffer
+                // would strand. Work queued in the meantime is handed to a
+                // fresh worker.
+                bool restart = false;
+                lock (_histogramQueueLock)
                 {
-                    ReturnFrameScratch(work.Bytes, work.Buffer);
+                    _histogramWorkerRunning = false;
+                    if (_histogramPending != null)
+                    {
+                        _histogramWorkerRunning = true;
+                        restart = true;
+                    }
                 }
+                if (restart) _ = Task.Run(HistogramLoop);
             }
         }
 
@@ -1723,10 +1764,25 @@ namespace Fujify.Services.PhotoEditor
                 {
                     _frameScratch.Remove(bytes);
                     _frameScratchOrder.Remove(bytes);
+                    _framesOut.Add(buffer);
                     return buffer;
                 }
-                return new byte[bytes];
+                byte[] made = new byte[bytes];
+                _framesOut.Add(made);
+                return made;
             }
+        }
+
+        /// <summary>Returns a frame buffer the host itself still owns (a
+        /// frame that could not be delivered), forgetting its checkout so a
+        /// later release of the same frame is ignored.</summary>
+        private void ReturnFrame(int bytes, byte[] buffer)
+        {
+            lock (_frameScratchLock)
+            {
+                _framesOut.Remove(buffer);
+            }
+            ReturnFrameScratch(bytes, buffer);
         }
 
         /// <summary>Returns a read-back buffer to the size-keyed pool. The
