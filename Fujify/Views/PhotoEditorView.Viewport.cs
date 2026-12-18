@@ -38,12 +38,11 @@ namespace Fujify.Views
         private bool _viewportRafQueued;
         private bool _viewportPumpPosted;
         private bool _viewportPumpActive;
-        private TopLevel? _viewportRafTop;
 
         internal bool IsViewportStageDirty => _viewportStageDirty;
 
-        /// <summary>Called by the view model while a drag or settle needs the
-        /// refresh pump. Idempotent; arms at most one callback.</summary>
+        /// <summary>Called while a pan/zoom target needs the refresh pump.
+        /// Idempotent; arms at most one callback.</summary>
         private void RequestViewportRefresh()
         {
             if (_boundVm == null || !IsEffectivelyVisible)
@@ -79,7 +78,6 @@ namespace Fujify.Views
                 return;
             }
             _viewportRafQueued = true;
-            _viewportRafTop = top;
             top.RequestAnimationFrame(OnViewportRefreshFrame);
         }
 
