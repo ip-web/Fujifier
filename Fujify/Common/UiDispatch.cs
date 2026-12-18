@@ -45,28 +45,29 @@ namespace Fujify.Common
             Dispatcher.UIThread.Post(action);
         }
 
-        /// <summary>Posts a frame-apply action at <see cref="DispatcherPriority.Normal"/>
-        /// so pointer input (Input=-1) and background work cannot starve the
-        /// presentation of a completed frame. With diagnostics off the original
-        /// action is posted unchanged; with them on the action is wrapped only
-        /// to log enqueue/queue delay/apply timing.</summary>
+        /// <summary>Posts a frame-apply action at the default dispatcher
+        /// priority (below Render/DataBind so a continuous stream of frame
+        /// applies cannot starve compositor work or the slider thumb, matching
+        /// the proven Stage 1 posting priority). With diagnostics off the
+        /// original action is posted unchanged; with them on the action is
+        /// wrapped only to log enqueue/queue delay/apply timing.</summary>
         internal static void PostFrame(Action action, in FrameApplyContext frame)
         {
             Action<Action>? post = PostOverrideForTests;
             if (!ViewportDiagnostics.Enabled)
             {
                 if (post != null) post(action);
-                else Dispatcher.UIThread.Post(action, DispatcherPriority.Normal);
+                else Dispatcher.UIThread.Post(action, DispatcherPriority.Default);
                 return;
             }
             Action wrapped = ViewportDiagnostics.WrapFrameApply(
-                action, frame, DispatcherPriority.Normal.ToString(), DispatcherPriority.Normal.Value);
+                action, frame, DispatcherPriority.Default.ToString(), DispatcherPriority.Default.Value);
             if (post != null)
             {
                 post(wrapped);
                 return;
             }
-            Dispatcher.UIThread.Post(wrapped, DispatcherPriority.Normal);
+            Dispatcher.UIThread.Post(wrapped, DispatcherPriority.Default);
         }
 
         internal static Task InvokeAsync(Action action)
