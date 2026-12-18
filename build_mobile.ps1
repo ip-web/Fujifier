@@ -495,7 +495,7 @@ if (-not $SkipiOS) {
         $appDir = Join-Path $ipaStaging "Payload\Fujifier.app"
         New-Item -ItemType Directory -Force -Path $appDir | Out-Null
 
-        $srcBin = Join-Path $repoRoot "Fujify.iOS\bin\$Configuration\net10.0-ios\ios-arm64"
+        $srcBin = Join-Path $repoRoot "Fujify.iOS\bin\$Configuration\net11.0-ios\ios-arm64"
         if (-not (Test-Path $srcBin)) {
             $srcBin = (Get-ChildItem -Path (Join-Path $repoRoot "Fujify.iOS\bin\$Configuration") -Filter "ios-arm64" -Directory -Recurse | Select-Object -First 1).FullName
         }

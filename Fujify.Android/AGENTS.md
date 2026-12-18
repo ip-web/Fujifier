@@ -1,6 +1,6 @@
 # AGENTS.md — Fujify.Android/ (Android head)
 
-Extends root. Platform-specific runner (`net10.0-android36.0`, min SDK 26); references `Fujify` as `Library`. All Android-only code lives here — keep `Fujify/` neutral.
+Extends root. Platform-specific runner (`net11.0-android36.0`, min SDK 26); references `Fujify` as `Library`. All Android-only code lives here — keep `Fujify/` neutral.
 
 ## Key files
 - `MainActivity.cs` — `AvaloniaMainActivity<App>`. `WirePlatformStorageAndCameraBridges()` runs BEFORE `base.OnCreate` so storage/camera resolvers exist when `LibraryViewModel` scans saved folders. Registers `MobileCameraServiceRegistry.PlatformFactory`, GPU surface factory, SAF resolvers. `ApplyEdgeToEdgeWindow` (EdgeToEdge.Enable, decorFitsSystemWindows=false, cutout ShortEdges, RequestApplyInsets) re-applied post-layout/OnResume/OnWindowFocusChanged.

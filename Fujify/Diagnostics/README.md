@@ -42,7 +42,7 @@ $env:FUJIFY_VIEWPORT_DIAG = 'D:\diag\run1'
 $env:FUJIFY_VIEWPORT_DIAG_OPEN_EDITOR = '1'
 $env:FUJIFY_VIEWPORT_DIAG_FILES = 'D:\test_files\Canon-EOS-D60.CRW;D:\test_files\Fujifilm-X-T4.RAF;D:\test_files\Nikon-Z6.NEF'
 $env:FUJIFY_VIEWPORT_HOST = 'auto'   # or 'gpu', 'two-pass', 'cpu'
-& 'Fujify\bin\Debug\net10.0\win-x64\Fujifier.exe' 'D:\test_files\Fujifilm-X-T4.RAF'
+& 'Fujify\bin\Debug\net11.0\win-x64\Fujifier.exe' 'D:\test_files\Fujifilm-X-T4.RAF'
 ```
 
 `OPEN_EDITOR=1` only opens the files; wait for the status strip to reach the

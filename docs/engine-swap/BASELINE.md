@@ -16,7 +16,7 @@ behavior-preserving checks in S1/S2 and for the later GreyCard comparison.
 
 ## Verified build and tests
 
-- Build: `dotnet build Fujify/Fujify.csproj -c Debug -f net10.0 -r win-x64 --no-self-contained`
+- Build: `dotnet build Fujify/Fujify.csproj -c Debug -f net11.0 -r win-x64 --no-self-contained`
   - Result: 0 warnings, 0 errors
 - Tests: `dotnet test Fujify.Tests/Fujify.Tests.csproj -c Release --blame-hang --blame-hang-timeout 2m -- xunit.parallelizeTestCollections=false`
   - Result: 506 passed, 11 skipped, 0 failed (517 total)

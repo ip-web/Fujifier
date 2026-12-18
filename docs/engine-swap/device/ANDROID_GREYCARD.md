@@ -32,7 +32,7 @@ including `gc_abi_version`, `gc_build_fingerprint`, `gc_engine_create`,
 
 ```pwsh
 dotnet build Fujify.Android/Fujify.Android.csproj -c Debug -r android-arm64 -p:AndroidPackageFormat=apk
-adb -s R5CT32JDDBA install -r Fujify.Android/bin/Debug/net10.0-android36.0/android-arm64/com.ipweb.fujifier-Signed.apk
+adb -s R5CT32JDDBA install -r Fujify.Android/bin/Debug/net11.0-android36.0/android-arm64/com.ipweb.fujifier-Signed.apk
 ```
 
 The APK contains `lib/arm64-v8a/libgreycard_ffi.so` (14,877,952 bytes).
