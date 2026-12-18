@@ -25,6 +25,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using Fujify.Diagnostics;
 using static Fujify.Services.PhotoEditor.GreyCardNative;
 
 namespace Fujify.Services.PhotoEditor
@@ -1683,6 +1684,7 @@ namespace Fujify.Services.PhotoEditor
             // render cannot interleave with a CPU preview/export on the
             // same engine.
             ViewportFrameOutcome frame;
+            long diagDrawStart = ViewportDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
             try
             {
                 frame = _engine.RenderViewportFrame(
@@ -1736,6 +1738,20 @@ namespace Fujify.Services.PhotoEditor
             _lastProducedRole = role;
             slot.GpuBytes = _api.QueryMemory(slot.Viewport);
             _lastMode = slot.Mode;
+            if (ViewportDiagnostics.Enabled)
+            {
+                ViewportDiagnostics.GpuDraw(
+                    request.Generation,
+                    role == ViewportHostRole.Roi ? "roi" : "fit",
+                    request.TargetWidth, request.TargetHeight, request.Zoom,
+                    request.CenterX, request.CenterY,
+                    request.SourceWidth, request.SourceHeight,
+                    slot.Mode == GreyCardViewportMode.TwoPass ? "two-pass" : "single-pass",
+                    adapter?.Backend.ToString() ?? "unknown",
+                    adapter?.Name,
+                    ViewportDiagnostics.DurationMs(diagDrawStart, Stopwatch.GetTimestamp()),
+                    request.Interactive);
+            }
             EnforceBudgetLocked();
 
             return (null, new FrameWork(
@@ -1752,6 +1768,18 @@ namespace Fujify.Services.PhotoEditor
         private ViewportHostResult CompleteFrame(FrameWork work)
         {
             Interlocked.Increment(ref _frames);
+            if (ViewportDiagnostics.Enabled)
+            {
+                ViewportDiagnostics.FrameReady(
+                    work.Generation,
+                    ViewportDiagPaths.GpuHostFrame,
+                    work.Role == ViewportHostRole.Roi ? "roi" : "fit",
+                    work.Width, work.Height, work.Bytes, "gpu_host",
+                    gpuMode: work.Mode == GreyCardViewportMode.TwoPass ? "two-pass" : "single-pass",
+                    backend: work.Backend.ToString(),
+                    adapter: work.AdapterName,
+                    interactive: work.Interactive);
+            }
             return new ViewportHostResult(
                 new PreviewFrame(
                     work.Buffer, work.Width, work.Height, work.Width * 4, 0, 0,

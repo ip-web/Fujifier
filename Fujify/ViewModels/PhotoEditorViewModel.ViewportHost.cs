@@ -25,6 +25,7 @@ using Avalonia;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Fujify.Common;
+using Fujify.Diagnostics;
 using Fujify.Services.PhotoEditor;
 using static Fujify.Services.PhotoEditor.GreyCardNative;
 
@@ -58,8 +59,15 @@ namespace Fujify.ViewModels
             get => _viewportHostStatus;
             private set
             {
+                string old = _viewportHostStatus;
                 if (SetProperty(ref _viewportHostStatus, value))
                 {
+                    if (ViewportDiagnostics.Enabled)
+                    {
+                        ViewportDiagnostics.StatusChange(
+                            "host", old, value,
+                            Interlocked.Read(ref _renderGeneration), SelectedPhoto?.FilePath);
+                    }
                     OnPropertyChanged(nameof(HasViewportHostStatus));
                 }
             }
@@ -389,12 +397,40 @@ namespace Fujify.ViewModels
             float centerY,
             ulong generation,
             CancellationToken ct,
-            ViewportHostRole role = ViewportHostRole.Fit)
+            ViewportHostRole role = ViewportHostRole.Fit,
+            bool viewOnly = false)
         {
             GreyCardViewportHost host = _viewportHost!;
             ViewportHostRequest request = BuildHostRequest(
                 image, edit, baseLiftEv, targetWidth, targetHeight, zoom,
                 centerX, centerY, generation, role, interactive: false);
+            if (ViewportDiagnostics.Enabled)
+            {
+                bool isRoi = role == ViewportHostRole.Roi;
+                var physical = ViewportPhysicalSizeForDiag;
+                var roi = ViewportRoiForDiag;
+                ViewportDiagnostics.RenderRequest(new RenderRequestInfo
+                {
+                    Generation = generation,
+                    Path = isRoi ? ViewportDiagPaths.GpuHostRoi : ViewportDiagPaths.GpuHostFit,
+                    Role = isRoi ? "roi" : "fit",
+                    Interactive = false,
+                    ViewOnly = viewOnly,
+                    TargetWidth = request.TargetWidth,
+                    TargetHeight = request.TargetHeight,
+                    Zoom = request.Zoom,
+                    CenterX = request.CenterX,
+                    CenterY = request.CenterY,
+                    RoiX = isRoi ? roi.X : 0,
+                    RoiY = isRoi ? roi.Y : 0,
+                    RoiW = isRoi ? roi.Width : 0,
+                    RoiH = isRoi ? roi.Height : 0,
+                    SourceWidth = request.SourceWidth,
+                    SourceHeight = request.SourceHeight,
+                    ViewportWidth = physical.Width,
+                    ViewportHeight = physical.Height
+                });
+            }
             ViewportHostResult result = await host.RenderAsync(request, ct).ConfigureAwait(false);
             if (result.Superseded)
             {
@@ -631,6 +667,32 @@ namespace Fujify.ViewModels
                     }
 
                     long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                    if (ViewportDiagnostics.Enabled)
+                    {
+                        bool isRoiRequest = request.Role == ViewportHostRole.Roi;
+                        var physical = ViewportPhysicalSizeForDiag;
+                        ViewportDiagnostics.RenderRequest(new RenderRequestInfo
+                        {
+                            Generation = request.Generation,
+                            Path = isRoiRequest ? ViewportDiagPaths.GpuHostDragRoi : ViewportDiagPaths.GpuHostDragFit,
+                            Role = isRoiRequest ? "roi" : "fit",
+                            Interactive = true,
+                            TargetWidth = request.TargetWidth,
+                            TargetHeight = request.TargetHeight,
+                            Zoom = request.Zoom,
+                            CenterX = request.CenterX,
+                            CenterY = request.CenterY,
+                            RoiX = roiBitmap ? roiRect.X : 0,
+                            RoiY = roiBitmap ? roiRect.Y : 0,
+                            RoiW = roiBitmap ? roiRect.Width : 0,
+                            RoiH = roiBitmap ? roiRect.Height : 0,
+                            SourceWidth = request.SourceWidth,
+                            SourceHeight = request.SourceHeight,
+                            ViewportWidth = physical.Width,
+                            ViewportHeight = physical.Height,
+                            Note = "interactive_host_drag"
+                        });
+                    }
                     ViewportHostResult result;
                     try
                     {
@@ -652,8 +714,9 @@ namespace Fujify.ViewModels
                     SetViewportHostStatus(result.Status);
                     if (result.Frame != null)
                     {
+                        double diagReadyMs = ViewportDiagnostics.Enabled ? ViewportDiagnostics.NowMs() : 0;
                         PostHostDragFrame(
-                            host, result.Frame, roiBitmap, roiRect, photo!, generation, elapsedMs);
+                            host, result.Frame, roiBitmap, roiRect, photo!, generation, elapsedMs, diagReadyMs);
                         if (!_hostDragDirty) break;
                         continue;
                     }
@@ -785,7 +848,7 @@ namespace Fujify.ViewModels
         private void PostHostDragFrame(
             GreyCardViewportHost host, PreviewFrame frame, bool roiBitmap,
             (int X, int Y, int Width, int Height) roiRect, EditorPhotoItem photo,
-            long generation, double elapsedMs)
+            long generation, double elapsedMs, double readyAtMs)
         {
             RenderedPhotoResult rendered = frame.ToRenderedPhotoResult();
             Points histL = BuildHistogramPolygon(rendered.HistLuma);
@@ -794,15 +857,27 @@ namespace Fujify.ViewModels
             Points histB = BuildHistogramPolygon(rendered.HistB);
             int ms = (int)Math.Round(elapsedMs);
             ViewportHostRole role = roiBitmap ? ViewportHostRole.Roi : ViewportHostRole.Fit;
-            UiDispatch.Post(() =>
+            FrameApplyContext diagApply = default;
+            if (ViewportDiagnostics.Enabled)
+            {
+                diagApply = new FrameApplyContext(
+                    (ulong)generation,
+                    roiBitmap ? ViewportDiagPaths.GpuHostDragRoi : ViewportDiagPaths.GpuHostDragFit,
+                    roiBitmap ? "roi" : "fit",
+                    frame.Width, frame.Height, readyAtMs, true, "gpu_host");
+            }
+            UiDispatch.PostFrame(() =>
             {
                 if (!_hostDragActive || SelectedPhoto != photo ||
                     Volatile.Read(ref _renderGeneration) != generation)
                 {
+                    ViewportDiagnostics.MarkApplyDropped("stale_generation");
                     host.ReleaseFrame(frame, interactive: true, role);
                     return;
                 }
+                long diagBmpStart = ViewportDiagnostics.BeginBitmapWrite();
                 WriteableBitmap bitmap = GetOrCreateDragWriteableBitmap(rendered);
+                ViewportDiagnostics.EndBitmapWrite(diagBmpStart);
                 if (roiBitmap)
                 {
                     RoiLeft = roiRect.X;
@@ -817,6 +892,14 @@ namespace Fujify.ViewModels
                     PreviewBitmap = bitmap;
                     RoiPreviewBitmap = null;
                 }
+                if (ViewportDiagnostics.Enabled)
+                {
+                    ViewportDiagnostics.NoteApplyDisplay(CreateApplyDisplayInfo(
+                        roiBitmap ? "roi" : "fit",
+                        roiBitmap ? roiRect.X : 0, roiBitmap ? roiRect.Y : 0,
+                        roiBitmap ? roiRect.Width : 0, roiBitmap ? roiRect.Height : 0,
+                        frame.Width, frame.Height));
+                }
                 HistLumaPoints = histL;
                 HistRedPoints = histR;
                 HistGreenPoints = histG;
@@ -827,7 +910,7 @@ namespace Fujify.ViewModels
                 // histogram is made from it off this thread.
                 host.ReleaseFrame(frame, interactive: true, role);
                 RenderTimingText = $"{ActiveFilmName} • GPU viewport {ms} ms";
-            });
+            }, diagApply);
         }
     }
 }
