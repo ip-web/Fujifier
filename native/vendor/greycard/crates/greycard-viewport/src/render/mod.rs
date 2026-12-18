@@ -335,12 +335,23 @@ pub struct Renderer {
     pipeline_a: gpu::RenderPipeline,
     pipeline_split: gpu::RenderPipeline,
     split_tex: Option<gpu::Texture>,
-    /// The look the pass A texture holds and its size, to know when the
-    /// develop changed and the view did not.
-    split_key: Option<(u32, u32, View)>,
+    /// The look the pass A texture holds and its size, with the
+    /// generation of the renderer state pass A reads: the develop key.
+    /// A finish-only change of that state leaves it as it was.
+    split_key: Option<(u32, u32, View, u64)>,
+    /// The source rectangle the pass A texture holds for `split_key`:
+    /// the source the target shows, its halo and overscan, or the
+    /// whole source. A view inside it leaves pass A as it was.
+    split_region: Option<(u32, u32, u32, u32)>,
     /// How many times pass A has drawn: a pan or a zoom leaves it, a
     /// develop re-runs it. Read by the tests and the timing study.
     split_a_draws: u64,
+    /// The generation of the renderer state pass A reads: the source,
+    /// the guide plane, the detail planes, the range sample and the
+    /// Fujifilm table. Every setter of those bumps it, and nothing
+    /// pass B alone reads does (the look table, the display table, the
+    /// output matrix), so a finish-only change keeps pass A's cache.
+    develop_gen: u64,
     layout: gpu::BindGroupLayout,
     sampler: gpu::Sampler,
     source: Option<gpu::Texture>,
@@ -898,7 +909,9 @@ impl Renderer {
             pipeline_split,
             split_tex: None,
             split_key: None,
+            split_region: None,
             split_a_draws: 0,
+            develop_gen: 0,
             layout,
             sampler,
             source: None,

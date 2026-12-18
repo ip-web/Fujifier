@@ -69,6 +69,7 @@ impl Renderer {
         self.lut = Self::lut_texture(&self.device, &self.queue, lut);
         self.gamut_marks = !lut.warn.is_empty();
         self.scopes.output_changed();
+        // Pass B's table alone: pass A's cache is left as it was.
         self.redraw = true;
     }
 
@@ -83,6 +84,7 @@ impl Renderer {
         if self.output != matrix {
             self.output = matrix;
             self.scopes.output_changed();
+            // The output matrix is below the develop marker: pass B's.
             self.redraw = true;
         }
     }
@@ -222,6 +224,9 @@ impl Renderer {
             }
         }
         self.scopes.output_changed();
+        // The table itself is read above the marker: a new one is a new
+        // develop.
+        self.develop_gen += 1;
         self.redraw = true;
     }
 
@@ -317,6 +322,7 @@ impl Renderer {
     /// stand for `scale` source pixels each way, so the shader divides
     /// a source position by what the texture covers to sample it.
     pub fn set_guide(&mut self, guide: &greycard_render::finish::Guide) {
+        self.develop_gen += 1;
         self.redraw = true;
         let (w, h) = (guide.width as u32, guide.height as u32);
         if guide.data.is_empty() || w == 0 || h == 0 {
@@ -421,6 +427,7 @@ impl Renderer {
 
     /// The range masks' texture back to a texel.
     pub(super) fn drop_sample(&mut self) {
+        self.develop_gen += 1;
         self.sample = Self::sample_texture(&self.device, 1, 1);
         self.sample_of = None;
         self.redraw = true;
@@ -481,6 +488,7 @@ impl Renderer {
             },
         );
         self.sample_of = Some(Arc::downgrade(&sample));
+        self.develop_gen += 1;
         self.redraw = true;
         self.scopes.image_changed();
     }
@@ -513,6 +521,7 @@ impl Renderer {
         {
             return;
         }
+        self.develop_gen += 1;
         self.redraw = true;
         self.scopes.image_changed();
         self.detail_of = planes.map(|p| {

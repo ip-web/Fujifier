@@ -3987,8 +3987,11 @@ fn the_gamut_op_on_the_gpu_is_the_cpus_on_any_color() {
     };
     let wgsl = include_str!("../viewport.wgsl");
     let op_line = "        s = gamut_unclamped(gamut_output(), c);";
-    assert_eq!(wgsl.matches(op_line).count(), 1);
-    let wgsl = wgsl.replace(op_line, "        s = gamut_unclamped(gamut_output(), t);");
+    // In both entries: the single pass and the split's finish, which this
+    // test does not draw (it has no `t`). The guard stays exact, and only
+    // the single pass's line is rewritten.
+    assert_eq!(wgsl.matches(op_line).count(), 2);
+    let wgsl = wgsl.replacen(op_line, "        s = gamut_unclamped(gamut_output(), t);", 1);
     let (w, h) = (64usize, 64usize);
     let ok = greycard_core::color::Oklab::for_working_space();
     let mut state = 0x2545_f491_u32;
@@ -7469,6 +7472,11 @@ fn case_fields(case: &Case, seen: &mut Moved) {
         // A mark on a copy that waits on the frame's shape, never
         // developed.
         unturned: _,
+        // S24/S25/S26: the dynamic range shoulder, camera calibration
+        // and point color came after this sweep was written, and
+        // `random_case` moves none of them: named here, not marked.
+        calibration: _,
+        point_color: _,
         // S41: the optical finish is the CPU finish's; the shader has
         // none of it, so a state that uses it is not previewed here.
         bleach_bypass: _,
@@ -7705,6 +7713,8 @@ fn case_fields(case: &Case, seen: &mut Moved) {
             shadows,
             whites,
             blacks,
+            // S24: not moved by `random_case`, as above.
+            dynamic_range: _,
         } = tone;
         mark_off!(
             seen,

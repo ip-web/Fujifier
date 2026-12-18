@@ -1,0 +1,630 @@
+diff --git a/greycard-master/crates/greycard-viewport/src/render/draw.rs b/greycard-master/crates/greycard-viewport/src/render/draw.rs
+index 93086d0..397dd48 100644
+--- a/greycard-master/crates/greycard-viewport/src/render/draw.rs
++++ b/greycard-master/crates/greycard-viewport/src/render/draw.rs
+@@ -5,6 +5,24 @@ use super::*;
+ /// error; the strips are the same arithmetic, one submission each.
+ const PASS_A_STRIP: u32 = 512;
+ 
++/// How much of a visible side pass A shades past it, so a small pan stays
++/// inside the cached region: an eighth of the side, held between the two
++/// bounds. Overscan is develop work done before it is shown; it buys pans
++/// that do not recompute.
++const PASS_A_OVERSCAN_DIV: u32 = 8;
++const PASS_A_OVERSCAN_MIN: u32 = 32;
++const PASS_A_OVERSCAN_MAX: u32 = 512;
++
++/// The source rectangles pass A must have for a view: what the target's
++/// reads need, and what to shade when that is not cached.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++struct PassARegion {
++    /// The shown source and the halo its reads reach into.
++    needed: (u32, u32, u32, u32),
++    /// `needed` plus overscan, so a small pan stays inside it.
++    shaded: (u32, u32, u32, u32),
++}
++
+ #[repr(C)]
+ #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+ struct Params {
+@@ -938,6 +956,7 @@ impl Renderer {
+     /// [`Self::set_source`] of a texture that stands for a picture of
+     /// `full`: one [`Self::developed`] gave back, reduced from it.
+     pub fn set_source_sized(&mut self, texture: gpu::Texture, full: (u32, u32)) {
++        self.develop_gen += 1;
+         self.full = full;
+         if (texture.width(), texture.height()) == full {
+             self.reduced_said = None;
+@@ -1125,6 +1144,7 @@ impl Renderer {
+     }
+ 
+     fn put_up(&mut self, image: &Halves, shared: Option<&Arc<Halves>>) {
++        self.develop_gen += 1;
+         self.redraw = true;
+         let full = (image.width, image.height);
+         let k = reduce::factor(full.0, full.1, self.most_side);
+@@ -1450,8 +1470,10 @@ impl Renderer {
+ 
+     /// The look pass A draws: the view with its geometry set to the
+     /// identity and the fields only the final look reads cleared, so a
+-    /// pan, a zoom, a curve, a grain amount or the display table does
+-    /// not draw it again.
++    /// pan, a zoom, a curve, a grain amount, a display-place vignette or
++    /// the display table does not draw it again. Everything kept here is
++    /// read above the develop marker (`viewport.wgsl`, `[develop-end]`);
++    /// everything cleared is read below it alone.
+     fn pass_a_view(v: &View, w: u32, h: u32) -> View {
+         View {
+             zoom: 1.0,
+@@ -1475,26 +1497,135 @@ impl Renderer {
+             mask_alone: false,
+             weigh_by: None,
+             source_turn: 0,
++            // On the picture as shown the vignette is pass B's alone: it
++            // is read above the marker only in the exposure, so a
++            // display-place one leaves pass A's color as it was.
++            vignette: if v.vignette.on_display() {
++                Vignette::default()
++            } else {
++                v.vignette
++            },
+             ..v.clone()
+         }
+     }
+ 
++    /// The source rectangles pass A must have for `v` at a `width` by
++    /// `height` target: the one the target's reads need (the shown source
++    /// and the halo), and the one to shade when they are not cached (that
++    /// plus overscan, so a small pan stays inside). `None` for the whole
++    /// source, where a region would save nothing (the fit view) or the
++    /// view's geometry is not the identity's.
++    fn pass_a_region(&self, v: &View, width: u32, height: u32) -> Option<PassARegion> {
++        let (w, h) = (self.full.0, self.full.1);
++        if w == 0 || h == 0 || !(v.zoom.is_finite() && v.zoom > 0.0) {
++            return None;
++        }
++        // The source under the target: `frame_at` with the identity
++        // geometry `splittable` guarantees, a target pixel's center at a
++        // time, rounded outward.
++        let half_w = width as f32 * 0.5 / v.zoom;
++        let half_h = height as f32 * 0.5 / v.zoom;
++        let left = (v.center.0 - half_w).floor().max(0.0);
++        let top = (v.center.1 - half_h).floor().max(0.0);
++        let right = (v.center.0 + half_w).ceil().clamp(0.0, w as f32);
++        let bottom = (v.center.1 + half_h).ceil().clamp(0.0, h as f32);
++        let (left, top, right, bottom) =
++            (left as u32, top as u32, right as u32, bottom as u32);
++        if right <= left || bottom <= top {
++            // Nothing of the source is shown, so the whole target is
++            // canvas: one texel is all pass B can read.
++            let x = (v.center.0.floor().max(0.0) as u32).min(w - 1);
++            let y = (v.center.1.floor().max(0.0) as u32).min(h - 1);
++            return Some(PassARegion {
++                needed: (x, y, 1, 1),
++                shaded: (x, y, 1, 1),
++            });
++        }
++        let halo = self.pass_a_halo(v);
++        let left = left.saturating_sub(halo);
++        let top = top.saturating_sub(halo);
++        let right = right.saturating_add(halo).min(w);
++        let bottom = bottom.saturating_add(halo).min(h);
++        if right - left >= w && bottom - top >= h {
++            return None;
++        }
++        let over = |side: u32| {
++            (side / PASS_A_OVERSCAN_DIV).clamp(PASS_A_OVERSCAN_MIN, PASS_A_OVERSCAN_MAX)
++        };
++        let margin_x = over(right - left);
++        let margin_y = over(bottom - top);
++        let (sx, sy) = (left.saturating_sub(margin_x), top.saturating_sub(margin_y));
++        Some(PassARegion {
++            needed: (left, top, right - left, bottom - top),
++            shaded: (
++                sx,
++                sy,
++                right.saturating_add(margin_x).min(w) - sx,
++                bottom.saturating_add(margin_y).min(h) - sy,
++            ),
++        })
++    }
++
++    /// The source pixels around a shown one that the draws read, derived
++    /// from the kernels rather than guessed.
++    ///
++    /// Pass A, at the source's pixels:
++    /// - `local_ab`'s 5x5 box (`MEAN_RADIUS = 2`) reads `floor(s) - 2` to
++    ///   `floor(s) + 2`, so up to 3 source pixels from `s`;
++    /// - the picture's bilinear read reaches 1;
++    /// - the guide, detail, sharpen and range planes are separate
++    ///   full-size textures, point-sampled at the pixel (the guide and
++    ///   planes bilinearly, one texel at most); the Fujifilm LUT is read
++    ///   by node. None of them is the intermediate, so none needs halo.
++    ///
++    /// Pass B, on the intermediate:
++    /// - its bilinear read reaches 1;
++    /// - `sample_cubic`'s 4x4 taps, `floor(s - 0.5) - 1` to `+ 2`, reach 3;
++    /// - `footprint_mean`'s taps lie within half a frame pixel, which is
++    ///   `0.5 / zoom` source pixels, and each is a bilinear read: + 1;
++    /// - a magnified block snaps to a picture pixel's center, at most half
++    ///   of `pixel` away, then reads bilinearly.
++    fn pass_a_halo(&self, v: &View) -> u32 {
++        let pass_a = 3;
++        let mut pass_b = 1;
++        if v.cubic {
++            pass_b = pass_b.max(3);
++        }
++        pass_b = pass_b.max((0.5 / v.zoom).ceil() as u32 + 1);
++        if magnify::blocked(v.zoom, v.pixel, v.blocks) {
++            // The snap moves the read position, then the same taps read
++            // about it: the reaches add.
++            pass_b += (v.pixel * 0.5).ceil() as u32;
++        }
++        pass_a + pass_b
++    }
++
+     /// Draw pass A when the develop changed, and hand back the
+     /// intermediate: the develop and the display transform at the
+     /// source's own pixels, in `INTERMEDIATE_FORMAT`.
+-    fn pass_a(&mut self, v: &View) -> Option<gpu::Texture> {
++    fn pass_a(&mut self, v: &View, width: u32, height: u32) -> Option<gpu::Texture> {
+         let (w, h) = {
+             let source = self.source.as_ref()?;
+             (source.width(), source.height())
+         };
+         let look = Self::pass_a_view(v, w, h);
+-        if let (Some((kw, kh, k)), Some(tex)) = (&self.split_key, &self.split_tex)
++        let region = self.pass_a_region(v, width, height);
++        let shown = region.map_or((0, 0, w, h), |r| r.needed);
++        let shaded = region.map_or((0, 0, w, h), |r| r.shaded);
++        if let (Some((kw, kh, k, made)), Some(tex), Some(cached)) =
++            (&self.split_key, &self.split_tex, self.split_region)
+             && *kw == w
+             && *kh == h
++            && *made == self.develop_gen
+             && k == &look
++            && shown.0 >= cached.0
++            && shown.1 >= cached.1
++            && shown.0 + shown.2 <= cached.0 + cached.2
++            && shown.1 + shown.3 <= cached.1 + cached.3
+         {
+             return Some(tex.clone());
+         }
++        let (rx, ry, rw, rh) = shaded;
+         let texture = self.device.create_texture(&gpu::TextureDescriptor {
+             label: Some("viewport developed"),
+             size: gpu::Extent3d {
+@@ -1517,10 +1648,13 @@ impl Renderer {
+             // submission: one render covering the whole of a large
+             // frame can stall a mobile driver's queue with no error,
+             // and every strip is the same arithmetic over its rows.
+-            let strip = PASS_A_STRIP.min(h.max(1));
+-            let mut y = 0;
+-            while y < h {
+-                let rows = strip.min(h - y);
++            // Only the region the target can show is drawn (plus its
++            // halo and overscan); the rest of the intermediate is left
++            // as it was and read by nothing.
++            let strip = PASS_A_STRIP.min(rh.max(1));
++            let mut y = ry;
++            while y < ry + rh {
++                let rows = strip.min(ry + rh - y);
+                 let mut encoder =
+                     self.device
+                         .create_command_encoder(&gpu::CommandEncoderDescriptor {
+@@ -1533,7 +1667,7 @@ impl Renderer {
+                     Some((source, (w, h))),
+                     Through::AfterDisplay,
+                     Part {
+-                        rect: Some((0, y, w, rows)),
++                        rect: Some((rx, y, rw, rows)),
+                         layer: Layer::Both,
+                         tile: (0, 0),
+                         view: Some((w, h)),
+@@ -1546,7 +1680,8 @@ impl Renderer {
+         }
+         self.split_a_draws += 1;
+         self.split_tex = Some(texture.clone());
+-        self.split_key = Some((w, h, look));
++        self.split_region = Some((rx, ry, rw, rh));
++        self.split_key = Some((w, h, look, self.develop_gen));
+         Some(texture)
+     }
+ 
+@@ -1555,6 +1690,12 @@ impl Renderer {
+         self.split_a_draws
+     }
+ 
++    /// The source rectangle the pass A texture holds, for the tests:
++    /// none before the first pass A.
++    pub fn split_a_region(&self) -> Option<(u32, u32, u32, u32)> {
++        self.split_region
++    }
++
+     /// Whether the single-pass stage was built: false for
+     /// [`Renderer::new_split`], whose only path is the two passes.
+     pub fn has_single_pass(&self) -> bool {
+@@ -1582,7 +1723,6 @@ impl Renderer {
+             return None;
+         }
+         self.sync_fujifilm(v);
+-        let invalidated = self.redraw;
+         let same = !self.redraw
+             && self
+                 .drawn
+@@ -1593,9 +1733,6 @@ impl Renderer {
+         }
+         self.redraw = false;
+         self.drawn = Some((width, height, v.clone()));
+-        if invalidated {
+-            self.split_key = None;
+-        }
+         let target = match &self.target {
+             Some(t) if t.width() == width && t.height() == height => t.clone(),
+             _ => {
+@@ -1604,7 +1741,7 @@ impl Renderer {
+                 t
+             }
+         };
+-        let intermediate = self.pass_a(v)?;
++        let intermediate = self.pass_a(v, width, height)?;
+         let full = (intermediate.width(), intermediate.height());
+         let mut encoder = self
+             .device
+diff --git a/greycard-master/crates/greycard-viewport/src/render/inputs.rs b/greycard-master/crates/greycard-viewport/src/render/inputs.rs
+index 6c46431..27f1e0c 100644
+--- a/greycard-master/crates/greycard-viewport/src/render/inputs.rs
++++ b/greycard-master/crates/greycard-viewport/src/render/inputs.rs
+@@ -69,6 +69,7 @@ impl Renderer {
+         self.lut = Self::lut_texture(&self.device, &self.queue, lut);
+         self.gamut_marks = !lut.warn.is_empty();
+         self.scopes.output_changed();
++        // Pass B's table alone: pass A's cache is left as it was.
+         self.redraw = true;
+     }
+ 
+@@ -83,6 +84,7 @@ impl Renderer {
+         if self.output != matrix {
+             self.output = matrix;
+             self.scopes.output_changed();
++            // The output matrix is below the develop marker: pass B's.
+             self.redraw = true;
+         }
+     }
+@@ -222,6 +224,9 @@ impl Renderer {
+             }
+         }
+         self.scopes.output_changed();
++        // The table itself is read above the marker: a new one is a new
++        // develop.
++        self.develop_gen += 1;
+         self.redraw = true;
+     }
+ 
+@@ -317,6 +322,7 @@ impl Renderer {
+     /// stand for `scale` source pixels each way, so the shader divides
+     /// a source position by what the texture covers to sample it.
+     pub fn set_guide(&mut self, guide: &greycard_render::finish::Guide) {
++        self.develop_gen += 1;
+         self.redraw = true;
+         let (w, h) = (guide.width as u32, guide.height as u32);
+         if guide.data.is_empty() || w == 0 || h == 0 {
+@@ -421,6 +427,7 @@ impl Renderer {
+ 
+     /// The range masks' texture back to a texel.
+     pub(super) fn drop_sample(&mut self) {
++        self.develop_gen += 1;
+         self.sample = Self::sample_texture(&self.device, 1, 1);
+         self.sample_of = None;
+         self.redraw = true;
+@@ -481,6 +488,7 @@ impl Renderer {
+             },
+         );
+         self.sample_of = Some(Arc::downgrade(&sample));
++        self.develop_gen += 1;
+         self.redraw = true;
+         self.scopes.image_changed();
+     }
+@@ -513,6 +521,7 @@ impl Renderer {
+         {
+             return;
+         }
++        self.develop_gen += 1;
+         self.redraw = true;
+         self.scopes.image_changed();
+         self.detail_of = planes.map(|p| {
+diff --git a/greycard-master/crates/greycard-viewport/src/render/lend.rs b/greycard-master/crates/greycard-viewport/src/render/lend.rs
+index e7b8fc9..3b3dcf4 100644
+--- a/greycard-master/crates/greycard-viewport/src/render/lend.rs
++++ b/greycard-master/crates/greycard-viewport/src/render/lend.rs
+@@ -274,6 +274,9 @@ impl Renderer {
+     /// `texture` the source, a stand-in or the picture again, of the
+     /// picture's own size as it was.
+     fn show_source(&mut self, texture: gpu::Texture) {
++        // A new source texture, even of the same picture: pass A is not
++        // asked to tell them apart.
++        self.develop_gen += 1;
+         self.source = Some(texture);
+         self.encoded = false;
+         self.scopes.pixels = None;
+diff --git a/greycard-master/crates/greycard-viewport/src/render/mod.rs b/greycard-master/crates/greycard-viewport/src/render/mod.rs
+index ee3004d..0e30779 100644
+--- a/greycard-master/crates/greycard-viewport/src/render/mod.rs
++++ b/greycard-master/crates/greycard-viewport/src/render/mod.rs
+@@ -335,12 +335,23 @@ pub struct Renderer {
+     pipeline_a: gpu::RenderPipeline,
+     pipeline_split: gpu::RenderPipeline,
+     split_tex: Option<gpu::Texture>,
+-    /// The look the pass A texture holds and its size, to know when the
+-    /// develop changed and the view did not.
+-    split_key: Option<(u32, u32, View)>,
++    /// The look the pass A texture holds and its size, with the
++    /// generation of the renderer state pass A reads: the develop key.
++    /// A finish-only change of that state leaves it as it was.
++    split_key: Option<(u32, u32, View, u64)>,
++    /// The source rectangle the pass A texture holds for `split_key`:
++    /// the source the target shows, its halo and overscan, or the
++    /// whole source. A view inside it leaves pass A as it was.
++    split_region: Option<(u32, u32, u32, u32)>,
+     /// How many times pass A has drawn: a pan or a zoom leaves it, a
+     /// develop re-runs it. Read by the tests and the timing study.
+     split_a_draws: u64,
++    /// The generation of the renderer state pass A reads: the source,
++    /// the guide plane, the detail planes, the range sample and the
++    /// Fujifilm table. Every setter of those bumps it, and nothing
++    /// pass B alone reads does (the look table, the display table, the
++    /// output matrix), so a finish-only change keeps pass A's cache.
++    develop_gen: u64,
+     layout: gpu::BindGroupLayout,
+     sampler: gpu::Sampler,
+     source: Option<gpu::Texture>,
+@@ -898,7 +909,9 @@ impl Renderer {
+             pipeline_split,
+             split_tex: None,
+             split_key: None,
++            split_region: None,
+             split_a_draws: 0,
++            develop_gen: 0,
+             layout,
+             sampler,
+             source: None,
+diff --git a/greycard-master/crates/greycard-viewport/src/render/split_tests.rs b/greycard-master/crates/greycard-viewport/src/render/split_tests.rs
+index fb9d120..6164d63 100644
+--- a/greycard-master/crates/greycard-viewport/src/render/split_tests.rs
++++ b/greycard-master/crates/greycard-viewport/src/render/split_tests.rs
+@@ -348,3 +348,196 @@ fn the_strips_of_a_tall_frame_are_the_single_pass() {
+     eprintln!("tall frame in strips: max {max} codes, mean {mean:.4}");
+     assert!(max <= 1, "the strips differ by {max} codes (mean {mean:.4})");
+ }
++
++/// A change only pass B reads leaves pass A's intermediate: the look
++/// table, the display table and a vignette placed on the display. A
++/// change pass A reads draws it again, and so does a new source, which
++/// the view cannot tell from the old one.
++#[test]
++fn a_finish_only_change_leaves_pass_a() {
++    let Some((device, queue)) = crate::testing::device("the pass A cache's finish-only check") else {
++        return;
++    };
++    let image = half_rounded(&scene(97, 65));
++    let (w, h) = (image.width as u32, image.height as u32);
++    let fujifilm = Arc::new(FujifilmFinish::new(synthetic_table(17), 0.85, true));
++    let base = view_of(&image, &Edit::default(), fujifilm);
++    let mut split = Renderer::new(&device, &queue);
++    split.upload(&Halves::from_image(&image, None));
++    let draw = |split: &mut Renderer, view: &View| {
++        let (_, drawn) = split
++            .render_split(w, h, view)
++            .expect("the split takes this view");
++        assert!(drawn, "the frame was drawn");
++    };
++    draw(&mut split, &base);
++    assert_eq!(split.split_a_draws(), 1);
++
++    // The look table is read below the develop marker.
++    let look = lut::Look::new(Arc::new(lut::Lut3d::identity(17)), 0.5).expect("a look");
++    split.set_look(Some(&look));
++    draw(&mut split, &base);
++    assert_eq!(split.split_a_draws(), 1, "the look table is pass B's");
++
++    // So is the display table.
++    split.set_display_lut(&Lut3d::identity());
++    draw(&mut split, &base);
++    assert_eq!(split.split_a_draws(), 1, "the display table is pass B's");
++
++    // And a vignette placed on the display: pass A reads it in the
++    // exposure only, and this one is applied after the look table.
++    let shown = View {
++        vignette: Vignette {
++            amount: -0.8,
++            place: greycard_edit::vignette::Place::Display,
++            ..Vignette::default()
++        },
++        ..base.clone()
++    };
++    draw(&mut split, &shown);
++    assert_eq!(split.split_a_draws(), 1, "a display-place vignette is pass B's");
++
++    // An exposure move is pass A's: it shapes the color above the marker.
++    let exposed = View {
++        light: greycard_edit::Light {
++            exposure: base.light.exposure + 0.25,
++            ..base.light
++        },
++        ..base.clone()
++    };
++    draw(&mut split, &exposed);
++    assert_eq!(split.split_a_draws(), 2, "an exposure move draws pass A");
++
++    // A new source under the same view is a new develop too: the view
++    // alone cannot tell it, so the generation is in the key.
++    let darker = half_rounded(&scene(97, 65));
++    let mut other = darker.clone();
++    for v in other.data.iter_mut() {
++        *v *= 0.5;
++    }
++    split.upload(&Halves::from_image(&other, None));
++    draw(&mut split, &base);
++    assert_eq!(split.split_a_draws(), 3, "a new source draws pass A");
++}
++
++/// At 100 % in a window much smaller than the source, pass A shades the
++/// shown source rectangle and its halo, not the source; a small pan stays
++/// in that region and a far one does not.
++#[test]
++fn pass_a_shades_the_shown_region_at_100_percent() {
++    let Some((device, queue)) = crate::testing::device("the pass A region's GPU check") else {
++        return;
++    };
++    let image = half_rounded(&scene(320, 240));
++    let fujifilm = Arc::new(FujifilmFinish::new(synthetic_table(17), 0.85, true));
++    let view = view_of(&image, &Edit::default(), fujifilm);
++    let mut split = Renderer::new(&device, &queue);
++    split.upload(&Halves::from_image(&image, None));
++    let (tw, th) = (80u32, 60u32);
++    let (_, drawn) = split
++        .render_split(tw, th, &view)
++        .expect("the split takes the 100 % view");
++    assert!(drawn);
++    let (x, y, rw, rh) = split.split_a_region().expect("pass A holds a region");
++    eprintln!("100 % region: {x},{y} {rw}x{rh} of 320x240");
++    assert!(rw < 320 && rh < 240, "pass A shaded the whole source: {rw}x{rh}");
++    // It holds what the window shows, edge to edge.
++    let half = (tw as f32 / 2.0, th as f32 / 2.0);
++    assert!(x as f32 <= view.center.0 - half.0 && (x + rw) as f32 >= view.center.0 + half.0);
++    assert!(y as f32 <= view.center.1 - half.1 && (y + rh) as f32 >= view.center.1 + half.1);
++
++    let draws = split.split_a_draws();
++    let small_pan = View {
++        center: (view.center.0 + 10.0, view.center.1 - 6.0),
++        ..view.clone()
++    };
++    let _ = split.render_split(tw, th, &small_pan).expect("the split takes the view");
++    assert_eq!(split.split_a_draws(), draws, "a small pan stays in the region");
++
++    let far_pan = View {
++        center: (view.center.0 + 200.0, view.center.1),
++        ..view.clone()
++    };
++    let _ = split.render_split(tw, th, &far_pan).expect("the split takes the view");
++    assert_eq!(split.split_a_draws(), draws + 1, "a far pan leaves the region");
++}
++
++/// The region-limited pass A draws the same picture as the full-source
++/// one. The full-source reference is the same view into a target large
++/// enough that the whole source is shown (no region is taken), the
++/// window compared where the two map to the same source position, so
++/// pass B reads the same intermediate positions: exact bilinear
++/// sampling, the minified footprint, a magnified block and cubic taps,
++/// and a region clamped at the source's edges.
++#[test]
++fn the_region_limited_pass_a_is_the_full_one() {
++    let Some((device, queue)) = crate::testing::device("the pass A region parity check") else {
++        return;
++    };
++    let image = half_rounded(&scene(320, 240));
++    let (w, h) = (image.width as u32, image.height as u32);
++    let fujifilm = Arc::new(FujifilmFinish::new(synthetic_table(17), 0.85, true));
++    let base = view_of(&image, &Edit::default(), fujifilm);
++    let (tw, th) = (80u32, 60u32);
++    // The exact views first, then the resampled ones whose reads reach
++    // past one intermediate texel: the footprint mean below 1:1, the
++    // magnified block's snap, and cubic sampling.
++    let cases = [
++        ("centered", 1.0, false, false, (w as f32 / 2.0, h as f32 / 2.0)),
++        ("corner", 1.0, false, false, (12.0, 8.0)),
++        ("other corner", 1.0, false, false, (w as f32 - 5.0, h as f32 - 3.0)),
++        ("minified 0.75", 0.75, false, false, (w as f32 / 2.0 + 0.5, h as f32 / 2.0 + 0.5)),
++        ("2:1 block", 2.0, true, false, (w as f32 / 2.0 + 0.5, h as f32 / 2.0 - 0.5)),
++        ("cubic", 1.0, false, true, (w as f32 / 2.0 + 0.5, h as f32 / 2.0 + 0.5)),
++    ];
++    for (name, zoom, blocks, cubic, center) in cases {
++        // A fresh renderer a case: an earlier case's whole-source
++        // intermediate would satisfy the key (the center is not in it)
++        // and the window would not draw pass A at all.
++        let mut split = Renderer::new(&device, &queue);
++        split.upload(&Halves::from_image(&image, None));
++        let view = View {
++            zoom,
++            blocks,
++            cubic,
++            center,
++            ..base.clone()
++        };
++        let (small, _) = split
++            .render_split(tw, th, &view)
++            .expect("the split takes the window");
++        assert_eq!(split.split_a_draws(), 1, "{name}: pass A drew once");
++        let region = split.split_a_region().expect("a region");
++        assert!(
++            region.2 < w && region.3 < h,
++            "{name}: pass A shaded the whole source: {region:?}"
++        );
++        let small_px = read(&split, &small);
++        // Big enough that the source is wholly shown: no region is taken.
++        let bw = 2 * (center.0.max(w as f32 - center.0) * zoom).ceil() as u32 + 2;
++        let bh = 2 * (center.1.max(h as f32 - center.1) * zoom).ceil() as u32 + 2;
++        let (big, _) = split
++            .render_split(bw, bh, &view)
++            .expect("the split takes the whole source");
++        assert_eq!(split.split_a_draws(), 2, "{name}: the reference drew pass A");
++        assert_eq!(
++            split.split_a_region(),
++            Some((0, 0, w, h)),
++            "{name}: the reference is the whole source"
++        );
++        let big_px = read(&split, &big);
++        let (ox, oy) = ((bw - tw) / 2, (bh - th) / 2);
++        let mut max = 0i32;
++        for yy in 0..th {
++            for xx in 0..tw {
++                let a = small_px[(yy * tw + xx) as usize];
++                let b = big_px[(((yy + oy) * bw) + xx + ox) as usize];
++                for k in 0..3 {
++                    max = max.max((a[k] as i32 - b[k] as i32).abs());
++                }
++            }
++        }
++        eprintln!("{name}: region against full pass A, max {max} codes");
++        assert!(max <= 1, "{name}: the region differs by {max} codes");
++    }
++}
+diff --git a/greycard-master/crates/greycard-viewport/src/render/tests.rs b/greycard-master/crates/greycard-viewport/src/render/tests.rs
+index 48db353..9f3a9b5 100644
+--- a/greycard-master/crates/greycard-viewport/src/render/tests.rs
++++ b/greycard-master/crates/greycard-viewport/src/render/tests.rs
+@@ -3987,8 +3987,11 @@ fn the_gamut_op_on_the_gpu_is_the_cpus_on_any_color() {
+     };
+     let wgsl = include_str!("../viewport.wgsl");
+     let op_line = "        s = gamut_unclamped(gamut_output(), c);";
+-    assert_eq!(wgsl.matches(op_line).count(), 1);
+-    let wgsl = wgsl.replace(op_line, "        s = gamut_unclamped(gamut_output(), t);");
++    // In both entries: the single pass and the split's finish, which this
++    // test does not draw (it has no `t`). The guard stays exact, and only
++    // the single pass's line is rewritten.
++    assert_eq!(wgsl.matches(op_line).count(), 2);
++    let wgsl = wgsl.replacen(op_line, "        s = gamut_unclamped(gamut_output(), t);", 1);
+     let (w, h) = (64usize, 64usize);
+     let ok = greycard_core::color::Oklab::for_working_space();
+     let mut state = 0x2545_f491_u32;
+@@ -7469,6 +7472,11 @@ fn case_fields(case: &Case, seen: &mut Moved) {
+         // A mark on a copy that waits on the frame's shape, never
+         // developed.
+         unturned: _,
++        // S24/S25/S26: the dynamic range shoulder, camera calibration
++        // and point color came after this sweep was written, and
++        // `random_case` moves none of them: named here, not marked.
++        calibration: _,
++        point_color: _,
+         // S41: the optical finish is the CPU finish's; the shader has
+         // none of it, so a state that uses it is not previewed here.
+         bleach_bypass: _,
+@@ -7705,6 +7713,8 @@ fn case_fields(case: &Case, seen: &mut Moved) {
+             shadows,
+             whites,
+             blacks,
++            // S24: not moved by `random_case`, as above.
++            dynamic_range: _,
+         } = tone;
+         mark_off!(
+             seen,

@@ -227,10 +227,25 @@ vendored tree is the copy's current state with these patches already applied.
   crop factor or shape is not finite and positive, which also keeps a
   user's `.lcp` profile finite. Regression tests in `db.rs`, `lib.rs`,
   `lcp.rs` and the FFI's lens tests.
+- `0028-viewport-pass-a-cache-and-roi.patch` — the two-pass viewport's
+  pass A is cached on exactly its own inputs and drawn for the region the
+  target shows. `greycard-viewport` keys the intermediate on the look it
+  draws plus a generation of the renderer state pass A reads (source,
+  guide, detail planes, range sample, Fujifilm table), so a finish-only
+  change (the look table, the display table, the output matrix, a
+  display-place vignette) no longer invalidates it; a source change does,
+  even under an unchanged view. It shades only the source rectangle under
+  the target plus a halo derived from the kernels (pass A's 5x5
+  `local_ab` box, pass B's bilinear, cubic and minify taps, the block
+  snap) and overscan, falling back to the whole source for the fit view
+  and caching the region across small pans. The FFI and the ABI are
+  unchanged. Regression tests in `split_tests.rs`; the vendored sweep's
+  two dropped-field patterns (S24/S26) are repaired so the crate's tests
+  build again.
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013, 0014, 0015,
-0016, 0017, 0018, 0019, 0020, 0021, 0022, 0023, 0024, 0025, 0026 or 0027 loses its marker on an upstream bump. 0003,
+0016, 0017, 0018, 0019, 0020, 0021, 0022, 0023, 0024, 0025, 0026, 0027 or 0028 loses its marker on an upstream bump. 0003,
 0007, 0008, 0009, 0011, 0012, 0015 and 0017 are the FFI itself and are
 covered by their exports and markers; 0013, 0014, 0018, 0019, 0020, 0021, 0022 and
 0023 carry both vendored-crate and FFI changes.
