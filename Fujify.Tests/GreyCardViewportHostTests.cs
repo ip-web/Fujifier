@@ -1360,11 +1360,17 @@ namespace Fujify.Tests
             var (host, api, _) = Create();
             try
             {
-                await WarmRenderAsync(host, Request(targetWidth: 50, targetHeight: 40));
-                await WarmRenderAsync(host, Request(
+                // The caller returns each frame buffer once it has copied it,
+                // so the next render of the same size reuses it.
+                ViewportHostResult first = await WarmRenderAsync(
+                    host, Request(targetWidth: 50, targetHeight: 40));
+                host.ReleaseFrame(first.Frame!, interactive: false, ViewportHostRole.Fit);
+                ViewportHostResult second = await WarmRenderAsync(host, Request(
                     targetWidth: 60, targetHeight: 30, generation: 2));
-                await WarmRenderAsync(host, Request(
+                host.ReleaseFrame(second.Frame!, interactive: false, ViewportHostRole.Fit);
+                ViewportHostResult third = await WarmRenderAsync(host, Request(
                     targetWidth: 50, targetHeight: 40, generation: 3));
+                host.ReleaseFrame(third.Frame!, interactive: false, ViewportHostRole.Fit);
 
                 Assert.Equal(3, api.RgbaBuffers.Count);
                 Assert.Same(api.RgbaBuffers[0], api.RgbaBuffers[2]);

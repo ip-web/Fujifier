@@ -530,17 +530,21 @@ namespace Fujify.Tests
                 var second = new RenderedPhotoResult(
                     4, 4, new byte[64], new int[256], new int[256], new int[256], new int[256]);
 
+                // The histogram scope reads the bins, so the view model keeps
+                // no pixels for it; a picture scope keeps its own copy of the
+                // frame (the host reuses the frame buffer).
+                vm.ScopeMode = ScopeKind.Waveform;
                 SetField(vm, "_lastInteractiveScopeTicks", Environment.TickCount64);
                 vm.UpdateScopeSourceThrottled(first, interactive: true);
                 Assert.Null(GetField(vm, "_lastScopeBgra"));
 
                 SetField(vm, "_lastInteractiveScopeTicks", Environment.TickCount64 - 1000);
                 vm.UpdateScopeSourceThrottled(first, interactive: true);
-                Assert.Same(first.BgraBytes, GetField(vm, "_lastScopeBgra"));
+                Assert.Equal(first.BgraBytes, (byte[])GetField(vm, "_lastScopeBgra")!);
 
                 SetField(vm, "_lastInteractiveScopeTicks", Environment.TickCount64);
                 vm.UpdateScopeSourceThrottled(second, interactive: false);
-                Assert.Same(second.BgraBytes, GetField(vm, "_lastScopeBgra"));
+                Assert.Equal(second.BgraBytes, (byte[])GetField(vm, "_lastScopeBgra")!);
 
                 Assert.InRange(PhotoEditorViewModel.InteractiveScopeIntervalMs, 50, 200);
             }

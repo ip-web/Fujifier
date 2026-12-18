@@ -23,6 +23,8 @@ mod draw;
 mod inputs;
 mod lend;
 #[cfg(test)]
+mod bgra_tests;
+#[cfg(test)]
 mod fujifilm_tests;
 #[cfg(test)]
 mod lend_tests;
@@ -451,6 +453,22 @@ pub struct Renderer {
     /// card for a model's run, a stand-in drawn meanwhile
     /// ([`Renderer::lend`]).
     lent: Option<lend::Lent>,
+    /// Whether the target's bytes are handed back in BGRA order for a
+    /// host whose bitmap is Bgra8888 ([`Renderer::set_out_bgra`]).
+    out_bgra: bool,
+    /// The staging buffer the last read back mapped, with its size: a
+    /// steady host reuses it instead of allocating one a frame. Cleared
+    /// when a wait fails, since a buffer whose mapping is still pending
+    /// cannot be mapped again.
+    readback: std::sync::Mutex<Option<(u64, gpu::Buffer)>>,
+    /// How many staging buffers the read backs made: one for the first,
+    /// none after while its size holds. The tests read it.
+    #[cfg(test)]
+    readback_allocs: std::sync::atomic::AtomicU64,
+    /// How many two-pass intermediates were made: one for the first pass A,
+    /// none after while the source size holds. The tests read it.
+    #[cfg(test)]
+    pass_a_allocs: std::sync::atomic::AtomicU64,
 }
 
 /// The scopes: the whole image drawn small through the same shader,
@@ -902,6 +920,12 @@ impl Renderer {
             most_taps: minify::MOST_TAPS,
             osharp,
             lent: None,
+            out_bgra: false,
+            readback: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            readback_allocs: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            pass_a_allocs: std::sync::atomic::AtomicU64::new(0),
             device: device.clone(),
             queue: queue.clone(),
             pipeline,

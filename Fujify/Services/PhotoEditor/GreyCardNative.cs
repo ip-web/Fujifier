@@ -779,6 +779,13 @@ namespace Fujify.Services.PhotoEditor
             public uint Format;
         }
 
+        /// <summary>GcViewportInfo.Format: the frame's byte order in the
+        /// caller's buffer. 1 is RGBA8; 2 is BGRA8, the host bitmap's own
+        /// order, which <c>gc_viewport_render</c> writes (the shader swaps
+        /// the red and blue lanes at its final writes).</summary>
+        public const uint ViewportPixelFormatRgba8 = 1;
+        public const uint ViewportPixelFormatBgra8 = 2;
+
         [StructLayout(LayoutKind.Sequential)]
         public struct GcViewportMemory
         {

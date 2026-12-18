@@ -168,9 +168,14 @@ full-frame/loupe optimisation, not a prerequisite for the viewport.
 - **Develop changes are expensive at 26 MP.** A white-balance or detail
   change redevelops and re-uploads the full source (first-frame cost);
   finish-only edits, pans and zooms are cheap.
-- **The channel swap.** The ABI returns RGBA8; the host converts to the
-  editor's BGRA8, a full-frame copy (visible in the 292.6 ms full-frame
-  figure).
+- **The channel swap.** The ABI returned RGBA8 and the host converted to
+  the editor's BGRA8, a full-frame copy (visible in the 292.6 ms
+  full-frame figure). Stage 3 moved the swap into the shader's final
+  writes: `GcViewportInfo.format` is now 2 (BGRA8), the host copies the
+  frame into its bitmap once and never swaps it on the CPU. The ABI
+  version is unchanged (10); a host that ignores `format` and treats the
+  bytes as RGBA would show red and blue exchanged, so the C# mirror
+  refuses any other format.
 - **Two-pass is experimental.** Off by default; V2's 6–18 % view-only
   gain does not pay for 55–66 % more memory here.
 - **Phone.** The Galaxy S22 Ultra (Adreno 730) rebooted once under a
@@ -190,5 +195,6 @@ evidence.
 Next: run the capability query and then the frame times on the S22
 (before any default-on decision); separately, if a full-frame loupe
 needs to be cheap, investigate Vulkan external-memory export in the
-FFI together with `Win32RenderingMode.Vulkan` — or keep the read back
-and move the RGBA→BGRA swap into the native read back.
+FFI together with `Win32RenderingMode.Vulkan`. The RGBA→BGRA swap is no
+longer a reason to do so: Stage 3 moved it into the shader and made the
+read-back staging buffer persistent.

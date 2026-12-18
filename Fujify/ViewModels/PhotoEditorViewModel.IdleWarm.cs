@@ -374,45 +374,59 @@ namespace Fujify.ViewModels
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 ViewportHostResult result = await host.RenderAsync(fitRequest, ct).ConfigureAwait(false);
-                if (result.Superseded || ct.IsCancellationRequested)
-                {
-                    return;
-                }
-                if (result.Warming)
-                {
-                    host.WarmInBackground(fitRequest);
-                    await host.WaitForWarmAsync().WaitAsync(ct).ConfigureAwait(false);
-                    continue;
-                }
                 PreviewFrame? frame = result.Frame;
-                if (frame == null)
+                try
                 {
-                    return;
-                }
-                RenderedPhotoResult rendered = frame.ToRenderedPhotoResult();
-                Points histL = BuildHistogramPolygon(rendered.HistLuma);
-                Points histR = BuildHistogramPolygon(rendered.HistR);
-                Points histG = BuildHistogramPolygon(rendered.HistG);
-                Points histB = BuildHistogramPolygon(rendered.HistB);
-                await UiDispatch.InvokeAsync(() =>
-                {
-                    if (IsDisposed || ct.IsCancellationRequested ||
-                        !string.Equals(CurrentFitFrameKey(), key, StringComparison.Ordinal))
+                    if (result.Superseded || ct.IsCancellationRequested)
                     {
                         return;
                     }
-                    WriteableBitmap bitmap = CreateWriteableBitmap(rendered);
-                    StoreFitFrame(bitmap, key, histL, histR, histG, histB);
-                    if (IsFitZoom)
+                    if (result.Warming)
                     {
-                        PreviewBitmap = bitmap;
-                        HistLumaPoints = histL;
-                        HistRedPoints = histR;
-                        HistGreenPoints = histG;
-                        HistBluePoints = histB;
+                        host.WarmInBackground(fitRequest);
+                        await host.WaitForWarmAsync().WaitAsync(ct).ConfigureAwait(false);
+                        continue;
                     }
-                }).ConfigureAwait(false);
-                return;
+                    if (frame == null)
+                    {
+                        return;
+                    }
+                    RenderedPhotoResult rendered = frame.ToRenderedPhotoResult();
+                    Points histL = BuildHistogramPolygon(rendered.HistLuma);
+                    Points histR = BuildHistogramPolygon(rendered.HistR);
+                    Points histG = BuildHistogramPolygon(rendered.HistG);
+                    Points histB = BuildHistogramPolygon(rendered.HistB);
+                    await UiDispatch.InvokeAsync(() =>
+                    {
+                        if (IsDisposed || ct.IsCancellationRequested ||
+                            !string.Equals(CurrentFitFrameKey(), key, StringComparison.Ordinal))
+                        {
+                            return;
+                        }
+                        WriteableBitmap bitmap = CreateWriteableBitmap(rendered);
+                        StoreFitFrame(bitmap, key, histL, histR, histG, histB);
+                        if (IsFitZoom)
+                        {
+                            PreviewBitmap = bitmap;
+                            HistLumaPoints = histL;
+                            HistRedPoints = histR;
+                            HistGreenPoints = histG;
+                            HistBluePoints = histB;
+                        }
+                    }).ConfigureAwait(false);
+                    return;
+                }
+                finally
+                {
+                    // RenderAsync can hand back a frame just before ct is
+                    // cancelled, and the UI callback may return early or
+                    // throw: the pooled buffer is returned exactly once,
+                    // here.
+                    if (frame != null)
+                    {
+                        host.ReleaseFrame(frame, interactive: false, ViewportHostRole.Fit);
+                    }
+                }
             }
         }
 

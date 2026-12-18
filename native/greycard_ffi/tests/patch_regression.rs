@@ -637,3 +637,33 @@ fn patch_0028_pass_a_is_keyed_and_region_limited() {
     }
     assert!(patch("0028-viewport-pass-a-cache-and-roi.patch").contains("PassARegion"));
 }
+
+#[test]
+fn patch_0029_bgra_output_and_readback_reuse_remain() {
+    let shader = read("native/vendor/greycard/crates/greycard-viewport/src/viewport.wgsl");
+    for marker in ["out_bgra: vec4<f32>", "p.out_bgra.x > 0.5", "select(d, d.bgr"] {
+        assert!(shader.contains(marker), "0029 lost: {marker}");
+    }
+    let draw = read("native/vendor/greycard/crates/greycard-viewport/src/render/draw.rs");
+    for marker in [
+        "pub fn set_out_bgra(",
+        "pub fn read_back_into_within(",
+        "fn readback_buffer(",
+        "fn forget_readback(",
+    ] {
+        assert!(draw.contains(marker), "0029 lost: {marker}");
+    }
+    let state = read("native/vendor/greycard/crates/greycard-viewport/src/render/mod.rs");
+    assert!(
+        state.contains("readback: std::sync::Mutex<Option<(u64, gpu::Buffer)>>"),
+        "0029 lost: the persistent read back staging buffer"
+    );
+    assert!(
+        read("native/greycard_ffi/src/viewport.rs").contains("GC_VIEWPORT_PIXEL_FORMAT_BGRA8"),
+        "0029 lost: the advertised frame format"
+    );
+    assert!(
+        patch("0029-viewport-bgra-output-and-readback-reuse.patch")
+            .contains("read_back_into_within")
+    );
+}

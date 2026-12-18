@@ -208,6 +208,10 @@ struct Params {
     /// sRGB-encoded LUT output after the strength blend, before the
     /// decode and the curves.
     fuji_cc: [f32; 4],
+    /// In x 1 when the target is read back in BGRA order, for a host
+    /// whose bitmap is Bgra8888: the fragment entries swap red and blue
+    /// at their final writes. Zero for every other draw.
+    out_bgra: [f32; 4],
 }
 
 /// What of the picture and its overlays (the clipping paint, the
@@ -679,6 +683,7 @@ impl Renderer {
             fuji_to,
             fuji_from,
             fuji_cc,
+            out_bgra: [if self.out_bgra { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
         };
         // The output sharpen on the developed picture drawn whole: not
         // on the camera's JPEG, nor a compare view's tile.
@@ -1377,6 +1382,35 @@ impl Renderer {
         self.read_back_waiting(texture, |device| crate::lost::wait(device, deadline))
     }
 
+    /// Say whether the target's bytes are handed back in BGRA order, for a
+    /// host whose bitmap is Bgra8888: the fragment entries swap red and
+    /// blue at their final writes. A change redraws the target, since the
+    /// drawn cache is keyed on the view alone.
+    pub fn set_out_bgra(&mut self, bgra: bool) {
+        if self.out_bgra != bgra {
+            self.out_bgra = bgra;
+            self.redraw = true;
+        }
+    }
+
+    /// Whether the target is handed back in BGRA order.
+    pub fn out_bgra(&self) -> bool {
+        self.out_bgra
+    }
+
+    /// [`Self::read_back_within`] into the caller's own buffer, tight rows
+    /// (width times four a row): the host's frame is copied straight out of
+    /// the mapped staging buffer, with no intermediate image. The staging
+    /// buffer is kept and reused, so a steady host allocates none a frame.
+    pub fn read_back_into_within(
+        &self,
+        texture: &gpu::Texture,
+        out: &mut [u8],
+        deadline: std::time::Duration,
+    ) -> std::result::Result<(), crate::lost::WaitError> {
+        self.read_into_waiting(texture, out, |device| crate::lost::wait(device, deadline))
+    }
+
     fn read_back_waiting<W>(
         &self,
         texture: &gpu::Texture,
@@ -1387,13 +1421,33 @@ impl Renderer {
     {
         use crate::lost::WaitError;
         let (w, h) = (texture.width(), texture.height());
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        self.read_into_waiting(texture, &mut out, wait)?;
+        image::RgbaImage::from_raw(w, h, out)
+            .ok_or_else(|| WaitError::Other("read back size".into()))
+    }
+
+    /// The texture's rows into `out`, tight, waiting with `wait`. The
+    /// staging buffer is the renderer's, reused while it is large enough;
+    /// a buffer whose mapping may still be pending is forgotten rather
+    /// than reused.
+    fn read_into_waiting<W>(
+        &self,
+        texture: &gpu::Texture,
+        out: &mut [u8],
+        wait: W,
+    ) -> std::result::Result<(), crate::lost::WaitError>
+    where
+        W: FnOnce(&gpu::Device) -> std::result::Result<(), crate::lost::WaitError>,
+    {
+        use crate::lost::WaitError;
+        let (w, h) = (texture.width(), texture.height());
+        let tight = (w * 4) as usize;
+        if out.len() < tight * h as usize {
+            return Err(WaitError::Other("read back buffer is too small".into()));
+        }
         let row = (w * 4).div_ceil(256) * 256;
-        let buffer = self.device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("read back"),
-            size: (row * h) as u64,
-            usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let buffer = self.readback_buffer((row * h) as u64);
         let mut encoder = self
             .device
             .create_command_encoder(&gpu::CommandEncoderDescriptor {
@@ -1426,21 +1480,77 @@ impl Renderer {
         slice.map_async(gpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        wait(&self.device)?;
-        rx.recv()
-            .map_err(|e| WaitError::Other(format!("map callback: {e}")))?
-            .map_err(|e| WaitError::Other(format!("mapping the read back buffer: {e}")))?;
-        let data = slice
-            .get_mapped_range()
-            .map_err(|e| WaitError::Other(format!("reading the read back buffer: {e}")))?;
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
-        for y in 0..h {
-            out.extend_from_slice(&data[(y * row) as usize..(y * row + w * 4) as usize]);
+        if let Err(e) = wait(&self.device) {
+            self.forget_readback();
+            return Err(e);
+        }
+        let mapped = rx
+            .recv()
+            .map_err(|e| WaitError::Other(format!("map callback: {e}")))
+            .and_then(|r| {
+                r.map_err(|e| WaitError::Other(format!("mapping the read back buffer: {e}")))
+            });
+        if let Err(e) = mapped {
+            self.forget_readback();
+            return Err(e);
+        }
+        let data = match slice.get_mapped_range() {
+            Ok(data) => data,
+            Err(e) => {
+                self.forget_readback();
+                return Err(WaitError::Other(format!(
+                    "reading the read back buffer: {e}"
+                )));
+            }
+        };
+        for y in 0..h as usize {
+            let start = y * row as usize;
+            out[y * tight..(y + 1) * tight].copy_from_slice(&data[start..start + tight]);
         }
         drop(data);
         buffer.unmap();
-        image::RgbaImage::from_raw(w, h, out)
-            .ok_or_else(|| WaitError::Other("read back size".into()))
+        Ok(())
+    }
+
+    /// The staging buffer for a read back of `size` bytes: the last one
+    /// when it is large enough, else a new one kept in its place.
+    fn readback_buffer(&self, size: u64) -> gpu::Buffer {
+        let mut slot = match self.readback.lock() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some((capacity, buffer)) = slot.as_ref()
+            && *capacity >= size
+        {
+            return buffer.clone();
+        }
+        let buffer = self.device.create_buffer(&gpu::BufferDescriptor {
+            label: Some("read back"),
+            size,
+            usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        #[cfg(test)]
+        self.readback_allocs
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        *slot = Some((size, buffer.clone()));
+        buffer
+    }
+
+    /// How many staging buffers the read backs made: the tests' check
+    /// that a steady frame reuses one.
+    #[cfg(test)]
+    pub fn readback_allocations(&self) -> u64 {
+        self.readback_allocs.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Let go of the kept staging buffer: its mapping may still be on its
+    /// way, and a buffer cannot be mapped twice.
+    fn forget_readback(&self) {
+        match self.readback.lock() {
+            Ok(mut slot) => *slot = None,
+            Err(poisoned) => *poisoned.into_inner() = None,
+        }
     }
     /// V2: whether this view can run in two passes here. The first
     /// pass works at the source's own pixels with no view: it needs an
@@ -1626,22 +1736,36 @@ impl Renderer {
             return Some(tex.clone());
         }
         let (rx, ry, rw, rh) = shaded;
-        let texture = self.device.create_texture(&gpu::TextureDescriptor {
-            label: Some("viewport developed"),
-            size: gpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: gpu::TextureDimension::D2,
-            format: INTERMEDIATE_FORMAT,
-            usage: gpu::TextureUsages::RENDER_ATTACHMENT
-                | gpu::TextureUsages::TEXTURE_BINDING
-                | gpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
+        // The intermediate is the source's size whatever the view, so the
+        // one already held is reused when it is the same size: only the
+        // region pass B can read is drawn again, the rest of it is stale
+        // and read by nothing (the halo above is the proof). Allocating a
+        // new one per pass-A miss costs the source's bytes twice over
+        // (the old one lives until the new one is stored).
+        let texture = match &self.split_tex {
+            Some(t) if t.width() == w && t.height() == h => t.clone(),
+            _ => {
+                #[cfg(test)]
+                self.pass_a_allocs
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.device.create_texture(&gpu::TextureDescriptor {
+                    label: Some("viewport developed"),
+                    size: gpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: gpu::TextureDimension::D2,
+                    format: INTERMEDIATE_FORMAT,
+                    usage: gpu::TextureUsages::RENDER_ATTACHMENT
+                        | gpu::TextureUsages::TEXTURE_BINDING
+                        | gpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                })
+            }
+        };
         {
             let source = self.source.as_ref()?;
             // The develop at the source's pixels, a strip of rows a
@@ -1688,6 +1812,14 @@ impl Renderer {
     /// How many times pass A has drawn, over this renderer's life.
     pub fn split_a_draws(&self) -> u64 {
         self.split_a_draws
+    }
+
+    /// How many two-pass intermediates pass A made: the tests' check that
+    /// a redraw reuses the one held.
+    #[cfg(test)]
+    pub fn pass_a_allocations(&self) -> u64 {
+        self.pass_a_allocs
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The source rectangle the pass A texture holds, for the tests:
