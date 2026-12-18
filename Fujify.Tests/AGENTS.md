@@ -1,6 +1,6 @@
 # AGENTS.md — Fujify.Tests/ (xUnit suite)
 
-Extends root. xUnit on net10.0; references `Fujify` as `Library` with `InternalsVisibleTo("Fujify.Tests")`. Native libs are copied from `Fujify/libs/**` to the output, so native-dependent tests run on win-x64.
+Extends root. xUnit on net11.0; references `Fujify` as `Library` with `InternalsVisibleTo("Fujify.Tests")`. Native libs are copied from `Fujify/libs/**` to the output, so native-dependent tests run on win-x64.
 
 ## Run
 - Default loop: `pwsh scripts/run-tests-batched.ps1` — Fast+Native, one test class per test-host process. Add `-NoBuild` after a build, `-Class Name1,Name2` for a targeted class run, `-Serial` to get true per-class timings.

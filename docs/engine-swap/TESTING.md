@@ -982,9 +982,9 @@ tools: `llvm-nm -D` shows `gc_abi_version`, `gc_build_fingerprint` and
 finds the source fingerprint.
 
 `dotnet build Fujify.Android/Fujify.Android.csproj -c Debug
--f net10.0-android36.0` (no `-r`) built one universal Debug APK for
+-f net11.0-android36.0` (no `-r`) built one universal Debug APK for
 both ABIs at
-`Fujify.Android/bin/Debug/net10.0-android36.0/com.ipweb.fujifier-Signed.apk`
+`Fujify.Android/bin/Debug/net11.0-android36.0/com.ipweb.fujifier-Signed.apk`
 (127,684,263 bytes) with `libgreycard_ffi.so` under `lib/arm64-v8a`
 and `lib/x86_64`; 0 warnings, 0 errors in 2m 10s warm (3m 59s first).
 The explicit `AndroidNativeLibrary Include` items became `Update`

@@ -148,10 +148,10 @@ fi
 
 # 2. Publish .NET projects
 echo "=== Publishing .NET for osx-arm64 ==="
-dotnet publish Fujify/Fujify.csproj -c Release -f net10.0 -r osx-arm64 --self-contained true -o "$PUBLISH_DIR/osx-arm64"
+dotnet publish Fujify/Fujify.csproj -c Release -f net11.0 -r osx-arm64 --self-contained true -o "$PUBLISH_DIR/osx-arm64"
 
 echo "=== Publishing .NET for osx-x64 ==="
-dotnet publish Fujify/Fujify.csproj -c Release -f net10.0 -r osx-x64 --self-contained true -o "$PUBLISH_DIR/osx-x64"
+dotnet publish Fujify/Fujify.csproj -c Release -f net11.0 -r osx-x64 --self-contained true -o "$PUBLISH_DIR/osx-x64"
 
 for RID in osx-arm64 osx-x64; do
     GREYCARD="$PUBLISH_DIR/$RID/libs/$RID/libgreycard_ffi.dylib"

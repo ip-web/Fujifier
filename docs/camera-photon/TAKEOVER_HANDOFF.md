@@ -7,7 +7,7 @@ Read this, verify the live repo state (it changes constantly), then continue the
 conventions in §2. Do not rename anything ("Fujify" in code/folders, product "Fujifier").
 
 ## 1. Project
-Fujifier: unreleased RAW editor + camera app. C#/.NET 10, Avalonia 12, Android + iOS, Rust FFI. GPL-3.0-or-later.
+Fujifier: unreleased RAW editor + camera app. C#/.NET 11, Avalonia 12.2.2, Android + iOS, Rust FFI. GPL-3.0-or-later.
 Repo `D:/Users/isisk/Documents/Dev/FujifyNET`, branch `master`. Editor = vendored GreyCard engine. Camera
 workstream ports Photon Camera (pinned `v1.29.2.3 / 666fb29`, read-only copy at
 `D:/Users/isisk/Documents/Dev/PhotonCamera-main`). One solution `FujifyNET.sln`. Nested `AGENTS.md` files exist
@@ -191,5 +191,5 @@ Hasselblad Phocus `research/phocus_glsl`, Snapseed, Oplus, Apple Depth Pro, bran
   targeted class run, `-NoBuild` after a build. Do NOT run the whole suite in one `dotnet test` process.
 - Full gate (milestones only): `pwsh scripts/run-tests-batched.ps1 -All`
 - Focused single class: `dotnet test Fujify.Tests/Fujify.Tests.csproj -c Release --filter "FullyQualifiedName~<Class>" --blame-hang --blame-hang-timeout 2m`
-- Builds: core `dotnet build Fujify/Fujify.csproj -c Debug -f net10.0 -r win-x64 --no-self-contained`; Android APK
-  via the quick action `scripts/build-android-signed.cmd`; iOS `dotnet build Fujify.iOS -f net10.0-ios -c Release -r ios-arm64 -p:EnableCodeSigning=false`.
+- Builds: core `dotnet build Fujify/Fujify.csproj -c Debug -f net11.0 -r win-x64 --no-self-contained`; Android APK
+  via the quick action `scripts/build-android-signed.cmd`; iOS `dotnet build Fujify.iOS -f net11.0-ios -c Release -r ios-arm64 -p:EnableCodeSigning=false`.

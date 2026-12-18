@@ -1,7 +1,7 @@
 # AGENTS.md — Fujifier (FujifyNET)
 
 ## Project
-Fujifier converts any camera RAW into DNG (Lightroom/ACR) or RAF (Capture One) with Fujifilm camera-calibration metadata to unlock film simulations, and adds a Lightroom-style editor, a Fujifilm-simulation editor, and a mobile LUT camera. Cross-platform C#/.NET 10 + Avalonia 12.1.2 on desktop (Windows/macOS/Linux) and mobile (Android/iOS), with Rust FFI for RAW decode, RAF repack, and the GreyCard editor engine. One solution `FujifyNET.sln`; there is no web/JS app. Trust config files over stale docs (some docs still say Avalonia 11 / SDK 34).
+Fujifier converts any camera RAW into DNG (Lightroom/ACR) or RAF (Capture One) with Fujifilm camera-calibration metadata to unlock film simulations, and adds a Lightroom-style editor, a Fujifilm-simulation editor, and a mobile LUT camera. Cross-platform C#/.NET 11 + Avalonia 12.2.2 on desktop (Windows/macOS/Linux) and mobile (Android/iOS), with Rust FFI for RAW decode, RAF repack, and the GreyCard editor engine. One solution `FujifyNET.sln`; there is no web/JS app. Trust config files over stale docs (some docs still say Avalonia 11 / SDK 34).
 
 ## Layout & architecture map
 - `Fujify/` — shared core (UI + logic). `WinExe` on desktop; built as `Library` for mobile/tests. Read `Fujify/AGENTS.md`.
@@ -19,20 +19,20 @@ Data flow: import (`DialogService`/SAF/picker → `MainViewModel` queue) → con
 | Purpose | Command |
 |---|---|
 | Restore | `dotnet restore Fujify/Fujify.csproj` · `dotnet restore Fujify.Tests/Fujify.Tests.csproj` |
-| Dev build | `dotnet build Fujify/Fujify.csproj -c Debug -f net10.0 -r win-x64 --no-self-contained` |
+| Dev build | `dotnet build Fujify/Fujify.csproj -c Debug -f net11.0 -r win-x64 --no-self-contained` |
 | Test | `pwsh scripts/run-tests-batched.ps1` (Fast+Native, one class per test-host process) · `-All` for the full gate; see `Fujify.Tests/AGENTS.md` |
-| Publish desktop | `dotnet publish Fujify/Fujify.csproj -f net10.0 -c Release -r <RID> --self-contained true -o ./publish/<RID>` (RID: win-x64/win-arm64/linux-x64/osx-arm64/osx-x64) |
+| Publish desktop | `dotnet publish Fujify/Fujify.csproj -f net11.0 -c Release -r <RID> --self-contained true -o ./publish/<RID>` (RID: win-x64/win-arm64/linux-x64/osx-arm64/osx-x64) |
 | Native (Linux) | `cargo build --release` in `native/dnglab_ffi`; `cargo build --lib --release` in `tools/Raw2Raf` |
 | Native (macOS) | `cargo build --release --target aarch64-apple-darwin` (and `x86_64-apple-darwin`) in crate dir |
 | Native (Android) | `cargo ndk -t arm64-v8a -t x86_64 -P 26 -o Fujify.Android/libs build --release` in crate dir |
 | Android APK | `dotnet build Fujify.Android/Fujify.Android.csproj -c Release -r android-arm64 -p:AndroidPackageFormat=apk` |
-| iOS | `dotnet build Fujify.iOS/Fujify.iOS.csproj -f net10.0-ios -c Release -r ios-arm64 -p:EnableCodeSigning=false` |
+| iOS | `dotnet build Fujify.iOS/Fujify.iOS.csproj -f net11.0-ios -c Release -r ios-arm64 -p:EnableCodeSigning=false` |
 | Workloads | `dotnet workload install android` · `dotnet workload install ios` |
 
 Run desktop via the built `Fujifier` executable (`.vscode/launch.json`). CLI: `Fujifier --cli photo.arw` (see README). Packaging scripts (`build_*.ps1`, `package_macos.sh`, `installer.iss`) exist but sign/install — do not auto-run.
 
 ## Runtime & packages
-- .NET 10 SDK (`10.0.x` per CI); `global.json` sets `rollForward=latestMajor` (no exact pin).
+- .NET 11 SDK (`11.0.x` per CI); `global.json` pins `11.0.101` with `rollForward=latestPatch`.
 - NuGet central package management (`Directory.Packages.props`); `nuget.config` adds dotnet10 preview feeds. Add versions centrally, not per-project.
 - Rust: recent stable via rustup. `native/*` use edition 2024 (requires ≥1.85); `tools/Raw2Raf` edition 2021. No `rust-toolchain.toml`; CI uses runner default stable. TODO: verify exact MSRV (wgpu 30 / rawler).
 - Mobile: JDK 17, Android SDK/NDK, `cargo-ndk`. TODO: verify cargo-ndk install command. macOS targets: `rustup target add aarch64-apple-darwin x86_64-apple-darwin`; iOS: `aarch64-apple-ios`.

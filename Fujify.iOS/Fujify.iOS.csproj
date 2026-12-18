@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0-ios</TargetFramework>
+    <TargetFramework>net11.0-ios</TargetFramework>
     <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>
     <ApplicationTitle>Fujifier</ApplicationTitle>
     <ApplicationId>com.ipweb.fujifier</ApplicationId>
@@ -21,7 +21,7 @@
          in the dynamic symbol table. The SDK's default explicit export list
          only contains IL-referenced symbols and would localize them. -->
     <_ExportSymbolsExplicitly>false</_ExportSymbolsExplicitly>
-    <_TaskAssemblyFileNameWindows Condition="'$(OS)' == 'Windows_NT' and '$(_TaskAssemblyFileNameWindows)' == ''">C:\Program Files\dotnet\packs\Microsoft.iOS.Windows.Sdk.net10.0_26.0\26.0.11017\tools\msbuild\iOS\Xamarin.iOS.Tasks.Windows.dll</_TaskAssemblyFileNameWindows>
+    <_TaskAssemblyFileNameWindows Condition="'$(OS)' == 'Windows_NT' and '$(_TaskAssemblyFileNameWindows)' == ''">C:\Program Files\dotnet\packs\Microsoft.iOS.Windows.Sdk.net11.0_26.0\26.0.11017\tools\msbuild\iOS\Xamarin.iOS.Tasks.Windows.dll</_TaskAssemblyFileNameWindows>
   </PropertyGroup>
 
   <ItemGroup>
@@ -113,6 +113,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Fujify\Fujify.csproj" Properties="OutputType=Library;TargetFramework=net10.0;FujifyBundleNativeLibs=false" />
+    <ProjectReference Include="..\Fujify\Fujify.csproj" Properties="OutputType=Library;TargetFramework=net11.0;FujifyBundleNativeLibs=false" />
   </ItemGroup>
 </Project>
