@@ -1,6 +1,6 @@
 # AGENTS.md — Fujify/ (shared core app)
 
-Extends root AGENTS.md. Platform-neutral core: all UI, ViewModels, and business logic. Desktop builds it as `WinExe`; `Fujify.Android`/`Fujify.iOS`/`Fujify.Tests` reference it as `Library` (net10.0). Keep platform-only code out of here.
+Extends root AGENTS.md. Platform-neutral core: all UI, ViewModels, and business logic. Desktop builds it as `WinExe`; `Fujify.Android`/`Fujify.iOS`/`Fujify.Tests` reference it as `Library` (net11.0). Keep platform-only code out of here.
 
 ## Key files
 - `Program.cs` — entry: CLI/headless detection, Windows single-instance IPC, context-menu register/unregister, crash log to `{AppData}/Fujifier/crash.log`.
@@ -33,4 +33,4 @@ Extends root AGENTS.md. Platform-neutral core: all UI, ViewModels, and business 
 - Native access only via `DngLabNative`/`Raw2RafNative`/`GreyCardNative` + `NativeLibraryResolver`; gate on `IsAvailable`.
 
 ## Validate
-- `dotnet build Fujify/Fujify.csproj -c Debug -f net10.0 -r win-x64 --no-self-contained`; run `Fujify.Tests`. UI changes need a running desktop app — headless tests skip visual verification.
+- `dotnet build Fujify/Fujify.csproj -c Debug -f net11.0 -r win-x64 --no-self-contained`; run `Fujify.Tests`. UI changes need a running desktop app — headless tests skip visual verification.

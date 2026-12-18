@@ -51,7 +51,7 @@ if (-not (Test-Path $greycardArm64)) {
 
 # 2. Publish .NET 10 ARM64 App
 Write-Host "Publishing .NET application for win-arm64..." -ForegroundColor Cyan
-& $dotnet publish "$repoRoot\Fujify\Fujify.csproj" -c Release -f net10.0 -r win-arm64 --self-contained true -o $publishDir
+& $dotnet publish "$repoRoot\Fujify\Fujify.csproj" -c Release -f net11.0 -r win-arm64 --self-contained true -o $publishDir
 
 # 3. Clean up non-Windows native libs from publish output
 $pubLibs = Join-Path $publishDir "libs"

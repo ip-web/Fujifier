@@ -123,7 +123,7 @@ Write-Host "=========================================" -ForegroundColor Cyan
 Write-Host " Building Fujifier for macOS (Apple Silicon)..." -ForegroundColor Cyan
 Write-Host "=========================================" -ForegroundColor Cyan
 
-& $dotnet publish "$repoRoot\Fujify\Fujify.csproj" -c Release -f net10.0 -r osx-arm64 --self-contained true -o "$publishDir\osx-arm64"
+& $dotnet publish "$repoRoot\Fujify\Fujify.csproj" -c Release -f net11.0 -r osx-arm64 --self-contained true -o "$publishDir\osx-arm64"
 $greycardArm64 = Join-Path $publishDir "osx-arm64\libs\osx-arm64\libgreycard_ffi.dylib"
 if (-not (Test-Path $greycardArm64)) {
     throw "GreyCard is the only editor engine, but $greycardArm64 is missing. Fetch the CI artifact with scripts/fetch-greycard-ci-artifacts.ps1 or build native/greycard_ffi for osx-arm64."
@@ -180,7 +180,7 @@ Write-Host "=========================================" -ForegroundColor Cyan
 Write-Host " Building Fujifier for macOS (Intel)..." -ForegroundColor Cyan
 Write-Host "=========================================" -ForegroundColor Cyan
 
-& $dotnet publish "$repoRoot\Fujify\Fujify.csproj" -c Release -f net10.0 -r osx-x64 --self-contained true -o "$publishDir\osx-x64"
+& $dotnet publish "$repoRoot\Fujify\Fujify.csproj" -c Release -f net11.0 -r osx-x64 --self-contained true -o "$publishDir\osx-x64"
 $greycardIntel = Join-Path $publishDir "osx-x64\libs\osx-x64\libgreycard_ffi.dylib"
 if (-not (Test-Path $greycardIntel)) {
     throw "GreyCard is the only editor engine, but $greycardIntel is missing. Fetch the CI artifact with scripts/fetch-greycard-ci-artifacts.ps1 or build native/greycard_ffi for osx-x64."

@@ -6,7 +6,7 @@ This document describes the architecture, design principles, and maintenance wor
 
 ## 1. High-Level Architecture
 
-Fujify uses a single shared cross-platform codebase built with **Avalonia UI 11** and **.NET 10**:
+Fujify uses a single shared cross-platform codebase built with **Avalonia UI 12.2.2** and **.NET 11**:
 
 ```
                          ┌────────────────────────┐
@@ -28,10 +28,10 @@ Fujify uses a single shared cross-platform codebase built with **Avalonia UI 11*
 1. **`Fujify` (Shared Core Library & Desktop Executable)**:
    - Multi-targeted to build as an executable on desktop (`WinExe` when no target platform is set) and as a shared library when referenced by `Fujify.Android` or `Fujify.iOS`.
    - Contains all business logic: RAW conversion pipeline, Exif & DNG metadata injection (`DngMetadataEditor`), thumbnail extraction, and adaptive ViewModels.
-2. **`Fujify.Android` (`net10.0-android`)**:
+2. **`Fujify.Android` (`net11.0-android`)**:
    - Android runner project configuring `AvaloniaMainActivity<App>`.
    - Permissions for photo library and external storage (`READ_MEDIA_IMAGES`, `MANAGE_EXTERNAL_STORAGE`).
-3. **`Fujify.iOS` (`net10.0-ios`)**:
+3. **`Fujify.iOS` (`net11.0-ios`)**:
    - iOS runner project configuring `AvaloniaAppDelegate<App>`.
    - Supports both iPhone (`UIDeviceFamily=1`) and iPad (`UIDeviceFamily=2`).
    - Enables `UIFileSharingEnabled` (iTunes/Finder file sharing) and `LSSupportsOpeningDocumentsInPlace` (Files app integration).

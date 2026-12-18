@@ -63,7 +63,7 @@ if ($Architecture -eq "All" -or $Architecture -eq "x64") {
     }
 
     Write-Host "Publishing .NET application for win-x64..." -ForegroundColor Cyan
-    & $dotnet publish "$repoRoot\Fujify\Fujify.csproj" -c $Configuration -f net10.0 -r win-x64 --self-contained true -o $publishDirX64
+    & $dotnet publish "$repoRoot\Fujify\Fujify.csproj" -c $Configuration -f net11.0 -r win-x64 --self-contained true -o $publishDirX64
 
     # Clean non-Windows libs
     $pubLibsX64 = Join-Path $publishDirX64 "libs"
@@ -125,7 +125,7 @@ if ($Architecture -eq "All" -or $Architecture -eq "arm64") {
     }
 
     Write-Host "Publishing .NET application for win-arm64..." -ForegroundColor Cyan
-    & $dotnet publish "$repoRoot\Fujify\Fujify.csproj" -c $Configuration -f net10.0 -r win-arm64 --self-contained true -o $publishDirArm64
+    & $dotnet publish "$repoRoot\Fujify\Fujify.csproj" -c $Configuration -f net11.0 -r win-arm64 --self-contained true -o $publishDirArm64
 
     # Clean non-Windows libs
     $pubLibsArm64 = Join-Path $publishDirArm64 "libs"
