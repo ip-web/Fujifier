@@ -5101,7 +5101,17 @@ namespace Fujify.ViewModels
                 }
                 if (hostCanDraw)
                 {
-                    _roiRefreshClaim.Release();
+                    bool pending;
+                    lock (_roiRefreshLaneLock)
+                    {
+                        pending = _roiRefreshPending;
+                        _roiRefreshPending = false;
+                        _roiRefreshClaim.Release();
+                    }
+                    if (pending)
+                    {
+                        ScheduleZoomedRegionRefreshIfNeeded();
+                    }
                 }
                 throw;
             }
@@ -5115,37 +5125,25 @@ namespace Fujify.ViewModels
         /// </summary>
         private void FinishZoomedRegionHostRefresh(CancellationToken ct)
         {
-            bool again;
+            // The lane lock covers the pending decision and every claim
+            // release: a UI request either runs before this lock (and its
+            // pending flag is consumed here) or after it (and sees the claim
+            // held for the next task, or free and starts one itself). No
+            // release can therefore orphan a pending request.
             lock (_roiRefreshLaneLock)
             {
-                // A cancelled request must release the claim and drop its
-                // pending flag: the canceller (a CPU-path schedule, mode
-                // change, photo switch or teardown) already scheduled its own
-                // replacement or deliberately dropped the work.
-                again = _roiRefreshPending && !ct.IsCancellationRequested;
+                bool pending = _roiRefreshPending;
                 _roiRefreshPending = false;
-                if (!again)
+                if (ct.IsCancellationRequested || !pending)
                 {
-                    _roiRefreshClaim.Release();
-                }
-            }
-            if (!again)
-            {
-                return;
-            }
-            bool handedToStart = false;
-            try
-            {
-                if (ct.IsCancellationRequested)
-                {
-                    // Cancellation won the race after the pending flag was read:
-                    // release without rescheduling so the canceller's own
-                    // replacement (if any) is not superseded.
+                    // A cancelled request must release the claim and drop its
+                    // pending flag: the canceller (a CPU-path schedule, mode
+                    // change, photo switch or teardown) already scheduled its
+                    // own replacement or deliberately dropped the work.
                     _roiRefreshClaim.Release();
                     return;
                 }
-                // The claim is still held: the pending request replaces the
-                // completed one on the same lane without releasing it in between.
+
                 if (_suppressRender || IsFitZoom || IsCropMode || _activeFullRaw == null ||
                     !IsFullResolutionPreview || SelectedPhoto == null || _isExplicitSliderDrag)
                 {
@@ -5154,31 +5152,38 @@ namespace Fujify.ViewModels
                 }
                 if (!CanDrawCurrentViewThroughHost(SelectedPhoto))
                 {
-                    // The view no longer wants a host frame: release and let the
-                    // regular scheduler pick the CPU path or drop the request.
+                    // The view no longer wants a host frame: release and let
+                    // the regular scheduler pick the CPU path while the lane
+                    // lock still excludes a new UI request.
                     _roiRefreshClaim.Release();
                     ScheduleZoomedRegionRefreshIfNeeded();
                     return;
                 }
-                if (ViewportDiagnostics.Enabled)
+
+                bool handedToStart = false;
+                try
                 {
-                    var scheduleRoi = ViewportRoiForDiag;
-                    ViewportDiagnostics.RoiRefreshSchedule(
-                        Interlocked.Read(ref _renderGeneration), true, false, 0, false, false,
-                        scheduleRoi.X, scheduleRoi.Y, scheduleRoi.Width, scheduleRoi.Height, true, true);
+                    if (ViewportDiagnostics.Enabled)
+                    {
+                        var scheduleRoi = ViewportRoiForDiag;
+                        ViewportDiagnostics.RoiRefreshSchedule(
+                            Interlocked.Read(ref _renderGeneration), true, false, 0, false, false,
+                            scheduleRoi.X, scheduleRoi.Y, scheduleRoi.Width, scheduleRoi.Height, true, true);
+                    }
+                    handedToStart = true;
+                    StartZoomedRegionRefreshTask(hostCanDraw: true, covered: false, delayMs: 0);
                 }
-                handedToStart = true;
-                StartZoomedRegionRefreshTask(hostCanDraw: true, covered: false, delayMs: 0);
-            }
-            catch
-            {
-                // StartZoomedRegionRefreshTask releases the claim itself when
-                // its setup throws; only failures before that handoff do it here.
-                if (!handedToStart)
+                catch
                 {
-                    _roiRefreshClaim.Release();
+                    // StartZoomedRegionRefreshTask releases the claim itself
+                    // when its setup throws; only failures before that handoff
+                    // release it here while the lock is still held.
+                    if (!handedToStart)
+                    {
+                        _roiRefreshClaim.Release();
+                    }
+                    throw;
                 }
-                throw;
             }
         }
 
@@ -5295,6 +5300,7 @@ namespace Fujify.ViewModels
                     if (srcRaw == null) break;
 
                     long gen = Interlocked.Read(ref _renderGeneration);
+                    long viewEpoch = Volatile.Read(ref _viewportEpoch);
                     var snapshot = photo.EditParameters.Clone();
                     bool compare = IsComparingOriginal;
                     string? overlayMaskId = !compare ? GetActiveMaskOverlayId() : null;
@@ -5383,7 +5389,8 @@ namespace Fujify.ViewModels
                         sw.Stop();
                         _interactiveNeedsFullSettle = true;
 
-                        if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen) break;
+                        if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen ||
+                            Volatile.Read(ref _viewportEpoch) != viewEpoch) break;
                         double diagReadyMs = 0;
                         if (ViewportDiagnostics.Enabled)
                         {
@@ -5406,13 +5413,13 @@ namespace Fujify.ViewModels
                         }
                         UiDispatch.PostFrame(() =>
                         {
-                            if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen)
+                            if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen ||
+                                Volatile.Read(ref _viewportEpoch) != viewEpoch)
                             {
                                 ViewportDiagnostics.MarkApplyDropped("stale_generation");
                                 return;
                             }
-                            _viewportPresentationGate.MarkPresented(
-                                Volatile.Read(ref _viewportEpoch), gen);
+                            _viewportPresentationGate.MarkPresented(viewEpoch, gen);
                             RoiLeft = x0; RoiTop = y0; RoiWidth = cw; RoiHeight = ch;
                             long diagBmpStart = ViewportDiagnostics.BeginBitmapWrite();
                             RoiPreviewBitmap = CreateWriteableBitmap(rendered);
@@ -5492,7 +5499,8 @@ namespace Fujify.ViewModels
                         }
                         _interactiveNeedsFullSettle = usedReducedDraft || snapshot.RemoveHotPixels || snapshot.NoiseReduction > 0.5f || snapshot.ColorNoiseReduction > 0.5f;
 
-                        if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen) break;
+                        if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen ||
+                            Volatile.Read(ref _viewportEpoch) != viewEpoch) break;
                         double diagReadyMs = 0;
                         if (ViewportDiagnostics.Enabled)
                         {
@@ -5515,13 +5523,13 @@ namespace Fujify.ViewModels
                         }
                         UiDispatch.PostFrame(() =>
                         {
-                            if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen)
+                            if (SelectedPhoto != photo || Volatile.Read(ref _renderGeneration) != gen ||
+                                Volatile.Read(ref _viewportEpoch) != viewEpoch)
                             {
                                 ViewportDiagnostics.MarkApplyDropped("stale_generation");
                                 return;
                             }
-                            _viewportPresentationGate.MarkPresented(
-                                Volatile.Read(ref _viewportEpoch), gen);
+                            _viewportPresentationGate.MarkPresented(viewEpoch, gen);
                             long diagBmpStart = ViewportDiagnostics.BeginBitmapWrite();
                             PreviewBitmap = GetOrCreateDragWriteableBitmap(rendered);
                             ViewportDiagnostics.EndBitmapWrite(diagBmpStart);

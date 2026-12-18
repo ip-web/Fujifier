@@ -63,9 +63,10 @@ namespace Fujify.ViewModels
         /// <summary>
         /// Advances the presentation epoch and closes every frame requested
         /// before the change. Called for a photo switch and for a view/display
-        /// mode change (fit, crop, compare, full-resolution proxy, before/after,
-        /// viewport mode, mask overlay or point-colour preview), so an in-flight
-        /// frame drawn for the old mode can never be applied after it.
+        /// mode change that schedules a replacement main render (fit, crop,
+        /// compare, full-resolution proxy, mask overlay or point-colour
+        /// preview), so an in-flight frame drawn for the old mode can never be
+        /// applied after it.
         /// </summary>
         internal void ResetViewportPresentationEpoch()
         {

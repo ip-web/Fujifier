@@ -410,8 +410,6 @@ namespace Fujify.ViewModels
             {
                 if (SetProperty(ref _beforeAfterMode, value))
                 {
-                    // Before/after changes the displayed frame state.
-                    ResetViewportPresentationEpoch();
                     OnPropertyChanged(nameof(IsBeforeAfterActive));
                     OnPropertyChanged(nameof(IsBeforeAfterSplitWipe));
                     OnPropertyChanged(nameof(IsBeforeAfterSideBySide));
@@ -494,9 +492,6 @@ namespace Fujify.ViewModels
             {
                 if (SetProperty(ref _viewportMode, value))
                 {
-                    // A different viewport mode (loupe/compare/reference/survey)
-                    // must not receive frames requested for the previous one.
-                    ResetViewportPresentationEpoch();
                     OnPropertyChanged(nameof(IsLoupeViewMode));
                     OnPropertyChanged(nameof(IsCompareViewMode));
                     OnPropertyChanged(nameof(IsReferenceViewMode));
