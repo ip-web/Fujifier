@@ -298,7 +298,8 @@
              grid out at portrait bounds and rotates it -90 degrees (counter-clockwise) so it exactly
              covers the window; label-bearing elements are counter-rotated back to upright. -->
         <controls:CameraHudRotationHost x:Name="CameraHudRotationHost" Padding="12,8,12,14">
-            <Grid x:Name="CameraHudOverlayGrid" RowDefinitions="Auto,*,Auto,Auto">
+            <Grid x:Name="CameraHudOverlayGrid" RowDefinitions="Auto,*,Auto,Auto"
+                  controls:BackdropBlur.Blocks="True">
 
                 <!-- A. TOP BAR: Back, format / REC / queue badges, compact PRO / Recipe / Options buttons.
                      After the landscape rotation this bar runs along the screen's left edge. -->

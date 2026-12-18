@@ -670,6 +670,8 @@ namespace Fujify.Localization
             dict["EditorTab"] = "편집기";
             dict["EditorAppearanceHeader"] = "인스펙터 레이아웃 및 밀도";
             dict["EditorCompactView"] = "컴팩트 인스펙터 보기";
+            dict["BackdropBlur"] = "배경 흐림";
+            dict["BackdropBlurDesc"] = "떠 있는 유리 패널 뒤의 내용을 흐리게 합니다. 사진 보기 위에는 적용되지 않습니다.";
             dict["EditorCompactViewDesc"] = "사진 편집기 사이드바(Lightroom 스타일)의 간격, 슬라이더 높이, 안쪽 여백을 줄여 스크롤을 줄이고 더 많은 도구를 화면에 표시합니다.";
             dict["EditorFilmBrowserTooltip"] = "활성 사진에 필름 시뮬레이션 미리보기 썸네일을 표시 / 숨기기";
             dict["EditorSavedRecipes"] = "저장된 레시피";

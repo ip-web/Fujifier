@@ -1,11 +1,14 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:Fujify.Controls"
              x:Class="Fujify.Controls.WarningToastHost"
              IsHitTestVisible="False">
     <!-- One non-blocking warning at a time, queued. It floats over the window root
          and never intercepts pointer input. -->
     <Border x:Name="ToastCard"
             IsVisible="False"
+            controls:BackdropBlur.Enabled="True"
+            controls:BackdropBlur.Radius="18"
             HorizontalAlignment="Center"
             VerticalAlignment="Bottom"
             Margin="16,0,16,24"

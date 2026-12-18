@@ -29,7 +29,12 @@ namespace Fujify.Services
     public class AppSettings
     {
         public string ThemeMode { get; set; } = "Automatic"; // "Automatic", "Dark", "Amoled", "Light"
-        public string Language { get; set; } = "en"; // "en", "fr", "es", "de"
+        // Null means the user never chose: the OS preferred language decides on
+        // startup (English when the platform reports none or an unknown one).
+        // An explicit saved code always wins, including the "en" older files carry.
+        [System.Text.Json.Serialization.JsonIgnore(
+            Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? Language { get; set; }
 
         [System.Text.Json.Serialization.JsonIgnore]
         public bool IsDarkTheme
@@ -113,6 +118,11 @@ namespace Fujify.Services
         [System.Text.Json.Serialization.JsonIgnore]
         internal bool LegacyViewportTwoPass { get; set; }
         public bool EditorCompactView { get; set; } = false;
+        // Null means the user never chose: native backdrop blur follows the
+        // platform default (on desktop, off mobile). Explicit true/false wins.
+        [System.Text.Json.Serialization.JsonIgnore(
+            Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public bool? BackdropBlur { get; set; }
         public string LastWorkspaceMode { get; set; } = "Batch"; // "Batch" or "Editor"
         public System.Collections.Generic.List<PhotoEditor.SavedFilmRecipe> SavedRecipes { get; set; } = new();
         public string EditorExportFormat { get; set; } = "Jpeg"; // "Jpeg", "Heic", "Tiff", "Dng"

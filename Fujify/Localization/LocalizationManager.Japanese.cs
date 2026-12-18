@@ -670,6 +670,8 @@ namespace Fujify.Localization
             dict["EditorTab"] = "エディター";
             dict["EditorAppearanceHeader"] = "インスペクターのレイアウトと密度";
             dict["EditorCompactView"] = "インスペクターのコンパクト表示";
+            dict["BackdropBlur"] = "背景ぼかし";
+            dict["BackdropBlurDesc"] = "浮遊するガラスパネルの背後をぼかします。写真の表示領域には適用されません。";
             dict["EditorCompactViewDesc"] = "フォトエディターのサイドバー（Lightroomスタイル）の間隔、スライダーの高さ、余白を減らし、スクロールを抑えてより多くのツールを画面に表示します。";
             dict["EditorFilmBrowserTooltip"] = "アクティブな写真にフィルムシミュレーションのミニプレビューを表示 / 非表示";
             dict["EditorSavedRecipes"] = "保存済みレシピ";

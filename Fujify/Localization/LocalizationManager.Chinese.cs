@@ -670,6 +670,8 @@ namespace Fujify.Localization
             dict["EditorTab"] = "编辑器";
             dict["EditorAppearanceHeader"] = "检查器布局与密度";
             dict["EditorCompactView"] = "紧凑检查器视图";
+            dict["BackdropBlur"] = "背景模糊";
+            dict["BackdropBlurDesc"] = "模糊浮动玻璃面板背后的内容。绝不应用于照片预览之上。";
             dict["EditorCompactViewDesc"] = "减少照片编辑器侧边栏的间距、滑块高度和内边距（Lightroom 风格），以便在屏幕上显示更多工具并减少滚动。";
             dict["EditorFilmBrowserTooltip"] = "在当前照片上显示 / 隐藏胶片模拟缩略预览";
             dict["EditorSavedRecipes"] = "已保存配方";
