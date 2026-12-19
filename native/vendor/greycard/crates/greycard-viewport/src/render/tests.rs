@@ -1997,6 +1997,7 @@ fn osharp_view_on_the_cpu(
                     None,
                     None,
                     None,
+                    None,
                 )
             })
         })
@@ -3456,6 +3457,7 @@ fn the_output_sharpen_comes_on_with_its_amount() {
                 &global,
                 &[],
                 0.0,
+                None,
                 None,
                 None,
                 None,
@@ -7477,6 +7479,9 @@ fn case_fields(case: &Case, seen: &mut Moved) {
         // `random_case` moves none of them: named here, not marked.
         calibration: _,
         point_color: _,
+        // S47: the linear-light film effects have no shader stage yet;
+        // `random_case` moves none of them.
+        film: _,
         // S41: the optical finish is the CPU finish's; the shader has
         // none of it, so a state that uses it is not previewed here.
         bleach_bypass: _,

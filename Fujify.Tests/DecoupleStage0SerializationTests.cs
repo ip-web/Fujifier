@@ -42,8 +42,9 @@ namespace Fujify.Tests
             string hash = Convert.ToHexString(
                 SHA256.HashData(Encoding.UTF8.GetBytes(json))).ToLowerInvariant();
 
+            // The film-effects block is always serialized now, neutral too.
             Assert.Equal(
-                "b1130fc21ba80e3408b12353e777eed0656d1e9208ba02041419b37c32afd7ef",
+                "7136420f772c9c826d27a39869e9320b3d27103d0ad5b7bdd402fdfa80654ade",
                 hash);
             Assert.Contains("\"Spots\":[{\"Id\":\"spot-1\",\"Mode\":2", json, StringComparison.Ordinal);
             Assert.Contains("\"Points\":[{\"X\":0.25,\"Y\":0.5}]", json, StringComparison.Ordinal);

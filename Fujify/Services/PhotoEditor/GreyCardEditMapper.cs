@@ -165,6 +165,7 @@ namespace Fujify.Services.PhotoEditor
                 WriteVignette(writer, edit);
                 WriteGrain(writer, edit);
                 WriteOptics(writer, edit);
+                WriteFilm(writer, edit);
                 WriteCalibration(writer, edit);
                 WritePointColor(writer, edit);
                 GreyCardRetouch.WriteJson(writer, edit, frameAspect);
@@ -248,6 +249,7 @@ namespace Fujify.Services.PhotoEditor
                 ReadCalibration(root, edit);
                 ReadPointColor(root, edit);
                 ReadOptics(root, edit);
+                ReadFilm(root, edit);
                 if (root.TryGetProperty("geometry", out JsonElement geometry) &&
                     geometry.ValueKind == JsonValueKind.Object)
                 {
@@ -941,6 +943,40 @@ namespace Fujify.Services.PhotoEditor
             writer.WriteNumber("halation", halation);
         }
 
+        /// <summary>
+        /// Area 2: the linear-light film effects, a nested <c>film</c> object,
+        /// written only when non-neutral (the native section is skipped at
+        /// neutral too). The C# sliders are 0..100 (or -100..100, or hue
+        /// degrees) and the native fields are fractions:
+        /// halation_amount, halation_threshold, halation_radius,
+        /// halation_core, diffusion_amount, diffusion_threshold,
+        /// diffusion_radius, diffusion_rolloff, diffusion_mid_lift and
+        /// wb_amount are divided by 100 (0..1); wb_shadow and wb_highlight
+        /// are divided by 100 (-1..1); halation_tint is hue degrees on both
+        /// sides; diffusion_reuse_halation is a bool.
+        /// </summary>
+        private static void WriteFilm(Utf8JsonWriter writer, RawEditParameters edit)
+        {
+            FilmEffectsSettings film = edit.Film;
+            if (film.IsNeutral) return;
+            writer.WriteStartObject("film");
+            writer.WriteNumber("halation_amount", Clamp(film.HalationAmount, 0f, 100f) / 100f);
+            writer.WriteNumber("halation_threshold", Clamp(film.HalationThreshold, 0f, 100f) / 100f);
+            writer.WriteNumber("halation_radius", Clamp(film.HalationRadius, 0f, 100f) / 100f);
+            writer.WriteNumber("halation_tint", Clamp(film.HalationTint, 0f, 360f));
+            writer.WriteNumber("halation_core", Clamp(film.HalationCore, 0f, 100f) / 100f);
+            writer.WriteNumber("diffusion_amount", Clamp(film.DiffusionAmount, 0f, 100f) / 100f);
+            writer.WriteNumber("diffusion_threshold", Clamp(film.DiffusionThreshold, 0f, 100f) / 100f);
+            writer.WriteNumber("diffusion_radius", Clamp(film.DiffusionRadius, 0f, 100f) / 100f);
+            writer.WriteNumber("diffusion_rolloff", Clamp(film.DiffusionRolloff, 0f, 100f) / 100f);
+            writer.WriteNumber("diffusion_mid_lift", Clamp(film.DiffusionMidLift, 0f, 100f) / 100f);
+            writer.WriteBoolean("diffusion_reuse_halation", film.DiffusionReuseHalation);
+            writer.WriteNumber("wb_amount", Clamp(film.WbAmount, 0f, 100f) / 100f);
+            writer.WriteNumber("wb_shadow", Clamp(film.WbShadow, -100f, 100f) / 100f);
+            writer.WriteNumber("wb_highlight", Clamp(film.WbHighlight, -100f, 100f) / 100f);
+            writer.WriteEndObject();
+        }
+
         private static void WriteCalibration(Utf8JsonWriter writer, RawEditParameters edit)
         {
             // S45: the seven Lightroom calibration sliders, -100..100, as
@@ -1035,6 +1071,49 @@ namespace Fujify.Services.PhotoEditor
             edit.HighlightDiffusion = Clamp(
                 ReadFloat(root, "highlight_diffusion", 0f) * 100f, 0f, 100f);
             edit.Halation = Clamp(ReadFloat(root, "halation", 0f) * 100f, 0f, 100f);
+        }
+
+        /// <summary>
+        /// Area 2: reads the <c>film</c> section <see cref="WriteFilm"/>
+        /// writes, each native fraction back to its slider. Absent, it
+        /// leaves the neutral defaults, so an edit saved before the
+        /// section loads unchanged.
+        /// </summary>
+        private static void ReadFilm(JsonElement root, RawEditParameters edit)
+        {
+            if (!root.TryGetProperty("film", out JsonElement film) ||
+                film.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+            edit.Film.HalationAmount = Clamp(
+                ReadFloat(film, "halation_amount", 0f) * 100f, 0f, 100f);
+            edit.Film.HalationThreshold = Clamp(
+                ReadFloat(film, "halation_threshold", 0.5f) * 100f, 0f, 100f);
+            edit.Film.HalationRadius = Clamp(
+                ReadFloat(film, "halation_radius", 0.5f) * 100f, 0f, 100f);
+            edit.Film.HalationTint = Clamp(ReadFloat(film, "halation_tint", 20f), 0f, 360f);
+            edit.Film.HalationCore = Clamp(
+                ReadFloat(film, "halation_core", 0.35f) * 100f, 0f, 100f);
+            edit.Film.DiffusionAmount = Clamp(
+                ReadFloat(film, "diffusion_amount", 0f) * 100f, 0f, 100f);
+            edit.Film.DiffusionThreshold = Clamp(
+                ReadFloat(film, "diffusion_threshold", 0.5f) * 100f, 0f, 100f);
+            edit.Film.DiffusionRadius = Clamp(
+                ReadFloat(film, "diffusion_radius", 0.5f) * 100f, 0f, 100f);
+            edit.Film.DiffusionRolloff = Clamp(
+                ReadFloat(film, "diffusion_rolloff", 0.5f) * 100f, 0f, 100f);
+            edit.Film.DiffusionMidLift = Clamp(
+                ReadFloat(film, "diffusion_mid_lift", 0f) * 100f, 0f, 100f);
+            if (film.TryGetProperty("diffusion_reuse_halation", out JsonElement reuse) &&
+                reuse.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                edit.Film.DiffusionReuseHalation = reuse.GetBoolean();
+            }
+            edit.Film.WbAmount = Clamp(ReadFloat(film, "wb_amount", 0f) * 100f, 0f, 100f);
+            edit.Film.WbShadow = Clamp(ReadFloat(film, "wb_shadow", 0f) * 100f, -100f, 100f);
+            edit.Film.WbHighlight = Clamp(
+                ReadFloat(film, "wb_highlight", 0f) * 100f, -100f, 100f);
         }
 
         /// <summary>The picked color a target names, for the swatch

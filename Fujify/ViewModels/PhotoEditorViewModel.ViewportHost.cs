@@ -578,7 +578,7 @@ namespace Fujify.ViewModels
                 _interactiveCpuReason = stage == ViewportEditStage.DevelopAffecting
                     ? "develop-affecting control"
                     : !finishCompatible
-                        ? "dynamic-range shoulder, camera calibration or point colour"
+                        ? "dynamic-range shoulder, camera calibration, point colour or film effects"
                         : gate ?? "the viewport is unavailable";
                 return false;
             }

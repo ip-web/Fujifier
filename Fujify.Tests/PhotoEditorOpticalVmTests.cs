@@ -30,8 +30,11 @@ namespace Fujify.Tests
     // The optical effects group on a preview-only seam. The four sliders
     // write the edit fields and clamp to 0..100, undo restores the value
     // before the last gesture, the catalogue reset clears the group and
-    // the compare frame drops the finish. The fake records the edit it
-    // would map, so none of this needs the native library.
+    // the compare frame drops the finish. The linear-light film effects
+    // ride the same seam: the halation slider clamps, marks the edit
+    // changed, and the reset command restores every film default. The
+    // fake records the edit it would map, so none of this needs the
+    // native library.
     [Trait("Category", "Fast")]
     public class PhotoEditorOpticalVmTests
     {
@@ -89,6 +92,81 @@ namespace Fujify.Tests
                 static (v, x) => v.Fade = x,
                 static v => v.Fade,
                 static e => e.Fade);
+        }
+
+        [Fact]
+        public void FilmHalation_ClampsToTheZeroHundredRange()
+        {
+            var vm = CreateVm(out _, PathWithExtension());
+
+            vm.FilmHalationAmount = -5f;
+            Assert.Equal(0f, vm.FilmHalationAmount);
+            Assert.Equal(0f, vm.SelectedPhoto!.EditParameters.Film.HalationAmount);
+
+            vm.FilmHalationAmount = 150f;
+            Assert.Equal(100f, vm.FilmHalationAmount);
+            Assert.Equal(100f, vm.SelectedPhoto!.EditParameters.Film.HalationAmount);
+        }
+
+        [Fact]
+        public void FilmHalation_MarksTheEditChanged()
+        {
+            var vm = CreateVm(out _, PathWithExtension());
+            EditControlDefinition definition =
+                EditControlCatalog.Get(EditControlGroup.FilmEffects);
+            RawEditParameters edit = vm.SelectedPhoto!.EditParameters;
+            Assert.False(definition.IsModified(edit));
+            Assert.False(vm.CanUndo);
+
+            vm.FilmHalationAmount = 40f;
+
+            Assert.Equal(40f, edit.Film.HalationAmount);
+            Assert.True(definition.IsModified(edit));
+            Assert.True(vm.CanUndo);
+        }
+
+        [Fact]
+        public void ResetFilmEffectsCommand_RestoresEveryFilmDefault()
+        {
+            var vm = CreateVm(out _, PathWithExtension());
+            FilmEffectsSettings film = vm.SelectedPhoto!.EditParameters.Film;
+            film.HalationAmount = 60f;
+            film.HalationThreshold = 20f;
+            film.HalationRadius = 80f;
+            film.HalationTint = 200f;
+            film.HalationCore = 90f;
+            film.DiffusionAmount = 40f;
+            film.DiffusionThreshold = 10f;
+            film.DiffusionRadius = 70f;
+            film.DiffusionRolloff = 30f;
+            film.DiffusionMidLift = 25f;
+            film.DiffusionReuseHalation = true;
+            film.WbAmount = 55f;
+            film.WbShadow = -20f;
+            film.WbHighlight = 30f;
+            EditControlDefinition definition =
+                EditControlCatalog.Get(EditControlGroup.FilmEffects);
+            Assert.True(definition.IsModified(vm.SelectedPhoto.EditParameters));
+
+            vm.ResetFilmEffectsCommand.Execute(null);
+
+            Assert.Equal(0f, film.HalationAmount);
+            Assert.Equal(50f, film.HalationThreshold);
+            Assert.Equal(50f, film.HalationRadius);
+            Assert.Equal(20f, film.HalationTint);
+            Assert.Equal(35f, film.HalationCore);
+            Assert.Equal(0f, film.DiffusionAmount);
+            Assert.Equal(50f, film.DiffusionThreshold);
+            Assert.Equal(50f, film.DiffusionRadius);
+            Assert.Equal(50f, film.DiffusionRolloff);
+            Assert.Equal(0f, film.DiffusionMidLift);
+            Assert.False(film.DiffusionReuseHalation);
+            Assert.Equal(0f, film.WbAmount);
+            Assert.Equal(0f, film.WbShadow);
+            Assert.Equal(0f, film.WbHighlight);
+            Assert.True(film.IsNeutral);
+            Assert.False(definition.IsModified(vm.SelectedPhoto.EditParameters));
+            Assert.Equal(0f, vm.FilmHalationAmount);
         }
 
         [Fact]

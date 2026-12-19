@@ -89,6 +89,7 @@ namespace Fujify.ViewModels
                 dst.CustomLutId = src.CustomLutId;
                 dst.LutStrength = src.LutStrength;
                 dst.MonoFilter = src.MonoFilter;
+                dst.Film = src.Film.Clone();
             }
             if (mask.WhiteBalance)
             {

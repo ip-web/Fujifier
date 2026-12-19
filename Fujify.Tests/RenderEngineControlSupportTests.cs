@@ -89,6 +89,10 @@ namespace Fujify.Tests
             "LensBlur"
         };
 
+        // Every editor-facing parameter has a control group; the set stays
+        // for the next field that lands in the model before its UI.
+        private static readonly HashSet<string> PendingEditorFields = new(StringComparer.Ordinal);
+
         [Fact]
         public void CatalogCoversEverySettableEditField()
         {
@@ -102,7 +106,8 @@ namespace Fujify.Tests
                 .Select(p => p.Name)
                 .Where(name => !covered.Contains(name) &&
                            !CameraOnlyFields.Contains(name) &&
-                           !DroppedEditorFields.Contains(name))
+                           !DroppedEditorFields.Contains(name) &&
+                           !PendingEditorFields.Contains(name))
                 .ToList();
 
             Assert.True(missing.Count == 0,

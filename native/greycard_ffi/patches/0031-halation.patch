@@ -1,0 +1,799 @@
+diff --git a/greycard-master/crates/greycard-render/src/export/vignette_tests.rs b/greycard-master/crates/greycard-render/src/export/vignette_tests.rs
+index 3856f66..62a4bde 100644
+--- a/greycard-master/crates/greycard-render/src/export/vignette_tests.rs
++++ b/greycard-master/crates/greycard-render/src/export/vignette_tests.rs
+@@ -309,6 +309,7 @@ fn the_display_vignette_is_shown_on_the_finished_picture() {
+                     None,
+                     None,
+                     look.as_ref(),
++                    None,
+                 );
+                 let after = finish::finish_pixel_display(
+                     px,
+@@ -319,6 +320,7 @@ fn the_display_vignette_is_shown_on_the_finished_picture() {
+                     None,
+                     None,
+                     look.as_ref(),
++                    None,
+                 );
+                 assert_eq!(after, Vignette::shown(before, stops), "{px:?} {stops}");
+             }
+diff --git a/greycard-master/crates/greycard-render/src/finish.rs b/greycard-master/crates/greycard-render/src/finish.rs
+index 47f0d1e..07d0790 100644
+--- a/greycard-master/crates/greycard-render/src/finish.rs
++++ b/greycard-master/crates/greycard-render/src/finish.rs
+@@ -17,8 +17,8 @@ use greycard_edit::mask::Sample;
+ use greycard_edit::mixer::{BANDS, MEAN_RADIUS, confidence};
+ use greycard_edit::output_sharpen::{RADIUS_MAX, RADIUS_MIN, SHARE_MAX, SHARE_MIN, THRESHOLD_MAX};
+ use greycard_edit::{
+-    BlackWhite, CameraCalibration, Color, DisplayCurve, Edit, Grain, Light, Look, Mask, Mixer,
+-    OutputSharpen, PointColor, PointSwatch, Tint, WhiteShift,
++    BlackWhite, CameraCalibration, Color, DisplayCurve, Edit, FilmEffects, Grain, Light, Look,
++    Mask, Mixer, OutputSharpen, PointColor, PointSwatch, Tint, WhiteShift,
+ };
+ use rayon::prelude::*;
+ 
+@@ -52,6 +52,86 @@ impl Optics {
+     }
+ }
+ 
++/// S48: the linear-light film plan, the halation stage's share of the
++/// edit's [`FilmEffects`], read on the developed picture before the
++/// display curve. Clamped once, as [`Optics`] is, and neutral (all
++/// zero) when the halation is off, so a neutral plan is an exact no-op.
++/// The radius is a fraction of the finished frame's short edge, so a
++/// small fit preview quantises it to a one-pixel kernel and shows no
++/// radius difference; the export and the 100 % view do.
++#[derive(Debug, Clone, Copy, PartialEq, Default)]
++pub struct FilmPlan {
++    /// The glow's strength, 0..1.
++    pub amount: f32,
++    /// The scene level the glow takes hold above, 0..1.
++    pub threshold: f32,
++    /// The glow's radius, as a fraction of the frame's short edge, 0..1.
++    pub radius: f32,
++    /// How much of the source the glow's core keeps, 0..1.
++    pub core: f32,
++    /// The glow's tint: a unit vector whose largest component is one,
++    /// built from the hue degrees about the red-orange axis.
++    pub tint: [f32; 3],
++}
++
++impl FilmPlan {
++    /// Nothing on: the finish as it was.
++    pub const NEUTRAL: FilmPlan = FilmPlan {
++        amount: 0.0,
++        threshold: 0.0,
++        radius: 0.0,
++        core: 0.0,
++        tint: [0.0; 3],
++    };
++
++    /// The plan from the edit's film section, each field held to its
++    /// slider's ends. The shaping fields act only through the amount,
++    /// so an inactive halation is the neutral plan whatever they hold.
++    pub fn of(f: &FilmEffects) -> Self {
++        let amount = f.halation_amount.clamp(0.0, 1.0);
++        if amount <= 0.005 {
++            return Self::NEUTRAL;
++        }
++        Self {
++            amount,
++            threshold: f.halation_threshold.clamp(0.0, 1.0),
++            radius: f.halation_radius.clamp(0.0, 1.0),
++            core: f.halation_core.clamp(0.0, 1.0),
++            tint: hue_tint(f.halation_tint),
++        }
++    }
++
++    /// Whether the glow acts at all.
++    pub fn acts(&self) -> bool {
++        self.amount > 0.005
++    }
++
++    /// Whether the glow pass is needed: the whole of this stage is
++    /// spatial, so it is the same test.
++    pub fn spatial(&self) -> bool {
++        self.acts()
++    }
++}
++
++/// The tint of a glow at `degrees` around the hue wheel, as a unit
++/// vector whose largest component is one: the hue sets the balance of
++/// the glow's channels and the amount sets its strength, so a tint
++/// never brightens the halo by itself.
++fn hue_tint(degrees: f32) -> [f32; 3] {
++    let h = degrees.rem_euclid(360.0) / 60.0;
++    let x = 1.0 - (h % 2.0 - 1.0).abs();
++    let rgb = match h as u32 {
++        0 => [1.0, x, 0.0],
++        1 => [x, 1.0, 0.0],
++        2 => [0.0, 1.0, x],
++        3 => [0.0, x, 1.0],
++        4 => [x, 0.0, 1.0],
++        _ => [1.0, 0.0, x],
++    };
++    let max = rgb[0].max(rgb[1]).max(rgb[2]).max(1e-6);
++    rgb.map(|v| v / max)
++}
++
+ /// S45: the Lightroom camera calibration stage, baked once. Fujify
+ /// builds its 3x3 in linear sRGB; the working space is Rec.2020, so the
+ /// matrix is conjugated by the two space matrices, and the shadow tint
+@@ -304,6 +384,234 @@ fn blur_plane(data: &mut [f32], tmp: &mut [f32], w: usize, h: usize, radius: usi
+     }
+ }
+ 
++/// S48: a separable box blur with a sliding window, O(1) a sample and
++/// edges clamped, on one plane in place: the running sum adds the sample
++/// entering the window and drops the one leaving it, and a row (or
++/// column) is copied to `scratch` first so the window reads the source
++/// while the output is written over it. `scratch` is `max(w, h)` long.
++/// The optical finish keeps [`blur_plane`], whose radius-proportional
++/// window is part of its old engine parity; the film glow is new, so it
++/// takes the linear-time pass instead. Run twice, the box's square
++/// kernel becomes a tent, closer to the Gaussian a halation halo
++/// follows. The running sum is kept in f64 so a long row does not drift.
++fn box_blur(data: &mut [f32], scratch: &mut [f32], w: usize, h: usize, radius: usize) {
++    let span = (2 * radius + 1) as f64;
++    let inv = 1.0 / span;
++    let at = |i: isize, n: usize| i.clamp(0, n as isize - 1) as usize;
++    let r = radius as isize;
++    // Horizontal, a row at a time.
++    for y in 0..h {
++        let row = y * w;
++        scratch[..w].copy_from_slice(&data[row..row + w]);
++        let mut sum = 0.0f64;
++        for k in -r..=r {
++            sum += scratch[at(k, w)] as f64;
++        }
++        for x in 0..w {
++            data[row + x] = (sum * inv) as f32;
++            sum += scratch[at(x as isize + r + 1, w)] as f64
++                - scratch[at(x as isize - r, w)] as f64;
++        }
++    }
++    // Vertical, a column at a time.
++    for x in 0..w {
++        for (y, v) in scratch[..h].iter_mut().enumerate() {
++            *v = data[y * w + x];
++        }
++        let mut sum = 0.0f64;
++        for k in -r..=r {
++            sum += scratch[at(k, h)] as f64;
++        }
++        for y in 0..h {
++            data[y * w + x] = (sum * inv) as f32;
++            sum += scratch[at(y as isize + r + 1, h)] as f64
++                - scratch[at(y as isize - r, h)] as f64;
++        }
++    }
++}
++
++/// S48: the halation glow, at half of each side: the developed picture's
++/// highlight-masked color, blurred tight and wide per channel, its core
++/// suppressed and its tint on it. Each sample is the mean of its 2x2
++/// block, so a highlight on an odd coordinate is not skipped. Half
++/// resolution is enough because the halo is low-frequency by
++/// construction: its tight blur is at least one half-resolution pixel,
++/// its mask is a smoothstep that moves over whole pixels, and
++/// [`FilmGlow::at`] interpolates bilinearly between the samples. The
++/// error against a full-resolution pass is a second difference of a
++/// smooth field, far below one 8-bit code value, and the quarter of the
++/// work keeps the pass cheap on a 45 MP frame.
++struct FilmGlow {
++    width: usize,
++    height: usize,
++    r: Vec<f32>,
++    g: Vec<f32>,
++    b: Vec<f32>,
++}
++
++impl FilmGlow {
++    /// The glow at a picture pixel, bilinearly from the half-resolution
++    /// planes at the sample centers, `(x - 0.5) / 2`: a sample sits at
++    /// the center of its 2x2 block, and the edge samples are repeated
++    /// outside.
++    fn at(&self, x: usize, y: usize) -> [f32; 3] {
++        let fx = ((x as f32 - 0.5) * 0.5)
++            .max(0.0)
++            .min((self.width - 1) as f32);
++        let fy = ((y as f32 - 0.5) * 0.5)
++            .max(0.0)
++            .min((self.height - 1) as f32);
++        let x0 = fx.floor() as usize;
++        let y0 = fy.floor() as usize;
++        let x1 = (x0 + 1).min(self.width - 1);
++        let y1 = (y0 + 1).min(self.height - 1);
++        let tx = fx - x0 as f32;
++        let ty = fy - y0 as f32;
++        let (i00, i10) = (y0 * self.width + x0, y0 * self.width + x1);
++        let (i01, i11) = (y1 * self.width + x0, y1 * self.width + x1);
++        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
++        let plane = |p: &[f32]| {
++            lerp(
++                lerp(p[i00], p[i10], tx),
++                lerp(p[i01], p[i11], tx),
++                ty,
++            )
++        };
++        [plane(&self.r), plane(&self.g), plane(&self.b)]
++    }
++}
++
++/// S48: the admitted mean of the 2x2 block under a half-resolution
++/// sample, clamped at the picture's edge.
++fn block_mean(image: &WorkingImage, dx: usize, dy: usize) -> [f32; 3] {
++    let (w, h) = (image.width, image.height);
++    let x0 = (dx * 2).min(w - 1);
++    let y0 = (dy * 2).min(h - 1);
++    let x1 = (x0 + 1).min(w - 1);
++    let y1 = (y0 + 1).min(h - 1);
++    let mut sum = [0.0f32; 3];
++    for (sx, sy) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
++        for (k, v) in image.pixel(sx, sy).iter().enumerate() {
++            sum[k] += greycard_core::image::admit(*v);
++        }
++    }
++    sum.map(|v| (v * 0.25).max(0.0))
++}
++
++/// S48: the highlight mask and the clamped 2x2 mean under a sample: the
++/// glow's seed, and the source the core gives back.
++fn film_seed(
++    image: &WorkingImage,
++    film: &FilmPlan,
++    knee: f32,
++    dx: usize,
++    dy: usize,
++) -> ([f32; 3], f32) {
++    let c = block_mean(image, dx, dy);
++    let y = LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
++    (c, smoothstep(film.threshold, film.threshold + knee, y))
++}
++
++/// S48: one channel of the masked half-resolution source.
++fn fill_film_source(
++    dst: &mut [f32],
++    image: &WorkingImage,
++    film: &FilmPlan,
++    knee: f32,
++    k: usize,
++) {
++    let gw = (image.width + 1) / 2;
++    for (i, v) in dst.iter_mut().enumerate() {
++        let (c, m) = film_seed(image, film, knee, i % gw, i / gw);
++        *v = c[k] * m;
++    }
++}
++
++/// S48: the halation glow from the developed linear picture, before the
++/// display curve, at half of each side. The mask is a smoothstep on the
++/// sample's luminance, `threshold` to `threshold + knee`, so only
++/// highlights seed the halo; the source is that masked color, blurred
++/// once tight and once wide, and the core takes back a share where the
++/// mask is strong so a bright point still reads as a point. The blur is
++/// the sliding-window [`box_blur`], twice a scale for a tent kernel, so
++/// its cost is O(1) a sample whatever the radius.
++///
++/// Memory: one channel is processed at a time, so the pass holds the
++/// three output planes (12 bytes a sample) and one work plane (4); the
++/// mask and the source are recomputed from the picture rather than
++/// kept. That is 16 bytes a half-resolution sample plus the scratch
++/// row. A 60 MP frame, 9504x6336, is 4752x3168 = 15.05 M samples:
++/// 16 x 15.05 M is about 241 MB, where the first version held 40 bytes
++/// a sample (base, mask, three output, two blur planes), about 602 MB.
++fn film_glow(image: &WorkingImage, film: &FilmPlan) -> Option<FilmGlow> {
++    if !film.spatial() || image.width < 8 || image.height < 8 {
++        return None;
++    }
++    let (w, h) = (image.width, image.height);
++    // Every pixel is covered: an odd size rounds up and the clamped 2x2
++    // mean repeats the last row or column.
++    let gw = (w + 1) / 2;
++    let gh = (h + 1) / 2;
++    let n = gw * gh;
++    let knee = 0.25 * film.threshold + 0.05;
++    let short = w.min(h) as f32;
++    let tight = ((0.25 + film.radius) * short / 400.0)
++        .clamp(1.0, 8.0)
++        .round() as usize;
++    let wide = (tight * 3).min(24);
++    // One channel at a time: the tight blur stays in the output plane,
++    // the wide one reuses `work`, and the scratch row serves both.
++    let mut work = vec![0.0f32; n];
++    let mut scratch = vec![0.0f32; gw.max(gh)];
++    let mut out = [vec![0.0f32; n], vec![0.0f32; n], vec![0.0f32; n]];
++    for (k, plane) in out.iter_mut().enumerate() {
++        fill_film_source(plane, image, film, knee, k);
++        work.copy_from_slice(plane);
++        box_blur(plane, &mut scratch, gw, gh, tight);
++        box_blur(plane, &mut scratch, gw, gh, tight);
++        box_blur(&mut work, &mut scratch, gw, gh, wide);
++        box_blur(&mut work, &mut scratch, gw, gh, wide);
++        for i in 0..n {
++            let combined = 0.6 * plane[i] + 0.4 * work[i];
++            let core = if film.core > 0.0 {
++                let (c, m) = film_seed(image, film, knee, i % gw, i / gw);
++                film.core * m * c[k]
++            } else {
++                0.0
++            };
++            plane[i] = (combined - core).max(0.0) * film.tint[k];
++        }
++    }
++    let [r, g, b] = out;
++    Some(FilmGlow {
++        width: gw,
++        height: gh,
++        r,
++        g,
++        b,
++    })
++}
++
++/// S48: the linear-light screen, `c + h * (1 - c)`, the glow added in
++/// proportion to the room a channel has under one. Above one the room is
++/// zero, so the glow is purely additive there and an HDR highlight is
++/// not dimmed.
++fn screen_hdr(c: [f32; 3], h: [f32; 3]) -> [f32; 3] {
++    [0, 1, 2].map(|k| c[k] + h[k] * (1.0 - c[k]).clamp(0.0, 1.0))
++}
++
++/// S48: the halation stage on one developed linear pixel. A neutral plan,
++/// or no glow for this pixel, is the input unchanged, bit for bit.
++fn film_pixel(c: [f32; 3], film: &FilmPlan, glow: Option<[f32; 3]>) -> [f32; 3] {
++    if !film.acts() {
++        return c;
++    }
++    let Some(glow) = glow else {
++        return c;
++    };
++    screen_hdr(c, glow.map(|v| v * film.amount))
++}
++
+ /// S41: the optical finish on one encoded display pixel, formula for
+ /// formula from the old engine's `ApplyOpticalAndFilmEffects`:
+ /// bleach at 0.62 of the smoothstepped luminance, fade lifting the
+@@ -430,6 +738,10 @@ pub struct Baked {
+     /// the calibration is: targeted adjustments are the picture's, and a
+     /// mask carries a look.
+     pub point_color: Option<PointColorPlan>,
++    /// S48: the linear-light film plan ([`FilmPlan`]). Global only, as
++    /// the optics is: the glow is the picture's own frame, so a mask
++    /// carries none.
++    pub film: FilmPlan,
+ }
+ 
+ /// What the finish is handed. A raw's develop is a scene, which the
+@@ -716,6 +1028,7 @@ impl Baked {
+             optics: Optics::default(),
+             calibration: None,
+             point_color: None,
++            film: FilmPlan::NEUTRAL,
+         }
+     }
+ 
+@@ -741,6 +1054,7 @@ impl Baked {
+             },
+             calibration: CalibrationPlan::of(&edit.calibration),
+             point_color: PointColorPlan::of(&edit.point_color),
++            film: FilmPlan::of(&edit.film),
+             ..Self::of(&edit.look())
+         }
+     }
+@@ -1387,7 +1701,7 @@ pub fn finish_pixel_with(
+     look: Option<&lut::Look>,
+     to_out: &[[f32; 3]; 3],
+ ) -> [f32; 3] {
+-    let c = finish_pixel_display(px, global, locals, stops, reference, guide, detail, look);
++    let c = finish_pixel_display(px, global, locals, stops, reference, guide, detail, look, None);
+     finish_pixel_output(c, global, grain, to_out)
+ }
+ 
+@@ -1406,6 +1720,7 @@ pub fn finish_pixel_display(
+     guide: Option<(f32, [f32; 2])>,
+     detail: Option<([f32; 5], &DetailMeta)>,
+     look: Option<&lut::Look>,
++    film_glow: Option<[f32; 3]>,
+ ) -> [f32; 3] {
+     // The masks' Detail first, from the develop's bands at this pixel,
+     // on the developed picture in the develop's white, as the develop
+@@ -1414,6 +1729,10 @@ pub fn finish_pixel_display(
+     // Let in as the shader's texture holds it (`Halves::from_image`):
+     // finite and in the half float's range, a NaN at zero.
+     let mut px = px.map(greycard_core::image::admit);
++    // S48: the linear-light halation glow, on the developed picture
++    // before any tone stage, so the halo is exposed and shaped with the
++    // scene it came from.
++    px = film_pixel(px, &global.film, film_glow);
+     if let Some((bands, meta)) = detail
+         && let Some(k) = crate::detail::amounts(locals)
+     {
+@@ -3024,7 +3343,8 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
+     let display_at = |x: usize,
+                       y: usize,
+                       px: &[f32; 3],
+-                      on: &mut Vec<(&'l Baked, f32)>|
++                      on: &mut Vec<(&'l Baked, f32)>,
++                      film_glow: Option<[f32; 3]>|
+      -> ([f32; 3], Option<[f32; 3]>, f32) {
+         on.clear();
+         let mut g = None;
+@@ -3059,7 +3379,7 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
+         };
+         let bands = detail.map(|(d, meta)| (d.at(x, y), meta));
+         (
+-            finish_pixel_display(*px, global, on, stops, ab, g, bands, look),
++            finish_pixel_display(*px, global, on, stops, ab, g, bands, look, film_glow),
+             grain,
+             share,
+         )
+@@ -3080,7 +3400,9 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
+             let sy = (dy * 4).min(image.height - 1);
+             for dx in 0..gw {
+                 let sx = (dx * 4).min(image.width - 1);
+-                let (c, _, _) = display_at(sx, sy, &image.pixel(sx, sy), &mut on);
++                // The optical finish's own reference: the film glow is
++                // read on the picture as developed, not through this.
++                let (c, _, _) = display_at(sx, sy, &image.pixel(sx, sy), &mut on, None);
+                 let e = c.map(|v| crate::finish::encode(v.clamp(0.0, 1.0)));
+                 let lum = 0.2126 * e[0] + 0.7152 * e[1] + 0.0722 * e[2];
+                 let mut mask = ((lum - 0.62) / 0.38).clamp(0.0, 1.0);
+@@ -3106,6 +3428,11 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
+     } else {
+         None
+     };
++    // S48: the halation glow, whole-frame as the optical one is, from the
++    // developed picture rather than the displayed one. A crop's finish
++    // cannot compute it locally either, so the FFI routes a render whose
++    // film glow acts through the whole picture.
++    let film_glow = film_glow(image, &global.film);
+     let w = image.width;
+     let mut out = vec![T::default(); w * image.height * N];
+     // The picture's sharpen and the masks' shares of it, their terms,
+@@ -3128,7 +3455,8 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
+                     .zip(row_in.as_chunks::<3>().0)
+                     .enumerate()
+                 {
+-                    let (c, grain, share) = display_at(x, y, px, &mut on);
++                    let (c, grain, share) =
++                        display_at(x, y, px, &mut on, film_glow.as_ref().map(|g| g.at(x, y)));
+                     let grain = if grain_shared {
+                         grain_scaled(grain, share)
+                     } else {
+@@ -3181,7 +3509,13 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
+                         .zip(row_in.as_chunks::<3>().0)
+                         .enumerate()
+                     {
+-                        let (c, _, share) = display_at(x, lo + r, px, &mut on);
++                        let (c, _, share) = display_at(
++                            x,
++                            lo + r,
++                            px,
++                            &mut on,
++                            film_glow.as_ref().map(|g| g.at(x, lo + r)),
++                        );
+                         *o = c;
+                         if let Some(a) = amounts.as_deref_mut() {
+                             plan.amounts_at(&on, &mut a[x * terms..(x + 1) * terms]);
+@@ -3393,7 +3727,17 @@ mod tests {
+                 } else {
+                     Vec::new()
+                 };
+-                finish_pixel_display(image.pixel(x, y), &global, &on, 0.0, None, None, None, None)
++                finish_pixel_display(
++                    image.pixel(x, y),
++                    &global,
++                    &on,
++                    0.0,
++                    None,
++                    None,
++                    None,
++                    None,
++                    None,
++                )
+             })
+             .collect();
+         crate::output_sharpen::sharpen(&mut colors, w, h, &p);
+@@ -3755,6 +4099,7 @@ mod tests {
+             optics: Optics::default(),
+             calibration: None,
+             point_color: None,
++            film: FilmPlan::NEUTRAL,
+         };
+         finish_pixel(px, &global, &[], m)
+     }
+@@ -3789,6 +4134,7 @@ mod tests {
+             optics: Optics::default(),
+             calibration: None,
+             point_color: None,
++            film: FilmPlan::NEUTRAL,
+         }
+     }
+ 
+@@ -3870,7 +4216,8 @@ mod tests {
+                 );
+                 // As it was: the display stage, the table as `Look::at`
+                 // has it, and the output with AgX's rail.
+-                let shown = finish_pixel_display(*px, &global, &[], 0.0, None, None, None, None);
++                let shown =
++                    finish_pixel_display(*px, &global, &[], 0.0, None, None, None, None, None);
+                 let want = finish_pixel_output(look.at(shown), &global, None, &m);
+                 for k in 0..3 {
+                     worst = worst.max((got[k] - want[k]).abs());
+@@ -3969,6 +4316,7 @@ mod tests {
+                         None,
+                         None,
+                         None,
++                        None,
+                     )
+                 })
+                 .collect();
+@@ -4920,6 +5268,7 @@ mod tests {
+                 optics: Optics::default(),
+                 calibration: None,
+                 point_color: None,
++                film: FilmPlan::NEUTRAL,
+             };
+             let mut last = -1.0;
+             for i in 0..=1400 {
+@@ -5609,6 +5958,7 @@ mod tests {
+             optics: Optics::default(),
+             calibration: None,
+             point_color: None,
++            film: FilmPlan::NEUTRAL,
+         };
+         let g = guide.map(|g| (g.at(x as f32 + 0.5, y as f32 + 0.5), g.range));
+         let px = image.pixel(x, y);
+@@ -6717,6 +7067,7 @@ mod tests {
+             optics: Optics::default(),
+             calibration: None,
+             point_color: None,
++            film: FilmPlan::NEUTRAL,
+         };
+         let m = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+         let out = finish_pixel(px, &global, &[], &m);
+@@ -6769,6 +7120,7 @@ mod tests {
+             optics: Optics::default(),
+             calibration: None,
+             point_color: None,
++            film: FilmPlan::NEUTRAL,
+         };
+         let bare = Baked {
+             fujifilm: None,
+@@ -6864,6 +7216,7 @@ mod tests {
+             optics: Optics::default(),
+             calibration: None,
+             point_color: None,
++            film: FilmPlan::NEUTRAL,
+         };
+         let local = Baked {
+             fujifilm: None,
+@@ -8021,7 +8374,8 @@ mod tests {
+                         let guide = g.map(|g| (g - 0.8, FRAME_TYPICAL));
+                         let mut last = [f32::MAX; 3];
+                         for b in &steps {
+-                            let d = finish_pixel_display(px, b, &[], 0.0, None, guide, None, None);
++                            let d =
++                                finish_pixel_display(px, b, &[], 0.0, None, guide, None, None, None);
+                             for k in 0..3 {
+                                 assert!(
+                                     d[k] <= last[k] + UP,
+@@ -9276,6 +9630,7 @@ mod s46_point_color_tests {
+                 None,
+                 None,
+                 None,
++                None,
+             );
+             assert_eq!(
+                 [px[0], px[1], px[2]],
+@@ -9285,3 +9640,164 @@ mod s46_point_color_tests {
+         }
+     }
+ }
++
++/// S48: the linear-light halation stage on its own, before the UI.
++#[cfg(test)]
++mod s48_film_halation_tests {
++    use super::*;
++
++    fn plan(amount: f32, radius: f32, core: f32) -> FilmPlan {
++        FilmPlan::of(&greycard_edit::FilmEffects {
++            halation_amount: amount,
++            halation_threshold: 0.2,
++            halation_radius: radius,
++            halation_tint: 20.0,
++            halation_core: core,
++            ..Default::default()
++        })
++    }
++
++    /// A black frame with one bright point at its center.
++    fn point_frame(w: usize, h: usize) -> (WorkingImage, usize, usize) {
++        let mut image = WorkingImage::new(w, h);
++        let (cx, cy) = (w / 2, h / 2);
++        let i = (cy * w + cx) * 3;
++        image.data[i..i + 3].fill(4.0);
++        (image, cx, cy)
++    }
++
++    fn lum(c: [f32; 3]) -> f32 {
++        LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2]
++    }
++
++    #[test]
++    fn neutral_is_bit_exact() {
++        let c = [0.3, 0.6, 0.9];
++        assert_eq!(film_pixel(c, &FilmPlan::NEUTRAL, Some([1.0, 2.0, 3.0])), c);
++        assert_eq!(film_pixel(c, &FilmPlan::NEUTRAL, None), c);
++        let global = Baked::global(&Edit::default(), Source::SCENE);
++        assert_eq!(global.film, FilmPlan::NEUTRAL);
++        // An inactive halation is neutral whatever its shaping fields say.
++        let shaped = greycard_edit::FilmEffects {
++            halation_threshold: 0.9,
++            halation_radius: 0.1,
++            halation_tint: 300.0,
++            halation_core: 0.9,
++            ..Default::default()
++        };
++        assert_eq!(FilmPlan::of(&shaped), FilmPlan::NEUTRAL);
++    }
++
++    #[test]
++    fn a_black_frame_is_unchanged() {
++        let image = WorkingImage::new(32, 32);
++        let film = plan(1.0, 0.5, 0.35);
++        let glow = film_glow(&image, &film).expect("the pass runs");
++        for (x, y) in [(0, 0), (16, 16), (31, 31)] {
++            assert_eq!(film_pixel([0.0; 3], &film, Some(glow.at(x, y))), [0.0; 3]);
++        }
++    }
++
++    #[test]
++    fn a_bright_point_glows_symmetrically_with_a_monotone_falloff() {
++        let (image, cx, cy) = point_frame(128, 128);
++        let glow = film_glow(&image, &plan(1.0, 0.5, 0.0)).expect("the pass runs");
++        // The point's block is centered between cx and cx + 1, so the
++        // symmetric pair is (cx - 8, cx + 9).
++        let left = glow.at(cx - 8, cy);
++        for other in [
++            glow.at(cx + 9, cy),
++            glow.at(cx, cy - 8),
++            glow.at(cx, cy + 9),
++        ] {
++            for k in 0..3 {
++                assert!((left[k] - other[k]).abs() < 1e-6, "{left:?} {other:?}");
++            }
++        }
++        let near = lum(glow.at(cx + 2, cy));
++        let mid = lum(glow.at(cx + 6, cy));
++        let far = lum(glow.at(cx + 10, cy));
++        assert!(near > mid && mid > far, "{near} {mid} {far}");
++    }
++
++    #[test]
++    fn a_larger_radius_widens_the_halo() {
++        let (image, cx, cy) = point_frame(512, 512);
++        let narrow = film_glow(&image, &plan(1.0, 0.1, 0.0)).unwrap();
++        let wide = film_glow(&image, &plan(1.0, 1.0, 0.0)).unwrap();
++        assert!(lum(wide.at(cx + 8, cy)) > lum(narrow.at(cx + 8, cy)));
++    }
++
++    #[test]
++    fn the_core_takes_back_the_source() {
++        let (image, cx, cy) = point_frame(128, 128);
++        let open = film_glow(&image, &plan(1.0, 0.5, 0.0)).unwrap();
++        let held = film_glow(&image, &plan(1.0, 0.5, 1.0)).unwrap();
++        assert!(lum(held.at(cx, cy)) < lum(open.at(cx, cy)));
++    }
++
++    #[test]
++    fn the_tint_keeps_the_red_orange_direction() {
++        let (image, cx, cy) = point_frame(128, 128);
++        let glow = film_glow(&image, &plan(1.0, 0.5, 0.0)).unwrap();
++        let c = glow.at(cx + 2, cy);
++        assert!(c[0] > 0.0, "{c:?}");
++        assert!(c[0] >= c[1] && c[1] >= c[2], "{c:?}");
++    }
++
++    #[test]
++    fn the_screen_is_additive_above_white() {
++        // A channel over one has no room left, so the glow adds in full
++        // rather than dimming the HDR highlight back toward white.
++        assert_eq!(screen_hdr([2.0, 0.0, 0.0], [0.5; 3]), [2.0, 0.5, 0.5]);
++    }
++
++    #[test]
++    fn an_odd_coordinate_point_still_glows_symmetrically() {
++        // The 2x2 mean puts an odd point into its block; the halo is
++        // centered on that block, at (64.5, 64.5) for a point at (65, 65).
++        let mut image = WorkingImage::new(128, 128);
++        let (px, py) = (65, 65);
++        let i = (py * 128 + px) * 3;
++        image.data[i..i + 3].fill(4.0);
++        let glow = film_glow(&image, &plan(1.0, 0.5, 0.0)).expect("the pass runs");
++        let left = glow.at(56, 65);
++        assert!(lum(left) > 0.0, "the odd point vanished: {left:?}");
++        for other in [glow.at(73, 65), glow.at(65, 56), glow.at(65, 73)] {
++            for k in 0..3 {
++                assert!((left[k] - other[k]).abs() < 1e-6, "{left:?} {other:?}");
++            }
++        }
++        let near = lum(glow.at(67, 65));
++        let mid = lum(glow.at(71, 65));
++        let far = lum(glow.at(75, 65));
++        assert!(near > mid && mid > far, "{near} {mid} {far}");
++    }
++
++    #[test]
++    fn the_box_blur_keeps_a_constant_plane_constant() {
++        let (w, h) = (37, 23);
++        let mut plane = vec![0.7f32; w * h];
++        let mut scratch = vec![0.0f32; w.max(h)];
++        for radius in [1, 5, 24] {
++            box_blur(&mut plane, &mut scratch, w, h, radius);
++            box_blur(&mut plane, &mut scratch, w, h, radius);
++            for v in &plane {
++                assert!((v - 0.7).abs() < 1e-6, "radius {radius}: {v}");
++            }
++        }
++    }
++
++    #[test]
++    fn the_box_blur_conserves_a_deltas_energy() {
++        let (w, h) = (41, 33);
++        let mut plane = vec![0.0f32; w * h];
++        plane[(h / 2) * w + w / 2] = 1.0;
++        let before: f32 = plane.iter().sum();
++        let mut scratch = vec![0.0f32; w.max(h)];
++        box_blur(&mut plane, &mut scratch, w, h, 4);
++        box_blur(&mut plane, &mut scratch, w, h, 4);
++        let after: f32 = plane.iter().sum();
++        assert!((after - before).abs() < 1e-5, "{before} {after}");
++    }
++}
+diff --git a/greycard-master/crates/greycard-render/src/gamut/tests.rs b/greycard-master/crates/greycard-render/src/gamut/tests.rs
+index 2f16a22..c9a7d9d 100644
+--- a/greycard-master/crates/greycard-render/src/gamut/tests.rs
++++ b/greycard-master/crates/greycard-render/src/gamut/tests.rs
+@@ -298,7 +298,9 @@ fn the_blue_light_gradient_exports_without_a_seam() {
+         .as_chunks::<3>()
+         .0
+         .iter()
+-        .map(|p| crate::finish::finish_pixel_display(*p, &global, &[], 0.0, None, None, None, None))
++        .map(|p| {
++            crate::finish::finish_pixel_display(*p, &global, &[], 0.0, None, None, None, None, None)
++        })
+         .collect();
+     for space in OUTPUTS {
+         let settings = Settings {
+@@ -1148,7 +1150,7 @@ fn display_ramp(rgb: [f32; 3], evs: impl Iterator<Item = f32>) -> Vec<[f32; 3]>
+     let y = LUMA[0] * rgb[0] + LUMA[1] * rgb[1] + LUMA[2] * rgb[2];
+     evs.map(|ev| {
+         let s = rgb.map(|v| v / y * 0.18 * 2f32.powf(ev));
+-        crate::finish::finish_pixel_display(s, &global, &[], 0.0, None, None, None, None)
++        crate::finish::finish_pixel_display(s, &global, &[], 0.0, None, None, None, None, None)
+     })
+     .collect()
+ }
+diff --git a/greycard-master/crates/greycard-viewport/src/render/tests.rs b/greycard-master/crates/greycard-viewport/src/render/tests.rs
+index 4ead916..c5c79d2 100644
+--- a/greycard-master/crates/greycard-viewport/src/render/tests.rs
++++ b/greycard-master/crates/greycard-viewport/src/render/tests.rs
+@@ -1997,6 +1997,7 @@ fn osharp_view_on_the_cpu(
+                     None,
+                     None,
+                     None,
++                    None,
+                 )
+             })
+         })
+@@ -3460,6 +3461,7 @@ fn the_output_sharpen_comes_on_with_its_amount() {
+                 None,
+                 None,
+                 None,
++                None,
+             );
+             c.iter().any(|v| *v < -1e-3)
+         })

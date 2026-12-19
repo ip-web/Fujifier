@@ -49,6 +49,27 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void FilmEffectsCapabilityReportsTheThreeEffects()
+        {
+            // Asking for no effect is always supported, library or not.
+            Assert.True(GreyCardNative.SupportsFilmEffects(0));
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+
+            uint bits = GreyCardNative.gc_film_effects_capability();
+            Assert.Equal(GreyCardNative.FilmEffectsCapability, bits);
+            Assert.True(GreyCardNative.SupportsFilmEffects(GreyCardNative.FilmHalation));
+            Assert.True(GreyCardNative.SupportsFilmEffects(GreyCardNative.FilmDiffusion));
+            Assert.True(GreyCardNative.SupportsFilmEffects(GreyCardNative.FilmWbCrossover));
+            Assert.True(GreyCardNative.SupportsFilmEffects(GreyCardNative.FilmEffects));
+            // Exactly the three bits: no other effect is claimed.
+            Assert.Equal(
+                GreyCardNative.FilmHalation |
+                GreyCardNative.FilmDiffusion |
+                GreyCardNative.FilmWbCrossover,
+                bits);
+        }
+
+        [Fact]
         public void BuildFingerprintMatchesTheCheckedInSource()
         {
             if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;

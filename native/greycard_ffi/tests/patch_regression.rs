@@ -667,3 +667,39 @@ fn patch_0029_bgra_output_and_readback_reuse_remain() {
             .contains("read_back_into_within")
     );
 }
+
+#[test]
+fn patch_0030_film_effects_schema_markers_remain() {
+    let edit = read("native/vendor/greycard/crates/greycard-edit/src/edit.rs");
+    assert!(edit.contains("pub film: FilmEffects"), "0030 lost: the film field");
+    let film = read("native/vendor/greycard/crates/greycard-edit/src/film.rs");
+    assert!(film.contains("pub struct FilmEffects"), "0030 lost: FilmEffects");
+    let census = read("native/vendor/greycard/crates/greycard-edit/src/sparse/census.rs");
+    assert!(census.contains("(\"film\", 21, \"{}\")"), "0030 lost: the census line");
+    assert!(
+        patch("0030-film-effects-schema.patch").contains("pub struct FilmEffects"),
+        "0030 patch lost its marker"
+    );
+}
+
+#[test]
+fn patch_0031_halation_markers_remain() {
+    let finish = read("native/vendor/greycard/crates/greycard-render/src/finish.rs");
+    for marker in [
+        "pub struct FilmPlan",
+        "fn film_glow(",
+        "fn film_pixel(",
+        "film_glow: Option<[f32; 3]>",
+    ] {
+        assert!(finish.contains(marker), "0031 lost: {marker}");
+    }
+    let preview = read("native/greycard_ffi/src/preview.rs");
+    assert!(
+        preview.contains("edit.film.spatial_active()"),
+        "0031 lost: the whole-frame gate"
+    );
+    assert!(
+        patch("0031-halation.patch").contains("fn film_glow("),
+        "0031 patch lost its marker"
+    );
+}

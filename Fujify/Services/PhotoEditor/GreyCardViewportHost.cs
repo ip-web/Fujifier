@@ -1217,7 +1217,7 @@ namespace Fujify.Services.PhotoEditor
             {
                 RecordWarmFailure(
                     request,
-                    "the dynamic-range shoulder, camera calibration or point color acts; the CPU finish renders it");
+                    "the dynamic-range shoulder, camera calibration, point color or film effects acts; the CPU finish renders it");
                 return;
             }
             if (!TryGetAdapter(out GreyCardViewportAdapter? adapter, out string? adapterReason))
@@ -1559,7 +1559,7 @@ namespace Fujify.Services.PhotoEditor
             if (!FinishIsGpuCompatible(request.Edit))
             {
                 return ViewportHostResult.Fallback(
-                    "the dynamic-range shoulder, camera calibration or point color acts; the CPU finish renders it");
+                    "the dynamic-range shoulder, camera calibration, point color or film effects acts; the CPU finish renders it");
             }
             // A background warm owns the engine; answer with the CPU frame
             // now instead of waiting behind its develop.
@@ -2416,10 +2416,13 @@ namespace Fujify.Services.PhotoEditor
         /// Camera calibration or Point Color stage. While any acts the host
         /// keeps the CPU finish; all are pointwise, so this is a stage-coverage
         /// fallback, not a parity compromise.</summary>
+        /// <summary>S48: the WGSL finish has no film halation stage either,
+        /// so a non-neutral film keeps the CPU finish.</summary>
         internal static bool FinishIsGpuCompatible(RawEditParameters e) =>
             (e.GreyCardDynamicRange ?? (e.DynamicRange > 100 ? e.DynamicRange : 100f)) <= 100f &&
             e.Calibration.IsNeutral &&
-            !e.PointColors.Any(p => !p.IsNeutral);
+            !e.PointColors.Any(p => !p.IsNeutral) &&
+            e.Film.IsNeutral;
 
         internal static bool GeometryIsIdentity(RawEditParameters e) =>
             e.Rotation90Steps % 4 == 0 &&

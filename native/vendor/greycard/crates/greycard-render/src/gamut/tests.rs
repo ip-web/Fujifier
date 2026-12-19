@@ -298,7 +298,9 @@ fn the_blue_light_gradient_exports_without_a_seam() {
         .as_chunks::<3>()
         .0
         .iter()
-        .map(|p| crate::finish::finish_pixel_display(*p, &global, &[], 0.0, None, None, None, None))
+        .map(|p| {
+            crate::finish::finish_pixel_display(*p, &global, &[], 0.0, None, None, None, None, None)
+        })
         .collect();
     for space in OUTPUTS {
         let settings = Settings {
@@ -1148,7 +1150,7 @@ fn display_ramp(rgb: [f32; 3], evs: impl Iterator<Item = f32>) -> Vec<[f32; 3]> 
     let y = LUMA[0] * rgb[0] + LUMA[1] * rgb[1] + LUMA[2] * rgb[2];
     evs.map(|ev| {
         let s = rgb.map(|v| v / y * 0.18 * 2f32.powf(ev));
-        crate::finish::finish_pixel_display(s, &global, &[], 0.0, None, None, None, None)
+        crate::finish::finish_pixel_display(s, &global, &[], 0.0, None, None, None, None, None)
     })
     .collect()
 }

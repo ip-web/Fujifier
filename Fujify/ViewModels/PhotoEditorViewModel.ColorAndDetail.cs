@@ -65,6 +65,7 @@ namespace Fujify.ViewModels
             ResetGradingCommand = new RelayCommand(ExecuteResetGrading, () => SelectedPhoto != null);
             ResetCalibrationCommand = new RelayCommand(ExecuteResetCalibration, () => SelectedPhoto != null);
             ResetGrayscaleMixCommand = new RelayCommand(ExecuteResetGrayscaleMix, () => SelectedPhoto != null);
+            ResetFilmEffectsCommand = new RelayCommand(ExecuteResetFilmEffects, () => SelectedPhoto != null);
             SetVignetteStyleCommand = new RelayCommand<string>(val =>
             {
                 if (Enum.TryParse<VignetteStyle>(val, true, out var style)) VignetteStyle = style;
@@ -80,6 +81,7 @@ namespace Fujify.ViewModels
             (ResetGradingCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (ResetCalibrationCommand as RelayCommand)?.NotifyCanExecuteChanged();
             (ResetGrayscaleMixCommand as RelayCommand)?.NotifyCanExecuteChanged();
+            (ResetFilmEffectsCommand as RelayCommand)?.NotifyCanExecuteChanged();
         }
 
         private void RaiseColorAndDetailBindings()
@@ -114,6 +116,7 @@ namespace Fujify.ViewModels
             RaiseParametricCurveBindings();
             RaiseCalibrationBindings();
             RaiseGrayscaleMixBindings();
+            RaiseFilmEffectsBindings();
             RaiseGreyCardDetailBindings();
         }
     }
