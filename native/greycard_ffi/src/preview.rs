@@ -1461,8 +1461,10 @@ pub fn render(
     // quarter of each side; an ROI tile cannot compute that locally, so
     // the whole picture is finished and the ROI is its crop, as the
     // capture sharpen's ROI is the full develop's. The fit preview and
-    // the export reach the same finish unchanged.
-    let spatial = edit.highlight_diffusion > 0.005 || edit.halation > 0.005;
+    // the export reach the same finish unchanged. S48: the linear-light
+    // film glow is whole-frame too.
+    let spatial =
+        edit.highlight_diffusion > 0.005 || edit.halation > 0.005 || edit.film.spatial_active();
     if spatial && !(x0 == 0 && y0 == 0 && w == working.width && h == working.height) {
         let mut locals = prepared
             .masks
@@ -2029,7 +2031,7 @@ fn region_eligible(
     if !geometry_is_identity(&edit.geometry) {
         return Err(RegionError::Fallback("a crop, a turn or a tilt"));
     }
-    if edit.highlight_diffusion > 0.005 || edit.halation > 0.005 {
+    if edit.highlight_diffusion > 0.005 || edit.halation > 0.005 || edit.film.spatial_active() {
         return Err(RegionError::Fallback("diffusion or halation glow"));
     }
     if edit.detail.dehaze_options().is_some() {
@@ -2146,7 +2148,7 @@ fn retouch_region_bytes(
     if !geometry_is_identity(&edit.geometry) {
         return Err(RegionError::Fallback("a crop, a turn or a tilt"));
     }
-    if edit.highlight_diffusion > 0.005 || edit.halation > 0.005 {
+    if edit.highlight_diffusion > 0.005 || edit.halation > 0.005 || edit.film.spatial_active() {
         return Err(RegionError::Fallback("diffusion or halation glow"));
     }
     if edit.detail.dehaze_options().is_some() {

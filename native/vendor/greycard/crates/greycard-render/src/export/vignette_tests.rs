@@ -309,6 +309,7 @@ fn the_display_vignette_is_shown_on_the_finished_picture() {
                     None,
                     None,
                     look.as_ref(),
+                    None,
                 );
                 let after = finish::finish_pixel_display(
                     px,
@@ -319,6 +320,7 @@ fn the_display_vignette_is_shown_on_the_finished_picture() {
                     None,
                     None,
                     look.as_ref(),
+                    None,
                 );
                 assert_eq!(after, Vignette::shown(before, stops), "{px:?} {stops}");
             }
