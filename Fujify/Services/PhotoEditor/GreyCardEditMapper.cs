@@ -944,7 +944,7 @@ namespace Fujify.Services.PhotoEditor
         }
 
         /// <summary>
-        /// S47: the linear-light film effects, a nested <c>film</c> object,
+        /// Area 2: the linear-light film effects, a nested <c>film</c> object,
         /// written only when non-neutral (the native section is skipped at
         /// neutral too). The C# sliders are 0..100 (or -100..100, or hue
         /// degrees) and the native fields are fractions:
@@ -1074,7 +1074,7 @@ namespace Fujify.Services.PhotoEditor
         }
 
         /// <summary>
-        /// S47: reads the <c>film</c> section <see cref="WriteFilm"/>
+        /// Area 2: reads the <c>film</c> section <see cref="WriteFilm"/>
         /// writes, each native fraction back to its slider. Absent, it
         /// leaves the neutral defaults, so an edit saved before the
         /// section loads unchanged.

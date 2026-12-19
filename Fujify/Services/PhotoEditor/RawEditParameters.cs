@@ -281,7 +281,7 @@ namespace Fujify.Services.PhotoEditor
     }
 
     /// <summary>
-    /// S47: the linear-light film effects (halation, diffusion and the
+    /// Area 2: the linear-light film effects (halation, diffusion and the
     /// white-balance crossover), mapped to the GreyCard edit's
     /// <c>film</c> section. Separate from the S41 display-referred optical
     /// finish: these act on the exposure, before the look. The sliders are
@@ -307,10 +307,11 @@ namespace Fujify.Services.PhotoEditor
 
         /// <summary>The neutral test's tolerance. A value round-tripped
         /// through the native fractions (percent -> 0..1 -> percent) is not
-        /// exact in binary floating point: 35 comes back 34.999996. An
-        /// exact comparison would make a fully default panel non-neutral
-        /// and rewrite the film section forever.</summary>
-        private const float NeutralEpsilon = 0.01f;
+        /// exact in binary floating point: the error is about 4e-6, so a
+        /// millesimal tolerance absorbs it without masking a fine slider
+        /// step. An exact comparison would make a fully default panel
+        /// non-neutral and rewrite the film section forever.</summary>
+        private const float NeutralEpsilon = 1e-3f;
 
         /// <summary>All fields within <see cref="NeutralEpsilon"/> of the
         /// native neutral defaults: the mapper writes no <c>film</c>
@@ -521,7 +522,7 @@ namespace Fujify.Services.PhotoEditor
         public float Halation { get; set; } = 0f; // 0..100
         public float BleachBypass { get; set; } = 0f; // 0..100
         public float Fade { get; set; } = 0f; // 0..100
-        // S47: the linear-light film effects (halation, diffusion, white
+        // Area 2: the linear-light film effects (halation, diffusion, white
         // balance crossover), separate from the S41 optical finish above.
         public FilmEffectsSettings Film { get; set; } = new();
 

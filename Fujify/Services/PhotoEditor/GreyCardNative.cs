@@ -53,7 +53,7 @@ namespace Fujify.Services.PhotoEditor
         public const uint FujifilmPreserveHue = 1;
         public const uint PixelF32RgbLinearWorking = 2;
 
-        // S47 film effects: one bit each in the capability answer. The
+        // Area 2 film effects: one bit each in the capability answer. The
         // parameters themselves travel in the edit JSON's `film` section.
         public const uint FilmHalation = 1;
         public const uint FilmDiffusion = 2;
@@ -157,7 +157,7 @@ namespace Fujify.Services.PhotoEditor
             }
         }
 
-        /// <summary>S47: the film effects this build renders, as bits
+        /// <summary>Area 2: the film effects this build renders, as bits
         /// (<see cref="FilmEffects"/>); 0 when the library is unavailable or
         /// predates the export.</summary>
         public static uint FilmEffectsCapability
@@ -363,7 +363,7 @@ namespace Fujify.Services.PhotoEditor
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int gc_ping();
 
-        /// <summary>S47: the film effects this build renders, as bits. The
+        /// <summary>Area 2: the film effects this build renders, as bits. The
         /// ABI version is unchanged: an additive export whose parameters
         /// travel in the edit JSON.</summary>
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
