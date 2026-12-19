@@ -381,15 +381,57 @@ fn blur_plane(data: &mut [f32], tmp: &mut [f32], w: usize, h: usize, radius: usi
     }
 }
 
+/// S48: a separable box blur with a sliding window, O(1) a sample and
+/// edges clamped, on one plane: the running sum adds the sample entering
+/// the window and drops the one leaving it. The optical finish keeps
+/// [`blur_plane`], whose radius-proportional window is part of its old
+/// engine parity; the film glow is new, so it takes the linear-time pass
+/// instead. Run twice, the box's square kernel becomes a tent, closer to
+/// the Gaussian a halation halo follows. The running sum is kept in f64
+/// so a long row does not drift.
+fn box_blur(data: &mut [f32], tmp: &mut [f32], w: usize, h: usize, radius: usize) {
+    let span = (2 * radius + 1) as f64;
+    let inv = 1.0 / span;
+    let at = |i: isize, n: usize| i.clamp(0, n as isize - 1) as usize;
+    let r = radius as isize;
+    // Horizontal: each row into tmp.
+    for y in 0..h {
+        let row = y * w;
+        let mut sum = 0.0f64;
+        for k in -r..=r {
+            sum += data[row + at(k, w)] as f64;
+        }
+        for x in 0..w {
+            tmp[row + x] = (sum * inv) as f32;
+            sum += data[row + at(x as isize + r + 1, w)] as f64
+                - data[row + at(x as isize - r, w)] as f64;
+        }
+    }
+    // Vertical: each column of tmp back into data.
+    for x in 0..w {
+        let mut sum = 0.0f64;
+        for k in -r..=r {
+            sum += tmp[at(k, h) * w + x] as f64;
+        }
+        for y in 0..h {
+            data[y * w + x] = (sum * inv) as f32;
+            sum += tmp[at(y as isize + r + 1, h) * w + x] as f64
+                - tmp[at(y as isize - r, h) * w + x] as f64;
+        }
+    }
+}
+
 /// S48: the halation glow, at half of each side: the developed picture's
 /// highlight-masked color, blurred tight and wide per channel, its core
-/// suppressed and its tint on it. Half resolution is enough because the
-/// halo is low-frequency by construction: its tight blur is at least one
-/// half-resolution pixel, its mask is a smoothstep that moves over whole
-/// pixels, and [`FilmGlow::at`] interpolates bilinearly between the
-/// samples. The error against a full-resolution pass is a second
-/// difference of a smooth field, far below one 8-bit code value, and the
-/// quarter of the work keeps the pass cheap on a 45 MP frame.
+/// suppressed and its tint on it. Each sample is the mean of its 2x2
+/// block, so a highlight on an odd coordinate is not skipped. Half
+/// resolution is enough because the halo is low-frequency by
+/// construction: its tight blur is at least one half-resolution pixel,
+/// its mask is a smoothstep that moves over whole pixels, and
+/// [`FilmGlow::at`] interpolates bilinearly between the samples. The
+/// error against a full-resolution pass is a second difference of a
+/// smooth field, far below one 8-bit code value, and the quarter of the
+/// work keeps the pass cheap on a 45 MP frame.
 struct FilmGlow {
     width: usize,
     height: usize,
@@ -447,13 +489,19 @@ fn film_glow(image: &WorkingImage, film: &FilmPlan) -> Option<FilmGlow> {
     let mut b = vec![0.0f32; n];
     let knee = 0.25 * film.threshold + 0.05;
     for dy in 0..gh {
-        let sy = (dy * 2).min(h - 1);
+        let y0 = (dy * 2).min(h - 1);
+        let y1 = (y0 + 1).min(h - 1);
         for dx in 0..gw {
-            let sx = (dx * 2).min(w - 1);
-            let c = image
-                .pixel(sx, sy)
-                .map(greycard_core::image::admit)
-                .map(|v| v.max(0.0));
+            let x0 = (dx * 2).min(w - 1);
+            let x1 = (x0 + 1).min(w - 1);
+            let mut c = [0.0f32; 3];
+            for (sx, sy) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+                let p = image.pixel(sx, sy).map(greycard_core::image::admit);
+                for (k, v) in p.iter().enumerate() {
+                    c[k] += v;
+                }
+            }
+            let c = c.map(|v| (v * 0.25).max(0.0));
             let y = LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
             let m = smoothstep(film.threshold, film.threshold + knee, y);
             let i = dy * gw + dx;
@@ -474,9 +522,11 @@ fn film_glow(image: &WorkingImage, film: &FilmPlan) -> Option<FilmGlow> {
     let mut wide_plane = vec![0.0f32; n];
     for (k, plane) in [&mut r, &mut g, &mut b].into_iter().enumerate() {
         tight_plane.copy_from_slice(plane);
-        blur_plane(&mut tight_plane, &mut tmp, gw, gh, tight);
+        box_blur(&mut tight_plane, &mut tmp, gw, gh, tight);
+        box_blur(&mut tight_plane, &mut tmp, gw, gh, tight);
         wide_plane.copy_from_slice(plane);
-        blur_plane(&mut wide_plane, &mut tmp, gw, gh, wide);
+        box_blur(&mut wide_plane, &mut tmp, gw, gh, wide);
+        box_blur(&mut wide_plane, &mut tmp, gw, gh, wide);
         for i in 0..n {
             let combined = 0.6 * tight_plane[i] + 0.4 * wide_plane[i];
             let suppressed = (combined - film.core * mask[i] * base[i][k]).max(0.0);
@@ -9645,5 +9695,56 @@ mod s48_film_halation_tests {
         // A channel over one has no room left, so the glow adds in full
         // rather than dimming the HDR highlight back toward white.
         assert_eq!(screen_hdr([2.0, 0.0, 0.0], [0.5; 3]), [2.0, 0.5, 0.5]);
+    }
+
+    #[test]
+    fn an_odd_coordinate_point_still_glows_symmetrically() {
+        // The 2x2 mean puts an odd point into its block; the halo is
+        // centered on that block, so symmetry is read around the even
+        // coordinate at its corner.
+        let mut image = WorkingImage::new(128, 128);
+        let (px, py) = (65, 65);
+        let i = (py * 128 + px) * 3;
+        image.data[i..i + 3].fill(4.0);
+        let glow = film_glow(&image, &plan(1.0, 0.5, 0.0)).expect("the pass runs");
+        let (cx, cy) = (64, 64);
+        let left = glow.at(cx - 8, cy);
+        assert!(lum(left) > 0.0, "the odd point vanished: {left:?}");
+        for other in [glow.at(cx + 8, cy), glow.at(cx, cy - 8), glow.at(cx, cy + 8)] {
+            for k in 0..3 {
+                assert!((left[k] - other[k]).abs() < 1e-6, "{left:?} {other:?}");
+            }
+        }
+        let near = lum(glow.at(cx + 2, cy));
+        let mid = lum(glow.at(cx + 6, cy));
+        let far = lum(glow.at(cx + 10, cy));
+        assert!(near > mid && mid > far, "{near} {mid} {far}");
+    }
+
+    #[test]
+    fn the_box_blur_keeps_a_constant_plane_constant() {
+        let (w, h) = (37, 23);
+        let mut plane = vec![0.7f32; w * h];
+        let mut tmp = vec![0.0f32; w * h];
+        for radius in [1, 5, 24] {
+            box_blur(&mut plane, &mut tmp, w, h, radius);
+            box_blur(&mut plane, &mut tmp, w, h, radius);
+            for v in &plane {
+                assert!((v - 0.7).abs() < 1e-6, "radius {radius}: {v}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_box_blur_conserves_a_deltas_energy() {
+        let (w, h) = (41, 33);
+        let mut plane = vec![0.0f32; w * h];
+        plane[(h / 2) * w + w / 2] = 1.0;
+        let before: f32 = plane.iter().sum();
+        let mut tmp = vec![0.0f32; w * h];
+        box_blur(&mut plane, &mut tmp, w, h, 4);
+        box_blur(&mut plane, &mut tmp, w, h, 4);
+        let after: f32 = plane.iter().sum();
+        assert!((after - before).abs() < 1e-5, "{before} {after}");
     }
 }
