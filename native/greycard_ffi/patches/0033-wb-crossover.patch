@@ -1,5 +1,5 @@
 diff --git a/greycard-master/crates/greycard-render/src/finish.rs b/greycard-master/crates/greycard-render/src/finish.rs
-index 0f021ab..cc258e2 100644
+index 0f021ab..83de244 100644
 --- a/greycard-master/crates/greycard-render/src/finish.rs
 +++ b/greycard-master/crates/greycard-render/src/finish.rs
 @@ -52,14 +52,14 @@ impl Optics {
@@ -106,8 +106,8 @@ index 0f021ab..cc258e2 100644
 +///
 +/// - **Luminance is preserved.** A per-channel gain changes the
 +///   luminance of a colored pixel, so the gain's luminance is divided out
-+///   against the pixel's own: `LUMA·T(c) == LUMA·c` for every color, not
-+///   only for a neutral one.
++///   against the pixel's own: `LUMA·T(c) == LUMA·c` for every color of
++///   positive luminance, not only for a neutral one.
 +/// - **The stage composes.** Applying the gain of `a` and then of `b` is
 +///   applying `a + b`: the weights read the luminance, which the stage
 +///   leaves where it was, and the gains multiply,
