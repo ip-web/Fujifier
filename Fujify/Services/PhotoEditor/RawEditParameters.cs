@@ -305,17 +305,32 @@ namespace Fujify.Services.PhotoEditor
         public float WbShadow { get; set; } = 0f; // -100..100
         public float WbHighlight { get; set; } = 0f; // -100..100
 
-        /// <summary>All fields at the native neutral defaults: the mapper
-        /// writes no <c>film</c> section then.</summary>
+        /// <summary>The neutral test's tolerance. A value round-tripped
+        /// through the native fractions (percent -> 0..1 -> percent) is not
+        /// exact in binary floating point: 35 comes back 34.999996. An
+        /// exact comparison would make a fully default panel non-neutral
+        /// and rewrite the film section forever.</summary>
+        private const float NeutralEpsilon = 0.01f;
+
+        /// <summary>All fields within <see cref="NeutralEpsilon"/> of the
+        /// native neutral defaults: the mapper writes no <c>film</c>
+        /// section then.</summary>
         [JsonIgnore]
         public bool IsNeutral =>
-            HalationAmount == 0f && HalationThreshold == 50f &&
-            HalationRadius == 50f && HalationTint == 20f &&
-            HalationCore == 35f && DiffusionAmount == 0f &&
-            DiffusionThreshold == 50f && DiffusionRadius == 50f &&
-            DiffusionRolloff == 50f && DiffusionMidLift == 0f &&
-            !DiffusionReuseHalation && WbAmount == 0f &&
-            WbShadow == 0f && WbHighlight == 0f;
+            MathF.Abs(HalationAmount - 0f) <= NeutralEpsilon &&
+            MathF.Abs(HalationThreshold - 50f) <= NeutralEpsilon &&
+            MathF.Abs(HalationRadius - 50f) <= NeutralEpsilon &&
+            MathF.Abs(HalationTint - 20f) <= NeutralEpsilon &&
+            MathF.Abs(HalationCore - 35f) <= NeutralEpsilon &&
+            MathF.Abs(DiffusionAmount - 0f) <= NeutralEpsilon &&
+            MathF.Abs(DiffusionThreshold - 50f) <= NeutralEpsilon &&
+            MathF.Abs(DiffusionRadius - 50f) <= NeutralEpsilon &&
+            MathF.Abs(DiffusionRolloff - 50f) <= NeutralEpsilon &&
+            MathF.Abs(DiffusionMidLift - 0f) <= NeutralEpsilon &&
+            !DiffusionReuseHalation &&
+            MathF.Abs(WbAmount - 0f) <= NeutralEpsilon &&
+            MathF.Abs(WbShadow - 0f) <= NeutralEpsilon &&
+            MathF.Abs(WbHighlight - 0f) <= NeutralEpsilon;
 
         public FilmEffectsSettings Clone() => (FilmEffectsSettings)MemberwiseClone();
 
