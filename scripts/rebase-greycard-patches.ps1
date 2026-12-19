@@ -79,7 +79,8 @@ $patches = @(
     "0027-lens-number-validation.patch",
     "0028-viewport-pass-a-cache-and-roi.patch",
     "0029-viewport-bgra-output-and-readback-reuse.patch",
-    "0030-film-effects-schema.patch"
+    "0030-film-effects-schema.patch",
+    "0031-halation.patch"
 )
 foreach ($name in $patches) {
     $patch = Join-Path $root "native/greycard_ffi/patches/$name"

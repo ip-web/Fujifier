@@ -1902,6 +1902,7 @@ namespace Fujify.Services.PhotoEditor
             neutral.PointColors.Clear();
             neutral.ColorGrading.Reset();
             neutral.Calibration.Reset();
+            neutral.Film.Reset();
             neutral.ConvertToGrayscale = false;
             neutral.GrayscaleMix.Reset();
             neutral.ParametricCurve.Reset();

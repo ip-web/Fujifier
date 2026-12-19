@@ -1461,8 +1461,10 @@ pub fn render(
     // quarter of each side; an ROI tile cannot compute that locally, so
     // the whole picture is finished and the ROI is its crop, as the
     // capture sharpen's ROI is the full develop's. The fit preview and
-    // the export reach the same finish unchanged.
-    let spatial = edit.highlight_diffusion > 0.005 || edit.halation > 0.005;
+    // the export reach the same finish unchanged. S48: the linear-light
+    // film glow is whole-frame too.
+    let spatial =
+        edit.highlight_diffusion > 0.005 || edit.halation > 0.005 || edit.film.spatial_active();
     if spatial && !(x0 == 0 && y0 == 0 && w == working.width && h == working.height) {
         let mut locals = prepared
             .masks
@@ -1714,6 +1716,12 @@ pub(crate) fn diagnostic_dual(engine: &GcEngine) -> greycard_core::develop::dual
 /// budget" rule, with the budget already applied when the entry was
 /// stored.
 fn crop_path_wanted(engine: &GcEngine, image: &GcImage, edit: &Edit) -> bool {
+    // S48: the film glow reads the whole frame before the finish, so a
+    // crop cannot reproduce it: the whole develop is the path. The S41
+    // optical finish keeps its own routing in `render`.
+    if edit.film.spatial_active() {
+        return false;
+    }
     // A lens correction resamples the whole frame: a crop cannot see
     // across its margin, so the whole develop is the path.
     if lens_acts(engine, image, edit) {
@@ -2029,7 +2037,7 @@ fn region_eligible(
     if !geometry_is_identity(&edit.geometry) {
         return Err(RegionError::Fallback("a crop, a turn or a tilt"));
     }
-    if edit.highlight_diffusion > 0.005 || edit.halation > 0.005 {
+    if edit.highlight_diffusion > 0.005 || edit.halation > 0.005 || edit.film.spatial_active() {
         return Err(RegionError::Fallback("diffusion or halation glow"));
     }
     if edit.detail.dehaze_options().is_some() {
@@ -2146,7 +2154,7 @@ fn retouch_region_bytes(
     if !geometry_is_identity(&edit.geometry) {
         return Err(RegionError::Fallback("a crop, a turn or a tilt"));
     }
-    if edit.highlight_diffusion > 0.005 || edit.halation > 0.005 {
+    if edit.highlight_diffusion > 0.005 || edit.halation > 0.005 || edit.film.spatial_active() {
         return Err(RegionError::Fallback("diffusion or halation glow"));
     }
     if edit.detail.dehaze_options().is_some() {
@@ -3734,6 +3742,11 @@ mod tests {
         glow.highlight_diffusion = 1.0;
         assert!(matches!(serve(&glow, &mut lstar), Err(RegionError::Fallback(_))));
 
+        // S48: the film glow is whole-frame too.
+        let mut film = edit.clone();
+        film.film.halation_amount = 50.0;
+        assert!(matches!(serve(&film, &mut lstar), Err(RegionError::Fallback(_))));
+
         // A missing automatic measurement is refused where the region
         // would use it; a fixed threshold needs no measurement.
         let mut auto = edit.clone();
@@ -3750,5 +3763,63 @@ mod tests {
             serve(&auto, &mut missing).is_ok(),
             "a fixed threshold needs no measurement"
         );
+    }
+
+    /// A metadata-only open: the path predicates read its dimensions and
+    /// its caches, not its pixels.
+    fn metadata_image(w: u32, h: u32) -> GcImage {
+        GcImage {
+            data: GcImageData::Metadata,
+            info: crate::GcImageInfo {
+                struct_size: std::mem::size_of::<crate::GcImageInfo>() as u32,
+                abi_version: crate::GC_ABI_VERSION,
+                full_width: w,
+                full_height: h,
+                display_width: w,
+                display_height: h,
+                orientation: 0,
+                is_monochrome: 0,
+                has_full_resolution: 0,
+                baseline_exposure: 0.0,
+                as_shot_kelvin: 5500.0,
+                as_shot_tint: 0.0,
+                make: [0; 64],
+                model: [0; 64],
+            },
+            identity: LensIdentity {
+                make: String::new(),
+                model: String::new(),
+                shot: greycard_core::raw::Shot::default(),
+                raw: false,
+                orientation: Orientation::default(),
+            },
+            developed: std::sync::Mutex::new(None),
+            detail_cache: std::sync::Mutex::new(None),
+            detail_stats: std::sync::Mutex::new(DetailCacheStats::default()),
+            prepared: std::sync::Mutex::new(None),
+            prepared_stats: std::sync::Mutex::new(crate::crop::PreparedCacheStats::default()),
+            retouch_base: std::sync::Mutex::new(None),
+            metadata: None,
+        }
+    }
+
+    /// S48: a spatial film glow is whole-frame, so the ROI never takes the
+    /// crop path while it acts; the default edit still takes it when no
+    /// develop is cached, and the S41 optical finish's routing is
+    /// unchanged.
+    #[test]
+    fn a_spatial_film_glow_never_takes_the_crop_path() {
+        let engine = GcEngine::for_test();
+        let image = metadata_image(64, 64);
+        let mut edit = Edit::default();
+        // The capture sharpen is the other whole-frame stage; off, the
+        // default edit takes the crop path when no develop is cached.
+        edit.sharpen.enabled = false;
+        assert!(crop_path_wanted(&engine, &image, &edit));
+        edit.film.halation_amount = 50.0;
+        assert!(!crop_path_wanted(&engine, &image, &edit));
+        edit.film.halation_amount = 0.0;
+        edit.halation = 50.0;
+        assert!(crop_path_wanted(&engine, &image, &edit));
     }
 }

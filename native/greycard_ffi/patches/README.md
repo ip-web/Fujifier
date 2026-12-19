@@ -267,11 +267,19 @@ vendored tree is the copy's current state with these patches already applied.
   stages. The FFI gains `gc_film_effects_capability` (the ABI version
   stays 10; the parameters travel in the edit JSON) and the C# mapper
   writes and reads the nested `film` object.
+- `0031-halation.patch` — S48. The vendored `greycard-render` gains the
+  linear-light halation stage: `FilmPlan` (the film's halation fields
+  clamped, neutral when off), `Baked.film`, and a half-resolution
+  whole-frame glow from the developed picture before the display curve
+  (masked by a luminance smoothstep, blurred tight and wide, core
+  suppressed, tinted), screened onto each pixel in linear light. The
+  glow is whole-frame, so the FFI's spatial gates treat an active film
+  as they treat the display-referred diffusion and halation.
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013, 0014, 0015,
 0016, 0017, 0018, 0019, 0020, 0021, 0022, 0023, 0024, 0025, 0026, 0027, 0028,
-0029 or 0030 loses its marker on an upstream bump. 0003,
+0029, 0030 or 0031 loses its marker on an upstream bump. 0003,
 0007, 0008, 0009, 0011, 0012, 0015 and 0017 are the FFI itself and are
 covered by their exports and markers; 0013, 0014, 0018, 0019, 0020, 0021, 0022 and
 0023 carry both vendored-crate and FFI changes.

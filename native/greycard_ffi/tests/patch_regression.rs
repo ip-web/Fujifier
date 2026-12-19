@@ -681,3 +681,25 @@ fn patch_0030_film_effects_schema_markers_remain() {
         "0030 patch lost its marker"
     );
 }
+
+#[test]
+fn patch_0031_halation_markers_remain() {
+    let finish = read("native/vendor/greycard/crates/greycard-render/src/finish.rs");
+    for marker in [
+        "pub struct FilmPlan",
+        "fn film_glow(",
+        "fn film_pixel(",
+        "film_glow: Option<[f32; 3]>",
+    ] {
+        assert!(finish.contains(marker), "0031 lost: {marker}");
+    }
+    let preview = read("native/greycard_ffi/src/preview.rs");
+    assert!(
+        preview.contains("edit.film.spatial_active()"),
+        "0031 lost: the whole-frame gate"
+    );
+    assert!(
+        patch("0031-halation.patch").contains("fn film_glow("),
+        "0031 patch lost its marker"
+    );
+}
