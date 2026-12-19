@@ -40,10 +40,10 @@ index d029a4c..ec6b7af 100644
  }
 diff --git a/greycard-master/crates/greycard-edit/src/film.rs b/greycard-master/crates/greycard-edit/src/film.rs
 new file mode 100644
-index 0000000..4cba269
+index 0000000..7317f74
 --- /dev/null
 +++ b/greycard-master/crates/greycard-edit/src/film.rs
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,247 @@
 +//! The linear-light film effects: halation, diffusion, and the
 +//! white-balance crossover.
 +//!
@@ -163,6 +163,69 @@ index 0000000..4cba269
 +        assert!(!json.contains("\"film\""), "{json}");
 +    }
 +
++    /// Every field of the section, one at a time away from its default,
++    /// makes it non-neutral: no field is left out of the neutral test.
++    #[test]
++    fn every_field_away_from_its_default_is_not_neutral() {
++        let d = FilmEffects::default();
++        let changed = [
++            FilmEffects { halation_amount: 0.1, ..d },
++            FilmEffects { halation_threshold: 0.4, ..d },
++            FilmEffects { halation_radius: 0.6, ..d },
++            FilmEffects { halation_tint: 30.0, ..d },
++            FilmEffects { halation_core: 0.5, ..d },
++            FilmEffects { diffusion_amount: 0.1, ..d },
++            FilmEffects { diffusion_threshold: 0.4, ..d },
++            FilmEffects { diffusion_radius: 0.6, ..d },
++            FilmEffects { diffusion_rolloff: 0.6, ..d },
++            FilmEffects { diffusion_mid_lift: 0.1, ..d },
++            FilmEffects { diffusion_reuse_halation: true, ..d },
++            FilmEffects { wb_amount: 0.1, ..d },
++            FilmEffects { wb_shadow: -0.1, ..d },
++            FilmEffects { wb_highlight: 0.1, ..d },
++        ];
++        assert_eq!(changed.len(), 14, "every field is here");
++        for (i, film) in changed.into_iter().enumerate() {
++            assert_ne!(film, d, "case {i} changed nothing");
++            assert!(!film.is_neutral(), "case {i}");
++        }
++    }
++
++    /// A section with every field away from its default is written whole
++    /// and reads back field for field, alone and under an edit.
++    #[test]
++    fn a_full_film_round_trips_through_json() {
++        let film = FilmEffects {
++            halation_amount: 0.6,
++            halation_threshold: 0.4,
++            halation_radius: 0.7,
++            halation_tint: 30.0,
++            halation_core: 0.5,
++            diffusion_amount: 0.5,
++            diffusion_threshold: 0.3,
++            diffusion_radius: 0.8,
++            diffusion_rolloff: 0.6,
++            diffusion_mid_lift: 0.2,
++            diffusion_reuse_halation: true,
++            wb_amount: 0.4,
++            wb_shadow: -0.3,
++            wb_highlight: 0.3,
++        };
++        assert!(!film.is_neutral());
++        let json = serde_json::to_string(&film).unwrap();
++        let back: FilmEffects = serde_json::from_str(&json).unwrap();
++        assert_eq!(back, film);
++        assert_eq!(serde_json::to_string(&back).unwrap(), json);
++        let edit = Edit {
++            film,
++            ..Edit::default()
++        };
++        let json = serde_json::to_string(&edit).unwrap();
++        assert!(json.contains("\"film\""), "{json}");
++        let back: Edit = serde_json::from_str(&json).unwrap();
++        assert_eq!(back.film, film);
++    }
++
 +    #[test]
 +    fn a_partial_object_reads_with_defaults() {
 +        let edit: Edit = serde_json::from_str(r#"{"film":{"halation_amount":0.5}}"#).unwrap();
@@ -191,6 +254,41 @@ index 0000000..4cba269
 +        film.halation_amount = 0.0;
 +        film.diffusion_amount = 0.006;
 +        assert!(film.spatial_active());
++        film.diffusion_amount = 0.005;
++        assert!(!film.spatial_active());
++        // The shaping fields act only through an amount.
++        let shaped = FilmEffects {
++            halation_threshold: 0.9,
++            halation_radius: 0.1,
++            halation_tint: 300.0,
++            halation_core: 0.9,
++            diffusion_threshold: 0.1,
++            diffusion_radius: 0.2,
++            diffusion_rolloff: 0.9,
++            diffusion_mid_lift: 0.5,
++            diffusion_reuse_halation: true,
++            ..FilmEffects::default()
++        };
++        assert!(!shaped.spatial_active());
++    }
++
++    /// The white-balance crossover acts past the same threshold, alone or
++    /// with the glow pass; a shaping field or a tint with no amount does
++    /// not.
++    #[test]
++    fn acts_is_the_glow_pass_or_the_white_balance_crossover() {
++        let mut film = FilmEffects::default();
++        assert!(!film.acts());
++        film.wb_shadow = -1.0;
++        film.wb_highlight = 1.0;
++        assert!(!film.acts(), "the tints act only through the amount");
++        film.wb_amount = 0.005;
++        assert!(!film.acts());
++        film.wb_amount = 0.006;
++        assert!(film.acts());
++        film.wb_amount = 0.0;
++        film.halation_amount = 0.006;
++        assert!(film.acts());
 +    }
 +}
 diff --git a/greycard-master/crates/greycard-edit/src/levels.rs b/greycard-master/crates/greycard-edit/src/levels.rs
@@ -233,7 +331,7 @@ index 321b17c..1e7569a 100644
  pub use grading::Grading;
  pub use grain::{Grain, LocalGrain};
 diff --git a/greycard-master/crates/greycard-edit/src/sparse/census.rs b/greycard-master/crates/greycard-edit/src/sparse/census.rs
-index c6d3e3a..95b9214 100644
+index c6d3e3a..36c2233 100644
 --- a/greycard-master/crates/greycard-edit/src/sparse/census.rs
 +++ b/greycard-master/crates/greycard-edit/src/sparse/census.rs
 @@ -54,10 +54,11 @@ use crate::mask::{Component, LandscapeGroup, Mask, Person, Pick, Route, Shape, S
@@ -322,6 +420,65 @@ index c6d3e3a..95b9214 100644
      e.lens.chosen = LensChoice::Database("A lens".into());
      e.look_lut.lut = LutChoice::Named("A look".into());
      e.highlight_fill = Some("hl-1".into());
+@@ -1613,3 +1656,58 @@ fn an_edit_without_a_lift_keeps_its_floor_and_writes_none() {
+         assert!(!s.to_json().contains("\"lift\""), "{name}");
+     }
+ }
++
++/// S47: a film away from neutral is written, and is level 21's: the
++/// census at 21 holds it, and one at 20 does not, so a build at 20 reads
++/// the section as neutral and would drop it from every state it writes
++/// back.
++#[test]
++fn a_film_is_kept_at_21_and_dropped_at_20() {
++    let (name, edit) = edits()
++        .into_iter()
++        .find(|(_, e)| !e.film.is_neutral())
++        .expect("an edit holding a film away from neutral");
++    let written = full_value(&edit);
++    assert!(written.get("film").is_some(), "{name}");
++    assert_eq!(crate::levels::write_floor([&edit]), 21, "{name}");
++    let level = LATER
++        .iter()
++        .find(|(path, ..)| *path == "film")
++        .map(|(_, level, _)| *level);
++    assert_eq!(level, Some(21));
++
++    // The census a build at `level` has: schema 10's, and each line added
++    // since that it knows.
++    let census_at = |level: u32| {
++        let mut census = fixture();
++        for (path, _, filled) in LATER.iter().filter(|(_, at, _)| *at <= level) {
++            census.insert(
++                (*path).to_string(),
++                Line {
++                    value: (*filled).to_string(),
++                    by_hand: false,
++                },
++            );
++        }
++        census
++    };
++    assert!(census_at(21).contains_key("film"));
++    assert!(!census_at(20).contains_key("film"));
++
++    // What a build at `level` keeps of the state on a write: every key of
++    // a field past its level goes.
++    let kept_at = |level: u32| {
++        let mut out = written.clone();
++        for key in all_keys(&written) {
++            if LATER
++                .iter()
++                .any(|(path, at, _)| *at > level && is_under(&key.path, path))
++            {
++                remove(&mut out, &key.pointer);
++            }
++        }
++        out
++    };
++    assert_eq!(kept_at(21).get("film"), written.get("film"));
++    assert_eq!(kept_at(20).get("film"), None);
++}
 diff --git a/greycard-master/crates/greycard-viewport/src/render/tests.rs b/greycard-master/crates/greycard-viewport/src/render/tests.rs
 index 9f3a9b5..4ead916 100644
 --- a/greycard-master/crates/greycard-viewport/src/render/tests.rs
