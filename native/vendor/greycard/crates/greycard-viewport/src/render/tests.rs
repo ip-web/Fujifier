@@ -1997,6 +1997,7 @@ fn osharp_view_on_the_cpu(
                     None,
                     None,
                     None,
+                    None,
                 )
             })
         })
@@ -3456,6 +3457,7 @@ fn the_output_sharpen_comes_on_with_its_amount() {
                 &global,
                 &[],
                 0.0,
+                None,
                 None,
                 None,
                 None,

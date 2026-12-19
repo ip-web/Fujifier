@@ -1217,7 +1217,7 @@ namespace Fujify.Services.PhotoEditor
             {
                 RecordWarmFailure(
                     request,
-                    "the dynamic-range shoulder, camera calibration or point color acts; the CPU finish renders it");
+                    "the dynamic-range shoulder, camera calibration, point color or film effects acts; the CPU finish renders it");
                 return;
             }
             if (!TryGetAdapter(out GreyCardViewportAdapter? adapter, out string? adapterReason))
@@ -1559,7 +1559,7 @@ namespace Fujify.Services.PhotoEditor
             if (!FinishIsGpuCompatible(request.Edit))
             {
                 return ViewportHostResult.Fallback(
-                    "the dynamic-range shoulder, camera calibration or point color acts; the CPU finish renders it");
+                    "the dynamic-range shoulder, camera calibration, point color or film effects acts; the CPU finish renders it");
             }
             // A background warm owns the engine; answer with the CPU frame
             // now instead of waiting behind its develop.
