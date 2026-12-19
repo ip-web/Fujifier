@@ -23,10 +23,10 @@ using System.Windows.Input;
 namespace Fujify.ViewModels
 {
     /// <summary>
-    /// The linear-light film effects: halation first, read on the developed
-    /// picture before the display curve. Separate from the S41 optical
-    /// finish, which is display-referred. GreyCard maps the section onto
-    /// its native film stage.
+    /// The linear-light film effects: halation and diffusion, read on the
+    /// developed picture before the display curve. Separate from the S41
+    /// optical finish, which is display-referred. GreyCard maps the section
+    /// onto its native film stage.
     /// </summary>
     public sealed partial class PhotoEditorViewModel
     {
@@ -72,6 +72,54 @@ namespace Fujify.ViewModels
                 nameof(FilmHalationCore));
         }
 
+        public float FilmDiffusionAmount
+        {
+            get => CurrentEdit.Film.DiffusionAmount;
+            set => UpdateEditParam(
+                p => p.Film.DiffusionAmount = Math.Clamp(value, 0f, 100f),
+                nameof(FilmDiffusionAmount));
+        }
+
+        public float FilmDiffusionThreshold
+        {
+            get => CurrentEdit.Film.DiffusionThreshold;
+            set => UpdateEditParam(
+                p => p.Film.DiffusionThreshold = Math.Clamp(value, 0f, 100f),
+                nameof(FilmDiffusionThreshold));
+        }
+
+        public float FilmDiffusionRadius
+        {
+            get => CurrentEdit.Film.DiffusionRadius;
+            set => UpdateEditParam(
+                p => p.Film.DiffusionRadius = Math.Clamp(value, 0f, 100f),
+                nameof(FilmDiffusionRadius));
+        }
+
+        public float FilmDiffusionRolloff
+        {
+            get => CurrentEdit.Film.DiffusionRolloff;
+            set => UpdateEditParam(
+                p => p.Film.DiffusionRolloff = Math.Clamp(value, 0f, 100f),
+                nameof(FilmDiffusionRolloff));
+        }
+
+        public float FilmDiffusionMidLift
+        {
+            get => CurrentEdit.Film.DiffusionMidLift;
+            set => UpdateEditParam(
+                p => p.Film.DiffusionMidLift = Math.Clamp(value, 0f, 100f),
+                nameof(FilmDiffusionMidLift));
+        }
+
+        public bool FilmDiffusionReuseHalation
+        {
+            get => CurrentEdit.Film.DiffusionReuseHalation;
+            set => UpdateEditParam(
+                p => p.Film.DiffusionReuseHalation = value,
+                nameof(FilmDiffusionReuseHalation));
+        }
+
         private void ExecuteResetFilmEffects()
         {
             if (SelectedPhoto == null) return;
@@ -88,6 +136,12 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(FilmHalationRadius));
             OnPropertyChanged(nameof(FilmHalationTint));
             OnPropertyChanged(nameof(FilmHalationCore));
+            OnPropertyChanged(nameof(FilmDiffusionAmount));
+            OnPropertyChanged(nameof(FilmDiffusionThreshold));
+            OnPropertyChanged(nameof(FilmDiffusionRadius));
+            OnPropertyChanged(nameof(FilmDiffusionRolloff));
+            OnPropertyChanged(nameof(FilmDiffusionMidLift));
+            OnPropertyChanged(nameof(FilmDiffusionReuseHalation));
         }
     }
 }

@@ -689,7 +689,7 @@ fn patch_0031_halation_markers_remain() {
         "pub struct FilmPlan",
         "fn film_glow(",
         "fn film_pixel(",
-        "film_glow: Option<[f32; 3]>",
+        "fn film_seed(",
     ] {
         assert!(finish.contains(marker), "0031 lost: {marker}");
     }
@@ -701,5 +701,24 @@ fn patch_0031_halation_markers_remain() {
     assert!(
         patch("0031-halation.patch").contains("fn film_glow("),
         "0031 patch lost its marker"
+    );
+}
+
+#[test]
+fn patch_0032_diffusion_markers_remain() {
+    let finish = read("native/vendor/greycard/crates/greycard-render/src/finish.rs");
+    for marker in [
+        "pub diffusion_amount: f32",
+        "fn diffusion_seed(",
+        "fn fill_diffusion_source(",
+        "fn picture_peak(",
+        "d_r: Vec<f32>",
+        "out = screen_hdr(out, glow.diffusion.map(|v| v * film.diffusion_amount));",
+    ] {
+        assert!(finish.contains(marker), "0032 lost: {marker}");
+    }
+    assert!(
+        patch("0032-diffusion.patch").contains("fn diffusion_seed("),
+        "0032 patch lost its marker"
     );
 }

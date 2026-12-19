@@ -1,0 +1,761 @@
+diff --git a/greycard-master/crates/greycard-render/src/finish.rs b/greycard-master/crates/greycard-render/src/finish.rs
+index 07d0790..0f021ab 100644
+--- a/greycard-master/crates/greycard-render/src/finish.rs
++++ b/greycard-master/crates/greycard-render/src/finish.rs
+@@ -52,26 +52,42 @@ impl Optics {
+     }
+ }
+ 
+-/// S48: the linear-light film plan, the halation stage's share of the
+-/// edit's [`FilmEffects`], read on the developed picture before the
+-/// display curve. Clamped once, as [`Optics`] is, and neutral (all
+-/// zero) when the halation is off, so a neutral plan is an exact no-op.
+-/// The radius is a fraction of the finished frame's short edge, so a
+-/// small fit preview quantises it to a one-pixel kernel and shows no
+-/// radius difference; the export and the 100 % view do.
++/// S48/S49: the linear-light film plan, the halation and diffusion
++/// stages' share of the edit's [`FilmEffects`], read on the developed
++/// picture before the display curve. Clamped once, as [`Optics`] is,
++/// and neutral (all zero) when both effects are off, so a neutral plan
++/// is an exact no-op. The radius is a fraction of the finished frame's
++/// short edge, so a small fit preview quantises it to a one-pixel
++/// kernel and shows no radius difference; the export and the 100 %
++/// view do.
+ #[derive(Debug, Clone, Copy, PartialEq, Default)]
+ pub struct FilmPlan {
+-    /// The glow's strength, 0..1.
++    /// The halation glow's strength, 0..1.
+     pub amount: f32,
+-    /// The scene level the glow takes hold above, 0..1.
++    /// The scene level the halation glow takes hold above, 0..1.
+     pub threshold: f32,
+-    /// The glow's radius, as a fraction of the frame's short edge, 0..1.
++    /// The halation glow's radius, as a fraction of the frame's short
++    /// edge, 0..1.
+     pub radius: f32,
+-    /// How much of the source the glow's core keeps, 0..1.
++    /// How much of the source the halation glow's core keeps, 0..1.
+     pub core: f32,
+-    /// The glow's tint: a unit vector whose largest component is one,
+-    /// built from the hue degrees about the red-orange axis.
++    /// The halation glow's tint: a unit vector whose largest component
++    /// is one, built from the hue degrees about the red-orange axis.
+     pub tint: [f32; 3],
++    /// S49: the diffusion's strength, 0..1.
++    pub diffusion_amount: f32,
++    /// The scene level the diffusion takes hold above, 0..1.
++    pub diffusion_threshold: f32,
++    /// The diffusion's radius, as a fraction of the frame's short
++    /// edge, 0..1.
++    pub diffusion_radius: f32,
++    /// How much the diffusion's brightest glow is rolled off, 0..1.
++    pub diffusion_rolloff: f32,
++    /// The midtone lift the diffusion adds, 0..1.
++    pub diffusion_mid_lift: f32,
++    /// Whether the diffusion seeds from the halation's mask instead of
++    /// its own.
++    pub diffusion_reuse_halation: bool,
+ }
+ 
+ impl FilmPlan {
+@@ -82,14 +98,21 @@ impl FilmPlan {
+         radius: 0.0,
+         core: 0.0,
+         tint: [0.0; 3],
++        diffusion_amount: 0.0,
++        diffusion_threshold: 0.0,
++        diffusion_radius: 0.0,
++        diffusion_rolloff: 0.0,
++        diffusion_mid_lift: 0.0,
++        diffusion_reuse_halation: false,
+     };
+ 
+     /// The plan from the edit's film section, each field held to its
+-    /// slider's ends. The shaping fields act only through the amount,
+-    /// so an inactive halation is the neutral plan whatever they hold.
++    /// slider's ends. The shaping fields act only through their amount,
++    /// so with both amounts off the plan is neutral whatever they hold.
+     pub fn of(f: &FilmEffects) -> Self {
+         let amount = f.halation_amount.clamp(0.0, 1.0);
+-        if amount <= 0.005 {
++        let diffusion_amount = f.diffusion_amount.clamp(0.0, 1.0);
++        if amount <= 0.005 && diffusion_amount <= 0.005 {
+             return Self::NEUTRAL;
+         }
+         Self {
+@@ -98,16 +121,23 @@ impl FilmPlan {
+             radius: f.halation_radius.clamp(0.0, 1.0),
+             core: f.halation_core.clamp(0.0, 1.0),
+             tint: hue_tint(f.halation_tint),
++            diffusion_amount,
++            diffusion_threshold: f.diffusion_threshold.clamp(0.0, 1.0),
++            diffusion_radius: f.diffusion_radius.clamp(0.0, 1.0),
++            diffusion_rolloff: f.diffusion_rolloff.clamp(0.0, 1.0),
++            diffusion_mid_lift: f.diffusion_mid_lift.clamp(0.0, 1.0),
++            diffusion_reuse_halation: f.diffusion_reuse_halation,
+         }
+     }
+ 
+-    /// Whether the glow acts at all.
++    /// Whether the film stage acts at all. The white-balance crossover
++    /// (stage 5) joins this test with its own field when it lands.
+     pub fn acts(&self) -> bool {
+-        self.amount > 0.005
++        self.amount > 0.005 || self.diffusion_amount > 0.005
+     }
+ 
+-    /// Whether the glow pass is needed: the whole of this stage is
+-    /// spatial, so it is the same test.
++    /// Whether the glow pass is needed: both effects are spatial, so it
++    /// is the same test.
+     pub fn spatial(&self) -> bool {
+         self.acts()
+     }
+@@ -430,31 +460,50 @@ fn box_blur(data: &mut [f32], scratch: &mut [f32], w: usize, h: usize, radius: u
+     }
+ }
+ 
+-/// S48: the halation glow, at half of each side: the developed picture's
+-/// highlight-masked color, blurred tight and wide per channel, its core
+-/// suppressed and its tint on it. Each sample is the mean of its 2x2
+-/// block, so a highlight on an odd coordinate is not skipped. Half
+-/// resolution is enough because the halo is low-frequency by
+-/// construction: its tight blur is at least one half-resolution pixel,
+-/// its mask is a smoothstep that moves over whole pixels, and
+-/// [`FilmGlow::at`] interpolates bilinearly between the samples. The
+-/// error against a full-resolution pass is a second difference of a
+-/// smooth field, far below one 8-bit code value, and the quarter of the
+-/// work keeps the pass cheap on a 45 MP frame.
++/// S48/S49: the film glow, at half of each side: the halation's
++/// highlight-masked color, the diffusion's, and the picture's peak.
++/// Each sample is the mean of its 2x2 block, so a highlight on an odd
++/// coordinate is not skipped. Half resolution is enough because both
++/// halos are low-frequency by construction: their tight blurs are at
++/// least one half-resolution pixel, their masks are smoothsteps that
++/// move over whole pixels, and [`FilmGlow::at`] interpolates bilinearly
++/// between the samples. The error against a full-resolution pass is a
++/// second difference of a smooth field, far below one 8-bit code value,
++/// and the quarter of the work keeps the pass cheap on a 45 MP frame.
+ struct FilmGlow {
+     width: usize,
+     height: usize,
+     r: Vec<f32>,
+     g: Vec<f32>,
+     b: Vec<f32>,
++    /// S49: the diffusion's planes at the same samples, empty when the
++    /// diffusion is off so a halation-only pass allocates nothing for
++    /// them.
++    d_r: Vec<f32>,
++    d_g: Vec<f32>,
++    d_b: Vec<f32>,
++    /// S49: the largest admitted channel anywhere in the picture, which
++    /// the diffusion's output is clamped to.
++    peak: f32,
++}
++
++/// S49: the film glow at one pixel: the halation color, the diffusion
++/// color and the picture's peak. A public type because the finish's
++/// pixel takes it, though a caller normally only passes what
++/// [`FilmGlow::at`] made.
++#[derive(Debug, Clone, Copy, Default, PartialEq)]
++pub struct FilmGlowSample {
++    pub halation: [f32; 3],
++    pub diffusion: [f32; 3],
++    pub peak: f32,
+ }
+ 
+ impl FilmGlow {
+     /// The glow at a picture pixel, bilinearly from the half-resolution
+     /// planes at the sample centers, `(x - 0.5) / 2`: a sample sits at
+     /// the center of its 2x2 block, and the edge samples are repeated
+-    /// outside.
+-    fn at(&self, x: usize, y: usize) -> [f32; 3] {
++    /// outside. A plane an effect did not build reads as zero.
++    fn at(&self, x: usize, y: usize) -> FilmGlowSample {
+         let fx = ((x as f32 - 0.5) * 0.5)
+             .max(0.0)
+             .min((self.width - 1) as f32);
+@@ -471,13 +520,20 @@ impl FilmGlow {
+         let (i01, i11) = (y1 * self.width + x0, y1 * self.width + x1);
+         let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+         let plane = |p: &[f32]| {
++            if p.is_empty() {
++                return 0.0;
++            }
+             lerp(
+                 lerp(p[i00], p[i10], tx),
+                 lerp(p[i01], p[i11], tx),
+                 ty,
+             )
+         };
+-        [plane(&self.r), plane(&self.g), plane(&self.b)]
++        FilmGlowSample {
++            halation: [plane(&self.r), plane(&self.g), plane(&self.b)],
++            diffusion: [plane(&self.d_r), plane(&self.d_g), plane(&self.d_b)],
++            peak: self.peak,
++        }
+     }
+ }
+ 
+@@ -527,22 +583,84 @@ fn fill_film_source(
+     }
+ }
+ 
+-/// S48: the halation glow from the developed linear picture, before the
+-/// display curve, at half of each side. The mask is a smoothstep on the
+-/// sample's luminance, `threshold` to `threshold + knee`, so only
+-/// highlights seed the halo; the source is that masked color, blurred
+-/// once tight and once wide, and the core takes back a share where the
+-/// mask is strong so a bright point still reads as a point. The blur is
+-/// the sliding-window [`box_blur`], twice a scale for a tent kernel, so
+-/// its cost is O(1) a sample whatever the radius.
++/// S49: the diffusion's mask and the clamped 2x2 mean under a sample.
++/// With `diffusion_reuse_halation` and an acting halation, the mask is
++/// the halation's own, so the two stages seed from one highlight
++/// selection; otherwise it is a smoothstep of its own, `threshold` to
++/// `threshold + knee`.
++fn diffusion_seed(
++    image: &WorkingImage,
++    film: &FilmPlan,
++    knee: f32,
++    dx: usize,
++    dy: usize,
++) -> ([f32; 3], f32) {
++    let c = block_mean(image, dx, dy);
++    let y = LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
++    let mask = if film.diffusion_reuse_halation && film.amount > 0.005 {
++        let knee_h = 0.25 * film.threshold + 0.05;
++        smoothstep(film.threshold, film.threshold + knee_h, y)
++    } else {
++        smoothstep(film.diffusion_threshold, film.diffusion_threshold + knee, y)
++    };
++    (c, mask)
++}
++
++/// S49: one channel of the masked half-resolution diffusion source,
++/// `max(c, 0) * mask`: the glow carries light, never a negative
++/// excursion of the color.
++fn fill_diffusion_source(
++    dst: &mut [f32],
++    image: &WorkingImage,
++    film: &FilmPlan,
++    knee: f32,
++    k: usize,
++) {
++    let gw = (image.width + 1) / 2;
++    for (i, v) in dst.iter_mut().enumerate() {
++        let (c, m) = diffusion_seed(image, film, knee, i % gw, i / gw);
++        *v = c[k].max(0.0) * m;
++    }
++}
++
++/// S49: the largest admitted channel anywhere in the picture, the
++/// diffusion's clamp. No pixel's channel is above it (and a 2x2 mean is
++/// never above the pixels it averages), so the clamp can only take back
++/// what the diffusion put over the peak, never a pixel below what it
++/// came in as.
++fn picture_peak(image: &WorkingImage) -> f32 {
++    image
++        .data
++        .iter()
++        .fold(0.0f32, |peak, v| peak.max(greycard_core::image::admit(*v)))
++}
++
++/// S48/S49: the film glow from the developed linear picture, before the
++/// display curve, at half of each side.
+ ///
+-/// Memory: one channel is processed at a time, so the pass holds the
+-/// three output planes (12 bytes a sample) and one work plane (4); the
+-/// mask and the source are recomputed from the picture rather than
+-/// kept. That is 16 bytes a half-resolution sample plus the scratch
+-/// row. A 60 MP frame, 9504x6336, is 4752x3168 = 15.05 M samples:
+-/// 16 x 15.05 M is about 241 MB, where the first version held 40 bytes
+-/// a sample (base, mask, three output, two blur planes), about 602 MB.
++/// Halation: the mask is a smoothstep on the sample's luminance,
++/// `threshold` to `threshold + knee`, so only highlights seed the halo;
++/// the source is that masked color, blurred once tight and once wide,
++/// and the core takes back a share where the mask is strong so a bright
++/// point still reads as a point.
++///
++/// Diffusion: its own masked color (or the halation's mask when it
++/// reuses it), blurred tight and wide at its own radius, then rolled
++/// off: the brightest glow is pulled back by `diffusion_rolloff` as its
++/// luminance goes over the threshold, `1 - rolloff * over/(over + 0.5)`,
++/// which is one at the threshold and leaves a soft shoulder above it.
++///
++/// Both use the sliding-window [`box_blur`], twice a scale for a tent
++/// kernel, so the cost is O(1) a sample whatever the radius.
++///
++/// Memory: one channel is processed at a time, so the pass holds one
++/// work plane (4 bytes a sample) plus an output plane for each effect
++/// that acts (12 each); the mask and the source are recomputed from the
++/// picture rather than kept. One effect is 16 bytes a half-resolution
++/// sample, both 28, plus the scratch row. A 60 MP frame, 9504x6336, is
++/// 4752x3168 = 15.05 M samples: about 241 MB for one effect and 421 MB
++/// for both, where the first halation version held 40 bytes a sample
++/// (base, mask, three output, two blur planes), about 602 MB.
+ fn film_glow(image: &WorkingImage, film: &FilmPlan) -> Option<FilmGlow> {
+     if !film.spatial() || image.width < 8 || image.height < 8 {
+         return None;
+@@ -553,42 +671,81 @@ fn film_glow(image: &WorkingImage, film: &FilmPlan) -> Option<FilmGlow> {
+     let gw = (w + 1) / 2;
+     let gh = (h + 1) / 2;
+     let n = gw * gh;
+-    let knee = 0.25 * film.threshold + 0.05;
+     let short = w.min(h) as f32;
+-    let tight = ((0.25 + film.radius) * short / 400.0)
+-        .clamp(1.0, 8.0)
+-        .round() as usize;
+-    let wide = (tight * 3).min(24);
++    let radius = |r: f32| {
++        let tight = ((0.25 + r) * short / 400.0).clamp(1.0, 8.0).round() as usize;
++        (tight, (tight * 3).min(24))
++    };
++    let halation = film.amount > 0.005;
++    let diffusion = film.diffusion_amount > 0.005;
++    let knee = 0.25 * film.threshold + 0.05;
++    let knee_d = 0.25 * film.diffusion_threshold + 0.05;
+     // One channel at a time: the tight blur stays in the output plane,
+     // the wide one reuses `work`, and the scratch row serves both.
+     let mut work = vec![0.0f32; n];
+     let mut scratch = vec![0.0f32; gw.max(gh)];
+-    let mut out = [vec![0.0f32; n], vec![0.0f32; n], vec![0.0f32; n]];
+-    for (k, plane) in out.iter_mut().enumerate() {
+-        fill_film_source(plane, image, film, knee, k);
+-        work.copy_from_slice(plane);
+-        box_blur(plane, &mut scratch, gw, gh, tight);
+-        box_blur(plane, &mut scratch, gw, gh, tight);
+-        box_blur(&mut work, &mut scratch, gw, gh, wide);
+-        box_blur(&mut work, &mut scratch, gw, gh, wide);
++    let mut out: [Vec<f32>; 3] = Default::default();
++    if halation {
++        let (tight, wide) = radius(film.radius);
++        for (k, plane) in out.iter_mut().enumerate() {
++            *plane = vec![0.0f32; n];
++            fill_film_source(plane, image, film, knee, k);
++            work.copy_from_slice(plane);
++            box_blur(plane, &mut scratch, gw, gh, tight);
++            box_blur(plane, &mut scratch, gw, gh, tight);
++            box_blur(&mut work, &mut scratch, gw, gh, wide);
++            box_blur(&mut work, &mut scratch, gw, gh, wide);
++            for i in 0..n {
++                let combined = 0.6 * plane[i] + 0.4 * work[i];
++                let core = if film.core > 0.0 {
++                    let (c, m) = film_seed(image, film, knee, i % gw, i / gw);
++                    film.core * m * c[k]
++                } else {
++                    0.0
++                };
++                plane[i] = (combined - core).max(0.0) * film.tint[k];
++            }
++        }
++    }
++    let mut diff: [Vec<f32>; 3] = Default::default();
++    if diffusion {
++        let (tight, wide) = radius(film.diffusion_radius);
++        for (k, plane) in diff.iter_mut().enumerate() {
++            *plane = vec![0.0f32; n];
++            fill_diffusion_source(plane, image, film, knee_d, k);
++            work.copy_from_slice(plane);
++            box_blur(plane, &mut scratch, gw, gh, tight);
++            box_blur(plane, &mut scratch, gw, gh, tight);
++            box_blur(&mut work, &mut scratch, gw, gh, wide);
++            box_blur(&mut work, &mut scratch, gw, gh, wide);
++            for i in 0..n {
++                plane[i] = 0.6 * plane[i] + 0.4 * work[i];
++            }
++        }
++        // The roll-off reads the glow's luminance, so it takes all
++        // three channels: applied once they are combined, in place.
+         for i in 0..n {
+-            let combined = 0.6 * plane[i] + 0.4 * work[i];
+-            let core = if film.core > 0.0 {
+-                let (c, m) = film_seed(image, film, knee, i % gw, i / gw);
+-                film.core * m * c[k]
+-            } else {
+-                0.0
+-            };
+-            plane[i] = (combined - core).max(0.0) * film.tint[k];
++            let l = LUMA[0] * diff[0][i] + LUMA[1] * diff[1][i] + LUMA[2] * diff[2][i];
++            let over = (l - film.diffusion_threshold).max(0.0);
++            let roll = 1.0 - film.diffusion_rolloff * (over / (over + 0.5));
++            for plane in &mut diff {
++                plane[i] *= roll;
++            }
+         }
+     }
++    let peak = if diffusion { picture_peak(image) } else { 0.0 };
+     let [r, g, b] = out;
++    let [d_r, d_g, d_b] = diff;
+     Some(FilmGlow {
+         width: gw,
+         height: gh,
+         r,
+         g,
+         b,
++        d_r,
++        d_g,
++        d_b,
++        peak,
+     })
+ }
+ 
+@@ -600,16 +757,35 @@ fn screen_hdr(c: [f32; 3], h: [f32; 3]) -> [f32; 3] {
+     [0, 1, 2].map(|k| c[k] + h[k] * (1.0 - c[k]).clamp(0.0, 1.0))
+ }
+ 
+-/// S48: the halation stage on one developed linear pixel. A neutral plan,
+-/// or no glow for this pixel, is the input unchanged, bit for bit.
+-fn film_pixel(c: [f32; 3], film: &FilmPlan, glow: Option<[f32; 3]>) -> [f32; 3] {
++/// S48/S49: the linear-light film stage on one developed pixel: the
++/// halation's screen, the diffusion's screen, the diffusion's midtone
++/// lift, and the clamp to the frame's peak.
++///
++/// The kernels are non-negative (a masked, blurred source; a tint with
++/// no negative entry), and every term is added, so there is no ringing:
++/// a channel never goes below what it came in as, and the clamp only
++/// takes back what went over the frame's peak. The mask's smoothstep is
++/// zero at black, and the mid lift, `4t(1-t)` with `t` the smoothstep of
++/// the ORIGINAL pixel's luma, is zero at both black and white, so black
++/// is never crushed or lifted. A neutral plan, or no glow for this
++/// pixel, is the input unchanged, bit for bit.
++fn film_pixel(c: [f32; 3], film: &FilmPlan, glow: Option<FilmGlowSample>) -> [f32; 3] {
+     if !film.acts() {
+         return c;
+     }
+     let Some(glow) = glow else {
+         return c;
+     };
+-    screen_hdr(c, glow.map(|v| v * film.amount))
++    let mut out = screen_hdr(c, glow.halation.map(|v| v * film.amount));
++    if film.diffusion_amount > 0.005 {
++        out = screen_hdr(out, glow.diffusion.map(|v| v * film.diffusion_amount));
++        let y = LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
++        let t = smoothstep(0.0, 1.0, y);
++        let mid = 4.0 * t * (1.0 - t);
++        let lift = film.diffusion_mid_lift * film.diffusion_amount * 0.05 * mid;
++        out = out.map(|v| (v + lift).min(glow.peak));
++    }
++    out
+ }
+ 
+ /// S41: the optical finish on one encoded display pixel, formula for
+@@ -1720,7 +1896,7 @@ pub fn finish_pixel_display(
+     guide: Option<(f32, [f32; 2])>,
+     detail: Option<([f32; 5], &DetailMeta)>,
+     look: Option<&lut::Look>,
+-    film_glow: Option<[f32; 3]>,
++    film_glow: Option<FilmGlowSample>,
+ ) -> [f32; 3] {
+     // The masks' Detail first, from the develop's bands at this pixel,
+     // on the developed picture in the develop's white, as the develop
+@@ -3344,7 +3520,7 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
+                       y: usize,
+                       px: &[f32; 3],
+                       on: &mut Vec<(&'l Baked, f32)>,
+-                      film_glow: Option<[f32; 3]>|
++                      film_glow: Option<FilmGlowSample>|
+      -> ([f32; 3], Option<[f32; 3]>, f32) {
+         on.clear();
+         let mut g = None;
+@@ -9673,7 +9849,11 @@ mod s48_film_halation_tests {
+     #[test]
+     fn neutral_is_bit_exact() {
+         let c = [0.3, 0.6, 0.9];
+-        assert_eq!(film_pixel(c, &FilmPlan::NEUTRAL, Some([1.0, 2.0, 3.0])), c);
++        let glow = FilmGlowSample {
++            halation: [1.0, 2.0, 3.0],
++            ..Default::default()
++        };
++        assert_eq!(film_pixel(c, &FilmPlan::NEUTRAL, Some(glow)), c);
+         assert_eq!(film_pixel(c, &FilmPlan::NEUTRAL, None), c);
+         let global = Baked::global(&Edit::default(), Source::SCENE);
+         assert_eq!(global.film, FilmPlan::NEUTRAL);
+@@ -9704,19 +9884,19 @@ mod s48_film_halation_tests {
+         let glow = film_glow(&image, &plan(1.0, 0.5, 0.0)).expect("the pass runs");
+         // The point's block is centered between cx and cx + 1, so the
+         // symmetric pair is (cx - 8, cx + 9).
+-        let left = glow.at(cx - 8, cy);
++        let left = glow.at(cx - 8, cy).halation;
+         for other in [
+-            glow.at(cx + 9, cy),
+-            glow.at(cx, cy - 8),
+-            glow.at(cx, cy + 9),
++            glow.at(cx + 9, cy).halation,
++            glow.at(cx, cy - 8).halation,
++            glow.at(cx, cy + 9).halation,
+         ] {
+             for k in 0..3 {
+                 assert!((left[k] - other[k]).abs() < 1e-6, "{left:?} {other:?}");
+             }
+         }
+-        let near = lum(glow.at(cx + 2, cy));
+-        let mid = lum(glow.at(cx + 6, cy));
+-        let far = lum(glow.at(cx + 10, cy));
++        let near = lum(glow.at(cx + 2, cy).halation);
++        let mid = lum(glow.at(cx + 6, cy).halation);
++        let far = lum(glow.at(cx + 10, cy).halation);
+         assert!(near > mid && mid > far, "{near} {mid} {far}");
+     }
+ 
+@@ -9725,7 +9905,7 @@ mod s48_film_halation_tests {
+         let (image, cx, cy) = point_frame(512, 512);
+         let narrow = film_glow(&image, &plan(1.0, 0.1, 0.0)).unwrap();
+         let wide = film_glow(&image, &plan(1.0, 1.0, 0.0)).unwrap();
+-        assert!(lum(wide.at(cx + 8, cy)) > lum(narrow.at(cx + 8, cy)));
++        assert!(lum(wide.at(cx + 8, cy).halation) > lum(narrow.at(cx + 8, cy).halation));
+     }
+ 
+     #[test]
+@@ -9733,14 +9913,14 @@ mod s48_film_halation_tests {
+         let (image, cx, cy) = point_frame(128, 128);
+         let open = film_glow(&image, &plan(1.0, 0.5, 0.0)).unwrap();
+         let held = film_glow(&image, &plan(1.0, 0.5, 1.0)).unwrap();
+-        assert!(lum(held.at(cx, cy)) < lum(open.at(cx, cy)));
++        assert!(lum(held.at(cx, cy).halation) < lum(open.at(cx, cy).halation));
+     }
+ 
+     #[test]
+     fn the_tint_keeps_the_red_orange_direction() {
+         let (image, cx, cy) = point_frame(128, 128);
+         let glow = film_glow(&image, &plan(1.0, 0.5, 0.0)).unwrap();
+-        let c = glow.at(cx + 2, cy);
++        let c = glow.at(cx + 2, cy).halation;
+         assert!(c[0] > 0.0, "{c:?}");
+         assert!(c[0] >= c[1] && c[1] >= c[2], "{c:?}");
+     }
+@@ -9761,16 +9941,20 @@ mod s48_film_halation_tests {
+         let i = (py * 128 + px) * 3;
+         image.data[i..i + 3].fill(4.0);
+         let glow = film_glow(&image, &plan(1.0, 0.5, 0.0)).expect("the pass runs");
+-        let left = glow.at(56, 65);
++        let left = glow.at(56, 65).halation;
+         assert!(lum(left) > 0.0, "the odd point vanished: {left:?}");
+-        for other in [glow.at(73, 65), glow.at(65, 56), glow.at(65, 73)] {
++        for other in [
++            glow.at(73, 65).halation,
++            glow.at(65, 56).halation,
++            glow.at(65, 73).halation,
++        ] {
+             for k in 0..3 {
+                 assert!((left[k] - other[k]).abs() < 1e-6, "{left:?} {other:?}");
+             }
+         }
+-        let near = lum(glow.at(67, 65));
+-        let mid = lum(glow.at(71, 65));
+-        let far = lum(glow.at(75, 65));
++        let near = lum(glow.at(67, 65).halation);
++        let mid = lum(glow.at(71, 65).halation);
++        let far = lum(glow.at(75, 65).halation);
+         assert!(near > mid && mid > far, "{near} {mid} {far}");
+     }
+ 
+@@ -9800,4 +9984,208 @@ mod s48_film_halation_tests {
+         let after: f32 = plane.iter().sum();
+         assert!((after - before).abs() < 1e-5, "{before} {after}");
+     }
++
++    // S49: the diffusion stage.
++
++    /// The diffusion plan, halation off.
++    fn diffusion(
++        amount: f32,
++        radius: f32,
++        threshold: f32,
++        rolloff: f32,
++        mid_lift: f32,
++    ) -> FilmPlan {
++        FilmPlan::of(&greycard_edit::FilmEffects {
++            diffusion_amount: amount,
++            diffusion_threshold: threshold,
++            diffusion_radius: radius,
++            diffusion_rolloff: rolloff,
++            diffusion_mid_lift: mid_lift,
++            ..Default::default()
++        })
++    }
++
++    /// A smooth color ramp, dark at the top left.
++    fn ramp_frame(w: usize, h: usize) -> WorkingImage {
++        let mut image = WorkingImage::new(w, h);
++        for y in 0..h {
++            for x in 0..w {
++                let v = (x + y) as f32 / (w + h) as f32;
++                let i = (y * w + x) * 3;
++                image.data[i] = v * 0.8;
++                image.data[i + 1] = v * 0.5;
++                image.data[i + 2] = v * 0.3;
++            }
++        }
++        image
++    }
++
++    #[test]
++    fn diffusion_at_zero_is_neutral() {
++        let c = [0.3, 0.6, 0.9];
++        let glow = FilmGlowSample {
++            diffusion: [1.0; 3],
++            ..Default::default()
++        };
++        assert_eq!(film_pixel(c, &FilmPlan::NEUTRAL, Some(glow)), c);
++        // Its shaping fields act only through the amount.
++        let shaped = greycard_edit::FilmEffects {
++            diffusion_threshold: 0.1,
++            diffusion_radius: 0.9,
++            diffusion_rolloff: 0.9,
++            diffusion_mid_lift: 0.9,
++            diffusion_reuse_halation: true,
++            ..Default::default()
++        };
++        assert_eq!(FilmPlan::of(&shaped), FilmPlan::NEUTRAL);
++        let global = Baked::global(&Edit::default(), Source::SCENE);
++        assert_eq!(global.film, FilmPlan::NEUTRAL);
++    }
++
++    #[test]
++    fn a_black_frame_is_unchanged_by_diffusion() {
++        let image = WorkingImage::new(32, 32);
++        let film = diffusion(1.0, 0.5, 0.1, 0.5, 1.0);
++        let glow = film_glow(&image, &film).expect("the pass runs");
++        assert_eq!(glow.peak, 0.0);
++        for (x, y) in [(0, 0), (16, 16), (31, 31)] {
++            assert_eq!(film_pixel([0.0; 3], &film, Some(glow.at(x, y))), [0.0; 3]);
++        }
++    }
++
++    #[test]
++    fn the_diffusion_grows_with_its_amount() {
++        let image = ramp_frame(64, 48);
++        let base = diffusion(0.25, 0.5, 0.1, 0.5, 0.5);
++        let glow = film_glow(&image, &base).expect("the pass runs");
++        let change = |amount: f32| {
++            let film = FilmPlan {
++                diffusion_amount: amount,
++                ..base
++            };
++            let mut sum = 0.0f64;
++            for y in 0..image.height {
++                for x in 0..image.width {
++                    let c = image.pixel(x, y);
++                    let out = film_pixel(c, &film, Some(glow.at(x, y)));
++                    for k in 0..3 {
++                        sum += f64::from((out[k] - c[k]).abs());
++                    }
++                }
++            }
++            sum
++        };
++        let (quarter, half, full) = (change(0.25), change(0.5), change(1.0));
++        assert!(quarter > 0.0, "{quarter}");
++        assert!(quarter < half && half < full, "{quarter} {half} {full}");
++    }
++
++    #[test]
++    fn the_diffusion_never_darkens_and_adds_at_most_its_glow() {
++        let image = ramp_frame(64, 48);
++        let film = diffusion(1.0, 0.5, 0.1, 0.5, 1.0);
++        let glow = film_glow(&image, &film).expect("the pass runs");
++        let (mut sum_in, mut sum_out, mut sum_glow) = (0.0f64, 0.0f64, 0.0f64);
++        for y in 0..image.height {
++            for x in 0..image.width {
++                let c = image.pixel(x, y);
++                let s = glow.at(x, y);
++                let out = film_pixel(c, &film, Some(s));
++                for k in 0..3 {
++                    sum_in += f64::from(c[k]);
++                    sum_out += f64::from(out[k]);
++                    sum_glow += f64::from(s.diffusion[k]);
++                }
++            }
++        }
++        let n = (image.width * image.height * 3) as f64;
++        let (mean_in, mean_out, mean_glow) = (sum_in / n, sum_out / n, sum_glow / n);
++        assert!(mean_out >= mean_in, "{mean_in} {mean_out}");
++        assert!(
++            mean_out - mean_in <= mean_glow + 0.05,
++            "{mean_in} {mean_out} {mean_glow}"
++        );
++    }
++
++    #[test]
++    fn a_step_edge_stays_monotone_under_diffusion() {
++        let (w, h) = (64, 8);
++        let mut image = WorkingImage::new(w, h);
++        for y in 0..h {
++            for x in 0..w {
++                let v = if x < w / 2 { 0.02 } else { 0.4 };
++                let i = (y * w + x) * 3;
++                image.data[i..i + 3].fill(v);
++            }
++        }
++        let film = diffusion(1.0, 0.5, 0.1, 0.0, 0.5);
++        let glow = film_glow(&image, &film).expect("the pass runs");
++        let peak = glow.peak;
++        assert_eq!(peak, 0.4);
++        for y in 0..h {
++            let mut previous = [f32::NEG_INFINITY; 3];
++            for x in 0..w {
++                let c = image.pixel(x, y);
++                let out = film_pixel(c, &film, Some(glow.at(x, y)));
++                for k in 0..3 {
++                    assert!(out[k] >= 0.02 - 1e-6, "undershoot at {x},{y}: {out:?}");
++                    assert!(out[k] <= peak + 1e-6, "overshoot at {x},{y}: {out:?}");
++                    assert!(
++                        out[k] >= previous[k] - 1e-6,
++                        "not monotone at {x},{y}: {out:?} after {previous:?}"
++                    );
++                    previous[k] = out[k];
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn reuse_halation_is_the_halation_mask() {
++        let image = ramp_frame(96, 64);
++        let common = greycard_edit::FilmEffects {
++            halation_amount: 0.8,
++            halation_threshold: 0.2,
++            halation_radius: 0.5,
++            diffusion_amount: 0.8,
++            diffusion_radius: 0.5,
++            diffusion_rolloff: 0.0,
++            ..Default::default()
++        };
++        let reuse = FilmPlan::of(&greycard_edit::FilmEffects {
++            diffusion_threshold: 0.9,
++            diffusion_reuse_halation: true,
++            ..common
++        });
++        let own = FilmPlan::of(&greycard_edit::FilmEffects {
++            diffusion_threshold: 0.2,
++            ..common
++        });
++        let a = film_glow(&image, &reuse).expect("the pass runs");
++        let b = film_glow(&image, &own).expect("the pass runs");
++        for (x, y) in [(0, 0), (10, 10), (48, 32), (95, 63)] {
++            assert_eq!(a.at(x, y).diffusion, b.at(x, y).diffusion, "at {x},{y}");
++        }
++    }
++
++    #[test]
++    fn the_rolloff_lowers_the_brightest_glow() {
++        // A uniformly bright frame keeps the glow's luminance well over
++        // the threshold, where the roll-off has something to take.
++        let mut image = WorkingImage::new(32, 32);
++        image.data.fill(4.0);
++        let open = film_glow(&image, &diffusion(1.0, 0.5, 0.1, 0.0, 0.0)).unwrap();
++        let rolled = film_glow(&image, &diffusion(1.0, 0.5, 0.1, 0.9, 0.0)).unwrap();
++        let brightest = |g: &FilmGlow| {
++            (0..g.d_r.len())
++                .map(|i| lum([g.d_r[i], g.d_g[i], g.d_b[i]]))
++                .fold(0.0f32, f32::max)
++        };
++        assert!(
++            brightest(&rolled) < brightest(&open),
++            "{} {}",
++            brightest(&open),
++            brightest(&rolled)
++        );
++    }
+ }

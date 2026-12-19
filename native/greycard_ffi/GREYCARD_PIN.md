@@ -14,7 +14,7 @@
   `greycard-match`, `greycard-ui`, `greycard-slint`,
   `greycard-cli`, `greycard-bench`, `greycard-i18n-probe`, `ort-dylib`,
   `greycard-edit-io`, `greycard-version`
-- Patch series: `patches/0001` through `patches/0031`; `patches/README.md`
+- Patch series: `patches/0001` through `patches/0032`; `patches/README.md`
   lists each one and what it changes, and `docs/engine-swap/PATCH_REBASE.md`
   lists the ones a rebase applies to the vendored crates. `greycard-lens`
   is built with the `download` feature off, so no networking dependency is
