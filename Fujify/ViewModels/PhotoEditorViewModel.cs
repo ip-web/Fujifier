@@ -7446,7 +7446,31 @@ namespace Fujify.ViewModels
                     SavedRecipes.Add(new SavedFilmRecipeItem(r, filmName));
                 }
             }
+            SeedFilmStockPresets();
             RefreshModeFilteredSavedCollections();
+        }
+
+        /// <summary>
+        /// Area 2: inserts the built-in film-stock presets once per settings
+        /// file. The marker keeps a later launch from re-adding a preset the
+        /// user deleted, and an Id already in the list is never duplicated.
+        /// </summary>
+        private void SeedFilmStockPresets()
+        {
+            if (_settingsService == null || _settingsService.Settings.FilmPresetsSeeded) return;
+
+            var existing = new HashSet<string>(
+                SavedRecipes.Select(r => r.Model.Id), StringComparer.Ordinal);
+            foreach (SavedFilmRecipe preset in FilmStockPresets.Create())
+            {
+                if (!existing.Add(preset.Id)) continue;
+                string filmName = FilmOptions.FirstOrDefault(o => o.Id == preset.Parameters.FilmProfile)?.DisplayName
+                    ?? preset.Parameters.FilmProfile.ToString();
+                SavedRecipes.Add(new SavedFilmRecipeItem(preset, filmName));
+            }
+
+            _settingsService.Settings.FilmPresetsSeeded = true;
+            PersistSavedRecipes();
         }
 
         private void RefreshModeFilteredSavedCollections()

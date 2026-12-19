@@ -625,7 +625,7 @@ namespace Fujify.Localization
                 ["EditorFilmDiffusionRadius"] = "Diffusion Radius",
                 ["EditorFilmDiffusionRolloff"] = "Diffusion Rolloff",
                 ["EditorFilmDiffusionMidLift"] = "Diffusion Midtone Lift",
-                ["EditorFilmDiffusionReuseHalation"] = "Reuse Halation Glow",
+                ["EditorFilmDiffusionReuseHalation"] = "Reuse Halation Mask",
                 ["EditorFilmWbAmount"] = "WB Amount",
                 ["EditorFilmWbShadow"] = "WB Shadow",
                 ["EditorFilmWbHighlight"] = "WB Highlight",
