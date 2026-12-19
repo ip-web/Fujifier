@@ -33,8 +33,9 @@ namespace Fujify.Tests
     // the compare frame drops the finish. The linear-light film effects
     // ride the same seam: the halation slider clamps, marks the edit
     // changed, and the reset command restores every film default. The
-    // fake records the edit it would map, so none of this needs the
-    // native library.
+    // diffusion controls are the same: five sliders clamped to 0..100, a
+    // reuse toggle, and the same reset. The fake records the edit it
+    // would map, so none of this needs the native library.
     [Trait("Category", "Fast")]
     public class PhotoEditorOpticalVmTests
     {
@@ -123,6 +124,74 @@ namespace Fujify.Tests
             Assert.Equal(40f, edit.Film.HalationAmount);
             Assert.True(definition.IsModified(edit));
             Assert.True(vm.CanUndo);
+        }
+
+        [Fact]
+        public void FilmDiffusion_ClampsToTheZeroHundredRange()
+        {
+            var vm = CreateVm(out _, PathWithExtension());
+
+            AssertClamps(vm,
+                static (v, x) => v.FilmDiffusionAmount = x,
+                static v => v.FilmDiffusionAmount,
+                static e => e.Film.DiffusionAmount);
+            AssertClamps(vm,
+                static (v, x) => v.FilmDiffusionThreshold = x,
+                static v => v.FilmDiffusionThreshold,
+                static e => e.Film.DiffusionThreshold);
+            AssertClamps(vm,
+                static (v, x) => v.FilmDiffusionRadius = x,
+                static v => v.FilmDiffusionRadius,
+                static e => e.Film.DiffusionRadius);
+            AssertClamps(vm,
+                static (v, x) => v.FilmDiffusionRolloff = x,
+                static v => v.FilmDiffusionRolloff,
+                static e => e.Film.DiffusionRolloff);
+            AssertClamps(vm,
+                static (v, x) => v.FilmDiffusionMidLift = x,
+                static v => v.FilmDiffusionMidLift,
+                static e => e.Film.DiffusionMidLift);
+        }
+
+        [Fact]
+        public void FilmDiffusionReuseHalation_TogglesTheEditField()
+        {
+            var vm = CreateVm(out _, PathWithExtension());
+            Assert.False(vm.FilmDiffusionReuseHalation);
+            Assert.False(vm.SelectedPhoto!.EditParameters.Film.DiffusionReuseHalation);
+
+            vm.FilmDiffusionReuseHalation = true;
+            Assert.True(vm.FilmDiffusionReuseHalation);
+            Assert.True(vm.SelectedPhoto.EditParameters.Film.DiffusionReuseHalation);
+
+            vm.FilmDiffusionReuseHalation = false;
+            Assert.False(vm.FilmDiffusionReuseHalation);
+            Assert.False(vm.SelectedPhoto.EditParameters.Film.DiffusionReuseHalation);
+        }
+
+        [Fact]
+        public void ResetFilmEffectsCommand_RestoresTheDiffusionDefaults()
+        {
+            var vm = CreateVm(out _, PathWithExtension());
+            vm.FilmDiffusionAmount = 40f;
+            vm.FilmDiffusionThreshold = 10f;
+            vm.FilmDiffusionRadius = 70f;
+            vm.FilmDiffusionRolloff = 30f;
+            vm.FilmDiffusionMidLift = 25f;
+            vm.FilmDiffusionReuseHalation = true;
+            EditControlDefinition definition =
+                EditControlCatalog.Get(EditControlGroup.FilmEffects);
+            Assert.True(definition.IsModified(vm.SelectedPhoto!.EditParameters));
+
+            vm.ResetFilmEffectsCommand.Execute(null);
+
+            Assert.Equal(0f, vm.FilmDiffusionAmount);
+            Assert.Equal(50f, vm.FilmDiffusionThreshold);
+            Assert.Equal(50f, vm.FilmDiffusionRadius);
+            Assert.Equal(50f, vm.FilmDiffusionRolloff);
+            Assert.Equal(0f, vm.FilmDiffusionMidLift);
+            Assert.False(vm.FilmDiffusionReuseHalation);
+            Assert.False(definition.IsModified(vm.SelectedPhoto.EditParameters));
         }
 
         [Fact]

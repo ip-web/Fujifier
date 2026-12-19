@@ -27,13 +27,15 @@ using Xunit;
 namespace Fujify.Tests
 {
     /// <summary>
-    /// S48: the GreyCard linear-light film stage. A default film section
-    /// must leave the default render untouched, the halation amount must
-    /// change the picture and grow monotonically, a wider radius must
-    /// spread the halo further, the core must take the source back down,
-    /// and a 100 % ROI tile must equal the crop of the full render (the
-    /// stage is whole-frame), and the neutral compare must ignore it.
-    /// Skips without the native library or a test RAW.
+    /// S48/S49: the GreyCard linear-light film stage. A default film
+    /// section must leave the default render untouched, the halation and
+    /// diffusion amounts must change the picture and grow monotonically, a
+    /// wider radius must spread the halo further, the core must take the
+    /// source back down, diffusion must stay under the frame's peak and
+    /// must not crush black, a 100 % ROI tile must equal the crop of the
+    /// full render (the stage is whole-frame) for both effects, and the
+    /// neutral compare must ignore it. Skips without the native library
+    /// or a test RAW.
     /// </summary>
     [Collection("RenderEngineContract")]
     [Trait("Category", "Native")]
@@ -157,6 +159,167 @@ namespace Fujify.Tests
             Assert.True(at100 > at50,
                 $"the mean |difference| from neutral must grow with the amount: " +
                 $"50 -> {at50:0.###}, 100 -> {at100:0.###}");
+        }
+
+        [Fact]
+        public async Task DiffusionAt100ChangesTheRender()
+        {
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            string? root = FindRepoRoot();
+            if (!TestRequirements.RepoRoot(_output, root)) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
+
+            var neutral = BaseEdit();
+            var diffusion = BaseEdit();
+            diffusion.Film.DiffusionAmount = 100f;
+
+            byte[] neutralFrame;
+            byte[] diffusionFrame;
+            await using (var engine = new GreyCardRenderEngine())
+            {
+                using IOpenImage image = await engine.OpenAsync(
+                    raw, new RenderOpenOptions(MaxEdge: 320));
+                float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
+                neutralFrame = await RenderAsync(engine, image, neutral, lift);
+                diffusionFrame = await RenderAsync(engine, image, diffusion, lift);
+            }
+            Assert.NotEqual(neutralFrame, diffusionFrame);
+        }
+
+        [Fact]
+        public async Task DiffusionIsMonotonicInAmount()
+        {
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            string? root = FindRepoRoot();
+            if (!TestRequirements.RepoRoot(_output, root)) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
+
+            var neutral = BaseEdit();
+            var half = BaseEdit();
+            half.Film.DiffusionAmount = 50f;
+            var full = BaseEdit();
+            full.Film.DiffusionAmount = 100f;
+
+            byte[] neutralFrame;
+            byte[] halfFrame;
+            byte[] fullFrame;
+            await using (var engine = new GreyCardRenderEngine())
+            {
+                using IOpenImage image = await engine.OpenAsync(
+                    raw, new RenderOpenOptions(MaxEdge: 320));
+                float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
+                neutralFrame = await RenderAsync(engine, image, neutral, lift);
+                halfFrame = await RenderAsync(engine, image, half, lift);
+                fullFrame = await RenderAsync(engine, image, full, lift);
+            }
+
+            double at50 = MeanAbsDiff(neutralFrame, halfFrame);
+            double at100 = MeanAbsDiff(neutralFrame, fullFrame);
+            _output.WriteLine(
+                $"mean |difference| from neutral: 50 -> {at50:0.####}, 100 -> {at100:0.####}");
+            Assert.True(at50 > 0,
+                $"diffusion at 50 must change the render, mean |difference| was {at50:0.###}");
+            Assert.True(at100 > at50,
+                $"the mean |difference| from neutral must grow with the amount: " +
+                $"50 -> {at50:0.###}, 100 -> {at100:0.###}");
+        }
+
+        [Fact]
+        public async Task DiffusionNeverExceedsTheFramePeak()
+        {
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            string? root = FindRepoRoot();
+            if (!TestRequirements.RepoRoot(_output, root)) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
+
+            // A steep tone curve makes the frame's peak and its blacks
+            // meaningful: the diffusion's clamp is at the picture's peak.
+            var neutral = HighContrastEdit();
+            var diffusion = HighContrastEdit();
+            diffusion.Film.DiffusionAmount = 100f;
+
+            byte[] neutralFrame;
+            byte[] diffusionFrame;
+            await using (var engine = new GreyCardRenderEngine())
+            {
+                using IOpenImage image = await engine.OpenAsync(
+                    raw, new RenderOpenOptions(MaxEdge: 320));
+                float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
+                neutralFrame = await RenderAsync(engine, image, neutral, lift);
+                diffusionFrame = await RenderAsync(engine, image, diffusion, lift);
+            }
+            Assert.NotEqual(neutralFrame, diffusionFrame);
+
+            int[] neutralMax = ChannelMax(neutralFrame);
+            int[] diffusionMax = ChannelMax(diffusionFrame);
+            _output.WriteLine(
+                $"channel max (B,G,R) neutral {neutralMax[0]},{neutralMax[1]},{neutralMax[2]} " +
+                $"diffusion {diffusionMax[0]},{diffusionMax[1]},{diffusionMax[2]}");
+            for (int c = 0; c < 3; c++)
+            {
+                Assert.True(diffusionMax[c] <= neutralMax[c] + 1,
+                    $"diffusion must not exceed the frame peak: channel {c} reached " +
+                    $"{diffusionMax[c]}, the neutral render's max was {neutralMax[c]}");
+            }
+        }
+
+        [Fact]
+        public async Task DiffusionDoesNotCrushBlacks()
+        {
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            string? root = FindRepoRoot();
+            if (!TestRequirements.RepoRoot(_output, root)) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
+
+            var neutral = BaseEdit();
+            var diffusion = BaseEdit();
+            diffusion.Film.DiffusionAmount = 100f;
+
+            int width;
+            int height;
+            byte[] neutralFrame;
+            byte[] diffusionFrame;
+            await using (var engine = new GreyCardRenderEngine())
+            {
+                using IOpenImage image = await engine.OpenAsync(
+                    raw, new RenderOpenOptions(MaxEdge: 320));
+                width = image.Width;
+                height = image.Height;
+                float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
+                neutralFrame = await RenderAsync(engine, image, neutral, lift);
+                diffusionFrame = await RenderAsync(engine, image, diffusion, lift);
+            }
+            Assert.NotEqual(neutralFrame, diffusionFrame);
+
+            int pixels = width * height;
+            var luma = new double[pixels];
+            for (int i = 0; i < pixels; i++) luma[i] = LumaAt(neutralFrame, i);
+            var order = new int[pixels];
+            for (int i = 0; i < pixels; i++) order[i] = i;
+            Array.Sort(order, (a, b) => luma[a].CompareTo(luma[b]));
+
+            int take = Math.Max(1, pixels / 100);
+            double minDelta = double.MaxValue;
+            double sumDelta = 0;
+            for (int k = 0; k < take; k++)
+            {
+                int i = order[k];
+                double delta = LumaAt(diffusionFrame, i) - luma[i];
+                minDelta = Math.Min(minDelta, delta);
+                sumDelta += delta;
+            }
+            double meanDelta = sumDelta / take;
+            _output.WriteLine(
+                $"darkest 1 % ({take} px): mean luma delta {meanDelta:0.###}, min {minDelta:0.###}");
+            Assert.True(minDelta >= -1,
+                $"diffusion must never darken the darkest neutral pixels: " +
+                $"the worst lost {-minDelta:0.##} luma");
+            Assert.True(meanDelta >= 0,
+                $"diffusion must not darken the darkest 1 % on average: mean delta {meanDelta:0.###}");
         }
 
         [Fact]
@@ -289,6 +452,73 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task DiffusionRoiEqualsCropOfFull()
+        {
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            string? root = FindRepoRoot();
+            if (!TestRequirements.RepoRoot(_output, root)) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
+
+            var edit = BaseEdit();
+            edit.Film.DiffusionAmount = 100f;
+            edit.Film.DiffusionReuseHalation = true;
+
+            byte[] expected;
+            byte[] tile;
+            await using (var engine = new GreyCardRenderEngine())
+            {
+                using IOpenImage image = await engine.OpenAsync(
+                    raw, new RenderOpenOptions(MaxEdge: 320));
+                float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
+                byte[] full = await RenderAsync(engine, image, edit, lift);
+                int roiX = image.Width / 4;
+                int roiY = image.Height / 4;
+                int roiW = Math.Max(2, image.Width / 2);
+                int roiH = Math.Max(2, image.Height / 2);
+                expected = Crop(full, image.Width, roiX, roiY, roiW, roiH);
+                tile = await RenderAsync(
+                    engine, image, edit, lift,
+                    new RenderPreviewRequest(
+                        TargetWidth: roiW,
+                        TargetHeight: roiH,
+                        RoiX: roiX,
+                        RoiY: roiY,
+                        RoiW: roiW,
+                        RoiH: roiH));
+            }
+            Assert.Equal(expected, tile);
+        }
+
+        [Fact]
+        public async Task DiffusionWithReuseAndHalationActiveStillChangesTheRender()
+        {
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            string? root = FindRepoRoot();
+            if (!TestRequirements.RepoRoot(_output, root)) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
+
+            var neutral = BaseEdit();
+            var reuse = BaseEdit();
+            reuse.Film.HalationAmount = 80f;
+            reuse.Film.DiffusionAmount = 100f;
+            reuse.Film.DiffusionReuseHalation = true;
+
+            byte[] neutralFrame;
+            byte[] reuseFrame;
+            await using (var engine = new GreyCardRenderEngine())
+            {
+                using IOpenImage image = await engine.OpenAsync(
+                    raw, new RenderOpenOptions(MaxEdge: 320));
+                float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
+                neutralFrame = await RenderAsync(engine, image, neutral, lift);
+                reuseFrame = await RenderAsync(engine, image, reuse, lift);
+            }
+            Assert.NotEqual(neutralFrame, reuseFrame);
+        }
+
+        [Fact]
         public async Task CompareIsUnaffected()
         {
             if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
@@ -328,6 +558,19 @@ namespace Fujify.Tests
             FilmProfile = FilmProfileId.Provia,
             WhiteBalance = WhiteBalancePreset.AsShot
         };
+
+        /// <summary>A steep tone curve, so the frame has real highlights
+        /// and blacks for the diffusion's peak clamp and black guard.</summary>
+        private static RawEditParameters HighContrastEdit()
+        {
+            var edit = BaseEdit();
+            edit.Contrast = 100f;
+            edit.Highlights = -100f;
+            edit.Shadows = -100f;
+            edit.Whites = 100f;
+            edit.Blacks = -100f;
+            return edit;
+        }
 
         private static async Task<byte[]> RenderAsync(
             GreyCardRenderEngine engine,
@@ -433,6 +676,27 @@ namespace Fujify.Tests
                 }
             }
             return sum / Math.Max(1, count);
+        }
+
+        /// <summary>The luma of one BGRA pixel.</summary>
+        private static double LumaAt(byte[] bgra, int pixel)
+        {
+            int o = pixel * 4;
+            return 0.114 * bgra[o] + 0.587 * bgra[o + 1] + 0.299 * bgra[o + 2];
+        }
+
+        /// <summary>The largest value of each BGRA color channel, B, G, R.</summary>
+        private static int[] ChannelMax(byte[] bgra)
+        {
+            var max = new int[3];
+            for (int i = 0; i < bgra.Length; i += 4)
+            {
+                for (int c = 0; c < 3; c++)
+                {
+                    if (bgra[i + c] > max[c]) max[c] = bgra[i + c];
+                }
+            }
+            return max;
         }
 
         private static string? FindRepoRoot()
