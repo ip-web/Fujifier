@@ -236,9 +236,9 @@ namespace Fujify.Tests
             film.DiffusionRolloff = 30f;
             film.DiffusionMidLift = 25f;
             film.DiffusionReuseHalation = true;
-            film.WbAmount = 55f;
-            film.WbShadow = -20f;
-            film.WbHighlight = 30f;
+            vm.FilmWbAmount = 55f;
+            vm.FilmWbShadow = -20f;
+            vm.FilmWbHighlight = 30f;
             EditControlDefinition definition =
                 EditControlCatalog.Get(EditControlGroup.FilmEffects);
             Assert.True(definition.IsModified(vm.SelectedPhoto.EditParameters));
@@ -262,6 +262,9 @@ namespace Fujify.Tests
             Assert.True(film.IsNeutral);
             Assert.False(definition.IsModified(vm.SelectedPhoto.EditParameters));
             Assert.Equal(0f, vm.FilmHalationAmount);
+            Assert.Equal(0f, vm.FilmWbAmount);
+            Assert.Equal(0f, vm.FilmWbShadow);
+            Assert.Equal(0f, vm.FilmWbHighlight);
         }
 
         [Fact]

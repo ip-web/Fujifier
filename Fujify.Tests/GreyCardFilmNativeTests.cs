@@ -519,6 +519,123 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task WbCrossoverComposesWithTheGlobalWhiteBalance()
+        {
+            // The crossover is a diagonal gain in linear light, so it
+            // multiplies with the develop's white balance: it must neither
+            // replace it nor be replaced by it. All four renders differ.
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            string? root = FindRepoRoot();
+            if (!TestRequirements.RepoRoot(_output, root)) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
+
+            var plain = BaseEdit();
+            var globalWb = BaseEdit();
+            globalWb.WhiteBalance = WhiteBalancePreset.Custom;
+            globalWb.TemperatureKelvin = 7000f;
+            var crossover = BaseEdit();
+            crossover.Film.WbAmount = 60f;
+            crossover.Film.WbShadow = 40f;
+            crossover.Film.WbHighlight = 30f;
+            var both = BaseEdit();
+            both.WhiteBalance = WhiteBalancePreset.Custom;
+            both.TemperatureKelvin = 7000f;
+            both.Film.WbAmount = 60f;
+            both.Film.WbShadow = 40f;
+            both.Film.WbHighlight = 30f;
+
+            string[] names = { "plain", "global WB", "crossover", "both" };
+            var frames = new byte[names.Length][];
+            await using (var engine = new GreyCardRenderEngine())
+            {
+                using IOpenImage image = await engine.OpenAsync(
+                    raw, new RenderOpenOptions(MaxEdge: 320));
+                float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
+                frames[0] = await RenderAsync(engine, image, plain, lift);
+                frames[1] = await RenderAsync(engine, image, globalWb, lift);
+                frames[2] = await RenderAsync(engine, image, crossover, lift);
+                frames[3] = await RenderAsync(engine, image, both, lift);
+            }
+
+            for (int a = 0; a < frames.Length; a++)
+            {
+                for (int b = a + 1; b < frames.Length; b++)
+                {
+                    double diff = TotalAbsDiff(frames[a], frames[b]);
+                    _output.WriteLine($"{names[a]} vs {names[b]}: total |difference| {diff:0}");
+                    Assert.True(diff > 0,
+                        $"{names[a]} and {names[b]} must differ: the crossover " +
+                        $"neither replaces the global white balance nor is replaced by it");
+                }
+            }
+        }
+
+        [Fact]
+        public async Task WbCrossoverWarmsHighlightsAndCoolsShadows()
+        {
+            // A positive tint warms its end (red up, blue down) and a
+            // negative one cools it, so warming the highlights and cooling
+            // the shadows is highlight + and shadow -. The frame is high
+            // contrast so both ends are populated; its shadows are lifted
+            // because the crossover holds black exactly, so a crushed black
+            // end would have nothing to show. The comparison is the
+            // aggregate mean over the extreme 5 % of the pixels.
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            string? root = FindRepoRoot();
+            if (!TestRequirements.RepoRoot(_output, root)) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
+
+            var neutral = HighContrastEdit();
+            neutral.Shadows = 100f;
+            neutral.Blacks = 0f;
+            var wb = neutral.Clone();
+            wb.Film.WbAmount = 100f;
+            wb.Film.WbShadow = -60f;
+            wb.Film.WbHighlight = 60f;
+
+            int width;
+            int height;
+            byte[] neutralFrame;
+            byte[] wbFrame;
+            await using (var engine = new GreyCardRenderEngine())
+            {
+                using IOpenImage image = await engine.OpenAsync(
+                    raw, new RenderOpenOptions(MaxEdge: 320));
+                width = image.Width;
+                height = image.Height;
+                float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
+                neutralFrame = await RenderAsync(engine, image, neutral, lift);
+                wbFrame = await RenderAsync(engine, image, wb, lift);
+            }
+            Assert.NotEqual(neutralFrame, wbFrame);
+
+            int pixels = width * height;
+            var luma = new double[pixels];
+            for (int i = 0; i < pixels; i++) luma[i] = LumaAt(neutralFrame, i);
+            var order = new int[pixels];
+            for (int i = 0; i < pixels; i++) order[i] = i;
+            Array.Sort(order, (a, b) => luma[a].CompareTo(luma[b]));
+
+            int take = Math.Max(1, pixels * 5 / 100);
+            double darkNeutral = MeanRedMinusBlue(neutralFrame, order, 0, take);
+            double darkWb = MeanRedMinusBlue(wbFrame, order, 0, take);
+            double brightNeutral = MeanRedMinusBlue(neutralFrame, order, pixels - take, take);
+            double brightWb = MeanRedMinusBlue(wbFrame, order, pixels - take, take);
+            _output.WriteLine(
+                $"mean R-B of the darkest 5 % ({take} px): neutral {darkNeutral:0.###} -> {darkWb:0.###}; " +
+                $"brightest 5 %: neutral {brightNeutral:0.###} -> {brightWb:0.###}");
+
+            Assert.True(brightWb - brightNeutral > 0,
+                $"the highlight tint must warm the brightest 5 %: " +
+                $"R-B {brightNeutral:0.###} -> {brightWb:0.###}");
+            Assert.True(darkWb - darkNeutral < 0,
+                $"the shadow tint must cool the darkest 5 %: " +
+                $"R-B {darkNeutral:0.###} -> {darkWb:0.###}");
+        }
+
+        [Fact]
         public async Task WbCrossoverRoiEqualsCropOfFull()
         {
             // The crossover is pointwise: unlike the glow it does not force
@@ -753,6 +870,18 @@ namespace Fujify.Tests
         {
             int o = pixel * 4;
             return 0.114 * bgra[o] + 0.587 * bgra[o + 1] + 0.299 * bgra[o + 2];
+        }
+
+        /// <summary>The mean red minus blue of a run of BGRA pixels.</summary>
+        private static double MeanRedMinusBlue(byte[] bgra, int[] order, int start, int count)
+        {
+            double sum = 0;
+            for (int k = start; k < start + count; k++)
+            {
+                int o = order[k] * 4;
+                sum += bgra[o + 2] - bgra[o];
+            }
+            return sum / count;
         }
 
         /// <summary>The largest value of each BGRA color channel, B, G, R.</summary>
