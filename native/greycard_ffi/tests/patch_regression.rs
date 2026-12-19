@@ -722,3 +722,21 @@ fn patch_0032_diffusion_markers_remain() {
         "0032 patch lost its marker"
     );
 }
+
+#[test]
+fn patch_0033_wb_crossover_markers_remain() {
+    let finish = read("native/vendor/greycard/crates/greycard-render/src/finish.rs");
+    for marker in [
+        "pub wb_amount: f32",
+        "pub wb_shadow: f32",
+        "pub wb_highlight: f32",
+        "fn wb_crossover(",
+        "if film.wb_amount > 0.005 {",
+    ] {
+        assert!(finish.contains(marker), "0033 lost: {marker}");
+    }
+    assert!(
+        patch("0033-wb-crossover.patch").contains("fn wb_crossover("),
+        "0033 patch lost its marker"
+    );
+}

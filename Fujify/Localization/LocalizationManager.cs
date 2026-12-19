@@ -626,6 +626,9 @@ namespace Fujify.Localization
                 ["EditorFilmDiffusionRolloff"] = "Diffusion Rolloff",
                 ["EditorFilmDiffusionMidLift"] = "Diffusion Midtone Lift",
                 ["EditorFilmDiffusionReuseHalation"] = "Reuse Halation Glow",
+                ["EditorFilmWbAmount"] = "WB Amount",
+                ["EditorFilmWbShadow"] = "WB Shadow",
+                ["EditorFilmWbHighlight"] = "WB Highlight",
                 ["EditorCalibration"] = "CALIBRATION",
                 ["EditorCalShadowTint"] = "Shadow Tint",
                 ["EditorCalRedHue"] = "Red Primary Hue",
@@ -1542,6 +1545,9 @@ namespace Fujify.Localization
             fr["EditorFilmDiffusionRolloff"] = "Atténuation de la diffusion";
             fr["EditorFilmDiffusionMidLift"] = "Relèvement des tons moyens";
             fr["EditorFilmDiffusionReuseHalation"] = "Réutiliser le halo d'halation";
+            fr["EditorFilmWbAmount"] = "Intensité de la balance des blancs";
+            fr["EditorFilmWbShadow"] = "Ombres de la balance des blancs";
+            fr["EditorFilmWbHighlight"] = "Hautes lumières de la balance des blancs";
             fr["EditorGrainAmount"] = "Quantité de grain";
             fr["EditorGrainRoughness"] = "Rugosité";
             fr["EditorGcOutputSharpen"] = "Netteté de sortie";
@@ -2284,6 +2290,9 @@ namespace Fujify.Localization
             es["EditorFilmDiffusionRolloff"] = "Atenuación de la difusión";
             es["EditorFilmDiffusionMidLift"] = "Elevación de medios tonos";
             es["EditorFilmDiffusionReuseHalation"] = "Reutilizar el halo de halación";
+            es["EditorFilmWbAmount"] = "Cantidad de balance de blancos";
+            es["EditorFilmWbShadow"] = "Sombras del balance de blancos";
+            es["EditorFilmWbHighlight"] = "Altas luces del balance de blancos";
             es["EditorGrainAmount"] = "Cantidad de grano";
             es["EditorGrainRoughness"] = "Rugosidad";
             es["EditorGcOutputSharpen"] = "Nitidez de salida";
@@ -3026,6 +3035,9 @@ namespace Fujify.Localization
             de["EditorFilmDiffusionRolloff"] = "Diffusions-Abblendung";
             de["EditorFilmDiffusionMidLift"] = "Mitteltöne anheben";
             de["EditorFilmDiffusionReuseHalation"] = "Halationsglühen wiederverwenden";
+            de["EditorFilmWbAmount"] = "Weißabgleich-Menge";
+            de["EditorFilmWbShadow"] = "Weißabgleich-Schatten";
+            de["EditorFilmWbHighlight"] = "Weißabgleich-Lichter";
             de["EditorGrainAmount"] = "Kornmenge";
             de["EditorGrainRoughness"] = "Rauheit";
             de["EditorGcOutputSharpen"] = "Ausgabeschärfung";

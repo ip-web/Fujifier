@@ -285,11 +285,22 @@ vendored tree is the copy's current state with these patches already applied.
   clamp to the picture's peak channel. Both glows are non-negative, so
   the stage cannot ring or crush black. The FFI and the ABI are
   unchanged: `FilmEffects::spatial_active` already gates the diffusion.
+- `0033-wb-crossover.patch` — S50. The vendored `greycard-render` gains
+  the linear-light white-balance crossover, last in the film stage: the
+  three `FilmPlan` fields clamped (`wb_amount` 0..1, `wb_shadow` and
+  `wb_highlight` -1..1) and `acts` extended by `wb_amount`; a pointwise
+  red/blue split weighted by the pixel's log2 luminance about mid grey,
+  applied as a gain normalized to the pixel's own luminance so the
+  stage preserves luminance exactly, composes (`T(a)T(b) = T(a+b)`) and
+  inverts (`T(d)T(-d) = identity`). `spatial` stays the glow only, so
+  the FFI's whole-frame gates and the ABI are unchanged. The C#
+  `WbShiftRed/Blue` recipe shift is untouched: this is a separate
+  control.
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013, 0014, 0015,
 0016, 0017, 0018, 0019, 0020, 0021, 0022, 0023, 0024, 0025, 0026, 0027, 0028,
-0029, 0030, 0031 or 0032 loses its marker on an upstream bump. 0003,
+0029, 0030, 0031, 0032 or 0033 loses its marker on an upstream bump. 0003,
 0007, 0008, 0009, 0011, 0012, 0015 and 0017 are the FFI itself and are
 covered by their exports and markers; 0013, 0014, 0018, 0019, 0020, 0021, 0022 and
 0023 carry both vendored-crate and FFI changes.

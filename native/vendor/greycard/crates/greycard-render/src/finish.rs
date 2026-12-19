@@ -52,14 +52,14 @@ impl Optics {
     }
 }
 
-/// S48/S49: the linear-light film plan, the halation and diffusion
-/// stages' share of the edit's [`FilmEffects`], read on the developed
-/// picture before the display curve. Clamped once, as [`Optics`] is,
-/// and neutral (all zero) when both effects are off, so a neutral plan
-/// is an exact no-op. The radius is a fraction of the finished frame's
-/// short edge, so a small fit preview quantises it to a one-pixel
-/// kernel and shows no radius difference; the export and the 100 %
-/// view do.
+/// S48/S49/S50: the linear-light film plan, the halation, diffusion and
+/// white-balance crossover stages' share of the edit's [`FilmEffects`],
+/// read on the developed picture before the display curve. Clamped
+/// once, as [`Optics`] is, and neutral (all zero) when every effect is
+/// off, so a neutral plan is an exact no-op. The radius is a fraction of
+/// the finished frame's short edge, so a small fit preview quantises it
+/// to a one-pixel kernel and shows no radius difference; the export and
+/// the 100 % view do.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct FilmPlan {
     /// The halation glow's strength, 0..1.
@@ -88,6 +88,13 @@ pub struct FilmPlan {
     /// Whether the diffusion seeds from the halation's mask instead of
     /// its own.
     pub diffusion_reuse_halation: bool,
+    /// S50: the white-balance crossover's strength, 0..1.
+    pub wb_amount: f32,
+    /// The shadow end's tint, -1..1: positive warms it (red up, blue
+    /// down), negative cools it.
+    pub wb_shadow: f32,
+    /// The highlight end's tint, -1..1, as the shadow end's.
+    pub wb_highlight: f32,
 }
 
 impl FilmPlan {
@@ -104,15 +111,19 @@ impl FilmPlan {
         diffusion_rolloff: 0.0,
         diffusion_mid_lift: 0.0,
         diffusion_reuse_halation: false,
+        wb_amount: 0.0,
+        wb_shadow: 0.0,
+        wb_highlight: 0.0,
     };
 
     /// The plan from the edit's film section, each field held to its
     /// slider's ends. The shaping fields act only through their amount,
-    /// so with both amounts off the plan is neutral whatever they hold.
+    /// so with every amount off the plan is neutral whatever they hold.
     pub fn of(f: &FilmEffects) -> Self {
         let amount = f.halation_amount.clamp(0.0, 1.0);
         let diffusion_amount = f.diffusion_amount.clamp(0.0, 1.0);
-        if amount <= 0.005 && diffusion_amount <= 0.005 {
+        let wb_amount = f.wb_amount.clamp(0.0, 1.0);
+        if amount <= 0.005 && diffusion_amount <= 0.005 && wb_amount <= 0.005 {
             return Self::NEUTRAL;
         }
         Self {
@@ -127,19 +138,23 @@ impl FilmPlan {
             diffusion_rolloff: f.diffusion_rolloff.clamp(0.0, 1.0),
             diffusion_mid_lift: f.diffusion_mid_lift.clamp(0.0, 1.0),
             diffusion_reuse_halation: f.diffusion_reuse_halation,
+            wb_amount,
+            wb_shadow: f.wb_shadow.clamp(-1.0, 1.0),
+            wb_highlight: f.wb_highlight.clamp(-1.0, 1.0),
         }
     }
 
-    /// Whether the film stage acts at all. The white-balance crossover
-    /// (stage 5) joins this test with its own field when it lands.
+    /// Whether the film stage acts at all: a glow or the white-balance
+    /// crossover.
     pub fn acts(&self) -> bool {
-        self.amount > 0.005 || self.diffusion_amount > 0.005
+        self.spatial() || self.wb_amount > 0.005
     }
 
-    /// Whether the glow pass is needed: both effects are spatial, so it
-    /// is the same test.
+    /// Whether the glow pass is needed: the halation and the diffusion
+    /// are the spatial effects. The crossover is pointwise, so it never
+    /// asks for a whole-frame pass of its own.
     pub fn spatial(&self) -> bool {
-        self.acts()
+        self.amount > 0.005 || self.diffusion_amount > 0.005
     }
 }
 
@@ -757,9 +772,66 @@ fn screen_hdr(c: [f32; 3], h: [f32; 3]) -> [f32; 3] {
     [0, 1, 2].map(|k| c[k] + h[k] * (1.0 - c[k]).clamp(0.0, 1.0))
 }
 
-/// S48/S49: the linear-light film stage on one developed pixel: the
+/// S50: the white-balance crossover's gain on one developed pixel: a
+/// red/blue split whose strength follows the pixel's place on a log2
+/// scale about mid grey, so the shadow end (two stops under and below)
+/// and the highlight end (two stops over and above) take their tints
+/// independently and mid grey takes neither.
+///
+/// Three properties hold exactly, and the gain is shaped for them:
+///
+/// - **Luminance is preserved.** A per-channel gain changes the
+///   luminance of a colored pixel, so the gain's luminance is divided out
+///   against the pixel's own: `LUMA·T(c) == LUMA·c` for every color, not
+///   only for a neutral one.
+/// - **The stage composes.** Applying the gain of `a` and then of `b` is
+///   applying `a + b`: the weights read the luminance, which the stage
+///   leaves where it was, and the gains multiply,
+///   `g(a)·g(b) = g(a + b)`, with the normalization cancelling exactly.
+/// - **It inverts.** The gain of `-d` is the reciprocal of `d`'s, so
+///   `T(d)` then `T(-d)` is the identity.
+///
+/// Every gain is positive for a pixel with positive luminance. The
+/// crossover is a diagonal gain in linear light, so it multiplies with
+/// the global white balance the develop already applied, without
+/// sharing its control: the Fujifilm `WbShiftRed/Blue` recipe shift stays
+/// its own temperature/tint mapping in the C# side.
+fn wb_crossover(c: [f32; 3], film: &FilmPlan) -> [f32; 3] {
+    let y = (LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2]).max(0.0);
+    let u = (y.max(1e-6) / MID_GREY).log2();
+    let ws = 1.0 - smoothstep(-2.0, 0.0, u);
+    let wh = smoothstep(0.0, 2.0, u);
+    let d = film.wb_amount * (film.wb_shadow * ws + film.wb_highlight * wh);
+    if d == 0.0 {
+        return c;
+    }
+    let gain = [2f32.powf(0.5 * d), 1.0, 2f32.powf(-0.5 * d)];
+    // The luminance before and after the bare gain: their ratio is what
+    // the gain does to THIS pixel, and dividing it out is what holds the
+    // luminance exactly. (Dividing by the gain's own weighted mean would
+    // hold it only for a neutral color.)
+    let y_in = LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
+    let y_gained =
+        LUMA[0] * c[0] * gain[0] + LUMA[1] * c[1] * gain[1] + LUMA[2] * c[2] * gain[2];
+    let norm = if y_in > 0.0 && y_gained > 0.0 {
+        y_gained / y_in
+    } else {
+        // Nothing to hold (black, or a color whose luminance is not
+        // positive): fall back to the gain's weighted mean, which is the
+        // identity's normalization at d = 0.
+        LUMA[0] * gain[0] + LUMA[1] * gain[1] + LUMA[2] * gain[2]
+    };
+    [
+        c[0] * gain[0] / norm,
+        c[1] * gain[1] / norm,
+        c[2] * gain[2] / norm,
+    ]
+}
+
+/// S48/S49/S50: the linear-light film stage on one developed pixel: the
 /// halation's screen, the diffusion's screen, the diffusion's midtone
-/// lift, and the clamp to the frame's peak.
+/// lift, the clamp to the frame's peak, and last the white-balance
+/// crossover.
 ///
 /// The kernels are non-negative (a masked, blurred source; a tint with
 /// no negative entry), and every term is added, so there is no ringing:
@@ -767,23 +839,28 @@ fn screen_hdr(c: [f32; 3], h: [f32; 3]) -> [f32; 3] {
 /// takes back what went over the frame's peak. The mask's smoothstep is
 /// zero at black, and the mid lift, `4t(1-t)` with `t` the smoothstep of
 /// the ORIGINAL pixel's luma, is zero at both black and white, so black
-/// is never crushed or lifted. A neutral plan, or no glow for this
-/// pixel, is the input unchanged, bit for bit.
+/// is never crushed or lifted. The crossover is pointwise and comes last,
+/// after both glows. A neutral plan is the input unchanged, bit for bit;
+/// with no glow for this pixel the spatial stages add nothing (as they
+/// always did) and the crossover still acts.
 fn film_pixel(c: [f32; 3], film: &FilmPlan, glow: Option<FilmGlowSample>) -> [f32; 3] {
     if !film.acts() {
         return c;
     }
-    let Some(glow) = glow else {
-        return c;
-    };
-    let mut out = screen_hdr(c, glow.halation.map(|v| v * film.amount));
-    if film.diffusion_amount > 0.005 {
-        out = screen_hdr(out, glow.diffusion.map(|v| v * film.diffusion_amount));
-        let y = LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
-        let t = smoothstep(0.0, 1.0, y);
-        let mid = 4.0 * t * (1.0 - t);
-        let lift = film.diffusion_mid_lift * film.diffusion_amount * 0.05 * mid;
-        out = out.map(|v| (v + lift).min(glow.peak));
+    let mut out = c;
+    if let Some(glow) = glow {
+        out = screen_hdr(out, glow.halation.map(|v| v * film.amount));
+        if film.diffusion_amount > 0.005 {
+            out = screen_hdr(out, glow.diffusion.map(|v| v * film.diffusion_amount));
+            let y = LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
+            let t = smoothstep(0.0, 1.0, y);
+            let mid = 4.0 * t * (1.0 - t);
+            let lift = film.diffusion_mid_lift * film.diffusion_amount * 0.05 * mid;
+            out = out.map(|v| (v + lift).min(glow.peak));
+        }
+    }
+    if film.wb_amount > 0.005 {
+        out = wb_crossover(out, film);
     }
     out
 }
@@ -10186,6 +10263,209 @@ mod s48_film_halation_tests {
             "{} {}",
             brightest(&open),
             brightest(&rolled)
+        );
+    }
+
+    // S50: the white-balance crossover.
+
+    /// The crossover plan, the glow off.
+    fn crossover(amount: f32, shadow: f32, highlight: f32) -> FilmPlan {
+        FilmPlan::of(&greycard_edit::FilmEffects {
+            wb_amount: amount,
+            wb_shadow: shadow,
+            wb_highlight: highlight,
+            ..Default::default()
+        })
+    }
+
+    /// The crossover on one color, without a glow: the stage is
+    /// pointwise, so it needs none.
+    fn wb(c: [f32; 3], amount: f32, shadow: f32, highlight: f32) -> [f32; 3] {
+        film_pixel(c, &crossover(amount, shadow, highlight), None)
+    }
+
+    #[test]
+    fn the_crossover_at_zero_is_bit_exact() {
+        for c in [
+            [0.3, 0.6, 0.9],
+            [0.02, 0.02, 0.02],
+            [0.8, 0.2, 0.05],
+            [0.0; 3],
+        ] {
+            assert_eq!(wb(c, 0.0, 1.0, -1.0), c);
+            // With a glow beside it, a neutral plan is still the input.
+            let glow = FilmGlowSample {
+                halation: [1.0, 2.0, 3.0],
+                diffusion: [3.0, 2.0, 1.0],
+                peak: 3.0,
+            };
+            assert_eq!(film_pixel(c, &FilmPlan::NEUTRAL, Some(glow)), c);
+        }
+        // The tints act only through the amount.
+        let shaped = greycard_edit::FilmEffects {
+            wb_shadow: -1.0,
+            wb_highlight: 1.0,
+            ..Default::default()
+        };
+        assert_eq!(FilmPlan::of(&shaped), FilmPlan::NEUTRAL);
+        // An amount under the threshold is off, and an acting amount
+        // with both tints at zero changes nothing either.
+        assert_eq!(
+            FilmPlan::of(&greycard_edit::FilmEffects {
+                wb_amount: 0.005,
+                ..Default::default()
+            }),
+            FilmPlan::NEUTRAL
+        );
+        let flat = crossover(1.0, 0.0, 0.0);
+        for c in [[0.3, 0.6, 0.9], [0.02, 0.02, 0.02], [0.8, 0.2, 0.05]] {
+            assert_eq!(film_pixel(c, &flat, None), c);
+        }
+        let global = Baked::global(&Edit::default(), Source::SCENE);
+        assert_eq!(global.film, FilmPlan::NEUTRAL);
+    }
+
+    #[test]
+    fn positive_tints_warm_and_negative_cool_both_ends() {
+        let dark = [0.02, 0.02, 0.02];
+        let bright = [0.8, 0.8, 0.8];
+        // Positive warms: red up, blue down, at each end.
+        let warm = wb(dark, 1.0, 1.0, 0.0);
+        assert!(warm[0] > dark[0] && warm[2] < dark[2], "{warm:?}");
+        let warm = wb(bright, 1.0, 0.0, 1.0);
+        assert!(warm[0] > bright[0] && warm[2] < bright[2], "{warm:?}");
+        // Negative reverses it.
+        let cool = wb(dark, 1.0, -1.0, 0.0);
+        assert!(cool[0] < dark[0] && cool[2] > dark[2], "{cool:?}");
+        let cool = wb(bright, 1.0, 0.0, -1.0);
+        assert!(cool[0] < bright[0] && cool[2] > bright[2], "{cool:?}");
+    }
+
+    #[test]
+    fn the_shadow_and_highlight_ends_move_independently_and_oppositely() {
+        let dark = [0.02, 0.02, 0.02];
+        let bright = [0.8, 0.8, 0.8];
+        // A dark color is past the shadow end: the highlight tint does
+        // not reach it.
+        assert_eq!(wb(dark, 1.0, 1.0, 1.0), wb(dark, 1.0, 1.0, -1.0));
+        // A bright one is past the highlight end: the shadow tint does
+        // not reach it.
+        assert_eq!(wb(bright, 1.0, 1.0, 1.0), wb(bright, 1.0, -1.0, 1.0));
+        // With opposite tints the two ends go opposite ways: the shadows
+        // warm while the highlights cool.
+        let shadowed = wb(dark, 1.0, 1.0, -1.0);
+        let lit = wb(bright, 1.0, 1.0, -1.0);
+        assert!(shadowed[0] > dark[0] && shadowed[2] < dark[2], "{shadowed:?}");
+        assert!(lit[0] < bright[0] && lit[2] > bright[2], "{lit:?}");
+    }
+
+    #[test]
+    fn the_crossover_preserves_luminance() {
+        for c in [
+            [0.02, 0.02, 0.02],
+            [0.18, 0.18, 0.18],
+            [0.3, 0.1, 0.05],
+            [0.6, 0.3, 0.1],
+            [1.0, 0.2, 0.05],
+            [0.05, 0.1, 0.3],
+        ] {
+            for plan in [
+                crossover(1.0, 1.0, 0.0),
+                crossover(1.0, 0.0, 1.0),
+                crossover(1.0, 1.0, -1.0),
+                crossover(1.0, -1.0, 1.0),
+                crossover(0.5, -0.4, 0.7),
+            ] {
+                let out = film_pixel(c, &plan, None);
+                assert!(
+                    (lum(out) - lum(c)).abs() < 1e-5,
+                    "{c:?} -> {out:?} at {plan:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_crossover_composes_and_inverts() {
+        for c in [
+            [0.02, 0.01, 0.005],
+            [0.1, 0.2, 0.05],
+            [0.18, 0.18, 0.18],
+            [0.5, 0.2, 0.1],
+            [0.8, 0.8, 0.8],
+            [0.9, 0.3, 0.05],
+        ] {
+            let (a, b) = (0.6, 0.4);
+            let ab = film_pixel(
+                film_pixel(c, &crossover(a, 1.0, -0.5), None),
+                &crossover(b, 1.0, -0.5),
+                None,
+            );
+            let sum = film_pixel(c, &crossover(a + b, 1.0, -0.5), None);
+            for k in 0..3 {
+                assert!((ab[k] - sum[k]).abs() < 1e-6, "{c:?} {ab:?} {sum:?}");
+            }
+            // The inverse: back to the source, within one 8-bit code.
+            let d = 0.9;
+            let inverted = film_pixel(
+                film_pixel(c, &crossover(d, -1.0, 1.0), None),
+                &crossover(d, 1.0, -1.0),
+                None,
+            );
+            for k in 0..3 {
+                assert!(
+                    (encode(inverted[k]) - encode(c[k])).abs() <= 1.0 / 255.0 + 1e-6,
+                    "{c:?} -> {inverted:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_crossover_composes_with_the_global_white_balance() {
+        // The develop's white balance as a warm diagonal gain (a matrix
+        // there; diagonal is enough to tell compose from replace).
+        let global = [[1.15, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.82]];
+        let c = [0.3, 0.2, 0.1];
+        let balanced = apply3(&global, c);
+        let plan = crossover(1.0, 1.0, 1.0);
+        let both = film_pixel(balanced, &plan, None);
+        let crossover_only = film_pixel(c, &plan, None);
+        for k in 0..3 {
+            assert!((both[k] - balanced[k]).abs() > 1e-6, "replaced the WB: {both:?}");
+            assert!(
+                (both[k] - crossover_only[k]).abs() > 1e-6,
+                "dropped the crossover: {both:?} {crossover_only:?}"
+            );
+        }
+        // Composed, the crossover still holds the balanced color's
+        // luminance: it rides on the global white balance, not over it.
+        assert!((lum(both) - lum(balanced)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_crossover_is_last_after_the_glows() {
+        let c = [0.2, 0.1, 0.05];
+        let glow = FilmGlowSample {
+            halation: [0.3, 0.2, 0.1],
+            diffusion: [0.1, 0.1, 0.05],
+            peak: 1.0,
+        };
+        let halation_only = FilmPlan {
+            amount: 0.5,
+            ..FilmPlan::NEUTRAL
+        };
+        let both = FilmPlan {
+            wb_amount: 1.0,
+            wb_shadow: 1.0,
+            wb_highlight: 1.0,
+            ..halation_only
+        };
+        let screened = film_pixel(c, &halation_only, Some(glow));
+        assert_ne!(screened, c, "the halation acts");
+        assert_eq!(
+            film_pixel(c, &both, Some(glow)),
+            wb_crossover(screened, &both)
         );
     }
 }
