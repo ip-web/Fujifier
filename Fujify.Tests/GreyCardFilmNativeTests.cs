@@ -491,6 +491,76 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public async Task WbCrossoverChangesTheRender()
+        {
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            string? root = FindRepoRoot();
+            if (!TestRequirements.RepoRoot(_output, root)) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
+
+            var neutral = BaseEdit();
+            var wb = BaseEdit();
+            wb.Film.WbAmount = 100f;
+            wb.Film.WbShadow = 80f;
+            wb.Film.WbHighlight = -60f;
+
+            byte[] neutralFrame;
+            byte[] wbFrame;
+            await using (var engine = new GreyCardRenderEngine())
+            {
+                using IOpenImage image = await engine.OpenAsync(
+                    raw, new RenderOpenOptions(MaxEdge: 320));
+                float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
+                neutralFrame = await RenderAsync(engine, image, neutral, lift);
+                wbFrame = await RenderAsync(engine, image, wb, lift);
+            }
+            Assert.NotEqual(neutralFrame, wbFrame);
+        }
+
+        [Fact]
+        public async Task WbCrossoverRoiEqualsCropOfFull()
+        {
+            // The crossover is pointwise: unlike the glow it does not force
+            // the whole-frame path, so a ROI tile is the crop of the full one.
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            string? root = FindRepoRoot();
+            if (!TestRequirements.RepoRoot(_output, root)) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
+
+            var edit = BaseEdit();
+            edit.Film.WbAmount = 100f;
+            edit.Film.WbShadow = 100f;
+            edit.Film.WbHighlight = -100f;
+
+            byte[] expected;
+            byte[] tile;
+            await using (var engine = new GreyCardRenderEngine())
+            {
+                using IOpenImage image = await engine.OpenAsync(
+                    raw, new RenderOpenOptions(MaxEdge: 320));
+                float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
+                byte[] full = await RenderAsync(engine, image, edit, lift);
+                int roiX = image.Width / 4;
+                int roiY = image.Height / 4;
+                int roiW = Math.Max(2, image.Width / 2);
+                int roiH = Math.Max(2, image.Height / 2);
+                expected = Crop(full, image.Width, roiX, roiY, roiW, roiH);
+                tile = await RenderAsync(
+                    engine, image, edit, lift,
+                    new RenderPreviewRequest(
+                        TargetWidth: roiW,
+                        TargetHeight: roiH,
+                        RoiX: roiX,
+                        RoiY: roiY,
+                        RoiW: roiW,
+                        RoiH: roiH));
+            }
+            Assert.Equal(expected, tile);
+        }
+
+        [Fact]
         public async Task DiffusionWithReuseAndHalationActiveStillChangesTheRender()
         {
             if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
