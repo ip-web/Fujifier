@@ -8,7 +8,8 @@ applied, and `0028` (the viewport's pass A cache and region) on top.
 buffer) is on top of that, and `0030` (the linear-light film effects'
 edit schema) on top of `0029`, and `0031` (the linear-light halation
 render stage) on top of `0030`, and `0032` (the linear-light diffusion
-render stage) on top of `0031`.
+render stage) on top of `0031`, and `0033` (the linear-light
+white-balance crossover) on top of `0032`.
 Patches `0003`, `0007`, `0008`, `0009`, `0011`, `0012`, `0015` and
 `0017` are FFI-only and are already in `native/greycard_ffi/src`.
 `0020` and `0021` also carry FFI plumbing: the viewport falls back to
