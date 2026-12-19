@@ -170,6 +170,32 @@ namespace Fujify.Tests
         }
 
         [Fact]
+        public void FilmWb_ClampsToItsRanges()
+        {
+            var vm = CreateVm(out _, PathWithExtension());
+
+            AssertClamps(vm,
+                static (v, x) => v.FilmWbAmount = x,
+                static v => v.FilmWbAmount,
+                static e => e.Film.WbAmount);
+
+            // The two tints are signed: -100..100.
+            vm.FilmWbShadow = -150f;
+            Assert.Equal(-100f, vm.FilmWbShadow);
+            Assert.Equal(-100f, vm.SelectedPhoto!.EditParameters.Film.WbShadow);
+            vm.FilmWbShadow = 150f;
+            Assert.Equal(100f, vm.FilmWbShadow);
+            Assert.Equal(100f, vm.SelectedPhoto.EditParameters.Film.WbShadow);
+
+            vm.FilmWbHighlight = -150f;
+            Assert.Equal(-100f, vm.FilmWbHighlight);
+            Assert.Equal(-100f, vm.SelectedPhoto.EditParameters.Film.WbHighlight);
+            vm.FilmWbHighlight = 150f;
+            Assert.Equal(100f, vm.FilmWbHighlight);
+            Assert.Equal(100f, vm.SelectedPhoto.EditParameters.Film.WbHighlight);
+        }
+
+        [Fact]
         public void ResetFilmEffectsCommand_RestoresTheDiffusionDefaults()
         {
             var vm = CreateVm(out _, PathWithExtension());

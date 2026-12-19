@@ -2797,6 +2797,27 @@
                             <CheckBox Classes="editor-check" IsChecked="{Binding FilmDiffusionReuseHalation}" Content="{loc:Loc EditorFilmDiffusionReuseHalation}"
                                       IsEnabled="{Binding Controls.FilmEffectsEnabled}" ToolTip.Tip="{Binding Controls.FilmEffectsReason}"/>
 
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorFilmWbAmount}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding FilmWbAmount, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding FilmWbAmount}"
+                                    IsEnabled="{Binding Controls.FilmEffectsEnabled}" ToolTip.Tip="{Binding Controls.FilmEffectsReason}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorFilmWbShadow}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding FilmWbShadow, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding FilmWbShadow}"
+                                    IsEnabled="{Binding Controls.FilmEffectsEnabled}" ToolTip.Tip="{Binding Controls.FilmEffectsReason}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorFilmWbHighlight}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding FilmWbHighlight, StringFormat='{}{0:+0;-0;0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="-100" Maximum="100" Value="{Binding FilmWbHighlight}"
+                                    IsEnabled="{Binding Controls.FilmEffectsEnabled}" ToolTip.Tip="{Binding Controls.FilmEffectsReason}"/>
+
                             <!-- Expanded Post-Crop Vignette Options -->
                             <StackPanel Spacing="6" Margin="6,2,0,4" IsVisible="{Binding HasVignetteEnabled}"
                                         IsEnabled="{Binding Controls.VignetteEnabled}">
