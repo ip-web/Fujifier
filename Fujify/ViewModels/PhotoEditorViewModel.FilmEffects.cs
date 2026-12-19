@@ -120,6 +120,30 @@ namespace Fujify.ViewModels
                 nameof(FilmDiffusionReuseHalation));
         }
 
+        public float FilmWbAmount
+        {
+            get => CurrentEdit.Film.WbAmount;
+            set => UpdateEditParam(
+                p => p.Film.WbAmount = Math.Clamp(value, 0f, 100f),
+                nameof(FilmWbAmount));
+        }
+
+        public float FilmWbShadow
+        {
+            get => CurrentEdit.Film.WbShadow;
+            set => UpdateEditParam(
+                p => p.Film.WbShadow = Math.Clamp(value, -100f, 100f),
+                nameof(FilmWbShadow));
+        }
+
+        public float FilmWbHighlight
+        {
+            get => CurrentEdit.Film.WbHighlight;
+            set => UpdateEditParam(
+                p => p.Film.WbHighlight = Math.Clamp(value, -100f, 100f),
+                nameof(FilmWbHighlight));
+        }
+
         private void ExecuteResetFilmEffects()
         {
             if (SelectedPhoto == null) return;
@@ -142,6 +166,9 @@ namespace Fujify.ViewModels
             OnPropertyChanged(nameof(FilmDiffusionRolloff));
             OnPropertyChanged(nameof(FilmDiffusionMidLift));
             OnPropertyChanged(nameof(FilmDiffusionReuseHalation));
+            OnPropertyChanged(nameof(FilmWbAmount));
+            OnPropertyChanged(nameof(FilmWbShadow));
+            OnPropertyChanged(nameof(FilmWbHighlight));
         }
     }
 }
