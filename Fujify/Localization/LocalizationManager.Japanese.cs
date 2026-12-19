@@ -53,7 +53,7 @@ namespace Fujify.Localization
                 ["EditorFilmDiffusionRadius"] = "拡散半径",
                 ["EditorFilmDiffusionRolloff"] = "拡散ロールオフ",
                 ["EditorFilmDiffusionMidLift"] = "中間調リフト",
-                ["EditorFilmDiffusionReuseHalation"] = "ハレーション光を再利用",
+                ["EditorFilmDiffusionReuseHalation"] = "ハレーションマスクを再利用",
                 ["EditorFilmWbAmount"] = "ホワイトバランス量",
                 ["EditorFilmWbShadow"] = "ホワイトバランスのシャドウ",
                 ["EditorFilmWbHighlight"] = "ホワイトバランスのハイライト",

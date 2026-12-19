@@ -53,7 +53,7 @@ namespace Fujify.Localization
                 ["EditorFilmDiffusionRadius"] = "Promień dyfuzji",
                 ["EditorFilmDiffusionRolloff"] = "Wycofanie dyfuzji",
                 ["EditorFilmDiffusionMidLift"] = "Podniesienie półtonów",
-                ["EditorFilmDiffusionReuseHalation"] = "Użyj ponownie poświaty halo",
+                ["EditorFilmDiffusionReuseHalation"] = "Użyj ponownie maski halo",
                 ["EditorFilmWbAmount"] = "Ilość balansu bieli",
                 ["EditorFilmWbShadow"] = "Cienie balansu bieli",
                 ["EditorFilmWbHighlight"] = "Światła balansu bieli",

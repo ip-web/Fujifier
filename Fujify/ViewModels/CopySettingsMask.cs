@@ -19,6 +19,7 @@
 
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json.Serialization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Fujify.Services.PhotoEditor;
 
@@ -29,6 +30,7 @@ namespace Fujify.ViewModels
         private bool _whiteBalance = true;
         private bool _tone = true;
         private bool _filmAndLut = true;
+        private bool? _filmEffects;
         private bool _colorEffects = true;
         private bool _hslMixer = true;
         private bool _pointColor = true;
@@ -43,7 +45,44 @@ namespace Fujify.ViewModels
 
         public bool WhiteBalance { get => _whiteBalance; set => SetProperty(ref _whiteBalance, value); }
         public bool Tone { get => _tone; set => SetProperty(ref _tone, value); }
-        public bool FilmAndLut { get => _filmAndLut; set => SetProperty(ref _filmAndLut, value); }
+        public bool FilmAndLut
+        {
+            get => _filmAndLut;
+            set
+            {
+                // A mask that never chose a film-effects value follows this
+                // one, so the checkbox must follow it on screen too.
+                if (SetProperty(ref _filmAndLut, value) && _filmEffects == null)
+                {
+                    OnPropertyChanged(nameof(FilmEffects));
+                }
+            }
+        }
+        /// <summary>The linear-light film effects (halation, diffusion and
+        /// the white-balance crossover). Its own group so a saved recipe can
+        /// carry just them without the film simulation or the LUT.</summary>
+        [JsonIgnore]
+        public bool FilmEffects
+        {
+            get => _filmEffects ?? FilmAndLut;
+            set
+            {
+                if ((_filmEffects ?? FilmAndLut) == value) return;
+                _filmEffects = value;
+                OnPropertyChanged();
+            }
+        }
+        /// <summary>The persisted form of <see cref="FilmEffects"/>. Null
+        /// means the mask predates the group: it keeps following
+        /// <see cref="FilmAndLut"/>, so an old mask copies the film block
+        /// exactly when it copied Film &amp; LUT. Omitted while null.</summary>
+        [JsonPropertyName("FilmEffects")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public bool? FilmEffectsSerialized
+        {
+            get => _filmEffects;
+            set => _filmEffects = value;
+        }
         public bool ColorEffects { get => _colorEffects; set => SetProperty(ref _colorEffects, value); }
         public bool HslMixer { get => _hslMixer; set => SetProperty(ref _hslMixer, value); }
         public bool PointColor { get => _pointColor; set => SetProperty(ref _pointColor, value); }
@@ -63,6 +102,7 @@ namespace Fujify.ViewModels
             WhiteBalance = value;
             Tone = value;
             FilmAndLut = value;
+            FilmEffects = value;
             ColorEffects = value;
             HslMixer = value;
             PointColor = value;
@@ -89,6 +129,9 @@ namespace Fujify.ViewModels
                 dst.CustomLutId = src.CustomLutId;
                 dst.LutStrength = src.LutStrength;
                 dst.MonoFilter = src.MonoFilter;
+            }
+            if (mask.FilmEffects)
+            {
                 dst.Film = src.Film.Clone();
             }
             if (mask.WhiteBalance)

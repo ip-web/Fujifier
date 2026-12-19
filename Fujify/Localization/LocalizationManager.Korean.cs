@@ -53,7 +53,7 @@ namespace Fujify.Localization
                 ["EditorFilmDiffusionRadius"] = "확산 반경",
                 ["EditorFilmDiffusionRolloff"] = "확산 롤오프",
                 ["EditorFilmDiffusionMidLift"] = "중간톤 리프트",
-                ["EditorFilmDiffusionReuseHalation"] = "할레이션 광휘 재사용",
+                ["EditorFilmDiffusionReuseHalation"] = "할레이션 마스크 재사용",
                 ["EditorFilmWbAmount"] = "화이트 밸런스 양",
                 ["EditorFilmWbShadow"] = "화이트 밸런스 섀도",
                 ["EditorFilmWbHighlight"] = "화이트 밸런스 하이라이트",

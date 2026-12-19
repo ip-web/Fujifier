@@ -53,7 +53,7 @@ namespace Fujify.Localization
                 ["EditorFilmDiffusionRadius"] = "Радиус диффузии",
                 ["EditorFilmDiffusionRolloff"] = "Затухание диффузии",
                 ["EditorFilmDiffusionMidLift"] = "Подъём средних тонов",
-                ["EditorFilmDiffusionReuseHalation"] = "Повторно использовать ореол",
+                ["EditorFilmDiffusionReuseHalation"] = "Повторно использовать маску ореола",
                 ["EditorFilmWbAmount"] = "Интенсивность баланса белого",
                 ["EditorFilmWbShadow"] = "Тени баланса белого",
                 ["EditorFilmWbHighlight"] = "Света баланса белого",
