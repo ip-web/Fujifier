@@ -117,6 +117,69 @@ mod tests {
         assert!(!json.contains("\"film\""), "{json}");
     }
 
+    /// Every field of the section, one at a time away from its default,
+    /// makes it non-neutral: no field is left out of the neutral test.
+    #[test]
+    fn every_field_away_from_its_default_is_not_neutral() {
+        let d = FilmEffects::default();
+        let changed = [
+            FilmEffects { halation_amount: 0.1, ..d },
+            FilmEffects { halation_threshold: 0.4, ..d },
+            FilmEffects { halation_radius: 0.6, ..d },
+            FilmEffects { halation_tint: 30.0, ..d },
+            FilmEffects { halation_core: 0.5, ..d },
+            FilmEffects { diffusion_amount: 0.1, ..d },
+            FilmEffects { diffusion_threshold: 0.4, ..d },
+            FilmEffects { diffusion_radius: 0.6, ..d },
+            FilmEffects { diffusion_rolloff: 0.6, ..d },
+            FilmEffects { diffusion_mid_lift: 0.1, ..d },
+            FilmEffects { diffusion_reuse_halation: true, ..d },
+            FilmEffects { wb_amount: 0.1, ..d },
+            FilmEffects { wb_shadow: -0.1, ..d },
+            FilmEffects { wb_highlight: 0.1, ..d },
+        ];
+        assert_eq!(changed.len(), 14, "every field is here");
+        for (i, film) in changed.into_iter().enumerate() {
+            assert_ne!(film, d, "case {i} changed nothing");
+            assert!(!film.is_neutral(), "case {i}");
+        }
+    }
+
+    /// A section with every field away from its default is written whole
+    /// and reads back field for field, alone and under an edit.
+    #[test]
+    fn a_full_film_round_trips_through_json() {
+        let film = FilmEffects {
+            halation_amount: 0.6,
+            halation_threshold: 0.4,
+            halation_radius: 0.7,
+            halation_tint: 30.0,
+            halation_core: 0.5,
+            diffusion_amount: 0.5,
+            diffusion_threshold: 0.3,
+            diffusion_radius: 0.8,
+            diffusion_rolloff: 0.6,
+            diffusion_mid_lift: 0.2,
+            diffusion_reuse_halation: true,
+            wb_amount: 0.4,
+            wb_shadow: -0.3,
+            wb_highlight: 0.3,
+        };
+        assert!(!film.is_neutral());
+        let json = serde_json::to_string(&film).unwrap();
+        let back: FilmEffects = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, film);
+        assert_eq!(serde_json::to_string(&back).unwrap(), json);
+        let edit = Edit {
+            film,
+            ..Edit::default()
+        };
+        let json = serde_json::to_string(&edit).unwrap();
+        assert!(json.contains("\"film\""), "{json}");
+        let back: Edit = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.film, film);
+    }
+
     #[test]
     fn a_partial_object_reads_with_defaults() {
         let edit: Edit = serde_json::from_str(r#"{"film":{"halation_amount":0.5}}"#).unwrap();
@@ -145,5 +208,40 @@ mod tests {
         film.halation_amount = 0.0;
         film.diffusion_amount = 0.006;
         assert!(film.spatial_active());
+        film.diffusion_amount = 0.005;
+        assert!(!film.spatial_active());
+        // The shaping fields act only through an amount.
+        let shaped = FilmEffects {
+            halation_threshold: 0.9,
+            halation_radius: 0.1,
+            halation_tint: 300.0,
+            halation_core: 0.9,
+            diffusion_threshold: 0.1,
+            diffusion_radius: 0.2,
+            diffusion_rolloff: 0.9,
+            diffusion_mid_lift: 0.5,
+            diffusion_reuse_halation: true,
+            ..FilmEffects::default()
+        };
+        assert!(!shaped.spatial_active());
+    }
+
+    /// The white-balance crossover acts past the same threshold, alone or
+    /// with the glow pass; a shaping field or a tint with no amount does
+    /// not.
+    #[test]
+    fn acts_is_the_glow_pass_or_the_white_balance_crossover() {
+        let mut film = FilmEffects::default();
+        assert!(!film.acts());
+        film.wb_shadow = -1.0;
+        film.wb_highlight = 1.0;
+        assert!(!film.acts(), "the tints act only through the amount");
+        film.wb_amount = 0.005;
+        assert!(!film.acts());
+        film.wb_amount = 0.006;
+        assert!(film.acts());
+        film.wb_amount = 0.0;
+        film.halation_amount = 0.006;
+        assert!(film.acts());
     }
 }

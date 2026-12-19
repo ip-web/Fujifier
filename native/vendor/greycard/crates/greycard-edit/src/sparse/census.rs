@@ -1656,3 +1656,58 @@ fn an_edit_without_a_lift_keeps_its_floor_and_writes_none() {
         assert!(!s.to_json().contains("\"lift\""), "{name}");
     }
 }
+
+/// S47: a film away from neutral is written, and is level 21's: the
+/// census at 21 holds it, and one at 20 does not, so a build at 20 reads
+/// the section as neutral and would drop it from every state it writes
+/// back.
+#[test]
+fn a_film_is_kept_at_21_and_dropped_at_20() {
+    let (name, edit) = edits()
+        .into_iter()
+        .find(|(_, e)| !e.film.is_neutral())
+        .expect("an edit holding a film away from neutral");
+    let written = full_value(&edit);
+    assert!(written.get("film").is_some(), "{name}");
+    assert_eq!(crate::levels::write_floor([&edit]), 21, "{name}");
+    let level = LATER
+        .iter()
+        .find(|(path, ..)| *path == "film")
+        .map(|(_, level, _)| *level);
+    assert_eq!(level, Some(21));
+
+    // The census a build at `level` has: schema 10's, and each line added
+    // since that it knows.
+    let census_at = |level: u32| {
+        let mut census = fixture();
+        for (path, _, filled) in LATER.iter().filter(|(_, at, _)| *at <= level) {
+            census.insert(
+                (*path).to_string(),
+                Line {
+                    value: (*filled).to_string(),
+                    by_hand: false,
+                },
+            );
+        }
+        census
+    };
+    assert!(census_at(21).contains_key("film"));
+    assert!(!census_at(20).contains_key("film"));
+
+    // What a build at `level` keeps of the state on a write: every key of
+    // a field past its level goes.
+    let kept_at = |level: u32| {
+        let mut out = written.clone();
+        for key in all_keys(&written) {
+            if LATER
+                .iter()
+                .any(|(path, at, _)| *at > level && is_under(&key.path, path))
+            {
+                remove(&mut out, &key.pointer);
+            }
+        }
+        out
+    };
+    assert_eq!(kept_at(21).get("film"), written.get("film"));
+    assert_eq!(kept_at(20).get("film"), None);
+}
