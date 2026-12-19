@@ -32,8 +32,8 @@ namespace Fujify.Tests
     /// change the picture and grow monotonically, a wider radius must
     /// spread the halo further, the core must take the source back down,
     /// and a 100 % ROI tile must equal the crop of the full render (the
-    /// stage is whole-frame). Skips without the native library or a test
-    /// RAW.
+    /// stage is whole-frame), and the neutral compare must ignore it.
+    /// Skips without the native library or a test RAW.
     /// </summary>
     [Collection("RenderEngineContract")]
     [Trait("Category", "Native")]
@@ -288,11 +288,40 @@ namespace Fujify.Tests
             Assert.Equal(expected, tile);
         }
 
-        // The neutral compare is not covered here: NeutralOf in
-        // GreyCardRenderEngine resets the S41 optical fields but not the
-        // linear-light Film section, so a halation edit still glows in the
-        // "before" frame. That is a production gap, reported rather than
-        // asserted around; the test returns once Film is reset there.
+        [Fact]
+        public async Task CompareIsUnaffected()
+        {
+            if (!TestRequirements.Native(_output, "GreyCard", GreyCardNative.IsAvailable, GreyCardNative.LoadError)) return;
+            string? root = FindRepoRoot();
+            if (!TestRequirements.RepoRoot(_output, root)) return;
+            string raw = Path.Combine(root, "test_files", "Canon-EOS-D60.CRW");
+            if (!TestRequirements.Fixture(_output, raw, "Canon-EOS-D60.CRW")) return;
+
+            var neutral = BaseEdit();
+            var film = BaseEdit();
+            film.Film.HalationAmount = 100f;
+            film.Film.HalationRadius = 80f;
+            film.Film.DiffusionAmount = 60f;
+            film.Film.WbAmount = 40f;
+            film.Film.WbShadow = -20f;
+            film.Film.WbHighlight = 25f;
+
+            byte[] neutralCompare;
+            byte[] filmCompare;
+            await using (var engine = new GreyCardRenderEngine())
+            {
+                using IOpenImage image = await engine.OpenAsync(
+                    raw, new RenderOpenOptions(MaxEdge: 320));
+                float lift = await engine.ComputeBaseLiftAsync(raw, image, 100);
+                var compare = new RenderPreviewRequest(
+                    TargetWidth: image.Width,
+                    TargetHeight: image.Height,
+                    ForceNeutralCompare: true);
+                neutralCompare = await RenderAsync(engine, image, neutral, lift, compare);
+                filmCompare = await RenderAsync(engine, image, film, lift, compare);
+            }
+            Assert.Equal(neutralCompare, filmCompare);
+        }
 
         private static RawEditParameters BaseEdit() => new()
         {
