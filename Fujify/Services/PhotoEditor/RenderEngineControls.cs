@@ -57,6 +57,7 @@ namespace Fujify.Services.PhotoEditor
         Vignette,
         Grain,
         OpticalEffects,
+        FilmEffects,
         Geometry,
         GeometryKeystone,
         LensCorrection,
@@ -471,6 +472,11 @@ namespace Fujify.Services.PhotoEditor
                     e.BleachBypass = 0f;
                     e.Fade = 0f;
                 }),
+            new(EditControlGroup.FilmEffects, "Film effects",
+                "Halation maps to GreyCard's linear-light film stage on the developed picture, before the display curve; diffusion and the white-balance crossover are parameters without a control yet.",
+                ["Film"],
+                e => !e.Film.IsNeutral,
+                e => e.Film.Reset()),
             new(EditControlGroup.Geometry, "Geometry",
                 "Crop, quarter turns and flips.",
                 [

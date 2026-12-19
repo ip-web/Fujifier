@@ -143,6 +143,9 @@ namespace Fujify.ViewModels
         public bool OpticalEffectsEnabled => IsEnabled(EditControlGroup.OpticalEffects);
         public string OpticalEffectsReason => Reason(EditControlGroup.OpticalEffects);
 
+        public bool FilmEffectsEnabled => IsEnabled(EditControlGroup.FilmEffects);
+        public string FilmEffectsReason => Reason(EditControlGroup.FilmEffects);
+
         /// <summary>True when the active engine exposes its own Detail
         /// controls (GreyCard); the view swaps the Fujify rows for the
         /// native ones.</summary>

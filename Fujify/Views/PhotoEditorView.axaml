@@ -2718,6 +2718,47 @@
                             <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding Fade}"
                                     IsEnabled="{Binding Controls.OpticalEffectsEnabled}" ToolTip.Tip="{Binding Controls.OpticalEffectsReason}"/>
 
+                            <!-- S48: the linear-light film effects, on the exposure before the look -->
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Grid.Column="0" Text="{loc:Loc EditorFilmEffects}" Classes="editor-section-title" FontWeight="Bold" Foreground="{DynamicResource AppAccentLightBrush}"/>
+                                <Button Grid.Column="1" Command="{Binding ResetFilmEffectsCommand}" Classes="hyperlink" Content="{loc:Loc EditorReset}" FontSize="10"/>
+                            </Grid>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorFilmHalationAmount}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding FilmHalationAmount, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding FilmHalationAmount}"
+                                    IsEnabled="{Binding Controls.FilmEffectsEnabled}" ToolTip.Tip="{Binding Controls.FilmEffectsReason}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorFilmHalationThreshold}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding FilmHalationThreshold, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding FilmHalationThreshold}"
+                                    IsEnabled="{Binding Controls.FilmEffectsEnabled}" ToolTip.Tip="{Binding Controls.FilmEffectsReason}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorFilmHalationRadius}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding FilmHalationRadius, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding FilmHalationRadius}"
+                                    IsEnabled="{Binding Controls.FilmEffectsEnabled}" ToolTip.Tip="{Binding Controls.FilmEffectsReason}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorFilmHalationTint}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding FilmHalationTint, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="360" Value="{Binding FilmHalationTint}"
+                                    IsEnabled="{Binding Controls.FilmEffectsEnabled}" ToolTip.Tip="{Binding Controls.FilmEffectsReason}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorFilmHalationCore}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding FilmHalationCore, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding FilmHalationCore}"
+                                    IsEnabled="{Binding Controls.FilmEffectsEnabled}" ToolTip.Tip="{Binding Controls.FilmEffectsReason}"/>
+
                             <!-- Expanded Post-Crop Vignette Options -->
                             <StackPanel Spacing="6" Margin="6,2,0,4" IsVisible="{Binding HasVignetteEnabled}"
                                         IsEnabled="{Binding Controls.VignetteEnabled}">
