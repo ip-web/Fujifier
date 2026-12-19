@@ -667,3 +667,17 @@ fn patch_0029_bgra_output_and_readback_reuse_remain() {
             .contains("read_back_into_within")
     );
 }
+
+#[test]
+fn patch_0030_film_effects_schema_markers_remain() {
+    let edit = read("native/vendor/greycard/crates/greycard-edit/src/edit.rs");
+    assert!(edit.contains("pub film: FilmEffects"), "0030 lost: the film field");
+    let film = read("native/vendor/greycard/crates/greycard-edit/src/film.rs");
+    assert!(film.contains("pub struct FilmEffects"), "0030 lost: FilmEffects");
+    let census = read("native/vendor/greycard/crates/greycard-edit/src/sparse/census.rs");
+    assert!(census.contains("(\"film\", 21, \"{}\")"), "0030 lost: the census line");
+    assert!(
+        patch("0030-film-effects-schema.patch").contains("pub struct FilmEffects"),
+        "0030 patch lost its marker"
+    );
+}

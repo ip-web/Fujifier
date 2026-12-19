@@ -89,6 +89,14 @@ namespace Fujify.Tests
             "LensBlur"
         };
 
+        // S47 stage 2: the film-effects parameter block is in the model
+        // and the GreyCard mapper, but its editor controls come later, so
+        // it is outside the catalog for now.
+        private static readonly HashSet<string> PendingEditorFields = new(StringComparer.Ordinal)
+        {
+            "Film"
+        };
+
         [Fact]
         public void CatalogCoversEverySettableEditField()
         {
@@ -102,7 +110,8 @@ namespace Fujify.Tests
                 .Select(p => p.Name)
                 .Where(name => !covered.Contains(name) &&
                            !CameraOnlyFields.Contains(name) &&
-                           !DroppedEditorFields.Contains(name))
+                           !DroppedEditorFields.Contains(name) &&
+                           !PendingEditorFields.Contains(name))
                 .ToList();
 
             Assert.True(missing.Count == 0,

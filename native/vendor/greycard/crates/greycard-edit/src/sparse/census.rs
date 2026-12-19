@@ -54,10 +54,11 @@ use crate::mask::{Component, LandscapeGroup, Mask, Person, Pick, Route, Shape, S
 use crate::retouch::{self, Patch, Retouch};
 use crate::sections::{WhiteMode, WhiteOffset, WhiteWire};
 use crate::{
-    Adjustment, BlackWhite, Camera, CameraCalibration, Color, Curves, Demosaic, Detail, DisplayCurve,
-    Edit, Grading, Learned, Lens, LensChoice, Light, LocalGrain, LocalWhite, Look, LookLut, Mixer,
-    Noise, OutputSharpen, Parametric, PointColor, PointSwatch, Sharpen, Tint, Tone, VERSION,
-    Vignette, WhiteBalance, camera::ProfileChoice, grading::Wheel, grain::Grain, look::LutChoice,
+    Adjustment, BlackWhite, Camera, CameraCalibration, Color, Curves, Demosaic, Detail,
+    DisplayCurve, Edit, FilmEffects, Grading, Learned, Lens, LensChoice, Light, LocalGrain,
+    LocalWhite, Look, LookLut, Mixer, Noise, OutputSharpen, Parametric, PointColor, PointSwatch,
+    Sharpen, Tint, Tone, VERSION, Vignette, WhiteBalance, camera::ProfileChoice, grading::Wheel,
+    grain::Grain, look::LutChoice,
 };
 
 /// The fields and variants added since schema 10, each with the
@@ -114,6 +115,8 @@ pub(crate) const LATER: &[(&str, u32, &str)] = &[
     ("calibration.blue_saturation", 19, "0.0"),
     // S46: Point Color, a section of swatches added whole.
     ("point_color", 20, "{}"),
+    // S47: the linear-light film effects, a section added whole.
+    ("film", 21, "{}"),
 ];
 
 /// What a reader fills at 10, and the variants at 10: with their paths
@@ -466,6 +469,7 @@ pub(crate) fn tree(edit: &Edit) -> Value {
         halation,
         calibration => calibration_tree,
         point_color => point_color_tree,
+        film => film_tree,
     } never { unturned })
 }
 
@@ -529,6 +533,29 @@ fn point_swatch_tree(s: &PointSwatch) -> Value {
             hue_range,
             sat_range,
             lum_range,
+        }
+    )
+}
+
+/// S47: the linear-light film effects, taken apart whole.
+fn film_tree(f: &FilmEffects) -> Value {
+    take!(
+        f,
+        FilmEffects {
+            halation_amount,
+            halation_threshold,
+            halation_radius,
+            halation_tint,
+            halation_core,
+            diffusion_amount,
+            diffusion_threshold,
+            diffusion_radius,
+            diffusion_rolloff,
+            diffusion_mid_lift,
+            diffusion_reuse_halation,
+            wb_amount,
+            wb_shadow,
+            wb_highlight,
         }
     )
 }
@@ -1044,6 +1071,22 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
             sat_range: 55.0,
             lum_range: 65.0,
         }],
+    };
+    e.film = FilmEffects {
+        halation_amount: 0.6,
+        halation_threshold: 0.4,
+        halation_radius: 0.7,
+        halation_tint: 30.0,
+        halation_core: 0.5,
+        diffusion_amount: 0.5,
+        diffusion_threshold: 0.3,
+        diffusion_radius: 0.8,
+        diffusion_rolloff: 0.6,
+        diffusion_mid_lift: 0.2,
+        diffusion_reuse_halation: true,
+        wb_amount: 0.4,
+        wb_shadow: -0.3,
+        wb_highlight: 0.3,
     };
     e.lens.chosen = LensChoice::Database("A lens".into());
     e.look_lut.lut = LutChoice::Named("A look".into());
@@ -1612,4 +1655,59 @@ fn an_edit_without_a_lift_keeps_its_floor_and_writes_none() {
         s.record(e);
         assert!(!s.to_json().contains("\"lift\""), "{name}");
     }
+}
+
+/// S47: a film away from neutral is written, and is level 21's: the
+/// census at 21 holds it, and one at 20 does not, so a build at 20 reads
+/// the section as neutral and would drop it from every state it writes
+/// back.
+#[test]
+fn a_film_is_kept_at_21_and_dropped_at_20() {
+    let (name, edit) = edits()
+        .into_iter()
+        .find(|(_, e)| !e.film.is_neutral())
+        .expect("an edit holding a film away from neutral");
+    let written = full_value(&edit);
+    assert!(written.get("film").is_some(), "{name}");
+    assert_eq!(crate::levels::write_floor([&edit]), 21, "{name}");
+    let level = LATER
+        .iter()
+        .find(|(path, ..)| *path == "film")
+        .map(|(_, level, _)| *level);
+    assert_eq!(level, Some(21));
+
+    // The census a build at `level` has: schema 10's, and each line added
+    // since that it knows.
+    let census_at = |level: u32| {
+        let mut census = fixture();
+        for (path, _, filled) in LATER.iter().filter(|(_, at, _)| *at <= level) {
+            census.insert(
+                (*path).to_string(),
+                Line {
+                    value: (*filled).to_string(),
+                    by_hand: false,
+                },
+            );
+        }
+        census
+    };
+    assert!(census_at(21).contains_key("film"));
+    assert!(!census_at(20).contains_key("film"));
+
+    // What a build at `level` keeps of the state on a write: every key of
+    // a field past its level goes.
+    let kept_at = |level: u32| {
+        let mut out = written.clone();
+        for key in all_keys(&written) {
+            if LATER
+                .iter()
+                .any(|(path, at, _)| *at > level && is_under(&key.path, path))
+            {
+                remove(&mut out, &key.pointer);
+            }
+        }
+        out
+    };
+    assert_eq!(kept_at(21).get("film"), written.get("film"));
+    assert_eq!(kept_at(20).get("film"), None);
 }

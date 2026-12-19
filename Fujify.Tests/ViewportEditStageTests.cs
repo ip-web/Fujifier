@@ -73,6 +73,10 @@ namespace Fujify.Tests
                 case "color-grading":
                     edit.ColorGrading.Shadows = new GradingWheel(210f, 20f, 0f);
                     break;
+                case "film":
+                    edit.Film.HalationAmount = 25f;
+                    edit.Film.WbShadow = -10f;
+                    break;
                 default:
                     throw new ArgumentOutOfRangeException(nameof(kind));
             }
@@ -174,6 +178,7 @@ namespace Fujify.Tests
         [InlineData("parametric-curve")]
         [InlineData("tone-curve")]
         [InlineData("color-grading")]
+        [InlineData("film")]
         public void FinishOnlyControlsClassifyAsFinishOnly(string kind)
         {
             var previous = new RawEditParameters();

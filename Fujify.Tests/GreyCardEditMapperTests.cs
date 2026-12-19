@@ -406,6 +406,152 @@ namespace Fujify.Tests
             Assert.Equal(70f, back.Edit.Halation, 3);
         }
 
+        private static FilmEffectsSettings NonNeutralFilm() => new()
+        {
+            HalationAmount = 40f,
+            HalationThreshold = 60f,
+            HalationRadius = 55f,
+            HalationTint = 35f,
+            HalationCore = 40f,
+            DiffusionAmount = 30f,
+            DiffusionThreshold = 45f,
+            DiffusionRadius = 65f,
+            DiffusionRolloff = 70f,
+            DiffusionMidLift = 20f,
+            DiffusionReuseHalation = true,
+            WbAmount = 25f,
+            WbShadow = -20f,
+            WbHighlight = 15f
+        };
+
+        [Fact]
+        public void FilmEffectsRoundTripFieldForField()
+        {
+            var edit = new RawEditParameters { Film = NonNeutralFilm() };
+
+            string json = GreyCardEditMapper.ToJson(edit);
+            using (var doc = JsonDocument.Parse(json))
+            {
+                JsonElement section = doc.RootElement.GetProperty("film");
+                Assert.Equal(0.40f, section.GetProperty("halation_amount").GetSingle(), 4);
+                Assert.Equal(0.60f, section.GetProperty("halation_threshold").GetSingle(), 4);
+                Assert.Equal(0.55f, section.GetProperty("halation_radius").GetSingle(), 4);
+                Assert.Equal(35f, section.GetProperty("halation_tint").GetSingle(), 4);
+                Assert.Equal(0.40f, section.GetProperty("halation_core").GetSingle(), 4);
+                Assert.Equal(0.30f, section.GetProperty("diffusion_amount").GetSingle(), 4);
+                Assert.Equal(0.45f, section.GetProperty("diffusion_threshold").GetSingle(), 4);
+                Assert.Equal(0.65f, section.GetProperty("diffusion_radius").GetSingle(), 4);
+                Assert.Equal(0.70f, section.GetProperty("diffusion_rolloff").GetSingle(), 4);
+                Assert.Equal(0.20f, section.GetProperty("diffusion_mid_lift").GetSingle(), 4);
+                Assert.True(section.GetProperty("diffusion_reuse_halation").GetBoolean());
+                Assert.Equal(0.25f, section.GetProperty("wb_amount").GetSingle(), 4);
+                Assert.Equal(-0.20f, section.GetProperty("wb_shadow").GetSingle(), 4);
+                Assert.Equal(0.15f, section.GetProperty("wb_highlight").GetSingle(), 4);
+            }
+
+            var back = GreyCardEditMapper.FromJson(json);
+            Assert.NotNull(back);
+            FilmEffectsSettings film = back!.Edit.Film;
+            Assert.Equal(40f, film.HalationAmount, 3);
+            Assert.Equal(60f, film.HalationThreshold, 3);
+            Assert.Equal(55f, film.HalationRadius, 3);
+            Assert.Equal(35f, film.HalationTint, 3);
+            Assert.Equal(40f, film.HalationCore, 3);
+            Assert.Equal(30f, film.DiffusionAmount, 3);
+            Assert.Equal(45f, film.DiffusionThreshold, 3);
+            Assert.Equal(65f, film.DiffusionRadius, 3);
+            Assert.Equal(70f, film.DiffusionRolloff, 3);
+            Assert.Equal(20f, film.DiffusionMidLift, 3);
+            Assert.True(film.DiffusionReuseHalation);
+            Assert.Equal(25f, film.WbAmount, 3);
+            Assert.Equal(-20f, film.WbShadow, 3);
+            Assert.Equal(15f, film.WbHighlight, 3);
+        }
+
+        [Fact]
+        public void NeutralFilmWritesNoFilmSection()
+        {
+            using var doc = JsonDocument.Parse(
+                GreyCardEditMapper.ToJson(new RawEditParameters()));
+            Assert.False(doc.RootElement.TryGetProperty("film", out _));
+
+            // A default panel, field by field, is still neutral.
+            var panel = new RawEditParameters { Film = new FilmEffectsSettings() };
+            Assert.True(panel.Film.IsNeutral);
+            using var again = JsonDocument.Parse(GreyCardEditMapper.ToJson(panel));
+            Assert.False(again.RootElement.TryGetProperty("film", out _));
+        }
+
+        [Fact]
+        public void ARoundTrippedNeutralFilmPanelIsStillNeutral()
+        {
+            // A non-neutral section read back, then put at the values the
+            // mapper's defaults read back: fractions scaled to percent.
+            string json = GreyCardEditMapper.ToJson(
+                new RawEditParameters { Film = NonNeutralFilm() });
+            var back = GreyCardEditMapper.FromJson(json);
+            Assert.NotNull(back);
+            Assert.False(back!.Edit.Film.IsNeutral);
+
+            static float ReadBack(float fraction) => fraction * 100f;
+            FilmEffectsSettings panel = back.Edit.Film;
+            panel.HalationAmount = ReadBack(0f);
+            panel.HalationThreshold = ReadBack(0.5f);
+            panel.HalationRadius = ReadBack(0.5f);
+            panel.HalationTint = 20f;
+            panel.HalationCore = ReadBack(0.35f);
+            panel.DiffusionAmount = ReadBack(0f);
+            panel.DiffusionThreshold = ReadBack(0.5f);
+            panel.DiffusionRadius = ReadBack(0.5f);
+            panel.DiffusionRolloff = ReadBack(0.5f);
+            panel.DiffusionMidLift = ReadBack(0f);
+            panel.DiffusionReuseHalation = false;
+            panel.WbAmount = ReadBack(0f);
+            panel.WbShadow = ReadBack(0f);
+            panel.WbHighlight = ReadBack(0f);
+
+            // The tolerance keeps float noise from rewriting the section
+            // forever, and a second write drops it.
+            Assert.True(panel.IsNeutral);
+            using (var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(back.Edit)))
+            {
+                Assert.False(doc.RootElement.TryGetProperty("film", out _));
+            }
+
+            // One value past the tolerance is not neutral again.
+            panel.HalationCore = 35.02f;
+            Assert.False(panel.IsNeutral);
+            using (var doc = JsonDocument.Parse(GreyCardEditMapper.ToJson(back.Edit)))
+            {
+                Assert.True(doc.RootElement.TryGetProperty("film", out _));
+            }
+        }
+
+        [Fact]
+        public void JsonWithoutFilmReadsNeutralFilmDefaults()
+        {
+            var mapped = GreyCardEditMapper.FromJson(
+                """{"version":10,"light":{"exposure":0.5}}""");
+            Assert.NotNull(mapped);
+            Assert.Equal(0.5f, mapped!.Edit.ExposureEv, 5);
+            FilmEffectsSettings film = mapped.Edit.Film;
+            Assert.True(film.IsNeutral);
+            Assert.Equal(0f, film.HalationAmount);
+            Assert.Equal(50f, film.HalationThreshold);
+            Assert.Equal(50f, film.HalationRadius);
+            Assert.Equal(20f, film.HalationTint);
+            Assert.Equal(35f, film.HalationCore);
+            Assert.Equal(0f, film.DiffusionAmount);
+            Assert.Equal(50f, film.DiffusionThreshold);
+            Assert.Equal(50f, film.DiffusionRadius);
+            Assert.Equal(50f, film.DiffusionRolloff);
+            Assert.Equal(0f, film.DiffusionMidLift);
+            Assert.False(film.DiffusionReuseHalation);
+            Assert.Equal(0f, film.WbAmount);
+            Assert.Equal(0f, film.WbShadow);
+            Assert.Equal(0f, film.WbHighlight);
+        }
+
         [Fact]
         public void DetailUnitsAndRoundTrip()
         {
@@ -1396,7 +1542,8 @@ namespace Fujify.Tests
                 GreyCardSharpenRadius = 2f,
                 GreyCardSharpenThreshold = 4f,
                 GreyCardNoiseEnabled = true,
-                GreyCardNoiseStrength = 2f
+                GreyCardNoiseStrength = 2f,
+                Film = NonNeutralFilm()
             };
             edit.GrayscaleMix.Red = 30f;
             edit.ColorGrading.Shadows = new GradingWheel(35f, 40f, 0f);
@@ -1595,6 +1742,23 @@ namespace Fujify.Tests
                 Halation = 10f,
                 BleachBypass = 10f,
                 Fade = 10f,
+                Film = new FilmEffectsSettings
+                {
+                    HalationAmount = 40f,
+                    HalationThreshold = 60f,
+                    HalationRadius = 55f,
+                    HalationTint = 35f,
+                    HalationCore = 40f,
+                    DiffusionAmount = 30f,
+                    DiffusionThreshold = 45f,
+                    DiffusionRadius = 65f,
+                    DiffusionRolloff = 70f,
+                    DiffusionMidLift = 20f,
+                    DiffusionReuseHalation = true,
+                    WbAmount = 25f,
+                    WbShadow = -20f,
+                    WbHighlight = 15f
+                },
                 Flash = 20f,
                 Bloom = 10f,
                 SoftLight = 10f,

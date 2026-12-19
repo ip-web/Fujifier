@@ -23,6 +23,7 @@ DEFAULT_FINGERPRINT = ROOT / "native" / "greycard_ffi" / "FINGERPRINT.txt"
 DEFAULT_SYMBOLS = (
     "gc_abi_version",
     "gc_build_fingerprint",
+    "gc_film_effects_capability",
     "gc_preview_region",
     "gc_engine_create",
     "gc_engine_destroy",

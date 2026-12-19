@@ -106,6 +106,14 @@ pub const LEVELS: &[Level] = &[
         name: "point_color",
         holds: |e| !e.point_color.is_neutral(),
     },
+    // S47: the linear-light film effects, halation, diffusion and the
+    // white-balance crossover. A build at 20 reads them as neutral and
+    // would drop the section from every state it writes.
+    Level {
+        level: 21,
+        name: "film",
+        holds: |e| !e.film.is_neutral(),
+    },
 ];
 
 /// The highest level this build reads and writes under: the table's
