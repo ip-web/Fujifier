@@ -295,5 +295,161 @@ namespace Fujify.Tests
                 DeleteTempDir(directory);
             }
         }
+
+        /// <summary>An edit with both glows and the WB crossover acting, so a
+        /// draft can be checked for what it dropped and what it kept.</summary>
+        private static void SetFilmWithGlow(PhotoEditorViewModel vm)
+        {
+            vm.SelectedPhoto!.EditParameters.Film = new FilmEffectsSettings
+            {
+                HalationAmount = 40f,
+                HalationRadius = 60f,
+                DiffusionAmount = 20f,
+                DiffusionRadius = 45f,
+                WbAmount = 15f,
+                WbShadow = 10f,
+                WbHighlight = -8f
+            };
+        }
+
+        [Fact]
+        public async Task AFilmSpatialDragDraftsWithoutTheGlowButWithTheWbCrossover()
+        {
+            AvaloniaTestHost.EnsureInitialized();
+            SynchronizationContext.SetSynchronizationContext(null);
+            string directory = NewTempDir();
+            try
+            {
+                using var inline = new InlineUiDispatch();
+                var seam = new RecordingFakeSeam();
+                var vm = NewVm(directory, seam);
+                PrepareDragVm(vm, WriteEmptyFile(directory, "a.NEF"));
+                SetFilmWithGlow(vm);
+
+                vm.BeginInteractiveEdit();
+                try
+                {
+                    vm.FilmHalationAmount = 55f;
+                    bool drafted = await seam.WaitForAsync(
+                        record => record.Request.IsInteractiveDraft &&
+                            Math.Abs(record.Edit.Film.HalationAmount) < 0.01f,
+                        TimeSpan.FromSeconds(10));
+                    Assert.True(drafted,
+                        "the film-spatial drag never reached the CPU draft render");
+
+                    PreviewRecord draft = seam.Last(record =>
+                        record.Request.IsInteractiveDraft &&
+                        Math.Abs(record.Edit.Film.HalationAmount) < 0.01f);
+                    // Both glows are dropped from the draft...
+                    Assert.Equal(0f, draft.Edit.Film.HalationAmount, 3);
+                    Assert.Equal(0f, draft.Edit.Film.DiffusionAmount, 3);
+                    // ...while the pointwise crossover and the shaping fields
+                    // stay as the edit has them.
+                    Assert.Equal(15f, draft.Edit.Film.WbAmount, 3);
+                    Assert.Equal(10f, draft.Edit.Film.WbShadow, 3);
+                    Assert.Equal(-8f, draft.Edit.Film.WbHighlight, 3);
+                    Assert.Equal(60f, draft.Edit.Film.HalationRadius, 3);
+                    Assert.Equal(45f, draft.Edit.Film.DiffusionRadius, 3);
+
+                    // The draft edit is a copy: the photo keeps the glow.
+                    Assert.Equal(55f, vm.SelectedPhoto!.EditParameters.Film.HalationAmount, 3);
+                    Assert.Equal(20f, vm.SelectedPhoto.EditParameters.Film.DiffusionAmount, 3);
+                }
+                finally
+                {
+                    vm.EndInteractiveEdit();
+                }
+            }
+            finally
+            {
+                DeleteTempDir(directory);
+            }
+        }
+
+        [Fact]
+        public async Task ANonFilmDragKeepsTheExistingGlow()
+        {
+            AvaloniaTestHost.EnsureInitialized();
+            SynchronizationContext.SetSynchronizationContext(null);
+            string directory = NewTempDir();
+            try
+            {
+                using var inline = new InlineUiDispatch();
+                var seam = new RecordingFakeSeam();
+                var vm = NewVm(directory, seam);
+                PrepareDragVm(vm, WriteEmptyFile(directory, "a.NEF"));
+                SetFilmWithGlow(vm);
+
+                vm.BeginInteractiveEdit();
+                try
+                {
+                    vm.Clarity = 20f;
+                    bool drafted = await seam.WaitForAsync(
+                        record => record.Request.IsInteractiveDraft &&
+                            Math.Abs(record.Edit.Clarity - 20f) < 0.01f,
+                        TimeSpan.FromSeconds(10));
+                    Assert.True(drafted,
+                        "the non-film drag never reached the CPU draft render");
+
+                    PreviewRecord draft = seam.Last(record =>
+                        record.Request.IsInteractiveDraft &&
+                        Math.Abs(record.Edit.Clarity - 20f) < 0.01f);
+                    Assert.Equal(40f, draft.Edit.Film.HalationAmount, 3);
+                    Assert.Equal(20f, draft.Edit.Film.DiffusionAmount, 3);
+                }
+                finally
+                {
+                    vm.EndInteractiveEdit();
+                }
+            }
+            finally
+            {
+                DeleteTempDir(directory);
+            }
+        }
+
+        [Fact]
+        public async Task AFilmDragThatLeavesTheSpatialBlockAloneKeepsTheGlow()
+        {
+            AvaloniaTestHost.EnsureInitialized();
+            SynchronizationContext.SetSynchronizationContext(null);
+            string directory = NewTempDir();
+            try
+            {
+                using var inline = new InlineUiDispatch();
+                var seam = new RecordingFakeSeam();
+                var vm = NewVm(directory, seam);
+                PrepareDragVm(vm, WriteEmptyFile(directory, "a.NEF"));
+                SetFilmWithGlow(vm);
+
+                vm.BeginInteractiveEdit();
+                try
+                {
+                    // The crossover is pointwise, so it does not make the
+                    // draft pay for the glow.
+                    vm.FilmWbAmount = 30f;
+                    bool drafted = await seam.WaitForAsync(
+                        record => record.Request.IsInteractiveDraft &&
+                            Math.Abs(record.Edit.Film.WbAmount - 30f) < 0.01f,
+                        TimeSpan.FromSeconds(10));
+                    Assert.True(drafted,
+                        "the white-balance drag never reached the CPU draft render");
+
+                    PreviewRecord draft = seam.Last(record =>
+                        record.Request.IsInteractiveDraft &&
+                        Math.Abs(record.Edit.Film.WbAmount - 30f) < 0.01f);
+                    Assert.Equal(40f, draft.Edit.Film.HalationAmount, 3);
+                    Assert.Equal(20f, draft.Edit.Film.DiffusionAmount, 3);
+                }
+                finally
+                {
+                    vm.EndInteractiveEdit();
+                }
+            }
+            finally
+            {
+                DeleteTempDir(directory);
+            }
+        }
     }
 }

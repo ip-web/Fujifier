@@ -102,3 +102,50 @@ The vendored GreyCard tree is GreyCard 0.13.0 + numbered patches, pinned by
 snapshot and fingerprint with the repo scripts. `Fujify/libs/*/greycard_ffi.*`
 is git-ignored, so the rebuilt win-x64 DLL is a local build product, not a
 committed binary.
+
+## D9 - The Area 2 stage placement
+
+The film effects run in linear light at the start of the display finish
+(`finish_pixel_display`, right after `admit`), before the detail bands,
+exposure, calibration, Oklab pass, tone and display curve. The glow pre-pass
+reads the developed linear `WorkingImage` at half resolution, once per
+render, beside the existing S41 optical glow pre-pass (which is
+display-referred and was left untouched). A spatial film edit is routed
+through the whole-frame finish and cropped afterwards, exactly as S41's
+glow is, so a 100 % ROI tile equals the crop of the full render.
+
+## D10 - ABI: no GC_ABI_VERSION bump
+
+See D4. Implemented: the edit's `film` JSON block (feature level 21), the
+`gc_film_effects_capability()` export and its C# mirror. A true ABI 11
+bump remains a maintainer decision because the repo's handshake is
+equality-based and would break ABI 10 callers.
+
+## D11 - WB crossover normalization
+
+The plan specified `gain /= LUMA·gain`, which does not preserve a coloured
+pixel's luminance. The implementation normalizes by the pixel's own
+gained/source luminance instead, which preserves luminance exactly, composes
+exactly (`T(a)T(b)=T(a+b)`) and inverts exactly, as the independent review
+verified numerically. The literal form was rejected and the deviation is
+documented in `wb_crossover`.
+
+## D12 - Interactive cost and the draft bypass
+
+Measured at 1600x1000 on the 61 MP Sony (CPU finish): neutral 99.6 ms,
+halation+diffusion at 50 330.6 ms, WB crossover 106.9 ms. Draft scale barely
+helps because the per-output-pixel stages dominate. During an explicit
+slider drag that moves the film's spatial block, the interactive draft now
+renders a copy of the edit with the halation/diffusion amounts at zero (the
+WB crossover stays live), and the 200 ms debounced settle paints the glow.
+A drag that leaves the spatial block alone keeps the glow. Trade-off: the
+halo is not live while its spatial controls are dragged; it lands at settle.
+
+## D13 - The primary worktree had uncommitted platform edits
+
+`AGENTS.md`, `Directory.Build.props`, `Fujify.Android/AGENTS.md`,
+`Fujify.Android/Fujify.Android.csproj` and `build_mobile.ps1` carried
+uncommitted JDK 21 / Android 37 edits in the primary worktree. They were
+never discarded: every merge was done with them in place (none of the merged
+paths overlap) and their SHA-256 was verified unchanged before and after
+each merge.

@@ -125,6 +125,10 @@ namespace Fujify.Services
         public bool? BackdropBlur { get; set; }
         public string LastWorkspaceMode { get; set; } = "Batch"; // "Batch" or "Editor"
         public System.Collections.Generic.List<PhotoEditor.SavedFilmRecipe> SavedRecipes { get; set; } = new();
+        // One-time seed marker for the built-in film-stock presets: they are
+        // inserted into SavedRecipes on the first load and never again, so a
+        // user who deletes them does not get them back.
+        public bool FilmPresetsSeeded { get; set; } = false;
         public string EditorExportFormat { get; set; } = "Jpeg"; // "Jpeg", "Heic", "Tiff", "Dng"
         public int EditorExportQuality { get; set; } = 95;
         public int EditorExportLongEdge { get; set; } = 0;

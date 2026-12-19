@@ -90,7 +90,7 @@ namespace Fujify.Services.PhotoEditor
             EditControlGroup.OpticalEffects => Supported(group,
                 "Diffusion, halation, bleach bypass and fade map to GreyCard's optical finish, after the look table and before the grain."),
             EditControlGroup.FilmEffects => Supported(group,
-                "Halation maps to GreyCard's linear-light film glow on the developed picture, before the display curve; the WGSL viewport has no film stage, so the host keeps the CPU finish while it acts."),
+                "Halation, diffusion and the white-balance crossover map to GreyCard's linear-light film stage on the developed picture, before the display curve; the WGSL viewport has no film stage, so the host keeps the CPU finish while it acts."),
             EditControlGroup.GeometryKeystone => Approximate(group,
                 "Straighten maps to GreyCard's fine angle and vertical/horizontal keystone to its camera tilt; the tilt is converted for the frame's shape, and the centre alignment under a strong keystone differs."),
             EditControlGroup.LensCorrection => Approximate(group,

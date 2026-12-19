@@ -473,7 +473,7 @@ namespace Fujify.Services.PhotoEditor
                     e.Fade = 0f;
                 }),
             new(EditControlGroup.FilmEffects, "Film effects",
-                "Halation maps to GreyCard's linear-light film stage on the developed picture, before the display curve; diffusion and the white-balance crossover are parameters without a control yet.",
+                "Halation, diffusion and the white-balance crossover map to GreyCard's linear-light film stage on the developed picture, before the display curve.",
                 ["Film"],
                 e => !e.Film.IsNeutral,
                 e => e.Film.Reset()),

@@ -4045,6 +4045,7 @@
                     </StackPanel>
                     <UniformGrid Columns="2" DataContext="{Binding CopySelection}">
                         <CheckBox Classes="editor-check" IsChecked="{Binding FilmAndLut}" Content="Film &amp; LUT"/>
+                        <CheckBox Classes="editor-check" IsChecked="{Binding FilmEffects}" Content="Film Effects"/>
                         <CheckBox Classes="editor-check" IsChecked="{Binding WhiteBalance}" Content="White Balance"/>
                         <CheckBox Classes="editor-check" IsChecked="{Binding Tone}" Content="Exposure &amp; Tone"/>
                         <CheckBox Classes="editor-check" IsChecked="{Binding ColorEffects}" Content="Color, Vignette, Clarity"/>

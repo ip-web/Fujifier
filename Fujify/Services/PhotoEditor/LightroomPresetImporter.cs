@@ -219,6 +219,14 @@ namespace Fujify.Services.PhotoEditor
             scaled.Vignette = Math.Clamp(scaled.Vignette * k, -100f, 100f);
             scaled.LutStrength = Math.Clamp(scaled.LutStrength * Math.Min(k, 1f), 0f, 100f);
 
+            // Area 2: the film effects' three strengths scale as the other
+            // strengths do; their shaping fields (threshold, radius, tint,
+            // core, rolloff, mid lift and the two crossover tints) do not,
+            // as a grain size or a sharpen radius does not.
+            scaled.Film.HalationAmount = Math.Clamp(scaled.Film.HalationAmount * k, 0f, 100f);
+            scaled.Film.DiffusionAmount = Math.Clamp(scaled.Film.DiffusionAmount * k, 0f, 100f);
+            scaled.Film.WbAmount = Math.Clamp(scaled.Film.WbAmount * k, 0f, 100f);
+
             scaled.GrainAmount = Math.Clamp(scaled.GrainAmount * k, 0f, 100f);
             scaled.Sharpness = Math.Clamp(scaled.Sharpness * k, 0f, 100f);
             scaled.NoiseReduction = Math.Clamp(scaled.NoiseReduction * k, 0f, 100f);

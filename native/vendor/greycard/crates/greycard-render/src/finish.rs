@@ -782,8 +782,8 @@ fn screen_hdr(c: [f32; 3], h: [f32; 3]) -> [f32; 3] {
 ///
 /// - **Luminance is preserved.** A per-channel gain changes the
 ///   luminance of a colored pixel, so the gain's luminance is divided out
-///   against the pixel's own: `LUMA·T(c) == LUMA·c` for every color, not
-///   only for a neutral one.
+///   against the pixel's own: `LUMA·T(c) == LUMA·c` for every color of
+///   positive luminance, not only for a neutral one.
 /// - **The stage composes.** Applying the gain of `a` and then of `b` is
 ///   applying `a + b`: the weights read the luminance, which the stage
 ///   leaves where it was, and the gains multiply,

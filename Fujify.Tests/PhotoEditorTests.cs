@@ -945,7 +945,8 @@ namespace Fujify.Tests
                 vm1.ConfirmSaveRecipeCommand.Execute(null);
 
                 Assert.False(vm1.IsSaveRecipePromptOpen);
-                Assert.Single(vm1.SavedRecipes);
+                // The three seeded film-stock presets plus the saved recipe.
+                Assert.Equal(4, vm1.SavedRecipes.Count);
                 Assert.Equal("Muted Mood", vm1.SavedRecipes[0].Name);
                 Assert.True(vm1.SavedRecipes[0].IsActive);
 
@@ -957,7 +958,7 @@ namespace Fujify.Tests
                     new MetadataService(),
                     settingsService: settings2);
 
-                Assert.Single(vm2.SavedRecipes);
+                Assert.Equal(4, vm2.SavedRecipes.Count);
                 Assert.Equal("Muted Mood", vm2.SavedRecipes[0].Name);
 
                 vm2.OpenPaths([raw2], selectFirst: true);
@@ -979,10 +980,10 @@ namespace Fujify.Tests
 
                 // Deleting preset removes it and persists removal
                 vm2.DeleteSavedRecipeCommand.Execute(vm2.SavedRecipes[0]);
-                Assert.Empty(vm2.SavedRecipes);
+                Assert.Equal(3, vm2.SavedRecipes.Count);
 
                 var settings3 = new SettingsService(settingsPath);
-                Assert.Empty(settings3.Settings.SavedRecipes);
+                Assert.Equal(3, settings3.Settings.SavedRecipes.Count);
             }
             finally
             {
@@ -2895,9 +2896,10 @@ namespace Fujify.Tests
                 Assert.Equal(-3, vm.FujiClarityStep);
 
                 // Saved preset uses parsed title and persists
-                Assert.Single(vm.SavedRecipes);
+                // (the three seeded film-stock presets plus this one)
+                Assert.Equal(4, vm.SavedRecipes.Count);
                 Assert.Equal("Summer Street Chrome", vm.SavedRecipes[0].Name);
-                Assert.Single(settingsSvc.Settings.SavedRecipes);
+                Assert.Equal(4, settingsSvc.Settings.SavedRecipes.Count);
 
                 // Undo cleanly restores pre-import state
                 Assert.True(vm.CanUndo);
