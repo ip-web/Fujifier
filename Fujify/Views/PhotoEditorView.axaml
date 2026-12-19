@@ -2759,6 +2759,44 @@
                             <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding FilmHalationCore}"
                                     IsEnabled="{Binding Controls.FilmEffectsEnabled}" ToolTip.Tip="{Binding Controls.FilmEffectsReason}"/>
 
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorFilmDiffusionAmount}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding FilmDiffusionAmount, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding FilmDiffusionAmount}"
+                                    IsEnabled="{Binding Controls.FilmEffectsEnabled}" ToolTip.Tip="{Binding Controls.FilmEffectsReason}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorFilmDiffusionThreshold}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding FilmDiffusionThreshold, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding FilmDiffusionThreshold}"
+                                    IsEnabled="{Binding Controls.FilmEffectsEnabled}" ToolTip.Tip="{Binding Controls.FilmEffectsReason}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorFilmDiffusionRadius}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding FilmDiffusionRadius, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding FilmDiffusionRadius}"
+                                    IsEnabled="{Binding Controls.FilmEffectsEnabled}" ToolTip.Tip="{Binding Controls.FilmEffectsReason}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorFilmDiffusionRolloff}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding FilmDiffusionRolloff, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding FilmDiffusionRolloff}"
+                                    IsEnabled="{Binding Controls.FilmEffectsEnabled}" ToolTip.Tip="{Binding Controls.FilmEffectsReason}"/>
+
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{loc:Loc EditorFilmDiffusionMidLift}" Classes="editor-label" Foreground="{DynamicResource AppTextPrimaryBrush}"/>
+                                <TextBlock Grid.Column="1" Text="{Binding FilmDiffusionMidLift, StringFormat='{}{0:0}'}" Classes="editor-value" Foreground="{DynamicResource AppTextSecondaryBrush}"/>
+                            </Grid>
+                            <Slider Classes="editor-slider" Minimum="0" Maximum="100" Value="{Binding FilmDiffusionMidLift}"
+                                    IsEnabled="{Binding Controls.FilmEffectsEnabled}" ToolTip.Tip="{Binding Controls.FilmEffectsReason}"/>
+
+                            <CheckBox Classes="editor-check" IsChecked="{Binding FilmDiffusionReuseHalation}" Content="{loc:Loc EditorFilmDiffusionReuseHalation}"
+                                      IsEnabled="{Binding Controls.FilmEffectsEnabled}" ToolTip.Tip="{Binding Controls.FilmEffectsReason}"/>
+
                             <!-- Expanded Post-Crop Vignette Options -->
                             <StackPanel Spacing="6" Margin="6,2,0,4" IsVisible="{Binding HasVignetteEnabled}"
                                         IsEnabled="{Binding Controls.VignetteEnabled}">
