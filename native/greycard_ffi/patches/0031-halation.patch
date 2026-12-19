@@ -19,7 +19,7 @@ index 3856f66..62a4bde 100644
                  assert_eq!(after, Vignette::shown(before, stops), "{px:?} {stops}");
              }
 diff --git a/greycard-master/crates/greycard-render/src/finish.rs b/greycard-master/crates/greycard-render/src/finish.rs
-index 47f0d1e..7d0db90 100644
+index 47f0d1e..143cabd 100644
 --- a/greycard-master/crates/greycard-render/src/finish.rs
 +++ b/greycard-master/crates/greycard-render/src/finish.rs
 @@ -17,8 +17,8 @@ use greycard_edit::mask::Sample;
@@ -117,19 +117,61 @@ index 47f0d1e..7d0db90 100644
  /// S45: the Lightroom camera calibration stage, baked once. Fujify
  /// builds its 3x3 in linear sRGB; the working space is Rec.2020, so the
  /// matrix is conjugated by the two space matrices, and the shadow tint
-@@ -304,6 +381,137 @@ fn blur_plane(data: &mut [f32], tmp: &mut [f32], w: usize, h: usize, radius: usi
+@@ -304,6 +381,187 @@ fn blur_plane(data: &mut [f32], tmp: &mut [f32], w: usize, h: usize, radius: usi
      }
  }
  
++/// S48: a separable box blur with a sliding window, O(1) a sample and
++/// edges clamped, on one plane: the running sum adds the sample entering
++/// the window and drops the one leaving it. The optical finish keeps
++/// [`blur_plane`], whose radius-proportional window is part of its old
++/// engine parity; the film glow is new, so it takes the linear-time pass
++/// instead. Run twice, the box's square kernel becomes a tent, closer to
++/// the Gaussian a halation halo follows. The running sum is kept in f64
++/// so a long row does not drift.
++fn box_blur(data: &mut [f32], tmp: &mut [f32], w: usize, h: usize, radius: usize) {
++    let span = (2 * radius + 1) as f64;
++    let inv = 1.0 / span;
++    let at = |i: isize, n: usize| i.clamp(0, n as isize - 1) as usize;
++    let r = radius as isize;
++    // Horizontal: each row into tmp.
++    for y in 0..h {
++        let row = y * w;
++        let mut sum = 0.0f64;
++        for k in -r..=r {
++            sum += data[row + at(k, w)] as f64;
++        }
++        for x in 0..w {
++            tmp[row + x] = (sum * inv) as f32;
++            sum += data[row + at(x as isize + r + 1, w)] as f64
++                - data[row + at(x as isize - r, w)] as f64;
++        }
++    }
++    // Vertical: each column of tmp back into data.
++    for x in 0..w {
++        let mut sum = 0.0f64;
++        for k in -r..=r {
++            sum += tmp[at(k, h) * w + x] as f64;
++        }
++        for y in 0..h {
++            data[y * w + x] = (sum * inv) as f32;
++            sum += tmp[at(y as isize + r + 1, h) * w + x] as f64
++                - tmp[at(y as isize - r, h) * w + x] as f64;
++        }
++    }
++}
++
 +/// S48: the halation glow, at half of each side: the developed picture's
 +/// highlight-masked color, blurred tight and wide per channel, its core
-+/// suppressed and its tint on it. Half resolution is enough because the
-+/// halo is low-frequency by construction: its tight blur is at least one
-+/// half-resolution pixel, its mask is a smoothstep that moves over whole
-+/// pixels, and [`FilmGlow::at`] interpolates bilinearly between the
-+/// samples. The error against a full-resolution pass is a second
-+/// difference of a smooth field, far below one 8-bit code value, and the
-+/// quarter of the work keeps the pass cheap on a 45 MP frame.
++/// suppressed and its tint on it. Each sample is the mean of its 2x2
++/// block, so a highlight on an odd coordinate is not skipped. Half
++/// resolution is enough because the halo is low-frequency by
++/// construction: its tight blur is at least one half-resolution pixel,
++/// its mask is a smoothstep that moves over whole pixels, and
++/// [`FilmGlow::at`] interpolates bilinearly between the samples. The
++/// error against a full-resolution pass is a second difference of a
++/// smooth field, far below one 8-bit code value, and the quarter of the
++/// work keeps the pass cheap on a 45 MP frame.
 +struct FilmGlow {
 +    width: usize,
 +    height: usize,
@@ -187,13 +229,19 @@ index 47f0d1e..7d0db90 100644
 +    let mut b = vec![0.0f32; n];
 +    let knee = 0.25 * film.threshold + 0.05;
 +    for dy in 0..gh {
-+        let sy = (dy * 2).min(h - 1);
++        let y0 = (dy * 2).min(h - 1);
++        let y1 = (y0 + 1).min(h - 1);
 +        for dx in 0..gw {
-+            let sx = (dx * 2).min(w - 1);
-+            let c = image
-+                .pixel(sx, sy)
-+                .map(greycard_core::image::admit)
-+                .map(|v| v.max(0.0));
++            let x0 = (dx * 2).min(w - 1);
++            let x1 = (x0 + 1).min(w - 1);
++            let mut c = [0.0f32; 3];
++            for (sx, sy) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
++                let p = image.pixel(sx, sy).map(greycard_core::image::admit);
++                for (k, v) in p.iter().enumerate() {
++                    c[k] += v;
++                }
++            }
++            let c = c.map(|v| (v * 0.25).max(0.0));
 +            let y = LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
 +            let m = smoothstep(film.threshold, film.threshold + knee, y);
 +            let i = dy * gw + dx;
@@ -214,9 +262,11 @@ index 47f0d1e..7d0db90 100644
 +    let mut wide_plane = vec![0.0f32; n];
 +    for (k, plane) in [&mut r, &mut g, &mut b].into_iter().enumerate() {
 +        tight_plane.copy_from_slice(plane);
-+        blur_plane(&mut tight_plane, &mut tmp, gw, gh, tight);
++        box_blur(&mut tight_plane, &mut tmp, gw, gh, tight);
++        box_blur(&mut tight_plane, &mut tmp, gw, gh, tight);
 +        wide_plane.copy_from_slice(plane);
-+        blur_plane(&mut wide_plane, &mut tmp, gw, gh, wide);
++        box_blur(&mut wide_plane, &mut tmp, gw, gh, wide);
++        box_blur(&mut wide_plane, &mut tmp, gw, gh, wide);
 +        for i in 0..n {
 +            let combined = 0.6 * tight_plane[i] + 0.4 * wide_plane[i];
 +            let suppressed = (combined - film.core * mask[i] * base[i][k]).max(0.0);
@@ -255,7 +305,7 @@ index 47f0d1e..7d0db90 100644
  /// S41: the optical finish on one encoded display pixel, formula for
  /// formula from the old engine's `ApplyOpticalAndFilmEffects`:
  /// bleach at 0.62 of the smoothstepped luminance, fade lifting the
-@@ -430,6 +638,10 @@ pub struct Baked {
+@@ -430,6 +688,10 @@ pub struct Baked {
      /// the calibration is: targeted adjustments are the picture's, and a
      /// mask carries a look.
      pub point_color: Option<PointColorPlan>,
@@ -266,7 +316,7 @@ index 47f0d1e..7d0db90 100644
  }
  
  /// What the finish is handed. A raw's develop is a scene, which the
-@@ -716,6 +928,7 @@ impl Baked {
+@@ -716,6 +978,7 @@ impl Baked {
              optics: Optics::default(),
              calibration: None,
              point_color: None,
@@ -274,7 +324,7 @@ index 47f0d1e..7d0db90 100644
          }
      }
  
-@@ -741,6 +954,7 @@ impl Baked {
+@@ -741,6 +1004,7 @@ impl Baked {
              },
              calibration: CalibrationPlan::of(&edit.calibration),
              point_color: PointColorPlan::of(&edit.point_color),
@@ -282,7 +332,7 @@ index 47f0d1e..7d0db90 100644
              ..Self::of(&edit.look())
          }
      }
-@@ -1387,7 +1601,7 @@ pub fn finish_pixel_with(
+@@ -1387,7 +1651,7 @@ pub fn finish_pixel_with(
      look: Option<&lut::Look>,
      to_out: &[[f32; 3]; 3],
  ) -> [f32; 3] {
@@ -291,7 +341,7 @@ index 47f0d1e..7d0db90 100644
      finish_pixel_output(c, global, grain, to_out)
  }
  
-@@ -1406,6 +1620,7 @@ pub fn finish_pixel_display(
+@@ -1406,6 +1670,7 @@ pub fn finish_pixel_display(
      guide: Option<(f32, [f32; 2])>,
      detail: Option<([f32; 5], &DetailMeta)>,
      look: Option<&lut::Look>,
@@ -299,7 +349,7 @@ index 47f0d1e..7d0db90 100644
  ) -> [f32; 3] {
      // The masks' Detail first, from the develop's bands at this pixel,
      // on the developed picture in the develop's white, as the develop
-@@ -1414,6 +1629,10 @@ pub fn finish_pixel_display(
+@@ -1414,6 +1679,10 @@ pub fn finish_pixel_display(
      // Let in as the shader's texture holds it (`Halves::from_image`):
      // finite and in the half float's range, a NaN at zero.
      let mut px = px.map(greycard_core::image::admit);
@@ -310,7 +360,7 @@ index 47f0d1e..7d0db90 100644
      if let Some((bands, meta)) = detail
          && let Some(k) = crate::detail::amounts(locals)
      {
-@@ -3024,7 +3243,8 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
+@@ -3024,7 +3293,8 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
      let display_at = |x: usize,
                        y: usize,
                        px: &[f32; 3],
@@ -320,7 +370,7 @@ index 47f0d1e..7d0db90 100644
       -> ([f32; 3], Option<[f32; 3]>, f32) {
          on.clear();
          let mut g = None;
-@@ -3059,7 +3279,7 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
+@@ -3059,7 +3329,7 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
          };
          let bands = detail.map(|(d, meta)| (d.at(x, y), meta));
          (
@@ -329,7 +379,7 @@ index 47f0d1e..7d0db90 100644
              grain,
              share,
          )
-@@ -3080,7 +3300,9 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
+@@ -3080,7 +3350,9 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
              let sy = (dy * 4).min(image.height - 1);
              for dx in 0..gw {
                  let sx = (dx * 4).min(image.width - 1);
@@ -340,7 +390,7 @@ index 47f0d1e..7d0db90 100644
                  let e = c.map(|v| crate::finish::encode(v.clamp(0.0, 1.0)));
                  let lum = 0.2126 * e[0] + 0.7152 * e[1] + 0.0722 * e[2];
                  let mut mask = ((lum - 0.62) / 0.38).clamp(0.0, 1.0);
-@@ -3106,6 +3328,11 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
+@@ -3106,6 +3378,11 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
      } else {
          None
      };
@@ -352,7 +402,7 @@ index 47f0d1e..7d0db90 100644
      let w = image.width;
      let mut out = vec![T::default(); w * image.height * N];
      // The picture's sharpen and the masks' shares of it, their terms,
-@@ -3128,7 +3355,8 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
+@@ -3128,7 +3405,8 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
                      .zip(row_in.as_chunks::<3>().0)
                      .enumerate()
                  {
@@ -362,7 +412,7 @@ index 47f0d1e..7d0db90 100644
                      let grain = if grain_shared {
                          grain_scaled(grain, share)
                      } else {
-@@ -3181,7 +3409,13 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
+@@ -3181,7 +3459,13 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
                          .zip(row_in.as_chunks::<3>().0)
                          .enumerate()
                      {
@@ -377,7 +427,7 @@ index 47f0d1e..7d0db90 100644
                          *o = c;
                          if let Some(a) = amounts.as_deref_mut() {
                              plan.amounts_at(&on, &mut a[x * terms..(x + 1) * terms]);
-@@ -3393,7 +3627,17 @@ mod tests {
+@@ -3393,7 +3677,17 @@ mod tests {
                  } else {
                      Vec::new()
                  };
@@ -396,7 +446,7 @@ index 47f0d1e..7d0db90 100644
              })
              .collect();
          crate::output_sharpen::sharpen(&mut colors, w, h, &p);
-@@ -3755,6 +3999,7 @@ mod tests {
+@@ -3755,6 +4049,7 @@ mod tests {
              optics: Optics::default(),
              calibration: None,
              point_color: None,
@@ -404,7 +454,7 @@ index 47f0d1e..7d0db90 100644
          };
          finish_pixel(px, &global, &[], m)
      }
-@@ -3789,6 +4034,7 @@ mod tests {
+@@ -3789,6 +4084,7 @@ mod tests {
              optics: Optics::default(),
              calibration: None,
              point_color: None,
@@ -412,7 +462,7 @@ index 47f0d1e..7d0db90 100644
          }
      }
  
-@@ -3870,7 +4116,8 @@ mod tests {
+@@ -3870,7 +4166,8 @@ mod tests {
                  );
                  // As it was: the display stage, the table as `Look::at`
                  // has it, and the output with AgX's rail.
@@ -422,7 +472,7 @@ index 47f0d1e..7d0db90 100644
                  let want = finish_pixel_output(look.at(shown), &global, None, &m);
                  for k in 0..3 {
                      worst = worst.max((got[k] - want[k]).abs());
-@@ -3969,6 +4216,7 @@ mod tests {
+@@ -3969,6 +4266,7 @@ mod tests {
                          None,
                          None,
                          None,
@@ -430,7 +480,7 @@ index 47f0d1e..7d0db90 100644
                      )
                  })
                  .collect();
-@@ -4920,6 +5168,7 @@ mod tests {
+@@ -4920,6 +5218,7 @@ mod tests {
                  optics: Optics::default(),
                  calibration: None,
                  point_color: None,
@@ -438,7 +488,7 @@ index 47f0d1e..7d0db90 100644
              };
              let mut last = -1.0;
              for i in 0..=1400 {
-@@ -5609,6 +5858,7 @@ mod tests {
+@@ -5609,6 +5908,7 @@ mod tests {
              optics: Optics::default(),
              calibration: None,
              point_color: None,
@@ -446,7 +496,7 @@ index 47f0d1e..7d0db90 100644
          };
          let g = guide.map(|g| (g.at(x as f32 + 0.5, y as f32 + 0.5), g.range));
          let px = image.pixel(x, y);
-@@ -6717,6 +6967,7 @@ mod tests {
+@@ -6717,6 +7017,7 @@ mod tests {
              optics: Optics::default(),
              calibration: None,
              point_color: None,
@@ -454,7 +504,7 @@ index 47f0d1e..7d0db90 100644
          };
          let m = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
          let out = finish_pixel(px, &global, &[], &m);
-@@ -6769,6 +7020,7 @@ mod tests {
+@@ -6769,6 +7070,7 @@ mod tests {
              optics: Optics::default(),
              calibration: None,
              point_color: None,
@@ -462,7 +512,7 @@ index 47f0d1e..7d0db90 100644
          };
          let bare = Baked {
              fujifilm: None,
-@@ -6864,6 +7116,7 @@ mod tests {
+@@ -6864,6 +7166,7 @@ mod tests {
              optics: Optics::default(),
              calibration: None,
              point_color: None,
@@ -470,7 +520,7 @@ index 47f0d1e..7d0db90 100644
          };
          let local = Baked {
              fujifilm: None,
-@@ -8021,7 +8274,8 @@ mod tests {
+@@ -8021,7 +8324,8 @@ mod tests {
                          let guide = g.map(|g| (g - 0.8, FRAME_TYPICAL));
                          let mut last = [f32::MAX; 3];
                          for b in &steps {
@@ -480,7 +530,7 @@ index 47f0d1e..7d0db90 100644
                              for k in 0..3 {
                                  assert!(
                                      d[k] <= last[k] + UP,
-@@ -9276,6 +9530,7 @@ mod s46_point_color_tests {
+@@ -9276,6 +9580,7 @@ mod s46_point_color_tests {
                  None,
                  None,
                  None,
@@ -488,7 +538,7 @@ index 47f0d1e..7d0db90 100644
              );
              assert_eq!(
                  [px[0], px[1], px[2]],
-@@ -9285,3 +9540,110 @@ mod s46_point_color_tests {
+@@ -9285,3 +9590,161 @@ mod s46_point_color_tests {
          }
      }
  }
@@ -597,6 +647,57 @@ index 47f0d1e..7d0db90 100644
 +        // A channel over one has no room left, so the glow adds in full
 +        // rather than dimming the HDR highlight back toward white.
 +        assert_eq!(screen_hdr([2.0, 0.0, 0.0], [0.5; 3]), [2.0, 0.5, 0.5]);
++    }
++
++    #[test]
++    fn an_odd_coordinate_point_still_glows_symmetrically() {
++        // The 2x2 mean puts an odd point into its block; the halo is
++        // centered on that block, so symmetry is read around the even
++        // coordinate at its corner.
++        let mut image = WorkingImage::new(128, 128);
++        let (px, py) = (65, 65);
++        let i = (py * 128 + px) * 3;
++        image.data[i..i + 3].fill(4.0);
++        let glow = film_glow(&image, &plan(1.0, 0.5, 0.0)).expect("the pass runs");
++        let (cx, cy) = (64, 64);
++        let left = glow.at(cx - 8, cy);
++        assert!(lum(left) > 0.0, "the odd point vanished: {left:?}");
++        for other in [glow.at(cx + 8, cy), glow.at(cx, cy - 8), glow.at(cx, cy + 8)] {
++            for k in 0..3 {
++                assert!((left[k] - other[k]).abs() < 1e-6, "{left:?} {other:?}");
++            }
++        }
++        let near = lum(glow.at(cx + 2, cy));
++        let mid = lum(glow.at(cx + 6, cy));
++        let far = lum(glow.at(cx + 10, cy));
++        assert!(near > mid && mid > far, "{near} {mid} {far}");
++    }
++
++    #[test]
++    fn the_box_blur_keeps_a_constant_plane_constant() {
++        let (w, h) = (37, 23);
++        let mut plane = vec![0.7f32; w * h];
++        let mut tmp = vec![0.0f32; w * h];
++        for radius in [1, 5, 24] {
++            box_blur(&mut plane, &mut tmp, w, h, radius);
++            box_blur(&mut plane, &mut tmp, w, h, radius);
++            for v in &plane {
++                assert!((v - 0.7).abs() < 1e-6, "radius {radius}: {v}");
++            }
++        }
++    }
++
++    #[test]
++    fn the_box_blur_conserves_a_deltas_energy() {
++        let (w, h) = (41, 33);
++        let mut plane = vec![0.0f32; w * h];
++        plane[(h / 2) * w + w / 2] = 1.0;
++        let before: f32 = plane.iter().sum();
++        let mut tmp = vec![0.0f32; w * h];
++        box_blur(&mut plane, &mut tmp, w, h, 4);
++        box_blur(&mut plane, &mut tmp, w, h, 4);
++        let after: f32 = plane.iter().sum();
++        assert!((after - before).abs() < 1e-5, "{before} {after}");
 +    }
 +}
 diff --git a/greycard-master/crates/greycard-render/src/gamut/tests.rs b/greycard-master/crates/greycard-render/src/gamut/tests.rs
