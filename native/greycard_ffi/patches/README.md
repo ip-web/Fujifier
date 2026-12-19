@@ -275,11 +275,21 @@ vendored tree is the copy's current state with these patches already applied.
   suppressed, tinted), screened onto each pixel in linear light. The
   glow is whole-frame, so the FFI's spatial gates treat an active film
   as they treat the display-referred diffusion and halation.
+- `0032-diffusion.patch` — S49. The vendored `greycard-render` gains the
+  linear-light diffusion stage beside the halation in `FilmPlan` and
+  `FilmGlow`: the six diffusion fields clamped; a half-resolution glow
+  masked by its own luminance smoothstep (or by the halation's, at
+  `diffusion_reuse_halation`), blurred tight and wide at its own radius,
+  rolled off above the threshold; then screened onto each pixel in
+  linear light, a midtone lift from the original pixel's luma, and a
+  clamp to the picture's peak channel. Both glows are non-negative, so
+  the stage cannot ring or crush black. The FFI and the ABI are
+  unchanged: `FilmEffects::spatial_active` already gates the diffusion.
 
 `native/greycard_ffi/tests/patch_regression.rs` fails when 0001, 0002,
 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012, 0013, 0014, 0015,
 0016, 0017, 0018, 0019, 0020, 0021, 0022, 0023, 0024, 0025, 0026, 0027, 0028,
-0029, 0030 or 0031 loses its marker on an upstream bump. 0003,
+0029, 0030, 0031 or 0032 loses its marker on an upstream bump. 0003,
 0007, 0008, 0009, 0011, 0012, 0015 and 0017 are the FFI itself and are
 covered by their exports and markers; 0013, 0014, 0018, 0019, 0020, 0021, 0022 and
 0023 carry both vendored-crate and FFI changes.
