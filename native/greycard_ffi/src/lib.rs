@@ -515,6 +515,25 @@ pub extern "C" fn gc_ping() -> i32 {
     GC_PING
 }
 
+/// The film effects this build can render, one bit each: halation,
+/// diffusion, and the white-balance crossover.
+pub const GC_FILM_HALATION: u32 = 1;
+pub const GC_FILM_DIFFUSION: u32 = 2;
+pub const GC_FILM_WB_CROSSOVER: u32 = 4;
+/// Every film effect this build knows.
+pub const GC_FILM_EFFECTS: u32 = GC_FILM_HALATION | GC_FILM_DIFFUSION | GC_FILM_WB_CROSSOVER;
+
+/// What this build renders of the film effects, as bits
+/// ([`GC_FILM_EFFECTS`]).
+///
+/// The ABI version is unchanged: this is an additive export with no
+/// struct or signature change, and the parameters themselves travel in
+/// the edit JSON as the `film` section of the edit schema.
+#[unsafe(no_mangle)]
+pub extern "C" fn gc_film_effects_capability() -> u32 {
+    GC_FILM_EFFECTS
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gc_engine_create(
     options: *const GcEngineOptions,
@@ -3249,5 +3268,28 @@ mod debug_finish_abi_tests {
         assert!(!flag.was_cancelled());
         assert!(!flag.check(true));
         assert!(flag.was_cancelled());
+    }
+}
+
+#[cfg(test)]
+mod film_effects_tests {
+    use super::*;
+
+    /// Each film effect is one bit of the answer, and the query returns
+    /// them all.
+    #[test]
+    fn the_capability_is_each_bit_once() {
+        assert_eq!(gc_film_effects_capability(), GC_FILM_EFFECTS);
+        assert_eq!(
+            GC_FILM_EFFECTS,
+            GC_FILM_HALATION | GC_FILM_DIFFUSION | GC_FILM_WB_CROSSOVER
+        );
+        let bits = [GC_FILM_HALATION, GC_FILM_DIFFUSION, GC_FILM_WB_CROSSOVER];
+        for (i, a) in bits.iter().enumerate() {
+            assert_ne!(*a, 0);
+            for b in &bits[i + 1..] {
+                assert_eq!(a & b, 0, "{a} and {b} share a bit");
+            }
+        }
     }
 }

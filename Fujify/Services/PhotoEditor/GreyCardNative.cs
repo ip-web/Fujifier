@@ -53,6 +53,13 @@ namespace Fujify.Services.PhotoEditor
         public const uint FujifilmPreserveHue = 1;
         public const uint PixelF32RgbLinearWorking = 2;
 
+        // S47 film effects: one bit each in the capability answer. The
+        // parameters themselves travel in the edit JSON's `film` section.
+        public const uint FilmHalation = 1;
+        public const uint FilmDiffusion = 2;
+        public const uint FilmWbCrossover = 4;
+        public const uint FilmEffects = FilmHalation | FilmDiffusion | FilmWbCrossover;
+
         // S26 export formats: the four GreyCard writes to a path, and
         // the two pixel formats the C# encoders consume.
         public const uint ExportJpeg = 0;
@@ -149,6 +156,30 @@ namespace Fujify.Services.PhotoEditor
                 return null;
             }
         }
+
+        /// <summary>S47: the film effects this build renders, as bits
+        /// (<see cref="FilmEffects"/>); 0 when the library is unavailable or
+        /// predates the export.</summary>
+        public static uint FilmEffectsCapability
+        {
+            get
+            {
+                if (!IsAvailable) return 0;
+                try
+                {
+                    return gc_film_effects_capability();
+                }
+                catch (EntryPointNotFoundException)
+                {
+                    return 0;
+                }
+            }
+        }
+
+        /// <summary>Whether this build renders every effect in
+        /// <paramref name="effects"/>.</summary>
+        public static bool SupportsFilmEffects(uint effects) =>
+            (FilmEffectsCapability & effects) == effects;
 
         [StructLayout(LayoutKind.Sequential)]
         public struct GcEngineOptions
@@ -331,6 +362,12 @@ namespace Fujify.Services.PhotoEditor
 
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int gc_ping();
+
+        /// <summary>S47: the film effects this build renders, as bits. The
+        /// ABI version is unchanged: an additive export whose parameters
+        /// travel in the edit JSON.</summary>
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+        public static extern uint gc_film_effects_capability();
 
         [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         public static extern int gc_engine_create(

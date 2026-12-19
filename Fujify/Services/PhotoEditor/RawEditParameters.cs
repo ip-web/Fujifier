@@ -280,6 +280,64 @@ namespace Fujify.Services.PhotoEditor
         }
     }
 
+    /// <summary>
+    /// S47: the linear-light film effects (halation, diffusion and the
+    /// white-balance crossover), mapped to the GreyCard edit's
+    /// <c>film</c> section. Separate from the S41 display-referred optical
+    /// finish: these act on the exposure, before the look. The sliders are
+    /// the UI's 0..100 (or -100..100, or hue degrees) and the mapper scales
+    /// each to the native field's range.
+    /// </summary>
+    public sealed class FilmEffectsSettings
+    {
+        public float HalationAmount { get; set; } = 0f; // 0..100 (%)
+        public float HalationThreshold { get; set; } = 50f; // 0..100 (%)
+        public float HalationRadius { get; set; } = 50f; // 0..100 (%)
+        public float HalationTint { get; set; } = 20f; // hue degrees, 0..360
+        public float HalationCore { get; set; } = 35f; // 0..100 (%)
+        public float DiffusionAmount { get; set; } = 0f; // 0..100 (%)
+        public float DiffusionThreshold { get; set; } = 50f; // 0..100 (%)
+        public float DiffusionRadius { get; set; } = 50f; // 0..100 (%)
+        public float DiffusionRolloff { get; set; } = 50f; // 0..100 (%)
+        public float DiffusionMidLift { get; set; } = 0f; // 0..100 (%)
+        public bool DiffusionReuseHalation { get; set; }
+        public float WbAmount { get; set; } = 0f; // 0..100 (%)
+        public float WbShadow { get; set; } = 0f; // -100..100
+        public float WbHighlight { get; set; } = 0f; // -100..100
+
+        /// <summary>All fields at the native neutral defaults: the mapper
+        /// writes no <c>film</c> section then.</summary>
+        [JsonIgnore]
+        public bool IsNeutral =>
+            HalationAmount == 0f && HalationThreshold == 50f &&
+            HalationRadius == 50f && HalationTint == 20f &&
+            HalationCore == 35f && DiffusionAmount == 0f &&
+            DiffusionThreshold == 50f && DiffusionRadius == 50f &&
+            DiffusionRolloff == 50f && DiffusionMidLift == 0f &&
+            !DiffusionReuseHalation && WbAmount == 0f &&
+            WbShadow == 0f && WbHighlight == 0f;
+
+        public FilmEffectsSettings Clone() => (FilmEffectsSettings)MemberwiseClone();
+
+        public void Reset()
+        {
+            HalationAmount = 0f;
+            HalationThreshold = 50f;
+            HalationRadius = 50f;
+            HalationTint = 20f;
+            HalationCore = 35f;
+            DiffusionAmount = 0f;
+            DiffusionThreshold = 50f;
+            DiffusionRadius = 50f;
+            DiffusionRolloff = 50f;
+            DiffusionMidLift = 0f;
+            DiffusionReuseHalation = false;
+            WbAmount = 0f;
+            WbShadow = 0f;
+            WbHighlight = 0f;
+        }
+    }
+
     public sealed class ParametricCurveSettings
     {
         public float Highlights { get; set; } = 0f;      // -100..100
@@ -448,6 +506,9 @@ namespace Fujify.Services.PhotoEditor
         public float Halation { get; set; } = 0f; // 0..100
         public float BleachBypass { get; set; } = 0f; // 0..100
         public float Fade { get; set; } = 0f; // 0..100
+        // S47: the linear-light film effects (halation, diffusion, white
+        // balance crossover), separate from the S41 optical finish above.
+        public FilmEffectsSettings Film { get; set; } = new();
 
         // Camera optical FX (Photon recipe parity; existing engines ignore these)
         public float Flash { get; set; } = 0f; // 0..100; flash-light look
@@ -559,6 +620,7 @@ namespace Fujify.Services.PhotoEditor
             copy.Calibration = Calibration.Clone();
             copy.GrayscaleMix = GrayscaleMix.Clone();
             copy.ParametricCurve = ParametricCurve.Clone();
+            copy.Film = Film.Clone();
             copy.PerspectiveGuides = new List<PerspectiveGuide>(PerspectiveGuides);
             copy.UprightHomography = UprightHomography != null ? (float[])UprightHomography.Clone() : null;
             copy.Masks = Masks.Select(m => m.Clone()).ToList();
@@ -648,6 +710,7 @@ namespace Fujify.Services.PhotoEditor
             Halation = 0f;
             BleachBypass = 0f;
             Fade = 0f;
+            Film.Reset();
             Flash = 0f;
             Bloom = 0f;
             SoftLight = 0f;

@@ -7,9 +7,9 @@ use greycard_core::develop::DevelopSettings;
 use greycard_core::develop::denoise::{DenoiseOptions, Strength};
 
 use crate::{
-    BlackWhite, Camera, Color, Curves, Demosaic, Detail, DisplayCurve, Geometry, Grading, Lens,
-    Light, Loader, LocalWhite, LookLut, Mask, Mixer, Noise, OutputSharpen, Result, Sharpen, Tint,
-    VERSION, WhiteBalance, grain, mask, migrate, retouch, vignette,
+    BlackWhite, Camera, Color, Curves, Demosaic, Detail, DisplayCurve, FilmEffects, Geometry,
+    Grading, Lens, Light, Loader, LocalWhite, LookLut, Mask, Mixer, Noise, OutputSharpen, Result,
+    Sharpen, Tint, VERSION, WhiteBalance, grain, mask, migrate, retouch, vignette,
 };
 
 /// A development, described.
@@ -171,6 +171,14 @@ pub struct Edit {
     /// always wrote.
     #[serde(default, skip_serializing_if = "PointColor::is_neutral")]
     pub point_color: PointColor,
+    /// The linear-light film effects: halation, diffusion and the
+    /// white-balance crossover. Separate from S41's display-referred
+    /// optical finish above, which works on the encoded picture; these
+    /// work on the exposure, before it ([`crate::film`]). Neutral is
+    /// left out of the sidecar, so an edit that never used them keeps
+    /// the bytes it always wrote.
+    #[serde(default, skip_serializing_if = "FilmEffects::is_neutral")]
+    pub film: FilmEffects,
 }
 
 fn optics_zero(value: &f32) -> bool {
@@ -788,6 +796,7 @@ impl Default for Edit {
             halation: 0.0,
             calibration: CameraCalibration::default(),
             point_color: PointColor::default(),
+            film: FilmEffects::default(),
         }
     }
 }

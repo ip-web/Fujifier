@@ -1595,6 +1595,23 @@ namespace Fujify.Tests
                 Halation = 10f,
                 BleachBypass = 10f,
                 Fade = 10f,
+                Film = new FilmEffectsSettings
+                {
+                    HalationAmount = 40f,
+                    HalationThreshold = 60f,
+                    HalationRadius = 55f,
+                    HalationTint = 35f,
+                    HalationCore = 40f,
+                    DiffusionAmount = 30f,
+                    DiffusionThreshold = 45f,
+                    DiffusionRadius = 65f,
+                    DiffusionRolloff = 70f,
+                    DiffusionMidLift = 20f,
+                    DiffusionReuseHalation = true,
+                    WbAmount = 25f,
+                    WbShadow = -20f,
+                    WbHighlight = 15f
+                },
                 Flash = 20f,
                 Bloom = 10f,
                 SoftLight = 10f,
