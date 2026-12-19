@@ -1542,7 +1542,8 @@ namespace Fujify.Tests
                 GreyCardSharpenRadius = 2f,
                 GreyCardSharpenThreshold = 4f,
                 GreyCardNoiseEnabled = true,
-                GreyCardNoiseStrength = 2f
+                GreyCardNoiseStrength = 2f,
+                Film = NonNeutralFilm()
             };
             edit.GrayscaleMix.Red = 30f;
             edit.ColorGrading.Shadows = new GradingWheel(35f, 40f, 0f);
