@@ -1,0 +1,104 @@
+# DECISIONS
+
+Decisions taken while executing the ColorAndDetail extraction + Area 2 film
+effects plan. Each entry records the repo fact, the decision, and why.
+
+## D1 - No repo plan document defines "Area 1", "Area 2" or the ColorAndDetail extraction
+
+`docs/`, `engine-swap/`, `artifacts/` and the history contain no
+`part*-implementation.md`, no `artifacts/` folder, and no "Area 1/Area 2"
+document (`git log --all -- artifacts/` and a grep for the terms return
+nothing). `PROJECT_HANDOFF.md` only lists `PhotoEditorViewModel.ColorAndDetail.cs`
+among the VM partials.
+
+**Decision:** the stage definitions in the task prompt are the plan. Repo
+conventions fill in the mechanics: a VM concern is extracted verbatim into a
+flat `Fujify/ViewModels/PhotoEditorViewModel.<Concern>.cs` partial (precedent
+`0c62cd1`, `2cfcf7d`), and standalone helper types may get their own file.
+No `DECISIONS.md` existed before this one.
+
+## D2 - The repo already has display-referred diffusion and halation
+
+`docs/engine-swap/S41_OPTICAL_EFFECTS.md` documents the existing optical
+finish: `highlight_diffusion`, `halation`, `bleach_bypass`, `fade`, applied on
+the encoded display picture in `greycard-render`'s `finish_in_bands` (after the
+look table/vignette/output sharpen, before grain). The UI already has
+"Highlight Diffusion" and "Halation" sliders.
+
+**Decision:** the new Area 2 effects are a separate, linear-light block with
+distinct names and a separate UI group ("Film Effects"). The existing optical
+finish is left byte-for-byte untouched (no renames, no re-routing), because
+changing it would break S41 parity and the six byte-identity hashes. The final
+report calls out the overlap for the maintainer.
+
+## D3 - The repo already has a red/blue white-balance shift
+
+`RawEditParameters.WbShiftRed/WbShiftBlue` (-9..+9, Fujifilm recipe shift) is
+folded into a temperature/tint target by `GreyCardEditMapper.WriteWhiteBalance`
+and is already in the C# `ViewportEditKeys.DevelopKey`. It has no native field.
+
+**Decision:** the new red/blue crossover is a distinct control (shadow and
+highlight amounts, native linear-light stage after global WB), not a second
+mapping of `WbShiftRed/Blue`. `WbShiftRed/Blue` keeps its K/tint mapping, so
+nothing is double-applied.
+
+## D4 - The C ABI is JSON-based and its version is a lockstep equality handshake
+
+`gc_abi_version()` / `GC_ABI_VERSION` (10) guards the `#[repr(C)]` descriptors
+(`GcPreviewDesc`, ...), each carrying `struct_size` + `abi_version`; the check
+is equality, and a smaller struct is rejected (`GC_ERR_ABI`). The **edit** is
+not a struct: it is UTF-8 JSON through `gc_edit_set_json`. `native/AGENTS.md`
+says to bump the Rust and C# ABI constants together, and the edit schema has
+its own `VERSION` (10) plus per-field feature levels.
+
+The task asks for "ABI v11 with a new struct field ... and ABI 10 callers keep
+working". Under this ABI those two are mutually exclusive: bumping the version
+makes every v10 caller fail the equality handshake.
+
+**Decision (follow the repo):** keep `GC_ABI_VERSION = 10`. Realise the
+additive change where the edit actually crosses the ABI:
+
+- append a neutral-default `film` block to the edit JSON (old JSON loads
+  neutral, new JSON is ignored by old readers),
+- add a new capability export `gc_film_effects_capability() -> u32` with a
+  matching C# mirror,
+- give the block the next edit feature level (21) in `levels.rs`.
+
+This keeps every ABI-10 caller working *unchanged*, which is the stated goal.
+A true `GC_ABI_VERSION` bump is recorded as a deferred decision for the
+maintainer (it would touch ~22 files, every RID binary and the CI pins).
+
+## D5 - Branch base and topology
+
+- Base: `master` @ `7b922a5` ("merge(platform): checkpoint dotnet11"). It
+  contains `94e1074` and the platform-upgrade merges.
+- The tag `checkpoint/dotnet11` points at `e8ff56c`, an ancestor of master
+  (not the tip); master is the newer checkpoint. Recorded because the task
+  named the tag as the base.
+- Integration branch `feature/color-detail-area2`, one stage branch per stage,
+  each merged `--no-ff` into the integration branch, which is then merged
+  `--no-ff` into master and tagged.
+
+## D6 - One reusable worktree instead of one per stage
+
+`D:` has ~6.9 GB free and a checkout plus build output is ~4 GB
+(`Fujify.Tests/bin` alone is ~2 GB). Worktrees are therefore created
+sequentially under `D:/Users/isisk/Documents/Dev/FujifyNET-<stage>` and
+removed after their stage is merged, rather than keeping one per stage.
+
+## D7 - Toolchain
+
+The machine-wide `dotnet` is SDK 10.0.402 and cannot build the repo
+(`global.json` pins 11.0.101). The .NET 11 SDK is the user-local install at
+`C:\Users\isisk\.dotnet\dotnet.exe`; every build/test command uses it
+explicitly.
+
+## D8 - Native changes go through the patch series
+
+The vendored GreyCard tree is GreyCard 0.13.0 + numbered patches, pinned by
+`GREYCARD_PIN.md`, `VENDORED_SNAPSHOT.sha256` and `FINGERPRINT.txt`
+(`docs/engine-swap/PATCH_REBASE.md`). A native change therefore also adds a
+`native/greycard_ffi/patches/00xx-film-effects.patch` and regenerates the
+snapshot and fingerprint with the repo scripts. `Fujify/libs/*/greycard_ffi.*`
+is git-ignored, so the rebuilt win-x64 DLL is a local build product, not a
+committed binary.
