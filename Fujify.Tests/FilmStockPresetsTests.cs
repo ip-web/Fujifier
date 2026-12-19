@@ -132,25 +132,11 @@ namespace Fujify.Tests
         [Fact]
         public void Presets_ShouldMaskExactlyTheFilmEffects()
         {
-            PropertyInfo[] boolGroups = typeof(CopySettingsMask)
-                .GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                .Where(p => p.PropertyType == typeof(bool))
-                .ToArray();
-
-            // Every copy group is enumerated: adding one must make this test
-            // fail until the film presets' mask is reclassified.
-            Assert.Equal(15, boolGroups.Length);
-
             foreach (SavedFilmRecipe preset in FilmStockPresets.Create())
             {
                 CopySettingsMask mask =
                     Assert.IsType<CopySettingsMask>(preset.SparseMask);
-
-                string[] enabled = boolGroups
-                    .Where(p => (bool)p.GetValue(mask)!)
-                    .Select(p => p.Name)
-                    .ToArray();
-                Assert.Equal(new[] { nameof(CopySettingsMask.FilmEffects) }, enabled);
+                AssertOnlyFilmEffects(mask);
 
                 // Named explicitly so a failure reads as the rule it breaks.
                 Assert.False(mask.FilmAndLut, $"{preset.Name}: must not copy the film simulation or LUT");
@@ -168,6 +154,74 @@ namespace Fujify.Tests
                 Assert.False(mask.TransformAndCrop);
                 Assert.False(mask.Masks);
             }
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void MaskJson_WithoutFilmEffects_ShouldFollowFilmAndLut(bool filmAndLut)
+        {
+            string json =
+                $"{{\"FilmAndLut\":{(filmAndLut ? "true" : "false")},\"WhiteBalance\":false}}";
+
+            CopySettingsMask? mask = JsonSerializer.Deserialize<CopySettingsMask>(json);
+
+            Assert.NotNull(mask);
+            Assert.Equal(filmAndLut, mask!.FilmAndLut);
+            // A mask written before the group existed behaves as before: the
+            // film effects are copied exactly when Film & LUT is.
+            Assert.Equal(filmAndLut, mask.FilmEffects);
+            Assert.Null(mask.FilmEffectsSerialized);
+            Assert.False(mask.WhiteBalance);
+        }
+
+        [Fact]
+        public void MaskJson_WithExplicitFilmEffectsFalse_ShouldKeepFalseOverFilmAndLut()
+        {
+            // Legacy JSON: the group used to be a plain bool, so it was always
+            // written, and an explicit false must keep winning over Film & LUT.
+            const string json = "{\"FilmAndLut\":true,\"FilmEffects\":false}";
+            CopySettingsMask? legacy = JsonSerializer.Deserialize<CopySettingsMask>(json);
+            Assert.NotNull(legacy);
+            Assert.True(legacy!.FilmAndLut);
+            Assert.False(legacy.FilmEffects);
+
+            // The live object writes the explicit choice back.
+            var mask = new CopySettingsMask { FilmAndLut = true };
+            mask.FilmEffects = false;
+            string written = JsonSerializer.Serialize(mask);
+            Assert.Contains("\"FilmEffects\":false", written);
+            CopySettingsMask? restored =
+                JsonSerializer.Deserialize<CopySettingsMask>(written);
+            Assert.NotNull(restored);
+            Assert.True(restored!.FilmAndLut);
+            Assert.False(restored.FilmEffects);
+        }
+
+        [Fact]
+        public void MaskJson_WithExplicitFilmEffectsTrue_ShouldKeepTrueOverFilmAndLutFalse()
+        {
+            const string json = "{\"FilmAndLut\":false,\"FilmEffects\":true}";
+            CopySettingsMask? mask = JsonSerializer.Deserialize<CopySettingsMask>(json);
+            Assert.NotNull(mask);
+            Assert.False(mask!.FilmAndLut);
+            Assert.True(mask.FilmEffects);
+        }
+
+        [Fact]
+        public void MaskJson_ShouldOmitFilmEffects_WhenItWasNeverChosen()
+        {
+            var mask = new CopySettingsMask { FilmAndLut = true };
+            string written = JsonSerializer.Serialize(mask);
+            Assert.DoesNotContain("FilmEffects", written);
+
+            CopySettingsMask? restored =
+                JsonSerializer.Deserialize<CopySettingsMask>(written);
+            Assert.NotNull(restored);
+            Assert.True(restored!.FilmEffects);
+            // Still following Film & LUT on the live object.
+            restored.FilmAndLut = false;
+            Assert.False(restored.FilmEffects);
         }
 
         [Fact]
@@ -272,6 +326,7 @@ namespace Fujify.Tests
                 var vm2 = NewViewModel(second);
                 Assert.Equal(3, vm2.SavedRecipes.Count);
                 Assert.Equal(3, second.Settings.SavedRecipes.Count);
+                AssertSeededMasks(second.Settings.SavedRecipes);
                 Assert.Equal(
                     3,
                     vm2.SavedRecipes.Select(r => r.Model.Id)
@@ -326,6 +381,7 @@ namespace Fujify.Tests
                 var reloaded = new SettingsService(settingsPath);
                 Assert.Equal(3, reloaded.Settings.SavedRecipes.Count);
                 Assert.True(reloaded.Settings.FilmPresetsSeeded);
+                AssertSeededMasks(reloaded.Settings.SavedRecipes);
             }
             finally
             {
@@ -443,6 +499,38 @@ namespace Fujify.Tests
             Assert.True(
                 value >= min && value <= max,
                 $"{presetName}.{field} = {value} is outside {min}..{max}");
+        }
+
+        private static readonly PropertyInfo[] MaskBoolGroups = typeof(CopySettingsMask)
+            .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+            .Where(p => p.PropertyType == typeof(bool))
+            .ToArray();
+
+        /// <summary>Every copy group is enumerated: adding one must make this
+        /// fail until the film presets' mask is reclassified.</summary>
+        private static void AssertOnlyFilmEffects(CopySettingsMask mask)
+        {
+            Assert.Equal(15, MaskBoolGroups.Length);
+            string[] enabled = MaskBoolGroups
+                .Where(p => (bool)p.GetValue(mask)!)
+                .Select(p => p.Name)
+                .ToArray();
+            Assert.Equal(new[] { nameof(CopySettingsMask.FilmEffects) }, enabled);
+        }
+
+        /// <summary>The masks as reloaded from the settings JSON: the explicit
+        /// FilmEffects value survived instead of falling back to Film &amp; LUT.</summary>
+        private static void AssertSeededMasks(IEnumerable<SavedFilmRecipe> recipes)
+        {
+            foreach (SavedFilmRecipe recipe in recipes)
+            {
+                CopySettingsMask mask =
+                    Assert.IsType<CopySettingsMask>(recipe.SparseMask);
+                Assert.True(
+                    mask.FilmEffectsSerialized,
+                    $"{recipe.Name}: the explicit FilmEffects value was lost in the JSON");
+                AssertOnlyFilmEffects(mask);
+            }
         }
 
         private static void AssertFilmEquals(
